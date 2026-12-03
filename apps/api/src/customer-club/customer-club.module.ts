@@ -1,0 +1,12 @@
+import { Module } from '@nestjs/common';
+import { CustomerClubController } from './customer-club.controller';
+import { CustomerClubService } from './customer-club.service';
+import { PrismaModule } from '../prisma/prisma.module';
+
+@Module({
+  imports: [PrismaModule],
+  controllers: [CustomerClubController],
+  providers: [CustomerClubService],
+  exports: [CustomerClubService],
+})
+export class CustomerClubModule {}

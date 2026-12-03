@@ -4,10 +4,36 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Search } from "lucide-react";
+import {
+  Building2,
+  CheckCircle2,
+  ChevronLeft,
+  CreditCard,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  KeyRound,
+  LayoutGrid,
+  MapPin,
+  MoreVertical,
+  Phone,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  ShieldCheck,
+  Table as TableIcon,
+  Truck,
+  User,
+  UserCheck,
+  Users,
+  UserX,
+  Wrench,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
 import {
   Table,
   TableBody,
@@ -16,36 +42,40 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CustomerCategoryBadge } from "@/components/customer-category-badge";
 import { DataTablePagination } from "@/components/data-table-pagination";
-import { ActiveFilters, ListToolbar, type ActiveFilter } from "@/components/list-toolbar";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 
 import {
   deactivateCustomer,
   getActiveCustomerCategories,
+  getSuppliers,
   searchCustomersPaged,
   type CustomerSort,
 } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
-import { money, toFa } from "@/lib/format";
+import { money, toFa, ROLE_LABELS } from "@/lib/format";
 import { balanceTextClass } from "@/components/finance-badges";
 import { useAuthStore } from "@/lib/auth-store";
-import type { Customer } from "@/lib/types";
-import { CreateCustomerDialog } from "./_components/create-customer-dialog";
+import type { Customer, Role, Supplier, User as UserType } from "@/lib/types";
+import { SUPPLIER_PAY_METHOD_LABELS } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-/**
- * فهرست مشتریان — یک کادر جست‌وجو، یک جدول، یک نوار کلید.
- *
- * همان الگوی ریزگردشِ صندوق: هیچ دکمه‌ای روی ردیف‌ها نیست، هر کاری یک کلید
- * دارد، و ستون بدهی اولین چیزی است که چشم می‌گیرد — دلیلِ اصلیِ باز کردن این
- * صفحه «چه کسی چقدر بدهکار است» است، نه دفترچه تلفن.
- *
- * چیدمانِ کارت‌محورِ قبلی (PageHeader + Card + دکمه‌های بزرگ) حذف شد: روی
- * لپ‌تاپِ پیشخوان، آن سرصفحه‌ها نصفِ صفحه را می‌گرفتند و فهرست به هشت ردیف
- * می‌رسید.
- */
+import { CustomerDossierDialog } from "@/components/wood/customer-dossier-dialog";
+import { UnifiedCreateDialog, type PartyType } from "./_components/unified-create-dialog";
+import { EditSupplierDialog } from "./_components/edit-supplier-dialog";
+
+export type ContactTab = "RETAIL" | "WHOLESALE" | "SUPPLIER";
+export type ViewMode = "KANBAN" | "TABLE";
+
 const SORTS: { key: CustomerSort; label: string }[] = [
   { key: "dueDesc", label: "بیشترین بدهی" },
   { key: "name", label: "نام" },
@@ -55,351 +85,967 @@ const SORTS: { key: CustomerSort; label: string }[] = [
 
 const PAGE_SIZE = 50;
 
-/** مبلغ: هدر و سلول هر دو end — وگرنه «بدهی» راست است و عدد چپ. */
-const NUM = "text-end tabular-nums";
-
-export default function CustomersPage() {
+export default function CustomersAndContactsHubPage() {
   const router = useRouter();
   const qc = useQueryClient();
   const canManage = useAuthStore((s) => s.hasRole("ADMIN", "MANAGER"));
 
+  // تب فعال
+  const [activeTab, setActiveTab] = React.useState<ContactTab>("RETAIL");
+
+  // حالت نمایش (کانبان اودو در برابر جدول نکست ای‌آرپی)
+  const [viewMode, setViewMode] = React.useState<ViewMode>("KANBAN");
+
+  // بازیابی حالت نمایش از حافظه مرورگر
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem("kardo:contact-view-mode") as ViewMode | null;
+      if (saved === "KANBAN" || saved === "TABLE") setViewMode(saved);
+    } catch {}
+  }, []);
+
+  const handleViewModeChange = (mode: ViewMode) => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem("kardo:contact-view-mode", mode);
+    } catch {}
+  };
+
+  // فیلترها و جستجو
   const [q, setQ] = React.useState("");
   const [debounced, setDebounced] = React.useState("");
   const [sortBy, setSortBy] = React.useState<CustomerSort>("dueDesc");
-  const [categoryId, setCategoryId] = React.useState("");
   const [onlyDebtors, setOnlyDebtors] = React.useState(false);
   const [page, setPage] = React.useState(1);
-  const [row, setRow] = React.useState(0);
+  const [supplierPayFilter, setSupplierPayFilter] = React.useState<string>("ALL");
+
+  // دیالوگ‌ها
   const [showCreate, setShowCreate] = React.useState(false);
-  const [deactivating, setDeactivating] = React.useState<Customer | null>(null);
-
-  const searchRef = React.useRef<HTMLInputElement>(null);
-
-  const doDeactivate = useMutation({
-    mutationFn: (id: string) => deactivateCustomer(id),
-    onSuccess: (c) => {
-      toast.success(`مشتری «${c.fullName}» غیرفعال شد`);
-      setDeactivating(null);
-      qc.invalidateQueries({ queryKey: ["customers"] });
-      qc.invalidateQueries({ queryKey: ["debtors"] });
-    },
-    onError: (e) =>
-      toast.error(e instanceof ApiException ? e.message : "غیرفعال‌سازی مشتری ناموفق بود"),
-  });
-
-  const categories = useQuery({
-    queryKey: ["customer-categories", "active"],
-    queryFn: getActiveCustomerCategories,
-  });
+  const [createInitialType, setCreateInitialType] = React.useState<PartyType>("RETAIL");
+  const [dossierCustomer, setDossierCustomer] = React.useState<Customer | null>(null);
+  const [editingSupplier, setEditingSupplier] = React.useState<Supplier | null>(null);
+  const [deactivatingCustomer, setDeactivatingCustomer] = React.useState<Customer | null>(null);
 
   React.useEffect(() => {
     const t = setTimeout(() => setDebounced(q), 250);
     return () => clearTimeout(t);
   }, [q]);
 
-  /*
-   * تغییرِ فیلتر، صفحه و ردیفِ فعال را به اول برمی‌گرداند.
-   *
-   * همان الگوی «تطبیق state در رندر» که در صندوق استفاده می‌شود: تغییر را با
-   * stateِ قبلی مقایسه می‌کنیم و در خودِ رندر اصلاحش می‌کنیم — نه setStateِ
-   * همزمان داخل effect (قانونِ lint).
-   */
-  const [filterKey, setFilterKey] = React.useState("");
-  const nextFilterKey = `${debounced}|${sortBy}|${categoryId}|${onlyDebtors}`;
-  if (filterKey !== nextFilterKey) {
-    setFilterKey(nextFilterKey);
+  // ریست صفحه با تغییر فیلتر
+  React.useEffect(() => {
     setPage(1);
-    setRow(0);
-  }
+  }, [debounced, sortBy, onlyDebtors, activeTab, supplierPayFilter]);
 
-  const list = useQuery({
-    queryKey: ["customers", debounced, sortBy, categoryId, onlyDebtors, page],
+  // دسته‌بندی‌های مشتریان
+  const categoriesQ = useQuery({
+    queryKey: ["customer-categories", "active"],
+    queryFn: getActiveCustomerCategories,
+  });
+
+  // ۱. کوئری مشتریان (همه مشتریان فعال)
+  const customersListQ = useQuery({
+    queryKey: ["customers", debounced, sortBy, onlyDebtors, page],
     queryFn: () =>
       searchCustomersPaged({
         q: debounced,
         page,
         pageSize: PAGE_SIZE,
         sortBy,
-        categoryId: categoryId || undefined,
         onlyDebtors: onlyDebtors || undefined,
       }),
-    placeholderData: (prev) => prev,
   });
 
-  const rows = list.data?.data ?? [];
-  const meta = list.data?.meta;
+  // ۳. کوئری تأمین‌کنندگان
+  const suppliersQ = useQuery({
+    queryKey: ["suppliers"],
+    queryFn: getSuppliers,
+  });
 
-  /** ردیفِ فعال همیشه باید دیده شود — فهرست ۵۰تایی است و کیبورد اسکرول نمی‌کند. */
-  React.useEffect(() => {
-    document.querySelector('[data-active-row="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [row, rows.length]);
+  // تفکیک مشتریان عادی و مشتریان عمده
+  const rawCustomers = customersListQ.data?.data ?? [];
+  const meta = customersListQ.data?.meta;
 
-  const categoryName = categories.data?.find((c) => c.id === categoryId)?.name;
-  const activeFilters: ActiveFilter[] = [
-    ...(debounced ? [{ key: "q", label: `جست‌وجو: ${debounced}`, onRemove: () => setQ("") }] : []),
-    ...(categoryId
-      ? [{ key: "cat", label: `دسته: ${categoryName ?? "…"}`, onRemove: () => setCategoryId("") }]
-      : []),
-    ...(onlyDebtors
-      ? [{ key: "debt", label: "فقط بدهکاران", onRemove: () => setOnlyDebtors(false) }]
-      : []),
-  ];
+  const isWholesaleCustomer = (c: Customer) => {
+    const catName = c.category?.name || "";
+    return (
+      catName.includes("عمده") ||
+      catName.includes("همکار") ||
+      catName.includes("VIP") ||
+      catName.includes("سازندگان") ||
+      (c.creditLimit && c.creditLimit >= 500000000)
+    );
+  };
 
-  const open = (c: Customer | undefined) => {
-    if (c) router.push(`/admin/customers/${c.id}`);
+  const retailCustomers = React.useMemo(() => {
+    return rawCustomers.filter((c) => !isWholesaleCustomer(c));
+  }, [rawCustomers]);
+
+  const wholesaleCustomers = React.useMemo(() => {
+    return rawCustomers.filter((c) => isWholesaleCustomer(c));
+  }, [rawCustomers]);
+
+  // تأمین‌کنندگان فیلترشده
+  const filteredSuppliers = React.useMemo(() => {
+    let list = suppliersQ.data ?? [];
+    if (debounced) {
+      const lower = debounced.toLowerCase();
+      list = list.filter(
+        (s) =>
+          s.name.toLowerCase().includes(lower) ||
+          s.contactName?.toLowerCase().includes(lower) ||
+          s.phone?.includes(debounced)
+      );
+    }
+    if (supplierPayFilter !== "ALL") {
+      list = list.filter((s) => s.preferredPayMethod === supplierPayFilter);
+    }
+    return list;
+  }, [suppliersQ.data, debounced, supplierPayFilter]);
+
+  // آمار کارت‌های بالای صفحه (Odoo Smart KPI Cards)
+  const stats = React.useMemo(() => {
+    const totalCustomersCount = meta?.total ?? rawCustomers.length;
+    const totalRetailDebt = retailCustomers.reduce((acc, c) => acc + (c.summary?.totalDue || 0), 0);
+    const totalWholesaleCredit = wholesaleCustomers.reduce((acc, c) => acc + (c.creditLimit || 0), 0);
+    const totalSuppliersCount = (suppliersQ.data ?? []).length;
+
+    return {
+      retailCount: retailCustomers.length,
+      retailDebt: totalRetailDebt,
+      wholesaleCount: wholesaleCustomers.length,
+      wholesaleCredit: totalWholesaleCredit,
+      suppliersCount: totalSuppliersCount,
+    };
+  }, [rawCustomers, retailCustomers, wholesaleCustomers, suppliersQ.data, meta]);
+
+  // میوتیشن‌های تغییر وضعیت
+  const doDeactivateCustomer = useMutation({
+    mutationFn: (id: string) => deactivateCustomer(id),
+    onSuccess: (c) => {
+      toast.success(`مشتری «${c.fullName}» غیرفعال شد.`);
+      setDeactivatingCustomer(null);
+      qc.invalidateQueries({ queryKey: ["customers"] });
+    },
+    onError: (e) =>
+      toast.error(e instanceof ApiException ? e.message : "خطا در غیرفعال‌سازی"),
+  });
+
+  const openNewPartyDialog = (type: PartyType) => {
+    setCreateInitialType(type);
+    setShowCreate(true);
+  };
+
+  // خروجی اکسل/CSV ساده
+  const handleExportCsv = () => {
+    let csvContent = "data:text/csv;charset=utf-8,\uFEFF";
+    if (activeTab === "RETAIL" || activeTab === "WHOLESALE") {
+      const list = activeTab === "RETAIL" ? retailCustomers : wholesaleCustomers;
+      csvContent += "شناسه,نام کامل,تلفن,دسته,بدهی ریال,سقف اعتبار ریال\n";
+      list.forEach((c) => {
+        const ph = c.phones?.[0]?.phone ?? "";
+        csvContent += `"${c.id}","${c.fullName}","${ph}","${c.category?.name || ""}","${c.summary?.totalDue || 0}","${c.creditLimit || 0}"\n`;
+      });
+    } else {
+      csvContent += "شناسه,نام تأمین‌کننده,رابط,تلفن,مهلت پرداخت روز,روش تسویه\n";
+      filteredSuppliers.forEach((s) => {
+        csvContent += `"${s.id}","${s.name}","${s.contactName || ""}","${s.phone || ""}","${s.creditDays || 0}","${s.preferredPayMethod || ""}"\n`;
+      });
+    }
+
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", `kardo-${activeTab.toLowerCase()}-contacts.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast.success("فایل خروجی اکسل با موفقیت دانلود شد.");
   };
 
   return (
-    <div
-      // tabIndex تا اگر کاربر جایی بیرون از کادرِ جست‌وجو کلیک کرد، کلیدها
-      // همچنان به این هندلر برسند.
-      tabIndex={-1}
-      className="flex h-[calc(100vh-2.5rem)] flex-col outline-none"
-      onKeyDown={(e) => {
-        if (deactivating || showCreate) return;
-
-        switch (e.key) {
-          case "ArrowDown":
-            e.preventDefault();
-            setRow((r) => Math.min(r + 1, Math.max(rows.length - 1, 0)));
-            return;
-          case "ArrowUp":
-            e.preventDefault();
-            setRow((r) => Math.max(r - 1, 0));
-            return;
-          case "PageDown":
-            e.preventDefault();
-            setRow((r) => Math.min(r + 12, Math.max(rows.length - 1, 0)));
-            return;
-          case "PageUp":
-            e.preventDefault();
-            setRow((r) => Math.max(r - 12, 0));
-            return;
-          case "Enter":
-            e.preventDefault();
-            open(rows[row]);
-            return;
-          case "Insert":
-            e.preventDefault();
-            setShowCreate(true);
-            return;
-          case "Escape":
-            e.preventDefault();
-            // Esc جست‌وجو را پاک می‌کند؛ دوباره Esc کاری ندارد چون صفحه‌ی اصلی است.
-            setQ("");
-            searchRef.current?.focus();
-            return;
-        }
-
-        // Delete فقط با نقشِ مدیر، و همیشه با تأیید — soft delete است ولی
-        // برگرداندنش دستِ کاربر نیست.
-        if (e.key === "Delete" && canManage && rows[row]) {
-          e.preventDefault();
-          setDeactivating(rows[row]);
-        }
-      }}
-    >
-      {/* یک سطر: جست‌وجو + فیلترها. بدون سرصفحه و بدون کارت. */}
-      <div className="shrink-0 space-y-2 border-b px-3 py-2">
-        <ListToolbar
-          actions={
-            <>
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {meta ? `${toFa(meta.total)} مشتری` : ""}
-              </span>
-              <Button size="sm" onClick={() => setShowCreate(true)}>
-                <Plus className="size-4" />
-                مشتری جدید
-                <kbd className="rounded bg-primary-foreground/20 px-1 font-sans text-[10px]">Ins</kbd>
-              </Button>
-            </>
-          }
-        >
-          <div className="relative min-w-56 flex-1">
-            <Search className="absolute end-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              ref={searchRef}
-              autoFocus
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="نام یا شماره تماس…"
-              className="h-8 pe-9 text-sm"
-            />
+    <div className="flex min-h-screen flex-col bg-background outline-none pb-12" dir="rtl">
+      {/* ═════════════════════════ ۱. سرصفحه مدرن و اکشن‌بار خلوت ═════════════════════════ */}
+      <div className="border-b bg-card px-4 py-3 sm:px-6 shadow-2xs">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-0.5">
+            <h1 className="text-lg font-black text-foreground flex items-center gap-2">
+              <Users className="size-5 text-primary" />
+              مرکز مدیریت اشخاص و طرف‌های تجاری (Contacts Hub)
+            </h1>
+            <p className="text-xs text-muted-foreground">
+              مدیریت یکپارچه مشتریان، خریداران عمده و تأمین‌کنندگان متریال کاردو
+            </p>
           </div>
 
-          <select
-            value={categoryId}
-            onChange={(e) => setCategoryId(e.target.value)}
-            aria-label="فیلتر دسته"
-            className="h-8 rounded-md border bg-background px-2 text-sm"
-          >
-            <option value="">همه دسته‌ها</option>
-            {(categories.data ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            {/* سوییچ نمایش کارتی Odoo و جدولی ERPNext */}
+            <div className="flex items-center rounded-lg border bg-muted/40 p-0.5">
+              <button
+                type="button"
+                onClick={() => handleViewModeChange("KANBAN")}
+                title="نمای کارتی کانبان (Odoo Style)"
+                className={cn(
+                  "flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md transition-all",
+                  viewMode === "KANBAN"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <LayoutGrid className="size-3.5" />
+                <span className="hidden md:inline">کارتی (کانبان)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleViewModeChange("TABLE")}
+                title="نمای جدولی فشرده (ERPNext Style)"
+                className={cn(
+                  "flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-md transition-all",
+                  viewMode === "TABLE"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <TableIcon className="size-3.5" />
+                <span className="hidden md:inline">جدولی</span>
+              </button>
+            </div>
 
-          <button
-            type="button"
-            aria-pressed={onlyDebtors}
-            onClick={() => setOnlyDebtors((v) => !v)}
-            className={`h-8 rounded-md border px-3 text-sm font-medium ${
-              onlyDebtors ? "border-warning bg-warning/10 text-warning" : "bg-background"
-            }`}
-          >
-            فقط بدهکاران
-          </button>
+            {/* دکمه خروجی اکسل */}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportCsv}
+              className="text-xs font-semibold gap-1.5 h-8"
+              title="دریافت خروجی اکسل / CSV"
+            >
+              <Download className="size-3.5 text-muted-foreground" />
+              <span className="hidden sm:inline">اکسپورت</span>
+            </Button>
 
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as CustomerSort)}
-            aria-label="مرتب‌سازی"
-            className="h-8 rounded-md border bg-background px-2 text-sm"
-          >
-            {SORTS.map((s) => (
-              <option key={s.key} value={s.key}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </ListToolbar>
+            {/* تازه‌سازی داده‌ها */}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                customersListQ.refetch();
+                suppliersQ.refetch();
+                toast.success("اطلاعات طرف‌های حساب بروزرسانی شد.");
+              }}
+              className="size-8 p-0"
+              title="بروزرسانی داده‌ها"
+            >
+              <RefreshCw className="size-3.5" />
+            </Button>
 
-        <ActiveFilters
-          filters={activeFilters}
-          onClearAll={() => {
-            setQ("");
-            setCategoryId("");
-            setOnlyDebtors(false);
-          }}
-        />
+            {/* دکمه برجسته ایجاد جدید با منوی انتخابی ۴گانه */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 h-8 shadow-xs">
+                  <Plus className="size-4" />
+                  <span>ثبت طرف‌حساب جدید</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onClick={() => openNewPartyDialog("RETAIL")} className="text-xs font-medium gap-2 cursor-pointer">
+                  <User className="size-4 text-primary" />
+                  <span>ثبت مشتری جدید (خرد)</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => openNewPartyDialog("WHOLESALE")} className="text-xs font-medium gap-2 cursor-pointer">
+                  <Building2 className="size-4 text-sky-600" />
+                  <span>ثبت مشتری عمده / همکار</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => openNewPartyDialog("SUPPLIER")} className="text-xs font-medium gap-2 cursor-pointer">
+                  <Truck className="size-4 text-amber-600" />
+                  <span>ثبت تأمین‌کننده متریال</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        {/* ═════════════════════════ ۲. کارت‌های آماری سرآمد هوشمند (Odoo Smart Stats) ═════════════════════════ */}
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 pt-3.5">
+          {/* کارت ۱: مشتریان عادی */}
+          <div
+            onClick={() => setActiveTab("RETAIL")}
+            className={cn(
+              "flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer select-none",
+              activeTab === "RETAIL"
+                ? "bg-blue-50/90 dark:bg-blue-950/40 border-blue-500 ring-2 ring-blue-400/60 shadow-sm"
+                : "bg-card hover:bg-blue-50/30 dark:hover:bg-blue-950/20 border-border/70 hover:border-blue-300"
+            )}
+          >
+            <div className="size-9 rounded-lg bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <User className="size-4.5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-blue-900 dark:text-blue-200">۱. مشتریان عادی</span>
+                <span className={cn(
+                  "text-xs font-black tabular-nums px-1.5 py-0.2 rounded-full",
+                  activeTab === "RETAIL" ? "bg-blue-600 text-white" : "bg-muted text-foreground"
+                )}>
+                  {toFa(stats.retailCount)}
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground truncate pt-0.5">
+                مانده بدهی: <span className="font-bold text-foreground">{toFa(money(stats.retailDebt))} ت</span>
+              </p>
+            </div>
+          </div>
+
+          {/* کارت ۲: مشتریان عمده */}
+          <div
+            onClick={() => setActiveTab("WHOLESALE")}
+            className={cn(
+              "flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer select-none",
+              activeTab === "WHOLESALE"
+                ? "bg-sky-50/90 dark:bg-sky-950/40 border-sky-500 ring-2 ring-sky-400/60 shadow-sm"
+                : "bg-card hover:bg-sky-50/30 dark:hover:bg-sky-950/20 border-border/70 hover:border-sky-300"
+            )}
+          >
+            <div className="size-9 rounded-lg bg-sky-100 dark:bg-sky-900/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <Building2 className="size-4.5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-sky-900 dark:text-sky-200">۲. مشتریان عمده و همکاران</span>
+                <span className={cn(
+                  "text-xs font-black tabular-nums px-1.5 py-0.2 rounded-full",
+                  activeTab === "WHOLESALE" ? "bg-sky-600 text-white" : "bg-muted text-foreground"
+                )}>
+                  {toFa(stats.wholesaleCount)}
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground truncate pt-0.5">
+                اعتبار همکار: <span className="font-bold text-sky-700 dark:text-sky-400">{toFa(money(stats.wholesaleCredit / 10))} ت</span>
+              </p>
+            </div>
+          </div>
+
+          {/* کارت ۴: تأمین‌کنندگان */}
+          <div
+            onClick={() => setActiveTab("SUPPLIER")}
+            className={cn(
+              "flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer select-none",
+              activeTab === "SUPPLIER"
+                ? "bg-amber-50/90 dark:bg-amber-950/40 border-amber-500 ring-2 ring-amber-400/60 shadow-sm"
+                : "bg-card hover:bg-amber-50/30 dark:hover:bg-amber-950/20 border-border/70 hover:border-amber-300"
+            )}
+          >
+            <div className="size-9 rounded-lg bg-amber-100 dark:bg-amber-900/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Truck className="size-4.5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200">۳. تأمین‌کنندگان متریال</span>
+                <span className={cn(
+                  "text-xs font-black tabular-nums px-1.5 py-0.2 rounded-full",
+                  activeTab === "SUPPLIER" ? "bg-amber-600 text-white" : "bg-muted text-foreground"
+                )}>
+                  {toFa(stats.suppliersCount)}
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground truncate pt-0.5">
+                تأمین چوب و یراق: <span className="font-bold text-amber-700 dark:text-amber-400">طرف‌حساب رسمی</span>
+              </p>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col">
-        {list.isError ? (
-          <ErrorState className="m-3" onRetry={() => list.refetch()} />
-        ) : !rows.length ? (
-          list.isFetching ? (
-            <LoadingState label="در حال جست‌وجوی مشتریان..." />
-          ) : (
-            <EmptyState
-              className="m-3"
-              title="مشتری‌ای پیدا نشد"
-              description={
-                activeFilters.length
-                  ? "فیلترها یا عبارت جست‌وجو را تغییر دهید."
-                  : "با کلید Insert اولین مشتری را ثبت کنید."
-              }
-            />
-          )
-        ) : (
-          <Table containerClassName="min-h-0 flex-1 overflow-y-auto">
-            <TableHeader sticky>
-              <TableRow>
-                <TableHead className="w-14">ردیف</TableHead>
-                <TableHead>نام</TableHead>
-                <TableHead className="w-40 text-end">شماره</TableHead>
-                <TableHead className="w-36">دسته</TableHead>
-                <TableHead className={`${NUM} w-44`}>بدهی / تراز (تومان)</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((c, i) => {
-                const phone =
-                  c.phones?.find((p) => p.isPrimary)?.phone ??
-                  c.phones?.[0]?.phone ??
-                  null;
-                return (
-                <TableRow
-                  key={c.id}
-                  data-active-row={i === row}
-                  className="cursor-pointer"
-                  onMouseEnter={() => setRow(i)}
-                  onClick={() => open(c)}
+      {/* ═════════════════════════ ۳. نوار ابزار فیلتر و جستجو ═════════════════════════ */}
+      <div className="border-b bg-card/60 px-4 py-2 sm:px-6">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-muted-foreground">بخش فعال:</span>
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-xs font-bold",
+                activeTab === "RETAIL" && "border-blue-500/40 text-blue-700 dark:text-blue-300 bg-blue-50/50 dark:bg-blue-950/30",
+                activeTab === "WHOLESALE" && "border-sky-500/40 text-sky-700 dark:text-sky-300 bg-sky-50/50 dark:bg-sky-950/30",
+                activeTab === "SUPPLIER" && "border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-950/30"
+              )}
+            >
+              {activeTab === "RETAIL" && `مشتریان عادی (${toFa(retailCustomers.length)})`}
+              {activeTab === "WHOLESALE" && `مشتریان عمده و همکاران (${toFa(wholesaleCustomers.length)})`}
+              {activeTab === "SUPPLIER" && `تأمین‌کنندگان (${toFa(filteredSuppliers.length)})`}
+            </Badge>
+          </div>
+
+          {/* ابزارهای فیلتر و جستجو */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative min-w-48 sm:min-w-64 flex-1">
+              <Search className="absolute end-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="جستجو در نام، شماره تماس، کد ملی یا سمت..."
+                className="h-8 pe-8 text-xs bg-background"
+              />
+            </div>
+
+            {/* فیلترهای اختصاصی بر اساس تب */}
+            {(activeTab === "RETAIL" || activeTab === "WHOLESALE") && (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={onlyDebtors}
+                  onClick={() => setOnlyDebtors((v) => !v)}
+                  className={cn(
+                    "h-8 px-2.5 rounded-md border text-xs font-medium transition-all whitespace-nowrap",
+                    onlyDebtors
+                      ? "border-amber-500 bg-amber-50 text-amber-700 dark:bg-amber-950/40"
+                      : "bg-background text-muted-foreground hover:text-foreground"
+                  )}
                 >
-                  <TableCell className="tabular-nums text-muted-foreground">
-                    {toFa((page - 1) * PAGE_SIZE + i + 1)}
-                  </TableCell>
-                  <TableCell className="whitespace-normal font-semibold">{c.fullName}</TableCell>
-                  {/* تلفن: LTR برای ترتیب ارقام، text-end تا زیر هدرِ RTL بنشیند. */}
-                  <TableCell dir="ltr" className="text-end tabular-nums text-muted-foreground">
-                    {phone ? toFa(phone) : "—"}
-                  </TableCell>
-                  <TableCell>
-                    {c.category ? <CustomerCategoryBadge category={c.category} /> : "—"}
-                  </TableCell>
-                  <TableCell
-                    className={`${NUM} font-bold ${
-                      c.summary?.totalDue
-                        ? balanceTextClass(c.summary.totalDue)
-                        : "text-muted-foreground"
-                    }`}
-                  >
-                    {c.summary?.totalDue ? (
-                      <span className="inline-flex items-center justify-end gap-1">
-                        {/* منفی فقط عدد بود (علامتِ انگلیسی جلوی ارقام فارسی) — حالا
-                            برچسبِ جهت دارد و عدد همیشه مثبت نمایش داده می‌شود. */}
-                        {c.summary.totalDue < 0 && (
-                          <span className="text-[10px] font-semibold text-emerald-600">
-                            بستانکار
-                          </span>
+                  فقط بدهکاران
+                </button>
+
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as CustomerSort)}
+                  className="h-8 rounded-md border bg-background px-2 text-xs font-medium text-foreground"
+                >
+                  {SORTS.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+
+            {activeTab === "SUPPLIER" && (
+              <select
+                value={supplierPayFilter}
+                onChange={(e) => setSupplierPayFilter(e.target.value)}
+                className="h-8 rounded-md border bg-background px-2 text-xs font-medium text-foreground"
+              >
+                <option value="ALL">همه روش‌های تسویه</option>
+                <option value="CHEQUE">تسویه چکی</option>
+                <option value="CASH">تسویه نقدی</option>
+                <option value="BANK_TRANSFER">حواله بانکی</option>
+              </select>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ═════════════════════════ ۴. بدنه محتوای تب‌ها (کانبان یا جدول) ═════════════════════════ */}
+      <div className="flex-1 p-4 sm:p-6 max-w-7xl mx-auto w-full">
+        {/* ۱. تب مشتریان عادی */}
+        {activeTab === "RETAIL" && (
+          <div className="space-y-4">
+            {retailCustomers.length === 0 ? (
+              <EmptyState
+                title="مشتری عادی یافت نشد"
+                description="عبارت جستجو را تغییر دهید یا با کلیک بر روی دکمه ثبت طرف‌حساب، مشتری جدید اضافه کنید."
+                action={
+                  <Button size="sm" onClick={() => openNewPartyDialog("RETAIL")} className="text-xs font-bold gap-1.5">
+                    <Plus className="size-3.5" />
+                    ثبت مشتری عادی جدید
+                  </Button>
+                }
+              />
+            ) : viewMode === "KANBAN" ? (
+              /* نمای کانبان کارتی (Odoo Style) */
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {retailCustomers.map((c) => {
+                  const phone = c.phones?.[0]?.phone;
+                  const due = c.summary?.totalDue || 0;
+                  return (
+                    <div
+                      key={c.id}
+                      className="group relative rounded-xl border border-border/70 bg-card p-3.5 transition-all hover:border-primary/40 hover:shadow-xs flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <div className="size-9 rounded-full bg-primary/10 text-primary font-black text-xs flex items-center justify-center shrink-0 ring-1 ring-primary/20">
+                              {c.fullName.charAt(0)}
+                            </div>
+                            <div>
+                              <h3
+                                onClick={() => setDossierCustomer(c)}
+                                className="text-xs font-bold text-foreground hover:text-primary transition-colors cursor-pointer"
+                              >
+                                {c.fullName}
+                              </h3>
+                              <p className="text-[11px] text-muted-foreground flex items-center gap-1 mt-0.5">
+                                <Phone className="size-2.5" />
+                                <span dir="ltr">{phone ? toFa(phone) : "بدون شماره"}</span>
+                              </p>
+                            </div>
+                          </div>
+
+                          {c.category ? (
+                            <CustomerCategoryBadge category={c.category} />
+                          ) : (
+                            <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded">
+                              عادی
+                            </span>
+                          )}
+                        </div>
+
+                        {c.address && (
+                          <p className="text-[11px] text-muted-foreground/80 truncate mt-2 flex items-center gap-1">
+                            <MapPin className="size-3 shrink-0 text-muted-foreground/60" />
+                            <span>{c.address}</span>
+                          </p>
                         )}
-                        {money(Math.abs(c.summary.totalDue))}
-                      </span>
-                    ) : (
-                      "۰"
-                    )}
-                  </TableCell>
-                </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                      </div>
+
+                      <div className="mt-3 pt-2.5 border-t flex items-center justify-between text-xs">
+                        <div>
+                          <span className="text-[10px] text-muted-foreground block">مانده بدهی:</span>
+                          <span className={cn("font-bold text-xs", due > 0 ? "text-amber-600" : "text-foreground")}>
+                            {toFa(money(due))} ت
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDossierCustomer(c)}
+                            className="h-7 px-2 text-[11px] font-bold text-primary hover:bg-primary/10 gap-1"
+                          >
+                            <ExternalLink className="size-3" />
+                            پرونده ۳۶۰°
+                          </Button>
+
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon" className="size-7">
+                                <MoreVertical className="size-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem onClick={() => setDossierCustomer(c)} className="text-xs">
+                                مشاهده فاکتورها و سوابق
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  if (phone) window.open(`tel:${phone}`);
+                                  else toast.error("شماره‌ای ثبت نشده است.");
+                                }}
+                                className="text-xs"
+                              >
+                                تماس تلفنی مستقیم
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                onClick={() => setDeactivatingCustomer(c)}
+                                className="text-xs text-destructive focus:text-destructive"
+                              >
+                                غیرفعال‌سازی مشتری
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              /* نمای جدولی (ERPNext Table View) */
+              <div className="rounded-xl border bg-card overflow-hidden shadow-2xs">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-12 text-center">ردیف</TableHead>
+                      <TableHead>نام مشتری</TableHead>
+                      <TableHead>تلفن همراه</TableHead>
+                      <TableHead>دسته‌بندی</TableHead>
+                      <TableHead>سقف اعتبار</TableHead>
+                      <TableHead className="text-end">مانده بدهی (تومان)</TableHead>
+                      <TableHead className="w-28 text-center">عملیات</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {retailCustomers.map((c, idx) => (
+                      <TableRow key={c.id} className="hover:bg-muted/40">
+                        <TableCell className="text-center tabular-nums text-xs text-muted-foreground">
+                          {toFa(idx + 1)}
+                        </TableCell>
+                        <TableCell className="font-bold text-xs text-foreground">
+                          <button
+                            type="button"
+                            onClick={() => setDossierCustomer(c)}
+                            className="hover:text-primary transition-colors text-right"
+                          >
+                            {c.fullName}
+                          </button>
+                        </TableCell>
+                        <TableCell dir="ltr" className="text-xs text-muted-foreground font-mono">
+                          {c.phones?.[0]?.phone ? toFa(c.phones[0].phone) : "—"}
+                        </TableCell>
+                        <TableCell>
+                          {c.category ? <CustomerCategoryBadge category={c.category} /> : "—"}
+                        </TableCell>
+                        <TableCell className="text-xs tabular-nums text-muted-foreground">
+                          {c.creditLimit ? `${toFa(money(c.creditLimit / 10))} ت` : "بدون سقف"}
+                        </TableCell>
+                        <TableCell className={cn("text-end font-bold text-xs tabular-nums", balanceTextClass(c.summary?.totalDue || 0))}>
+                          {toFa(money(c.summary?.totalDue || 0))}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDossierCustomer(c)}
+                            className="h-7 text-xs font-semibold text-primary"
+                          >
+                            پرونده
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ۲. تب مشتریان عمده و همکاران */}
+        {activeTab === "WHOLESALE" && (
+          <div className="space-y-4">
+            {wholesaleCustomers.length === 0 ? (
+              <EmptyState
+                title="مشتری عمده‌ای یافت نشد"
+                description="مشتریان عمده شامل شرکت‌ها، دفاتر دکوراسیون و معماران همکار هستند."
+                action={
+                  <Button
+                    size="sm"
+                    onClick={() => openNewPartyDialog("WHOLESALE")}
+                    className="bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs gap-1.5"
+                  >
+                    <Plus className="size-3.5" />
+                    ثبت مشتری عمده / همکار جدید
+                  </Button>
+                }
+              />
+            ) : viewMode === "KANBAN" ? (
+              /* نمای کانبان مشتریان عمده */
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {wholesaleCustomers.map((c) => {
+                  const phone = c.phones?.[0]?.phone;
+                  return (
+                    <div
+                      key={c.id}
+                      className="group relative rounded-xl border border-sky-200/80 dark:border-sky-800/80 bg-card p-3.5 transition-all hover:border-sky-400 hover:shadow-xs flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <div className="size-9 rounded-lg bg-sky-100 dark:bg-sky-900/40 text-sky-600 font-black text-xs flex items-center justify-center shrink-0 ring-1 ring-sky-300">
+                              <Building2 className="size-4" />
+                            </div>
+                            <div>
+                              <h3
+                                onClick={() => setDossierCustomer(c)}
+                                className="text-xs font-black text-foreground hover:text-sky-600 transition-colors cursor-pointer"
+                              >
+                                {c.fullName}
+                              </h3>
+                              <p className="text-[11px] text-muted-foreground flex items-center gap-1 mt-0.5">
+                                <Phone className="size-2.5" />
+                                <span dir="ltr">{phone ? toFa(phone) : "بدون تماس"}</span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-300 text-[10px]">
+                            همکار تجاری
+                          </Badge>
+                        </div>
+
+                        <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[11px] bg-sky-50/50 dark:bg-sky-950/20 p-2 rounded-lg border border-sky-100 dark:border-sky-900/40">
+                          <div>
+                            <span className="text-muted-foreground block text-[10px]">سقف اعتبار:</span>
+                            <span className="font-bold text-sky-700 dark:text-sky-300">
+                              {c.creditLimit ? `${toFa(money(c.creditLimit / 10))} ت` : "نامحدود"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground block text-[10px]">مهلت چک:</span>
+                            <span className="font-bold text-foreground">
+                              {c.creditDays ? `${toFa(c.creditDays)} روز` : "نقدی"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 pt-2.5 border-t flex items-center justify-between text-xs">
+                        <div>
+                          <span className="text-[10px] text-muted-foreground block">بدهی حساب‌باز:</span>
+                          <span className="font-bold text-xs text-foreground">
+                            {toFa(money(c.summary?.totalDue || 0))} ت
+                          </span>
+                        </div>
+
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setDossierCustomer(c)}
+                          className="h-7 px-2.5 text-xs font-bold text-sky-600 hover:bg-sky-50 gap-1"
+                        >
+                          <ExternalLink className="size-3" />
+                          پرونده و قراردادها
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              /* جدول عمده */
+              <div className="rounded-xl border bg-card overflow-hidden shadow-2xs">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-12 text-center">ردیف</TableHead>
+                      <TableHead>نام شرکت / کارفرما</TableHead>
+                      <TableHead>شماره تماس</TableHead>
+                      <TableHead>سقف اعتبار همکار</TableHead>
+                      <TableHead>مهلت پرداخت</TableHead>
+                      <TableHead className="text-end">مانده بدهی (تومان)</TableHead>
+                      <TableHead className="w-28 text-center">عملیات</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {wholesaleCustomers.map((c, idx) => (
+                      <TableRow key={c.id} className="hover:bg-muted/40">
+                        <TableCell className="text-center tabular-nums text-xs text-muted-foreground">
+                          {toFa(idx + 1)}
+                        </TableCell>
+                        <TableCell className="font-bold text-xs text-foreground">
+                          <button
+                            type="button"
+                            onClick={() => setDossierCustomer(c)}
+                            className="hover:text-sky-600 transition-colors text-right"
+                          >
+                            {c.fullName}
+                          </button>
+                        </TableCell>
+                        <TableCell dir="ltr" className="text-xs text-muted-foreground font-mono">
+                          {c.phones?.[0]?.phone ? toFa(c.phones[0].phone) : "—"}
+                        </TableCell>
+                        <TableCell className="text-xs font-bold text-sky-700">
+                          {c.creditLimit ? `${toFa(money(c.creditLimit / 10))} ت` : "—"}
+                        </TableCell>
+                        <TableCell className="text-xs tabular-nums text-muted-foreground">
+                          {c.creditDays ? `${toFa(c.creditDays)} روز` : "نقدی"}
+                        </TableCell>
+                        <TableCell className={cn("text-end font-bold text-xs tabular-nums", balanceTextClass(c.summary?.totalDue || 0))}>
+                          {toFa(money(c.summary?.totalDue || 0))}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDossierCustomer(c)}
+                            className="h-7 text-xs font-semibold text-sky-600"
+                          >
+                            پرونده
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ۴. تب تأمین‌کنندگان */}
+        {activeTab === "SUPPLIER" && (
+          <div className="space-y-4">
+            {filteredSuppliers.length === 0 ? (
+              <EmptyState
+                title="تأمین‌کننده‌ای یافت نشد"
+                description="تأمین‌کنندگان چوب، ورق، روکش، چسب و یراق‌آلات را از دکمه ثبت طرف‌حساب جدید اضافه کنید."
+                action={
+                  <Button
+                    size="sm"
+                    onClick={() => openNewPartyDialog("SUPPLIER")}
+                    className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs gap-1.5"
+                  >
+                    <Plus className="size-3.5" />
+                    ثبت تأمین‌کننده جدید
+                  </Button>
+                }
+              />
+            ) : viewMode === "KANBAN" ? (
+              /* کارت‌های تأمین‌کنندگان */
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {filteredSuppliers.map((s) => (
+                  <div
+                    key={s.id}
+                    className="group relative rounded-xl border border-amber-200/80 dark:border-amber-800/80 bg-card p-3.5 transition-all hover:border-amber-400 hover:shadow-xs flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="size-9 rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-700 font-black text-xs flex items-center justify-center shrink-0 ring-1 ring-amber-300">
+                            <Truck className="size-4" />
+                          </div>
+                          <div>
+                            <h3 className="text-xs font-black text-foreground">
+                              {s.name}
+                            </h3>
+                            <p className="text-[11px] text-muted-foreground mt-0.5">
+                              رابط: <span className="font-semibold text-foreground">{s.contactName || "—"}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-300 text-[10px]">
+                          {s.preferredPayMethod
+                            ? SUPPLIER_PAY_METHOD_LABELS[s.preferredPayMethod]
+                            : "تسویه عادی"}
+                        </Badge>
+                      </div>
+
+                      <div className="mt-2.5 space-y-1 text-[11px] bg-amber-50/40 dark:bg-amber-950/20 p-2 rounded-lg">
+                        <div className="flex items-center justify-between">
+                          <span className="text-muted-foreground">شماره تماس:</span>
+                          <span dir="ltr" className="font-mono text-foreground font-semibold">
+                            {s.phone ? toFa(s.phone) : "—"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-muted-foreground">مهلت پرداخت:</span>
+                          <span className="font-bold text-amber-800 dark:text-amber-300">
+                            {s.creditDays ? `${toFa(s.creditDays)} روز` : "نقدی"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 pt-2.5 border-t flex items-center justify-between">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEditingSupplier(s)}
+                        className="h-7 px-2.5 text-xs font-bold text-amber-700 hover:bg-amber-50 gap-1"
+                      >
+                        <Wrench className="size-3" />
+                        ویرایش شرایط و حساب
+                      </Button>
+
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => router.push(`/admin/suppliers/${s.id}`)}
+                        className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        سوابق خرید
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              /* جدول تأمین‌کنندگان */
+              <div className="rounded-xl border bg-card overflow-hidden shadow-2xs">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-12 text-center">ردیف</TableHead>
+                      <TableHead>نام شرکت / تأمین‌کننده</TableHead>
+                      <TableHead>مسئول فروش</TableHead>
+                      <TableHead>شماره تماس</TableHead>
+                      <TableHead>مهلت پرداخت</TableHead>
+                      <TableHead>روش تسویه</TableHead>
+                      <TableHead className="w-28 text-center">عملیات</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredSuppliers.map((s, idx) => (
+                      <TableRow key={s.id} className="hover:bg-muted/40">
+                        <TableCell className="text-center tabular-nums text-xs text-muted-foreground">
+                          {toFa(idx + 1)}
+                        </TableCell>
+                        <TableCell className="font-bold text-xs text-foreground">
+                          {s.name}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {s.contactName || "—"}
+                        </TableCell>
+                        <TableCell dir="ltr" className="text-xs text-muted-foreground font-mono">
+                          {s.phone ? toFa(s.phone) : "—"}
+                        </TableCell>
+                        <TableCell className="text-xs tabular-nums font-bold text-amber-700">
+                          {s.creditDays ? `${toFa(s.creditDays)} روز` : "نقدی"}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {s.preferredPayMethod ? SUPPLIER_PAY_METHOD_LABELS[s.preferredPayMethod] : "عادی"}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setEditingSupplier(s)}
+                            className="h-7 text-xs font-semibold text-amber-700"
+                          >
+                            ویرایش
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-x-5 overflow-x-auto whitespace-nowrap border-t bg-muted/40 px-3 py-1 text-xs text-muted-foreground">
-        {(
-          [
-            ["↑↓", "حرکت"],
-            ["Enter", "پرونده‌ی مشتری"],
-            ["Insert", "مشتری جدید"],
-            ...(canManage ? [["Delete", "غیرفعال کردن"]] : []),
-            ["Esc", "پاک کردن جست‌وجو"],
-          ] as [string, string][]
-        ).map(([k, label]) => (
-          <span key={k} className="flex items-center gap-1.5">
-            <kbd className="rounded border bg-background px-1.5 py-0.5 font-sans text-[11px]">
-              {k}
-            </kbd>
-            {label}
-          </span>
-        ))}
+      {/* ═════════════════════════ ۵. دیالوگ‌های یکپارچه ═════════════════════════ */}
+      {/* ۱. دیالوگ ثبت طرف‌حساب جدید (۴گانه) */}
+      <UnifiedCreateDialog
+        open={showCreate}
+        initialType={createInitialType}
+        onOpenChange={setShowCreate}
+        onSuccess={() => {
+          customersListQ.refetch();
+          suppliersQ.refetch();
+        }}
+      />
 
-        {meta ? (
-          <span className="ms-auto">
-            <DataTablePagination
-              className="mt-0 [&_a]:h-7 [&_a]:min-w-7"
-              page={page}
-              totalPages={meta.pageCount}
-              onChange={setPage}
-            />
-          </span>
-        ) : null}
-      </div>
+      {/* ۲. پرونده ۳۶۰ درجه کارفرما */}
+      {dossierCustomer && (
+        <CustomerDossierDialog
+          customerId={dossierCustomer.id}
+          open={!!dossierCustomer}
+          onClose={() => setDossierCustomer(null)}
+        />
+      )}
 
-      <CreateCustomerDialog open={showCreate} onDone={() => setShowCreate(false)} />
+      {/* ۴. دیالوگ ویرایش تأمین‌کننده */}
+      <EditSupplierDialog
+        supplier={editingSupplier}
+        open={!!editingSupplier}
+        onOpenChange={(v) => !v && setEditingSupplier(null)}
+      />
 
+      {/* ۵. دیالوگ تأیید غیرفعال‌سازی مشتری */}
       <ConfirmDialog
-        open={!!deactivating}
+        open={!!deactivatingCustomer}
         title="غیرفعال کردن مشتری"
-        description={`«${deactivating?.fullName}» دیگر در فهرست‌ها نمی‌آید. سابقه‌ی فاکتورها و گردش حسابش پاک نمی‌شود.`}
+        description={`«${deactivatingCustomer?.fullName}» دیگر در فهرست‌ها نمی‌آید. سوابق سفارشات و گردش حساب او حفظ می‌شود.`}
         confirmText="غیرفعال کن"
         destructive
-        loading={doDeactivate.isPending}
-        onConfirm={() => deactivating && doDeactivate.mutate(deactivating.id)}
-        onOpenChange={(v) => !v && setDeactivating(null)}
+        loading={doDeactivateCustomer.isPending}
+        onConfirm={() => deactivatingCustomer && doDeactivateCustomer.mutate(deactivatingCustomer.id)}
+        onOpenChange={(v) => !v && setDeactivatingCustomer(null)}
       />
     </div>
   );

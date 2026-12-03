@@ -625,6 +625,15 @@ export class SalesController {
   }
 
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
+  @Get('customers/lookup')
+  lookupCustomer(
+    @Query('phone') phone?: string,
+    @Query('name') name?: string,
+  ) {
+    return this.customers.lookupIdentity(phone, name);
+  }
+
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
   @Get('customers/:id')
   getCustomer(@Param('id') id: string) {
     return this.customers.findOne(id);

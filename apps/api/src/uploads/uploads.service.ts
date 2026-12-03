@@ -264,6 +264,11 @@ export class UploadsService {
 
     const rel =
       variant === 'thumb' ? (asset.thumbnailPath ?? asset.path) : asset.path;
+    // فقط دارایی‌های عمومیِ /storage از این مسیر سرو می‌شوند. مدارک پرسنلی زیر
+    // /private/ هستند و نباید با دانستن assetId از این endpoint خوانده شوند.
+    if (!rel?.startsWith('/storage/')) {
+      throw new NotFoundException('عکس پیدا نشد');
+    }
     // Stored paths are "/storage/...". Map back to the on-disk absolute path.
     const absolute = join(process.cwd(), rel.replace(/^\//, ''));
     if (!existsSync(absolute))

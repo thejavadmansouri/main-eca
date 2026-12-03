@@ -112,6 +112,7 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
    * ردیفِ فعال زیر نشانگر کیبورد نوار را می‌سازد؛ F6 از همان‌جا دریافت باز می‌کند.
    */
   const [receiving, setReceiving] = React.useState<{
+    id: string; dueAmount: number;
     customerId: string;
     customerName: string;
     number: number;
@@ -222,6 +223,7 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
           if (inv?.customer) {
             setReceiptDone(false);
             setReceiving({
+              id: inv.id, dueAmount: inv.dueAmount,
               customerId: inv.customer.id,
               customerName: inv.customer.fullName ?? "",
               number: inv.number,
@@ -505,7 +507,8 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
             onClick={() => {
               setReceiptDone(false);
               setReceiving({
-                customerId: activeInv.customer!.id,
+              id: activeInv.id, dueAmount: activeInv.dueAmount,
+              customerId: activeInv.customer!.id,
                 customerName: activeInv.customer!.fullName ?? "",
                 number: activeInv.number,
               });
@@ -586,7 +589,7 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
         }
         destructive
         requireReason
-        reasonPlaceholder="دلیل ابطال (اجباری) — مثلاً: مشتری منصرف شد"
+        reasonPlaceholder="دلیل ابطال (اجباری) — مشتری منصرف شد"
         confirmText="بله، باطل کن"
         loading={doCancel.isPending}
         onConfirm={(reason) =>
@@ -621,6 +624,7 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
             ) : (
               <ReceiptForm
                 customerId={receiving.customerId}
+                invoice={receiving}
                 totalDue={Math.max(
                   0,
                   receiptDetail.data?.summary?.totalDue ?? 0,

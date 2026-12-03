@@ -1,0 +1,457 @@
+import { Type } from 'class-transformer';
+import {
+  ArrayUnique,
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsISO8601,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
+
+export class CreateAppointmentTypeDto {
+  @IsString()
+  @MinLength(2)
+  @MaxLength(40)
+  code: string;
+
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  title: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  durationMinutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  bufferBeforeMinutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  bufferAfterMinutes?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  color?: string;
+}
+
+export class UpdateAppointmentTypeDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  title?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  durationMinutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  bufferBeforeMinutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  bufferAfterMinutes?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  color?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class CreateAppointmentResourceDto {
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name: string;
+
+  @IsIn(['STAFF', 'ROOM', 'SHOWROOM', 'INSTALLER', 'OTHER'])
+  kind: string;
+
+  @IsOptional()
+  @IsUUID()
+  employeeId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  userId?: string;
+}
+
+export class UpdateAppointmentResourceDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name?: string;
+
+  @IsOptional()
+  @IsIn(['STAFF', 'ROOM', 'SHOWROOM', 'INSTALLER', 'OTHER'])
+  kind?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class AppointmentGuestInput {
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  phone?: string;
+
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+}
+
+export class CreateAppointmentDto {
+  @IsUUID()
+  typeId: string;
+
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title: string;
+
+  @IsOptional()
+  @IsUUID()
+  customerId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  crmLeadId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  productionOrderId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  responsibleUserId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  privateNote?: string;
+
+  @IsISO8601()
+  startTime: string;
+
+  @IsISO8601()
+  endTime: string;
+
+  @IsOptional()
+  @IsString()
+  timezone?: string;
+
+  @IsOptional()
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  participantUserIds?: string[];
+
+  @IsOptional()
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  participantEmployeeIds?: string[];
+
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => AppointmentGuestInput)
+  guests?: AppointmentGuestInput[];
+
+  @IsOptional()
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  resourceIds?: string[];
+
+  /** کانال‌های دعوت هنگام ثبت: SMS، EMAIL یا هر دو. */
+  @IsOptional()
+  @IsArray()
+  @IsEnum(['SMS', 'EMAIL'], { each: true })
+  inviteChannels?: string[];
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
+
+  /** شرکت‌کننده‌های داخلی به‌شکل آرایه‌ی { userId?, employeeId? } — قرارداد UI. */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ParticipantInput)
+  participants?: ParticipantInput[];
+
+  @IsOptional()
+  @IsIn(['SCHEDULED', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'NEEDS_ATTENTION'])
+  status?: string;
+
+  @IsOptional()
+  @IsIn(['INTERNAL', 'PUBLIC', 'GOOGLE'])
+  source?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reminderHoursBefore?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  sendConfirmation?: boolean;
+}
+
+export class ParticipantInput {
+  @IsOptional()
+  @IsUUID()
+  userId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  employeeId?: string;
+}
+
+export class UpdateAppointmentDto {
+  @IsOptional()
+  @IsUUID()
+  typeId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  privateNote?: string;
+
+  @IsOptional()
+  @IsUUID()
+  responsibleUserId?: string;
+
+  /** نسخه‌ی خوش‌بینانه — بدون آن به‌روزرسانی رد می‌شود تا بازنویسی خاموش نشود. */
+  @IsInt()
+  version: number;
+}
+
+export class RescheduleAppointmentDto {
+  @IsISO8601()
+  startTime: string;
+
+  @IsISO8601()
+  endTime: string;
+
+  @IsInt()
+  version: number;
+
+  @IsOptional()
+  @IsArray()
+  @IsEnum(['SMS', 'EMAIL'], { each: true })
+  notifyChannels?: string[];
+}
+
+export class CancelAppointmentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  @IsInt()
+  version: number;
+}
+
+export class OutcomeAppointmentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  outcome?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  noShow?: boolean;
+
+  @IsOptional()
+  @IsISO8601()
+  nextFollowUpAt?: string;
+
+  @IsOptional()
+  @IsUUID()
+  nextFollowUpOwnerId?: string;
+
+  @IsInt()
+  version: number;
+}
+
+export class SetGuestResponseDto {
+  @IsIn(['PENDING', 'ACCEPTED', 'DECLINED', 'TENTATIVE'])
+  response: string;
+}
+
+export class CreateReminderConfigDto {
+  @IsOptional()
+  @IsUUID()
+  typeId?: string;
+
+  @IsIn(['SMS', 'EMAIL'])
+  channel: string;
+
+  @IsOptional()
+  @IsString()
+  templateKey?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  hoursBefore?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateReminderConfigDto {
+  @IsOptional()
+  @IsString()
+  templateKey?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  hoursBefore?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateAppointmentSettingsDto {
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  defaultReminderHoursBefore?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  sameDayOnlyConfirmation?: boolean;
+
+  @IsOptional()
+  @IsString()
+  timezone?: string;
+
+  @IsOptional()
+  @IsString()
+  workingHoursStart?: string;
+
+  @IsOptional()
+  @IsString()
+  workingHoursEnd?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true })
+  workingDays?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  holidays?: string[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  bookingLeadMinutes?: number;
+}
+
+export class CreateBookingLinkDto {
+  @IsOptional()
+  @IsUUID()
+  appointmentId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  guestId?: string;
+
+  @IsIn(['BOOK', 'CONFIRM', 'CANCEL', 'RESCHEDULE'])
+  purpose: string;
+
+  @IsOptional()
+  @IsISO8601()
+  expiresAt?: string;
+}
+
+export class PublicRescheduleDto {
+  @IsISO8601()
+  startTime: string;
+
+  @IsOptional()
+  @IsISO8601()
+  endTime?: string;
+}
+
+export class PublicBookDto {
+  @IsISO8601()
+  startTime: string;
+
+  @IsOptional()
+  @IsISO8601()
+  endTime?: string;
+
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  phone?: string;
+
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class PublicGuestResponseDto {
+  @IsIn(['ACCEPTED', 'DECLINED', 'TENTATIVE'])
+  response: string;
+}

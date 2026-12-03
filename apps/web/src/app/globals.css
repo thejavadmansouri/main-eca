@@ -81,6 +81,19 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+
+  /*
+   * سایه‌های اپل — نرم، کم‌عمق و همیشه همراهِ یک خط مویی (0 0 0 0.5px).
+   * سایه‌ی تیره‌ی سنگین در HIG وجود ندارد؛ عمق از ترکیب «خط مویی + سایه‌ی
+   * بسیار ملایم» می‌آید. کلاس‌های shadow-xs/sm/md/lg در سراسر برنامه همین‌ها
+   * را می‌گیرند، پس هیچ صفحه‌ای لازم نیست بازنویسی شود.
+   */
+  --shadow-2xs: 0 1px 1px rgb(0 0 0 / 0.03);
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.04), 0 0 0 0.5px rgb(0 0 0 / 0.05);
+  --shadow-sm: 0 2px 6px rgb(0 0 0 / 0.05), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / 0.08), 0 0 0 0.5px rgb(0 0 0 / 0.07);
+  --shadow-lg: 0 24px 60px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.1);
 }
 
 :root {
@@ -88,7 +101,9 @@
      (tailwind font-sans) picks it up; unicode-range subsetting is
      handled by the @font-face rules above. */
   --font-vazirmatn: "Vazirmatn Variable";
-  --radius: 0.75rem;
+  /* ۱۴px — شعاع استاندارد کارت در macOS/iOS (بین ۱۲ و ۱۸) */
+  --radius: 0.875rem;
+  --radius-pill: 9999px;
 
   /*
    * بزرگ‌نماییِ کلِ رابط — «حالت مغازه».
@@ -120,118 +135,180 @@
      نازک و کم‌جان دیده می‌شود؛ ۴۵۰ همان متن است با یک‌خط پررنگ‌تر. */
   --ui-weight: 450;
 
-  /* Light background — crisp neutral slate surface with industrial emerald brand accents */
-  --background: oklch(0.988 0.003 240);
-  --foreground: oklch(0.18 0.02 240);
+  /*
+   * ═══════════════════════════════════════════════════════════════════════════
+   * Apple Human Interface Guidelines — Light
+   * ═══════════════════════════════════════════════════════════════════════════
+   * نام‌ها همان توکن‌های معناییِ قبلی‌اند (background/card/primary/…)، پس هر
+   * صفحه‌ای که از کلاس‌های Tailwind معنایی استفاده می‌کند خودبه‌خود رنگِ اپل
+   * می‌گیرد. مقادیر از پالت رسمی HIG برداشته شده‌اند:
+   *   System Blue  #007AFF      System Green #34C759 / متن #248A3D
+   *   System Red   #FF3B30      متن #D70015        Orange #FF9500 / متن #C93400
+   *   Label 1 #1D1D1F · Label 2 #6E6E73 · Label 3 #86868B
+   *   Canvas #F5F5F7 · Card #FFFFFF · Fill #F2F2F7
+   */
+  --apple-blue: #007aff;
+  --apple-blue-hover: #0066d6;
+  --apple-blue-tint: rgba(0, 122, 255, 0.1);
+  --apple-green: #248a3d;
+  --apple-green-bright: #34c759;
+  --apple-green-tint: rgba(52, 199, 89, 0.14);
+  --apple-red: #d70015;
+  --apple-red-bright: #ff3b30;
+  --apple-red-tint: rgba(255, 59, 48, 0.11);
+  --apple-orange: #c93400;
+  --apple-orange-bright: #ff9500;
+  --apple-orange-tint: rgba(255, 149, 0, 0.13);
+  --apple-purple: #af52de;
+  --apple-purple-tint: rgba(175, 82, 222, 0.12);
+  --apple-teal: #30b0c7;
+  --apple-indigo: #5856d6;
+  --apple-gray: #8e8e93;
 
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.20 0.02 240);
+  /* خطوط مویی — جانشین borderهای پررنگ */
+  --separator: rgba(60, 60, 67, 0.11);
+  --separator-strong: rgba(60, 60, 67, 0.18);
+  --fill-quaternary: rgba(118, 118, 128, 0.08);
 
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.20 0.02 240);
+  /* مرجع: همان نام‌های قبلی، رنگ‌های جدید */
+  --background: #f5f5f7;
+  --foreground: #1d1d1f;
 
-  /* Primary: authoritative industrial emerald / forest teal for KARDO ERP */
-  --primary: oklch(0.52 0.155 168);
-  --primary-foreground: oklch(0.99 0 0);
+  --card: #ffffff;
+  --card-foreground: #1d1d1f;
 
-  --secondary: oklch(0.955 0.006 240);
-  --secondary-foreground: oklch(0.25 0.03 240);
+  --popover: #ffffff;
+  --popover-foreground: #1d1d1f;
 
-  --muted: oklch(0.96 0.005 240);
-  --muted-foreground: oklch(0.46 0.02 240);
+  /* Primary: System Blue اپل */
+  --primary: #007aff;
+  --primary-foreground: #ffffff;
 
-  /* Accent: soft emerald highlight */
-  --accent: oklch(0.95 0.025 168);
-  --accent-foreground: oklch(0.32 0.13 168);
+  --secondary: #f2f2f7;
+  --secondary-foreground: #1d1d1f;
 
-  --destructive: oklch(0.58 0.22 27);
-  --destructive-foreground: oklch(0.985 0 0);
+  --muted: #f2f2f7;
+  --muted-foreground: #6e6e73;
+
+  --accent: rgba(0, 122, 255, 0.1);
+  --accent-foreground: #0066d6;
+
+  --destructive: #d70015;
+  --destructive-foreground: #ffffff;
 
   /* رنگ‌های معنایی — منبع واحد */
-  --success: oklch(0.58 0.16 155);
-  --success-foreground: oklch(0.99 0 0);
-  --warning: oklch(0.60 0.16 65);
-  --warning-foreground: oklch(0.24 0.04 65);
-  --info: oklch(0.58 0.14 220);
-  --info-foreground: oklch(0.99 0 0);
+  --success: #248a3d;
+  --success-foreground: #ffffff;
+  --warning: #c93400;
+  --warning-foreground: #ffffff;
+  --info: #0071e3;
+  --info-foreground: #ffffff;
 
-  --border: oklch(0.90 0.006 240);
-  --input: oklch(0.88 0.008 240);
-  --ring: oklch(0.52 0.155 168);
+  --border: rgba(60, 60, 67, 0.13);
+  --input: rgba(60, 60, 67, 0.2);
+  --ring: #007aff;
 
-  --chart-1: oklch(0.52 0.155 168);
-  --chart-2: oklch(0.62 0.13 188);
-  --chart-3: oklch(0.68 0.14 75);
-  --chart-4: oklch(0.48 0.15 250);
-  --chart-5: oklch(0.72 0.11 150);
+  --chart-1: #007aff;
+  --chart-2: #34c759;
+  --chart-3: #ff9500;
+  --chart-4: #af52de;
+  --chart-5: #30b0c7;
 
-  /* Sidebar: white, industrial emerald active state */
-  --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.25 0.02 240);
-  --sidebar-primary: oklch(0.52 0.155 168);
-  --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(0.955 0.025 168);
-  --sidebar-accent-foreground: oklch(0.32 0.13 168);
-  --sidebar-border: oklch(0.91 0.006 240);
-  --sidebar-ring: oklch(0.52 0.155 168);
+  /* سایدبار شیشه‌ای macOS */
+  --sidebar: rgba(242, 242, 247, 0.82);
+  --sidebar-foreground: #1d1d1f;
+  --sidebar-primary: #007aff;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: rgba(0, 122, 255, 0.1);
+  --sidebar-accent-foreground: #0066d6;
+  --sidebar-border: rgba(60, 60, 67, 0.1);
+  --sidebar-ring: #007aff;
 }
 
 .dark {
+  /* ═══════════════════════════════════════════════════════════════════════════
+   * Apple Human Interface Guidelines — Dark
+   * ═══════════════════════════════════════════════════════════════════════════
+   * در تاریکی، رنگ‌های سیستم اپل روشن‌تر می‌شوند (Blue #0A84FF، Green #30D158،
+   * Red #FF453A، Orange #FF9F0A). سطوح هم سه پله‌اند: بوم، کارت، پاپ‌اور.
+   */
+  --apple-blue: #0a84ff;
+  --apple-blue-hover: #409cff;
+  --apple-blue-tint: rgba(10, 132, 255, 0.16);
+  --apple-green: #30d158;
+  --apple-green-bright: #30d158;
+  --apple-green-tint: rgba(48, 209, 88, 0.16);
+  --apple-red: #ff453a;
+  --apple-red-bright: #ff453a;
+  --apple-red-tint: rgba(255, 69, 58, 0.16);
+  --apple-orange: #ff9f0a;
+  --apple-orange-bright: #ff9f0a;
+  --apple-orange-tint: rgba(255, 159, 10, 0.16);
+  --apple-purple: #bf5af2;
+  --apple-purple-tint: rgba(191, 90, 242, 0.16);
+  --apple-teal: #40c8e0;
+  --apple-indigo: #5e5ce6;
+  --apple-gray: #98989d;
+
+  --separator: rgba(84, 84, 88, 0.4);
+  --separator-strong: rgba(84, 84, 88, 0.58);
+  --fill-quaternary: rgba(118, 118, 128, 0.18);
+
   /* همان سه ته‌رنگ، این بار تیره — نسبتِ کنتراستِ متن دست‌نخورده می‌ماند. */
   --grid-cream: oklch(0.255 0.012 95);
   --grid-mint: oklch(0.255 0.028 155);
   --grid-pink: oklch(0.255 0.03 330);
 
-  --background: oklch(0.15 0.015 240);
-  --foreground: oklch(0.96 0.005 240);
+  --background: #131315;
+  --foreground: #f5f5f7;
 
-  --card: oklch(0.19 0.018 240);
-  --card-foreground: oklch(0.96 0.005 240);
+  --card: #1c1c1e;
+  --card-foreground: #f5f5f7;
 
-  --popover: oklch(0.19 0.018 240);
-  --popover-foreground: oklch(0.96 0.005 240);
+  --popover: #2c2c2e;
+  --popover-foreground: #f5f5f7;
 
-  --primary: oklch(0.65 0.16 168);
-  --primary-foreground: oklch(0.14 0.02 168);
+  --primary: #0a84ff;
+  --primary-foreground: #ffffff;
 
-  --secondary: oklch(0.24 0.02 240);
-  --secondary-foreground: oklch(0.96 0.005 240);
+  --secondary: #2c2c2e;
+  --secondary-foreground: #f5f5f7;
 
-  --muted: oklch(0.24 0.02 240);
-  --muted-foreground: oklch(0.70 0.015 240);
+  --muted: #232325;
+  --muted-foreground: #98989d;
 
-  --accent: oklch(0.26 0.04 168);
-  --accent-foreground: oklch(0.85 0.08 168);
+  --accent: rgba(10, 132, 255, 0.18);
+  --accent-foreground: #64b5ff;
 
-  --destructive: oklch(0.7 0.19 22);
-  --destructive-foreground: oklch(0.985 0 0);
+  --destructive: #ff453a;
+  --destructive-foreground: #ffffff;
 
   /* نسخه‌ی روشن‌ترِ رنگ‌های معنایی برای زمینه‌ی تیره. */
-  --success: oklch(0.72 0.15 155);
-  --success-foreground: oklch(0.16 0.02 155);
-  --warning: oklch(0.8 0.15 75);
-  --warning-foreground: oklch(0.22 0.04 70);
-  --info: oklch(0.72 0.13 220);
-  --info-foreground: oklch(0.16 0.02 220);
+  --success: #30d158;
+  --success-foreground: #0b1f12;
+  --warning: #ff9f0a;
+  --warning-foreground: #1f1400;
+  --info: #0a84ff;
+  --info-foreground: #ffffff;
 
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
-  --ring: oklch(0.65 0.16 168);
+  --border: rgba(84, 84, 88, 0.42);
+  --input: rgba(84, 84, 88, 0.58);
+  --ring: #0a84ff;
 
-  --chart-1: oklch(0.65 0.16 168);
-  --chart-2: oklch(0.70 0.13 188);
-  --chart-3: oklch(0.76 0.13 75);
-  --chart-4: oklch(0.56 0.15 250);
-  --chart-5: oklch(0.80 0.09 150);
+  --chart-1: #0a84ff;
+  --chart-2: #30d158;
+  --chart-3: #ff9f0a;
+  --chart-4: #bf5af2;
+  --chart-5: #40c8e0;
 
-  --sidebar: oklch(0.18 0.016 240);
-  --sidebar-foreground: oklch(0.92 0.01 240);
-  --sidebar-primary: oklch(0.65 0.16 168);
-  --sidebar-primary-foreground: oklch(0.14 0.02 168);
-  --sidebar-accent: oklch(0.25 0.035 168);
-  --sidebar-accent-foreground: oklch(0.92 0.06 168);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.65 0.16 168);
+  --sidebar: rgba(28, 28, 30, 0.82);
+  --sidebar-foreground: #f5f5f7;
+  --sidebar-primary: #0a84ff;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: rgba(10, 132, 255, 0.18);
+  --sidebar-accent-foreground: #64b5ff;
+  --sidebar-border: rgba(84, 84, 88, 0.35);
+  --sidebar-ring: #0a84ff;
 }
 
 /*
@@ -336,15 +413,20 @@
 
   body {
     font-weight: var(--ui-weight);
-    /* ارتفاعِ خطِ فارسی باید از لاتین بازتر باشد؛ زیر و زبرها لازمش دارند. */
-    line-height: 1.7;
+    /* ارتفاعِ خطِ فارسی باید از لاتین بازتر باشد؛ زیر و زبرها لازمش دارند.
+       Apple برای متنِ لاتین ۱.۴۷ می‌گیرد؛ فارسی با ۱.۶ جا دارد. */
+    line-height: 1.6;
     /* عددها هم‌عرض — ستونِ مبلغ نباید با هر رقم بلرزد. */
     font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    letter-spacing: -0.005em;
   }
 
   /* عنوان‌ها یک پله پررنگ‌تر از متن، تا سلسله‌مراتب از دور هم خوانده شود. */
   h1, h2, h3, th {
     font-weight: 700;
+    letter-spacing: -0.015em;
   }
 
   /*
@@ -472,97 +554,410 @@ html[data-pos-density="ultra"] .pos-lines tbody td .gap-2 {
   }
 
   /* ==========================================================================
-     Kardo ERP Modern Design System Classes
-     ========================================================================== */
+     Apple HIG Design System — Kardo
+     ==========================================================================
+     همه‌ی مقادیر از توکن‌ها می‌آیند تا تم تیره خودبه‌خود همراه شود. کلاس‌ها
+     عمداً «معنایی»اند (نه رنگ‌محور): صفحه‌ها فقط می‌گویند «کارت»، «ردیف
+     لیست»، «کنترل سگمنتی» — نه «سبزِ تیره با گرادیان».
+
+     واژگان:
+       .apple-surface      سطح شیشه‌ای/کارت پایه
+       .apple-group        لیستِ گروه‌بندی‌شده‌ی iOS (ردیف‌ها با جداکننده)
+       .apple-row          یک ردیف از همان لیست
+       .apple-segmented    کنترل سگمنتی macOS + .apple-seg-item
+       .apple-kpi          نوار شاخص‌های یکپارچه + .apple-kpi-cell
+       .apple-tile         کارت اقدام/ویژگی
+       .apple-banner       بنر تیره‌ی کیوسک
+       .apple-keycap       کلید میانبر ۱..۹
+       .apple-link         لینک آبی اپل («مشاهده همه ›»)
+       .apple-alert        جعبه‌ی هشدار قرمز کم‌رنگ
+       .apple-progress     نوار پیشرفت نازک
+       .apple-pill         برچسب وضعیت (green/blue/red/orange/gray)
+     -------------------------------------------------------------------------- */
+  .apple-glass,
   .kardo-glass {
-    background-color: color-mix(in oklab, var(--card) 90%, transparent);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+    background-color: color-mix(in oklab, var(--card) 82%, transparent);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border: 1px solid var(--separator);
   }
 
+  .apple-surface,
   .kardo-card {
     background-color: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.04), 0 1px 2px -1px rgb(0 0 0 / 0.04);
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xs);
+    transition: box-shadow 0.16s cubic-bezier(0.25, 0.1, 0.25, 1),
+      border-color 0.16s cubic-bezier(0.25, 0.1, 0.25, 1);
   }
 
+  .apple-card-interactive,
   .kardo-card-interactive {
     background-color: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.04);
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xs);
+    transition: transform 0.16s cubic-bezier(0.25, 0.1, 0.25, 1),
+      box-shadow 0.16s cubic-bezier(0.25, 0.1, 0.25, 1),
+      border-color 0.16s cubic-bezier(0.25, 0.1, 0.25, 1);
   }
+  .apple-card-interactive:hover,
   .kardo-card-interactive:hover {
-    transform: translateY(-2px);
-    border-color: color-mix(in oklab, var(--primary) 40%, var(--border));
-    box-shadow: 0 8px 20px -4px rgb(0 0 0 / 0.08), 0 3px 6px -2px rgb(0 0 0 / 0.04);
+    transform: translateY(-1px);
+    border-color: var(--separator-strong);
+    box-shadow: var(--shadow-sm);
+  }
+  .apple-card-interactive:active {
+    transform: scale(0.995);
   }
 
+  /* ── لیست گروه‌بندی‌شده (Inset Grouped) ─────────────────────────────────── */
+  .apple-group {
+    background-color: var(--card);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xs);
+    overflow: hidden;
+  }
+
+  .apple-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.8125rem 1.25rem;
+    border-bottom: 1px solid var(--separator);
+    transition: background-color 0.16s ease;
+  }
+  .apple-row:last-child { border-bottom: none; }
+  .apple-row:hover { background-color: var(--fill-quaternary); }
+
+  /* ── کنترل سگمنتی ──────────────────────────────────────────────────────── */
+  .apple-segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 11px;
+    background-color: rgba(118, 118, 128, 0.12);
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .apple-segmented::-webkit-scrollbar { display: none; }
+  .dark .apple-segmented { background-color: rgba(118, 118, 128, 0.2); }
+
+  .apple-seg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.3125rem 0.875rem;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 0.78125rem;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  }
+  .apple-seg-item:hover { color: var(--foreground); }
+  .apple-seg-item[data-active="true"],
+  .apple-seg-item[aria-selected="true"],
+  .apple-seg-item[data-state="active"] {
+    background-color: var(--card);
+    color: var(--foreground);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.1), 0 0.5px 1px rgb(0 0 0 / 0.06);
+  }
+
+  /* ── نوار شاخص‌های یکپارچه (KPI Strip) ────────────────────────────────── */
+  .apple-kpi {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    background-color: var(--card);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xs);
+    overflow: hidden;
+  }
+  @media (max-width: 900px) {
+    .apple-kpi {
+      grid-auto-flow: row;
+      grid-auto-columns: auto;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 560px) {
+    .apple-kpi { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  .apple-kpi-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.875rem 1.125rem;
+    border-inline-start: 1px solid var(--separator);
+    text-align: start;
+    color: inherit;
+    text-decoration: none;
+    background: transparent;
+    transition: background-color 0.16s ease;
+  }
+  .apple-kpi-cell:first-child { border-inline-start: none; }
+  .apple-kpi-cell:hover { background-color: var(--fill-quaternary); }
+  @media (max-width: 900px) {
+    .apple-kpi-cell:nth-child(odd) { border-inline-start: none; }
+    .apple-kpi-cell { border-top: 1px solid var(--separator); }
+    .apple-kpi-cell:nth-child(-n + 2) { border-top: none; }
+  }
+  @media (max-width: 560px) {
+    .apple-kpi-cell { border-inline-start: none; border-top: 1px solid var(--separator); }
+    .apple-kpi-cell:first-child { border-top: none; }
+  }
+
+  .apple-kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .apple-kpi-value {
+    display: flex;
+    align-items: baseline;
+    gap: 0.3125rem;
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .apple-kpi-unit {
+    font-size: 0.6875rem;
+    font-weight: 400;
+    color: var(--label-tertiary, var(--apple-gray));
+  }
+  .apple-kpi-sub {
+    font-size: 0.6875rem;
+    color: var(--apple-gray);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .apple-kpi-chevron {
+    opacity: 0;
+    transition: opacity 0.16s ease;
+    color: var(--apple-gray);
+  }
+  .apple-kpi-cell:hover .apple-kpi-chevron { opacity: 1; }
+
+  /* ── کارت اقدام / ویژگی ────────────────────────────────────────────────── */
+  .apple-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 1rem 1.125rem;
+    background-color: var(--card);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-xs);
+    text-align: start;
+    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  }
+  .apple-tile:hover {
+    transform: translateY(-1px);
+    border-color: var(--separator-strong);
+    box-shadow: var(--shadow-sm);
+  }
+  .apple-tile-icon {
+    display: grid;
+    place-items: center;
+    width: 2.125rem;
+    height: 2.125rem;
+    border-radius: 10px;
+    background-color: var(--fill-quaternary);
+    color: var(--primary);
+  }
+
+  /* ── بنر تیره‌ی کیوسک ──────────────────────────────────────────────────── */
+  .apple-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.125rem;
+    padding: 1.125rem 1.375rem;
+    border-radius: var(--radius-xl);
+    background: linear-gradient(135deg, #1d1d1f 0%, #2c2c2e 100%);
+    color: #fff;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+  }
+  @media (max-width: 820px) {
+    .apple-banner { flex-direction: column; align-items: flex-start; }
+  }
+
+  /* ── کلید میانبر ───────────────────────────────────────────────────────── */
+  .apple-keycap {
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    flex-shrink: 0;
+    border-radius: 6px;
+    background-color: var(--muted);
+    border: 0.5px solid var(--separator-strong);
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .apple-kbd {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+    padding: 0.0625rem 0.375rem;
+    border-radius: 5px;
+    background-color: color-mix(in oklab, var(--card) 80%, transparent);
+    border: 0.5px solid var(--separator-strong);
+    color: var(--muted-foreground);
+    font-family: var(--font-mono);
+    font-size: 0.65625rem;
+    font-weight: 500;
+    direction: ltr;
+  }
+
+  /* ── لینک آبی ──────────────────────────────────────────────────────────── */
+  .apple-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.1875rem;
+    color: var(--primary);
+    font-size: 0.78125rem;
+    font-weight: 500;
+    white-space: nowrap;
+    text-decoration: none;
+    cursor: pointer;
+    background: none;
+    border: 0;
+    padding: 0;
+    font-family: inherit;
+  }
+  .apple-link:hover { text-decoration: underline; }
+
+  /* ── برچسب وضعیت ──────────────────────────────────────────────────────── */
+  .apple-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    padding: 0.1875rem 0.625rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.71875rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .apple-pill[data-tone="green"] { background: var(--apple-green-tint); color: var(--apple-green); }
+  .apple-pill[data-tone="blue"] { background: var(--apple-blue-tint); color: var(--primary); }
+  .apple-pill[data-tone="red"] { background: var(--apple-red-tint); color: var(--apple-red); }
+  .apple-pill[data-tone="orange"] { background: var(--apple-orange-tint); color: var(--apple-orange); }
+  .apple-pill[data-tone="purple"] { background: var(--apple-purple-tint); color: var(--apple-purple); }
+  .apple-pill[data-tone="gray"] { background: var(--muted); color: var(--muted-foreground); }
+
+  /* ── هشدار ─────────────────────────────────────────────────────────────── */
+  .apple-alert {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 0.875rem;
+    border-radius: var(--radius-lg);
+    background: color-mix(in oklab, var(--apple-red-bright) 5%, var(--card));
+    border: 1px solid color-mix(in oklab, var(--apple-red-bright) 22%, transparent);
+  }
+
+  /* ── نوار پیشرفت ───────────────────────────────────────────────────────── */
+  .apple-progress {
+    height: 5px;
+    width: 100%;
+    border-radius: var(--radius-pill);
+    background-color: var(--muted);
+    overflow: hidden;
+  }
+  .apple-progress > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background-color: var(--primary);
+    transition: width 0.3s cubic-bezier(0.25, 0.1, 0.25, 1);
+  }
+  .apple-progress[data-tone="green"] > span { background-color: var(--apple-green-bright); }
+  .apple-progress[data-tone="red"] > span { background-color: var(--apple-red-bright); }
+
+  /* ── جدول ──────────────────────────────────────────────────────────────── */
+  .apple-table-wrapper,
+  .kardo-table-wrapper {
+    overflow: hidden;
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-xl);
+    background-color: var(--card);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .apple-table th,
+  .kardo-table th {
+    background-color: transparent;
+    color: var(--muted-foreground);
+    font-size: 0.71875rem;
+    font-weight: 600;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--separator);
+    white-space: nowrap;
+  }
+
+  .apple-table td,
+  .kardo-table td {
+    padding: 0.6875rem 1rem;
+    border-bottom: 1px solid var(--separator);
+    font-size: 0.8125rem;
+  }
+
+  .apple-table tr:last-child td,
+  .kardo-table tr:last-child td { border-bottom: none; }
+
+  .apple-table tbody tr,
+  .kardo-table tbody tr { transition: background-color 0.15s ease; }
+
+  .apple-table tbody tr:hover,
+  .kardo-table tbody tr:hover { background-color: var(--fill-quaternary); }
+
+  /* ── تب‌های قرصی (نام قدیمی، ظاهر جدید) ───────────────────────────────── */
   .kardo-pill-tab {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.45rem 0.95rem;
-    border-radius: 9999px;
-    font-size: 0.8125rem;
-    font-weight: 600;
-    transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    padding: 0.3125rem 0.875rem;
+    border-radius: 8px;
+    font-size: 0.78125rem;
+    font-weight: 500;
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
     user-select: none;
     border: 1px solid transparent;
+    color: var(--muted-foreground);
   }
   .kardo-pill-tab[data-active="true"] {
     background-color: var(--card);
     color: var(--foreground);
-    border-color: var(--border);
-    box-shadow: 0 1px 4px 0 rgb(0 0 0 / 0.06);
-  }
-  .kardo-pill-tab[data-active="false"] {
-    color: var(--muted-foreground);
+    font-weight: 600;
+    border-color: transparent;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.1), 0 0.5px 1px rgb(0 0 0 / 0.06);
   }
   .kardo-pill-tab[data-active="false"]:hover {
     color: var(--foreground);
-    background-color: color-mix(in oklab, var(--muted) 60%, transparent);
-  }
-
-  .kardo-table-wrapper {
-    overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background-color: var(--card);
-    box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.03);
-  }
-
-  .kardo-table th {
-    background-color: color-mix(in oklab, var(--muted) 45%, var(--card));
-    color: var(--muted-foreground);
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.025em;
-    padding: 0.75rem 1rem;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .kardo-table td {
-    padding: 0.75rem 1rem;
-    border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
-    font-size: 0.8125rem;
-  }
-
-  .kardo-table tr:last-child td {
-    border-bottom: none;
-  }
-
-  .kardo-table tbody tr {
-    transition: background-color 0.15s ease;
-  }
-
-  .kardo-table tbody tr:hover {
-    background-color: color-mix(in oklab, var(--primary) 4%, transparent);
+    background-color: var(--fill-quaternary);
   }
 
   /* Status indicator dots */
@@ -590,3 +985,46 @@ html[data-pos-density="ultra"] .pos-lines tbody td .gap-2 {
     opacity: 0;
   }
 }
+
+/* ==========================================================================
+   Shopify Polaris Print & RTL Global Styles
+   ========================================================================== */
+@media print {
+  @page {
+    size: auto;
+    margin: 8mm;
+  }
+  body {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+  }
+  aside,
+  nav,
+  header:not(.print-header),
+  [role="navigation"],
+  .no-print,
+  .kardo-dock {
+    display: none !important;
+  }
+  .printable-doc {
+    box-shadow: none !important;
+    border: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}
+
+/* رفع تداخل آیکون جستجو و متن در اینپوت‌های دارای ذره‌بین */
+.input-with-search,
+input[data-search="true"] {
+  padding-inline-start: 2.25rem !important;
+}
+
+/* جلوگیری از دو خطی شدن تب‌ها */
+.tab-single-line,
+[role="tab"] {
+  white-space: nowrap !important;
+}
+

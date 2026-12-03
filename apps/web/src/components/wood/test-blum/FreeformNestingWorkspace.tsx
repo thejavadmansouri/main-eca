@@ -1,0 +1,438 @@
+"use client";
+
+import * as React from "react";
+import {
+  Shapes,
+  Plus,
+  Trash2,
+  Upload,
+  ShieldAlert,
+  Download,
+  Printer,
+  Archive,
+  Sparkles,
+  AlertTriangle,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { toFa } from "@/lib/format";
+import {
+  optimizeFreeformNesting,
+  parseFreeformDxf,
+  parseFreeformSvg,
+  type FreeformExclusionZone,
+  type FreeformPartInput,
+  type FreeformShapeKind,
+} from "./freeform-nesting";
+import {
+  buildFreeformSheetDxf,
+  buildFreeformZipFiles,
+  buildZipArchive,
+  triggerBinaryDownload,
+  triggerTextDownload,
+} from "./sheet-dxf-exporter";
+import {
+  buildFreeformReportHtml,
+  openPrintableCuttingReport,
+} from "./cutting-report-pdf";
+
+const SHAPE_LABELS: Record<FreeformShapeKind, string> = {
+  rect: "مستطیل",
+  circle: "دایره",
+  ellipse: "بیضی",
+  triangle: "مثلث",
+  l_shape: "L-شکل",
+  polygon: "چندضلعی",
+  arch: "قوس / طاق",
+  custom: "مسیر سفارشی",
+};
+
+const DEMO_CNC_SHAPES: FreeformPartInput[] = [
+  { id: "c1", name: "درب قوسی نئوکلاسیک", kind: "arch", widthMm: 450, heightMm: 720, count: 2 },
+  { id: "c2", name: "تاقچه کنج L-شکل", kind: "l_shape", widthMm: 650, heightMm: 650, armWidthMm: 260, armHeightMm: 260, count: 2 },
+  { id: "c3", name: "رینگ آینه گرد", kind: "circle", diameterMm: 520, count: 2 },
+  { id: "c4", name: "لچکی مثلثی تقویتی", kind: "triangle", widthMm: 360, heightMm: 320, count: 4 },
+  { id: "c5", name: "پنل شش‌ضلعی دکوراتیو", kind: "polygon", widthMm: 340, sides: 6, count: 3 },
+];
+
+export function FreeformNestingWorkspace({ orderName = "پروژه نستینگ CNC" }: { orderName?: string }) {
+  const [sheetWidthMm, setSheetWidthMm] = React.useState(2440);
+  const [sheetHeightMm, setSheetHeightMm] = React.useState(1220);
+  const [edgeClearanceMm, setEdgeClearanceMm] = React.useState(10);
+  const [minSeparationMm, setMinSeparationMm] = React.useState(8);
+  const [rotationStepDeg, setRotationStepDeg] = React.useState(90);
+
+  const [parts, setParts] = React.useState<FreeformPartInput[]>(DEMO_CNC_SHAPES);
+  const [exclusionZones, setExclusionZones] = React.useState<FreeformExclusionZone[]>([]);
+
+  // فرم افزودن شکل جدید
+  const [newKind, setNewKind] = React.useState<FreeformShapeKind>("circle");
+  const [newName, setNewName] = React.useState("قطعه دایره‌ای CNC");
+  const [newW, setNewW] = React.useState(400);
+  const [newH, setNewH] = React.useState(400);
+  const [newCount, setNewCount] = React.useState(2);
+
+  // فرم افزودن ناحیه ممنوعه
+  const [zoneX, setZoneX] = React.useState(0);
+  const [zoneY, setZoneY] = React.useState(0);
+  const [zoneW, setZoneW] = React.useState(250);
+  const [zoneH, setZoneH] = React.useState(250);
+
+  const [activeSheetIdx, setActiveSheetIdx] = React.useState(0);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const result = React.useMemo(
+    () =>
+      optimizeFreeformNesting(parts, {
+        sheetWidthMm,
+        sheetHeightMm,
+        edgeClearanceMm,
+        minSeparationMm,
+        rotationStepDeg,
+        exclusionZones,
+      }),
+    [parts, sheetWidthMm, sheetHeightMm, edgeClearanceMm, minSeparationMm, rotationStepDeg, exclusionZones],
+  );
+
+  const safeSheetIdx = activeSheetIdx < result.sheets.length ? activeSheetIdx : 0;
+  const activeSheet = result.sheets[safeSheetIdx] || result.sheets[0] || null;
+
+  const handleAddShape = () => {
+    setParts((prev) => [
+      ...prev,
+      {
+        id: `ff-${Date.now()}`,
+        name: newName.trim() || SHAPE_LABELS[newKind],
+        kind: newKind,
+        widthMm: newW,
+        heightMm: newH,
+        diameterMm: newKind === "circle" ? newW : undefined,
+        armWidthMm: newKind === "l_shape" ? Math.round(newW * 0.4) : undefined,
+        armHeightMm: newKind === "l_shape" ? Math.round(newH * 0.4) : undefined,
+        sides: newKind === "polygon" ? 6 : undefined,
+        count: Math.max(1, newCount),
+      },
+    ]);
+  };
+
+  const handleAddExclusionZone = () => {
+    if (zoneW <= 0 || zoneH <= 0) return;
+    setExclusionZones((prev) => [
+      ...prev,
+      {
+        id: `ez-${Date.now()}`,
+        name: `عیب/گیره ${prev.length + 1}`,
+        x: zoneX,
+        y: zoneY,
+        width: zoneW,
+        height: zoneH,
+      },
+    ]);
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const ext = file.name.toLowerCase();
+    const parsed = ext.endsWith(".svg") ? parseFreeformSvg(text) : parseFreeformDxf(text);
+    if (parsed.length === 0) {
+      toast.error("شکل هندسی بسته‌ای در فایل پیدا نشد.");
+    } else {
+      setParts((prev) => [...prev, ...parsed]);
+      toast.success(`${toFa(parsed.length)} شکل از فایل ${file.name} اضافه شد.`);
+    }
+    e.target.value = "";
+  };
+
+  const handleExportActiveDxf = async () => {
+    if (!activeSheet) return;
+    const file = await buildFreeformSheetDxf(activeSheet);
+    triggerTextDownload(file.filename, file.content);
+    toast.success(`فایل DXF ورق ${toFa(activeSheet.sheetNumber)} دانلود شد.`);
+  };
+
+  const handleExportAllZip = async () => {
+    if (!result.sheets.length) return;
+    const files = await buildFreeformZipFiles(result);
+    const zipBytes = buildZipArchive(files.map((f) => ({ name: f.filename, content: f.content })));
+    triggerBinaryDownload(`kardo-freeform-dxf-${result.totalSheets}sheets.zip`, zipBytes);
+    toast.success(`آرشیو ZIP شامل ${toFa(files.length)} فایل DXF دانلود شد.`);
+  };
+
+  const handlePrintReport = () => {
+    const html = buildFreeformReportHtml(result, { orderName });
+    openPrintableCuttingReport(html, "kardo-freeform-nesting.html");
+  };
+
+  return (
+    <div className="space-y-4 font-sans" dir="rtl">
+      {/* نوار آمار و خروجی نستینگ CNC */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-card p-3.5 rounded-2xl border border-border/70">
+        <div className="flex flex-wrap items-center gap-4 text-xs">
+          <div className="flex items-center gap-1.5 font-bold text-purple-600 dark:text-purple-400">
+            <Shapes className="size-4" />
+            <span>نستینگ اشکال CNC</span>
+          </div>
+          <span>ورق‌ها: <strong className="font-mono">{toFa(result.totalSheets)}</strong></span>
+          <span>اشکال چیده‌شده: <strong className="font-mono text-emerald-600">{toFa(result.totalPartsPlaced)}</strong></span>
+          <span>راندمان: <strong className="font-mono text-primary">{toFa(result.overallEfficiency)}%</strong></span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".svg,.dxf"
+            className="hidden"
+            onChange={handleImportFile}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => fileInputRef.current?.click()}
+            className="text-xs rounded-xl gap-1.5"
+          >
+            <Upload className="size-3.5" />
+            ایمپورت SVG / DXF
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleExportActiveDxf}
+            disabled={!activeSheet}
+            className="text-xs rounded-xl gap-1.5"
+          >
+            <Download className="size-3.5" />
+            DXF ورق
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleExportAllZip}
+            disabled={!result.sheets.length}
+            className="text-xs rounded-xl gap-1.5"
+          >
+            <Archive className="size-3.5" />
+            ZIP همه ورق‌ها
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={handlePrintReport}
+            disabled={!result.sheets.length}
+            className="text-xs rounded-xl gap-1.5"
+          >
+            <Printer className="size-3.5" />
+            چاپ / PDF
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* ستون تنظیمات، اشکال و نواحی ممنوعه */}
+        <div className="lg:col-span-5 space-y-3">
+          {/* ابعاد ورق و تیغه CNC */}
+          <Card className="p-3.5 rounded-2xl border border-border/70 space-y-2.5 text-xs">
+            <div className="font-bold flex items-center justify-between">
+              <span>تنظیمات ورق و ابزار فرز CNC</span>
+              <button
+                type="button"
+                onClick={() => setParts(DEMO_CNC_SHAPES)}
+                className="text-[11px] text-primary hover:underline flex items-center gap-1"
+              >
+                <Sparkles className="size-3" /> بارگذاری نمونه CNC
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <label className="space-y-1">
+                <span className="text-[10px] text-muted-foreground">عرض ورق (mm)</span>
+                <Input type="number" value={sheetWidthMm} onChange={(e) => setSheetWidthMm(Number(e.target.value) || 2440)} className="h-8 text-xs font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] text-muted-foreground">طول ورق (mm)</span>
+                <Input type="number" value={sheetHeightMm} onChange={(e) => setSheetHeightMm(Number(e.target.value) || 1220)} className="h-8 text-xs font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] text-muted-foreground">فاصله ابزار (mm)</span>
+                <Input type="number" value={minSeparationMm} onChange={(e) => setMinSeparationMm(Math.max(0, Number(e.target.value)))} className="h-8 text-xs font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] text-muted-foreground">حاشیه دور (mm)</span>
+                <Input type="number" value={edgeClearanceMm} onChange={(e) => setEdgeClearanceMm(Math.max(0, Number(e.target.value)))} className="h-8 text-xs font-mono" />
+              </label>
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <span className="text-[11px] text-muted-foreground">گام چرخش مجاز:</span>
+              {[90, 45, 360].map((deg) => (
+                <button
+                  key={deg}
+                  type="button"
+                  onClick={() => setRotationStepDeg(deg)}
+                  className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold ${
+                    rotationStepDeg === deg ? "bg-primary text-primary-foreground border-primary" : "bg-muted/50 border-border"
+                  }`}
+                >
+                  {deg === 360 ? "قفل (۰°)" : `${toFa(deg)}°`}
+                </button>
+              ))}
+            </div>
+          </Card>
+
+          {/* افزودن شکل هندسی */}
+          <Card className="p-3.5 rounded-2xl border border-border/70 space-y-2.5 text-xs">
+            <div className="font-bold">افزودن شکل به لیست نستینگ</div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <select
+                value={newKind}
+                onChange={(e) => setNewKind(e.target.value as FreeformShapeKind)}
+                className="h-8 rounded-lg border border-border bg-background px-2 text-xs font-bold col-span-2"
+              >
+                {(["circle", "arch", "l_shape", "triangle", "ellipse", "polygon", "rect"] as FreeformShapeKind[]).map((k) => (
+                  <option key={k} value={k}>{SHAPE_LABELS[k]}</option>
+                ))}
+              </select>
+              <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="نام قطعه" className="h-8 text-xs col-span-3" />
+              <Input type="number" value={newW} onChange={(e) => setNewW(Number(e.target.value) || 100)} placeholder={newKind === "circle" ? "قطر" : "عرض"} className="h-8 text-xs font-mono" />
+              <Input type="number" value={newH} onChange={(e) => setNewH(Number(e.target.value) || 100)} disabled={newKind === "circle"} placeholder="ارتفاع" className="h-8 text-xs font-mono" />
+              <Input type="number" value={newCount} onChange={(e) => setNewCount(Math.max(1, Number(e.target.value)))} placeholder="تعداد" className="h-8 text-xs font-mono" />
+              <Button type="button" size="sm" onClick={handleAddShape} className="h-8 rounded-lg text-xs col-span-2 gap-1">
+                <Plus className="size-3.5" /> افزودن شکل
+              </Button>
+            </div>
+
+            <div className="max-h-44 overflow-y-auto space-y-1 pt-1">
+              {parts.map((p, idx) => (
+                <div key={p.id || idx} className="flex items-center justify-between p-2 rounded-xl border border-border/60 bg-muted/20">
+                  <div>
+                    <span className="font-bold">{p.name}</span>{" "}
+                    <Badge variant="outline" className="text-[10px]">{SHAPE_LABELS[p.kind]}</Badge>
+                    <div className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                      {p.kind === "circle" ? `Ø${p.diameterMm || p.widthMm}` : `${p.widthMm || "—"}×${p.heightMm || "—"}`} mm · {toFa(p.count)}×
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setParts((prev) => prev.filter((_, i) => i !== idx))}
+                    className="size-7 text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          {/* مدیریت نواحی ممنوعه */}
+          <Card className="p-3.5 rounded-2xl border border-rose-500/30 bg-rose-500/5 space-y-2 text-xs">
+            <div className="font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+              <ShieldAlert className="size-4" />
+              <span>نواحی ممنوعه روی ورق (عیب ورق / محل گیره CNC)</span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              <Input type="number" value={zoneX} onChange={(e) => setZoneX(Number(e.target.value) || 0)} placeholder="X" className="h-7 text-[11px] font-mono" />
+              <Input type="number" value={zoneY} onChange={(e) => setZoneY(Number(e.target.value) || 0)} placeholder="Y" className="h-7 text-[11px] font-mono" />
+              <Input type="number" value={zoneW} onChange={(e) => setZoneW(Number(e.target.value) || 0)} placeholder="W" className="h-7 text-[11px] font-mono" />
+              <Input type="number" value={zoneH} onChange={(e) => setZoneH(Number(e.target.value) || 0)} placeholder="H" className="h-7 text-[11px] font-mono" />
+              <Button type="button" size="sm" variant="outline" onClick={handleAddExclusionZone} className="h-7 text-[11px] border-rose-500/40 text-rose-600">
+                + ناحیه
+              </Button>
+            </div>
+            {exclusionZones.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {exclusionZones.map((z) => (
+                  <Badge key={z.id} variant="outline" className="text-[10px] border-rose-500/40 bg-background gap-1">
+                    <span>{z.name}: ({z.x},{z.y}) {z.width}×{z.height}</span>
+                    <button type="button" onClick={() => setExclusionZones((prev) => prev.filter((it) => it.id !== z.id))} className="text-rose-600 font-bold">×</button>
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+
+        {/* ستون نقشه SVG نستینگ آزاد */}
+        <div className="lg:col-span-7 space-y-3">
+          {result.unplacedParts.length > 0 && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>{toFa(result.unplacedParts.length)} قطعه در ابعاد ورق فعلی جا نشد.</span>
+            </div>
+          )}
+
+          {result.sheets.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {result.sheets.map((s, idx) => (
+                <Button
+                  key={s.sheetNumber}
+                  type="button"
+                  size="sm"
+                  variant={idx === safeSheetIdx ? "default" : "outline"}
+                  onClick={() => setActiveSheetIdx(idx)}
+                  className="text-xs rounded-xl"
+                >
+                  ورق {toFa(s.sheetNumber)} ({toFa(s.efficiency)}%)
+                </Button>
+              ))}
+            </div>
+          )}
+
+          {activeSheet ? (
+            <div className="rounded-2xl border border-border/70 bg-slate-950 p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs text-slate-300">
+                <span>ورق شماره {toFa(activeSheet.sheetNumber)} — {activeSheet.widthMm}×{activeSheet.heightMm} mm</span>
+                <span className="font-mono text-emerald-400">{toFa(activeSheet.parts.length)} شکل · راندمان {toFa(activeSheet.efficiency)}%</span>
+              </div>
+              <svg viewBox={`0 0 ${activeSheet.widthMm} ${activeSheet.heightMm}`} className="w-full h-auto max-h-[500px] block">
+                <rect x="0" y="0" width={activeSheet.widthMm} height={activeSheet.heightMm} fill="#090d16" stroke="#334155" strokeWidth="4" />
+                <rect
+                  x={activeSheet.edgeClearanceMm}
+                  y={activeSheet.edgeClearanceMm}
+                  width={activeSheet.widthMm - activeSheet.edgeClearanceMm * 2}
+                  height={activeSheet.heightMm - activeSheet.edgeClearanceMm * 2}
+                  fill="none"
+                  stroke="#334155"
+                  strokeWidth="2"
+                  strokeDasharray="12 10"
+                />
+                {activeSheet.exclusionZones.map((z) => (
+                  <g key={z.id}>
+                    <rect x={z.x} y={z.y} width={z.width} height={z.height} fill="#7f1d1d" fillOpacity="0.65" stroke="#ef4444" strokeWidth="3" strokeDasharray="8 6" />
+                    <text x={z.x + z.width / 2} y={z.y + z.height / 2} fill="#fecaca" fontSize="20" textAnchor="middle" dominantBaseline="middle">
+                      {z.name || "منطقه ممنوعه"}
+                    </text>
+                  </g>
+                ))}
+                {activeSheet.parts.map((p) => {
+                  const pts = p.vertices.map((v) => `${v.x},${v.y}`).join(" ");
+                  const cx = p.x + p.bboxWidth / 2;
+                  const cy = p.y + p.bboxHeight / 2;
+                  return (
+                    <g key={p.id}>
+                      <polygon points={pts} fill={p.color} fillOpacity="0.82" stroke="#ffffff" strokeWidth="2.5" />
+                      <text x={cx} y={cy} fill="#ffffff" fontSize={Math.max(14, Math.min(26, Math.min(p.bboxWidth, p.bboxHeight) / 6))} fontWeight="bold" textAnchor="middle" dominantBaseline="middle">
+                        {p.name}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          ) : (
+            <Card className="p-8 text-center text-xs text-muted-foreground border-dashed">
+              شکلی برای چیدمان وجود ندارد.
+            </Card>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

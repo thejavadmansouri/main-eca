@@ -65,7 +65,7 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = state.baseUrl,
                 onValueChange = viewModel::onBaseUrlChange,
-                label = { Text("مثلاً http://192.168.1.50:3000") },
+                label = { Text("http://192.168.1.50:3000") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()

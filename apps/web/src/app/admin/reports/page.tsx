@@ -15,6 +15,7 @@ import {
 } from "recharts";
 import { Calendar, BarChart3 } from "lucide-react";
 
+import { WorkshopReport } from "./_components/workshop-report";
 import { PageHeader } from "@/components/page-header";
 import { LoadingState, ErrorState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
@@ -301,7 +302,9 @@ export default function ReportsPage() {
           <TabsTrigger value="sellers" className="py-2 text-xs">
             فروشندگان
           </TabsTrigger>
+          {canManage && <TabsTrigger value="workshop">کارگاه و CRM</TabsTrigger>}
         </TabsList>
+        {canManage && <TabsContent value="workshop"><WorkshopReport dates={dates} /></TabsContent>}
 
         {/* ۱ — فروش دوره‌ای */}
         {/* ---------- ۰ — یک نگاه ---------- */}

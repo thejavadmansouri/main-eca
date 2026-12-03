@@ -87,19 +87,29 @@ export class CustomersService {
 
     if (q?.trim()) {
       const normalizedName = normalizePersian(q);
-
-      // شماره‌ی ناقص هم باید پیدا شود («۱۱۱۲۲» وسط تایپ کردن). ارقام فارسی
-      // اول انگلیسی می‌شوند. اگر ورودی هیچ رقمی نداشت، شرطِ شماره اصلاً اضافه
-      // نمی‌شود — وگرنه `contains: ''` همه‌ی مشتری‌ها را برمی‌گرداند.
+      const normalizedPhone = normalizePhone(q);
       const digits = normalizePersian(q).replace(/\D/g, '');
+
+      const phoneCandidates = new Set<string>();
+      if (normalizedPhone) phoneCandidates.add(normalizedPhone);
+      if (digits) {
+        phoneCandidates.add(digits);
+        if (digits.startsWith('989') && digits.length >= 4) {
+          phoneCandidates.add('0' + digits.slice(2));
+        } else if (digits.startsWith('00989') && digits.length >= 6) {
+          phoneCandidates.add('0' + digits.slice(4));
+        }
+      }
+
+      const phoneQueries: Prisma.CustomerWhereInput[] = Array.from(phoneCandidates).map(
+        (p) => ({ phones: { some: { phone: { contains: p } } } }),
+      );
 
       where.OR = [
         { searchName: { contains: normalizedName } },
         { firstName: { contains: q, mode: 'insensitive' } },
         { lastName: { contains: q, mode: 'insensitive' } },
-        ...(digits
-          ? [{ phones: { some: { phone: { contains: digits } } } }]
-          : []),
+        ...phoneQueries,
       ];
     }
 
@@ -218,6 +228,54 @@ export class CustomersService {
       include: {
         category: true,
         phones: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
+        productionOrders: {
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+          select: {
+            id: true,
+            code: true,
+            projectTitle: true,
+            projectOrigin: true,
+            customerId: true,
+            referrerId: true,
+            status: true,
+            currentStage: true,
+            progressPercent: true,
+            totalCost: true,
+            createdAt: true,
+            referrer: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+              },
+            },
+          },
+        },
+        referredOrders: {
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+          select: {
+            id: true,
+            code: true,
+            projectTitle: true,
+            projectOrigin: true,
+            customerId: true,
+            referrerId: true,
+            status: true,
+            currentStage: true,
+            progressPercent: true,
+            totalCost: true,
+            createdAt: true,
+            customer: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+              },
+            },
+          },
+        },
         invoices: {
           orderBy: { createdAt: 'desc' },
           take: 50,
@@ -288,28 +346,102 @@ export class CustomersService {
       ? (await this.categories.assertActive(input.categoryId)).id
       : null;
 
-    const customer = await this.prisma.customer.create({
-      data: {
-        firstName,
-        lastName: input.lastName?.trim() || null,
-        searchName: this.buildSearchName(firstName, input.lastName),
-        address: input.address?.trim() || null,
-        nationalId: input.nationalId?.trim() || null,
-        categoryId,
-        note: input.note ?? null,
-        smsOptOut: input.smsOptOut ?? false,
-        creditLimit: input.creditLimit ?? 0,
-        chequeRateBp: input.chequeRateBp ?? 0,
-        ...(input.chequeRateMode
-          ? { chequeRateMode: input.chequeRateMode }
-          : {}),
-        creditDays: input.creditDays ?? 0,
-        phones: { create: phones },
-      },
-      include: { phones: true },
-    });
+    try {
+      const customer = await this.prisma.customer.create({
+        data: {
+          firstName,
+          lastName: input.lastName?.trim() || null,
+          searchName: this.buildSearchName(firstName, input.lastName),
+          address: input.address?.trim() || null,
+          nationalId: input.nationalId?.trim() || null,
+          categoryId,
+          note: input.note ?? null,
+          smsOptOut: input.smsOptOut ?? false,
+          creditLimit: input.creditLimit ?? 0,
+          chequeRateBp: input.chequeRateBp ?? 0,
+          ...(input.chequeRateMode
+            ? { chequeRateMode: input.chequeRateMode }
+            : {}),
+          creditDays: input.creditDays ?? 0,
+          phones: { create: phones },
+        },
+        include: { phones: true },
+      });
 
-    return this.announce(customer.id, this.withFullName(customer));
+      return this.announce(customer.id, this.withFullName(customer));
+    } catch (err: any) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const phoneList = phones.map((p) => p.phone);
+        const taken = await this.prisma.customerPhone.findFirst({
+          where: { phone: { in: phoneList } },
+          include: { customer: true },
+        });
+        if (taken) {
+          throw new BadRequestException({
+            error: 'PHONE_ALREADY_USED',
+            phone: taken.phone,
+            customerId: taken.customerId,
+            customerName: [taken.customer.firstName, taken.customer.lastName]
+              .filter(Boolean)
+              .join(' '),
+            message: 'این شماره قبلاً برای مشتری دیگری ثبت شده است',
+          });
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * استعلام هویت شخص بر اساس شماره تلفن و نام (مرحله ORD-01).
+   * بررسی تطابق قطعی شماره و تشابه نام بدون ادغام خودکار.
+   */
+  async lookupIdentity(phone?: string, name?: string) {
+    let exactMatch: any = null;
+    let normalizedPhone: string | null = null;
+
+    if (phone?.trim()) {
+      normalizedPhone = normalizePhone(phone);
+      if (normalizedPhone) {
+        const foundPhone = await this.prisma.customerPhone.findFirst({
+          where: { phone: normalizedPhone },
+          include: { customer: { include: { phones: true, category: true } } },
+        });
+        if (foundPhone?.customer) {
+          exactMatch = {
+            ...this.withFullName(foundPhone.customer),
+            matchedPhone: foundPhone.phone,
+          };
+        }
+      }
+    }
+
+    let similarCustomers: any[] = [];
+    if (name?.trim()) {
+      const normalizedName = normalizePersian(name);
+      if (normalizedName.length >= 2) {
+        const matches = await this.prisma.customer.findMany({
+          where: {
+            isActive: true,
+            OR: [
+              { searchName: { contains: normalizedName } },
+              { firstName: { contains: name, mode: 'insensitive' } },
+              { lastName: { contains: name, mode: 'insensitive' } },
+            ],
+            ...(exactMatch ? { id: { not: exactMatch.id } } : {}),
+          },
+          include: { phones: true, category: true },
+          take: 5,
+        });
+        similarCustomers = matches.map((c) => this.withFullName(c));
+      }
+    }
+
+    return {
+      normalizedPhone,
+      exactMatch,
+      similarCustomers,
+    };
   }
 
   async update(id: string, input: Partial<CustomerInput>) {

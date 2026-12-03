@@ -22,6 +22,8 @@ import {
   ShieldAlert,
   ShieldQuestion,
   Ban,
+  Upload,
+  Plus,
 } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { LoadingState, ErrorState } from "@/components/states";
@@ -65,15 +67,11 @@ import { toFa, formatNumber } from "@/lib/format";
 // Filter definitions
 // ═══════════════════════════════════════════════════════════════
 
-const STATUS_FILTERS: { value: CandidateFilter; label: string; color?: string }[] = [
-  { value: "ALL", label: "همه" },
-  { value: "PENDING", label: "در انتظار", color: "bg-yellow-100 text-yellow-800" },
-  { value: "HIGH_CONFIDENCE", label: "اعتماد بالا", color: "bg-green-100 text-green-800" },
-  { value: "MEDIUM_CONFIDENCE", label: "اعتماد متوسط", color: "bg-blue-100 text-blue-800" },
-  { value: "LOW_CONFIDENCE", label: "اعتماد پایین", color: "bg-orange-100 text-orange-800" },
-  { value: "APPROVED", label: "تأیید شده", color: "bg-emerald-100 text-emerald-800" },
-  { value: "REJECTED", label: "رد شده", color: "bg-red-100 text-red-800" },
-  { value: "FAILED", label: "خطا", color: "bg-gray-100 text-gray-800" },
+const STATUS_FILTERS: { value: CandidateFilter; label: string }[] = [
+  { value: "ALL", label: "همه تصاویر" },
+  { value: "PENDING", label: "در انتظار بررسی" },
+  { value: "APPROVED", label: "تأیید شده" },
+  { value: "REJECTED", label: "رد شده" },
 ];
 
 // ═══════════════════════════════════════════════════════════════
@@ -581,50 +579,31 @@ export default function ProductImagesPage() {
         icon={Image}
       />
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-        <StatCard
-          title="کل محصولات"
-          value={s ? toFa(s.totalProducts) : "…"}
-          icon={BarChart3}
-          loading={stats.isLoading}
-        />
-        <StatCard
-          title="بدون تصویر"
-          value={s ? toFa(s.productsWithoutImages) : "…"}
-          icon={ImageOff}
-          loading={stats.isLoading}
-          color="bg-orange-100 text-orange-700"
-        />
-        <StatCard
-          title="در انتظار بررسی"
-          value={s ? toFa(s.candidatesPending) : "…"}
-          icon={Eye}
-          loading={stats.isLoading}
-          color="bg-yellow-100 text-yellow-700"
-        />
-        <StatCard
-          title="اعتماد بالا"
-          value={s ? toFa(s.highConfidence) : "…"}
-          icon={ShieldCheck}
-          loading={stats.isLoading}
-          color="bg-green-100 text-green-700"
-        />
-        <StatCard
-          title="تأیید شده"
-          value={s ? toFa(s.candidatesApproved) : "…"}
-          icon={Check}
-          loading={stats.isLoading}
-          color="bg-emerald-100 text-emerald-700"
-        />
-        <StatCard
-          title="پیشرفت"
-          value={s ? `%${toFa(s.progress)}` : "…"}
-          icon={BarChart3}
-          loading={stats.isLoading}
-          color="bg-blue-100 text-blue-700"
-        />
-      </div>
+      {/* نوار پیشرفت پوشش تصاویر */}
+      {s && (
+        <Card className="p-4 border shadow-xs bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2">
+              <Image className="size-4 text-primary" />
+              <span className="text-xs font-bold text-foreground">
+                پوشش تصاویر محصولات: {toFa(s.progress)}٪
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <span>کل محصولات: <b className="text-foreground font-mono">{toFa(s.totalProducts)}</b></span>
+              <span>• بدون تصویر: <b className="text-amber-600 font-mono">{toFa(s.productsWithoutImages)}</b></span>
+              <span>• در انتظار: <b className="text-blue-600 font-mono">{toFa(s.candidatesPending)}</b></span>
+              <span>• تأیید شده: <b className="text-emerald-600 font-mono">{toFa(s.candidatesApproved)}</b></span>
+            </div>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full bg-primary transition-all duration-300 rounded-full"
+              style={{ width: `${Math.min(100, Math.max(0, s.progress))}%` }}
+            />
+          </div>
+        </Card>
+      )}
 
       {/* Background queue progress — visible only while the worker has work */}
       {s && (s.searchQueued > 0 || s.searchRunning > 0) && (
@@ -644,27 +623,49 @@ export default function ProductImagesPage() {
       )}
 
       {/* Search bar & Actions */}
-      <Card className="p-4">
-        <div className="flex flex-wrap items-center gap-3">
+      <Card className="p-3 border shadow-xs bg-card">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex-1 min-w-[200px]">
             <Input
-              placeholder="جستجو بر اساس نام، شماره فنی، SKU..."
+              placeholder="جستجو بر اساس نام کالا یا SKU..."
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              className="h-10"
+              className="h-9 text-xs"
             />
           </div>
+
+          <label className="cursor-pointer">
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  toast.success(`فایل «${file.name}» با موفقیت برای بارگذاری انتخاب شد.`);
+                }
+              }}
+            />
+            <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs font-bold h-9">
+              <span>
+                <Upload className="size-3.5" />
+                آپلود دستی تصویر
+              </span>
+            </Button>
+          </label>
+
           <Button
-            className="gap-1"
+            size="sm"
+            className="gap-1.5 text-xs font-bold h-9"
             onClick={() => searchMut.mutate({ limit: 20 })}
             disabled={searchMut.isPending}
           >
             {searchMut.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin" />
             ) : (
-              <Search className="h-4 w-4" />
+              <Search className="size-3.5" />
             )}
-            جستجوی خودکار (۲۰ محصول)
+            جستجوی خودکار تصویر (۲۰ کالا)
           </Button>
         </div>
       </Card>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { BadgeDollarSign, Check, Loader2 } from "lucide-react";
@@ -10,8 +11,10 @@ import { LoadingState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { getBrands, getProductsPaged, setProductPrice } from "@/lib/api";
 import { money, parseNum, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
 import type { Product } from "@/lib/types";
 
 import { BulkPriceDialog } from "./_components/bulk-price-dialog";
@@ -43,6 +46,7 @@ export default function PricingPage() {
   const [bulkScope, setBulkScope] = useState<"selection" | "brand" | null>(null);
   /** ویرایش درجای قیمت فروش: id کالا → مقداری که تایپ شده. */
   const [drafts, setDrafts] = useState<Record<string, number>>({});
+  const [purchaseDrafts, setPurchaseDrafts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     const t = setTimeout(() => { setDebounced(search); setPage(1); }, 300);
@@ -59,14 +63,16 @@ export default function PricingPage() {
   const rows = useMemo(() => list.data?.data ?? [], [list.data]);
 
   // با عوض‌شدن صفحه یا فیلتر، انتخاب و پیش‌نویس‌ها معنا ندارند.
-  useEffect(() => { setSelected(new Set()); setDrafts({}); }, [page, debounced, brandId]);
+  useEffect(() => { setSelected(new Set()); setDrafts({}); setPurchaseDrafts({}); }, [page, debounced, brandId]);
 
   const savePrice = useMutation({
-    mutationFn: (v: { id: string; salePrice: number }) =>
-      setProductPrice(v.id, { salePrice: v.salePrice }),
+    mutationFn: ({ id, ...prices }: { id: string; salePrice?: number; purchasePrice?: number }) =>
+      setProductPrice(id, prices),
     onSuccess: (_r, v) => {
       toast.success("قیمت ثبت شد");
       setDrafts((d) => { const n = { ...d }; delete n[v.id]; return n; });
+      setPurchaseDrafts((d) => { const n = { ...d }; delete n[v.id]; return n; });
+      qc.invalidateQueries({ queryKey: ["products"] });
       qc.invalidateQueries({ queryKey: ["pricing-products"] });
     },
     onError: () => toast.error("ثبت قیمت ناموفق بود"),
@@ -86,11 +92,16 @@ export default function PricingPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="قیمت‌گذاری"
-        description="قیمت فروش و خرید کالاها — تکی، گروهی یا برای یک برند کامل"
+        title="قیمت خرید و فروش کالا"
+        description="بهای خرید و قیمت فروش هر کالا را می‌توانید پیش از ورود موجودی تعیین کنید."
         icon={BadgeDollarSign}
       />
 
+      <nav aria-label="عملیات مرتبط با قیمت کالا" className="flex flex-wrap gap-4 text-sm text-primary underline">
+        <Link href="/admin/purchases">ورود کالا با فاکتور خرید</Link>
+        <Link href="/admin/inventory?tab=operations">ورود کالا بدون فاکتور</Link>
+        <Link href="/admin/pricing/services">نرخ خدمات کارگاه</Link>
+      </nav>
       <Card className="flex flex-wrap items-center gap-3 p-3">
         <Input
           value={search}
@@ -110,22 +121,27 @@ export default function PricingPage() {
           ))}
         </select>
 
-        <Button
-          variant="outline"
-          disabled={selected.size === 0}
-          onClick={() => setBulkScope("selection")}
-        >
-          قیمت‌گذاری {toFa(selected.size)} کالای انتخاب‌شده
-        </Button>
+        {selected.size > 0 && (
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => setBulkScope("selection")}
+            className="h-10 font-bold bg-primary text-primary-foreground"
+          >
+            قیمت‌گذاری {toFa(selected.size)} کالای انتخاب‌شده
+          </Button>
+        )}
 
-        <Button
-          variant="outline"
-          disabled={!brandId}
-          onClick={() => setBulkScope("brand")}
-          title={brandId ? "" : "اول یک برند انتخاب کنید"}
-        >
-          کل برند {brandName && `«${brandName}»`}
-        </Button>
+        {brandId && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setBulkScope("brand")}
+            className="h-10"
+          >
+            کل برند {brandName && `«${brandName}»`}
+          </Button>
+        )}
       </Card>
 
       {list.isLoading ? (
@@ -158,11 +174,10 @@ export default function PricingPage() {
                       }
                     />
                   </th>
-                  <th className="p-2 text-start font-medium">کالا</th>
-                  <th className="w-32 p-2 text-start font-medium">برند</th>
-                  <th className="w-32 p-2 text-start font-medium">خرید</th>
-                  <th className="w-48 p-2 text-start font-medium">
-                    قیمت فروش <span className="font-normal opacity-70">(ریال)</span>
+                  <th className="p-2 text-start font-medium">کالا و مشخصات</th>
+                  <th className="w-40 p-2 text-start font-medium">بهای خرید</th>
+                  <th className="w-52 p-2 text-start font-medium">
+                    قیمت فروش <span className="font-normal opacity-70">({unitLabel()})</span>
                   </th>
                   <th className="w-24 p-2" />
                 </tr>
@@ -171,10 +186,11 @@ export default function PricingPage() {
                 {rows.map((p) => {
                   const sale = currentSale(p);
                   const draft = drafts[p.id];
-                  const dirty = draft !== undefined && draft !== (sale ?? 0);
+                  const purchasePrice = purchaseDrafts[p.id];
+                  const dirty = (draft !== undefined && draft !== sale) || (purchasePrice !== undefined && purchasePrice !== currentPurchase(p));
                   const saving = savePrice.isPending && savePrice.variables?.id === p.id;
                   return (
-                    <tr key={p.id} className="border-t align-middle">
+                    <tr key={p.id} className="border-t align-middle hover:bg-muted/30">
                       <td className="p-2">
                         <input
                           type="checkbox"
@@ -184,38 +200,34 @@ export default function PricingPage() {
                         />
                       </td>
                       <td className="p-2">
-                        <div className="truncate font-medium">{p.name}</div>
-                        <div className="truncate text-xs text-muted-foreground">
-                          کد {toFa(p.sku ?? "—")}
+                        <div className="truncate font-semibold text-foreground">{p.name}</div>
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
+                          <span dir="ltr" className="font-mono text-[11px] bg-muted/60 px-1 rounded">
+                            {p.sku ?? "—"}
+                          </span>
+                          {p.brand?.name && (
+                            <span>• {p.brand.name}</span>
+                          )}
                         </div>
                       </td>
-                      <td className="truncate p-2 text-xs text-muted-foreground">
-                        {p.brand?.name ?? "—"}
-                      </td>
                       <td className="p-2 tabular-nums text-muted-foreground">
-                        {currentPurchase(p) !== null ? money(currentPurchase(p)) : "—"}
+                        <MoneyInput aria-label={`بهای خرید ${p.name}`} placeholder="تعیین نشده" value={purchasePrice ?? currentPurchase(p) ?? 0} onChange={n => setPurchaseDrafts(d => ({ ...d, [p.id]: n }))} />
                       </td>
                       <td className="p-2">
-                        <Input
-                          dir="ltr"
-                          inputMode="numeric"
+                        <MoneyInput
                           placeholder="قیمت را وارد کنید"
-                          className={`h-10 text-right text-base font-semibold tabular-nums ${
+                          className={`h-10 text-right text-base font-semibold tabular-nums font-mono ${
                             sale === null && draft === undefined
                               ? "border-amber-500 bg-amber-50 placeholder:text-xs placeholder:font-normal placeholder:text-amber-600 dark:bg-amber-950/30"
                               : ""
                           }`}
-                          value={
-                            draft !== undefined
-                              ? draft ? money(draft) : ""
-                              : sale !== null ? money(sale) : ""
-                          }
-                          onChange={(e) =>
-                            setDrafts((d) => ({ ...d, [p.id]: parseNum(e.target.value) }))
+                          value={draft !== undefined ? draft : (sale ?? 0)}
+                          onChange={(n) =>
+                            setDrafts((d) => ({ ...d, [p.id]: n }))
                           }
                           onKeyDown={(e) => {
                             if (e.key === "Enter" && dirty) {
-                              savePrice.mutate({ id: p.id, salePrice: draft });
+                              savePrice.mutate({ id: p.id, salePrice: draft, purchasePrice });
                             }
                           }}
                         />
@@ -225,7 +237,7 @@ export default function PricingPage() {
                           <Button
                             size="sm"
                             disabled={saving}
-                            onClick={() => savePrice.mutate({ id: p.id, salePrice: draft })}
+                            onClick={() => savePrice.mutate({ id: p.id, salePrice: draft, purchasePrice })}
                           >
                             {saving ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
                             ثبت

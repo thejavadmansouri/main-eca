@@ -51,6 +51,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 const LEAVE_TYPE_LABELS: Record<string, { label: string; color: string; desc: string }> = {
   DAILY: { label: "استحقاقی روزانه", color: "bg-emerald-100 text-emerald-800 border-emerald-200", desc: "کسر از مرخصی سالانه (۲.۵ روز در ماه)" },
@@ -458,12 +459,10 @@ export default function WorkerLeavesPage() {
             {/* تاریخ شروع */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="text-xs font-bold">از تاریخ:</Label>
-                <Input
-                  type="date"
+                <Label className="text-xs font-bold">از تاریخ (شمسی):</Label>
+                <JalaliDateInput
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="h-10 rounded-xl text-xs font-mono"
+                  onChange={(val) => setStartDate(val || "")}
                 />
               </div>
 
@@ -481,12 +480,10 @@ export default function WorkerLeavesPage() {
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-bold">تا تاریخ:</Label>
-                  <Input
-                    type="date"
+                  <Label className="text-xs font-bold">تا تاریخ (شمسی):</Label>
+                  <JalaliDateInput
                     value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="h-10 rounded-xl text-xs font-mono"
+                    onChange={(val) => setEndDate(val || "")}
                   />
                 </div>
               )}

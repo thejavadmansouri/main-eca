@@ -56,8 +56,14 @@ export class ShortagesService {
    * فهرست فقط یک صف بلند است.
    */
   async findAll(q: { status?: string; warehouseId?: string }) {
+    const isValidStatus =
+      q.status &&
+      Object.values(ProductShortageStatus).includes(
+        q.status as ProductShortageStatus,
+      );
+
     const where: Prisma.ProductShortageWhereInput = {
-      ...(q.status ? { status: q.status as ProductShortageStatus } : {}),
+      ...(isValidStatus ? { status: q.status as ProductShortageStatus } : {}),
       ...(q.warehouseId ? { warehouseId: q.warehouseId } : {}),
     };
 

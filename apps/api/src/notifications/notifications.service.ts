@@ -103,7 +103,7 @@ export class NotificationsService {
         senderId,
         recipientId: dto.recipientId || null,
         channelId: dto.recipientId ? null : (dto.channelId || 'general'),
-        content: dto.content,
+        content: dto.content || '',
         attachments: dto.attachments || null,
       },
       include: {

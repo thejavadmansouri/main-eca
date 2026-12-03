@@ -81,6 +81,14 @@ function buildInit(init: ApiRequestInit): RequestInit {
     finalBody = undefined;
   } else if (isRawBody(body)) {
     finalBody = body;
+    if (
+      typeof body === "string" &&
+      (body.trimStart().startsWith("{") || body.trimStart().startsWith("["))
+    ) {
+      if (!finalHeaders["Content-Type"]) {
+        finalHeaders["Content-Type"] = "application/json";
+      }
+    }
   } else if (typeof body === "object") {
     finalBody = JSON.stringify(body);
     if (!finalHeaders["Content-Type"]) {
@@ -220,7 +228,7 @@ async function rawFetch<R>(
 }
 
 // fetch احراز‌شده — توکن را از store می‌خواند و روی ۴۰۱ لاگ‌اوت + ریدایرکت می‌کند
-async function apiFetch<R>(
+export async function apiFetch<R>(
   path: string,
   init: ApiRequestInit = {},
 ): Promise<R> {
@@ -1435,9 +1443,21 @@ export function rejectPendingOperation(
   });
 }
 
-// ---- Product creation requests (worker → manager approval) ----
+// ---- Product categories ----
 export function getCategories(): Promise<T.Category[]> {
   return apiFetch<T.Category[]>("/categories");
+}
+
+export function createCategory(body: { name: string; code?: string }): Promise<T.Category> {
+  return apiFetch<T.Category>("/categories", { method: "POST", body });
+}
+
+export function updateCategory(id: string, body: { name?: string; code?: string }): Promise<T.Category> {
+  return apiFetch<T.Category>(`/categories/${encodeURIComponent(id)}`, { method: "PATCH", body });
+}
+
+export function deleteCategory(id: string): Promise<unknown> {
+  return apiFetch(`/categories/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function getProductRequests(
@@ -2690,6 +2710,7 @@ export function cancelPurchase(
 // =====================================================
 
 export function createReceipt(body: {
+  targetInvoiceId?: string;
   idempotencyKey?: string;
   customerId: string;
   note?: string;
@@ -2836,7 +2857,7 @@ export function createBom(body: {
   routingNote?: string;
   estimatedLaborCost?: number;
   estimatedOverheadCost?: number;
-  items: {
+  items?: {
     materialId: string;
     quantity: number;
     unit?: string;
@@ -2854,6 +2875,39 @@ export function createBom(body: {
   return apiFetch<T.BillOfMaterialsRow>('/manufacturing/boms', {
     method: 'POST',
     body: JSON.stringify(body),
+  });
+}
+
+export function updateBom(
+  id: string,
+  body: {
+    code?: string;
+    name?: string;
+    productId?: string;
+    quantity?: number;
+    unit?: string;
+    routingNote?: string;
+    estimatedLaborCost?: number;
+    estimatedOverheadCost?: number;
+    isActive?: boolean;
+    items?: {
+      materialId: string;
+      quantity: number;
+      unit?: string;
+      scrapPercentage?: number;
+      note?: string;
+    }[];
+  },
+): Promise<T.BillOfMaterialsRow> {
+  return apiFetch<T.BillOfMaterialsRow>(`/manufacturing/boms/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function deleteBom(id: string): Promise<{ success: boolean; message?: string }> {
+  return apiFetch<{ success: boolean; message?: string }>(`/manufacturing/boms/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   });
 }
 
@@ -3657,7 +3711,217 @@ export function getEmployeeById(id: string): Promise<T.EmployeeRow> {
   return apiFetch<T.EmployeeRow>(`/hr/employees/${encodeURIComponent(id)}`);
 }
 
+export function getAvailableEmployeeAccounts() {
+  return apiFetch<{id: string; username: string; fullName: string | null}[]>('/hr/available-accounts');
+}
+
+// ───────── استخدام، مدارک و حساب اپ (جریان پنجرهٔ استخدام) ─────────
+
+export function getHrOnboardingCapabilities(): Promise<T.HrOnboardingCapabilities> {
+  return apiFetch<T.HrOnboardingCapabilities>('/hr/onboarding/capabilities');
+}
+
+export interface HrOnboardingPayload {
+  clientRequestId: string;
+  employee: {
+    personnelCode: string;
+    firstName: string;
+    lastName: string;
+    nationalId: string;
+    mobile: string;
+    jobTitle: string;
+    birthCertificate?: string;
+    fatherName?: string;
+    birthDate?: string;
+    emergencyPhone?: string;
+    bloodType?: string;
+    gender?: string;
+    militaryStatus?: string;
+    address?: string;
+    insuranceNumber?: string;
+    bankAccount?: string;
+    iban?: string;
+    maritalStatus?: string;
+    childrenCount?: number;
+    departmentId?: string;
+    notes?: string;
+    hireDate?: string;
+  };
+  contract: {
+    initialDailySalary: number;
+    contractType?: string;
+    startDate?: string;
+    notes?: string;
+  };
+  account?: {
+    mode: 'NONE' | 'LINK' | 'CREATE';
+    userId?: string;
+    username?: string;
+    password?: string;
+    role?: string;
+  };
+  documents?: Array<{
+    clientDocId?: string;
+    type: T.EmployeeDocumentType;
+    title?: string;
+    notes?: string;
+    chequeNumber?: string;
+    chequeAmount?: number;
+    chequeCurrency?: 'RIAL' | 'TOMAN';
+  }>;
+}
+
+export function onboardEmployee(body: HrOnboardingPayload): Promise<T.HrOnboardingResult> {
+  return apiFetch<T.HrOnboardingResult>('/hr/onboarding', { method: 'POST', body });
+}
+
+export function getEmployeeDocuments(employeeId: string): Promise<T.EmployeeDocumentRow[]> {
+  return apiFetch<T.EmployeeDocumentRow[]>(
+    `/hr/employees/${encodeURIComponent(employeeId)}/documents`,
+  );
+}
+
+export function createEmployeeDocument(
+  employeeId: string,
+  body: {
+    type: T.EmployeeDocumentType;
+    title?: string;
+    notes?: string;
+    chequeNumber?: string;
+    chequeAmount?: number;
+    chequeCurrency?: 'RIAL' | 'TOMAN';
+  },
+): Promise<T.EmployeeDocumentRow> {
+  return apiFetch<T.EmployeeDocumentRow>(
+    `/hr/employees/${encodeURIComponent(employeeId)}/documents`,
+    { method: 'POST', body },
+  );
+}
+
+export function uploadEmployeeDocumentPage(
+  documentId: string,
+  file: File,
+  opts?: { pageNumber?: number; side?: 'FRONT' | 'BACK' | 'SINGLE' },
+): Promise<{ page: T.EmployeeDocumentPageRow; deduped: boolean }> {
+  const fd = new FormData();
+  fd.append('file', file);
+  if (opts?.pageNumber) fd.append('pageNumber', String(opts.pageNumber));
+  if (opts?.side) fd.append('side', opts.side);
+  return apiFetch<{ page: T.EmployeeDocumentPageRow; deduped: boolean }>(
+    `/hr/documents/${encodeURIComponent(documentId)}/pages`,
+    { method: 'POST', body: fd },
+  );
+}
+
+export function replaceEmployeeDocumentPage(
+  pageId: string,
+  file: File,
+): Promise<T.EmployeeDocumentPageRow> {
+  const fd = new FormData();
+  fd.append('file', file);
+  return apiFetch<T.EmployeeDocumentPageRow>(
+    `/hr/documents/pages/${encodeURIComponent(pageId)}`,
+    { method: 'PUT', body: fd },
+  );
+}
+
+export function deleteEmployeeDocumentPage(pageId: string): Promise<{ success: boolean }> {
+  return apiFetch<{ success: boolean }>(
+    `/hr/documents/pages/${encodeURIComponent(pageId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function deleteEmployeeDocument(documentId: string): Promise<{ success: boolean }> {
+  return apiFetch<{ success: boolean }>(`/hr/documents/${encodeURIComponent(documentId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function manageEmployeeAccount(
+  employeeId: string,
+  body: {
+    mode: 'NONE' | 'LINK' | 'CREATE';
+    userId?: string;
+    username?: string;
+    password?: string;
+    role?: string;
+  },
+): Promise<T.HrOnboardingAccountResult> {
+  return apiFetch<T.HrOnboardingAccountResult>(
+    `/hr/employees/${encodeURIComponent(employeeId)}/account`,
+    { method: 'POST', body },
+  );
+}
+
+// فایل مدرک پرسنلی خصوصی است و مستقیم در <img> قابل گذاشتن نیست؛ با توکن
+// fetch می‌شود و object-URL برمی‌گردد. کش فقط در حافظهٔ همین تب است.
+const hrDocumentCache = new Map<string, string>();
+
+export async function getHrDocumentBlobUrl(
+  pageId: string,
+  variant: 'thumb' | 'full' = 'thumb',
+): Promise<string> {
+  const key = `${pageId}:${variant}`;
+  const cached = hrDocumentCache.get(key);
+  if (cached) return cached;
+
+  const token = useAuthStore.getState().token;
+  const res = await fetch(
+    `${apiUrl()}/hr/documents/pages/${encodeURIComponent(pageId)}/file?variant=${variant}`,
+    {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
+    },
+  );
+  if (!res.ok) {
+    const parsed = (await parseJson(res)) as ApiErrorBody | null;
+    throw new ApiException(
+      res.status,
+      parsed ?? {
+        error: `HTTP_${res.status}`,
+        message: defaultStatusMessage(res.status),
+      },
+    );
+  }
+  const url = URL.createObjectURL(await res.blob());
+  hrDocumentCache.set(key, url);
+  return url;
+}
+
+/** دانلود فایل مدرک با همان توکن — بدون قرار دادن مسیر خصوصی در DOM. */
+export async function downloadHrDocumentPage(pageId: string, fileName: string) {
+  const token = useAuthStore.getState().token;
+  const res = await fetch(
+    `${apiUrl()}/hr/documents/pages/${encodeURIComponent(pageId)}/file?download=1`,
+    {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
+    },
+  );
+  if (!res.ok) {
+    const parsed = (await parseJson(res)) as ApiErrorBody | null;
+    throw new ApiException(
+      res.status,
+      parsed ?? { error: `HTTP_${res.status}`, message: defaultStatusMessage(res.status) },
+    );
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName || 'document';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+export function getEmployeeWorkshop(id: string) {
+  return apiFetch<{stations: {id:string; name:string}[]; events: {id:string; createdAt:string; fromStationCode:string; toStationCode:string; status:string; defectReason:string|null; defectNotes:string|null; photoUrl:string|null; part:{partName:string}|null; productionOrder:{code:string}}[]}>(`/hr/employees/${encodeURIComponent(id)}/workshop`);
+}
+
 export function createEmployee(body: {
+  userId?: string;
   personnelCode: string;
   firstName: string;
   lastName: string;
@@ -3785,6 +4049,34 @@ export function createPayrollPeriod(body: {
 
 export function getPayrollSlips(periodId: string): Promise<T.PayrollSlipRow[]> {
   return apiFetch<T.PayrollSlipRow[]>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/slips`);
+}
+
+export function getPayrollSlip(id: string): Promise<T.PayrollSlipRow> {
+  return apiFetch<T.PayrollSlipRow>(`/hr/payroll-slips/${encodeURIComponent(id)}`);
+}
+
+export function updatePayrollSlip(
+  id: string,
+  body: {
+    workingDays?: number;
+    overtimeHours?: number;
+    holidayHours?: number;
+    nightShiftHours?: number;
+    bonusAndPerks?: number;
+    missionAllowance?: number;
+    delayHours?: number;
+    leaveDays?: number;
+    absenceDays?: number;
+    loanDeductions?: number;
+    otherDeductions?: number;
+    status?: string;
+    paymentReference?: string;
+  },
+): Promise<T.PayrollSlipRow> {
+  return apiFetch<T.PayrollSlipRow>(`/hr/payroll-slips/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
 }
 
 export function calculatePayrollSlip(body: {
@@ -3996,6 +4288,64 @@ export function getCuttingList(orderId: string): Promise<T.CuttingListItemRow[]>
   return apiFetch<T.CuttingListItemRow[]>(`/wood-industry/orders/${encodeURIComponent(orderId)}/cutting-list`);
 }
 
+export function getDesignTemplates(filter: { family?: string; style?: string; q?: string } = {}): Promise<T.DesignTemplateRow[]> {
+  const qs = new URLSearchParams();
+  if (filter.family) qs.set('family', filter.family);
+  if (filter.style) qs.set('style', filter.style);
+  if (filter.q) qs.set('q', filter.q);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch<T.DesignTemplateRow[]>(`/design-library/templates${suffix}`);
+}
+
+export function saveDesignTemplate(body: {
+  code: string;
+  baseCode?: string;
+  nameFa: string;
+  family: string;
+  style: string;
+  version?: string;
+  category?: string;
+  description?: string;
+  productTypes?: string[];
+  tags?: string[];
+  params: Record<string, unknown>;
+  defaults: Record<string, unknown>;
+  spec?: Record<string, unknown>;
+  sourceKind?: string;
+  sourceLabel?: string;
+  sourceUrl?: string;
+  license?: string;
+  attribution?: string;
+}): Promise<T.DesignTemplateRow> {
+  return apiFetch<T.DesignTemplateRow>('/design-library/templates', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function updateDesignTemplate(
+  id: string,
+  body: {
+    nameFa?: string;
+    version?: string;
+    params?: Record<string, unknown>;
+    defaults?: Record<string, unknown>;
+    spec?: Record<string, unknown>;
+    isActive?: boolean;
+  },
+): Promise<T.DesignTemplateRow> {
+  return apiFetch<T.DesignTemplateRow>(`/design-library/templates/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function archiveDesignTemplate(id: string): Promise<T.DesignTemplateRow> {
+  return apiFetch<T.DesignTemplateRow>(`/design-library/templates/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
 export function addCuttingItem(body: {
   productionOrderId: string;
   partName: string;
@@ -4064,6 +4414,233 @@ export function getComprehensiveProductionMatrix(): Promise<T.ProductionMatrixRo
   return apiFetch<T.ProductionMatrixRow[]>('/wood-industry/matrix-report');
 }
 
+// ───────────────────────── ایستگاه‌های کاری سفارشی، صف و روتینگ کارگاه ─────────────────────────
+export function getWoodWorkstations(): Promise<T.WorkstationRow[]> {
+  return apiFetch<T.WorkstationRow[]>('/wood-industry/workstations');
+}
+
+export function createWoodWorkstation(body: T.CreateWorkstationDto): Promise<T.WorkstationRow> {
+  return apiFetch<T.WorkstationRow>('/wood-industry/workstations', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function updateWoodWorkstation(id: string, body: T.UpdateWorkstationDto): Promise<T.WorkstationRow> {
+  return apiFetch<T.WorkstationRow>(`/wood-industry/workstations/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function deleteWoodWorkstation(id: string): Promise<{ success: boolean; message: string }> {
+  return apiFetch<{ success: boolean; message: string }>(`/wood-industry/workstations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function updateOrderCustomRoute(orderId: string, body: T.UpdateOrderRouteDto): Promise<T.ProductionOrderRow> {
+  return apiFetch<T.ProductionOrderRow>(`/wood-industry/orders/${encodeURIComponent(orderId)}/custom-route`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function processStationHandover(body: T.StationHandoverDto): Promise<{ success: boolean; message: string; log: T.StationHandoverLogRow; nextStage: string | null; isCompleted: boolean }> {
+  return apiFetch('/wood-industry/handover', {
+    method: 'POST',
+    body,
+  });
+}
+
+export type PieceLabelResult = {
+  success: boolean;
+  message: string;
+  action: 'ISSUE' | 'REPRINT';
+  pieceIndex: number;
+  piecePrintCount: number;
+  rowPrintCount: number;
+  part: T.CuttingListItemRow;
+  printData: {
+    barcode: string;
+    partName: string;
+    orderCode: string;
+    dimensions: string;
+    edges: string;
+    pieceIndex?: number;
+    piecePrintCount?: number;
+    rowPrintCount?: number;
+    printCount: number;
+    reprintReason: string;
+    unitName?: string | null;
+    leafSide?: string | null;
+    installPosition?: string | null;
+    templateCode?: string | null;
+    templateVersion?: string | null;
+  };
+  orderCode?: string;
+  customerName?: string | null;
+};
+
+export function reprintPartBarcode(partId: string, body: T.ReprintPartBarcodeDto): Promise<PieceLabelResult> {
+  return apiFetch(`/wood-industry/parts/${encodeURIComponent(partId)}/reprint-barcode`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export type PartLabelPiece = {
+  pieceIndex: number;
+  barcode: string;
+  issueCount: number;
+  reprintCount: number;
+  totalCount: number;
+  lastPrintedAt: string | null;
+};
+
+export type PartLabelsResponse = {
+  part: {
+    id: string;
+    barcode: string;
+    partName: string;
+    quantity: number;
+    printCount: number;
+    productionOrderId?: string;
+    orderCode?: string;
+  };
+  pieces: PartLabelPiece[];
+  logs: T.PartBarcodePrintLogRow[];
+};
+
+export function getPartLabels(partId: string): Promise<PartLabelsResponse> {
+  return apiFetch<PartLabelsResponse>(`/wood-industry/parts/${encodeURIComponent(partId)}/labels`);
+}
+
+export function issuePartLabel(
+  partId: string,
+  body: T.IssuePieceLabelDto,
+): Promise<PieceLabelResult> {
+  return apiFetch<PieceLabelResult>(`/wood-industry/parts/${encodeURIComponent(partId)}/labels`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export type OperatorWorkSessionRow = {
+  id: string;
+  requestId: string;
+  productionOrderId?: string | null;
+  partId?: string | null;
+  stationCode: string;
+  operatorUserId?: string | null;
+  operatorName: string;
+  status: 'ACTIVE' | 'CLOSED';
+  startedAt: string;
+  endedAt?: string | null;
+  durationMinutes?: number | null;
+  notes?: string | null;
+  productionOrder?: { id: string; code: string; projectTitle?: string | null } | null;
+  part?: { id: string; partName: string; barcode: string } | null;
+};
+
+export function startWorkSession(body: {
+  requestId: string;
+  productionOrderId?: string;
+  partId?: string;
+  stationCode: string;
+  notes?: string;
+}): Promise<OperatorWorkSessionRow> {
+  return apiFetch<OperatorWorkSessionRow>('/wood-industry/work-sessions', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function finishWorkSession(id: string): Promise<OperatorWorkSessionRow> {
+  return apiFetch<OperatorWorkSessionRow>(`/wood-industry/work-sessions/${encodeURIComponent(id)}/finish`, {
+    method: 'POST',
+  });
+}
+
+export function getActiveWorkSessions(orderId?: string): Promise<OperatorWorkSessionRow[]> {
+  const qs = orderId ? `?orderId=${encodeURIComponent(orderId)}` : '';
+  return apiFetch<OperatorWorkSessionRow[]>(`/wood-industry/work-sessions/active${qs}`);
+}
+
+export type WorkshopReportDrilldown = {
+  order: {
+    id: string;
+    code: string;
+    projectTitle?: string | null;
+    customerName?: string | null;
+    customerType?: string | null;
+    actualMinutes: number;
+    estimatedMinutes: number;
+    currentStage?: string | null;
+    status: string;
+    cuttingListItems: Array<{
+      id: string;
+      partName: string;
+      barcode: string;
+      quantity: number;
+      printCount: number;
+      lastPrintedAt?: string | null;
+      currentStationCode?: string | null;
+      status: string;
+    }>;
+  };
+  labels: Array<{
+    partId: string;
+    pieceIndex: number;
+    barcode: string;
+    action: 'ISSUE' | 'REPRINT';
+    reason: string;
+    printedBy: string;
+    printedAt: string;
+    part: {
+      productionOrderId: string;
+      partName: string;
+      barcode: string;
+      quantity: number;
+    };
+  }>;
+  sessions: OperatorWorkSessionRow[];
+  handovers: Array<{
+    id: string;
+    partId?: string | null;
+    pieceIndex?: number | null;
+    fromStationCode: string;
+    toStationCode: string;
+    operatorName: string;
+    status: string;
+    disposition?: string | null;
+    defectReason?: string | null;
+    createdAt: string;
+  }>;
+  totals: {
+    labelCount: number;
+    labelIssueCount: number;
+    labelReprintCount: number;
+    labelPieceCount: number;
+    lastLabelAt: string | null;
+    workSessionCount: number;
+    activeWorkSessions: number;
+    workMinutes: number;
+  };
+};
+
+export function getWorkshopReportOrder(orderId: string): Promise<WorkshopReportDrilldown> {
+  return apiFetch<WorkshopReportDrilldown>(`/wood-industry/management-report/orders/${encodeURIComponent(orderId)}`);
+}
+
+export function getStationQueue(code: string, requestedOrder?: string): Promise<T.StationQueueResponse> {
+  return apiFetch<T.StationQueueResponse>(`/wood-industry/stations/${encodeURIComponent(code)}/queue${requestedOrder ? `?order=${encodeURIComponent(requestedOrder)}` : ""}`);
+}
+
+export function getShopfloorMatrix(): Promise<T.ShopfloorMatrixResponse> {
+  return apiFetch<T.ShopfloorMatrixResponse>('/wood-industry/shopfloor-matrix');
+}
+
 export function getInstallationOrders(customerId?: string | Record<string, any>): Promise<T.InstallationOrderRow[]> {
   const cid = typeof customerId === 'string' ? customerId : undefined;
   const qs = cid ? `?customerId=${encodeURIComponent(cid)}` : '';
@@ -4115,6 +4692,24 @@ export function advanceOrderStage(
   });
 }
 
+export function checkFormulaStock(id: string, quantity: number, warehouseId: string) {
+  return apiFetch<Omit<T.MaterialsFeasibilityResult, 'orderCode' | 'productionOrderId'>>(
+    `/wood-industry/formulas/${encodeURIComponent(id)}/stock?${reportQs({ quantity, warehouseId })}`,
+  );
+}
+
+export interface WorkshopServiceRate { id: string; name: string; unit: string; amount: number }
+export function getWorkshopServiceRates() {
+  return apiFetch<WorkshopServiceRate[]>("/wood-industry/service-rates");
+}
+export function saveWorkshopServiceRate(rate: Omit<WorkshopServiceRate, "id">) {
+  return apiFetch<WorkshopServiceRate>("/wood-industry/service-rates", { method: "POST", body: rate });
+}
+
+export function reconcileWoodShortages(orderId: string) {
+  return apiFetch<T.MaterialsFeasibilityResult>('/wood-industry/orders/' + encodeURIComponent(orderId) + '/reconcile-shortages', { method: 'POST' });
+}
+
 export function checkOrderMaterialsFeasibility(
   orderId: string,
 ): Promise<T.MaterialsFeasibilityResult> {
@@ -4150,6 +4745,126 @@ export function verifyInboundReceipt(
       body,
     },
   );
+}
+
+// ───────────────────────── پرتی‌های مفید (Offcuts) ─────────────────────────
+export function getOffcuts(params?: { materialType?: string; status?: string }): Promise<T.WoodOffcutRow[]> {
+  const query = new URLSearchParams();
+  if (params?.materialType) query.set('materialType', params.materialType);
+  if (params?.status) query.set('status', params.status);
+  const qs = query.toString() ? `?${query.toString()}` : '';
+  return apiFetch<T.WoodOffcutRow[]>(`/wood-industry/offcuts${qs}`);
+}
+
+export function createOffcut(body: T.CreateOffcutDto): Promise<T.WoodOffcutRow> {
+  return apiFetch<T.WoodOffcutRow>('/wood-industry/offcuts', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function consumeOffcut(id: string, body: T.ConsumeOffcutDto): Promise<T.WoodOffcutRow> {
+  return apiFetch<T.WoodOffcutRow>(`/wood-industry/offcuts/${encodeURIComponent(id)}/consume`, {
+    method: 'POST',
+    body,
+  });
+}
+
+// ───────────────────────── پیش‌بینی هوشمند متریال و تطبیق پرتی‌های انبار ─────────────────────────
+export function calculateSmartMaterialOptimization(
+  body: T.SmartMaterialEstimateDto,
+): Promise<T.SmartMaterialOptimizationResult> {
+  return apiFetch<T.SmartMaterialOptimizationResult>('/wood-industry/smart-estimator', {
+    method: 'POST',
+    body,
+  });
+}
+
+// ───────────────────────── اتاق رنگ و فرمول ترکیب (Paint Mixing) ─────────────────────────
+export function calculatePaintRecipe(body: { coatingType: string; surfaceAreaSqM: number; coatsCount?: number }): Promise<T.PaintRecipeResult> {
+  return apiFetch<T.PaintRecipeResult>('/wood-industry/paint/calculate', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function getPaintBatches(productionOrderId?: string): Promise<T.PaintMixingBatchRow[]> {
+  const qs = productionOrderId ? `?productionOrderId=${encodeURIComponent(productionOrderId)}` : '';
+  return apiFetch<T.PaintMixingBatchRow[]>(`/wood-industry/paint/batches${qs}`);
+}
+
+export function createPaintBatch(body: T.CreatePaintBatchDto): Promise<T.PaintMixingBatchRow> {
+  return apiFetch<T.PaintMixingBatchRow>('/wood-industry/paint/batches', {
+    method: 'POST',
+    body,
+  });
+}
+
+// ───────────────────────── ابزارآلات و تیغه‌ها (Workshop Tools) ─────────────────────────
+export function getWorkshopTools(): Promise<T.WorkshopToolRow[]> {
+  return apiFetch<T.WorkshopToolRow[]>('/wood-industry/tools');
+}
+
+export function createWorkshopTool(body: T.CreateWorkshopToolDto): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>('/wood-industry/tools', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function recordToolUsage(id: string, addedMetersOrHours: number): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>(`/wood-industry/tools/${encodeURIComponent(id)}/usage`, {
+    method: 'POST',
+    body: { addedMetersOrHours },
+  });
+}
+
+export function sendToolToSharpening(id: string, notes?: string): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>(`/wood-industry/tools/${encodeURIComponent(id)}/sharpen`, {
+    method: 'POST',
+    body: { notes },
+  });
+}
+
+export function returnToolFromSharpening(id: string): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>(`/wood-industry/tools/${encodeURIComponent(id)}/return`, {
+    method: 'POST',
+  });
+}
+
+// ───────────────────────── بهای تمام‌شده و سود واقعی سفارش (Costing) ─────────────────────────
+export interface SheetMovement {
+  id: string;
+  lengthMm: number;
+  widthMm: number;
+  thicknessMm: number;
+  createdAt: string;
+  inventoryLog: { quantity: number; product: { name: string }; location: { name: string } } | null;
+  offcut: { barcode: string; shelfLocation: string; colorCode: string | null } | null;
+}
+
+export function getOrderSheets(id: string) {
+  return apiFetch<{ warehouseId: string | null; plannedAreaM2: number;
+    issues: (SheetMovement & { returns: SheetMovement[] })[] }>(`/wood-industry/orders/${encodeURIComponent(id)}/sheets`);
+}
+
+export type SheetSubmission =
+  | { kind: "issue"; productId: string; locationId: string; quantity: number; lengthMm: number; widthMm: number; thicknessMm: number }
+  | { kind: "returns"; issueId: string; quantity: number }
+  | { kind: "offcuts"; issueId: string; lengthMm: number; widthMm: number; colorCode: string; shelfLocation: string };
+
+export function recordOrderSheets(id: string, requestId: string, submission: SheetSubmission) {
+  const url = `/wood-industry/orders/${encodeURIComponent(id)}/sheets`;
+  if (submission.kind === "issue") {
+    const { kind, ...body } = submission;
+    return apiFetch<{ id: string }>(url, { method: "POST", body: { ...body, requestId } });
+  }
+  const { kind, issueId, ...body } = submission;
+  return apiFetch<{ id: string }>(`${url}/${encodeURIComponent(issueId)}/${kind}`, { method: "POST", body: { ...body, requestId } });
+}
+
+export function getOrderCosting(orderId: string): Promise<T.OrderCostingResult> {
+  return apiFetch<T.OrderCostingResult>(`/wood-industry/orders/${encodeURIComponent(orderId)}/costing`);
 }
 
 // =====================================================
@@ -4349,12 +5064,27 @@ export function recordProjectPayment(body: {
   chequeDueDate?: string;
   chequeBank?: string;
   verifiedBy?: string;
+  targetAccountId?: string;
+  idempotencyKey?: string;
   notes?: string;
 }): Promise<T.ProjectContractRow> {
   return apiFetch<T.ProjectContractRow>('/wood-industry/contracts/payments', {
     method: 'POST',
     body,
   });
+}
+
+export function authorizeProductionRelease(
+  orderId: string,
+  body: { authorizedBy: string; reason?: string }
+): Promise<T.ProductionOrderRow> {
+  return apiFetch<T.ProductionOrderRow>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/authorize-production`,
+    {
+      method: 'POST',
+      body,
+    }
+  );
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -4405,9 +5135,49 @@ export function getDirectMessages(otherUserId: string): Promise<any[]> {
 }
 
 // ───────────────────────── صنایع چوب: رهگیری و سفارشات مشتری ─────────────────────────
-export function getWoodOrders(params?: { customerName?: string }): Promise<T.WoodProductionOrderSummary[]> {
-  const qs = params?.customerName ? `?customerName=${encodeURIComponent(params.customerName)}` : '';
-  return apiFetch<T.WoodProductionOrderSummary[]>(`/wood-industry/orders${qs}`);
+export function lookupCustomer(params: { phone?: string; name?: string }): Promise<{
+  normalizedPhone: string | null;
+  exactMatch: T.Customer | null;
+  similarCustomers: T.Customer[];
+}> {
+  const qs = new URLSearchParams();
+  if (params.phone) qs.set("phone", params.phone);
+  if (params.name) qs.set("name", params.name);
+  return apiFetch(`/sales/customers/lookup?${qs.toString()}`);
+}
+
+export function getPendingReleaseOrders(): Promise<T.WoodProductionOrderSummary[]> {
+  return apiFetch("/wood-industry/orders/pending-release");
+}
+
+export function getVoucherReconciliation() {
+  return apiFetch<{
+    ok: boolean; generatedAt: string; journal: { vouchers: number; unbalanced: number };
+    accounts: { account: string; label: string; fromVouchers: number; fromOperations: number | null; difference: number | null }[];
+    customers: { customerId: string; fromVouchers: number; fromOperations: number; difference: number }[];
+    coverage: { sourceType: string; label: string; documents: number; vouchers: number; ok: boolean }[];
+  }>("/vouchers/reconcile");
+}
+
+export function getDailyTracking(day: string) {
+  const start = new Date(day + "T00:00:00");
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  const params = new URLSearchParams({ start: start.toISOString(), end: end.toISOString() });
+  return apiFetch<{ orders: T.WoodProductionOrderSummary[]; staff: { id: string | null; name: string; count: number }[] }>(`/wood-industry/daily-tracking?${params}`);
+}
+
+export function getWoodOrders(params?: {
+  customerName?: string;
+  customerId?: string;
+  referrerId?: string;
+}): Promise<T.WoodProductionOrderSummary[]> {
+  const qs = new URLSearchParams();
+  if (params?.customerId) qs.set("customerId", params.customerId);
+  if (params?.referrerId) qs.set("referrerId", params.referrerId);
+  if (params?.customerName) qs.set("customerName", params.customerName);
+  const qStr = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch<T.WoodProductionOrderSummary[]>(`/wood-industry/orders${qStr}`);
 }
 
 export function getWoodOrder(id: string): Promise<any> {
@@ -4430,6 +5200,56 @@ export function updateOrderProgress(
   });
 }
 
+export interface PendingWorkshopPiece {
+  name: string;
+  index: number;
+  station: string;
+  reason: string;
+}
+
+export function finishWorkshopPacking(orderId: string, stationCode: string, packedPieces: string[]) {
+  return apiFetch<{ completed: boolean; pending: PendingWorkshopPiece[] }>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/finish-packing`,
+    { method: "POST", body: { stationCode, packedPieces } },
+  );
+}
+
+export function closeWoodOrder(orderId: string, notes?: string): Promise<any> {
+  return apiFetch(`/wood-industry/orders/${encodeURIComponent(orderId)}/close`, {
+    method: 'POST',
+    body: { notes },
+  });
+}
+
+export function reopenWoodOrder(orderId: string): Promise<any> {
+  return apiFetch(`/wood-industry/orders/${encodeURIComponent(orderId)}/reopen`, {
+    method: 'POST',
+  });
+}
+
+export function pauseWoodOrder(
+  orderId: string,
+  body: { isPaused?: boolean; reason?: string },
+): Promise<any> {
+  return apiFetch(`/wood-industry/orders/${encodeURIComponent(orderId)}/pause`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function deleteOrCancelWoodOrder(
+  orderId: string,
+  params?: { hardDelete?: boolean; reason?: string },
+): Promise<{ success: boolean; message: string; order?: any }> {
+  const qs = new URLSearchParams();
+  if (params?.hardDelete) qs.set('hardDelete', 'true');
+  if (params?.reason) qs.set('reason', params.reason);
+  const qStr = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/wood-industry/orders/${encodeURIComponent(orderId)}${qStr}`, {
+    method: 'DELETE',
+  });
+}
+
 export function addStageUpdate(orderId: string, body: T.CreateStageUpdateInput): Promise<T.ProductionStageUpdateRow> {
   return apiFetch<T.ProductionStageUpdateRow>(`/wood-industry/orders/${encodeURIComponent(orderId)}/stage-updates`, {
     method: 'POST',
@@ -4442,7 +5262,7 @@ export function getStageUpdates(orderId: string): Promise<T.ProductionStageUpdat
 }
 
 export function getPublicTracking(token: string): Promise<any> {
-  return apiFetch(`/wood-industry/public/track/${encodeURIComponent(token)}`);
+  return rawFetch(`/wood-industry/public/track/${encodeURIComponent(token)}`);
 }
 
 export function sendTrackingLinkSms(orderId: string, mobile?: string): Promise<{
@@ -4628,7 +5448,7 @@ export function savePublicSignature(
   token: string,
   body: T.SaveCustomerSignatureDto,
 ): Promise<{ success: boolean; message: string }> {
-  return apiFetch<{ success: boolean; message: string }>(
+  return rawFetch<{ success: boolean; message: string }>(
     `/wood-industry/public/track/${encodeURIComponent(token)}/signature`,
     {
       method: 'POST',
@@ -4672,8 +5492,444 @@ export function addPostComment(
   });
 }
 
+// ───────────────────────── باشگاه مشتریان کاردو (Customer Loyalty Club) ─────────────────────────
+export function getLoyaltyTiers(): Promise<T.CustomerLoyaltyTierRow[]> {
+  return apiFetch<T.CustomerLoyaltyTierRow[]>('/customer-club/tiers');
+}
 
+export function createLoyaltyTier(body: Partial<T.CustomerLoyaltyTierRow>): Promise<T.CustomerLoyaltyTierRow> {
+  return apiFetch<T.CustomerLoyaltyTierRow>('/customer-club/tiers', {
+    method: 'POST',
+    body,
+  });
+}
 
+export function updateLoyaltyTier(id: string, body: Partial<T.CustomerLoyaltyTierRow>): Promise<T.CustomerLoyaltyTierRow> {
+  return apiFetch<T.CustomerLoyaltyTierRow>(`/customer-club/tiers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body,
+  });
+}
 
+export function deleteLoyaltyTier(id: string): Promise<{ success: boolean }> {
+  return apiFetch<{ success: boolean }>(`/customer-club/tiers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
 
+export function getClubSettings(): Promise<T.CustomerClubSettingsRow> {
+  return apiFetch<T.CustomerClubSettingsRow>('/customer-club/settings');
+}
 
+export function updateClubSettings(body: Partial<T.CustomerClubSettingsRow>): Promise<T.CustomerClubSettingsRow> {
+  return apiFetch<T.CustomerClubSettingsRow>('/customer-club/settings', {
+    method: 'PUT',
+    body,
+  });
+}
+
+export function getCustomerClubProfile(customerId: string): Promise<T.CustomerClubProfile> {
+  return apiFetch<T.CustomerClubProfile>(`/customer-club/customers/${encodeURIComponent(customerId)}/wallet`);
+}
+
+export function adjustCustomerPoints(
+  customerId: string,
+  body: { pointsDelta: number; reason: string },
+): Promise<{ success: boolean; newPoints: number; tier: T.CustomerLoyaltyTierRow | null; transaction: T.CustomerWalletTransactionRow }> {
+  return apiFetch<{ success: boolean; newPoints: number; tier: T.CustomerLoyaltyTierRow | null; transaction: T.CustomerWalletTransactionRow }>(
+    `/customer-club/customers/${encodeURIComponent(customerId)}/adjust-points`,
+    {
+      method: 'POST',
+      body,
+    },
+  );
+}
+
+// ───────────────────────── مدیریت ارتباط با مشتریان (CRM) ─────────────────────────
+export function getCrmLeads(filters?: {
+  stage?: string;
+  customerId?: string;
+  assignedUserId?: string;
+  priority?: string;
+  search?: string;
+  includeArchived?: boolean;
+}): Promise<T.CrmLeadRow[]> {
+  const query = new URLSearchParams();
+  if (filters?.stage) query.set('stage', filters.stage);
+  if (filters?.customerId) query.set('customerId', filters.customerId);
+  if (filters?.assignedUserId) query.set('assignedUserId', filters.assignedUserId);
+  if (filters?.priority) query.set('priority', filters.priority);
+  if (filters?.search) query.set('search', filters.search);
+  if (filters?.includeArchived) query.set('includeArchived', '1');
+  const qs = query.toString();
+  return apiFetch<T.CrmLeadRow[]>(`/crm/leads${qs ? `?${qs}` : ''}`);
+}
+
+export function getCrmLead(id: string): Promise<T.CrmLeadRow> {
+  return apiFetch<T.CrmLeadRow>(`/crm/leads/${encodeURIComponent(id)}`);
+}
+
+export function createCrmLead(body: {
+  customerId?: string;
+  contactName: string;
+  contactPhone: string;
+  title: string;
+  notes?: string;
+  projectType?: string;
+  stage?: string;
+  estimatedBudget?: number;
+  winProbability?: number;
+  assignedUserId?: string;
+  source?: string;
+  priority?: string;
+  nextFollowUp?: string;
+  expectedCloseDate?: string;
+}): Promise<T.CrmLeadRow> {
+  return apiFetch<T.CrmLeadRow>('/crm/leads', {
+    method: 'POST',
+    body: {
+      customerId: body.customerId,
+      contactName: body.contactName,
+      contactPhone: body.contactPhone,
+      title: body.title,
+      notes: body.notes,
+      stage: body.stage,
+      estimatedValue: body.estimatedBudget,
+      probability: body.winProbability,
+      assignedUserId: body.assignedUserId,
+      source: body.source,
+      priority: body.priority,
+      nextFollowUp: body.nextFollowUp,
+      expectedCloseDate: body.expectedCloseDate,
+    },
+  });
+}
+
+export function updateCrmLead(
+  id: string,
+  body: {
+    customerId?: string | null;
+    contactName?: string;
+    contactPhone?: string;
+    title?: string;
+    notes?: string;
+    stage?: string;
+    estimatedBudget?: number;
+    winProbability?: number;
+    assignedUserId?: string | null;
+    source?: string | null;
+    priority?: string;
+    nextFollowUp?: string | null;
+    expectedCloseDate?: string | null;
+    lostReason?: string | null;
+  },
+): Promise<T.CrmLeadRow> {
+  return apiFetch<T.CrmLeadRow>(`/crm/leads/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: {
+      customerId: body.customerId,
+      contactName: body.contactName,
+      contactPhone: body.contactPhone,
+      title: body.title,
+      notes: body.notes,
+      stage: body.stage,
+      estimatedValue: body.estimatedBudget,
+      probability: body.winProbability,
+      assignedUserId: body.assignedUserId,
+      source: body.source,
+      priority: body.priority,
+      nextFollowUp: body.nextFollowUp,
+      expectedCloseDate: body.expectedCloseDate,
+      lostReason: body.lostReason,
+    },
+  });
+}
+
+/** بایگانی نرم پرونده — با restore قابل بازگشت است. */
+export function archiveCrmLead(id: string): Promise<T.CrmLeadRow> {
+  return apiFetch<T.CrmLeadRow>(`/crm/leads/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function restoreCrmLead(id: string): Promise<T.CrmLeadRow> {
+  return apiFetch<T.CrmLeadRow>(`/crm/leads/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+  });
+}
+
+/** کاربران فعالی که می‌توانند مسئول پیگیری پرونده یا تیکت شوند. */
+export function getCrmAssignees(): Promise<T.CrmAssigneeRow[]> {
+  return apiFetch<T.CrmAssigneeRow[]>('/crm/assignees');
+}
+
+export function updateLeadStage(id: string, stage: string, note?: string): Promise<T.CrmLeadRow> {
+  return apiFetch<T.CrmLeadRow>(`/crm/leads/${encodeURIComponent(id)}/stage`, {
+    method: 'PATCH',
+    body: { stage, notes: note },
+  });
+}
+
+export function addLeadActivity(
+  id: string,
+  body: {
+    type: string;
+    description: string;
+    scheduledAt?: string;
+    completedAt?: string;
+  },
+): Promise<T.CrmLeadActivityRow> {
+  return apiFetch<T.CrmLeadActivityRow>(`/crm/leads/${encodeURIComponent(id)}/activities`, {
+    method: 'POST',
+    body: { activityType: body.type, title: body.description.slice(0, 120), description: body.description },
+  });
+}
+
+export function getCrmTickets(filters?: {
+  status?: string;
+  customerId?: string;
+  priority?: string;
+  category?: string;
+  assignedUserId?: string;
+  search?: string;
+}): Promise<T.CustomerTicketRow[]> {
+  const query = new URLSearchParams();
+  if (filters?.status) query.set('status', filters.status);
+  if (filters?.customerId) query.set('customerId', filters.customerId);
+  if (filters?.priority) query.set('priority', filters.priority);
+  if (filters?.category) query.set('category', filters.category);
+  if (filters?.assignedUserId) query.set('assignedUserId', filters.assignedUserId);
+  if (filters?.search) query.set('search', filters.search);
+  const qs = query.toString();
+  return apiFetch<T.CustomerTicketRow[]>(`/crm/tickets${qs ? `?${qs}` : ''}`);
+}
+
+export function createCrmTicket(body: {
+  customerId: string;
+  orderId?: string;
+  subject: string;
+  priority?: string;
+  category?: string;
+  assignedUserId?: string;
+  warrantyCovered?: boolean;
+  message: string;
+  photos?: string[];
+}): Promise<T.CustomerTicketRow> {
+  return apiFetch<T.CustomerTicketRow>('/crm/tickets', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function replyCrmTicket(
+  id: string,
+  body: {
+    message: string;
+    senderType?: 'STAFF' | 'CLIENT' | 'SYSTEM';
+    senderName?: string;
+    photos?: string[];
+    isInternal?: boolean;
+  },
+): Promise<T.CustomerTicketMessageRow> {
+  return apiFetch<T.CustomerTicketMessageRow>(`/crm/tickets/${encodeURIComponent(id)}/reply`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function updateCrmTicket(
+  id: string,
+  body: {
+    subject?: string;
+    priority?: string;
+    category?: string | null;
+    assignedUserId?: string | null;
+  },
+): Promise<T.CustomerTicketRow> {
+  return apiFetch<T.CustomerTicketRow>(`/crm/tickets/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function updateCrmTicketStatus(
+  id: string,
+  body: {
+    status: string;
+    assignedUserId?: string;
+  },
+): Promise<T.CustomerTicketRow> {
+  return apiFetch<T.CustomerTicketRow>(`/crm/tickets/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+// ───────────────────────── پنل سلف‌سرویس مشتریان (Customer Self-Service Portal) ─────────────────────────
+const PORTAL_TOKEN_KEY = 'kardo_portal_token';
+
+export function getPortalToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem(PORTAL_TOKEN_KEY);
+}
+
+export function setPortalToken(token: string): void {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(PORTAL_TOKEN_KEY, token);
+  }
+}
+
+export function clearPortalToken(): void {
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(PORTAL_TOKEN_KEY);
+  }
+}
+
+export async function portalFetch<R>(path: string, init: ApiRequestInit = {}): Promise<R> {
+  const token = getPortalToken();
+  const headers: Record<string, string> = {
+    ...((init.headers as Record<string, string>) ?? {}),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  try {
+    return await rawFetch<R>(path, { ...init, headers });
+  } catch (e) {
+    if (e instanceof ApiException && e.status === 401) {
+      if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/portal/login')) {
+        clearPortalToken();
+        window.location.href = '/portal/login';
+      }
+    }
+    throw e;
+  }
+}
+
+export function sendPortalOtp(mobile: string): Promise<{ success: boolean; message: string; debugOtp?: string }> {
+  return rawFetch<{ success: boolean; message: string; debugOtp?: string }>('/client-portal/auth/send-otp', {
+    method: 'POST',
+    body: { mobile },
+  });
+}
+
+export function loginPortalOtp(mobile: string, code: string): Promise<{ token: string; customer: any }> {
+  return rawFetch<{ token: string; customer: any }>('/client-portal/auth/login-otp', {
+    method: 'POST',
+    body: { mobile, code },
+  });
+}
+
+export function loginPortalPassword(mobile: string, password: string): Promise<{ token: string; customer: any }> {
+  return rawFetch<{ token: string; customer: any }>('/client-portal/auth/login-password', {
+    method: 'POST',
+    body: { mobile, password },
+  });
+}
+
+export function getPortalDashboard(): Promise<T.ClientPortalDashboard> {
+  return portalFetch<T.ClientPortalDashboard>('/client-portal/dashboard');
+}
+
+export function getPortalStatement(): Promise<any> {
+  return portalFetch<any>('/client-portal/statement');
+}
+
+export function estimatePortalCutting(body: {
+  parts: Array<{ length: number; width: number; quantity: number; pvcEdgesCount?: number }>;
+  sheetPriceRials?: number;
+  cutPricePerSheet?: number;
+  pvcPricePerMeter?: number;
+}): Promise<T.CuttingEstimateResult> {
+  return portalFetch<T.CuttingEstimateResult>('/client-portal/estimate-cutting', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function getPortalTickets(): Promise<T.CustomerTicketRow[]> {
+  return portalFetch<T.CustomerTicketRow[]>('/client-portal/tickets');
+}
+
+export function createPortalTicket(body: {
+  orderId?: string;
+  subject: string;
+  priority?: string;
+  warrantyCovered?: boolean;
+  message: string;
+  photos?: string[];
+}): Promise<T.CustomerTicketRow> {
+  return portalFetch<T.CustomerTicketRow>('/client-portal/tickets', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function replyPortalTicket(
+  ticketId: string,
+  body: { message: string; photos?: string[] },
+): Promise<T.CustomerTicketMessageRow> {
+  return portalFetch<T.CustomerTicketMessageRow>(
+    `/client-portal/tickets/${ticketId}/reply`,
+    { method: 'POST', body },
+  );
+}
+
+// ───────────────────────── پورتال طراحان آنلاین و تایید ایستگاه کارگاهی ─────────────────────────
+export function createDesignerOrder(body: {
+  designerName?: string;
+  clientName?: string;
+  clientPhone?: string;
+  projectTitle?: string;
+  productType?: string;
+  address?: string;
+  units?: Array<{ name: string; lengthMm: number; widthMm: number; count: number }>;
+  notes?: string;
+  renderUrl?: string;
+  estimatedBudget?: number;
+}): Promise<{ success: boolean; code: string; leadId: string; title: string; message: string }> {
+  return apiFetch('/wood-industry/public/designer-orders', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function getDesignerOrder(code: string): Promise<{
+  code: string;
+  leadId: string;
+  projectTitle: string;
+  clientName: string;
+  clientPhone: string;
+  designerName: string;
+  productType: string;
+  address: string;
+  units: Array<{ name: string; lengthMm: number; widthMm: number; count: number }>;
+  renderUrl?: string;
+  notes?: string;
+  estimatedBudget?: number;
+}> {
+  return apiFetch(`/wood-industry/public/designer-orders/${encodeURIComponent(code)}`);
+}
+
+export function acceptStationWork(orderId: string, operatorName?: string): Promise<{
+  success: boolean;
+  order: any;
+  message: string;
+}> {
+  return apiFetch(`/wood-industry/orders/${encodeURIComponent(orderId)}/accept-station`, {
+    method: 'POST',
+    body: { operatorName },
+  });
+}
+
+export interface ContractLine { code: string; priceToman: number }
+export interface ModuleContract { startsOn?: string | null; endsOn?: string | null; id: string; period: string; lines: ContractLine[]; createdAt: string }
+export const contractCompanies = () => apiFetch<{id: string; name: string}[]>("/companies");
+export const companyContracts = (id: string) => apiFetch<ModuleContract[]>(`/companies/${encodeURIComponent(id)}/module-contracts`);
+export const saveModuleContract = (companyId: string, body: Omit<ModuleContract,"createdAt">) =>
+  apiFetch<{id: string}>(`/companies/${encodeURIComponent(companyId)}/module-contracts`, {method:"POST", body});
+
+export const activeCompanyModules = (company: string) => apiFetch<{day:string; modules:string[]}>(`/companies/${encodeURIComponent(company)}/active-modules`);
+export const activateModuleContract = (company:string, contract:string, body:{startsOn:string; endsOn?:string}) =>
+  apiFetch<{id:string}>(`/companies/${encodeURIComponent(company)}/module-contracts/${encodeURIComponent(contract)}/activation`, {method:"POST", body});
+export const installationModules = () => apiFetch<{modules:string[] | null}>("/companies/installation/modules");

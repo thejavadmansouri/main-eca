@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   Search,
   Calculator,
+  Calendar,
   Scissors,
   Receipt,
   ShoppingCart,
@@ -24,6 +25,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { licensedPage, useInstallationModules } from "@/lib/installation-modules";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 
@@ -109,6 +111,14 @@ const COMMAND_ITEMS: CommandItem[] = [
     icon: Receipt,
     href: "/admin/quotations",
   },
+  {
+    id: "page-appointments",
+    title: "تقویم و قرارها",
+    subtitle: "زمان‌بندی بازدید، جلسهٔ شوروم، نصب و خدمات پس از فروش",
+    category: "PAGES",
+    icon: Calendar,
+    href: "/admin/appointments",
+  },
 
   // مالی و اداری
   {
@@ -160,6 +170,7 @@ export function openCommandPalette() {
 }
 
 export function CommandPaletteDialog() {
+  const modules = useInstallationModules().data?.modules;
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -185,15 +196,16 @@ export function CommandPaletteDialog() {
   }, []);
 
   const filteredItems = React.useMemo(() => {
-    if (!query.trim()) return COMMAND_ITEMS;
+    const visible = COMMAND_ITEMS.filter(item => !item.href || licensedPage(item.href, modules));
+    if (!query.trim()) return visible;
     const q = query.toLowerCase();
-    return COMMAND_ITEMS.filter(
+    return visible.filter(
       (it) =>
         it.title.toLowerCase().includes(q) ||
         it.subtitle?.toLowerCase().includes(q) ||
         it.badge?.toLowerCase().includes(q),
     );
-  }, [query]);
+  }, [query, modules]);
 
   React.useEffect(() => {
     setSelectedIndex(0);

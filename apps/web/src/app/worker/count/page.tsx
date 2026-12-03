@@ -415,7 +415,7 @@ function ScanStep({
           <Input
             value={manualBarcode}
             onChange={(e) => setManualBarcode(e.target.value)}
-            placeholder="مثلاً SHELF-01-A"
+            placeholder="SHELF-01-A"
             className="h-12 text-base"
             dir="ltr"
             autoComplete="off"
@@ -490,7 +490,7 @@ function ReadyStep({
             نام قطعه و تعداد سالم/خراب را بگویید.
           </p>
           <p className="mt-1 text-xs text-muted-foreground" dir="rtl">
-            مثلاً: «سه تا لاستیک سالم، یکی خراب»
+            «سه تا لاستیک سالم، یکی خراب»
           </p>
         </div>
 
@@ -534,7 +534,7 @@ function ReadyStep({
             <Textarea
               value={fallbackText}
               onChange={(e) => setFallbackText(e.target.value)}
-              placeholder="مثلاً: سه تا لاستیک سالم، یکی خراب"
+              placeholder="سه تا لاستیک سالم، یکی خراب"
               rows={3}
               className="text-base"
             />

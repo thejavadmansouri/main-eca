@@ -1,3 +1,5 @@
+import { IsOptional, IsNumber, IsString } from 'class-validator';
+
 export class CreateDepartmentDto {
   name: string;
   code: string;
@@ -109,25 +111,129 @@ export class UpdateContractDto {
 }
 
 export class CalculateSlipDto {
+  @IsString()
   periodId: string;
+
+  @IsString()
   employeeId: string;
+
+  @IsOptional()
+  @IsNumber()
   workingDays?: number;
+
+  @IsOptional()
+  @IsNumber()
   overtimeHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  holidayHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  nightShiftHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  bonusAndPerks?: number;
+
+  @IsOptional()
+  @IsNumber()
+  missionAllowance?: number;
+
+  @IsOptional()
+  @IsNumber()
   delayHours?: number;
+
+  @IsOptional()
+  @IsNumber()
   leaveDays?: number;
+
+  @IsOptional()
+  @IsNumber()
   absenceDays?: number;
+
+  @IsOptional()
+  @IsNumber()
   loanDeductions?: number;
+
+  @IsOptional()
+  @IsNumber()
   otherDeductions?: number;
 }
 
+export class UpdatePayrollSlipDto {
+  @IsOptional()
+  @IsNumber()
+  workingDays?: number;
+
+  @IsOptional()
+  @IsNumber()
+  overtimeHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  holidayHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  nightShiftHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  bonusAndPerks?: number;
+
+  @IsOptional()
+  @IsNumber()
+  missionAllowance?: number;
+
+  @IsOptional()
+  @IsNumber()
+  delayHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  leaveDays?: number;
+
+  @IsOptional()
+  @IsNumber()
+  absenceDays?: number;
+
+  @IsOptional()
+  @IsNumber()
+  loanDeductions?: number;
+
+  @IsOptional()
+  @IsNumber()
+  otherDeductions?: number;
+
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @IsOptional()
+  @IsString()
+  paymentReference?: string;
+}
+
 export class BatchCalculateSlipsDto {
+  @IsString()
   periodId: string;
+
+  @IsOptional()
+  @IsNumber()
   defaultWorkingDays?: number;
 }
 
 export class CreatePayrollPeriodDto {
+  @IsNumber()
   year: number;
+
+  @IsNumber()
   month: number;
+
+  @IsOptional()
+  @IsString()
   title?: string;
 }
 

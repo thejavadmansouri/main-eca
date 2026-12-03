@@ -56,6 +56,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 const STATUS_CONFIG: Record<
   string,
@@ -174,7 +175,9 @@ export default function WorkerInstallationsPage() {
     onSuccess: (_, vars) => {
       playBeep();
       queryClient.invalidateQueries({ queryKey: ["installations"] });
+      queryClient.invalidateQueries({ queryKey: ["wood-installations"] });
       queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
       setSelectedInst(null);
       setCompletionNotes("");
       const st = STATUS_CONFIG[vars.status];
@@ -196,6 +199,8 @@ export default function WorkerInstallationsPage() {
     mutationFn: createInstallationOrder,
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["installations"] });
+      queryClient.invalidateQueries({ queryKey: ["wood-installations"] });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
       setIsNewModalOpen(false);
       setNewCustomerName("");
       setNewPhone("");
@@ -545,27 +550,38 @@ export default function WorkerInstallationsPage() {
 
       {/* ───────────────────────── دیالوگ چک‌لیست تحویل قطعی به مشتری ───────────────────────── */}
       <Dialog open={Boolean(selectedInst)} onOpenChange={(open) => !open && setSelectedInst(null)}>
-        <DialogContent className="max-w-md p-6 font-sans">
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl font-sans">
           {selectedInst && (
             <>
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2 text-base">
-                  <CheckCircle2 className="size-5 text-emerald-600" />
-                  چک‌لیست تحویل و اتمام پروژه در محل
-                </DialogTitle>
-                <DialogDescription className="text-xs">
-                  ماموریت <span className="font-mono font-bold text-foreground">{selectedInst.orderNumber}</span> (مشتری:{" "}
-                  {selectedInst.customerName})
-                </DialogDescription>
+              <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+                <div>
+                  <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                    <CheckCircle2 className="size-5 text-emerald-600" />
+                    چک‌لیست تحویل و اتمام پروژه در محل
+                  </DialogTitle>
+                  <DialogDescription className="text-xs pt-1">
+                    ماموریت <span className="font-mono font-bold text-foreground">{selectedInst.orderNumber}</span> (مشتری:{" "}
+                    {selectedInst.customerName})
+                  </DialogDescription>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSelectedInst(null)}
+                  className="gap-1.5 text-xs font-bold"
+                >
+                  <ArrowRight className="size-4" />
+                  بازگشت
+                </Button>
               </DialogHeader>
 
-              <div className="space-y-3.5 py-2 text-xs">
-                <div className="space-y-2 bg-muted/40 p-3 rounded-xl border border-border/80">
+              <div className="space-y-4 py-2 text-xs">
+                <div className="space-y-2 bg-muted/40 p-4 rounded-xl border border-border/80">
                   <span className="font-bold text-foreground block mb-1">
                     چک‌لیست کنترل نهایی نصب کابینت / دکوراسیون:
                   </span>
 
-                  <label className="flex items-center gap-2 cursor-pointer py-1">
+                  <label className="flex items-center gap-2 cursor-pointer py-1.5 hover:bg-muted/60 px-2 rounded-lg transition-colors">
                     <input
                       type="checkbox"
                       checked={checkLevel}
@@ -575,7 +591,7 @@ export default function WorkerInstallationsPage() {
                     <span className="font-medium text-foreground">تراز دقیق یونیت‌های زمینی و دیواری و اتصال محکم</span>
                   </label>
 
-                  <label className="flex items-center gap-2 cursor-pointer py-1">
+                  <label className="flex items-center gap-2 cursor-pointer py-1.5 hover:bg-muted/60 px-2 rounded-lg transition-colors">
                     <input
                       type="checkbox"
                       checked={checkHinges}
@@ -585,7 +601,7 @@ export default function WorkerInstallationsPage() {
                     <span className="font-medium text-foreground">رگلاژ کامل درب‌ها، جک‌ها، لولاها و ریل‌های کشو</span>
                   </label>
 
-                  <label className="flex items-center gap-2 cursor-pointer py-1">
+                  <label className="flex items-center gap-2 cursor-pointer py-1.5 hover:bg-muted/60 px-2 rounded-lg transition-colors">
                     <input
                       type="checkbox"
                       checked={checkClean}
@@ -595,14 +611,14 @@ export default function WorkerInstallationsPage() {
                     <span className="font-medium text-foreground">نظافت کامل خاک اره و براده‌ها از محیط و داخل یونیت‌ها</span>
                   </label>
 
-                  <label className="flex items-center gap-2 cursor-pointer py-1">
+                  <label className="flex items-center gap-2 cursor-pointer py-1.5 hover:bg-muted/60 px-2 rounded-lg transition-colors">
                     <input
                       type="checkbox"
                       checked={checkClientSigned}
                       onChange={(e) => setCheckClientSigned(e.target.checked)}
                       className="size-4 rounded text-primary focus:ring-primary"
                     />
-                    <span className="font-bold text-emerald-700">امضای برگه تحویل قطعی و رضایت کامل مشتری در محل</span>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">امضای برگه تحویل قطعی و رضایت کامل مشتری در محل</span>
                   </label>
                 </div>
 
@@ -614,19 +630,20 @@ export default function WorkerInstallationsPage() {
                     value={completionNotes}
                     onChange={(e) => setCompletionNotes(e.target.value)}
                     placeholder="مثال: کار بدون هیچ‌گونه ایرادی نصب شد و کلید تحویل کارفرما گردید..."
-                    className="text-xs rounded-xl min-h-[80px]"
+                    className="text-xs rounded-xl min-h-[90px]"
                   />
                 </div>
               </div>
 
-              <DialogFooter className="gap-2">
+              <DialogFooter className="gap-2 border-t pt-4">
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => setSelectedInst(null)}
-                  className="text-xs"
+                  className="gap-1.5 text-xs font-bold"
                 >
-                  انصراف
+                  <ArrowRight className="size-4" />
+                  بازگشت
                 </Button>
                 <Button
                   size="sm"
@@ -651,19 +668,30 @@ export default function WorkerInstallationsPage() {
 
       {/* ───────────────────────── دیالوگ ثبت ماموریت جدید ───────────────────────── */}
       <Dialog open={isNewModalOpen} onOpenChange={setIsNewModalOpen}>
-        <DialogContent className="max-w-md p-6 font-sans">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base">
-              <HardHat className="size-5 text-amber-600" />
-              ثبت ماموریت نصب و اعزام جدید
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              مشخصات مشتری و آدرس پروژه را جهت اعزام تیم نصب وارد کنید.
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl font-sans">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <HardHat className="size-5 text-amber-600" />
+                ثبت ماموریت نصب و اعزام جدید
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                مشخصات مشتری و آدرس پروژه را جهت اعزام تیم نصب وارد کنید.
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsNewModalOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="space-y-3 py-2 text-xs">
-            <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-4 py-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="font-bold text-foreground block mb-1">نام مشتری یا کارفرما:</label>
                 <Input
@@ -691,11 +719,11 @@ export default function WorkerInstallationsPage() {
                 value={newAddress}
                 onChange={(e) => setNewAddress(e.target.value)}
                 placeholder="تهران، ولنجک، خیابان چهاردهم، پلاک ۲۰، واحد ۵"
-                className="text-xs rounded-lg min-h-[60px]"
+                className="text-xs rounded-lg min-h-[70px]"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="font-medium text-foreground block mb-1">راننده / وانت بارگیری:</label>
                 <Input
@@ -707,33 +735,32 @@ export default function WorkerInstallationsPage() {
               </div>
 
               <div>
-                <label className="font-medium text-foreground block mb-1">تاریخ اعزام:</label>
-                <Input
-                  type="date"
+                <label className="font-medium text-foreground block mb-1">تاریخ اعزام (شمسی):</label>
+                <JalaliDateInput
                   value={newDate}
-                  onChange={(e) => setNewDate(e.target.value)}
-                  className="h-9 text-xs rounded-lg font-mono"
+                  onChange={(val) => setNewDate(val || "")}
                 />
               </div>
             </div>
           </div>
 
-          <DialogFooter className="gap-2">
+          <DialogFooter className="gap-2 border-t pt-4">
             <Button
               variant="outline"
               size="sm"
               onClick={() => setIsNewModalOpen(false)}
-              className="text-xs"
+              className="gap-1.5 text-xs font-bold"
             >
-              انصراف
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
-              disabled={createMutation.isPending || !newCustomerName.trim() || !newPhone.trim() || !newAddress.trim()}
+              disabled={createMutation.isPending || !newCustomerName.trim() || !newAddress.trim()}
               onClick={() => {
                 createMutation.mutate({
                   customerName: newCustomerName.trim(),
-                  contactPhone: newPhone.trim(),
+                  contactPhone: newPhone.trim() || "09120000000",
                   projectAddress: newAddress.trim(),
                   driverName: newDriver.trim() || undefined,
                   installerLead: user?.fullName || user?.username || "نصاب کاردو",

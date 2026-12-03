@@ -112,9 +112,7 @@ export function WmsQuickOperations({
       if (resolved?.product) {
         setProductId(resolved.product.id);
         setProductName(resolved.product.name);
-        if (resolved.product.salePrice) {
-          setUnitPrice(String(resolved.product.salePrice));
-        }
+        setUnitPrice(activeOp === "out" && resolved.product.salePrice != null ? String(resolved.product.salePrice) : "");
         if (resolved.stock && resolved.stock.length > 0) {
           setLocationId(resolved.stock[0].locationId);
         }
@@ -224,6 +222,7 @@ export function WmsQuickOperations({
         productId,
         locationId,
         quantity: qtyNum,
+        unitPrice: unitPrice.trim() ? Number(unitPrice) : undefined,
         note: note || "ورود سریع به انبار",
       });
     } else if (activeOp === "out") {
@@ -287,26 +286,27 @@ export function WmsQuickOperations({
             عملیات انبارداری سریع و ثبت مستقیم
           </CardTitle>
           <CardDescription>
-            ثبت اسناد مقداری ورود، حواله خروج و تعدیل مغایرت انبارگردانی
+            برای بار رسیده بدون فاکتور، کالا و قفسه را انتخاب کنید. فاکتور خرید تأییدشده خودش ورود را ثبت می‌کند؛ ورود دوباره، موجودی را دو بار افزایش می‌دهد.
           </CardDescription>
         </CardHeader>
 
         <CardContent>
           <Tabs
             value={activeOp}
-            onValueChange={(v) => setActiveOp(v as any)}
+            onValueChange={(v) => { setActiveOp(v as typeof activeOp); setUnitPrice(""); }}
+            dir="rtl"
             className="w-full"
           >
-            <TabsList className="grid w-full grid-cols-3 max-w-lg mb-6">
-              <TabsTrigger value="in" className="gap-2">
+            <TabsList className="grid w-full grid-cols-3 max-w-lg mb-6 h-11 p-1 bg-muted/80 rounded-xl border border-border/70 gap-1 shadow-2xs">
+              <TabsTrigger value="in" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
                 <PackagePlus className="h-4 w-4 text-emerald-600" />
                 ورود به انبار
               </TabsTrigger>
-              <TabsTrigger value="out" className="gap-2">
+              <TabsTrigger value="out" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
                 <PackageMinus className="h-4 w-4 text-rose-600" />
                 خروج از انبار
               </TabsTrigger>
-              <TabsTrigger value="adjust" className="gap-2">
+              <TabsTrigger value="adjust" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
                 <SlidersHorizontal className="h-4 w-4 text-amber-600" />
                 تعدیل و انبارگردانی
               </TabsTrigger>
@@ -321,6 +321,7 @@ export function WmsQuickOperations({
                   onChange={(p) => {
                     setProductId(p?.id || "");
                     setProductName(p?.name || "");
+                    setUnitPrice("");
                   }}
                   placeholder="جستجو و انتخاب کالا..."
                 />
@@ -370,16 +371,16 @@ export function WmsQuickOperations({
                   />
                 </div>
 
-                {activeOp === "out" && (
+                {activeOp !== "adjust" && (
                   <div className="space-y-2">
-                    <Label htmlFor="op-price">قیمت واحد ریالی (اختیاری)</Label>
+                    <Label htmlFor="op-price">{activeOp === "in" ? "بهای واحد ورود (اختیاری)" : "قیمت واحد خروج (اختیاری)"}</Label>
                     <Input
                       id="op-price"
                       type="number"
                       min="0"
                       value={unitPrice}
                       onChange={(e) => setUnitPrice(e.target.value)}
-                      placeholder="ریال"
+                      placeholder={activeOp === "in" ? "پیش‌فرض: آخرین بهای خرید ثبت‌شده" : "قیمت واحد"}
                       className="font-mono"
                     />
                   </div>

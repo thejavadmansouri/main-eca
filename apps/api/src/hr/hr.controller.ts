@@ -4,14 +4,32 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   Req,
+  Res,
+  StreamableFile,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import { createReadStream } from 'fs';
 import { Role } from '@prisma/client';
 
 import { Roles } from '../auth/roles.decorator';
+import { HrPermission } from './hr-permission.decorator';
+import { HrPermissionGuard } from './hr-permission.guard';
+import { HrDocumentsService, HR_DOCUMENT_MAX_BYTES } from './hr-documents.service';
+import {
+  CreateEmployeeDocumentDto,
+  CreateHrOnboardingDto,
+  ManageEmployeeAccountDto,
+} from './dto/hr-onboarding.dto';
 import {
   BatchCalculateSlipsDto,
   CalculateSlipDto,
@@ -26,13 +44,129 @@ import {
   UpdateLeaveStatusDto,
   CreateSalaryAdvanceDto,
   UpdateSalaryAdvanceStatusDto,
+  UpdatePayrollSlipDto,
 } from './dto/hr.dto';
 import { HrService } from './hr.service';
 
 @Controller('hr')
 @Roles(Role.ADMIN, Role.MANAGER)
 export class HrController {
-  constructor(private readonly hrService: HrService) {}
+  constructor(
+    private readonly hrService: HrService,
+    private readonly hrDocuments: HrDocumentsService,
+  ) {}
+
+  // ───────────────────────── استخدام و مدارک پرونده ─────────────────────────
+
+  /** آنچه این کاربر می‌تواند در پنجرهٔ استخدام انجام دهد (ساخت حساب فقط ADMIN). */
+  @Get('onboarding/capabilities')
+  @HrPermission('view')
+  @UseGuards(HrPermissionGuard)
+  onboardingCapabilities(@Req() req: any) {
+    return this.hrDocuments.capabilities(req.user);
+  }
+
+  /**
+   * ثبت اتمیک استخدام: پرونده + حکم اولیه + حساب اپ + فهرست مدارک.
+   * `clientRequestId` یکتاست، پس قطع شبکه و ارسال دوباره پروندهٔ تکراری نمی‌سازد.
+   */
+  @Post('onboarding')
+  @HrPermission('manage')
+  @UseGuards(HrPermissionGuard)
+  onboard(@Body() dto: CreateHrOnboardingDto, @Req() req: any) {
+    return this.hrDocuments.onboard(dto, req.user);
+  }
+
+  @Get('employees/:id/documents')
+  @HrPermission('view')
+  @UseGuards(HrPermissionGuard)
+  listEmployeeDocuments(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.hrDocuments.listDocuments(id);
+  }
+
+  @Post('employees/:id/documents')
+  @HrPermission('manage')
+  @UseGuards(HrPermissionGuard)
+  createEmployeeDocument(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: CreateEmployeeDocumentDto,
+  ) {
+    return this.hrDocuments.createDocument(id, dto);
+  }
+
+  @Post('documents/:documentId/pages')
+  @HrPermission('manage')
+  @UseGuards(HrPermissionGuard)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: HR_DOCUMENT_MAX_BYTES } }))
+  uploadDocumentPage(
+    @Param('documentId', new ParseUUIDPipe()) documentId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Body('pageNumber') pageNumber?: string,
+    @Body('side') side?: string,
+  ) {
+    return this.hrDocuments.uploadPage(documentId, file, { pageNumber, side });
+  }
+
+  @Put('documents/pages/:pageId')
+  @HrPermission('manage')
+  @UseGuards(HrPermissionGuard)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: HR_DOCUMENT_MAX_BYTES } }))
+  replaceDocumentPage(
+    @Param('pageId', new ParseUUIDPipe()) pageId: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.hrDocuments.replacePage(pageId, file);
+  }
+
+  @Delete('documents/pages/:pageId')
+  @HrPermission('manage')
+  @UseGuards(HrPermissionGuard)
+  deleteDocumentPage(@Param('pageId', new ParseUUIDPipe()) pageId: string) {
+    return this.hrDocuments.deletePage(pageId);
+  }
+
+  @Delete('documents/:documentId')
+  @HrPermission('manage')
+  @UseGuards(HrPermissionGuard)
+  deleteEmployeeDocument(@Param('documentId', new ParseUUIDPipe()) documentId: string) {
+    return this.hrDocuments.deleteDocument(documentId);
+  }
+
+  /** تنها راه خواندن فایل مدرک — نه /storage و نه /uploads. */
+  @Get('documents/pages/:pageId/file')
+  @HrPermission('view')
+  @UseGuards(HrPermissionGuard)
+  async getDocumentPageFile(
+    @Param('pageId', new ParseUUIDPipe()) pageId: string,
+    @Query('variant') variant: string | undefined,
+    @Query('download') download: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const v = variant === 'thumb' ? 'thumb' : 'full';
+    const { absolute, mimeType, fileName } = await this.hrDocuments.getPageFile(pageId, v);
+
+    const asciiName = fileName.replace(/[^\w.\-]+/g, '_') || 'document';
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `${download === '1' ? 'attachment' : 'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    );
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return new StreamableFile(createReadStream(absolute));
+  }
+
+  /** اتصال حساب آزاد یا ساخت حساب تازه برای پروندهٔ موجود. */
+  @Post('employees/:id/account')
+  @HrPermission('manage')
+  @UseGuards(HrPermissionGuard)
+  manageEmployeeAccount(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ManageEmployeeAccountDto,
+    @Req() req: any,
+  ) {
+    return this.hrDocuments.manageAccount(id, dto, req.user);
+  }
 
   // ───────────────────────── آمار و شاخص‌های کلیدی ─────────────────────────
   @Get('stats')
@@ -57,6 +191,12 @@ export class HrController {
   }
 
   // ───────────────────────── پرسنل و پرونده کارگزینی ─────────────────────────
+  @Get('available-accounts')
+  availableAccounts() { return this.hrService.availableAccounts(); }
+
+  @Get('employees/:id/workshop')
+  workshop(@Param('id') id: string) { return this.hrService.workshop(id); }
+
   @Get('employees')
   async getEmployees(
     @Query('departmentId') departmentId?: string,
@@ -141,6 +281,16 @@ export class HrController {
   @Post('payroll-slips/batch')
   async batchCalculatePayrollSlip(@Body() dto: BatchCalculateSlipsDto) {
     return this.hrService.batchCalculatePayroll(dto.periodId, dto.defaultWorkingDays);
+  }
+
+  @Get('payroll-slips/:id')
+  async getPayrollSlipById(@Param('id') id: string) {
+    return this.hrService.getPayrollSlipById(id);
+  }
+
+  @Patch('payroll-slips/:id')
+  async updatePayrollSlip(@Param('id') id: string, @Body() dto: UpdatePayrollSlipDto) {
+    return this.hrService.updatePayrollSlip(id, dto);
   }
 
   @Get('payroll-periods/:id/tamin-diskette')

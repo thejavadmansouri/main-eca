@@ -221,7 +221,7 @@ export function BrandsPanel({ embedded }: { embedded?: boolean } = {}) {
               <Label htmlFor="brand-name">نام برند</Label>
               <Input
                 id="brand-name"
-                placeholder="مثلاً: تویوتا، بنز، پژو..."
+                placeholder="تویوتا، بنز، پژو..."
                 autoFocus
                 {...register("name")}
               />

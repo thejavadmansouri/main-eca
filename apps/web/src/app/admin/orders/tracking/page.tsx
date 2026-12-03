@@ -30,7 +30,8 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { getWoodOrders, getInstallationOrders } from "@/lib/api";
+import { getDailyTracking, getWoodOrders, getInstallationOrders } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
 import { faDate, money, toFa } from "@/lib/format";
 import { ProjectJourneyDetailDialog } from "./_components/project-journey-detail-dialog";
 import { SendToCustomerDialog } from "./_components/send-to-customer-dialog";
@@ -52,7 +53,11 @@ export default function OrderTrackingJourneyPage() {
   const [selectedOrderId, setSelectedOrderId] = React.useState<string | null>(null);
   const [sendOrder, setSendOrder] = React.useState<any | null>(null);
 
-  const { data: woodOrders = [], isLoading: isLoadingWood } = useQuery({
+  const manager = useAuthStore(s => s.hasRole("ADMIN", "MANAGER"));
+  const today = () => new Date().toLocaleDateString("sv-SE");
+  const [day, setDay] = React.useState("");
+  const daily = useQuery({ queryKey: ["daily-tracking", day], queryFn: () => getDailyTracking(day), enabled: manager && !!day, refetchInterval: 60000 });
+  const { data: recent = [], isLoading: loadingRecent } = useQuery({
     queryKey: ["all-wood-orders"],
     queryFn: () => getWoodOrders(),
   });
@@ -62,6 +67,8 @@ export default function OrderTrackingJourneyPage() {
     queryFn: () => getInstallationOrders(),
   });
 
+  const woodOrders = manager && day ? daily.data?.orders ?? [] : recent;
+  const isLoadingWood = manager && day ? daily.isLoading : loadingRecent;
   const filteredOrders = React.useMemo(() => {
     let result = woodOrders;
     if (search.trim()) {
@@ -106,6 +113,20 @@ export default function OrderTrackingJourneyPage() {
         </div>
       </div>
 
+      {manager && <Card className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <label>روز ثبت سفارش <input type="date" value={day} onChange={e => setDay(e.target.value)} className="rounded border p-2" /></label>
+          <Button variant="outline" onClick={() => setDay(today())}>امروز</Button>
+          <Button variant="outline" onClick={() => setDay("")}>سفارش‌های اخیر</Button>
+        </div>
+        {daily.isError && day && <p role="alert">دریافت گزارش روز ناموفق بود. <button onClick={() => daily.refetch()}>تلاش دوباره</button></p>}
+        {day && daily.data && <div className="grid gap-4 md:grid-cols-2">
+          <section><h2 className="font-bold">کارکنان بر اساس تعداد تحویل پذیرفته‌شده در این روز</h2>
+            {daily.data.staff.length ? <ol className="list-inside list-decimal">{daily.data.staff.map(row => <li key={JSON.stringify([row.id,row.name])}>{row.name} · {toFa(row.count)}</li>)}</ol> : <p>تحویل پذیرفته‌شده‌ای ثبت نشده است.</p>}</section>
+          <section><h2 className="font-bold">پیشرفت فعلی سفارش‌های ثبت‌شده در این روز</h2>
+            <ol className="list-inside list-decimal">{[...woodOrders].sort((a,b) => (b.progressPercent || 0) - (a.progressPercent || 0)).map(order => <li key={order.id}><button onClick={() => setSelectedOrderId(order.id)}>{order.code} · {toFa(order.progressPercent || 0)}٪</button></li>)}</ol></section>
+        </div>}
+      </Card>}
       {/* کارت‌های KPI */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="flex items-center gap-3 p-4">

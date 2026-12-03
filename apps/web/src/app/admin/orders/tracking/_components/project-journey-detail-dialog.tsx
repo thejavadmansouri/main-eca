@@ -38,6 +38,7 @@ import {
   Boxes,
 } from "lucide-react";
 
+import { ProductionRouteMap } from "./production-route-map";
 import { getWoodOrder, addStageUpdate, updateOrderProgress, advanceOrderStage } from "@/lib/api";
 import { amount, faDate, faDateTime, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -51,6 +52,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PieceHistory } from "./piece-history";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -64,7 +66,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { buildFromPartSnapshot, printOperationsSheet } from "@/lib/design-library/ops-sheet";
+import { downloadDesignDxf } from "@/lib/design-library/dxf";
 import { Cabinet3DExplodedViewer } from "@/components/wood/cabinet-3d-exploded-viewer";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 const STAGE_CONFIG: Record<string, { label: string; color: string; icon: any }> = {
   CUTTING: { label: "ایستگاه برش", color: "bg-blue-100 text-blue-800 border-blue-200", icon: Scissors },
@@ -97,7 +102,7 @@ export function ProjectJourneyDetailDialog({
   const [activePreviewImage, setActivePreviewImage] = React.useState<string | null>(null);
 
   // فرم ثبت نوت/دستور جدید توسط مدیر
-  const [managerStation, setManagerStation] = React.useState("QC_PACKING");
+  const [managerStation, setManagerStation] = React.useState("");
   const [managerTitle, setManagerTitle] = React.useState("");
   const [managerNote, setManagerNote] = React.useState("");
   const [managerPhotos, setManagerPhotos] = React.useState<string[]>([]);
@@ -115,6 +120,7 @@ export function ProjectJourneyDetailDialog({
     queryKey: ["wood-order-detail", orderId],
     queryFn: () => getWoodOrder(orderId!),
     enabled: Boolean(orderId) && open,
+    refetchInterval: open ? 15000 : false,
   });
 
   React.useEffect(() => {
@@ -214,8 +220,10 @@ export function ProjectJourneyDetailDialog({
 
   if (!order) return null;
 
+  const route: string[] = order.customRoute ?? [];
+  const stationLabel = (code: string) => STAGE_CONFIG[code]?.label || ({ SAW: "برش", EDGE: "لبه‌چسبانی", ASSM: "مونتاژ", PAINT: "رنگ", QC_PACK: "کنترل و بسته‌بندی", INST: "نصب" }[code]) || code;
   const stageMeta = STAGE_CONFIG[order.currentStage] || {
-    label: order.currentStage,
+    label: order.currentStage ? stationLabel(order.currentStage) : "در انتظار تعیین مسیر تولید",
     color: "bg-gray-100 text-gray-800",
     icon: Route,
   };
@@ -242,7 +250,7 @@ export function ProjectJourneyDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl w-full rounded-3xl p-0 overflow-hidden select-none max-h-[92vh] flex flex-col" dir="rtl">
+      <DialogContent className="w-[96vw] sm:max-w-[96vw] 2xl:max-w-[90rem] rounded-2xl p-0 overflow-hidden text-sm max-h-[94dvh] h-[94dvh] flex flex-col border border-border shadow-2xl" dir="rtl">
         {/* ───────────────────────── هدر مشخصات پروژه ───────────────────────── */}
         <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-5 shrink-0 border-b border-white/10">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -294,6 +302,15 @@ export function ProjectJourneyDetailDialog({
                   لینک عمومی
                 </Button>
               )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onOpenChange(false)}
+                className="h-8 rounded-xl text-xs font-bold gap-1.5 bg-white/15 hover:bg-white/25 text-white border-white/30"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
             </div>
           </div>
 
@@ -366,21 +383,25 @@ export function ProjectJourneyDetailDialog({
                   <span>وضعیت مالی و قرارداد</span>
                 </TabsTrigger>
 
-                <TabsTrigger
-                  value="twin"
-                  className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-xl data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs transition-all shrink-0 select-none cursor-pointer"
-                >
-                  <Boxes className="size-4 text-indigo-600 shrink-0" />
-                  <span>دوقلوی دیجیتال سه‌بعدی</span>
-                  <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-black font-mono text-indigo-700 dark:text-indigo-300">
-                    3D
-                  </span>
-                </TabsTrigger>
+
               </TabsList>
             </div>
 
             {/* ───────────────── تب ۱: خط زمانی یادداشت‌ها و عکس‌های کارگران ───────────────── */}
             <TabsContent value="timeline" className="mt-4 space-y-4">
+              <PieceHistory key={order.id} parts={order.cuttingListItems ?? []} logs={order.scanLogs ?? []} stationLabel={stationLabel} />
+              <ProductionRouteMap order={order} />
+              <section className="rounded-xl border p-4 space-y-3">
+                <h3 className="text-lg font-bold">مسیر ساخت و قطعات سفارش</h3>
+                <p>{route.length ? route.map(stationLabel).join(" ← ") : "در انتظار تعیین مسیر تولید"}</p>
+                {order.cuttingListItems?.length ? <div className="overflow-x-auto"><table className="w-full text-start text-sm">
+                  <thead><tr>{["نام قطعه", "طول × عرض (میلی‌متر)", "ضخامت", "تعداد", "ایستگاه قطعه", "شناسنامه"].map(h => <th key={h} className="p-2 text-start">{h}</th>)}</tr></thead>
+                  <tbody>{order.cuttingListItems.map((p: any) => <tr className="border-t" key={p.id}><td className="p-2">{p.partName}</td><td dir="ltr">{p.lengthMm} × {p.widthMm}</td><td>{p.thicknessMm}</td><td>{p.quantity}</td><td>{p.currentStationCode ? stationLabel(p.currentStationCode) : "تعیین نشده"}</td><td className="p-2">{p.designSnapshot ? <div className="flex flex-wrap items-center gap-2"><button type="button" className="inline-flex items-center gap-1 text-xs font-bold text-primary underline" onClick={() => { const ok = printOperationsSheet(buildFromPartSnapshot(p.designSnapshot), { orderCode: order.code, partBarcode: p.barcode }); if (!ok) toast({ variant: "destructive", title: "پنجرهٔ چاپ باز نشد", description: "مرورگر پنجرهٔ جدید را مسدود کرده است." }); }}><FileText className="size-3" /> برگهٔ عملیات</button><button type="button" className="inline-flex items-center gap-1 text-xs font-bold text-primary underline" onClick={async () => { const ok = await downloadDesignDxf(buildFromPartSnapshot(p.designSnapshot), p.designSnapshot.partKey, { orderCode: order.code, partBarcode: p.barcode }); if (!ok) toast({ variant: "destructive", title: "خروجی DXF ناموفق بود" }); }}><FileText className="size-3" /> DXF</button></div> : <span className="text-xs text-muted-foreground">—</span>}</td></tr>)}</tbody>
+                </table></div> : <p>هنوز قطعه‌ای ثبت نشده است.</p>}
+                {order.scanLogs?.length > 0 && <details><summary className="cursor-pointer font-bold">سوابق اسکن و تحویل ({toFa(order.scanLogs.length)})</summary>
+                  <ul className="divide-y">{order.scanLogs.map((log: any) => <li key={log.id} className="py-2">{faDateTime(log.scannedAt)} · {log.operatorName || "—"} · {stationLabel(log.stationCode)} · {log.action}</li>)}</ul>
+                </details>}
+              </section>
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-muted-foreground flex items-center gap-1.5">
                   <Clock className="size-4" />
@@ -413,9 +434,9 @@ export function ProjectJourneyDetailDialog({
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent className="rounded-xl">
-                          {Object.entries(STAGE_CONFIG).map(([k, v]) => (
+                          {route.map(k => (
                             <SelectItem key={k} value={k} className="text-xs">
-                              {v.label}
+                              {stationLabel(k)}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -477,7 +498,7 @@ export function ProjectJourneyDetailDialog({
                     <Button
                       size="sm"
                       onClick={() => addNoteMut.mutate()}
-                      disabled={addNoteMut.isPending}
+                      disabled={!managerStation || addNoteMut.isPending}
                       className="rounded-xl text-xs font-bold h-8 gap-1.5 shadow-sm"
                     >
                       {addNoteMut.isPending && <Loader2 className="size-3 animate-spin" />}
@@ -656,12 +677,10 @@ export function ProjectJourneyDetailDialog({
 
                   <div className="grid grid-cols-2 gap-3 pt-2">
                     <div className="space-y-1">
-                      <Label className="text-xs font-bold">تاریخ تخمینی اتمام و نصب:</Label>
-                      <Input
-                        type="date"
+                      <Label className="text-xs font-bold block mb-1">تاریخ تخمینی اتمام و نصب (شمسی):</Label>
+                      <JalaliDateInput
                         value={editEstimatedDate}
-                        onChange={(e) => setEditEstimatedDate(e.target.value)}
-                        className="h-9 rounded-xl text-xs font-mono"
+                        onChange={(val) => setEditEstimatedDate(val || "")}
                       />
                     </div>
 
@@ -682,7 +701,8 @@ export function ProjectJourneyDetailDialog({
                 <div className="space-y-2">
                   <Label className="text-xs font-bold block">انتقال سریع به مرحله بعد:</Label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {Object.entries(STAGE_CONFIG).map(([k, v]) => {
+                    {route.map(k => {
+                      const v = STAGE_CONFIG[k] || { label: stationLabel(k), icon: Route };
                       const isCurrent = order.currentStage === k;
                       return (
                         <Button
@@ -838,19 +858,14 @@ export function ProjectJourneyDetailDialog({
                   <Coins className="size-10 text-muted-foreground/30 mx-auto mb-2" />
                   <p className="text-xs font-bold text-foreground">قرارداد مالی مجزا برای این سفارش ثبت نشده است</p>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
-                    تسویه‌حساب این پروژه از طریق فاکتورهای رسمی در پرونده کارفرما انجام شده است.
+                    هنوز قراردادی به این سفارش متصل نشده است.
                   </p>
                 </Card>
               )}
             </TabsContent>
 
             {/* ───────────────── تب ۵: دوقلوی سه‌بعدی ۳D ───────────────── */}
-            <TabsContent value="twin" className="mt-4">
-              <Cabinet3DExplodedViewer
-                projectTitle={order.projectTitle || "پروژه ساخت کابینت و دکوراسیون چوبی"}
-                orderCode={order.code}
-              />
-            </TabsContent>
+
           </Tabs>
         </div>
 
@@ -879,22 +894,35 @@ export function ProjectJourneyDetailDialog({
           <Button
             variant="outline"
             onClick={() => onOpenChange(false)}
-            className="rounded-xl text-xs font-bold h-9 px-5"
+            className="rounded-xl text-xs font-bold h-9 px-5 gap-1.5"
           >
-            بستن
+            <ArrowRight className="size-4" />
+            بازگشت
           </Button>
         </div>
       </DialogContent>
 
       {/* لایت‌باکس بزرگنمایی عکس تمام صفحه */}
       <Dialog open={Boolean(activePreviewImage)} onOpenChange={() => setActivePreviewImage(null)}>
-        <DialogContent className="max-w-3xl p-2 bg-black/95 border-none" dir="rtl">
+        <DialogContent className="w-[96vw] max-w-5xl p-4 bg-black/95 border-none shadow-2xl" dir="rtl">
+          <div className="flex items-center justify-between border-b border-white/10 pb-2 mb-2">
+            <span className="text-xs text-white/70 font-medium">نمای بزرگنمایی تصویر مرحله کارگاهی</span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setActivePreviewImage(null)}
+              className="gap-1.5 text-xs text-white border-white/20 hover:bg-white/10"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
+          </div>
           {activePreviewImage && (
             <div className="flex items-center justify-center p-2">
               <img
                 src={activePreviewImage}
                 alt="تصویر کارگاهی"
-                className="max-h-[85vh] w-auto rounded-xl object-contain shadow-2xl"
+                className="max-h-[82vh] w-auto rounded-xl object-contain shadow-2xl"
               />
             </div>
           )}

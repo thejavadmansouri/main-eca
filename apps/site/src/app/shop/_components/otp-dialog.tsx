@@ -29,7 +29,7 @@ export function OtpDialog({
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  /** بعد از موفقیتِ ورود — مثلاً ادامه‌ی ثبت سفارش. */
+  /** بعد از موفقیتِ ورود — ادامه‌ی ثبت سفارش. */
   onSuccess?: () => void;
 }) {
   const setSession = useShopAuth((s) => s.setSession);
@@ -145,7 +145,7 @@ export function OtpDialog({
                   id="otp-name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="مثلاً: علی رضایی"
+                  placeholder="علی رضایی"
                 />
               </div>
             </>

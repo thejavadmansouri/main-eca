@@ -1,0 +1,1 @@
+ALTER TABLE "ReceiptAllocation" ADD COLUMN "dueAfter" DOUBLE PRECISION;

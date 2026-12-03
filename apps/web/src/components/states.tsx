@@ -19,8 +19,8 @@ export function LoadingState({
         className
       )}
     >
-      <Loader2 className="h-8 w-8 animate-spin text-accent" />
-      <p className="text-sm">{label}</p>
+      <Loader2 className="h-7 w-7 animate-spin text-primary" />
+      <p className="text-[13px]">{label}</p>
     </div>
   );
 }
@@ -41,7 +41,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed py-16 text-center",
+        "flex flex-col items-center justify-center gap-3 rounded-[18px] border border-[var(--separator)] bg-card py-16 text-center shadow-xs",
         className
       )}
     >
@@ -71,7 +71,7 @@ export function ErrorState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center gap-3 rounded-lg border border-destructive/30 bg-destructive/5 py-12 text-center",
+        "flex flex-col items-center justify-center gap-3 rounded-[18px] border border-destructive/25 bg-[var(--apple-red-tint)] py-12 text-center",
         className
       )}
     >

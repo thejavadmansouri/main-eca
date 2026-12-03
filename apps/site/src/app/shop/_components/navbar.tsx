@@ -64,27 +64,27 @@ export function ShopNavbar() {
         </form>
 
         <nav className="ml-auto flex items-center gap-1 sm:ml-0">
-          <Link href="/shop/orders" className="hidden md:inline-flex">
-            <Button variant="ghost" size="sm">
+          <Button asChild variant="ghost" size="sm" className="hidden md:inline-flex">
+            <Link href="/shop/orders">
               <Package className="size-4" aria-hidden /> سفارش‌ها
-            </Button>
-          </Link>
+            </Link>
+          </Button>
 
-          <Link href="/shop/cart" aria-label="سبد خرید">
-            <Button variant="ghost" size="icon" aria-label="سبد خرید" className="relative">
+          <Button asChild variant="ghost" size="icon" className="relative">
+            <Link href="/shop/cart" aria-label="سبد خرید">
               <ShoppingBag className="size-5" aria-hidden />
               {count > 0 && (
                 <Badge className="absolute -left-1 -top-1 h-5 min-w-5 rounded-full px-1 text-[11px]">
                   {toFa(count)}
                 </Badge>
               )}
-            </Button>
-          </Link>
+            </Link>
+          </Button>
 
           {token ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className="gap-1.5">
+                <Button variant="ghost" size="sm" aria-label="منوی حساب مشتری" className="gap-1.5">
                   <UserRound className="size-4" aria-hidden />
                   <span className="hidden sm:inline">{customer?.firstName ?? "حساب من"}</span>
                 </Button>

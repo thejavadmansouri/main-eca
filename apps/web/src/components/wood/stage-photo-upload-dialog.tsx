@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Camera, Upload, Image as ImageIcon, X, Sparkles, Check } from "lucide-react";
+import { Camera, Upload, Image as ImageIcon, X, Sparkles, Check, ArrowRight } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -101,19 +101,34 @@ export function StagePhotoUploadDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md p-4 sm:p-6" dir="rtl">
-        <DialogHeader className="text-right">
-          <div className="flex items-center gap-2">
-            <div className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <Camera className="size-5" />
-            </div>
-            <div>
-              <DialogTitle className="text-base font-bold text-foreground">
-                ثبت عکس کارگاهی و کنترل کیفی
-              </DialogTitle>
-              <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                ایستگاه: <strong className="text-foreground">{stationName}</strong> {orderCode && `• سفارش: ${orderCode}`}
-              </DialogDescription>
+      <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl" dir="rtl">
+        <DialogHeader className="text-right border-b border-border pb-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border hidden sm:block" />
+              <div className="flex items-center gap-2">
+                <div className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <Camera className="size-5" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    ثبت عکس کارگاهی و کنترل کیفی
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    ایستگاه: <strong className="text-foreground">{stationName}</strong> {orderCode && `• سفارش: ${orderCode}`}
+                  </DialogDescription>
+                </div>
+              </div>
             </div>
           </div>
         </DialogHeader>
@@ -176,7 +191,7 @@ export function StagePhotoUploadDialog({
             <Textarea
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
-              placeholder="مثلاً: کلیه قطعات برش خورد و نوار ۲ میل کشیده شد..."
+              placeholder="کلیه قطعات برش خورد و نوار ۲ میل کشیده شد..."
               className="text-xs h-16 resize-none"
             />
           </div>
@@ -194,9 +209,10 @@ export function StagePhotoUploadDialog({
               type="button"
               variant="outline"
               onClick={() => onOpenChange(false)}
-              className="text-xs h-10 w-full sm:w-auto"
+              className="gap-2 text-xs h-10 w-full sm:w-auto font-bold"
             >
-              انصراف
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
           </DialogFooter>
         </form>

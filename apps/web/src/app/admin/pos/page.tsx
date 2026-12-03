@@ -19,6 +19,8 @@ import {
   X,
   Volume2,
   VolumeX,
+  Lock,
+  Factory,
 } from "lucide-react";
 import {
   isScanSoundMuted,
@@ -1645,7 +1647,7 @@ export default function PosPage() {
     },
     onError: (e: unknown) => {
       /*
-       * خطایِ ردیف‌محور (مثلاً مرجوعیِ بیشتر از مانده) saleLogId در بدنه دارد —
+       * خطایِ ردیف‌محور (مرجوعیِ بیشتر از مانده) saleLogId در بدنه دارد —
        * همان ردیف در جدول قرمز می‌شود تا فروشنده بداند مشکل کجاست، نه اینکه
        * فقط یک toast ببیند.
        */
@@ -2836,6 +2838,50 @@ export default function PosPage() {
 
   // ---------- نما ----------
 
+  // صندوق فروشگاهی سریع موقتاً به درخواست مدیریت غیرفعال شده تا کلیه سفارشات از مسیر میز کار صنایع چوب ثبت گردند
+  const isPosTemporarilyDisabled = true;
+  if (isPosTemporarilyDisabled) {
+    return (
+      <div className="relative flex h-[calc(100vh-2.5rem)] flex-col items-center justify-center p-6 bg-background text-foreground font-sans dir-rtl select-none">
+        <div className="max-w-md w-full p-8 rounded-3xl border border-border bg-card shadow-xl text-center space-y-5">
+          <div className="size-16 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center mx-auto">
+            <Lock className="size-8" />
+          </div>
+
+          <div className="space-y-2">
+            <h2 className="text-lg font-black text-foreground">
+              صندوق فروشگاهی موقتاً غیرفعال است
+            </h2>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              به دستور مدیریت، تمامی سفارشات، پیش‌فاکتورها، استعلام موجودی انبار و صدور فاکتور رسمی از طریق <strong>میز کار صنایع چوب و کابینت</strong> انجام می‌شود.
+            </p>
+          </div>
+
+          <div className="pt-2 flex flex-col gap-2.5">
+            <Button
+              asChild
+              className="w-full gap-2 font-bold text-xs h-10 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+            >
+              <Link href="/admin/wood-industry?newOrder=1">
+                <Factory className="size-4" />
+                ورود به میز کار ثبت سفارش و پیش‌فاکتور
+              </Link>
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              className="w-full text-xs h-9"
+            >
+              <Link href="/admin/wood-industry">
+                بازگشت به کارگاه و خط تولید
+              </Link>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     /* ۲.۵rem = ارتفاعِ نوار بالا (h-10). با ۴rem قبلی، صفحه از پایین سرریز می‌کرد. */
     <div className="relative flex h-[calc(100vh-2.5rem)] flex-col">
@@ -3384,7 +3430,7 @@ export default function PosPage() {
                         value={returnReason}
                         onChange={(e) => setReturnReason(e.target.value)}
                         maxLength={200}
-                        placeholder="مثلاً: خرابی یا عدم تطابق"
+                        placeholder="خرابی یا عدم تطابق"
                         className="h-7 w-full text-xs"
                       />
                     </label>
@@ -3398,7 +3444,7 @@ export default function PosPage() {
                       value={adjustReason}
                       onChange={(e) => setAdjustReason(e.target.value)}
                       maxLength={200}
-                      placeholder="مثلاً: مرجوعی به درخواست مشتری"
+                      placeholder="مرجوعی به درخواست مشتری"
                       className="h-7 w-full text-xs"
                     />
                   </label>

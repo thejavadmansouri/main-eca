@@ -304,7 +304,7 @@ export default function InventoryCountDetailPage() {
                   onChange={(e) =>
                     setItemForm((s) => ({ ...s, name: e.target.value }))
                   }
-                  placeholder="مثلاً: لنت ترمز جلو"
+                  placeholder="لنت ترمز جلو"
                 />
               </div>
 
@@ -547,6 +547,16 @@ function CountView({
         </CardContent>
       </Card>
 
+      {/* هشدار تعارض شمارش با رزروهای فعال */}
+      {(data as any).hasReservationConflict && (
+        <Alert variant="destructive" className="border-amber-500 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+          <AlertCircle className="h-4 w-4 text-amber-600" />
+          <AlertDescription className="font-bold text-xs">
+            ⚠️ تعارض موجودی فیزیکی با رزروهای فعال: در این جلسه، تعداد شمارش‌شده از جمع کل رزروهای فعال سفارش‌ها کمتر است (مجموع کسری: {formatNumber((data as any).totalReservationShortage || 0)}). اعمال این شمارش ممکن است به کسری مواد در خط تولید بینجامد.
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* جدول آیتم‌ها */}
       <Card className="shadow-sm">
         <CardHeader>
@@ -591,12 +601,19 @@ function CountView({
                         {it.product?.name ?? "—"}
                       </TableCell>
                       <TableCell className="text-end">
-                        <Badge
-                          variant="outline"
-                          className="border-emerald-200 bg-emerald-50 text-emerald-700"
-                        >
-                          {formatNumber(it.goodQuantity ?? 0)}
-                        </Badge>
+                        <div className="flex flex-col items-end gap-1">
+                          <Badge
+                            variant="outline"
+                            className="border-emerald-200 bg-emerald-50 text-emerald-700"
+                          >
+                            {formatNumber(it.goodQuantity ?? 0)}
+                          </Badge>
+                          {(it as any).hasReservationConflict && (
+                            <Badge variant="destructive" className="bg-amber-600 hover:bg-amber-700 text-white text-[10px] h-4.5 px-1 font-bold whitespace-nowrap">
+                              تعارض با {(it as any).reservedQuantity} رزرو
+                            </Badge>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="text-end">
                         <Badge

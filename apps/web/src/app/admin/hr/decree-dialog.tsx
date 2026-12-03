@@ -24,6 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 interface DecreeDialogProps {
   open: boolean;
@@ -98,8 +99,8 @@ export function DecreeDialog({
       const selectedId = preselectedEmployeeId || (employees[0]?.id ?? "");
       setEmployeeId(selectedId);
       const rand = Math.floor(1000 + Math.random() * 9000);
-      setContractNumber(`DEC-1404-${rand}`);
-      setDecreeTitle("حکم کارگزینی برقراری حقوق و دستمزد سالانه ۱۴۰۴");
+      setContractNumber(`DEC-1405-${rand}`);
+      setDecreeTitle("حکم کارگزینی برقراری حقوق و دستمزد سالانه ۱۴۰۵");
       setNotes(
         "این حکم بر اساس آخرین مصوبات شورای عالی کار و آیین‌نامه‌های استخدامی شرکت صادر شده است.",
       );
@@ -127,16 +128,16 @@ export function DecreeDialog({
     responsibilityAllowance +
     specialAllowance;
 
-  // اعمال پیش‌فرض مصوبه شورای عالی کار ۱۴۰۴
+  // اعمال پیش‌فرض مصوبه شورای عالی کار ۱۴۰۵
   const applyLaborLawPreset = () => {
-    setBaseDailySalary(3250000); // ۳.۲۵ میلیون ریال روزانه
-    setHousingAllowance(9000000); // ۹ میلیون ریال
-    setGroceryAllowance(14000000); // ۱۴ میلیون ریال
-    setChildAllowancePerChild(7166184);
-    setMaritalAllowance(5000000);
-    setSeniorityAllowance(2100000);
+    setBaseDailySalary(3850000); // ۳.۸۵ میلیون ریال روزانه
+    setHousingAllowance(12000000); // ۱۲ میلیون ریال
+    setGroceryAllowance(18000000); // ۱۸ میلیون ریال
+    setChildAllowancePerChild(11550000); // ماده ۸۶: سه برابر حداقل دستمزد روزانه
+    setMaritalAllowance(6500000); // ۶.۵ میلیون ریال
+    setSeniorityAllowance(3000000); // ۳ میلیون ریال
     toast({
-      title: "پیش‌فرض شورای عالی کار اعمال شد",
+      title: "پیش‌فرض شورای عالی کار ۱۴۰۵ اعمال شد",
       description: "مقادیر مصوب دستمزد، حق مسکن، بن خواربار و حق اولاد بارگذاری شدند.",
     });
   };
@@ -253,7 +254,7 @@ export function DecreeDialog({
               <Input
                 value={contractNumber}
                 onChange={(e) => setContractNumber(e.target.value)}
-                placeholder="مثلاً DEC-1404-001"
+                placeholder="DEC-1405-001"
                 className="h-8.5 text-xs font-mono font-bold"
                 disabled={!!editDecree}
               />
@@ -293,28 +294,24 @@ export function DecreeDialog({
               <Input
                 value={decreeTitle}
                 onChange={(e) => setDecreeTitle(e.target.value)}
-                placeholder="مثلاً: حکم افزایش سالانه حقوق و ارتقای رتبه شغلی ۱۴۰۴"
+                placeholder="حکم افزایش سالانه حقوق و ارتقای رتبه شغلی ۱۴۰۵"
                 className="h-8.5 text-xs font-semibold"
               />
             </div>
 
             <div>
-              <label className="font-semibold text-muted-foreground block mb-1">تاریخ شروع و اجرا *</label>
-              <Input
-                type="date"
+              <label className="font-semibold text-muted-foreground block mb-1">تاریخ شروع و اجرا (شمسی) *</label>
+              <JalaliDateInput
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="h-8.5 text-xs font-mono"
+                onChange={(val) => setStartDate(val || "")}
               />
             </div>
 
             <div>
-              <label className="font-semibold text-muted-foreground block mb-1">تاریخ پایان قرارداد (اختیاری)</label>
-              <Input
-                type="date"
+              <label className="font-semibold text-muted-foreground block mb-1">تاریخ پایان قرارداد (شمسی)</label>
+              <JalaliDateInput
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="h-8.5 text-xs font-mono"
+                onChange={(val) => setEndDate(val || "")}
               />
             </div>
           </div>
@@ -410,7 +407,7 @@ export function DecreeDialog({
                 <Input
                   value={educationDegree}
                   onChange={(e) => setEducationDegree(e.target.value)}
-                  placeholder="مثلاً لیسانس مهندسی صنایع"
+                  placeholder="لیسانس مهندسی صنایع"
                   className="h-8.5 text-xs"
                 />
               </div>

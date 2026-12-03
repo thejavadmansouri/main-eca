@@ -350,7 +350,7 @@ export function ProductRequestsPanel({ embedded }: { embedded?: boolean } = {}) 
             <Textarea
               value={rejectNote}
               onChange={(ev) => setRejectNote(ev.target.value)}
-              placeholder="مثلاً: محصول تکراری است…"
+              placeholder="محصول تکراری است…"
             />
           </div>
           <DialogFooter>

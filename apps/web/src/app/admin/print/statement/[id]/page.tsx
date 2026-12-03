@@ -1,6 +1,8 @@
 "use client";
 
 import { use, useState } from "react";
+import { useRouter } from "next/navigation";
+import { ArrowRight } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getCustomer, getCustomerFullStatement, getStatement } from "@/lib/api";
@@ -57,6 +59,7 @@ export default function StatementPrintPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  const router = useRouter();
   const { id } = use(params);
   /*
    * همه‌ی پارامترها از کوئری‌استرینگ خوانده می‌شوند — lazy init، نه effect
@@ -109,7 +112,15 @@ export default function StatementPrintPage({
 
   return (
     <>
-      <div className="no-print flex flex-wrap items-center gap-2 border-b bg-white px-4 py-2.5 text-sm">
+      <div className="no-print sticky top-0 z-50 flex flex-wrap items-center gap-2 border-b bg-white/95 px-4 py-2.5 text-sm backdrop-blur-xs shadow-xs" dir="rtl">
+        <button
+          type="button"
+          onClick={() => router.back()}
+          className="me-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 font-bold text-slate-700 hover:bg-slate-100 transition-colors"
+        >
+          <ArrowRight className="size-4" />
+          <span>بازگشت</span>
+        </button>
         <span className="text-slate-600">کاغذ:</span>
         {(["a4", "a5"] as const).map((x) => (
           <button

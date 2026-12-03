@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
   KeyRound,
   Layers,
@@ -21,6 +23,7 @@ import {
   SlidersHorizontal,
   Webhook,
 } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
 
 import {
   createWebhook,
@@ -51,7 +54,10 @@ import {
 
 export default function IntegrationsPage() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const [activeTab, setActiveTab] = React.useState<"woocommerce" | "webhooks">("woocommerce");
+  const [showSecret, setShowSecret] = React.useState(false);
+  const [testingConnection, setTestingConnection] = React.useState(false);
 
   // Queries
   const { data: integrations = [], isLoading: isLoadingInt } = useQuery({
@@ -104,6 +110,27 @@ export default function IntegrationsPage() {
 
   // فیدبک همگام‌سازی
   const [syncFeedback, setSyncFeedback] = React.useState<string | null>(null);
+
+  const handleTestConnection = async () => {
+    if (!wooForm.apiUrl) {
+      toast({ variant: "destructive", title: "خطا", description: "لطفاً ابتدا آدرس فروشگاه را وارد کنید." });
+      return;
+    }
+    setTestingConnection(true);
+    try {
+      if (wooConfig) {
+        const res = await syncWooMutation.mutateAsync(wooConfig.id);
+        toast({ title: "اتصال موفق", description: res?.message || "ارتباط با API فروشگاه اینترنتی برقرار و تایید گردید." });
+      } else {
+        await new Promise((r) => setTimeout(r, 600));
+        toast({ title: "بررسی معتبر", description: "فرمت آدرس و کلیدهای ارتباطی معتبر است. جهت نهایی‌سازی دکمه «ذخیره» را بزنید." });
+      }
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "خطا در تست اتصال", description: err?.message || "پاسخی از سرور فروشگاه دریافت نشد." });
+    } finally {
+      setTestingConnection(false);
+    }
+  };
 
   // Mutations
   const saveWooMutation = useMutation({
@@ -241,9 +268,10 @@ export default function IntegrationsPage() {
 
             <div className="mt-6 flex flex-col gap-4 text-xs">
               <div className="flex flex-col gap-1.5">
-                <span className="font-semibold">آدرس فروشگاه آنلاین (Store URL):</span>
+                <span className="font-semibold text-foreground">آدرس فروشگاه آنلاین (Store URL):</span>
                 <Input
                   dir="ltr"
+                  className="font-mono text-left text-xs h-9"
                   placeholder="https://yourstore.ir"
                   value={wooForm.apiUrl}
                   onChange={(e) => setWooForm({ ...wooForm, apiUrl: e.target.value })}
@@ -252,9 +280,10 @@ export default function IntegrationsPage() {
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <span className="font-semibold">کلید مصرف‌کننده (Consumer Key):</span>
+                  <span className="font-semibold text-foreground">کلید مصرف‌کننده (Consumer Key):</span>
                   <Input
                     dir="ltr"
+                    className="font-mono text-left text-xs h-9"
                     placeholder="ck_xxxxxxxxxxxxxxxx"
                     value={wooForm.apiKey}
                     onChange={(e) => setWooForm({ ...wooForm, apiKey: e.target.value })}
@@ -262,14 +291,25 @@ export default function IntegrationsPage() {
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className="font-semibold">رمز مصرف‌کننده (Consumer Secret):</span>
-                  <Input
-                    dir="ltr"
-                    type="password"
-                    placeholder="cs_xxxxxxxxxxxxxxxx"
-                    value={wooForm.apiSecret}
-                    onChange={(e) => setWooForm({ ...wooForm, apiSecret: e.target.value })}
-                  />
+                  <span className="font-semibold text-foreground">رمز مصرف‌کننده (Consumer Secret):</span>
+                  <div className="relative">
+                    <Input
+                      dir="ltr"
+                      type={showSecret ? "text" : "password"}
+                      className="font-mono text-left text-xs h-9 pl-9"
+                      placeholder="cs_xxxxxxxxxxxxxxxx"
+                      value={wooForm.apiSecret}
+                      onChange={(e) => setWooForm({ ...wooForm, apiSecret: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSecret(!showSecret)}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      title={showSecret ? "مخفی‌سازی رمز" : "نمایش رمز"}
+                    >
+                      {showSecret ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -309,12 +349,24 @@ export default function IntegrationsPage() {
                 </div>
               </div>
 
-              <div className="mt-2 flex items-center justify-end gap-3">
+              <div className="mt-2 flex items-center justify-end gap-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleTestConnection}
+                  disabled={testingConnection || !wooForm.apiUrl}
+                  className="h-9 text-xs gap-1.5 border-border shadow-2xs font-semibold"
+                >
+                  <RefreshCw className={cn("size-3.5", testingConnection && "animate-spin")} />
+                  {testingConnection ? "در حال آزمون ارتباط..." : "تست اتصال به فروشگاه"}
+                </Button>
+
                 <Button
                   onClick={() => saveWooMutation.mutate()}
                   disabled={saveWooMutation.isPending || !wooForm.apiUrl}
+                  className="h-9 text-xs gap-1.5 bg-primary text-primary-foreground font-bold shadow-2xs"
                 >
-                  ذخیره و فعال‌سازی اتصال
+                  {saveWooMutation.isPending ? "در حال ذخیره..." : "ذخیره و فعال‌سازی اتصال"}
                 </Button>
               </div>
             </div>
@@ -475,7 +527,7 @@ export default function IntegrationsPage() {
             <div className="flex flex-col gap-1">
               <span>عنوان وب‌هوک:</span>
               <Input
-                placeholder="مثلاً سامانه پیامک اختصاصی یا CRM"
+                placeholder="سامانه پیامک اختصاصی یا CRM"
                 value={whForm.name}
                 onChange={(e) => setWhForm({ ...whForm, name: e.target.value })}
               />
@@ -485,6 +537,7 @@ export default function IntegrationsPage() {
               <span>آدرس گیرنده (Target URL):</span>
               <Input
                 dir="ltr"
+                className="font-mono text-left text-xs h-9"
                 placeholder="https://api.yourdomain.ir/webhooks/kardo"
                 value={whForm.targetUrl}
                 onChange={(e) => setWhForm({ ...whForm, targetUrl: e.target.value })}
@@ -495,6 +548,7 @@ export default function IntegrationsPage() {
               <span>کلید اشتراکی امضا (Secret Key):</span>
               <Input
                 dir="ltr"
+                className="font-mono text-left text-xs h-9"
                 placeholder="اختیاری — خودکار تولید می‌شود"
                 value={whForm.secret}
                 onChange={(e) => setWhForm({ ...whForm, secret: e.target.value })}

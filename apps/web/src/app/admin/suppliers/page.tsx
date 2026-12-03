@@ -296,7 +296,7 @@ export default function SuppliersPage() {
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="مثلاً: ایران‌خودرو"
+                placeholder="ایران‌خودرو"
               />
             </div>
             <div className="grid gap-3 sm:grid-cols-2">

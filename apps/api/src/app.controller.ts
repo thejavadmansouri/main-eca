@@ -55,8 +55,9 @@ export class AppController {
    */
   @Public()
   @Get('qr')
-  async qr(@Query('data') data: string, @Res() res: Response) {
-    const png = await QRCode.toBuffer(data || '', {
+  async qr(@Query('data') data: string | undefined, @Res() res: Response) {
+    const textToEncode = data && data.trim() ? data.trim() : 'kardo-os';
+    const png = await QRCode.toBuffer(textToEncode, {
       margin: 1,
       width: 240,
       errorCorrectionLevel: 'M',

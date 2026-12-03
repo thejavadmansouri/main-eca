@@ -42,21 +42,24 @@ export class PartCatalogService {
     return item;
   }
 
-  search(q: string) {
+  search(q?: string) {
+    if (!q || !q.trim()) {
+      return this.findAll();
+    }
+    const term = q.trim();
     return this.prisma.partCatalog.findMany({
       where: {
         isActive: true,
-
         OR: [
           {
             name: {
-              contains: q,
+              contains: term,
+              mode: 'insensitive',
             },
           },
-
           {
             aliases: {
-              has: q,
+              has: term,
             },
           },
         ],

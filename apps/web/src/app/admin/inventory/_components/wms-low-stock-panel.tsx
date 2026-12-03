@@ -61,7 +61,7 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
     <div className="space-y-6">
       {/* کارتهای خلاصه وضعیت کسری */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <Card className="border-border/60 shadow-sm border-l-4 border-l-destructive">
+        <Card className="border-border/60 shadow-sm border-r-4 border-r-destructive">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               تعداد اقلام بحرانی زیر نقطه سفارش
@@ -81,7 +81,7 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
           </CardContent>
         </Card>
 
-        <Card className="border-border/60 shadow-sm border-l-4 border-l-amber-500">
+        <Card className="border-border/60 shadow-sm border-r-4 border-r-amber-500">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               مجموع کسری قطعات (کسری تا نقطه سفارش)
@@ -101,7 +101,7 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
           </CardContent>
         </Card>
 
-        <Card className="border-border/60 shadow-sm border-l-4 border-l-primary">
+        <Card className="border-border/60 shadow-sm border-r-4 border-r-primary">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               سیاست شارژ و سفارش مجدد
@@ -182,12 +182,11 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
 
                           <TableCell className="text-center">
                             <span
-                              dir="ltr"
                               className={`inline-block text-lg font-bold tabular-nums ${
                                 item.currentStock === 0
-                                  ? "text-destructive"
-                                  : "text-foreground"
-                              }`}
+                                ? "text-destructive"
+                                : "text-foreground"
+                            }`}
                             >
                               {toFa(item.currentStock)}
                             </span>
@@ -209,7 +208,7 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
                           <TableCell>
                             <div className="flex flex-col gap-1">
                               <div className="flex justify-between text-[11px] text-muted-foreground">
-                                <span>{stockPct}% موجود</span>
+                                <span>{toFa(stockPct)}٪ موجود</span>
                                 <span className="text-destructive font-medium">
                                   {item.currentStock === 0 ? "اتمام موجودی" : "رو به اتمام"}
                                 </span>

@@ -100,6 +100,7 @@ export class InventoryOperationService {
           // منفی بود، پس قرینه‌اش مثبت است — همان قراردادِ ADJUST که دلتا ثبت می‌کند.
           quantity: -row.quantity,
           action: 'ADJUST',
+          unitPrice: null,
           note:
             (logBase.note ? `${logBase.note} — ` : '') +
             'صفرکردن کسریِ پیش از ثبت، هنگام ورود کالا',
@@ -207,11 +208,9 @@ export class InventoryOperationService {
 
       note: note ?? null,
 
-      // قیمت واحد برای دو حرکت معنا دارد: فروش (قیمت فروش) و ورودِ ناشی از
-      // فاکتور خرید (قیمت خرید). برای بقیه null می‌ماند — یک ورودِ دستی یا
-      // برگشتی قیمتی ندارد که ثبت شود.
+      // فروش با نرخ فروش و ورود خرید یا ورود دستی با بهای ورود در کاردکس ثبت می‌شود.
       unitPrice:
-        (type === 'SALE' || (type === 'IN' && purchaseId)) && unitPrice != null
+        (type === 'SALE' || (type === 'IN' && (purchaseId || source === 'MANUAL'))) && unitPrice != null
           ? Number(unitPrice)
           : null,
 

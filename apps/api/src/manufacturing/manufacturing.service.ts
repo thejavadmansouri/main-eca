@@ -1,3 +1,4 @@
+import { WoodIndustryService } from '../wood-industry/wood-industry.service';
 import {
   BadRequestException,
   ConflictException,
@@ -28,6 +29,7 @@ export class ManufacturingService {
   constructor(
     private prisma: PrismaService,
     private inventoryOp: InventoryOperationService,
+    private workshop: WoodIndustryService,
   ) {}
 
   // ───────────────────────── ایستگاه‌های کاری (Workstations) ─────────────────────────
@@ -81,6 +83,7 @@ export class ManufacturingService {
         name: dto.name,
         productId: dto.productId,
         quantity: dto.quantity ?? 1,
+        isActive: dto.isActive ?? true,
         unit: dto.unit ?? 'عدد',
         routingNote: dto.routingNote,
         estimatedLaborCost: dto.estimatedLaborCost ?? 0,
@@ -165,6 +168,76 @@ export class ManufacturingService {
     return bom;
   }
 
+  async updateBom(id: string, dto: Partial<CreateBomDto> & { isActive?: boolean }) {
+    const bom = await this.prisma.billOfMaterials.findUnique({
+      where: { id },
+    });
+    if (!bom) {
+      throw new NotFoundException(`فرمول ساخت با شناسه ${id} یافت نشد`);
+    }
+
+    if (dto.productId) {
+      const product = await this.prisma.product.findUnique({
+        where: { id: dto.productId },
+        select: { id: true },
+      });
+      if (!product) {
+        throw new NotFoundException(`محصول با شناسه ${dto.productId} یافت نشد`);
+      }
+    }
+
+    if (dto.items) {
+      await this.prisma.bomItem.deleteMany({ where: { bomId: id } });
+      if (dto.items.length > 0) {
+        await this.prisma.bomItem.createMany({
+          data: dto.items.map((it) => ({
+            bomId: id,
+            materialId: it.materialId,
+            quantity: it.quantity,
+            unit: it.unit ?? 'عدد',
+            scrapPercentage: it.scrapPercentage ?? 0,
+            note: it.note,
+          })),
+        });
+      }
+    }
+
+    return this.prisma.billOfMaterials.update({
+      where: { id },
+      data: {
+        ...(dto.code ? { code: dto.code } : {}),
+        ...(dto.name ? { name: dto.name } : {}),
+        ...(dto.productId ? { productId: dto.productId } : {}),
+        ...(dto.quantity !== undefined ? { quantity: dto.quantity } : {}),
+        ...(dto.unit !== undefined ? { unit: dto.unit } : {}),
+        ...(dto.routingNote !== undefined ? { routingNote: dto.routingNote } : {}),
+        ...(dto.estimatedLaborCost !== undefined ? { estimatedLaborCost: dto.estimatedLaborCost } : {}),
+        ...(dto.estimatedOverheadCost !== undefined ? { estimatedOverheadCost: dto.estimatedOverheadCost } : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      },
+      include: {
+        product: { select: { id: true, name: true, sku: true } },
+        _count: { select: { items: true, operations: true, productionOrders: true } },
+      },
+    });
+  }
+
+  async deleteBom(id: string) {
+    const bom = await this.prisma.billOfMaterials.findUnique({
+      where: { id },
+    });
+    if (!bom) {
+      throw new NotFoundException(`فرمول ساخت با شناسه ${id} یافت نشد`);
+    }
+
+    // حذف آیتم‌ها و مراحل فرمول ساخت و سپس خود فرمول
+    await this.prisma.bomItem.deleteMany({ where: { bomId: id } });
+    await this.prisma.bomOperation.deleteMany({ where: { bomId: id } });
+    await this.prisma.billOfMaterials.delete({ where: { id } });
+
+    return { success: true, message: 'فرمول ساخت با موفقیت حذف گردید.' };
+  }
+
   // ───────────────────────── سفارشات تولید (Production Orders) ─────────────────────────
 
   async createOrder(dto: CreateProductionOrderDto) {
@@ -237,91 +310,51 @@ export class ManufacturingService {
     });
   }
 
-  async startOrder(id: string) {
+  async startOrder(id: string, actor?: { role: string; username?: string; fullName?: string }) {
     const order = await this.prisma.productionOrder.findUnique({ where: { id } });
     if (!order) throw new NotFoundException('سفارش تولید یافت نشد');
-
-    if (order.status !== ProductionOrderStatus.PLANNED && order.status !== ProductionOrderStatus.DRAFT) {
-      throw new BadRequestException(`امکان شروع سفارش در وضعیت ${order.status} وجود ندارد`);
+    if (order.status === 'DRAFT' || order.trackingToken || order.customRoute?.length) {
+      return this.workshop.authorizeProductionRelease(id, { authorizedBy: actor?.username || 'مدیر ساخت' }, actor);
     }
-
-    return this.prisma.productionOrder.update({
-      where: { id },
-      data: {
-        status: ProductionOrderStatus.IN_PROGRESS,
-        startDate: new Date(),
-      },
+    if (order.status !== 'PLANNED') throw new BadRequestException('شروع تولید فقط برای سفارش برنامه‌ریزی‌شده مجاز است.');
+    const result = await this.prisma.$transaction(async tx => {
+      const stock = await this.workshop.reserveForStart(tx, order);
+      if (stock.feasibilityStatus !== 'READY_FOR_PRODUCTION') return null;
+      return tx.productionOrder.update({ where: { id, status: 'PLANNED' }, data: { status: 'IN_PROGRESS', startDate: new Date() } });
     });
+    if (!result) throw new BadRequestException('مواد یا انبار مبدأ آماده نیست. فهرست کسری سفارش را بررسی کنید.');
+    return result;
   }
 
   async issueMaterials(id: string, dto: IssueMaterialsDto) {
-    const order = await this.prisma.productionOrder.findUnique({
-      where: { id },
-      include: { materials: true },
-    });
-    if (!order) throw new NotFoundException('سفارش تولید یافت نشد');
-
-    let additionalCost = 0;
-
-    for (const issue of dto.issues) {
-      const matRow = order.materials.find((m) => m.materialId === issue.materialId);
-      if (!matRow) continue;
-
-      // دریافت میانگین نرخ خرید اخیر برای محاسبه بهای تمام‌شده
-      let unitCost = issue.unitCost ?? 0;
-      if (!unitCost) {
-        const lastPurchase = await this.prisma.inventoryLog.findFirst({
-          where: {
-            productId: issue.materialId,
-            action: InventoryAction.IN,
-            purchaseId: { not: null },
-          },
-          orderBy: { createdAt: 'desc' },
-          select: { unitPrice: true },
-        });
-        unitCost = lastPurchase?.unitPrice ?? 0;
+    if (!dto.issues?.length) throw new BadRequestException('حداقل یک ردیف مصرف لازم است.');
+    return this.prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(40712531)`;
+      const order = await tx.productionOrder.findUniqueOrThrow({where: {id}});
+      if (order.status !== 'IN_PROGRESS' || !order.warehouseId) throw new BadRequestException('سفارش باید آزاد شده و انبار مبدأ آن مشخص باشد.');
+      let cost = 0;
+      for (const issue of dto.issues) {
+        if (!Number.isSafeInteger(issue.quantity) || issue.quantity <= 0 || !issue.locationId ||
+            (issue.unitCost != null && (!Number.isFinite(issue.unitCost) || issue.unitCost < 0))) {
+          throw new BadRequestException('قفسه، تعداد صحیح مثبت و نرخ معتبر لازم است.');
+        }
+        const location = await tx.location.findFirst({where: {id: issue.locationId, warehouseId: order.warehouseId, isActive: true, deletedAt: null}});
+        if (!location) throw new BadRequestException('قفسه در انبار مبدأ سفارش نیست.');
+        const lines = await tx.productionMaterialIssue.findMany({where: {productionOrderId: id, materialId: issue.materialId, isReturned: false}, orderBy: {id: 'asc'}});
+        const balance = lines.reduce((sum, line) => sum + Math.max(0, line.plannedQuantity - line.issuedQuantity), 0);
+        if (issue.quantity > Math.ceil(balance)) throw new BadRequestException('مقدار مصرف از باقیمانده مواد سفارش بیشتر است.');
+        const price = issue.unitCost ?? (await tx.inventoryLog.findFirst({where: {productId: issue.materialId, action: 'IN', purchaseId: {not: null}}, orderBy: {createdAt: 'desc'}, select: {unitPrice: true}}))?.unitPrice ?? 0;
+        await this.inventoryOp.execute({type: 'OUT', productId: issue.materialId, locationId: issue.locationId, quantity: issue.quantity, note: 'حواله مصرف سفارش ' + order.code}, tx);
+        let left = issue.quantity;
+        for (const [index, line] of lines.entries()) {
+          const amount = index === lines.length - 1 ? left : Math.min(left, Math.max(0, line.plannedQuantity - line.issuedQuantity));
+          if (!amount) continue;
+          await tx.productionMaterialIssue.update({where: {id: line.id}, data: {issuedQuantity: {increment: amount}, unitCost: price, totalCost: {increment: amount * price}}});
+          left -= amount;
+        }
+        cost += issue.quantity * price;
       }
-
-      const rowTotal = issue.quantity * unitCost;
-      additionalCost += rowTotal;
-
-      await this.prisma.productionMaterialIssue.update({
-        where: { id: matRow.id },
-        data: {
-          issuedQuantity: matRow.issuedQuantity + issue.quantity,
-          unitCost,
-          totalCost: (matRow.totalCost || 0) + rowTotal,
-        },
-      });
-
-      // در صورت وجود انبار و قفسه، خروج واقعی از انبار مواد اولیه ثبت می‌شود
-      if (issue.locationId) {
-        await this.prisma.inventoryLog.create({
-          data: {
-            productId: issue.materialId,
-            locationId: issue.locationId,
-            quantity: -Math.abs(Math.round(issue.quantity)),
-            action: InventoryAction.OUT,
-            note: `حواله مصرف در سفارش تولید ${order.code}`,
-          },
-        });
-      }
-    }
-
-    // به‌روزرسانی هزینه مواد سفارش
-    return this.prisma.productionOrder.update({
-      where: { id },
-      data: {
-        totalMaterialCost: order.totalMaterialCost + additionalCost,
-        status: ProductionOrderStatus.IN_PROGRESS,
-      },
-      include: {
-        materials: {
-          include: {
-            material: { select: { id: true, name: true, sku: true, unit: true } },
-          },
-        },
-      },
+      return tx.productionOrder.update({where: {id}, data: {totalMaterialCost: {increment: cost}}, include: {materials: {include: {material: {select: {id: true, name: true, sku: true, unit: true}}}}}});
     });
   }
 

@@ -16,6 +16,7 @@ import { KEYS_BY_EVENT } from "./use-live-events";
 
 /** همه‌ی انواعِ `RealtimeEventType` بک‌اند (src/realtime/realtime.events.ts). */
 const BACKEND_EVENT_TYPES = [
+  "workshop.changed",
   "sale.created",
   "sale.canceled",
   "stock.changed",
@@ -130,4 +131,10 @@ describe("KEYS_BY_EVENT — پل realtime", () => {
       }
     }
   });
+});
+
+it("refreshes both station queues, the cutting list and the production boards on handover", () => {
+  expect(KEYS_BY_EVENT["workshop.changed"]).toEqual(expect.arrayContaining([
+    ["wood-station-queue"], ["cutting-list"], ["shopfloor-matrix"], ["production-matrix"], ["production-orders"],
+  ]));
 });

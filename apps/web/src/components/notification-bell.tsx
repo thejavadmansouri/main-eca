@@ -32,6 +32,7 @@ import {
 import { amount, faDate, money, toFa } from "@/lib/format";
 import { useAuthStore } from "@/lib/auth-store";
 import { cn } from "@/lib/utils";
+import { useToast } from "@/hooks/use-toast";
 import { SendNotificationDialog } from "./send-notification-dialog";
 
 const SEEN_KEY = "notif-seen-v1";
@@ -53,11 +54,24 @@ export function NotificationBell() {
 
   // اعلان‌های اختصاصی کاربر
   const myNotifs = useQuery({
-    queryKey: ["my-notifications"],
+    queryKey: ["my-notifications", user?.id],
+    enabled: !!user?.id,
     queryFn: getMyNotifications,
     refetchInterval: 30_000,
     retry: false,
   });
+
+  const { toast } = useToast();
+  const announced = React.useRef(new Map<string, string>());
+  React.useEffect(() => {
+    const fresh = (myNotifs.data ?? []).filter(n =>
+      n.type === "URGENT" && !n.isRead && n.id.startsWith("wood-shortage:") &&
+      announced.current.get(n.id) !== String(n.createdAt));
+    if (!fresh.length) return;
+    for (const n of fresh) announced.current.set(n.id, String(n.createdAt));
+    toast({ title: fresh.length === 1 ? fresh[0].title : "هشدار کسری مواد برای " + fresh.length.toLocaleString("fa-IR") + " سفارش",
+      description: fresh.length === 1 ? fresh[0].message : "جزئیات سفارش‌ها در مرکز اعلان‌ها ثبت شده است.", variant: "destructive" });
+  }, [myNotifs.data, toast]);
 
   const markReadMut = useMutation({
     mutationFn: markNotificationAsRead,
@@ -128,16 +142,19 @@ export function NotificationBell() {
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
-            size="icon"
-            className="relative size-7"
-            title="مرکز اعلان‌ها و پیام‌ها"
+            size="sm"
+            className={cn(
+              "relative h-7 px-2.5 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-all shadow-2xs",
+              hasBadge
+                ? "border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 animate-pulse"
+                : "border-border/80 bg-muted/40 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+            )}
+            title="مرکز اعلان‌ها، هشدارهای مالی و وظایف"
           >
-            <Bell className="size-4" />
+            <Bell className="size-3.5 shrink-0" />
+            <span className="hidden sm:inline-block">اعلان‌ها</span>
             {hasBadge && (
-              <span
-                className="absolute -end-0.5 -top-0.5 flex min-w-4 h-4 items-center justify-center
-                           rounded-full bg-destructive px-1 text-[9px] font-bold text-white shadow-xs"
-              >
+              <span className="flex min-w-4 h-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-black text-white shadow-xs">
                 {toFa(unreadStaffNotifs.length || "!")}
               </span>
             )}

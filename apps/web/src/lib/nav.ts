@@ -1,8 +1,9 @@
-// پیکربندی ناوبری سایدبار کاردو ERP — معماری کامل سیستم‌های سازمانی (Real ERP)
+// پیکربندی ناوبری سایدبار کاردو ERP — معماری ساختاریافته، خلوت و ماژولار سازمانی
 import type { Role } from "./types";
 import {
   AlertCircle,
   ArrowLeftRight,
+  Award,
   BadgePercent,
   BarChart3,
   BookOpen,
@@ -11,6 +12,7 @@ import {
   Calendar,
   ClipboardCheck,
   ClipboardList,
+  Crown,
   Factory,
   FileText,
   Globe,
@@ -35,6 +37,7 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   Tags,
+  Target,
   TrendingUp,
   Truck,
   Route,
@@ -42,6 +45,9 @@ import {
   Wallet,
   Warehouse,
   Wrench,
+  Coins,
+  ShieldCheck,
+  HelpCircle,
 } from "lucide-react";
 
 export interface NavItem {
@@ -52,7 +58,7 @@ export interface NavItem {
   roles: Role[] | "ALL";
   /** فقط برای کاربرانی که پرچم canManageSite دارند */
   site?: boolean;
-  /** زیرمجموعه‌ها */
+  /** زیرمجموعه‌ها برای دسته‌بندی تو در تو و خلوت‌سازی منو */
   children?: NavItem[];
 }
 
@@ -131,28 +137,17 @@ export function filterNavByWorkspaceMode(
       }
 
       if (mode === "SHOPFLOOR") {
-        if (sec.title.includes("تولید") || sec.title.includes("انبار")) {
-          return {
-            ...sec,
-            items: sec.items.filter(
-              (it) =>
-                it.href?.includes("wood-industry") ||
-                it.href?.includes("orders/tracking") ||
-                it.href?.includes("shop-floor") ||
-                it.href?.includes("manufacturing") ||
-                it.href?.includes("drivers") ||
-                it.href?.includes("labels"),
-            ),
-          };
+        if (sec.title.includes("کارگاه") || sec.title.includes("تولید") || sec.title.includes("انبار")) {
+          return sec;
         }
         return null;
       }
 
       if (mode === "COMMERCIAL") {
-        if (sec.title.includes("بازرگانی") || sec.title.includes("کاتالوگ")) {
+        if (sec.title.includes("فروش") || sec.title.includes("کاتالوگ")) {
           return sec;
         }
-        if (sec.title.includes("تولید")) {
+        if (sec.title.includes("کارگاه") || sec.title.includes("تولید")) {
           return {
             ...sec,
             items: sec.items.filter((it) => it.href?.includes("wood-industry") || it.href?.includes("tracking")),
@@ -162,17 +157,14 @@ export function filterNavByWorkspaceMode(
       }
 
       if (mode === "FINANCE") {
-        if (sec.title.includes("مالی") || sec.title.includes("خرید") || sec.title.includes("حقوق")) {
+        if (sec.title.includes("مالی") || sec.title.includes("خزانه‌داری") || sec.title.includes("فروش")) {
           return sec;
         }
         return null;
       }
 
       if (mode === "EXECUTIVE") {
-        if (sec.title.includes("بازرگانی") || sec.title.includes("تولید") || sec.title.includes("مالی") || sec.title.includes("حقوق")) {
-          return sec;
-        }
-        return null;
+        return sec;
       }
 
       return sec;
@@ -181,10 +173,11 @@ export function filterNavByWorkspaceMode(
 }
 
 /**
- * پیکربندی ماژولار سایدبار کاردو مطابق با استانداردهای بین‌المللی ERP (Odoo, ERPNext, SAP B1, Dynamics 365)
+ * ساختار ماژولار و خلوت سایدبار کاردو ERP
+ * تجمیع ۵۰+ لینک در ۸ گروه اصلی منطبق بر استاندارد Shopify Polaris
  */
 export const NAV_SECTIONS: NavSection[] = [
-  // ───────────────────────── بخش ۱: میز کار و پیشخوان اجرایی ─────────────────────────
+  // ───────────────────────── ۱. پیشخوان ─────────────────────────
   {
     title: "",
     icon: LayoutDashboard,
@@ -197,118 +190,111 @@ export const NAV_SECTIONS: NavSection[] = [
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "کارتابل وظایف",
+        title: "کارتابل وظایف و اعلانات",
         href: "/admin/inbox",
         icon: ClipboardCheck,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "پیام‌رسان و چت سازمانی",
+        title: "پیام‌رسان سازمانی",
         href: "/admin/chat",
         icon: MessageSquare,
         roles: "ALL",
       },
-      {
-        title: "گزارش‌های تحلیلی و مالی",
-        href: "/admin/reports",
-        icon: BarChart3,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "هوش تجاری و تصمیم‌گیری (BI)",
-        href: "/admin/bi",
-        icon: TrendingUp,
-        roles: ["ADMIN", "MANAGER"],
-      },
     ],
   },
 
-  // ───────────────────────── بخش ۲: بازرگانی و فروش (Sales & CRM) ─────────────────────────
+  // ───────────────────────── ۲. فروش و مشتریان ─────────────────────────
   {
-    title: "بازرگانی و فروش",
+    title: "فروش و مشتریان",
     icon: Receipt,
     items: [
       {
-        title: "صندوق فروشگاهی (POS)",
-        href: "/admin/pos",
-        icon: ShoppingCart,
+        title: "فرصت‌های فروش و پیگیری مشتری",
+        href: "/admin/crm",
+        icon: Target,
         roles: ["ADMIN", "MANAGER", "SALES"],
       },
       {
-        title: "مشتریان و پرونده اعتباری",
-        href: "/admin/customers",
-        icon: Users,
-        roles: ["ADMIN", "MANAGER", "SALES"],
+        title: "تقویم و قرارها",
+        href: "/admin/appointments",
+        icon: Calendar,
+        roles: ["ADMIN", "MANAGER", "SALES", "STAFF"],
       },
       {
-        title: "اسناد و فاکتورهای فروش",
+        title: "سفارش‌ها و فاکتورها",
         href: "/admin/documents",
         icon: Receipt,
         roles: ["ADMIN", "MANAGER", "SALES"],
       },
       {
-        title: "پیش‌فاکتورها و استعلام‌ها",
+        title: "پیش‌فاکتورها و استعلام",
         href: "/admin/quotations",
         icon: FileText,
         roles: ["ADMIN", "MANAGER", "SALES"],
       },
       {
-        title: "مرجوعی‌ها و خدمات فروش",
-        href: "/admin/returns",
-        icon: RotateCcw,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "خدمات پس از فروش و تعمیرگاه",
-        href: "/admin/repairs",
-        icon: Wrench,
+        title: "مشتریان و همکاران",
+        href: "/admin/customers",
+        icon: Users,
         roles: ["ADMIN", "MANAGER", "SALES"],
       },
       {
-        title: "سفارش‌های آنلاین پرتال",
-        href: "/admin/online-orders",
-        icon: Globe,
-        roles: ["ADMIN", "MANAGER"],
-        site: true,
+        title: "صندوق فروش (سریع)",
+        href: "/admin/pos",
+        icon: ShoppingCart,
+        roles: ["ADMIN", "MANAGER", "SALES"],
       },
       {
-        title: "پیگیری سفارشات و سیر تحویل",
+        title: "پیگیری سیر سفارشات",
         href: "/admin/orders/tracking",
         icon: Route,
         roles: ["ADMIN", "MANAGER", "SALES"],
       },
+      {
+        title: "تعمیرگاه و خدمات پس از فروش",
+        href: "/admin/repairs",
+        icon: Wrench,
+        roles: ["ADMIN", "MANAGER", "SALES"],
+      },
     ],
   },
 
-  // ───────────────────────── بخش ۳: خرید و تدارکات (Procurement) ─────────────────────────
+  // ───────────────────────── ۳. کارگاه و تولید ─────────────────────────
   {
-    title: "خرید و تأمین کالا",
-    icon: PackagePlus,
+    title: "کارگاه و تولید",
+    icon: Factory,
     items: [
       {
-        title: "فاکتورهای خرید",
-        href: "/admin/purchases",
-        icon: PackagePlus,
+        title: "کتابخانهٔ طرح‌ها و قطعات",
+        href: "/admin/design-library",
+        icon: LibraryBig,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "حساب تأمین‌کنندگان",
-        href: "/admin/suppliers",
-        icon: Building2,
+        title: "کارگاه چوب و پروژه‌ها",
+        href: "/admin/wood-industry",
+        icon: Scissors,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "کسری انبار و سفارش خرید",
-        href: "/admin/shortages",
-        icon: AlertCircle,
+        title: "مانیتور خط تولید (Kiosk)",
+        href: "/admin/shop-floor",
+        icon: ScanLine,
         roles: ["ADMIN", "MANAGER", "STAFF"],
+      },
+      {
+        title: "دستور کار و مهندسی ساخت",
+        href: "/admin/manufacturing",
+        icon: Layers,
+        roles: ["ADMIN", "MANAGER"],
       },
     ],
   },
 
-  // ───────────────────────── بخش ۴: مدیریت انبار و لجستیک (WMS) ─────────────────────────
+  // ───────────────────────── ۴. انبار و لجستیک ─────────────────────────
   {
-    title: "انبار و لجستیک (WMS)",
+    title: "انبار و لجستیک",
     icon: Warehouse,
     items: [
       {
@@ -318,25 +304,38 @@ export const NAV_SECTIONS: NavSection[] = [
         roles: ["ADMIN", "MANAGER", "STAFF"],
       },
       {
-        title: "قفسه‌بندی و موقعیت‌ها",
-        href: "/admin/locations",
-        icon: MapPin,
+        title: "خرید و تأمین کالا",
+        href: "/admin/purchases",
+        icon: PackagePlus,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "انتقال بین‌انباری",
-        href: "/admin/inventory-transfer",
-        icon: ArrowLeftRight,
-        roles: ["ADMIN", "MANAGER", "STAFF"],
-      },
-      {
-        title: "انبارگردانی و شمارش",
-        href: "/admin/inventory-count",
+        title: "عملیات و انبارگردانی",
         icon: ClipboardList,
         roles: ["ADMIN", "MANAGER", "STAFF"],
+        children: [
+          {
+            title: "ورود بدون فاکتور خرید",
+            href: "/admin/inventory?tab=operations",
+            icon: PackagePlus,
+            roles: ["ADMIN", "MANAGER", "STAFF"],
+          },
+          {
+            title: "انبارگردانی و شمارش",
+            href: "/admin/inventory-count",
+            icon: ClipboardList,
+            roles: ["ADMIN", "MANAGER", "STAFF"],
+          },
+          {
+            title: "انتقال بین‌انباری",
+            href: "/admin/inventory-transfer",
+            icon: ArrowLeftRight,
+            roles: ["ADMIN", "MANAGER", "STAFF"],
+          },
+        ],
       },
       {
-        title: "لیبل‌ها و چاپ بارکد",
+        title: "لیبل و چاپ بارکد",
         href: "/admin/labels",
         icon: Tags,
         roles: ["ADMIN", "MANAGER", "STAFF"],
@@ -350,119 +349,63 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
 
-  // ───────────────────────── بخش ۵: مدیریت تولید و مهندسی ساخت (MRP) ─────────────────────────
+  // ───────────────────────── ۵. مالی و خزانه‌داری ─────────────────────────
   {
-    title: "مدیریت تولید و ساخت",
-    icon: Factory,
+    title: "مالی و خزانه‌داری",
+    icon: Wallet,
     items: [
       {
-        title: "سفارشات تولید (Job Cards)",
-        href: "/admin/manufacturing?tab=orders",
-        icon: Factory,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "صنایع چوب و ابعاد برش (MDF)",
-        href: "/admin/wood-industry",
-        icon: Scissors,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "مانیتور اسکن خط تولید (Kiosk)",
-        href: "/admin/shop-floor",
-        icon: ScanLine,
-        roles: ["ADMIN", "MANAGER", "STAFF"],
-      },
-      {
-        title: "درخت محصول و فرمول ساخت (BOM)",
-        href: "/admin/manufacturing?tab=bom",
-        icon: Layers,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "ایستگاه‌های کاری و ماشین‌آلات",
-        href: "/admin/manufacturing?tab=workstations",
-        icon: Wrench,
-        roles: ["ADMIN", "MANAGER"],
-      },
-    ],
-  },
-
-  // ───────────────────────── بخش ۶: مالی، حسابداری دوبل و خزانه‌داری ─────────────────────────
-  {
-    title: "حسابداری و دفاتر مالی",
-    icon: Scale,
-    items: [
-      {
-        title: "دفتر روزنامه و اسناد مالی",
-        href: "/admin/vouchers",
-        icon: ScrollText,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "تراز آزمایشی (۴ و ۸ ستونی)",
-        href: "/admin/vouchers?tab=trial-balance",
-        icon: Scale,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "دفتر کل و معین (مانده شناور)",
-        href: "/admin/vouchers?tab=ledger",
-        icon: BookOpen,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "ساختار کدینگ حساب‌ها",
-        href: "/admin/vouchers?tab=chart",
-        icon: Layers,
-        roles: ["ADMIN", "MANAGER"],
-      },
-      {
-        title: "خزانه‌داری، بانک‌ها و چک صیاد",
+        title: "خزانه‌داری و چک صیاد",
         href: "/admin/treasury",
         icon: Wallet,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "رسیدهای دریافت وجه نقد",
+        title: "دریافت و پرداخت",
         href: "/admin/receipts",
         icon: Receipt,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "پرداخت‌ها و تسویه حساب",
-        href: "/admin/payouts",
-        icon: ArrowLeftRight,
+        title: "دفاتر مالی و اسناد",
+        href: "/admin/vouchers",
+        icon: ScrollText,
+        roles: ["ADMIN", "MANAGER"],
+      },
+      {
+        title: "گزارش‌های مالی و تحلیلی",
+        href: "/admin/reports",
+        icon: BarChart3,
         roles: ["ADMIN", "MANAGER"],
       },
     ],
   },
 
-  // ───────────────────────── بخش ۷: کاتالوگ و مدیریت اقلام ─────────────────────────
+  // ───────────────────────── ۶. کاتالوگ و قیمت‌گذاری ─────────────────────────
   {
-    title: "کاتالوگ و محصولات",
+    title: "کاتالوگ و قیمت‌گذاری",
     icon: Package,
     items: [
       {
-        title: "فهرست کالاها و خدمات",
+        title: "محصولات و کالاها",
         href: "/admin/products",
         icon: Package,
         roles: ["ADMIN", "MANAGER", "STAFF"],
       },
       {
-        title: "مدیریت قیمت‌ها و لیست قیمت",
+        title: "نرخ‌نامه کالا و خدمات",
         href: "/admin/pricing",
         icon: BadgePercent,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "دسته‌بندی‌ها و مشخصات فنی",
+        title: "دسته‌بندی‌ها و ویژگی‌ها",
         href: "/admin/base-data",
         icon: LibraryBig,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "تصاویر و آلبوم کالاها",
+        title: "آلبوم تصاویر کالاها",
         href: "/admin/product-images",
         icon: Image,
         roles: ["ADMIN", "MANAGER"],
@@ -472,45 +415,46 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/admin/site-products",
         icon: Globe,
         roles: ["ADMIN", "MANAGER"],
+        site: true,
       },
     ],
   },
 
-  // ───────────────────────── بخش ۸: منابع انسانی، کارگزینی و حقوق و دستمزد (HR) ─────────────────────────
+  // ───────────────────────── ۷. منابع انسانی (HR) ─────────────────────────
   {
-    title: "منابع انسانی و حقوق",
+    title: "منابع انسانی (HR)",
     icon: Users,
     items: [
       {
-        title: "پرسنل و احکام کارگزینی",
+        title: "پرسنل و احکام",
         href: "/admin/hr",
         icon: Users,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "ساختار و واحدهای سازمانی",
-        href: "/admin/hr?tab=departments",
-        icon: Building2,
+        title: "محاسبه حقوق و دستمزد",
+        href: "/admin/hr?tab=payroll",
+        icon: Scale,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "مدیریت مرخصی‌ها و کاردکس",
+        title: "مرخصی‌ها و کاردکس",
         href: "/admin/hr?tab=leaves",
         icon: Calendar,
         roles: ["ADMIN", "MANAGER"],
       },
       {
-        title: "محاسبه حقوق و فیش (قانون کار)",
-        href: "/admin/hr?tab=payroll",
-        icon: Scale,
+        title: "ساختار واحدهای سازمانی",
+        href: "/admin/hr?tab=departments",
+        icon: Building2,
         roles: ["ADMIN", "MANAGER"],
       },
     ],
   },
 
-  // ───────────────────────── بخش ۹: تنظیمات و مدیریت سیستم ─────────────────────────
+  // ───────────────────────── ۸. تنظیمات سیستم ─────────────────────────
   {
-    title: "تنظیمات و امنیت",
+    title: "تنظیمات سیستم",
     icon: Settings,
     items: [
       {
@@ -526,19 +470,13 @@ export const NAV_SECTIONS: NavSection[] = [
         roles: ["ADMIN"],
       },
       {
-        title: "یکپارچه‌سازی و وب‌هوک‌ها",
-        href: "/admin/integrations",
-        icon: Globe,
-        roles: ["ADMIN"],
-      },
-      {
-        title: "پشتیبان‌گیری از پایگاه‌داده",
+        title: "پشتیبان‌گیری از دیتابیس",
         href: "/admin/backups",
         icon: HardDrive,
         roles: ["ADMIN"],
       },
       {
-        title: "پیکربندی فروشگاه و انبارها",
+        title: "پیکربندی فروشگاه و کارگاه",
         href: "/admin/shop-settings",
         icon: SlidersHorizontal,
         roles: ["ADMIN", "MANAGER"],
@@ -548,6 +486,12 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/admin/sms-templates",
         icon: MessageSquare,
         roles: ["ADMIN", "MANAGER"],
+      },
+      {
+        title: "یکپارچه‌سازی و وب‌هوک‌ها",
+        href: "/admin/integrations",
+        icon: Globe,
+        roles: ["ADMIN"],
       },
     ],
   },
@@ -612,4 +556,3 @@ export function landingPathForRole(role: Role | undefined): string {
 export function isSalesFocused(role: Role | undefined): boolean {
   return role === "SALES";
 }
-

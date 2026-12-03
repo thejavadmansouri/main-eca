@@ -1,0 +1,90 @@
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
+import { FinishPackingDto } from './dto/wood-industry.dto';
+import { normalizeStationCode } from './wood-industry.service';
+
+@Injectable()
+export class WorkshopPackingService {
+  constructor(private prisma: PrismaService, private stock: InventoryOperationService) {}
+
+  async finish(id: string, dto: FinishPackingDto, user: { userId: string; username: string; role: string }) {
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "ProductionOrder" WHERE id = ${id} FOR UPDATE`;
+      const order = await tx.productionOrder.findUnique({ where: { id }, include: { cuttingListItems: true } });
+      if (!order) throw new NotFoundException('سفارش پیدا نشد.');
+      const route = order.customRoute.map(normalizeStationCode);
+      const last = route[route.length - 1];
+      if (!last || normalizeStationCode(dto.stationCode) !== last) throw new BadRequestException('تأیید بسته‌بندی باید در آخرین ایستگاه مسیر ثبت شود.');
+      const stations = await tx.workstation.findMany({ where: { isActive: true } });
+      const station = stations.find(s => s.code === last) ?? stations.find(s => normalizeStationCode(s.code) === last);
+      if (!station || (!['ADMIN', 'MANAGER'].includes(user.role) && station.assignedUserId && station.assignedUserId !== user.userId)) {
+        throw new ForbiddenException('مجوز تأیید ایستگاه آخر را ندارید.');
+      }
+      if (order.status === 'COMPLETED' && order.currentStage === 'READY_FOR_DELIVERY') return { completed: true, pending: [] };
+      const receipt = await tx.productionStageUpdate.findFirst({
+        where: { productionOrderId: id, stationCode: 'READY_FOR_DELIVERY' }, select: { id: true },
+      });
+      if (receipt) throw new BadRequestException('رسید محصول نهایی این سفارش قبلاً ثبت شده است.');
+      if (order.status !== 'IN_PROGRESS' || !order.cuttingListItems.length) throw new BadRequestException('سفارش در حال تولید با لیست قطعات لازم است.');
+
+      const checked = new Set(dto.packedPieces);
+      const pending: { name: string; index: number; station: string; reason: string }[] = [];
+      for (const row of order.cuttingListItems) {
+        const pieces = Array.isArray(row.pieceStatuses) ? row.pieceStatuses as Prisma.JsonObject[] : [];
+        for (let index = 1; index <= row.quantity; index++) {
+          const piece = pieces.find(p => p.index === index);
+          const at = normalizeStationCode(String(piece?.currentStationCode || row.currentStationCode || ''));
+          const history = piece?.completedStations ?? row.completedStations;
+          const defect = ['REWORK', 'DEFECT_REPORTED'].includes(String(piece?.status ?? row.status));
+          let reason = '';
+          if (defect) reason = 'نیازمند رفع نقص';
+          else if (at !== last || (pieces.length && !piece)) reason = 'هنوز به ایستگاه آخر تحویل نشده';
+          else if (route.includes('QC_PACK') && last !== 'QC_PACK' && !(Array.isArray(history) && history.some(code => normalizeStationCode(String(code)) === 'QC_PACK'))) reason = 'تأیید کنترل کیفیت ثبت نشده';
+          else if (!checked.has(row.id + '-' + index)) reason = 'بسته‌بندی تأیید نشده';
+          if (reason) pending.push({ name: row.partName, index, station: stations.find(s => normalizeStationCode(s.code) === at)?.name || at, reason });
+        }
+      }
+      if (pending.length) return { completed: false, pending };
+
+      const warehouse = order.targetWarehouseId
+        ? await tx.warehouse.findUniqueOrThrow({ where: { id: order.targetWarehouseId } })
+        : await tx.warehouse.upsert({ where: { code: 'WOOD-READY' }, update: {}, create: { code: 'WOOD-READY', name: 'انبار آماده تحویل' } });
+      if (!warehouse.isActive) throw new BadRequestException('انبار مقصد غیرفعال است.');
+      const type = await tx.locationType.upsert({
+        where: { warehouseId_depth: { warehouseId: warehouse.id, depth: 1 } }, update: {},
+        create: { warehouseId: warehouse.id, depth: 1, name: 'ناحیه' },
+      });
+      const code = 'READY-' + warehouse.id;
+      const location = await tx.location.upsert({ where: { code }, update: {}, create: {
+        code, barcode: code, name: 'آماده تحویل', path: 'آماده تحویل', depth: type.depth, warehouseId: warehouse.id, typeId: type.id,
+      } });
+      if (!location.isActive || location.deletedAt || location.warehouseId !== warehouse.id) throw new BadRequestException('محل آماده تحویل قابل استفاده نیست.');
+      const movement = await this.stock.execute({ type: 'IN', productId: order.productId, locationId: location.id, quantity: order.targetQuantity,
+        userId: user.userId, clearNegative: false, note: 'رسید محصول بسته‌بندی‌شده سفارش ' + order.code }, tx);
+      if (!('inventoryLogId' in movement) || typeof movement.inventoryLogId !== 'string') {
+        throw new Error('رسید انبار محصول ثبت نشد.');
+      }
+      await tx.inventoryLog.update({ where: { id: movement.inventoryLogId }, data: { finishedOrderId: id } });
+      for (const row of order.cuttingListItems) {
+        const stored = Array.isArray(row.pieceStatuses) ? row.pieceStatuses as Prisma.JsonObject[] : [];
+        const packed = Array.from({ length: row.quantity }, (_, i) => {
+          const piece = stored.find(p => p.index === i + 1);
+          const history = Array.isArray(piece?.completedStations) ? piece.completedStations.map(String) : row.completedStations;
+          return { ...piece, index: i + 1, currentStationCode: 'READY_FOR_DELIVERY', status: 'ACCEPTED',
+            completedStations: [...new Set([...history, last])], packedBy: user.userId };
+        });
+        await tx.cuttingListItem.update({ where: { id: row.id }, data: {
+          pieceStatuses: packed, completedStations: [...new Set([...row.completedStations, last])],
+          currentStationCode: 'READY_FOR_DELIVERY', status: 'ACCEPTED',
+        } });
+      }
+      await tx.productionStageUpdate.create({ data: { productionOrderId: id, stationCode: 'READY_FOR_DELIVERY', title: 'تأیید نهایی کیفیت و بسته‌بندی · ' + station.name,
+        operatorName: user.username, notes: 'رسید در ' + warehouse.name + ' / ' + location.name, photos: [] } });
+      await tx.productionOrder.update({ where: { id }, data: { status: 'COMPLETED', currentStage: 'READY_FOR_DELIVERY',
+        completedQuantity: order.targetQuantity, targetWarehouseId: warehouse.id, actualEndDate: new Date(), progressPercent: 100 } });
+      return { completed: true, pending };
+    });
+  }
+}

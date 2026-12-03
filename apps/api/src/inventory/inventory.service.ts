@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { ReservationService } from './reservation.service';
@@ -12,8 +12,15 @@ export class InventoryService {
   ) {}
 
   async create(dto: any) {
+    if (dto.unitPrice != null && (!Number.isFinite(dto.unitPrice) || dto.unitPrice < 0)) {
+      throw new BadRequestException('بهای واحد ورود باید عددی نامنفی باشد.');
+    }
+    const unitPrice = dto.unitPrice ?? (await this.prisma.productPrice.findFirst({
+      where: { productId: dto.productId }, orderBy: { createdAt: 'desc' }, select: { purchasePrice: true },
+    }))?.purchasePrice;
     return this.operation.execute({
       type: 'IN',
+      unitPrice,
 
       productId: dto.productId,
 

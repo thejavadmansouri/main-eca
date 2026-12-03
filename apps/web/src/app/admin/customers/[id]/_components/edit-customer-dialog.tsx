@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Pencil, Phone, Plus, Trash2, Check, Star, Tag } from "lucide-react";
+import { Pencil, Phone, Plus, Trash2, Check, Star, Tag, ArrowRight } from "lucide-react";
 
 import {
   Dialog,
@@ -191,9 +191,26 @@ export function EditCustomerDialog({
       )}
 
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="text-base">ویرایش مشخصات مشتری</DialogTitle>
+        <DialogContent className="w-[92vw] sm:max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="border-b border-border pb-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsOpen(false)}
+                  className="gap-2 font-bold text-xs hover:bg-muted"
+                >
+                  <ArrowRight className="size-4" />
+                  بازگشت
+                </Button>
+                <div className="h-6 w-px bg-border" />
+                <div className="flex items-center gap-2">
+                  <Pencil className="size-4 text-primary" />
+                  <DialogTitle className="text-base font-bold">ویرایش مشخصات مشتری</DialogTitle>
+                </div>
+              </div>
+            </div>
           </DialogHeader>
 
           <div className="flex flex-col gap-4">
@@ -389,8 +406,9 @@ export function EditCustomerDialog({
           </div>
 
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setIsOpen(false)}>
-              انصراف
+            <Button variant="outline" onClick={() => setIsOpen(false)} className="gap-2 text-xs font-bold">
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               disabled={!firstName.trim() || !dirty || save.isPending}

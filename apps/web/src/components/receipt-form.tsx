@@ -29,12 +29,14 @@ const METHODS: PaymentMethod[] = ["CASH", "CARD", "CHEQUE"];
  */
 export function ReceiptForm({
   customerId,
+  invoice,
   totalDue,
   chequeRateBp,
   chequeRateMode,
   onDone,
 }: {
   customerId: string;
+  invoice?: { id: string; number: number; dueAmount: number };
   totalDue: number;
   /** نرخِ فروشِ مدت‌دارِ خودِ مشتری. نیامدنش یعنی از پیش‌فرضِ فروشگاه. */
   chequeRateBp?: number;
@@ -44,6 +46,7 @@ export function ReceiptForm({
   const [rows, setRows] = React.useState<PaymentInput[]>([
     { method: "CASH", amount: 0 },
   ]);
+  const [specific, setSpecific] = React.useState(false);
   const [note, setNote] = React.useState("");
   /** تأیید پیش‌دریافت — مازادِ تایپی نباید بی‌سروصدا بستانکاری بسازد. */
   const [allowOver, setAllowOver] = React.useState(false);
@@ -68,6 +71,7 @@ export function ReceiptForm({
       return createReceipt({
         idempotencyKey: idemRef.current,
         customerId,
+        targetInvoiceId: specific ? invoice?.id : undefined,
         payments: rows
           .filter((r) => r.amount > 0)
           .map((r) => ({
@@ -112,7 +116,7 @@ export function ReceiptForm({
     (r) => r.method === "CHEQUE" && (!r.cheque?.number?.trim() || !r.cheque?.dueDate)
   );
   const canSubmit =
-    paid > 0 && !chequeIncomplete && !submit.isPending && (overpayment === 0 || allowOver);
+    paid > 0 && (!specific || paid <= (invoice?.dueAmount ?? 0)) && !chequeIncomplete && !submit.isPending && (overpayment === 0 || allowOver);
 
   return (
     <Card className="p-4">
@@ -121,6 +125,7 @@ export function ReceiptForm({
       </h2>
 
       <div className="flex flex-col gap-3">
+        {invoice && invoice.dueAmount > 0 && <label><input type="checkbox" checked={specific} onChange={e => { setSpecific(e.target.checked); resetIdem(); }} /> فقط بابت فاکتور {toFa(invoice.number)} · مانده {amount(invoice.dueAmount)}</label>}
         {rows.map((r, i) => (
           <div key={i} className="rounded-lg border p-3">
             <div className="flex items-center gap-2">

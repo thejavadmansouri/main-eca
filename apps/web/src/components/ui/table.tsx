@@ -76,7 +76,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "hover:bg-muted/60 data-[state=selected]:bg-primary/5 border-border/60 border-b transition-colors",
+        "hover:bg-[var(--fill-quaternary)] data-[state=selected]:bg-primary/5 border-[var(--separator)] border-b transition-colors",
         className
       )}
       {...props}
@@ -92,7 +92,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
         /* text-start (نه text-left): در RTL یعنی راست — هدر باید با مقادیرِ
            ارث‌برده از dir=rtl هم‌تراز باشد؛ text-left هدر را چپ می‌نشاند و
            مقدارِ راست‌چین هیچ‌وقت زیر هدرش نمی‌نشست. */
-        "text-muted-foreground h-11 px-3 text-start align-middle text-xs font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
+        "text-muted-foreground h-10 px-3 text-start align-middle text-[11.5px] font-semibold tracking-wide whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
         className
       )}
       {...props}

@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  ArrowRight,
   Boxes,
   Check,
   CheckCircle2,
@@ -16,6 +17,7 @@ import {
   HardHat,
   Layers,
   MapPin,
+  MoreHorizontal,
   Package,
   PackageCheck,
   Plus,
@@ -55,6 +57,13 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ProductSearchSelect } from "@/components/product-search-select";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -245,162 +254,84 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* ۱. نوار ابزار و فیلترهای جامع */}
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3 sm:p-4 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px] flex-1 sm:w-64">
-              <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
-              <Input
-                placeholder="جستجو در کد، یادداشت، کارگر یا شماره سند..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-8 pe-8 text-xs bg-background"
-              />
-            </div>
-
-            {/* فیلتر نوع کار */}
-            <select
-              value={kindFilter}
-              onChange={(e) => setKindFilter(e.target.value)}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs font-semibold"
-            >
-              <option value="ALL">همه نوع عملیات</option>
-              <option value="PICK">برداشت از قفسه (PICK)</option>
-              <option value="PUTAWAY">چیدن در قفسه (PUTAWAY)</option>
-            </select>
-
-            {/* فیلتر اولویت */}
-            <select
-              value={priorityFilter}
-              onChange={(e) => setPriorityFilter(e.target.value)}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs font-semibold"
-            >
-              <option value="ALL">همه اولویت‌ها</option>
-              <option value="URGENT">فقط فوری (URGENT)</option>
-              <option value="NORMAL">عادی (NORMAL)</option>
-            </select>
-
-            {/* فیلتر انبار */}
-            <select
-              value={warehouseFilter}
-              onChange={(e) => setWarehouseFilter(e.target.value)}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs font-semibold"
-            >
-              <option value="ALL">همه انبارها</option>
-              {warehouses.map((wh) => (
-                <option key={wh.id} value={wh.id}>
-                  {wh.name}
-                </option>
-              ))}
-            </select>
-
-            {/* فیلتر کارگر */}
-            <select
-              value={workerFilter}
-              onChange={(e) => setWorkerFilter(e.target.value)}
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs font-semibold"
-            >
-              <option value="ALL">همه کارگران</option>
-              <option value="UNASSIGNED">بدون کارگر (استخر باز)</option>
-              {workers.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.fullName}
-                </option>
-              ))}
-            </select>
+      {/* ۱. نوار ابزار و فیلترهای یک‌خطی مدرن */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border/80 bg-card p-3 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[300px]">
+          <div className="relative min-w-[200px] flex-1 max-w-sm">
+            <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
+            <Input
+              placeholder="جستجو در کد، یادداشت، کارگر یا شماره سند..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-8.5 pe-8 text-xs bg-background"
+            />
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              className="h-8 text-xs gap-1.5"
-            >
-              <RefreshCw className={cn("size-3.5", isLoading && "animate-spin")} />
-              بروزرسانی
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => setIsCreateOpen(true)}
-              className="h-8 text-xs gap-1.5 bg-primary text-primary-foreground shadow-xs"
-            >
-              <Plus className="size-3.5" />
-              تعریف وظیفه جدید
-            </Button>
-          </div>
+          {/* فیلتر وضعیت */}
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-8.5 rounded-lg border border-input bg-background px-2.5 text-xs font-bold text-foreground focus:outline-none"
+          >
+            <option value="ALL">همه وضعیت‌ها ({toFa(tasks.length)})</option>
+            <option value="PENDING">در انتظار ({toFa(tasks.filter((t) => t.status === "PENDING").length)})</option>
+            <option value="IN_PROGRESS">در جریان ({toFa(tasks.filter((t) => t.status === "IN_PROGRESS").length)})</option>
+            <option value="COMPLETED">تکمیل‌شده ({toFa(completedCount)})</option>
+            <option value="CANCELLED">لغوشده</option>
+          </select>
+
+          {/* فیلتر نوع کار */}
+          <select
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value)}
+            className="h-8.5 rounded-lg border border-input bg-background px-2.5 text-xs font-semibold text-foreground focus:outline-none"
+          >
+            <option value="ALL">همه نوع عملیات</option>
+            <option value="PICK">برداشت از قفسه (PICK)</option>
+            <option value="PUTAWAY">چیدن در قفسه (PUTAWAY)</option>
+          </select>
+
+          {/* فیلتر کارگر */}
+          <select
+            value={workerFilter}
+            onChange={(e) => setWorkerFilter(e.target.value)}
+            className="h-8.5 rounded-lg border border-input bg-background px-2.5 text-xs font-semibold text-foreground focus:outline-none"
+          >
+            <option value="ALL">همه کارگران</option>
+            <option value="UNASSIGNED">استخر باز (بدون کارگر)</option>
+            {workers.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.fullName}
+              </option>
+            ))}
+          </select>
         </div>
 
-        {/* فیلتر تب‌های وضعیت */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
-          <div className="flex items-center gap-1 overflow-x-auto text-xs">
-            <button
-              onClick={() => setStatusFilter("ALL")}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-bold transition-all",
-                statusFilter === "ALL"
-                  ? "bg-primary text-primary-foreground shadow-2xs"
-                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-              )}
-            >
-              همه ({toFa(tasks.length)})
-            </button>
-            <button
-              onClick={() => setStatusFilter("PENDING")}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-bold transition-all",
-                statusFilter === "PENDING"
-                  ? "bg-amber-500/20 text-amber-800 dark:text-amber-200 ring-1 ring-amber-500/40"
-                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-              )}
-            >
-              در انتظار ({toFa(tasks.filter((t) => t.status === "PENDING").length)})
-            </button>
-            <button
-              onClick={() => setStatusFilter("IN_PROGRESS")}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-bold transition-all",
-                statusFilter === "IN_PROGRESS"
-                  ? "bg-blue-500/20 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500/40"
-                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-              )}
-            >
-              در جریان ({toFa(tasks.filter((t) => t.status === "IN_PROGRESS").length)})
-            </button>
-            <button
-              onClick={() => setStatusFilter("COMPLETED")}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-bold transition-all",
-                statusFilter === "COMPLETED"
-                  ? "bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-500/40"
-                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-              )}
-            >
-              تکمیل‌شده ({toFa(completedCount)})
-            </button>
-            <button
-              onClick={() => setStatusFilter("CANCELLED")}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-bold transition-all",
-                statusFilter === "CANCELLED"
-                  ? "bg-rose-500/20 text-rose-800 dark:text-rose-200 ring-1 ring-rose-500/40"
-                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-              )}
-            >
-              لغوشده ({toFa(tasks.filter((t) => t.status === "CANCELLED").length)})
-            </button>
-          </div>
+        <div className="flex items-center gap-2">
+          {urgentCount > 0 && (
+            <Badge variant="destructive" className="gap-1 text-[11px] font-mono h-8.5 px-2.5 animate-pulse">
+              <Flame className="size-3.5" />
+              {toFa(urgentCount)} فوری
+            </Badge>
+          )}
 
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            {urgentCount > 0 && (
-              <Badge variant="destructive" className="gap-1 text-[11px] font-mono animate-pulse">
-                <Flame className="size-3" />
-                {toFa(urgentCount)} وظیفه فوری
-              </Badge>
-            )}
-            <span>نمایش {toFa(filteredTasks.length)} از {toFa(tasks.length)} وظیفه</span>
-          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetch()}
+            className="h-8.5 text-xs gap-1.5"
+          >
+            <RefreshCw className={cn("size-3.5", isLoading && "animate-spin")} />
+            بروزرسانی
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => setIsCreateOpen(true)}
+            className="h-8.5 text-xs gap-1.5 bg-primary text-primary-foreground font-bold shadow-xs"
+          >
+            <Plus className="size-3.5" />
+            تعریف وظیفه جدید
+          </Button>
         </div>
       </div>
 
@@ -562,87 +493,89 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                   </div>
                 </div>
 
-                {/* پاورقی: دکمه‌های عملیاتی */}
-                <div className="flex items-center justify-between pt-2 border-t border-border/60 gap-1">
+                {/* پاورقی: دکمه‌های عملیاتی واضح و منوی سه‌نقطه */}
+                <div className="flex items-center justify-between pt-2 border-t border-border/60 gap-1.5">
                   <div className="flex items-center gap-1.5">
+                    {task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
+                      <Button
+                        size="sm"
+                        onClick={() => completeMutation.mutate(task.id)}
+                        disabled={completeMutation.isPending}
+                        className="h-8 text-xs px-3 bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 font-bold shadow-2xs"
+                        title="تکمیل تمام اقلام این وظیفه"
+                      >
+                        <CheckCircle2 className="size-3.5" />
+                        تکمیل
+                      </Button>
+                    )}
+
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={() => setDetailTaskId(task.id)}
-                      className="h-7.5 text-xs px-2.5 gap-1.5 rounded-lg border-border/80 hover:border-primary/50 shadow-2xs font-semibold"
+                      className="h-8 text-xs px-2.5 gap-1.5 rounded-lg border-border hover:border-primary/50 shadow-2xs font-semibold"
                     >
                       <Layers className="size-3.5" />
                       اقلام و چک‌لیست
                     </Button>
-
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => setPrintTask(task)}
-                      className="size-7.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
-                      title="چاپ دستور کار انبار"
-                    >
-                      <Printer className="size-3.5" />
-                    </Button>
-
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => {
-                        setReassignTaskId(task.id);
-                        setSelectedWorkerId(task.assignedToId || "");
-                      }}
-                      className="size-7.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
-                      title="تغییر کارگر تخصیص‌یافته"
-                    >
-                      <UserPlus className="size-3.5" />
-                    </Button>
-
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() =>
-                        priorityMutation.mutate({
-                          id: task.id,
-                          priority: isUrgent ? "NORMAL" : "URGENT",
-                        })
-                      }
-                      className={cn(
-                        "size-7.5 rounded-lg",
-                        isUrgent
-                          ? "text-rose-600 hover:text-rose-700 bg-rose-500/10"
-                          : "text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10",
-                      )}
-                      title={isUrgent ? "تغییر به اولویت عادی" : "تغییر به اولویت فوری (URGENT)"}
-                    >
-                      <Flame className="size-3.5" />
-                    </Button>
                   </div>
 
                   <div className="flex items-center gap-1">
-                    {task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
-                      <>
-                        <Button
-                          size="sm"
-                          onClick={() => completeMutation.mutate(task.id)}
-                          disabled={completeMutation.isPending}
-                          className="h-7 text-[10px] px-2 bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
-                          title="تکمیل تمام اقلام این وظیفه"
-                        >
-                          <CheckCircle2 className="size-3" />
-                          تکمیل
-                        </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => setCancelTaskId(task.id)}
-                          className="size-7 text-muted-foreground hover:text-rose-600"
-                          title="لغو وظیفه"
+                          className="size-8 rounded-lg text-muted-foreground hover:text-foreground"
+                          title="عملیات بیشتر"
                         >
-                          <X className="size-3.5" />
+                          <MoreHorizontal className="size-4" />
                         </Button>
-                      </>
-                    )}
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-52 text-xs">
+                        <DropdownMenuItem
+                          onClick={() => setPrintTask(task)}
+                          className="gap-2 text-xs cursor-pointer"
+                        >
+                          <Printer className="size-3.5 text-muted-foreground" />
+                          چاپ دستور کار انبار
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            setReassignTaskId(task.id);
+                            setSelectedWorkerId(task.assignedToId || "");
+                          }}
+                          className="gap-2 text-xs cursor-pointer"
+                        >
+                          <UserPlus className="size-3.5 text-muted-foreground" />
+                          تغییر کارگر تخصیص‌یافته
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            priorityMutation.mutate({
+                              id: task.id,
+                              priority: isUrgent ? "NORMAL" : "URGENT",
+                            })
+                          }
+                          className="gap-2 text-xs cursor-pointer"
+                        >
+                          <Flame className={cn("size-3.5", isUrgent ? "text-rose-600" : "text-amber-500")} />
+                          {isUrgent ? "تغییر به اولویت عادی" : "تغییر به اولویت فوری (URGENT)"}
+                        </DropdownMenuItem>
+                        {task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              onClick={() => setCancelTaskId(task.id)}
+                              className="gap-2 text-xs text-rose-600 hover:text-rose-700 cursor-pointer"
+                            >
+                              <XCircle className="size-3.5" />
+                              لغو وظیفه
+                            </DropdownMenuItem>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 </div>
               </div>
@@ -653,15 +586,26 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۳. مودال تعریف وظیفه کاری جدید */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <PackageCheck className="size-5 text-primary" />
-              تعریف وظیفه جدید برای کارگران انبار (Work Task)
-            </DialogTitle>
-            <DialogDescription>
-              ثبت وظیفه برداشت از قفسه (PICK) یا چیدن کالای ورودی (PUTAWAY) با اقلام مشخص
-            </DialogDescription>
+        <DialogContent className="w-[96vw] max-w-5xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <PackageCheck className="size-5 text-primary" />
+                تعریف وظیفه جدید برای کارگران انبار (Work Task)
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                ثبت وظیفه برداشت از قفسه (PICK) یا چیدن کالای ورودی (PUTAWAY) با اقلام مشخص
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsCreateOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <div className="flex flex-col gap-3.5 py-2 text-xs">
@@ -771,7 +715,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
               <label className="text-[11px] font-semibold text-muted-foreground">دستور کار و توضیحات برای کارگر</label>
               <Textarea
                 rows={2}
-                placeholder="مثلاً اقلام جهت تحویل به پیک موتوری ساعت ۱۲، با دقت بررسی شود..."
+                placeholder="اقلام جهت تحویل به پیک موتوری ساعت ۱۲، با دقت بررسی شود..."
                 value={newNote}
                 onChange={(e) => setNewNote(e.target.value)}
                 className="mt-1 text-xs resize-none"
@@ -884,9 +828,15 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsCreateOpen(false)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsCreateOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
@@ -906,7 +856,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                   })),
                 })
               }
-              className="gap-1.5"
+              className="gap-1.5 text-xs font-bold"
             >
               <CheckCircle2 className="size-3.5" />
               {createMutation.isPending ? "در حال ثبت..." : "ثبت و ارسال به کارگران"}
@@ -917,15 +867,26 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۴. مودال جزئیات و چک‌لیست اقلام تسک */}
       <Dialog open={!!detailTaskId} onOpenChange={() => setDetailTaskId(null)}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Layers className="size-5 text-primary" />
-              چک‌لیست اقلام و پیشرفت وظیفه کارگاهی
-            </DialogTitle>
-            <DialogDescription>
-              مشاهده اقلام، آدرس قفسه‌ها و ثبت تیک دستی توسط مدیر یا کارگر
-            </DialogDescription>
+        <DialogContent className="w-[96vw] max-w-5xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <Layers className="size-5 text-primary" />
+                چک‌لیست اقلام و پیشرفت وظیفه کارگاهی
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                مشاهده اقلام، آدرس قفسه‌ها و ثبت تیک دستی توسط مدیر یا کارگر
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDetailTaskId(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           {isLoadingDetail ? (
@@ -1043,9 +1004,15 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
             </div>
           ) : null}
 
-          <DialogFooter className="gap-2">
-            <Button variant="outline" size="sm" onClick={() => setDetailTaskId(null)}>
-              بستن
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDetailTaskId(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             {taskDetail && taskDetail.status !== "COMPLETED" && (
               <Button
@@ -1054,7 +1021,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                   completeMutation.mutate(taskDetail.id);
                   setDetailTaskId(null);
                 }}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+                className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-bold"
               >
                 <CheckCircle2 className="size-3.5" />
                 تکمیل کل وظیفه
@@ -1066,15 +1033,26 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۵. مودال تغییر تخصیص کارگر */}
       <Dialog open={!!reassignTaskId} onOpenChange={() => setReassignTaskId(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <UserPlus className="size-5 text-primary" />
-              تخصیص مجدد کارگر به وظیفه
-            </DialogTitle>
-            <DialogDescription>
-              انتخاب کارگر جدید یا بازگرداندن وظیفه به استخر عمومی کارگران
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <UserPlus className="size-5 text-primary" />
+                تخصیص مجدد کارگر به وظیفه
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                انتخاب کارگر جدید یا بازگرداندن وظیفه به استخر عمومی کارگران
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setReassignTaskId(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <div className="py-3 text-xs">
@@ -1093,9 +1071,15 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
             </select>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setReassignTaskId(null)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setReassignTaskId(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
@@ -1108,7 +1092,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                   });
                 }
               }}
-              className="gap-1.5"
+              className="gap-1.5 text-xs font-bold"
             >
               <Check className="size-3.5" />
               ذخیره تخصیص
@@ -1119,30 +1103,47 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۶. مودال لغو وظیفه */}
       <Dialog open={!!cancelTaskId} onOpenChange={() => setCancelTaskId(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-rose-600">
-              <XCircle className="size-5" />
-              لغو وظیفه کاری
-            </DialogTitle>
-            <DialogDescription>
-              دلیل لغو این وظیفه را جهت ثبت در سوابق سیستم کاردو وارد کنید.
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold text-rose-600">
+                <XCircle className="size-5" />
+                لغو وظیفه کاری
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                دلیل لغو این وظیفه را جهت ثبت در سوابق سیستم کاردو وارد کنید.
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCancelTaskId(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <div className="py-2 text-xs">
             <label className="text-[11px] font-semibold text-muted-foreground">علت لغو کار:</label>
             <Textarea
-              rows={3}
-              placeholder="مثلاً انصراف مشتری، تغییر فاکتور، عدم تطابق کالا..."
+              rows={4}
+              placeholder="انصراف مشتری، تغییر فاکتور، عدم تطابق کالا..."
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
-              className="mt-1 text-xs resize-none"
+              className="mt-1 text-xs resize-none rounded-lg"
             />
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setCancelTaskId(null)}>
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCancelTaskId(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
               بازگشت
             </Button>
             <Button
@@ -1154,7 +1155,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                   cancelMutation.mutate({ id: cancelTaskId, reason: cancelReason });
                 }
               }}
-              className="gap-1.5"
+              className="gap-1.5 text-xs font-bold"
             >
               <X className="size-3.5" />
               تأیید لغو وظیفه
@@ -1165,15 +1166,26 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۷. پیش‌نمایش چاپ برگه کار و جمع‌آوری اقلام انبار */}
       <Dialog open={!!printTask} onOpenChange={() => setPrintTask(null)}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Printer className="size-5 text-primary" />
-              برگه کار انبارداری (Pick & Pack Sheet)
-            </DialogTitle>
-            <DialogDescription>
-              نسخه آماده چاپ جهت تحویل فیزیکی به انباردار یا کارگر شیفت
-            </DialogDescription>
+        <DialogContent className="w-[96vw] max-w-4xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <Printer className="size-5 text-primary" />
+                برگه کار انبارداری (Pick & Pack Sheet)
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                نسخه آماده چاپ جهت تحویل فیزیکی به انباردار یا کارگر شیفت
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPrintTask(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           {printTask && (
@@ -1215,11 +1227,17 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
             </div>
           )}
 
-          <DialogFooter className="gap-2">
-            <Button variant="outline" size="sm" onClick={() => setPrintTask(null)}>
-              بستن
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPrintTask(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
-            <Button size="sm" onClick={() => window.print()} className="gap-1.5">
+            <Button size="sm" onClick={() => window.print()} className="gap-1.5 text-xs font-bold">
               <Printer className="size-3.5" />
               ارسال به چاپگر
             </Button>

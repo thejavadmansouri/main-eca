@@ -28,24 +28,26 @@ function leaves(sections: NavSection[]): NavItem[] {
 describe("ساختار ماژولار کاردو ERP", () => {
   it("مدیر کل به تمام دامنه‌های عملیاتی ERP دسترسی دارد", () => {
     const sections = filterNavByRole(NAV_SECTIONS, "ADMIN");
-    // ۱ پیشخوان سنجاق‌شده + ۸ ماژول تخصصی سازمانی
-    expect(sections).toHaveLength(9);
+    // ۱ پیشخوان سنجاق‌شده + ۷ دامنه‌ی سازمانی (۸ گروه اصلی)
+    expect(sections).toHaveLength(8);
 
     const titles = sections.map((s) => s.title);
-    expect(titles).toContain("بازرگانی و فروش");
-    expect(titles).toContain("خرید و تأمین کالا");
-    expect(titles).toContain("انبار و لجستیک (WMS)");
-    expect(titles).toContain("مدیریت تولید و ساخت");
-    expect(titles).toContain("حسابداری و دفاتر مالی");
-    expect(titles).toContain("کاتالوگ و محصولات");
-    expect(titles).toContain("منابع انسانی و حقوق");
-    expect(titles).toContain("تنظیمات و امنیت");
+    expect(titles).toContain("فروش و مشتریان");
+    expect(titles).toContain("کارگاه و تولید");
+    expect(titles).toContain("انبار و لجستیک");
+    expect(titles).toContain("مالی و خزانه‌داری");
+    expect(titles).toContain("کاتالوگ و قیمت‌گذاری");
+    expect(titles).toContain("منابع انسانی (HR)");
+    expect(titles).toContain("تنظیمات سیستم");
   });
 
   it("فروشنده دسترسی به بخش‌های بازرگانی و فروش دارد", () => {
     const salesLeaves = leaves(filterNavByRole(NAV_SECTIONS, "SALES")).map((i) => i.href);
     expect(salesLeaves).toContain("/admin/pos");
     expect(salesLeaves).toContain("/admin/customers");
+    expect(salesLeaves).toContain("/admin/crm");
+    expect(leaves(filterNavByRole(NAV_SECTIONS, "MANAGER")).find(item =>
+      item.href === "/admin/design-library")).toBeDefined();
     expect(salesLeaves).toContain("/admin/documents");
     expect(salesLeaves).toContain("/admin/quotations");
     expect(salesLeaves).toContain("/admin/repairs");

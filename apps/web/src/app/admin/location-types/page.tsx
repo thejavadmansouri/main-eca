@@ -166,7 +166,7 @@ export function LocationTypesPanel({ embedded }: { embedded?: boolean } = {}) {
       <PageHeader
         compact={embedded}
         title="انواع موقعیت"
-        description="تعریف سطوح موقعیت هر انبار (مثلاً طبقه، ردیف، ستون، باکس) با ترتیب عمق"
+        description="تعریف سطوح موقعیت هر انبار (طبقه، ردیف، ستون، باکس) با ترتیب عمق"
         icon={Layers}
         actions={
           <Button onClick={() => setOpen(true)} disabled={warehouses.length === 0}>
@@ -267,7 +267,7 @@ export function LocationTypesPanel({ embedded }: { embedded?: boolean } = {}) {
           <DialogHeader>
             <DialogTitle>نوع موقعیت جدید</DialogTitle>
             <DialogDescription>
-              یک سطح جدید برای موقعیت‌های یک انبار مشخص بسازید — مثلاً «طبقه» با
+              یک سطح جدید برای موقعیت‌های یک انبار مشخص بسازید — «طبقه» با
               عمق ۰، «ردیف» با عمق ۱، «ستون» با عمق ۲، «باکس» با عمق ۳.
             </DialogDescription>
           </DialogHeader>
@@ -312,7 +312,7 @@ export function LocationTypesPanel({ embedded }: { embedded?: boolean } = {}) {
                   <FormItem>
                     <FormLabel>نام نوع</FormLabel>
                     <FormControl>
-                      <Input placeholder="مثلاً: طبقه، ردیف، ستون، باکس" {...field} />
+                      <Input placeholder="طبقه، ردیف، ستون، باکس" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

@@ -26,20 +26,20 @@ export class ShortagesController {
    * چون این endpoint هیچ عددی از انبار را تغییر نمی‌دهد، دادنش به SALES بی‌خطر
    * است.
    */
-  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES, Role.STAFF)
   @Post()
   create(@Body() dto: CreateShortageDto, @Req() req: any) {
     return this.service.create(dto, req.user?.userId);
   }
 
-  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES, Role.STAFF)
   @Get()
   findAll(@Query() q: { status?: string; warehouseId?: string }) {
     return this.service.findAll(q);
   }
 
-  /** تصمیم‌گیری کارِ مدیر است، نه فروشنده. */
-  @Roles(Role.ADMIN, Role.MANAGER)
+  /** تصمیم‌گیری کارِ مدیر و کارشناس تدارکات است */
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Patch(':id/resolve')
   resolve(
     @Param('id') id: string,

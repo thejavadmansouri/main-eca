@@ -103,3 +103,20 @@ promo/
 tools/parsian-exporter/Export_Parsian_*/
 *.tok.tmp
 .tok.tmp
+
+# Private personnel documents (all runtime working directories)
+storage-private/
+
+# ── اسنپ‌شات محلی نشست/توکن (هرگز نباید کامیت شود) ──
+.buffy-session.json
+.buffy-token.txt
+.playwright-cli/
+apps/api/.playwright-cli/
+
+# ── خروجی‌های تولیدشدهٔ ابزارها (نه سورس) ──
+output/
+previews/
+
+# ── کپی‌های محلی حجیم برای آزمون دستی ──
+test blum/
+test muse/

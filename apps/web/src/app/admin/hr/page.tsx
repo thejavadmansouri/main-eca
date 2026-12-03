@@ -1,5 +1,6 @@
 "use client";
 
+import { usePageTab } from "@/hooks/use-page-tab";
 import * as React from "react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -28,6 +29,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Trash2,
   TrendingUp,
@@ -85,6 +87,7 @@ import { EmployeeDialog } from "./employee-dialog";
 import { DecreeDialog } from "./decree-dialog";
 import { DecreePrintDialog } from "./decree-print-dialog";
 import { PayslipPrintDialog } from "./payslip-print-dialog";
+import { EditSlipDialog } from "./edit-slip-dialog";
 import { LeavesTab } from "./leaves-tab";
 import { AdvancesTab } from "./advances-tab";
 
@@ -102,7 +105,7 @@ export default function HrPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  const [activeTab, setActiveTab] = React.useState<"employees" | "decrees" | "departments" | "payroll" | "leaves" | "advances">("employees");
+  const [activeTab, setActiveTab] = usePageTab("employees", ["employees", "decrees", "departments", "payroll", "leaves", "advances"]);
   const [searchTerm, setSearchTerm] = React.useState("");
   const [departmentFilter, setDepartmentFilter] = React.useState<string>("ALL");
   const [decreeTypeFilter, setDecreeTypeFilter] = React.useState<string>("ALL");
@@ -120,6 +123,7 @@ export default function HrPage() {
 
   // دیالوگ‌های فیش حقوقی
   const [printSlip, setPrintSlip] = React.useState<PayrollSlipRow | null>(null);
+  const [editingSlip, setEditingSlip] = React.useState<PayrollSlipRow | null>(null);
   const [isCalcSlipOpen, setIsCalcSlipOpen] = React.useState(false);
   const [selectedEmployeeForSlip, setSelectedEmployeeForSlip] = React.useState<string>("");
   const [isBatchCalcOpen, setIsBatchCalcOpen] = React.useState(false);
@@ -198,16 +202,15 @@ export default function HrPage() {
   });
 
   const [periodForm, setPeriodForm] = React.useState({
-    year: 1404,
-    month: 1,
-    title: "حقوق و دستمزد فروردین ۱۴۰۴",
+    year: 1405,
+    month: 8,
+    title: "حقوق و دستمزد آبان ۱۴۰۵",
   });
 
   const [slipForm, setSlipForm] = React.useState({
     workingDays: 30,
     overtimeHours: 0,
     delayHours: 0,
-    leaveDays: 0,
     absenceDays: 0,
     loanDeductions: 0,
     otherDeductions: 0,
@@ -317,7 +320,6 @@ export default function HrPage() {
         workingDays: Number(slipForm.workingDays),
         overtimeHours: Number(slipForm.overtimeHours),
         delayHours: Number(slipForm.delayHours),
-        leaveDays: Number(slipForm.leaveDays),
         absenceDays: Number(slipForm.absenceDays),
         loanDeductions: Number(slipForm.loanDeductions),
         otherDeductions: Number(slipForm.otherDeductions),
@@ -558,14 +560,14 @@ export default function HrPage() {
           <button
             onClick={() => setActiveTab("employees")}
             className={cn(
-              "kardo-pill-tab",
+              "kardo-pill-tab whitespace-nowrap",
               activeTab === "employees"
-                ? "bg-card text-foreground shadow-xs border-border"
+                ? "bg-card text-foreground shadow-xs border-border font-bold"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
             <Users className="size-3.5 text-blue-600" />
-            پرونده جامع پرسنل
+            پرسنل
             <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
               {toFa(employees.length)}
             </Badge>
@@ -574,14 +576,14 @@ export default function HrPage() {
           <button
             onClick={() => setActiveTab("decrees")}
             className={cn(
-              "kardo-pill-tab",
+              "kardo-pill-tab whitespace-nowrap",
               activeTab === "decrees"
-                ? "bg-card text-foreground shadow-xs border-border"
+                ? "bg-card text-foreground shadow-xs border-border font-bold"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
             <FileCheck2 className="size-3.5 text-emerald-600" />
-            احکام کارگزینی و قراردادها
+            احکام
             <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
               {toFa(contracts.length)}
             </Badge>
@@ -590,14 +592,14 @@ export default function HrPage() {
           <button
             onClick={() => setActiveTab("departments")}
             className={cn(
-              "kardo-pill-tab",
+              "kardo-pill-tab whitespace-nowrap",
               activeTab === "departments"
-                ? "bg-card text-foreground shadow-xs border-border"
+                ? "bg-card text-foreground shadow-xs border-border font-bold"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
             <Building2 className="size-3.5 text-indigo-600" />
-            چارت و ساختار سازمانی
+            ساختار
             <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
               {toFa(departments.length)}
             </Badge>
@@ -606,14 +608,14 @@ export default function HrPage() {
           <button
             onClick={() => setActiveTab("payroll")}
             className={cn(
-              "kardo-pill-tab",
+              "kardo-pill-tab whitespace-nowrap",
               activeTab === "payroll"
-                ? "bg-card text-foreground shadow-xs border-border"
+                ? "bg-card text-foreground shadow-xs border-border font-bold"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
             <FileSpreadsheet className="size-3.5 text-amber-600" />
-            حقوق، دستمزد و فیش‌ها (قانون کار)
+            حقوق
             {activePeriod && (
               <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 bg-emerald-500/10 text-emerald-700 border-emerald-500/30">
                 {activePeriod.month}/۱۴۰۴
@@ -624,27 +626,27 @@ export default function HrPage() {
           <button
             onClick={() => setActiveTab("leaves")}
             className={cn(
-              "kardo-pill-tab",
+              "kardo-pill-tab whitespace-nowrap",
               activeTab === "leaves"
-                ? "bg-card text-foreground shadow-xs border-border"
+                ? "bg-card text-foreground shadow-xs border-border font-bold"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
             <CalendarDays className="size-3.5 text-teal-600" />
-            مرخصی و کاردکس
+            مرخصی
           </button>
 
           <button
             onClick={() => setActiveTab("advances")}
             className={cn(
-              "kardo-pill-tab",
+              "kardo-pill-tab whitespace-nowrap",
               activeTab === "advances"
-                ? "bg-card text-foreground shadow-xs border-border"
+                ? "bg-card text-foreground shadow-xs border-border font-bold"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
             <Coins className="size-3.5 text-emerald-600" />
-            مساعده و وام پرسنل
+            وام
           </button>
         </div>
 
@@ -711,21 +713,17 @@ export default function HrPage() {
             <table className="w-full text-right text-xs">
               <thead className="bg-muted/75 text-muted-foreground font-bold border-b border-border/80 select-none">
                 <tr>
-                  <th className="py-3 px-3.5">کد پرسنلی</th>
-                  <th className="py-3 px-3.5">نام و نام خانوادگی</th>
-                  <th className="py-3 px-3">کد ملی و شناسنامه</th>
-                  <th className="py-3 px-3">شماره تماس و اضطراری</th>
-                  <th className="py-3 px-3">واحد سازمانی و سمت</th>
-                  <th className="py-3 px-3">شماره بیمه و شبا</th>
-                  <th className="py-3 px-3 text-center">وضعیت تأهل و اولاد</th>
-                  <th className="py-3 px-3 text-center">آخرین حکم کارگزینی</th>
-                  <th className="py-3 px-3 text-center">عملیات پرونده</th>
+                  <th className="py-3 px-3.5">نام و کد پرسنلی</th>
+                  <th className="py-3 px-3">واحد و سمت شغلی</th>
+                  <th className="py-3 px-3">تماس</th>
+                  <th className="py-3 px-3 text-center">وضعیت حکم</th>
+                  <th className="py-3 px-3 text-center">عملیات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/50 font-medium">
                 {employees.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-14 text-center text-muted-foreground">
+                    <td colSpan={5} className="py-14 text-center text-muted-foreground">
                       <div className="flex flex-col items-center justify-center gap-2">
                         <Users className="size-8 text-muted-foreground/40 stroke-1" />
                         <p className="text-xs">پرسنلی متناسب با فیلتر انتخابی یافت نشد.</p>
@@ -738,49 +736,22 @@ export default function HrPage() {
                     return (
                       <tr key={emp.id} className="hover:bg-primary/[0.03] transition-colors group">
                         <td className="py-3 px-3.5">
-                          <Link
-                            href={`/admin/hr/employees/${emp.id}`}
-                            className="font-mono font-black text-primary text-xs bg-primary/10 hover:bg-primary hover:text-primary-foreground px-2 py-0.5 rounded-md border border-primary/20 transition-colors inline-block"
-                            title="مشاهده پروفایل اختصاصی پرسنل"
-                          >
-                            {emp.personnelCode}
-                          </Link>
-                        </td>
-
-                        <td className="py-3 px-3.5">
                           <div className="flex flex-col gap-0.5">
                             <Link
                               href={`/admin/hr/employees/${emp.id}`}
                               className="font-bold text-foreground text-xs hover:text-primary hover:underline transition-colors"
-                              title="مشاهده پروفایل اختصاصی پرسنل"
+                              title="مشاهده پرونده پرسنلی"
                             >
                               {emp.firstName} {emp.lastName}
                             </Link>
-                            <span className="text-[10px] text-muted-foreground">
-                              {emp.gender === "FEMALE" ? "خانم" : "آقا"} | {emp.bloodType || "—"}
-                            </span>
-                          </div>
-                        </td>
-
-                        <td className="py-3 px-3 font-mono">
-                          <div className="flex flex-col gap-0.5 text-xs">
-                            <span className="font-bold text-foreground">{toFa(emp.nationalId)}</span>
-                            {emp.birthCertificate && (
-                              <span className="text-[10px] text-muted-foreground">
-                                ش.ش: {toFa(emp.birthCertificate)}
+                            <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                              <span className="font-mono bg-muted/70 px-1 rounded text-foreground font-bold">
+                                {emp.personnelCode}
                               </span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="py-3 px-3 font-mono">
-                          <div className="flex flex-col gap-0.5 text-xs">
-                            <span className="font-bold text-foreground">{toFa(emp.mobile)}</span>
-                            {emp.emergencyPhone && (
-                              <span className="text-[10px] text-muted-foreground">
-                                اضطراری: {toFa(emp.emergencyPhone)}
+                              <span className="font-mono" dir="ltr">
+                                {emp.nationalId}
                               </span>
-                            )}
+                            </div>
                           </div>
                         </td>
 
@@ -797,43 +768,26 @@ export default function HrPage() {
                           </div>
                         </td>
 
-                        <td className="py-3 px-3 font-mono">
-                          <div className="flex flex-col gap-0.5 text-xs">
-                            {emp.insuranceNumber ? (
-                              <span className="text-emerald-700 bg-emerald-500/10 px-1.5 py-0.5 rounded text-[10px] font-bold w-fit border border-emerald-500/20">
-                                بیمه: {toFa(emp.insuranceNumber)}
-                              </span>
-                            ) : (
-                              <span className="text-muted-foreground text-[10px]">فاقد بیمه</span>
-                            )}
-                            {emp.iban && (
-                              <span className="text-[10px] text-muted-foreground truncate max-w-[140px]" title={emp.iban}>
-                                {emp.iban}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="py-3 px-3 text-center">
-                          <span className="text-xs font-semibold">
-                            {emp.maritalStatus === "MARRIED" ? "متأهل" : "مجرد"}
+                        <td className="py-3 px-3">
+                          <span className="font-bold text-foreground font-mono block text-xs" dir="ltr">
+                            {emp.mobile}
                           </span>
-                          {emp.childrenCount > 0 && (
-                            <div className="text-[10px] text-muted-foreground font-mono">
-                              {toFa(emp.childrenCount)} فرزند مشمول
-                            </div>
+                          {emp.emergencyPhone && (
+                            <span className="text-[10px] text-muted-foreground font-mono" dir="ltr">
+                              اضطراری: {emp.emergencyPhone}
+                            </span>
                           )}
                         </td>
 
                         <td className="py-3 px-3 text-center">
                           {activeContract ? (
-                            <div className="flex flex-col items-center gap-1">
+                            <div className="flex flex-col items-center gap-0.5">
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30">
                                 <span className="size-1.5 rounded-full bg-emerald-600 animate-pulse" />
-                                {activeContract.decreeType ? DECREE_TYPE_LABELS[activeContract.decreeType] || "حکم جاری" : "حکم جاری"}
+                                حکم جاری
                               </span>
-                              <span className="font-mono text-[10px] font-bold text-foreground">
-                                {money(activeContract.baseDailySalary * 30)} ریال
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {faDate(activeContract.startDate)}
                               </span>
                             </div>
                           ) : (
@@ -848,10 +802,10 @@ export default function HrPage() {
                             <Link
                               href={`/admin/hr/employees/${emp.id}`}
                               className="h-7 text-[11px] px-2.5 inline-flex items-center gap-1 rounded-lg bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground border border-primary/20 shadow-2xs font-bold transition-all"
-                              title="مشاهده پروفایل و سوابق جامع پرسنل"
+                              title="مشاهده پرونده و سوابق جامع پرسنل"
                             >
                               <User className="size-3" />
-                              پروفایل
+                              پرونده
                             </Link>
 
                             <Button
@@ -1090,32 +1044,82 @@ export default function HrPage() {
 
       {/* ───────────────────────── TAB 3: چارت و واحدهای سازمانی ───────────────────────── */}
       {activeTab === "departments" && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {departments.map((dep) => (
-            <div key={dep.id} className="kardo-card-interactive p-5 flex flex-col justify-between">
-              <div>
-                <div className="flex items-start justify-between">
-                  <Badge variant="outline" className="font-mono text-xs border-primary/30 text-primary font-bold">
-                    {dep.code}
-                  </Badge>
-                  <div className="rounded-xl bg-primary/10 p-2 text-primary shadow-2xs">
-                    <Building2 className="size-5" />
+        <div>
+          {departments.length === 0 ? (
+            <Card className="p-12 text-center border-border/80 shadow-xs flex flex-col items-center justify-center gap-3">
+              <Building2 className="size-10 text-muted-foreground/40 stroke-1" />
+              <p className="text-sm font-bold text-foreground">هنوز هیچ واحد سازمانی تعریف نشده است</p>
+              <p className="text-xs text-muted-foreground max-w-md">
+                می‌توانید واحدهای پیش‌فرض یک کارگاه صنایع چوب و ام‌دی‌اف را به صورت خودکار ایجاد کنید یا واحد جدید بیفزایید.
+              </p>
+              <div className="flex items-center gap-2 mt-2">
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    const defaults = [
+                      { name: "خط برش و CNC", code: "CUT-01", description: "ایستگاه برش چوب، ورق ام‌دی‌اف و خدمات CNC", managerName: "" },
+                      { name: "نوارکاری و لبه‌چسبان", code: "EDG-01", description: "ایستگاه نوارکاری پی‌وی‌سی و ابزار زنی", managerName: "" },
+                      { name: "مونتاژ و یراق‌آلات", code: "ASY-01", description: "ایستگاه مونتاژ باکس و نصب یراق‌آلات", managerName: "" },
+                      { name: "انبار مواد و یراق", code: "WHS-01", description: "انبار متریال اولیه چوب و اتصالات", managerName: "" },
+                    ];
+                    try {
+                      for (const dep of defaults) {
+                        await createDepartment(dep);
+                      }
+                      queryClient.invalidateQueries({ queryKey: ["departments"] });
+                      toast({ title: "واحدهای پیش‌فرض کارگاه با موفقیت ایجاد شدند" });
+                    } catch (e: any) {
+                      toast({ title: "خطا در ایجاد واحدها", variant: "destructive" });
+                    }
+                  }}
+                  className="gap-1.5 text-xs bg-primary text-primary-foreground font-bold"
+                >
+                  <Plus className="size-3.5" />
+                  + ایجاد واحدهای پیش‌فرض کارگاه
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setEditingDepartment(null);
+                    setDepForm({ name: "", code: "", description: "", managerName: "" });
+                    setIsNewDepartmentOpen(true);
+                  }}
+                  className="gap-1.5 text-xs"
+                >
+                  تعریف دستی واحد
+                </Button>
+              </div>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {departments.map((dep) => (
+                <div key={dep.id} className="kardo-card-interactive p-5 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-start justify-between">
+                      <Badge variant="outline" className="font-mono text-xs border-primary/30 text-primary font-bold">
+                        {dep.code}
+                      </Badge>
+                      <div className="rounded-xl bg-primary/10 p-2 text-primary shadow-2xs">
+                        <Building2 className="size-5" />
+                      </div>
+                    </div>
+                    <h3 className="mt-2.5 text-base font-black text-foreground">{dep.name}</h3>
+                    <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed line-clamp-2">
+                      {dep.description || "بدون شرح وظایف تعریف‌شده"}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-border/60 flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">مدیر واحد: <strong className="text-foreground">{dep.managerName || "تعیین‌نشده"}</strong></span>
+                    <span className="font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-full font-mono">
+                      {toFa(dep._count?.employees || 0)} نفر مستخدم
+                    </span>
                   </div>
                 </div>
-                <h3 className="mt-2.5 text-base font-black text-foreground">{dep.name}</h3>
-                <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed line-clamp-2">
-                  {dep.description || "بدون شرح وظایف تعریف‌شده"}
-                </p>
-              </div>
-
-              <div className="mt-4 pt-3 border-t border-border/60 flex items-center justify-between text-xs">
-                <span className="text-muted-foreground">مدیر واحد: <strong className="text-foreground">{dep.managerName || "تعیین‌نشده"}</strong></span>
-                <span className="font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-full font-mono">
-                  {toFa(dep._count?.employees || 0)} نفر مستخدم
-                </span>
-              </div>
+              ))}
             </div>
-          ))}
+          )}
         </div>
       )}
 
@@ -1188,7 +1192,7 @@ export default function HrPage() {
             )}
           </div>
 
-          {/* جدول فیش‌های حقوقی */}
+          {/* جدول فیش‌های حقوقی ۶ ستونه استاندارد بدون اسکرول افقی */}
           <Card className="overflow-hidden border-border/80 shadow-xs">
             <div className="flex items-center justify-between border-b border-border/80 bg-muted/40 p-3.5">
               <div className="flex items-center gap-2">
@@ -1204,25 +1208,18 @@ export default function HrPage() {
               <table className="w-full text-right text-xs">
                 <thead className="bg-muted/75 text-muted-foreground font-bold border-b border-border/80 select-none">
                   <tr>
-                    <th className="py-3 px-3.5">کد</th>
-                    <th className="py-3 px-3.5">نام کارمند</th>
-                    <th className="py-3 px-3 text-center">کارکرد (روز)</th>
-                    <th className="py-3 px-3 text-center">اضافه‌کار</th>
-                    <th className="py-3 px-3 text-left">حقوق پایه کارکرد</th>
-                    <th className="py-3 px-3 text-left">بن و مسکن</th>
-                    <th className="py-3 px-3 text-left">اولاد و تأهل</th>
-                    <th className="py-3 px-3 text-left font-black">مجموع ناخالص</th>
-                    <th className="py-3 px-3 text-left text-rose-600">بیمه ۷٪</th>
-                    <th className="py-3 px-3 text-left text-rose-600">مالیات</th>
+                    <th className="py-3 px-3.5">کارمند و کد پرسنلی</th>
+                    <th className="py-3 px-3 text-center">کارکرد و اضافه‌کار</th>
+                    <th className="py-3 px-3 text-left">ناخالص کل</th>
+                    <th className="py-3 px-3 text-left text-rose-600">کسورات قانونی</th>
                     <th className="py-3 px-3 text-left text-emerald-600 font-black">خالص پرداختی</th>
-                    <th className="py-3 px-3 text-left text-blue-600">بیمه کارفرما ۲۳٪</th>
-                    <th className="py-3 px-3 text-center">عملیات</th>
+                    <th className="py-3 px-3 text-center">عملیات و چاپ فیش</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50 font-medium">
                   {slips.length === 0 ? (
                     <tr>
-                      <td colSpan={13} className="py-14 text-center text-muted-foreground">
+                      <td colSpan={6} className="py-14 text-center text-muted-foreground">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <Receipt className="size-8 text-muted-foreground/40 stroke-1" />
                           <p className="text-xs">هنوز فیش حقوقی برای این دوره صادر نشده است. روی «محاسبه دسته‌جمعی پرسنل» کلیک کنید.</p>
@@ -1230,70 +1227,93 @@ export default function HrPage() {
                       </td>
                     </tr>
                   ) : (
-                    slips.map((slip) => (
-                      <tr key={slip.id} className="hover:bg-primary/[0.03] transition-colors group">
-                        <td className="py-3 px-3.5 font-mono font-bold text-primary">
-                          <Link
-                            href={`/admin/hr/employees/${slip.employeeId}`}
-                            className="hover:underline"
-                            title="مشاهده پروفایل پرسنل"
-                          >
-                            {slip.employee.personnelCode}
-                          </Link>
-                        </td>
-                        <td className="py-3 px-3.5 font-bold text-foreground">
-                          <Link
-                            href={`/admin/hr/employees/${slip.employeeId}`}
-                            className="hover:text-primary hover:underline transition-colors"
-                            title="مشاهده پروفایل پرسنل"
-                          >
-                            {slip.employee.firstName} {slip.employee.lastName}
-                          </Link>
-                        </td>
-                        <td className="py-3 px-3 text-center font-mono">
-                          {toFa(slip.workingDays)}
-                        </td>
-                        <td className="py-3 px-3 text-center font-mono">
-                          {toFa(slip.overtimeHours)} ساعت
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono">
-                          {money(slip.baseSalaryEarned)}
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono text-muted-foreground">
-                          {money(slip.housingAllowance + slip.groceryAllowance)}
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono text-muted-foreground">
-                          {money(slip.childAllowance + slip.maritalAllowance)}
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono font-bold text-foreground">
-                          {money(slip.totalGrossSalary)}
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono text-rose-600 font-bold">
-                          {money(slip.workerInsurance)}
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono text-rose-600">
-                          {money(slip.incomeTax)}
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono font-black text-emerald-700 dark:text-emerald-300 text-xs">
-                          {money(slip.netPayable)}
-                        </td>
-                        <td className="py-3 px-3 text-left font-mono text-blue-600">
-                          {money(slip.employerInsurance)}
-                        </td>
-                        <td className="py-3 px-3 text-center">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setPrintSlip(slip)}
-                            className="h-7 text-[11px] px-2.5 gap-1 rounded-lg border-border hover:border-primary/50 shadow-2xs font-semibold"
-                            title="چاپ فیش حقوقی رسمی پرسنل"
-                          >
-                            <Printer className="size-3" />
-                            چاپ فیش
-                          </Button>
-                        </td>
-                      </tr>
-                    ))
+                    slips.map((slip) => {
+                      const deductions =
+                        (slip.workerInsurance || 0) +
+                        (slip.incomeTax || 0) +
+                        (slip.loanDeductions || 0) +
+                        (slip.otherDeductions || 0);
+
+                      return (
+                        <tr key={slip.id} className="hover:bg-primary/[0.03] transition-colors group">
+                          <td className="py-3 px-3.5">
+                            <div className="flex flex-col">
+                              <Link
+                                href={`/admin/hr/employees/${slip.employeeId}`}
+                                className="font-bold text-foreground text-xs hover:text-primary hover:underline transition-colors"
+                                title="مشاهده پروفایل پرسنل"
+                              >
+                                {slip.employee.firstName} {slip.employee.lastName}
+                              </Link>
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {slip.employee.personnelCode}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            <div className="flex flex-col items-center gap-0.5 font-mono text-xs">
+                              <span className="font-semibold text-foreground">{toFa(slip.workingDays)} روز</span>
+                              {slip.overtimeHours > 0 ? (
+                                <span className="text-[10px] text-emerald-600 bg-emerald-500/10 px-1.5 py-0.2 rounded font-sans">
+                                  +{toFa(slip.overtimeHours)} ساعت اضافه‌کار
+                                </span>
+                              ) : (
+                                <span className="text-[10px] text-muted-foreground">بدون اضافه‌کار</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-left">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-mono font-bold text-foreground text-xs">
+                                {money(slip.totalGrossSalary)}
+                              </span>
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                پایه: {money(slip.baseSalaryEarned)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-left">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-mono font-bold text-rose-600 text-xs">
+                                {money(deductions)}
+                              </span>
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                بیمه ۷٪: {money(slip.workerInsurance)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-left">
+                            <span className="font-mono font-black text-emerald-700 dark:text-emerald-300 text-sm">
+                              {money(slip.netPayable)}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setEditingSlip(slip)}
+                                className="h-7 text-[11px] px-2 gap-1 rounded-lg border-primary/40 text-primary hover:bg-primary/10 shadow-2xs font-bold"
+                                title="تنظیم دستی و جزئیات فیش حقوقی"
+                              >
+                                <Sliders className="size-3" />
+                                تنظیم فیش
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setPrintSlip(slip)}
+                                className="h-7 text-[11px] px-2 gap-1 rounded-lg border-border hover:border-primary/50 shadow-2xs font-semibold"
+                                title="چاپ فیش حقوقی رسمی پرسنل"
+                              >
+                                <Printer className="size-3" />
+                                چاپ فیش
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1339,6 +1359,14 @@ export default function HrPage() {
         slip={printSlip}
         open={!!printSlip}
         onOpenChange={(op) => !op && setPrintSlip(null)}
+      />
+
+      {/* ۴.۱ مودال تنظیم و ویرایش دقیق جزئیات فیش حقوقی */}
+      <EditSlipDialog
+        slip={editingSlip}
+        open={!!editingSlip}
+        onOpenChange={(op) => !op && setEditingSlip(null)}
+        periodYear={activePeriod?.year || 1405}
       />
 
       {/* ۵. مودال محاسبه دسته‌جمعی پرسنل در دوره جاری */}
@@ -1391,7 +1419,7 @@ export default function HrPage() {
               <Input
                 type="number"
                 value={periodForm.year}
-                onChange={(e) => setPeriodForm({ ...periodForm, year: Number(e.target.value) || 1404 })}
+                onChange={(e) => setPeriodForm({ ...periodForm, year: Number(e.target.value) || 1405 })}
                 className="h-8.5 font-mono"
               />
             </div>
@@ -1455,7 +1483,7 @@ export default function HrPage() {
             <div>
               <label className="font-semibold block mb-1">نام واحد سازمانی *</label>
               <Input
-                placeholder="مثلاً واحد مونتاژ و نجاری"
+                placeholder="واحد مونتاژ و نجاری"
                 value={depForm.name}
                 onChange={(e) => setDepForm({ ...depForm, name: e.target.value })}
                 className="h-8.5"

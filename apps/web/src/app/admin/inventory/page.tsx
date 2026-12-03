@@ -13,6 +13,7 @@
  */
 
 import * as React from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Boxes,
   History,
@@ -39,7 +40,15 @@ export default function InventoryHubPage() {
   const canSeeLogs = hasRole("ADMIN", "MANAGER");
   const canManage = hasRole("ADMIN", "MANAGER", "STAFF");
 
-  const [activeTab, setActiveTab] = React.useState<string>("stock");
+  const router = useRouter();
+  const params = useSearchParams();
+  const tab = params?.get("tab");
+  const activeTab = tab && ["kardex", "low-stock", "transfer", ...(canManage ? ["operations"] : []), ...(canSeeLogs ? ["logs"] : [])].includes(tab) ? tab : "stock";
+  function setActiveTab(value: string) {
+    const query = new URLSearchParams(params?.toString());
+    query.set("tab", value);
+    router.replace("/admin/inventory?" + query, { scroll: false });
+  }
   const [kardexProductId, setKardexProductId] = React.useState<string>("");
   const [replenishProduct, setReplenishProduct] = React.useState<{
     id: string;
@@ -66,38 +75,38 @@ export default function InventoryHubPage() {
         icon={Boxes}
       />
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <div className="overflow-x-auto pb-1">
-          <TabsList className="inline-flex h-11 items-center justify-start rounded-lg bg-muted p-1 text-muted-foreground w-auto">
-            <TabsTrigger value="stock" className="gap-2 px-4 py-2 text-sm">
+      <Tabs value={activeTab} onValueChange={setActiveTab} dir="rtl" className="w-full">
+        <div className="overflow-x-auto pb-1 flex justify-start">
+          <TabsList className="inline-flex h-11 items-center justify-start rounded-xl bg-muted/80 p-1 text-muted-foreground w-auto border border-border/70 shadow-2xs gap-1">
+            <TabsTrigger value="stock" className="gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all">
               <Boxes className="h-4 w-4" />
               موجودی و ارزش انبار
             </TabsTrigger>
 
-            <TabsTrigger value="kardex" className="gap-2 px-4 py-2 text-sm">
+            <TabsTrigger value="kardex" className="gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all">
               <History className="h-4 w-4" />
               کاردکس کالا
             </TabsTrigger>
 
-            <TabsTrigger value="low-stock" className="gap-2 px-4 py-2 text-sm">
+            <TabsTrigger value="low-stock" className="gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all">
               <AlertTriangle className="h-4 w-4 text-amber-500" />
               هشدارهای نقطه سفارش و کسری
             </TabsTrigger>
 
             {canManage && (
-              <TabsTrigger value="operations" className="gap-2 px-4 py-2 text-sm">
+              <TabsTrigger value="operations" className="gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all">
                 <PackagePlus className="h-4 w-4" />
                 عملیات سریع و بارکد
               </TabsTrigger>
             )}
 
-            <TabsTrigger value="transfer" className="gap-2 px-4 py-2 text-sm">
+            <TabsTrigger value="transfer" className="gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all">
               <ArrowLeftRight className="h-4 w-4" />
               حواله و انتقال انبار
             </TabsTrigger>
 
             {canSeeLogs && (
-              <TabsTrigger value="logs" className="gap-2 px-4 py-2 text-sm">
+              <TabsTrigger value="logs" className="gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all">
                 <ClipboardList className="h-4 w-4" />
                 تاریخچه حرکات
               </TabsTrigger>

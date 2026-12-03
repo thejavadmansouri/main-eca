@@ -1,0 +1,12 @@
+{
+  "rootDir": "../..",
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "testRegex": "test/qa/workshop-tracking\\.integration\\.spec\\.ts$",
+  "transform": { "^.+\\.(t|j)s$": "ts-jest" },
+  "testEnvironment": "node",
+  "setupFiles": ["<rootDir>/test/qa/workshop-tracking-env.ts"],
+  "testTimeout": 120000,
+  "maxWorkers": 1,
+  "verbose": true,
+  "reporters": ["default"]
+}

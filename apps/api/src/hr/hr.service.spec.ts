@@ -1,3 +1,4 @@
+import { HrDocumentsService } from './hr-documents.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { HrService } from './hr.service';
@@ -92,12 +93,29 @@ describe('HrService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HrService,
+        { provide: HrDocumentsService, useValue: {} },
         { provide: PrismaService, useValue: mockPrisma },
       ],
     }).compile();
 
     service = module.get<HrService>(HrService);
     jest.clearAllMocks();
+  });
+
+  it('clips approved leave at the Persian month boundary and includes hourly leave', async () => {
+    mockPrisma.payrollPeriod.findUnique.mockResolvedValueOnce({ ...mockPeriod, year: 1405, month: 9 });
+    mockPrisma.employeeLeave.findMany.mockResolvedValueOnce([
+      { leaveType: 'DAILY', startDate: new Date('2026-11-21'), endDate: new Date('2026-11-23') },
+      { leaveType: 'HOURLY', startDate: new Date('2026-11-25'), endDate: new Date('2026-11-25'), hours: 2 },
+    ]);
+    const slip = await service.calculatePayrollSlip({ periodId: 'period-1', employeeId: 'emp-1' });
+    expect(mockPrisma.employeeLeave.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        employeeId: 'emp-1', status: 'APPROVED',
+        startDate: { lt: new Date('2026-12-22') }, endDate: { gte: new Date('2026-11-22') },
+      },
+    }));
+    expect(slip.leaveDays).toBe(2.25);
   });
 
   it('باید لیست دپارتمان‌ها و ساختار سازمانی را برگرداند', async () => {

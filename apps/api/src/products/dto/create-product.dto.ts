@@ -31,7 +31,7 @@ export class CreateProductDto {
 
   @IsOptional()
   @IsString()
-  unit?: string; // مثلاً: عدد، جفت، کارتن، متر
+  unit?: string; // واحد: عدد، جفت، کارتن، متر
 
   @IsOptional()
   @IsNumber()

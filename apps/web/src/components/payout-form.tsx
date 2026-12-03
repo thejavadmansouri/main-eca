@@ -296,7 +296,7 @@ export function PayoutForm({
             className="h-10 flex-1"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="دلیل (اختیاری) — مثلاً تسویه بستانکاری مرجوعی"
+            placeholder="دلیل (اختیاری) — تسویه بستانکاری مرجوعی"
           />
         </div>
 

@@ -71,8 +71,8 @@ export default function WorkerAdvancesPage() {
 
   const [isOpenNewModal, setIsOpenNewModal] = React.useState(false);
   const [amountInput, setAmountInput] = React.useState<string>("");
-  const [periodYear, setPeriodYear] = React.useState<number>(1403);
-  const [periodMonth, setPeriodMonth] = React.useState<number>(11);
+  const [periodYear, setPeriodYear] = React.useState<number>(1405);
+  const [periodMonth, setPeriodMonth] = React.useState<number>(8);
   const [reason, setReason] = React.useState("");
   const [paymentMethod, setPaymentMethod] = React.useState("CARD");
 
@@ -348,7 +348,7 @@ export default function WorkerAdvancesPage() {
               <Input
                 type="text"
                 inputMode="numeric"
-                placeholder="مثلاً: ۱۵۰,۰۰۰,۰۰۰"
+                placeholder="۱۵۰,۰۰۰,۰۰۰"
                 value={amountInput}
                 onChange={(e) => {
                   const raw = e.target.value.replace(/[^0-9]/g, "");

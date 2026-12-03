@@ -30,6 +30,7 @@ import {
   updateRepairStatus,
 } from "@/lib/api";
 import { faDate, money, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import type { Customer, Product, RepairOrderRow } from "@/lib/types";
 
@@ -39,6 +40,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import {
   Dialog,
   DialogContent,
@@ -369,7 +371,7 @@ export default function RepairsPage() {
             <div className="flex flex-col gap-1">
               <span>نوع دستگاه:</span>
               <Input
-                placeholder="مثلاً اره فارسی‌بر، پمپ باد"
+                placeholder="اره فارسی‌بر، پمپ باد"
                 value={form.deviceType}
                 onChange={(e) => setForm({ ...form, deviceType: e.target.value })}
               />
@@ -378,7 +380,7 @@ export default function RepairsPage() {
             <div className="flex flex-col gap-1">
               <span>برند و مدل:</span>
               <Input
-                placeholder="مثلاً بوش GCM 12 GDL"
+                placeholder="بوش GCM 12 GDL"
                 value={form.brandAndModel}
                 onChange={(e) => setForm({ ...form, brandAndModel: e.target.value })}
               />
@@ -591,11 +593,11 @@ export default function RepairsPage() {
               />
             </div>
             <div className="flex flex-col gap-1">
-              <span>قیمت واحد قطعه (ریال):</span>
-              <Input
-                type="number"
-                value={itemForm.unitPrice}
-                onChange={(e) => setItemForm({ ...itemForm, unitPrice: Number(e.target.value) })}
+              <span>قیمت واحد قطعه ({unitLabel()}):</span>
+              <MoneyInput
+                value={Number(itemForm.unitPrice) || 0}
+                onChange={(n) => setItemForm({ ...itemForm, unitPrice: n })}
+                className="font-mono text-left"
               />
             </div>
           </div>

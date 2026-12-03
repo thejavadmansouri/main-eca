@@ -3,7 +3,7 @@
 import './load-env';
 
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { WsAdapter } from '@nestjs/platform-ws';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
@@ -87,4 +87,14 @@ async function bootstrap() {
   await app.listen(port, '0.0.0.0');
   console.log(`🚀 Backend NestJS listening on 0.0.0.0:${port}`);
 }
-bootstrap();
+/*
+ * بدونِ catch، شکستِ listen — پورتِ اشغال، JWT_SECRET ناقص، خطای اتصال دیتابیس —
+ * پروسه را بی‌لاگ می‌کشت و در سرویس ویندوز فقط «سرور بالای نیامد» می‌ماند.
+ */
+bootstrap().catch((err: unknown) => {
+  new Logger('Bootstrap').error(
+    `سرور بالا نیامد: ${err instanceof Error ? err.message : String(err)}`,
+    err instanceof Error ? err.stack : undefined,
+  );
+  process.exit(1);
+});

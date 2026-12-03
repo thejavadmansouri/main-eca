@@ -190,7 +190,7 @@ export default function InventoryCountListPage() {
                   id="c-session"
                   value={sessionId}
                   onChange={(e) => setSessionId(e.target.value)}
-                  placeholder="مثلاً: sess_abc123 یا UUID"
+                  placeholder="sess_abc123 یا UUID"
                   className="flex-1"
                 />
                 <Button
@@ -290,7 +290,7 @@ export default function InventoryCountListPage() {
                 id="m-id"
                 value={manualId}
                 onChange={(e) => setManualId(e.target.value)}
-                placeholder="مثلاً: count_abc123"
+                placeholder="count_abc123"
               />
             </div>
             <Link

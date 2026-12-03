@@ -31,6 +31,7 @@ export function ProductSearchSelect({
   disabled,
   className,
   id,
+  initialProduct,
 }: {
   value?: string;
   onChange: (product: Product | null) => void;
@@ -38,6 +39,7 @@ export function ProductSearchSelect({
   disabled?: boolean;
   className?: string;
   id?: string;
+  initialProduct?: { id: string; name: string; sku?: string } | null;
 }) {
   const [open, setOpen] = React.useState(false);
   const [q, setQ] = React.useState("");
@@ -51,7 +53,16 @@ export function ProductSearchSelect({
   });
 
   // نام انتخاب‌شده فقط تا وقتی معتبر است که شناسه‌ی والد همان باشد.
-  const [selected, setSelected] = React.useState<Product | null>(null);
+  const [selected, setSelected] = React.useState<{ id: string; name: string; sku?: string } | null>(
+    initialProduct ?? null,
+  );
+
+  React.useEffect(() => {
+    if (initialProduct && initialProduct.id === value) {
+      setSelected(initialProduct);
+    }
+  }, [initialProduct, value]);
+
   const visibleSelected = selected?.id === value ? selected : null;
 
   const items = searchQ.data ?? [];

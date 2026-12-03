@@ -164,7 +164,7 @@ export function SendNotificationDialog({
               id="notif-title"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="مثلاً: هماهنگی اعزام بار به پروژه نیاوران"
+              placeholder="هماهنگی اعزام بار به پروژه نیاوران"
               className="text-xs"
             />
           </div>
@@ -193,7 +193,7 @@ export function SendNotificationDialog({
               id="notif-link"
               value={linkUrl}
               onChange={(e) => setLinkUrl(e.target.value)}
-              placeholder="مثلاً /admin/inbox یا /admin/wood"
+              placeholder="/admin/inbox یا /admin/wood"
               className="text-xs font-mono"
               dir="ltr"
             />

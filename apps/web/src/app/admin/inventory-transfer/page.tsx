@@ -198,7 +198,7 @@ function TransferForm() {
     <Card className="shadow-sm">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <ArrowRightLeft className="h-4 w-4 text-accent" />
+          <ArrowRightLeft className="h-4 w-4 text-primary" />
           فرم انتقال
         </CardTitle>
         <CardDescription>
@@ -347,11 +347,11 @@ function RecentTransfers() {
     <Card className="shadow-sm">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <History className="h-4 w-4 text-accent" />
+          <History className="h-4 w-4 text-primary" />
           آخرین انتقال‌ها
         </CardTitle>
         <CardDescription>
-          ۱۰ تراکنش اختی از نوع «انتقال»
+          ۱۰ تراکنش اخیر از نوع «انتقال»
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -372,7 +372,7 @@ function RecentTransfers() {
           <div className="overflow-hidden rounded-lg border">
             <Table>
               <TableHeader>
-                <TableRow className="bg-muted/40">
+                <TableRow className="bg-muted/50">
                   <TableHead>محصول</TableHead>
                   <TableHead>موقعیت</TableHead>
                   <TableHead>عملیات</TableHead>

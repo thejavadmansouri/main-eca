@@ -15,11 +15,13 @@ import {
   MapPin,
   FileText,
   BadgeCheck,
+  ArrowRight,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { getInstallationOrders, createInstallationOrder, updateInstallationStatus } from "@/lib/api";
 import { faDate, toFa } from "@/lib/format";
 import type { InstallationOrderRow } from "@/lib/types";
@@ -273,12 +275,21 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
 
       {/* دیالوگ ثبت نصب جدید */}
       <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
             <DialogTitle className="flex items-center gap-2 text-base font-bold">
               <Wrench className="h-5 w-5 text-emerald-600" />
               ثبت ماموریت اعزام و نصب برای کارفرما
             </DialogTitle>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCreateModalOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <form
@@ -298,7 +309,7 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
                 scheduledDate: newScheduledDate,
               });
             }}
-            className="space-y-3 pt-2 text-xs"
+            className="space-y-4 pt-2 text-xs"
           >
             <div>
               <label className="mb-1 block font-medium">نام مشتری:</label>
@@ -315,7 +326,7 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block font-medium">شماره تماس در محل:</label>
                 <Input
@@ -326,17 +337,15 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
                 />
               </div>
               <div>
-                <label className="mb-1 block font-medium">تاریخ مقرر نصب:</label>
-                <Input
-                  type="date"
+                <label className="mb-1 block font-medium">تاریخ مقرر نصب (شمسی):</label>
+                <JalaliDateInput
                   value={newScheduledDate}
-                  onChange={(e) => setNewScheduledDate(e.target.value)}
-                  className="text-xs"
+                  onChange={(val) => setNewScheduledDate(val || "")}
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block font-medium">سرپرست نصاب:</label>
                 <Input
@@ -357,16 +366,18 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-3">
+            <div className="flex justify-end gap-2 pt-4 border-t mt-4">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => setCreateModalOpen(false)}
+                className="gap-1.5 text-xs font-bold"
               >
-                انصراف
+                <ArrowRight className="size-4" />
+                بازگشت
               </Button>
-              <Button type="submit" size="sm" disabled={createMutation.isPending}>
+              <Button type="submit" size="sm" disabled={createMutation.isPending} className="text-xs font-bold">
                 {createMutation.isPending ? "در حال ثبت..." : "ثبت سفارش اعزام"}
               </Button>
             </div>
@@ -376,21 +387,30 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
 
       {/* دیالوگ به‌روزرسانی وضعیت نصب و تاخیر */}
       <Dialog open={updateStatusModalOpen} onOpenChange={setUpdateStatusModalOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
             <DialogTitle className="flex items-center gap-2 text-base font-bold">
               <BadgeCheck className="h-5 w-5 text-primary" />
               به‌روزرسانی وضعیت نصب {selectedOrder?.orderNumber}
             </DialogTitle>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setUpdateStatusModalOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="space-y-3 pt-2 text-xs">
+          <div className="space-y-4 pt-2 text-xs">
             <div>
               <label className="mb-1 block font-medium">وضعیت جدید:</label>
               <select
                 value={statusVal}
                 onChange={(e) => setStatusVal(e.target.value)}
-                className="w-full rounded-md border bg-background p-2 text-xs"
+                className="w-full rounded-md border bg-background p-2.5 text-xs"
               >
                 <option value="SCHEDULED">برنامه‌ریزی‌شده</option>
                 <option value="DISPATCHED">اعزام راننده / بارگیری</option>
@@ -403,21 +423,23 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
             <div>
               <label className="mb-1 block font-medium">یادداشت و توضیحات تحویل:</label>
               <textarea
-                rows={3}
+                rows={4}
                 value={notesVal}
                 onChange={(e) => setNotesVal(e.target.value)}
                 placeholder="توضیحات رضایت مشتری، کسری یراق، علت تاخیر و ..."
-                className="w-full rounded-md border bg-background p-2 text-xs"
+                className="w-full rounded-md border bg-background p-2.5 text-xs"
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-4 border-t mt-4">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setUpdateStatusModalOpen(false)}
+                className="gap-1.5 text-xs font-bold"
               >
-                انصراف
+                <ArrowRight className="size-4" />
+                بازگشت
               </Button>
               <Button
                 size="sm"
@@ -432,6 +454,7 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
                     },
                   });
                 }}
+                className="text-xs font-bold"
               >
                 {updateStatusMutation.isPending ? "در حال ثبت..." : "ذخیره وضعیت"}
               </Button>

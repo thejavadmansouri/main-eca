@@ -361,7 +361,7 @@ export function PaymentRecomposeDialog({
                 <input
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="مثلاً: اشتباه در روش پرداخت"
+                  placeholder="اشتباه در روش پرداخت"
                   className="h-9 rounded-md border bg-background px-3 text-sm"
                 />
               </label>

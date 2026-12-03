@@ -84,7 +84,7 @@ export function InventoryPanel({ embedded }: { embedded?: boolean } = {}) {
         icon={Boxes}
       />
 
-      <Tabs defaultValue="stock" className="w-full">
+      <Tabs defaultValue="stock" dir="rtl" className="w-full">
         <TabsList className="grid w-full max-w-md grid-cols-2">
           <TabsTrigger value="stock">موجودی فعلی</TabsTrigger>
           <TabsTrigger value="manual">ورود/خروج دستی</TabsTrigger>

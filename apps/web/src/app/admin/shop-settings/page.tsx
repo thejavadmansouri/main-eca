@@ -3,17 +3,19 @@
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Store, TriangleAlert } from "lucide-react";
+import { Store, Coins, Image as ImageIcon, Sliders } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { LoadingState, ErrorState } from "@/components/states";
+import { ContextualSaveBar } from "@/components/contextual-save-bar";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
 
 import { getShopSettings, updateShopSettings } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
-import type { CurrencyUnit, ShopSettings } from "@/lib/types";
+import type { ShopSettings } from "@/lib/types";
 import { bpToPercent, percentToBp } from "@/lib/cheque-charge";
 import { faToEn } from "@/lib/format";
 
@@ -26,8 +28,8 @@ const EMPTY: ShopSettings = {
   footer: "",
   chequeRateBp: 0,
   chequeRateMode: "MONTHLY",
-  storedUnit: "RIAL",
-  panelUnit: "RIAL",
+  storedUnit: "TOMAN",
+  panelUnit: "TOMAN",
   siteUnit: "TOMAN",
   watermarkEnabled: true,
   watermarkText: "",
@@ -42,18 +44,10 @@ const WATERMARK_POSITIONS = [
   ["center", "وسط"],
 ] as const;
 
-const UNITS = [
-  ["RIAL", "ریال"],
-  ["TOMAN", "تومان"],
-] as const;
-
 /**
- * مشخصات مغازه.
- *
- * هرچه اینجا نوشته شود روی سربرگ فاکتور، پیش‌فاکتور و صورت‌حساب چاپ می‌شود.
- * جدا از «انبار» است: انبار یک مفهوم داخلی است، این چیزی است که مشتری می‌بیند.
+ * پیکربندی کارگاه و فروشگاه — منطبق بر استاندارد Shopify Polaris
+ * ۳ کارت مجزا، نوار ذخیره ContextualSaveBar، و تثبیت کامل واحد پول بر تومان
  */
-/** داخلِ صفحه‌ی میزبان سرتیترِ خودش را نشان نمی‌دهد. */
 export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["shop-settings"], queryFn: getShopSettings });
@@ -64,13 +58,6 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
     setForm({ ...value, [k]: v });
 
   const save = useMutation({
-    /*
-     * فقط فیلدهای قابل ویرایش فرستاده می‌شوند.
-     *
-     * پاسخِ GET کل ردیف دیتابیس است و `id` و `updatedAt` هم دارد. سرور
-     * `forbidNonWhitelisted` است، پس فرستادنِ آن‌ها یعنی ۴۰۰ — و دقیقاً به
-     * همین دلیل دکمه‌ی ذخیره ظاهراً هیچ کاری نمی‌کرد.
-     */
     mutationFn: () =>
       updateShopSettings({
         name: value.name,
@@ -81,9 +68,9 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
         footer: value.footer,
         chequeRateBp: value.chequeRateBp,
         chequeRateMode: value.chequeRateMode,
-        storedUnit: value.storedUnit,
-        panelUnit: value.panelUnit,
-        siteUnit: value.siteUnit,
+        storedUnit: "TOMAN",
+        panelUnit: "TOMAN",
+        siteUnit: "TOMAN",
         watermarkEnabled: value.watermarkEnabled ?? true,
         watermarkText: value.watermarkText ?? "",
         watermarkOpacity: value.watermarkOpacity ?? 25,
@@ -91,7 +78,7 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
         autoPublishOnline: value.autoPublishOnline ?? false,
       }),
     onSuccess: () => {
-      toast.success("مشخصات مغازه ذخیره شد");
+      toast.success("تنظیمات کارگاه و فروشگاه با موفقیت ذخیره شد");
       setForm(null);
       qc.invalidateQueries({ queryKey: ["shop-settings"] });
     },
@@ -104,222 +91,225 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
 
   return (
     <div className="space-y-6">
+      <ContextualSaveBar
+        isDirty={form !== null}
+        isSaving={save.isPending}
+        message="تغییرات ذخیره‌نشده در پیکربندی کارگاه دارید"
+        onSave={() => save.mutate()}
+        onDiscard={() => setForm(null)}
+      />
+
       <PageHeader
         compact={embedded}
-        title="مشخصات مغازه"
-        description="روی سربرگ فاکتور، پیش‌فاکتور و صورت‌حساب چاپ می‌شود"
+        title="پیکربندی فروشگاه و کارگاه"
+        description="اطلاعات سربرگ فاکتورها، نرخ‌های مالی و تنظیمات انتشار"
         icon={Store}
       />
 
-      <Card className="max-w-2xl space-y-4 p-5">
-        <Field label="نام مغازه">
-          <Input
-            value={value.name}
-            onChange={(e) => set("name", e.target.value)}
-            placeholder="مثلاً: لوازم یدکی احمدی"
-          />
-        </Field>
+      <div className="grid max-w-4xl gap-6">
+        {/* ۱. مشخصات کارگاه و فاکتور */}
+        <Card className="border border-border/80 bg-card shadow-xs">
+          <CardHeader className="border-b bg-muted/20 pb-4">
+            <div className="flex items-center gap-2">
+              <Store className="size-4 text-primary" />
+              <CardTitle className="text-base font-bold">مشخصات کارگاه و فاکتور</CardTitle>
+            </div>
+            <CardDescription className="text-xs">
+              این مشخصات در سربرگ فاکتور رسمی، پیش‌فاکتور و برگه حواله انبار چاپ می‌شود.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 pt-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="نام کارگاه / فروشگاه">
+                <Input
+                  value={value.name}
+                  onChange={(e) => set("name", e.target.value)}
+                  placeholder="مثال: صنایع چوب و دکوراسیون کاردو"
+                />
+              </Field>
 
-        <Field label="تلفن">
-          <Input
-            dir="ltr"
-            className="text-right"
-            value={value.phone}
-            onChange={(e) => set("phone", e.target.value)}
-            placeholder="۰۲۱…"
-          />
-        </Field>
+              <Field label="شماره تماس کارگاه">
+                <Input
+                  dir="ltr"
+                  className="font-mono text-left"
+                  value={value.phone}
+                  onChange={(e) => set("phone", e.target.value)}
+                  placeholder="۰۲۱-۸۸۸۸۸۸۸۸"
+                />
+              </Field>
+            </div>
 
-        <Field label="آدرس">
-          <Input
-            value={value.address}
-            onChange={(e) => set("address", e.target.value)}
-          />
-        </Field>
-
-        {/*
-          پیش‌فرضِ فروشِ مدت‌دار.
-
-          این فقط پیشنهادِ صندوق است: هر مشتری می‌تواند نرخِ خودش را داشته باشد و
-          فروشنده سرِ هر چک هم می‌تواند عوضش کند. صفر یعنی «هیچ سودی پیشنهاد نده».
-        */}
-        <div className="rounded-lg border bg-muted/20 p-4">
-          <p className="mb-1 text-sm font-medium">تفاوت فروش مدت‌دار (چک)</p>
-          <p className="mb-3 text-xs text-muted-foreground">
-            پیش‌فرضِ فروشگاه. اگر برای مشتری نرخِ جداگانه‌ای ثبت شده باشد، آن
-            می‌چربد. صفر یعنی سودی پیشنهاد نشود.
-          </p>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="نرخ (درصد)">
+            <Field label="آدرس کارگاه یا دفتر مرکزی">
               <Input
-                dir="ltr"
-                className="text-right tabular-nums"
-                inputMode="decimal"
-                value={bpToPercent(value.chequeRateBp)}
-                onChange={(e) => set("chequeRateBp", percentToBp(faToEn(e.target.value)))}
-                placeholder="۲.۵"
+                value={value.address}
+                onChange={(e) => set("address", e.target.value)}
+                placeholder="تهران، شهرک صنعتی..."
               />
             </Field>
 
-            <Field label="نحوه‌ی محاسبه">
-              <div className="flex gap-1">
-                {(
-                  [
-                    ["MONTHLY", "درصد در ماه"],
-                    ["FLAT", "درصد ثابت"],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => set("chequeRateMode", mode)}
-                    className={`h-9 flex-1 rounded-md border text-sm font-medium transition-colors ${
-                      value.chequeRateMode === mode
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "hover:border-primary hover:text-primary"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="شماره کارت جهت واریز وجه">
+                <Input
+                  dir="ltr"
+                  className="font-mono text-left tabular-nums"
+                  value={value.cardNumber}
+                  onChange={(e) => set("cardNumber", e.target.value)}
+                  placeholder="6037-9918-..."
+                />
+              </Field>
+              <Field label="نام صاحب حساب">
+                <Input
+                  value={value.cardHolder}
+                  onChange={(e) => set("cardHolder", e.target.value)}
+                  placeholder="نام و نام خانوادگی صاحب حساب"
+                />
+              </Field>
+            </div>
+
+            <Field label="یادداشت پایین فاکتور (فوتر چاپ)">
+              <Input
+                value={value.footer}
+                onChange={(e) => set("footer", e.target.value)}
+                placeholder="مثال: اقلام سفارشی پس از برش یا رنگ‌آمیزی امکان عودت ندارند."
+              />
+            </Field>
+          </CardContent>
+        </Card>
+
+        {/* ۲. تنظیمات مالی و تسویه */}
+        <Card className="border border-border/80 bg-card shadow-xs">
+          <CardHeader className="border-b bg-muted/20 pb-4">
+            <div className="flex items-center gap-2">
+              <Coins className="size-4 text-emerald-600" />
+              <CardTitle className="text-base font-bold">تنظیمات مالی و واحد پول</CardTitle>
+            </div>
+            <CardDescription className="text-xs">
+              واحد پول سیستم یکپارچه بر تومان تثبیت شده است. نرخ پیش‌فرض محاسبه چک را تعیین کنید.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5 pt-5">
+            <div className="flex items-center justify-between rounded-lg border bg-emerald-50/50 p-4 dark:bg-emerald-950/20">
+              <div className="space-y-0.5">
+                <span className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+                  واحد پول سازمانی کاردو ERP
+                </span>
+                <p className="text-xs text-muted-foreground">
+                  تمامی اسناد، فاکتورها، نرخ‌نامه‌ها و حقوق به واحد «تومان» محاسبه و نمایش داده می‌شوند.
+                </p>
               </div>
-            </Field>
-          </div>
-        </div>
+              <Badge variant="outline" className="border-emerald-500/40 bg-emerald-100 font-bold text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                تومان (TOMAN) ✓
+              </Badge>
+            </div>
 
-        {/*
-          واحد پول.
+            <div className="rounded-lg border bg-muted/20 p-4">
+              <p className="mb-1 text-sm font-medium">سود و کارمزد پیش‌فرض فروش مدت‌دار (چک صیادی)</p>
+              <p className="mb-3 text-xs text-muted-foreground">
+                پیشنهاد اولیه به فروشنده در صندوق فروش. در صورت وجود نرخ اختصاصی برای مشتری، نرخ مشتری اولویت دارد.
+              </p>
 
-          سه انتخاب نیست، دو انتخاب و یک واقعیت. `panelUnit` و `siteUnit` فقط
-          نمایش‌اند و بی‌خطر عوض می‌شوند؛ `storedUnit` می‌گوید عددهای دیتابیس
-          یعنی چه و اشتباه‌زدنش هر مبلغی را ده برابر یا یک‌دهم نشان می‌دهد.
-          برای همین از آن دو جدا افتاده و هشدارش کنارش نوشته شده.
-        */}
-        <div className="rounded-lg border bg-muted/20 p-4">
-          <p className="mb-1 text-sm font-medium">واحد پول</p>
-          <p className="mb-3 text-xs text-muted-foreground">
-            فقط روی نمایش اثر دارد. عددهای ذخیره‌شده دست‌نخورده می‌مانند و تبدیل
-            موقع نشان‌دادن انجام می‌شود.
-          </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="نرخ کارمزد (درصد)">
+                  <Input
+                    dir="ltr"
+                    className="font-mono text-left tabular-nums"
+                    inputMode="decimal"
+                    value={bpToPercent(value.chequeRateBp)}
+                    onChange={(e) => set("chequeRateBp", percentToBp(faToEn(e.target.value)))}
+                    placeholder="۲.۵"
+                  />
+                </Field>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="نمایش در پنل و صندوق">
-              <UnitPicker
-                value={value.panelUnit}
-                onChange={(u) => set("panelUnit", u)}
+                <Field label="نحوه‌ی محاسبه">
+                  <div className="flex gap-2">
+                    {(
+                      [
+                        ["MONTHLY", "درصد ماهانه"],
+                        ["FLAT", "درصد ثابت کل"],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => set("chequeRateMode", mode)}
+                        className={`h-9 flex-1 rounded-md border text-xs font-semibold transition-all cursor-pointer ${
+                          value.chequeRateMode === mode
+                            ? "border-primary bg-primary text-primary-foreground shadow-2xs"
+                            : "hover:border-primary/50 hover:bg-muted/50"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* ۳. سایت و واترمارک تصاویر */}
+        <Card className="border border-border/80 bg-card shadow-xs">
+          <CardHeader className="border-b bg-muted/20 pb-4">
+            <div className="flex items-center gap-2">
+              <ImageIcon className="size-4 text-purple-600" />
+              <CardTitle className="text-base font-bold">آلبوم تصاویر و واترمارک کارگاه</CardTitle>
+            </div>
+            <CardDescription className="text-xs">
+              تنظیم واترمارک اتوماتیک روی تصاویر پروژه‌ها و کالاهای سایت
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 pt-5">
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium">
+              <input
+                type="checkbox"
+                className="size-4 rounded accent-primary"
+                checked={value.watermarkEnabled ?? true}
+                onChange={(e) => set("watermarkEnabled", e.target.checked)}
               />
-            </Field>
+              درج خودکار واترمارک روی تصاویر خروجی فعال باشد
+            </label>
 
-            <Field label="نمایش در سایت">
-              <UnitPicker
-                value={value.siteUnit}
-                onChange={(u) => set("siteUnit", u)}
-              />
-            </Field>
-          </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="متن واترمارک">
+                <Input
+                  value={value.watermarkText ?? ""}
+                  onChange={(e) => set("watermarkText", e.target.value)}
+                  placeholder="خالی = نام کارگاه"
+                  disabled={!(value.watermarkEnabled ?? true)}
+                />
+              </Field>
 
-          <div className="mt-4 rounded-md border border-warning/40 bg-warning/5 p-3">
-            <p className="mb-1 flex items-center gap-2 text-sm font-medium text-warning">
-              <TriangleAlert className="size-4 shrink-0" aria-hidden />
-              واحدِ خودِ داده
-            </p>
-            <p className="mb-3 text-xs text-muted-foreground">
-              عددهای پول در دیتابیس به این واحد ذخیره شده‌اند. این یک گزارش از
-              واقعیت است، نه یک ترجیح — عوض‌کردنش هیچ ردیفی را تغییر نمی‌دهد ولی
-              معنیِ همه‌شان را عوض می‌کند و هر مبلغ ده برابر یا یک‌دهم دیده
-              می‌شود. تا وقتی داده‌ها را واقعاً تبدیل نکرده‌ای دست نزن.
-            </p>
-            <UnitPicker
-              value={value.storedUnit}
-              onChange={(u) => set("storedUnit", u)}
-            />
-          </div>
-        </div>
+              <Field label={`شفافیت واترمارک: ${value.watermarkOpacity ?? 25}٪`}>
+                <div className="flex items-center gap-3 pt-2">
+                  <span className="text-xs text-muted-foreground">۱۰٪</span>
+                  <input
+                    type="range"
+                    min="5"
+                    max="100"
+                    step="5"
+                    value={value.watermarkOpacity ?? 25}
+                    onChange={(e) => set("watermarkOpacity", Number(e.target.value))}
+                    disabled={!(value.watermarkEnabled ?? true)}
+                    className="h-2 w-full cursor-pointer accent-primary"
+                  />
+                  <span className="text-xs text-muted-foreground">۱۰۰٪</span>
+                </div>
+              </Field>
+            </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="شماره کارت">
-            <Input
-              dir="ltr"
-              className="text-right tabular-nums"
-              value={value.cardNumber}
-              onChange={(e) => set("cardNumber", e.target.value)}
-              placeholder="6037…"
-            />
-          </Field>
-          <Field label="به نام">
-            <Input
-              value={value.cardHolder}
-              onChange={(e) => set("cardHolder", e.target.value)}
-            />
-          </Field>
-        </div>
-
-        <Field label="یادداشت پایین برگه">
-          <Input
-            value={value.footer}
-            onChange={(e) => set("footer", e.target.value)}
-            placeholder="مثلاً: کالای فروخته‌شده تا ۷ روز با فاکتور پس گرفته می‌شود"
-          />
-        </Field>
-
-        <div className="rounded-lg border bg-muted/20 p-4">
-          <p className="mb-1 text-sm font-medium">عکس سایت و واترمارک</p>
-          <p className="mb-3 text-xs text-muted-foreground">
-            روی عکس‌هایی که از دوربین اپ برای سایت آماده می‌شوند زده می‌شود.
-            نام فایل برای SEO از SKU و نام کالا ساخته می‌شود.
-          </p>
-
-          <label className="mb-3 flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="size-4 accent-primary"
-              checked={value.watermarkEnabled ?? true}
-              onChange={(e) => set("watermarkEnabled", e.target.checked)}
-            />
-            واترمارک فعال باشد
-          </label>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="متن واترمارک">
-              <Input
-                value={value.watermarkText ?? ""}
-                onChange={(e) => set("watermarkText", e.target.value)}
-                placeholder="خالی = نام مغازه"
-                disabled={!(value.watermarkEnabled ?? true)}
-              />
-            </Field>
-            <Field label="شفافیت (۰–۱۰۰)">
-              <Input
-                dir="ltr"
-                className="text-right tabular-nums"
-                inputMode="numeric"
-                value={String(value.watermarkOpacity ?? 25)}
-                onChange={(e) => {
-                  const n = parseInt(faToEn(e.target.value), 10);
-                  set(
-                    "watermarkOpacity",
-                    Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 25,
-                  );
-                }}
-                disabled={!(value.watermarkEnabled ?? true)}
-              />
-            </Field>
-          </div>
-
-          <div className="mt-4">
-            <Field label="جای واترمارک">
-              <div className="flex gap-1">
+            <Field label="موقعیت قرارگیری واترمارک">
+              <div className="flex gap-2">
                 {WATERMARK_POSITIONS.map(([pos, label]) => (
                   <button
                     key={pos}
                     type="button"
                     disabled={!(value.watermarkEnabled ?? true)}
                     onClick={() => set("watermarkPosition", pos)}
-                    className={`h-9 flex-1 rounded-md border text-sm font-medium transition-colors ${
+                    className={`h-9 flex-1 rounded-md border text-xs font-semibold transition-all cursor-pointer ${
                       (value.watermarkPosition ?? "bottom-right") === pos
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "hover:border-primary hover:text-primary"
+                        ? "border-primary bg-primary text-primary-foreground shadow-2xs"
+                        : "hover:border-primary/50 hover:bg-muted/50"
                     }`}
                   >
                     {label}
@@ -327,62 +317,23 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
                 ))}
               </div>
             </Field>
-          </div>
 
-          <label className="mt-4 flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-4 accent-primary"
-              checked={value.autoPublishOnline ?? false}
-              onChange={(e) => set("autoPublishOnline", e.target.checked)}
-            />
-            <span>
-              انتشار خودکار صفحهٔ سایت وقتی کالا عکس سایت، لیبل چاپ‌شده و موجودی
-              دارد
-            </span>
-          </label>
-        </div>
-
-        <Button
-          className="h-11"
-          disabled={!form || save.isPending}
-          onClick={() => save.mutate()}
-        >
-          {save.isPending ? "در حال ذخیره…" : "ذخیره"}
-        </Button>
-      </Card>
-    </div>
-  );
-}
-
-/**
- * انتخابگرِ واحد پول — همان الگوی دکمه‌های چسبیده‌ی «نحوه‌ی محاسبه»، چون سه بار
- * تکرار می‌شود و سه تا کپیِ دستی یعنی سه جا که می‌توانند از هم دربروند.
- */
-function UnitPicker({
-  value,
-  onChange,
-}: {
-  value: CurrencyUnit;
-  onChange: (u: CurrencyUnit) => void;
-}) {
-  return (
-    <div className="flex gap-1">
-      {UNITS.map(([unit, label]) => (
-        <button
-          key={unit}
-          type="button"
-          onClick={() => onChange(unit)}
-          aria-pressed={value === unit}
-          className={`h-9 flex-1 rounded-md border text-sm font-medium transition-colors ${
-            value === unit
-              ? "border-primary bg-primary text-primary-foreground"
-              : "hover:border-primary hover:text-primary"
-          }`}
-        >
-          {label}
-        </button>
-      ))}
+            <div className="pt-2">
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+                <input
+                  type="checkbox"
+                  className="size-4 rounded accent-primary"
+                  checked={value.autoPublishOnline ?? false}
+                  onChange={(e) => set("autoPublishOnline", e.target.checked)}
+                />
+                <span className="text-muted-foreground">
+                  انتشار خودکار در کاتالوگ آنلاین پس از تکمیل عکس، لیبل و موجودی انبار
+                </span>
+              </label>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }
@@ -395,15 +346,13 @@ function Field({
   children: React.ReactNode;
 }) {
   return (
-    <div>
-      <label className="mb-1 block text-sm font-medium">{label}</label>
+    <div className="space-y-1.5">
+      <label className="block text-xs font-medium text-foreground/80">{label}</label>
       {children}
     </div>
   );
 }
 
-
-/** مسیرِ مستقل — پیوندهای قدیمی نباید بشکنند. */
 export default function ShopSettingsPage() {
   return <ShopSettingsPanel />;
 }

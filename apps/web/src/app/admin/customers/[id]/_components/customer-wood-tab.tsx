@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -24,19 +25,25 @@ import {
   Eye,
   StickyNote,
   Box,
+  ArrowRight,
 } from "lucide-react";
 import { Cabinet3DExplodedViewer } from "@/components/wood/cabinet-3d-exploded-viewer";
+import { ModernOrderWizard } from "@/components/wood/modern-order-wizard";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { getWoodOrders, generateTrackingToken, updateOrderProgress, addStageUpdate } from "@/lib/api";
 import { faDate, toFa } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import type { WoodProductionOrderSummary } from "@/lib/types";
 
 interface CustomerWoodTabProps {
   customerName: string;
   customerId: string;
+  customerPhone?: string;
+  customerAddress?: string;
 }
 
 const STAGE_LABELS: Record<string, { label: string; color: string }> = {
@@ -50,8 +57,9 @@ const STAGE_LABELS: Record<string, { label: string; color: string }> = {
   INSTALLED: { label: "تحویل و نصب‌شده", color: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200" },
 };
 
-export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabProps) {
+export function CustomerWoodTab({ customerName, customerId, customerPhone, customerAddress }: CustomerWoodTabProps) {
   const queryClient = useQueryClient();
+  const [wizardOpen, setWizardOpen] = React.useState(false);
   const [trackingModalOpen, setTrackingModalOpen] = React.useState(false);
   const [activeTrackingUrl, setActiveTrackingUrl] = React.useState<string | null>(null);
   const [selectedOrder, setSelectedOrder] = React.useState<WoodProductionOrderSummary | null>(null);
@@ -79,11 +87,28 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
 
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const { data: orders = [], isLoading } = useQuery({
-    queryKey: ["customer-wood-orders", customerName],
-    queryFn: () => getWoodOrders({ customerName }),
-    enabled: Boolean(customerName),
+  const [subTab, setSubTab] = React.useState<"OWN" | "REFERRED">("OWN");
+
+  const { data: ownOrders = [], isLoading: isLoadingOwn } = useQuery({
+    queryKey: ["customer-wood-orders", customerId, customerName],
+    queryFn: async () => {
+      if (customerId) {
+        const byId = await getWoodOrders({ customerId });
+        if (byId && byId.length > 0) return byId;
+      }
+      return getWoodOrders({ customerName });
+    },
+    enabled: Boolean(customerId || customerName),
   });
+
+  const { data: referredOrders = [], isLoading: isLoadingReferred } = useQuery({
+    queryKey: ["customer-referred-wood-orders", customerId],
+    queryFn: () => getWoodOrders({ referrerId: customerId }),
+    enabled: Boolean(customerId),
+  });
+
+  const isLoading = isLoadingOwn || isLoadingReferred;
+  const currentList = subTab === "OWN" ? ownOrders : referredOrders;
 
   const progressMutation = useMutation({
     mutationFn: (data: { orderId: string; progressPercent: number; estimatedCompletionDate?: string }) =>
@@ -120,7 +145,7 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
     onSuccess: (data, orderId) => {
       const fullUrl = `${window.location.origin}${data.url}`;
       setActiveTrackingUrl(fullUrl);
-      const ord = orders.find((o) => o.id === orderId) || null;
+      const ord = [...ownOrders, ...referredOrders].find((o) => o.id === orderId) || null;
       setSelectedOrder(ord);
       setTrackingModalOpen(true);
       queryClient.invalidateQueries({ queryKey: ["customer-wood-orders"] });
@@ -192,37 +217,77 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
 
   return (
     <div className="space-y-4">
-      {/* کارت خلاصه */}
+      {/* هدر و تب‌های تفکیک پروژه خودش / پروژه‌های معرفی‌کرده */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
             <Scissors className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-base font-semibold">پروژه‌های چوب و ساخت MDF مشتری</h3>
+            <h3 className="text-base font-semibold">پروژه‌های چوب و ساخت MDF (مرحله ORD-01)</h3>
             <p className="text-xs text-muted-foreground">
-              سفارشات طراحی، قطعه‌بندی، ثبت عکس‌های پیشرفت کارگاهی و مانیتورینگ روند پروژه
+              تفکیک پروژه‌های مستقیم مشتری و پروژه‌های معرفی‌شده به عنوان همکار
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
-            {toFa(orders.length)} سفارش ثبت‌شده
-          </span>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setWizardOpen(true)}
+            className="text-xs font-bold bg-primary text-primary-foreground shadow-xs gap-1.5"
+          >
+            <Plus className="size-4" />
+            ثبت سفارش ساخت چوب
+          </Button>
+          <button
+            type="button"
+            onClick={() => setSubTab("OWN")}
+            className={cn(
+              "rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
+              subTab === "OWN"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "bg-muted text-muted-foreground hover:bg-muted/80"
+            )}
+          >
+            پروژه‌های خودش ({toFa(ownOrders.length)})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("REFERRED")}
+            className={cn(
+              "rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
+              subTab === "REFERRED"
+                ? "bg-amber-600 text-white shadow-xs"
+                : "bg-muted text-muted-foreground hover:bg-muted/80"
+            )}
+          >
+            پروژه‌های معرفی‌کرده ({toFa(referredOrders.length)})
+          </button>
         </div>
       </div>
 
-      {orders.length === 0 ? (
+      {subTab === "REFERRED" && (
+        <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300">
+          این پروژه‌ها توسط این همکار به مجموعه معرفی شده‌اند. معرفی همکار بر اساس استاندارد کاردو، به خودی خود تعهد پورسانت، مالکیت ورق یا بدهکاری ایجاد نمی‌کند.
+        </div>
+      )}
+
+      {currentList.length === 0 ? (
         <Card className="flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
           <Scissors className="mb-3 h-10 w-10 opacity-40" />
-          <p className="text-sm font-medium">سفارش ساخت چوب یا پروژه‌ای برای این مشتری یافت نشد.</p>
+          <p className="text-sm font-medium">
+            {subTab === "OWN"
+              ? "سفارش ساخت چوب یا پروژه‌ای به نام این مشتری یافت نشد."
+              : "پروژه‌ای با معرفی این همکار ثبت نشده است."}
+          </p>
           <p className="mt-1 text-xs">
-            سفارشات تعریف‌شده در بخش «صنایع چوب و ابعاد برش» با نام این کارفرما در اینجا نمایش داده می‌شوند.
+            سفارشات جدید ثبت‌شده در فرم ویزارد تولید کاردو در اینجا نمایش داده می‌شوند.
           </p>
         </Card>
       ) : (
         <div className="grid gap-4">
-          {orders.map((order) => {
+          {currentList.map((order) => {
             const stageInfo = STAGE_LABELS[order.currentStage] || {
               label: order.currentStage,
               color: "bg-muted text-muted-foreground border-border",
@@ -242,6 +307,16 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
                       <span className={`rounded-md border px-2 py-0.5 text-xs font-medium ${stageInfo.color}`}>
                         {stageInfo.label}
                       </span>
+                      {subTab === "OWN" && order.referrer && (
+                        <span className="rounded-md border border-amber-300 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
+                          معرفی توسط همکار: {order.referrer.fullName || [order.referrer.firstName, order.referrer.lastName].filter(Boolean).join(' ') || "همکار معرف"}
+                        </span>
+                      )}
+                      {subTab === "REFERRED" && (
+                        <span className="rounded-md border border-blue-300 bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-400">
+                          مشتری نهایی: {order.customer?.fullName || [order.customer?.firstName, order.customer?.lastName].filter(Boolean).join(' ') || order.customerName || "—"}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
@@ -314,6 +389,35 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
                       لینک رهگیری کارفرما
                     </Button>
                   </div>
+                </div>
+
+                {/* میانبرهای مستقیم به فازهای سفارش در میز کارگاه */}
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 pt-2 border-t border-border/50">
+                  <span className="text-[11px] text-muted-foreground font-semibold">ورود مستقیم به مراحل سفارش:</span>
+                  <Link
+                    href={`/admin/wood-industry?order=${order.id}&tab=cutting`}
+                    className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-muted hover:bg-muted/80 text-foreground border border-border transition-colors"
+                  >
+                    لیست برش و قطعات
+                  </Link>
+                  <Link
+                    href={`/admin/wood-industry?order=${order.id}&contract=1`}
+                    className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-muted hover:bg-muted/80 text-foreground border border-border transition-colors"
+                  >
+                    قرارداد و توافق مالی
+                  </Link>
+                  <Link
+                    href={`/admin/wood-industry?order=${order.id}&sheet=1`}
+                    className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-muted hover:bg-muted/80 text-foreground border border-border transition-colors"
+                  >
+                    حواله ورق و خروج انبار
+                  </Link>
+                  <Link
+                    href={`/admin/wood-industry?order=${order.id}&tab=installations`}
+                    className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-muted hover:bg-muted/80 text-foreground border border-border transition-colors"
+                  >
+                    نصب و امضای دیجیتال
+                  </Link>
                 </div>
 
                 {/* نوار پیشرفت فیزیکی */}
@@ -390,12 +494,32 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
 
       {/* مودال ثبت عکس و نوت مرحله توسط اپراتور / سرپرست */}
       <Dialog open={stagePhotoModalOpen} onOpenChange={setStagePhotoModalOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base font-bold">
-              <Camera className="h-5 w-5 text-emerald-600" />
-              ثبت عکس و یادداشت مرحله کارگاهی
-            </DialogTitle>
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="border-b border-border pb-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setStagePhotoModalOpen(false);
+                    resetStageForm();
+                  }}
+                  className="gap-2 font-bold text-xs hover:bg-muted"
+                >
+                  <ArrowRight className="size-4" />
+                  بازگشت
+                </Button>
+                <div className="h-6 w-px bg-border" />
+                <div className="flex items-center gap-2">
+                  <Camera className="h-5 w-5 text-emerald-600" />
+                  <DialogTitle className="text-base font-bold">
+                    ثبت عکس و یادداشت مرحله کارگاهی
+                  </DialogTitle>
+                </div>
+              </div>
+            </div>
           </DialogHeader>
 
           <form
@@ -536,9 +660,10 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
                   setStagePhotoModalOpen(false);
                   resetStageForm();
                 }}
-                className="text-xs"
+                className="gap-2 text-xs font-bold"
               >
-                انصراف
+                <ArrowRight className="size-4" />
+                بازگشت
               </Button>
               <Button
                 type="submit"
@@ -555,14 +680,26 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
 
       {/* لایت‌باکس بزرگنمایی عکس */}
       <Dialog open={Boolean(activePreviewImage)} onOpenChange={() => setActivePreviewImage(null)}>
-        <DialogContent className="max-w-2xl p-2 bg-black/95 border-none">
+        <DialogContent className="w-[96vw] max-w-4xl p-4 bg-black/95 border-none shadow-2xl">
+          <div className="flex items-center justify-between border-b border-white/10 pb-2 mb-2">
+            <span className="text-xs text-white/70 font-medium">نمای بزرگنمایی تصویر کارگاهی</span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setActivePreviewImage(null)}
+              className="gap-1.5 text-xs text-white border-white/20 hover:bg-white/10"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
+          </div>
           {activePreviewImage && (
             <div className="flex items-center justify-center p-2">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={activePreviewImage}
                 alt="تصویر بزرگنمایی کارگاهی"
-                className="max-h-[80vh] w-auto rounded-lg object-contain"
+                className="max-h-[82vh] w-auto rounded-lg object-contain"
               />
             </div>
           )}
@@ -571,12 +708,21 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
 
       {/* مودال لینک رهگیری کارفرما */}
       <Dialog open={trackingModalOpen} onOpenChange={setTrackingModalOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
             <DialogTitle className="flex items-center gap-2 text-base font-bold">
               <Share2 className="h-5 w-5 text-primary" />
               لینک اختصاصی رهگیری زنده کارفرما
             </DialogTitle>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setTrackingModalOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <div className="space-y-4 pt-2">
@@ -591,13 +737,13 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
                 dir="ltr"
                 className="font-mono text-xs select-all bg-background"
               />
-              <Button size="sm" variant="default" onClick={handleCopyLink} className="gap-1 shrink-0 text-xs">
+              <Button size="sm" variant="default" onClick={handleCopyLink} className="gap-1 shrink-0 text-xs font-bold">
                 <Copy className="h-3.5 w-3.5" />
                 کپی لینک
               </Button>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-2 border-t mt-4">
               <Button
                 variant="outline"
                 size="sm"
@@ -609,8 +755,14 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
                 <ExternalLink className="h-3.5 w-3.5" />
                 مشاهده صفحه رهگیری
               </Button>
-              <Button size="sm" onClick={() => setTrackingModalOpen(false)} className="text-xs">
-                بستن
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setTrackingModalOpen(false)}
+                className="gap-1.5 text-xs font-bold"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
               </Button>
             </div>
           </div>
@@ -619,12 +771,21 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
 
       {/* مودال ویرایش پیشرفت پروژه توسط مدیر */}
       <Dialog open={editProgressModalOpen} onOpenChange={setEditProgressModalOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
             <DialogTitle className="flex items-center gap-2 text-base font-bold">
               <Percent className="h-5 w-5 text-primary" />
               تنظیم درصد پیشرفت پروژه
             </DialogTitle>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setEditProgressModalOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <div className="space-y-4 pt-2">
@@ -666,23 +827,22 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium">تاریخ تخمینی تکمیل و تحویل:</label>
-              <Input
-                type="date"
+              <label className="text-xs font-medium block mb-1">تاریخ تخمینی تکمیل و تحویل (شمسی):</label>
+              <JalaliDateInput
                 value={newEstimatedDate}
-                onChange={(e) => setNewEstimatedDate(e.target.value)}
-                className="text-xs"
+                onChange={(val) => setNewEstimatedDate(val || "")}
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-2 border-t mt-4">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setEditProgressModalOpen(false)}
-                className="text-xs"
+                className="gap-1.5 text-xs font-bold"
               >
-                انصراف
+                <ArrowRight className="size-4" />
+                بازگشت
               </Button>
               <Button
                 size="sm"
@@ -695,7 +855,7 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
                     estimatedCompletionDate: newEstimatedDate || undefined,
                   });
                 }}
-                className="text-xs"
+                className="text-xs font-bold"
               >
                 {progressMutation.isPending ? "در حال ثبت..." : "ذخیره تغییرات"}
               </Button>
@@ -706,7 +866,7 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
 
       {/* دیالوگ نمایش دوقلوی سه‌بعدی و نمای انفجاری ۳D */}
       <Dialog open={Boolean(viewer3DOrder)} onOpenChange={(open) => !open && setViewer3DOrder(null)}>
-        <DialogContent className="max-w-4xl p-0 overflow-hidden font-sans border-0 shadow-2xl bg-transparent">
+        <DialogContent className="w-[96vw] max-w-6xl p-0 overflow-hidden font-sans border-0 shadow-2xl bg-transparent">
           {viewer3DOrder && (
             <Cabinet3DExplodedViewer
               projectTitle={viewer3DOrder.projectTitle || "پروژه صنایع چوب"}
@@ -715,6 +875,21 @@ export function CustomerWoodTab({ customerName, customerId }: CustomerWoodTabPro
           )}
         </DialogContent>
       </Dialog>
+      {/* ویزارد ثبت سفارش ساخت چوب متصل به مشتری */}
+      <ModernOrderWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onSuccess={() => {
+          setWizardOpen(false);
+          queryClient.invalidateQueries({ queryKey: ["customer-wood-orders"] });
+        }}
+        initialCustomer={{
+          id: customerId,
+          fullName: customerName,
+          phone: customerPhone,
+          address: customerAddress,
+        }}
+      />
     </div>
   );
 }

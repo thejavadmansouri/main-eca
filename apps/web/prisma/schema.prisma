@@ -3287,7 +3287,7 @@ model PayrollSlip {
   workingDays        Int           @default(30)
   overtimeHours      Float         @default(0)
   delayHours         Float         @default(0) // کسر کار
-  leaveDays          Int           @default(0) // مرخصی
+  leaveDays          Float          @default(0) // مرخصی
   absenceDays        Int           @default(0) // غیبت
 
   baseSalaryEarned   Float         @default(0)

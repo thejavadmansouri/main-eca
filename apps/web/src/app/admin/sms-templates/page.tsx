@@ -1,12 +1,8 @@
 "use client";
 
-// ویرایش قالب‌های پیامک — فقط ADMIN/MANAGER (همان گیتِ اندپوینت PATCH).
-// هر قالب یک کارت است: عنوان، متن، کلید فعال/غیرفعال، چیپِ متغیرهای مجاز،
-// شمارنده‌ی کاراکتر و دکمه‌ی «بازنشانی به متن اصلی». کلید (key) فقط نمایش داده
-// می‌شود — قراردادِ کد است و هرگز قابل تغییر نیست.
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MessageSquareText, RotateCcw, Save, Send } from "lucide-react";
+import { MessageSquareText, RotateCcw, Save, Send, Sparkles, Check } from "lucide-react";
 
 import { useAuthStore } from "@/lib/auth-store";
 import { getSmsTemplates, updateSmsTemplate } from "@/lib/api";
@@ -28,6 +24,12 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -39,31 +41,49 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { toFa } from "@/lib/format";
 import type { SmsTemplate } from "@/lib/types";
 
-// سقفِ مرسومِ پنل‌های پیامک‌کوتاه — بالاتر از آن پیامک «بلند» و چندبخشی است.
-const SMS_LONG_THRESHOLD = 320;
-
-/**
- * مقادیرِ نمونه برای «ارسال آزمایشی» — فقط نمایشِ پیش‌نمایش؛ هیچ پیامکی
- * واقعاً ارسال نمی‌شود. این‌ها داده‌ی نمایشی‌اند؛ فهرستِ متغیرهای مجازِ هر
- * قالب همچنان از بک‌اند می‌آید (template.vars).
- */
-const SAMPLE_VALUES: Record<string, string> = {
-  customer: "مشتری نمونه",
-  shop: "فروشگاه نمونه",
-  balance: "۵۰۰٬۰۰۰",
-  amount: "۱٬۲۵۰٬۰۰۰",
-  chequeNumber: "۲۳۴۵۶۷",
-  dueDate: "۱۴۰۴/۰۵/۱۵",
-  invoiceNumber: "۱۰۲۴",
-  product: "لنت ترمز جلو",
+/** برچسب‌های فارسی برای متغیرهای هوشمند پیامک */
+const VAR_LABELS: Record<string, string> = {
+  customer: "+ نام مشتری",
+  shop: "+ نام کارگاه",
+  balance: "+ مانده حساب",
+  amount: "+ مبلغ تراکنش",
+  chequeNumber: "+ شماره چک صیادی",
+  dueDate: "+ تاریخ سررسید",
+  invoiceNumber: "+ شماره فاکتور",
+  product: "+ نام متریال / کالا",
+  orderNumber: "+ شماره سفارش",
+  status: "+ وضعیت سفارش",
+  trackingCode: "+ کد رهگیری",
 };
 
-/** جای‌گذاری متغیرها با مقادیر نمونه — متغیرِ بی‌مقدار دست‌نخورده می‌ماند (مثل renderTemplate سمت سرور). */
+/** مقادیر نمونه برای پیش‌نمایش ارسال آزمایشی */
+const SAMPLE_VALUES: Record<string, string> = {
+  customer: "علیرضا رضایی",
+  shop: "صنایع چوب کاردو",
+  balance: "۴۵٬۰۰۰٬۰۰۰",
+  amount: "۱۲۰٬۰۰۰٬۰۰۰",
+  chequeNumber: "۸۷۶۵۴۳۲۱",
+  dueDate: "۱۴۰۵/۰۳/۱۵",
+  invoiceNumber: "INV-1405-082",
+  product: "ورق هایگلاس سفید AGT",
+  orderNumber: "ORD-9412",
+  status: "تکمیل برش و تحویل به مونتاژ",
+  trackingCode: "KD-88310",
+};
+
+/** محاسبه استاندارد تعداد کاراکتر و بخش‌های پیامک فارسی (Unicode/GSM) */
+function getSmsParts(len: number): { chars: number; parts: number } {
+  if (len === 0) return { chars: 0, parts: 0 };
+  if (len <= 70) return { chars: len, parts: 1 };
+  return { chars: len, parts: Math.ceil(len / 67) };
+}
+
+/** جای‌گذاری متغیرها با مقادیر نمونه در پیش‌نمایش */
 function renderSample(body: string): string {
   return body.replace(/\{(\w+)\}/g, (whole, name: string) => SAMPLE_VALUES[name] ?? whole);
 }
 
-function TemplateCard({
+function TemplateEditor({
   template,
   onSaved,
 }: {
@@ -75,9 +95,8 @@ function TemplateCard({
   const [body, setBody] = React.useState(template.body);
   const [isActive, setIsActive] = React.useState(template.isActive);
   const [previewOpen, setPreviewOpen] = React.useState(false);
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
 
-  // نسخه‌ی ذخیره‌شده‌ی محلی — بعد از هر ذخیره‌ی موفق به‌روز می‌شود تا دکمه
-  // فقط وقتی فعال باشد که واقعاً تغییری مانده باشد.
   const saved = React.useRef({
     title: template.title,
     body: template.body,
@@ -92,7 +111,6 @@ function TemplateCard({
   const saveMut = useMutation({
     mutationFn: () =>
       updateSmsTemplate(template.id, {
-        // فیلدی که عوض نشده فرستاده نمی‌شود — «عوض نکن»، نه «صفر کن».
         ...(title !== saved.current.title ? { title } : {}),
         ...(body !== saved.current.body ? { body } : {}),
         ...(isActive !== saved.current.isActive ? { isActive } : {}),
@@ -106,189 +124,189 @@ function TemplateCard({
       onSaved();
     },
     onError: (e: unknown) => {
-      // پیامِ سرور (مثلاً EMPTY_BODY) همان‌طور که هست نمایش داده می‌شود.
       const msg = e instanceof ApiException ? e.message : "خطا در ذخیره‌ی قالب";
       toast({ variant: "destructive", title: "خطا", description: msg });
     },
   });
 
-  const bodyLen = body.length;
-  const tooLong = bodyLen > SMS_LONG_THRESHOLD;
+  const { chars, parts } = getSmsParts(body.length);
   const sampleBody = renderSample(body);
 
+  const insertVariable = (varName: string) => {
+    const el = textareaRef.current;
+    const tag = `{${varName}}`;
+    if (!el) {
+      setBody((prev) => prev + " " + tag);
+      return;
+    }
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const nextBody = body.substring(0, start) + tag + body.substring(end);
+    setBody(nextBody);
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(start + tag.length, start + tag.length);
+    }, 0);
+  };
+
   return (
-    <Card className="shadow-sm">
-      <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <CardTitle className="text-base">{title || "بدون عنوان"}</CardTitle>
-            <CardDescription className="mt-1 flex flex-wrap items-center gap-1.5">
-              <span>کلید:</span>
-              <Badge variant="outline" className="font-mono text-[11px]">
-                {template.key}
-              </Badge>
-            </CardDescription>
-          </div>
-          <Badge
-            variant={isActive ? "default" : "secondary"}
-            className="shrink-0"
-          >
-            {isActive ? "فعال" : "غیرفعال"}
-          </Badge>
-        </div>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-col gap-2">
-          <Label htmlFor={`title-${template.id}`}>عنوان</Label>
+    <div className="flex flex-col gap-4 pt-2">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`title-${template.id}`} className="text-xs font-bold text-foreground">
+            عنوان قالب پیامک
+          </Label>
           <Input
             id={`title-${template.id}`}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
+            className="h-9 text-xs"
           />
         </div>
 
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Label htmlFor={`body-${template.id}`}>متن پیامک</Label>
-            <div className="flex items-center gap-3">
-              <span
-                className={`text-xs ${
-                  tooLong
-                    ? "font-medium text-destructive"
-                    : "text-muted-foreground"
-                }`}
-              >
-                {toFa(bodyLen)} کاراکتر
-                {tooLong ? " — پیامک بلند، هزینه‌ی چندبخشی دارد" : ""}
-              </span>
-              {template.defaultBody ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-6 gap-1 px-2 text-[11px]"
-                  onClick={() => setBody(template.defaultBody!)}
-                  disabled={body === template.defaultBody || saveMut.isPending}
-                  title="بازگرداندن متن به مقدار اولیه‌ی تعریف قالب"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  بازنشانی به متن اصلی
-                </Button>
-              ) : null}
+        <div className="flex flex-col gap-1.5">
+          <Label className="text-xs font-bold text-foreground">شناسه سیستمی قالب (کلید یکتا)</Label>
+          <div className="h-9 px-3 flex items-center rounded-lg border border-border bg-muted/40 font-mono text-xs text-muted-foreground" dir="ltr">
+            {template.key}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor={`body-${template.id}`} className="text-xs font-bold text-foreground">
+            متن پیامک ارسالی
+          </Label>
+
+          <div className="flex items-center gap-2">
+            <span
+              className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                parts > 2
+                  ? "bg-rose-500/10 text-rose-600 border border-rose-500/30"
+                  : "bg-muted text-muted-foreground border border-border/60"
+              }`}
+            >
+              {toFa(chars)} کاراکتر • {toFa(parts)} پیامک
+            </span>
+
+            {template.defaultBody ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-6 gap-1 px-2 text-[11px]"
-                onClick={() => setPreviewOpen(true)}
-                title="پیش‌نمایش متنِ نهایی با مقادیر نمونه — بدون ارسال واقعی"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={() => setBody(template.defaultBody!)}
+                disabled={body === template.defaultBody || saveMut.isPending}
+                title="بازگرداندن متن به مقدار اولیه‌ی سیستم"
               >
-                <Send className="h-3 w-3" />
-                ارسال آزمایشی
+                <RotateCcw className="size-3" />
+                متن پیش‌فرض
               </Button>
-            </div>
+            ) : null}
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs text-primary border-primary/30 hover:bg-primary/10"
+              onClick={() => setPreviewOpen(true)}
+            >
+              <Send className="size-3" />
+              پیش‌نمایش آزمایشی
+            </Button>
           </div>
-          <Textarea
-            id={`body-${template.id}`}
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            rows={4}
+        </div>
+
+        <Textarea
+          ref={textareaRef}
+          id={`body-${template.id}`}
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          rows={3}
+          className="text-xs leading-relaxed font-sans"
+        />
+      </div>
+
+      {/* چیپ‌های کلیک‌پذیر متغیرها */}
+      {template.vars && template.vars.length > 0 ? (
+        <div className="flex flex-col gap-1.5 p-3 rounded-xl bg-muted/30 border border-border/60">
+          <span className="text-[11px] font-bold text-muted-foreground flex items-center gap-1">
+            <Sparkles className="size-3 text-amber-500" />
+            افزودن متغیر هوشمند (با کلیک، در محل نشانگر درج می‌شود):
+          </span>
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {template.vars.map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => insertVariable(v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-background text-primary hover:bg-primary hover:text-primary-foreground border border-primary/30 text-xs font-bold transition-all shadow-2xs active:scale-95"
+                title={`درج متغیر {${v}} در متن`}
+              >
+                {VAR_LABELS[v] || `+ ${v}`}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="flex items-center justify-between border-t border-border/60 pt-3">
+        <div className="flex items-center gap-2">
+          <Switch
+            id={`active-${template.id}`}
+            checked={isActive}
+            onCheckedChange={setIsActive}
           />
+          <Label htmlFor={`active-${template.id}`} className="text-xs font-semibold cursor-pointer">
+            ارسال خودکار این پیامک فعال باشد
+          </Label>
         </div>
 
-        {/* متغیرهای مجاز — از تعریف قالبِ بک‌اند می‌آیند، اینجا hardcode نشده‌اند. */}
-        {template.vars && template.vars.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs text-muted-foreground">
-              متغیرهای مجاز — در متن با {`{نام}`} جای‌گذاری می‌شوند:
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {template.vars.map((v) => (
-                <Badge key={v} variant="secondary" className="font-mono text-[11px]">
-                  {`{${v}}`}
-                </Badge>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        <div className="flex items-center justify-between border-t pt-3">
-          <div className="flex items-center gap-2">
-            <Switch
-              id={`active-${template.id}`}
-              checked={isActive}
-              onCheckedChange={setIsActive}
-            />
-            <Label htmlFor={`active-${template.id}`} className="text-sm">
-              ارسال با این قالب فعال باشد
-            </Label>
-          </div>
-          <Button
-            size="sm"
-            onClick={() => saveMut.mutate()}
-            disabled={!dirty || saveMut.isPending}
-          >
-            {saveMut.isPending ? (
-              <LoadingState className="py-0" />
-            ) : (
-              <>
-                <Save className="h-4 w-4" />
-                ذخیره
-              </>
-            )}
-          </Button>
-        </div>
-      </CardContent>
+        <Button
+          size="sm"
+          onClick={() => saveMut.mutate()}
+          disabled={!dirty || saveMut.isPending}
+          className="h-8 gap-1.5 px-4 bg-primary text-primary-foreground font-bold text-xs"
+        >
+          {saveMut.isPending ? (
+            <LoadingState className="py-0" />
+          ) : (
+            <>
+              <Save className="size-3.5" />
+              ذخیره تغییرات
+            </>
+          )}
+        </Button>
+      </div>
 
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>پیش‌نمایش قالب «{title}»</DialogTitle>
-            <DialogDescription>
-              متنِ نهایی با مقادیر نمونه — هیچ پیامکی ارسال نمی‌شود.
+            <DialogTitle className="text-sm font-bold">پیش‌نمایش زنده پیامک «{title}»</DialogTitle>
+            <DialogDescription className="text-xs">
+              نمونه واقعی پیامکی که به گوشی مشتری ارسال خواهد شد (شبیه‌سازی متغیرها).
             </DialogDescription>
           </DialogHeader>
 
-          <div className="rounded-2xl rounded-ss-sm bg-primary/10 p-4 text-sm leading-relaxed">
+          <div className="rounded-2xl rounded-ss-sm bg-primary/10 border border-primary/20 p-4 text-xs leading-relaxed text-foreground font-sans">
             {sampleBody}
           </div>
 
-          {template.vars && template.vars.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-xs text-muted-foreground">
-                مقادیرِ نمونه‌ی متغیرها:
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {template.vars.map((v) => (
-                  <Badge
-                    key={v}
-                    variant="secondary"
-                    className="gap-1.5 font-mono text-[11px]"
-                  >
-                    {`{${v}}`}
-                    <span className="font-sans font-normal text-muted-foreground">
-                      ← {SAMPLE_VALUES[v] ?? "—"}
-                    </span>
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {sampleBody.includes("{") ? (
-            <p className="text-xs text-amber-700 dark:text-amber-400">
-              متغیرهایی که مقدارِ نمونه ندارند، دست‌نخورده نشان داده شده‌اند.
-            </p>
-          ) : null}
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/40">
+            <span>تعداد پیامک تخمینی:</span>
+            <span className="font-bold text-foreground font-mono">
+              {toFa(getSmsParts(sampleBody.length).chars)} کاراکتر • {toFa(getSmsParts(sampleBody.length).parts)} پیامک
+            </span>
+          </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPreviewOpen(false)}>
+            <Button variant="outline" size="sm" onClick={() => setPreviewOpen(false)} className="text-xs">
               بستن
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Card>
+    </div>
   );
 }
 
@@ -316,11 +334,11 @@ export function SmsTemplatesPanel({ embedded }: { embedded?: boolean } = {}) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       <PageHeader
         compact={embedded}
-        title="قالب‌های پیامک"
-        description="متنِ پیامک‌هایی که برای مشتری فرستاده می‌شود — کلید هر قالب ثابت است"
+        title="قالب‌های پیامک اطلاع‌رسانی"
+        description="متن پیامک‌های خودکار ارسالی به مشتریان و پیمانکاران در وضعیت‌های مختلف کارگاه"
         icon={MessageSquareText}
       />
 
@@ -332,15 +350,45 @@ export function SmsTemplatesPanel({ embedded }: { embedded?: boolean } = {}) {
           onRetry={() => q.refetch()}
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {q.data?.map((t) => (
-            <TemplateCard
-              key={t.id}
-              template={t}
-              onSaved={() => qc.invalidateQueries({ queryKey: ["sms-templates"] })}
-            />
-          ))}
-        </div>
+        <Card className="border-border/80 shadow-xs overflow-hidden">
+          <Accordion type="single" collapsible defaultValue={q.data?.[0]?.id} className="w-full">
+            {q.data?.map((t) => {
+              const { chars, parts } = getSmsParts(t.body.length);
+              return (
+                <AccordionItem key={t.id} value={t.id} className="px-4 border-b border-border/70 last:border-b-0">
+                  <AccordionTrigger className="hover:no-underline py-3.5">
+                    <div className="flex items-center justify-between w-full pl-3 gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-bold text-xs text-foreground text-right">{t.title || "بدون عنوان"}</span>
+                        <Badge
+                          variant={t.isActive ? "default" : "secondary"}
+                          className="text-[10px] h-4.5 px-1.5"
+                        >
+                          {t.isActive ? "فعال" : "غیرفعال"}
+                        </Badge>
+                      </div>
+
+                      <div className="flex items-center gap-2 mr-auto font-mono text-[11px] text-muted-foreground">
+                        <span className="hidden sm:inline bg-muted px-2 py-0.5 rounded-md text-[10px]">
+                          {toFa(chars)} کاراکتر • {toFa(parts)} پیامک
+                        </span>
+                        <span className="hidden md:inline text-[10px]" dir="ltr">
+                          {t.key}
+                        </span>
+                      </div>
+                    </div>
+                  </AccordionTrigger>
+                  <AccordionContent className="pb-4">
+                    <TemplateEditor
+                      template={t}
+                      onSaved={() => qc.invalidateQueries({ queryKey: ["sms-templates"] })}
+                    />
+                  </AccordionContent>
+                </AccordionItem>
+              );
+            })}
+          </Accordion>
+        </Card>
       )}
     </div>
   );

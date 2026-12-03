@@ -18,6 +18,7 @@ describe('ReservationService', () => {
     workTaskItem: { groupBy: jest.fn(), findMany: jest.fn() },
     quotationLine: { groupBy: jest.fn(), findMany: jest.fn() },
     onlineOrderLine: { groupBy: jest.fn(), findMany: jest.fn() },
+    productionMaterialIssue: { findMany: jest.fn().mockResolvedValue([]) },
   };
 
   beforeEach(async () => {
@@ -25,6 +26,7 @@ describe('ReservationService', () => {
     prisma.workTaskItem.groupBy.mockResolvedValue([]);
     prisma.quotationLine.groupBy.mockResolvedValue([]);
     prisma.onlineOrderLine.groupBy.mockResolvedValue([]);
+    prisma.productionMaterialIssue.findMany.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [

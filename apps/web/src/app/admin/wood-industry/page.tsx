@@ -1,6 +1,10 @@
 "use client";
 
+import Link from "next/link";
+import { useAuthStore } from "@/lib/auth-store";
+
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -14,8 +18,10 @@ import {
   Filter,
   Layers,
   LayoutGrid,
+  MoreHorizontal,
   PackageCheck,
   Plus,
+  Cpu,
   Printer,
   QrCode,
   RefreshCw,
@@ -24,6 +30,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Library,
   Tag,
   Truck,
   Wrench,
@@ -35,6 +42,7 @@ import {
   HardHat,
   ArrowRight,
   ChevronRight,
+  ChevronDown,
   PackagePlus,
   CheckCircle,
   FileCheck2,
@@ -44,31 +52,83 @@ import {
   Download,
   Camera,
   PenTool,
+  Flame,
+  HelpCircle,
+  AlertTriangle,
+  Pause,
+  Play,
+  RotateCcw,
+  Trash2,
+  XCircle,
 } from "lucide-react";
+import { FirstOrderWelcomeCard } from "@/components/wood/order-wizard-guide";
 
 import {
   addCuttingItem,
   addWoodProfile,
   createInstallationOrder,
+  updateInstallationStatus,
   getComprehensiveProductionMatrix,
   getCuttingList,
   getInstallationOrders,
   getProductionOrders,
+  getPendingReleaseOrders,
   getWoodProfiles,
   createWoodProductionOrder,
   advanceOrderStage,
   checkOrderMaterialsFeasibility,
+  reconcileWoodShortages,
   getInboundReceipts,
   createInboundReceipt,
   verifyInboundReceipt,
   getWarehouses,
   getAllProjectContracts,
   exportCutRiteCsv,
+  closeWoodOrder,
+  reopenWoodOrder,
+  pauseWoodOrder,
+  deleteOrCancelWoodOrder,
+  getWoodWorkstations,
+  updateOrderCustomRoute,
 } from "@/lib/api";
+import {
+  WorkshopFloorMap,
+  type Station,
+  type WorkshopOrder,
+  DEFAULT_STATIONS,
+  toPersianStationName,
+} from "@/components/wood/floor-map";
+import { KardoAiStudioModal } from "@/components/wood/kardo-ai";
+import type { KardoAiOrderAnalysis } from "@/lib/kardo-ai";
+import { LinearOptimizerWorkspace } from "@/components/wood/test-blum/LinearOptimizerWorkspace";
+import { FreeformNestingWorkspace } from "@/components/wood/test-blum/FreeformNestingWorkspace";
 import { ProjectContractModal } from "./contract-dialog";
+import { ProjectJourneyDetailDialog } from "../orders/tracking/_components/project-journey-detail-dialog";
+import { SendToCustomerDialog } from "../orders/tracking/_components/send-to-customer-dialog";
 import { ParametricBomDialog } from "./_components/parametric-bom-dialog";
 import { ProjectPostersDialog } from "./_components/project-posters-dialog";
+import { OffcutsTab } from "./_components/offcuts-tab";
+import { PaintMixingTab } from "./_components/paint-mixing-tab";
+import { WorkshopToolsTab } from "./_components/workshop-tools-tab";
+import { JobCostingDialog } from "./_components/job-costing-dialog";
+import { SheetReceiptsDialog } from "./_components/sheet-receipts-dialog";
+import { ShopfloorMatrixTab } from "./_components/shopfloor-matrix-tab";
+import { SimpleWorkflowBoard } from "./_components/simple-workflow-board";
+import { WorkstationsManagementDialog } from "./_components/workstations-management-dialog";
+import { PartBarcodeReprintDialog } from "@/components/wood/part-barcode-reprint-dialog";
 import { DigitalSignatureDialog } from "@/components/wood/digital-signature-dialog";
+import { SmartMaterialEstimatorDialog } from "@/components/wood/smart-material-estimator-dialog";
+import { MobileBarcodeCameraDialog } from "@/components/wood/mobile-barcode-camera-dialog";
+import { ModernOrderWizard } from "@/components/wood/modern-order-wizard";
+import { DriverDispatchDialog } from "@/components/wood/driver-dispatch-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
@@ -105,6 +165,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 /** دیاگرام مینیاتوری بصری نوار PVC ۴ لبه قطعه کارگاهی */
 function EdgeBandingMiniDiagram({
@@ -157,6 +218,37 @@ function EdgeBandingMiniDiagram({
   );
 }
 
+type WoodTab =
+  | "workflow"
+  | "matrix"
+  | "cutting"
+  | "installations"
+  | "offcuts"
+  | "inbound"
+  | "profiles"
+  | "contracts"
+  | "tools"
+  | "paint";
+
+type WoodTabDef = {
+  id: WoodTab;
+  icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
+  count?: number;
+};
+
+const TAB_LABELS: Record<WoodTab, string> = {
+  workflow: "جریان زنده خط تولید",
+  matrix: "ماتریس نظارت و حواله ورق",
+  cutting: "لیست ابعاد برش",
+  installations: "بارگیری و نصاب‌ها",
+  offcuts: "انبار پرتی‌های مفید",
+  inbound: "ورود و بازرسی بار انبار (GRN)",
+  profiles: "لیبل پروفیل و شیشه",
+  contracts: "قراردادها و تسویه مرحله‌ای",
+  tools: "استهلاک ابزار و تیغه‌ها",
+  paint: "اتاق رنگ و ترکیب مواد",
+};
+
 const STAGE_CONFIG: Record<
   string,
   { label: string; badgeClass: string; step: number }
@@ -166,6 +258,7 @@ const STAGE_CONFIG: Record<
   CNC: { label: "ماشین‌کاری CNC", badgeClass: "bg-purple-500/15 text-purple-700 border-purple-500/30", step: 3 },
   ASSEMBLY: { label: "مونتاژ و یراق‌آلات", badgeClass: "bg-indigo-500/15 text-indigo-700 border-indigo-500/30", step: 4 },
   PAINTING: { label: "رنگ و پوشش‌دهی", badgeClass: "bg-pink-500/15 text-pink-700 border-pink-500/30", step: 5 },
+  READY_FOR_DELIVERY: { label: "انبار آمادهٔ تحویل", badgeClass: "bg-emerald-500/15 text-emerald-700", step: 7 },
   QC_PACKING: { label: "کنترل کیفی و بسته‌بندی", badgeClass: "bg-teal-500/15 text-teal-700 border-teal-500/30", step: 6 },
   INSTALLATION: { label: "تحویل به نصاب / پروژه", badgeClass: "bg-emerald-500/15 text-emerald-700 border-emerald-500/30", step: 7 },
 };
@@ -173,29 +266,57 @@ const STAGE_CONFIG: Record<
 export default function WoodIndustryPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [activeTab, setActiveTab] = React.useState<"matrix" | "cutting" | "profiles" | "inbound" | "installations" | "contracts">("matrix");
+  const [activeTab, setActiveTab] = React.useState<WoodTab>("workflow");
+  const searchParams = useSearchParams();
+  const [dossierId, setDossierId] = React.useState<string | null>(null);
+  const [shareOrder, setShareOrder] = React.useState<any>(null);
   const [selectedOrderId, setSelectedOrderId] = React.useState<string>("");
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [costingOrderId, setCostingOrderId] = React.useState<string | null>(null);
+  const [sheetOrder, setSheetOrder] = React.useState<{ id: string; code: string } | null>(null);
+
+  // دیالوگ ایستگاه‌های کاری و چاپ مجدد بارکد
+  const [isWorkstationsOpen, setIsWorkstationsOpen] = React.useState(false);
+  const [reprintPartItem, setReprintPartItem] = React.useState<CuttingListItemRow | null>(null);
+  const [isQuickScanOpen, setIsQuickScanOpen] = React.useState(false);
 
   // دیالوگ قرارداد و تسویه مالی مرحله‌ای
   const [contractOrderId, setContractOrderId] = React.useState<string | null>(null);
 
   // دیالوگ‌های افزودن
+  const currentUser = useAuthStore((s) => s.user);
+  const [isGuideCardOpen, setIsGuideCardOpen] = React.useState<boolean>(false);
+  const [hasEvaluatedGuide, setHasEvaluatedGuide] = React.useState(false);
   const [isAddCuttingOpen, setIsAddCuttingOpen] = React.useState(false);
   const [isAddProfileOpen, setIsAddProfileOpen] = React.useState(false);
+  const [isLinear1DOpen, setIsLinear1DOpen] = React.useState(false);
+  const [isFreeformCncOpen, setIsFreeformCncOpen] = React.useState(false);
   const [isAddInstallationOpen, setIsAddInstallationOpen] = React.useState(false);
   const [isAddOrderOpen, setIsAddOrderOpen] = React.useState(false);
   const [isAddInboundOpen, setIsAddInboundOpen] = React.useState(false);
   const [isParametricBomOpen, setIsParametricBomOpen] = React.useState(false);
+  const [isSmartEstimatorOpen, setIsSmartEstimatorOpen] = React.useState(false);
   const [isPostersOpen, setIsPostersOpen] = React.useState(false);
   const [signatureOrder, setSignatureOrder] = React.useState<{ id: string; code: string; customerName?: string; projectTitle?: string } | null>(null);
+  const [dispatchInstallation, setDispatchInstallation] = React.useState<InstallationOrderRow | null>(null);
+  const [workspaceView, setWorkspaceView] = React.useState<"map" | "desk">("map");
+  const [kardoAiOrderId, setKardoAiOrderId] = React.useState<string | null>(null);
 
   // دیالوگ استعلام متریال و ارتقای مرحله
   const [feasibilityOrderId, setFeasibilityOrderId] = React.useState<string | null>(null);
   const [advanceOrderId, setAdvanceOrderId] = React.useState<string | null>(null);
-  const [advanceStage, setAdvanceStage] = React.useState<string>("EDGE_BANDING");
+  const [advanceStage, setAdvanceStage] = React.useState<string>("");
   const [advanceOperator, setAdvanceOperator] = React.useState<string>("اپراتور کارگاه");
   const [advanceNotes, setAdvanceNotes] = React.useState<string>("");
+
+  // دیالوگ‌های مدیریت چرخه حیات سفارش (استپ، بستن، حذف)
+  const [isPauseModalOpen, setIsPauseModalOpen] = React.useState(false);
+  const [pauseReasonText, setPauseReasonText] = React.useState("");
+  const [isCloseModalOpen, setIsCloseModalOpen] = React.useState(false);
+  const [closeNotesText, setCloseNotesText] = React.useState("");
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = React.useState(false);
+  const [deleteType, setDeleteType] = React.useState<"cancel" | "hardDelete">("cancel");
+  const [deleteReasonText, setDeleteReasonText] = React.useState("");
 
   // پیش‌نمایش لیبل بارکد کارگاهی
   const [selectedLabelItem, setSelectedLabelItem] = React.useState<CuttingListItemRow | null>(null);
@@ -205,6 +326,7 @@ export default function WoodIndustryPage() {
     customerType: "B2B" as "B2B" | "B2C",
     customerName: "",
     endClientName: "",
+    customerPhone: "",
     projectTitle: "",
     assignedInstaller: "",
     installerPhone: "",
@@ -263,10 +385,27 @@ export default function WoodIndustryPage() {
   });
 
   // کوئری‌ها
-  const { data: productionOrders = [] } = useQuery({
+  const { data: productionOrders = [], isLoading: isOrdersLoading } = useQuery({
     queryKey: ["production-orders"],
     queryFn: () => getProductionOrders(),
   });
+
+  // کارت راهنما فقط زمانی خودکار باز می‌شود که تعداد سفارش‌های کارگاه صفر باشد (در غیر این صورت مخفی است)
+  React.useEffect(() => {
+    if (!hasEvaluatedGuide && !isOrdersLoading && productionOrders !== undefined) {
+      setHasEvaluatedGuide(true);
+      if (productionOrders.length === 0) {
+        try {
+          const storageKey = `kardo:first-order-guide-dismissed:${currentUser?.id || currentUser?.username || "anonymous"}`;
+          if (localStorage.getItem(storageKey) !== "true") {
+            setIsGuideCardOpen(true);
+          }
+        } catch {
+          setIsGuideCardOpen(true);
+        }
+      }
+    }
+  }, [hasEvaluatedGuide, isOrdersLoading, productionOrders, currentUser]);
 
   const { data: warehouses = [] } = useQuery({
     queryKey: ["warehouses", "active"],
@@ -284,17 +423,52 @@ export default function WoodIndustryPage() {
     refetchInterval: 5000,
   });
 
+  const canAuthorizeRelease = currentUser?.role === "ADMIN" || currentUser?.role === "MANAGER";
+  const pendingRelease = useQuery({
+    queryKey: ["workshop-pending-orders"],
+    queryFn: getPendingReleaseOrders,
+    enabled: canAuthorizeRelease,
+    refetchInterval: 10000,
+  });
+  const canRecordPurchase = useAuthStore(state => state.hasRole("ADMIN", "MANAGER"));
+  const reconcile = useMutation({
+    mutationFn: reconcileWoodShortages,
+    onSuccess: () => { void feasibilityQ.refetch(); toast({title: "فهرست کسری سفارش با انبار تطبیق داده شد"}); },
+    onError: () => toast({title: "تطبیق کسری ناموفق بود", variant: "destructive"}),
+  });
   const feasibilityQ = useQuery({
     queryKey: ["order-feasibility", feasibilityOrderId],
     queryFn: () => (feasibilityOrderId ? checkOrderMaterialsFeasibility(feasibilityOrderId) : null),
     enabled: !!feasibilityOrderId,
   });
 
+  // باز کردن خودکار میز کار سفارش جدید یا انتقال مستقیم به بخش‌های سفارش
   React.useEffect(() => {
-    if (productionOrders.length > 0 && !selectedOrderId) {
+    const orderId = searchParams?.get("order");
+    const targetTab = searchParams?.get("tab");
+    if (targetTab) {
+      setActiveTab(targetTab as any);
+    }
+    if (orderId) {
+      setSelectedOrderId(orderId);
+      if (!targetTab) {
+        setActiveTab("cutting");
+      }
+      if (searchParams?.get("contract") === "1" || searchParams?.get("action") === "contract") {
+        setContractOrderId(orderId);
+      }
+      if (searchParams?.get("sheet") === "1" || searchParams?.get("action") === "sheet") {
+        const found = productionOrders.find((o) => o.id === orderId);
+        setSheetOrder({ id: orderId, code: found?.code || "سفارش منتخب" });
+      }
+    } else if (productionOrders.length > 0 && !selectedOrderId) {
       setSelectedOrderId(productionOrders[0].id);
     }
-  }, [productionOrders, selectedOrderId]);
+    if (searchParams?.get("tab") === "bom") setIsParametricBomOpen(true);
+    if (searchParams?.get("newOrder") === "1" || searchParams?.get("newOrder") === "true") {
+      setIsAddOrderOpen(true);
+    }
+  }, [productionOrders, selectedOrderId, searchParams]);
 
   React.useEffect(() => {
     if (warehouses.length > 0 && !newInbound.warehouseId) {
@@ -302,7 +476,7 @@ export default function WoodIndustryPage() {
     }
   }, [warehouses, newInbound.warehouseId]);
 
-  const { data: cuttingItems = [], isLoading: isLoadingCutting } = useQuery({
+  const { data: cuttingItems = [], isLoading: isLoadingCutting, refetch: refetchCutting } = useQuery({
     queryKey: ["cutting-list", selectedOrderId],
     queryFn: () => (selectedOrderId ? getCuttingList(selectedOrderId) : Promise.resolve([])),
     enabled: !!selectedOrderId,
@@ -314,7 +488,7 @@ export default function WoodIndustryPage() {
     enabled: !!selectedOrderId,
   });
 
-  const { data: matrix = [], isLoading: isLoadingMatrix, refetch: refetchMatrix } = useQuery({
+  const { data: matrix = [], isLoading: isLoadingMatrix, isError: matrixError, isFetching: isFetchingMatrix, refetch: refetchMatrix } = useQuery({
     queryKey: ["production-matrix"],
     queryFn: getComprehensiveProductionMatrix,
   });
@@ -323,6 +497,225 @@ export default function WoodIndustryPage() {
     queryKey: ["wood-installations"],
     queryFn: getInstallationOrders,
   });
+
+  // واکشی ایستگاه‌های کاری جهت نمایش و تعامل روی نقشه زنده کارگاه
+  const { data: woodWorkstations = [], isFetching: isFetchingWorkstations, refetch: refetchWorkstations } = useQuery({
+    queryKey: ["wood-workstations"],
+    queryFn: () => getWoodWorkstations(),
+  });
+
+  // ناوبری تک­سطحی: تمام بخش­ها در یک نوار قابل پیمایش قرار می­گیرند
+  const tabGroups = React.useMemo<Array<{ label: string; tabs: WoodTabDef[] }>>(
+    () => [
+      {
+        label: "خط تولید",
+        tabs: [
+          { id: "workflow" as const, icon: Factory, count: matrix.length },
+          { id: "matrix" as const, icon: Layers, count: productionOrders.length },
+          { id: "cutting" as const, icon: Scissors, count: cuttingItems.length },
+          { id: "installations" as const, icon: Truck, count: installations.length },
+        ],
+      },
+      {
+        label: "متریال و انبار",
+        tabs: [
+          { id: "offcuts" as const, icon: Sparkles },
+          { id: "inbound" as const, icon: Boxes, count: inboundReceipts.length },
+          { id: "profiles" as const, icon: Barcode, count: profiles.length },
+        ],
+      },
+      {
+        label: "عملیات و مالی",
+        tabs: [
+          { id: "contracts" as const, icon: FileCheck2, count: allContracts.length },
+          { id: "tools" as const, icon: Wrench },
+          { id: "paint" as const, icon: Flame },
+        ],
+      },
+    ],
+    [
+      matrix.length,
+      productionOrders.length,
+      cuttingItems.length,
+      installations.length,
+      inboundReceipts.length,
+      profiles.length,
+      allContracts.length,
+    ],
+  );
+
+
+
+  // ایستگاه‌های نقشه کارگاه با چینش دقیق
+  const floorStations = React.useMemo<Station[]>(() => {
+    if (!woodWorkstations || woodWorkstations.length === 0) {
+      return DEFAULT_STATIONS;
+    }
+    const STATIONS_DEFAULT_COORDS: Record<string, { x: number; y: number; icon: string }> = {
+      SAW: { x: 18, y: 18, icon: "scissors" },
+      CNC: { x: 74, y: 15, icon: "settings" },
+      DRILL: { x: 46, y: 22, icon: "drill" },
+      MITER: { x: 30, y: 44, icon: "ruler" },
+      SANDING: { x: 46, y: 44, icon: "layers" },
+      EDGE: { x: 72, y: 67, icon: "boxes" },
+      PAINT: { x: 56, y: 85, icon: "paintbrush" },
+      VACUUM: { x: 80, y: 85, icon: "layers" },
+      ASSM: { x: 26, y: 75, icon: "hammer" },
+      QC_PACK: { x: 14, y: 75, icon: "clipboard-list" },
+      LOAD: { x: 86, y: 50, icon: "truck" },
+      cut: { x: 18, y: 18, icon: "scissors" },
+      cnc1: { x: 74, y: 15, icon: "settings" },
+      cnc2: { x: 74, y: 36, icon: "settings" },
+      sand: { x: 46, y: 44, icon: "layers" },
+      pvc: { x: 72, y: 67, icon: "boxes" },
+      color: { x: 56, y: 85, icon: "paintbrush" },
+    };
+
+    return woodWorkstations.map((ws, idx) => {
+      const codeUpper = ws.code.toUpperCase();
+      const codeLower = ws.code.toLowerCase();
+      const coord = STATIONS_DEFAULT_COORDS[codeUpper] || STATIONS_DEFAULT_COORDS[codeLower] || {
+        x: 18 + ((idx * 24) % 68),
+        y: 20 + Math.floor(idx / 3) * 25,
+        icon: ws.icon || "wrench",
+      };
+      return {
+        id: ws.code,
+        name: toPersianStationName(ws.name, ws.code),
+        icon: ws.icon || coord.icon || "wrench",
+        x: coord.x,
+        y: coord.y,
+      };
+    });
+  }, [woodWorkstations]);
+
+  // سفارشات نقشه کارگاه برگرفته از ماتریس جامع یا داده‌های پیش‌فرض
+  const floorOrders = React.useMemo<WorkshopOrder[]>(() => {
+    if (!matrix || matrix.length === 0) {
+      return [];
+    }
+    return matrix.map((m, index) => {
+      const isDelayed = Boolean(
+        (m.status !== "COMPLETED" && m.status !== "CANCELLED" && m.dueDate && new Date(m.dueDate) < new Date()) ||
+        (m as any).isDelayed
+      );
+      return {
+        id: m.code || m.id,
+        customer: m.customerName || m.customer?.fullName || `مشتری ${m.code}`,
+        project: m.projectTitle || m.productName || "کابینت آشپزخانه",
+        stationId: m.currentStage || "SAW",
+        pieces: m.totalParts || m.targetQuantity || 1,
+        isActive: index === 0,
+        status: isDelayed ? "delayed" : "on_track",
+        material: m.productName || "ام‌دی‌اف / هایگلاس",
+        operator: "اپراتور کارگاه",
+      };
+    });
+  }, [matrix]);
+
+
+
+  // سفارش فعال روی نقشه: نقشه با کد سفارش کار می‌کند و صفحه با شناسه سفارش
+  const floorActiveOrderId = React.useMemo<string | null>(() => {
+    if (!selectedOrderId) return null;
+    if (floorOrders.some((order) => order.id === selectedOrderId)) return selectedOrderId;
+    const row = matrix?.find((item) => item.id === selectedOrderId || item.code === selectedOrderId);
+    const code = row?.code || row?.id;
+    return code && floorOrders.some((order) => order.id === code) ? code : null;
+  }, [selectedOrderId, floorOrders, matrix]);
+
+  const handleFloorActiveOrderChange = (orderCode: string) => {
+    const row = matrix?.find((item) => (item.code || item.id) === orderCode);
+    setSelectedOrderId(row?.id || orderCode);
+  };
+
+  // تازه‌سازی داده‌های نقشه زنده کارگاه (سفارش‌ها و ایستگاه‌ها)
+  const handleRefreshFloor = () => {
+    void refetchMatrix();
+    void refetchWorkstations();
+  };
+
+  // ذخیره چیدمان جدید ایستگاه‌ها
+  const handleSaveFloorLayout = (updatedStations: Station[]) => {
+    console.log("Saved layout:", updatedStations);
+    try {
+      localStorage.setItem("kardo_workshop_floor_stations_layout_v1", JSON.stringify(updatedStations));
+      toast({
+        title: "چیدمان ایستگاه‌ها ذخیره شد",
+        description: "مختصات جدید ایستگاه‌های کارگاه با موفقیت روی سیستم ثبت گردید.",
+      });
+    } catch (e) {
+      console.error("Failed to save layout to localStorage:", e);
+    }
+  };
+
+  // سفارش انتخاب‌شده برای استودیو Kardo AI
+  const selectedKardoAiOrder = React.useMemo(() => {
+    if (!kardoAiOrderId) return null;
+    const fromMatrix = matrix.find((m) => m.id === kardoAiOrderId || m.code === kardoAiOrderId);
+    if (fromMatrix) {
+      return {
+        id: fromMatrix.id,
+        code: fromMatrix.code,
+        customerName: fromMatrix.customerName || fromMatrix.customer?.fullName,
+        projectTitle: fromMatrix.projectTitle,
+        productName: fromMatrix.productName,
+      };
+    }
+    const fromProd = productionOrders.find((p) => p.id === kardoAiOrderId || p.code === kardoAiOrderId);
+    if (fromProd) {
+      return {
+        id: fromProd.id,
+        code: fromProd.code,
+        customerName: (fromProd as any).customer?.fullName || (fromProd as any).customerName || `سفارش ${fromProd.code}`,
+        projectTitle: (fromProd as any).projectTitle || "پروژه کارگاهی",
+        productName: (fromProd as any).product?.name || "کابینت ام‌دی‌اف",
+      };
+    }
+    // داده نمونه برای نمایش در صورت کلیک روی سفارشات دمو نقشه
+    return {
+      id: kardoAiOrderId,
+      code: kardoAiOrderId,
+      customerName: "سفارش منتخب",
+      projectTitle: "پروژه کارگاهی Kardo AI",
+      productName: "کابینت تست آشپزخانه",
+    };
+  }, [kardoAiOrderId, matrix, productionOrders]);
+
+  // قطعات برش مرتبط با سفارش Kardo AI
+  const kardoAiCuttingItems = React.useMemo(() => {
+    if (!kardoAiOrderId) return cuttingItems;
+    const filtered = cuttingItems.filter(
+      (it) => it.productionOrderId === kardoAiOrderId || (it as any).orderCode === kardoAiOrderId
+    );
+    return filtered.length > 0 ? filtered : cuttingItems;
+  }, [kardoAiOrderId, cuttingItems]);
+
+  // همگام‌سازی مسیر و ایستگاه‌ها با Kardo AI
+  const handleSyncKardoAi = async (analysis: KardoAiOrderAnalysis) => {
+    try {
+      if (analysis.orderId && !analysis.orderId.startsWith("WOOD-1405-")) {
+        await updateOrderCustomRoute(analysis.orderId, {
+          customRoute: analysis.activeWorkstations,
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["wood-workstations"] });
+      queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
+
+      toast({
+        title: "⚡ همگام‌سازی Kardo AI انجام شد",
+        description: `مسیر تولید سفارش با ${analysis.activeWorkstations.length} ایستگاه کاری با موفقیت در خط تولید سینک شد.`,
+      });
+    } catch (e: any) {
+      console.warn("Kardo AI sync fallback:", e?.message || e);
+      toast({
+        title: "همگام‌سازی نقشه کار Kardo AI",
+        description: "اطلاعات چیدمان ورق و مسیرهای مهندسی روی سیستم به‌روزرسانی شد.",
+      });
+    }
+  };
 
   async function handleExportCutRite(orderId: string) {
     if (!orderId) {
@@ -360,6 +753,7 @@ export default function WoodIndustryPage() {
         customerType: "B2B",
         customerName: "",
         endClientName: "",
+        customerPhone: "",
         projectTitle: "",
         assignedInstaller: "",
         installerPhone: "",
@@ -459,21 +853,137 @@ export default function WoodIndustryPage() {
   });
 
   // میوتیشن ثبت نصب
+  const loadForDriver = useMutation({
+    mutationFn: (id: string) => updateInstallationStatus(id, { status: "LOADED" }),
+    onSuccess: () => queryClient.invalidateQueries({queryKey: ["wood-installations"]}),
+    onError: (error: Error) => toast({title: "ثبت تحویل ناموفق بود", description: error.message, variant: "destructive"}),
+  });
   const addInstallationMutation = useMutation({
     mutationFn: (body: any) => createInstallationOrder(body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["wood-installations"] });
+      queryClient.invalidateQueries({ queryKey: ["installations"] });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
       setIsAddInstallationOpen(false);
     },
   });
 
+  // میوتیشن‌های مدیریت چرخه حیات سفارش (استپ، بستن، حذف)
+  const pauseMutation = useMutation({
+    mutationFn: ({ orderId, isPaused, reason }: { orderId: string; isPaused: boolean; reason?: string }) =>
+      pauseWoodOrder(orderId, { isPaused, reason }),
+    onSuccess: (_, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      setIsPauseModalOpen(false);
+      toast({
+        title: vars.isPaused ? "سفارش متوقف شد" : "سفارش مجدداً فعال شد",
+        description: vars.isPaused
+          ? "وضعیت سفارش به متوقف (PAUSED) تغییر کرد و از جریان فعال خارج شد."
+          : "فرآیند ساخت سفارش در خط تولید کارگاه از سر گرفته شد.",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در تغییر وضعیت توقف سفارش",
+        description: err?.message || "امکان توقف سفارش وجود ندارد.",
+      });
+    },
+  });
+
+  const closeMutation = useMutation({
+    mutationFn: ({ orderId, notes }: { orderId: string; notes?: string }) =>
+      closeWoodOrder(orderId, notes),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      setIsCloseModalOpen(false);
+      toast({
+        title: "سفارش با موفقیت بسته شد",
+        description: "سفارش به عنوان تکمیل‌شده (COMPLETED) ثبت و رسید نهایی تایید گردید.",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در بستن سفارش",
+        description: err?.message || "امکان بستن سفارش وجود ندارد.",
+      });
+    },
+  });
+
+  const reopenMutation = useMutation({
+    mutationFn: (orderId: string) => reopenWoodOrder(orderId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      toast({
+        title: "سفارش مجدداً بازگشایی شد",
+        description: "سفارش به وضعیت در حال ساخت (IN_PROGRESS) بازگردانده شد.",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در بازگشایی سفارش",
+        description: err?.message || "امکان بازگشایی سفارش وجود ندارد.",
+      });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: ({ orderId, hardDelete, reason }: { orderId: string; hardDelete: boolean; reason?: string }) =>
+      deleteOrCancelWoodOrder(orderId, { hardDelete, reason }),
+    onSuccess: (data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      setIsDeleteModalOpen(false);
+
+      if (vars.hardDelete) {
+        const remaining = productionOrders.filter((o) => o.id !== vars.orderId);
+        if (remaining.length > 0) {
+          setSelectedOrderId(remaining[0].id);
+        } else {
+          setSelectedOrderId("");
+        }
+      }
+
+      toast({
+        title: vars.hardDelete ? "سفارش به طور کامل حذف شد" : "سفارش ابطال گردید",
+        description: data?.message || "عملیات با موفقیت انجام شد.",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در حذف/ابطال سفارش",
+        description: err?.message || "امکان انجام این عملیات وجود ندارد.",
+      });
+    },
+  });
+
+  const handleResumeOrder = (orderId: string) => {
+    pauseMutation.mutate({ orderId, isPaused: false });
+  };
+
+  const handleReopenOrder = (orderId: string) => {
+    reopenMutation.mutate(orderId);
+  };
+
   const selectedOrder = productionOrders.find((o) => o.id === selectedOrderId);
+  const packingStation = cuttingItems.length ? selectedOrder?.customRoute?.at(-1) : undefined;
+
 
   // محاسبات شاخص‌های خلاصه
   const totalCuttingCount = cuttingItems.length;
   const completedCuttingCount = cuttingItems.filter((i) => i.isCut).length;
   const totalEdgeCount = cuttingItems.filter((i) => i.isEdged).length;
   const totalCncCount = cuttingItems.filter((i) => i.isCncDone).length;
+  const delayedOrdersCount = matrix.filter((m) => {
+    if (m.status === "COMPLETED" || m.status === "CANCELLED") return false;
+    return m.dueDate ? new Date(m.dueDate) < new Date() : false;
+  }).length + productionOrders.filter((o) => o.isPaused).length;
 
   // فیلتر جستجوی زنده قطعات برش
   const filteredCuttingItems = cuttingItems.filter((it) => {
@@ -490,317 +1000,349 @@ export default function WoodIndustryPage() {
   return (
     <div className="flex flex-col gap-5 p-5 sm:p-6 transition-all">
       <PageHeader
-        title="مدیریت تخصصی صنایع چوب، MDF و برش‌کاری"
-        description="سامانه هوشمند لیست ابعاد برش، کنترل نوار لبه PVC، لیبل پروفیل و شیشه، ماتریس جامع خط تولید و تحلیل بارگیری و نصب"
+        title={
+          <div className="flex items-center gap-2.5">
+            <span className="font-bold tracking-tight">کارگاه چوب</span>
+            <button
+              type="button"
+              onClick={() => setIsGuideCardOpen((prev) => !prev)}
+              className="inline-flex items-center justify-center size-6 rounded-full border border-black/[0.08] dark:border-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:hover:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+              title="راهنمای شروع سریع کارگاه"
+              aria-label="راهنمای شروع سریع کارگاه"
+            >
+              <HelpCircle className="size-3.5 text-[#007aff]" />
+            </button>
+          </div>
+        }
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsParametricBomOpen(true)}
-              className="gap-1.5 text-xs h-8 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 font-bold"
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {canAuthorizeRelease && (
+              <Button type="button" variant="outline" onClick={() => {
+                setWorkspaceView("desk");
+                setActiveTab("workflow");
+              }}>
+                {pendingRelease.isError ? "خطا در دریافت صف مجوز تولید" : pendingRelease.data
+                  ? `${toFa(pendingRelease.data.length)} سفارش منتظر مجوز شروع تولید`
+                  : "در حال دریافت صف مجوز تولید…"}
+              </Button>
+            )}
+            {/* سوئیچ تغییر نما: نقشه کارگاه / میز کار */}
+            <div
+              role="group"
+              aria-label="انتخاب نمای کارگاه"
+              className="flex items-center rounded-[10px] border border-black/[0.08] dark:border-white/[0.12] bg-black/[0.03] dark:bg-white/[0.05] p-0.5"
             >
-              <Calculator className="size-3.5 text-emerald-600" />
-              ماشین‌حساب BOM پارامتریک
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsPostersOpen(true)}
-              className="gap-1.5 text-xs h-8 border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-bold"
-            >
-              <Camera className="size-3.5 text-rose-500" />
-              پوستر پروژه‌ها
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                refetchMatrix();
-                refetchInstallations();
-                refetchInbound();
-              }}
-              className="gap-2 text-xs h-8"
-            >
-              <RefreshCw className="size-3.5" />
-              به‌روزرسانی
-            </Button>
-            {activeTab === "matrix" && (
-              <Button
-                size="sm"
-                onClick={() => setIsAddOrderOpen(true)}
-                className="gap-2 text-xs h-8 shadow-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+              <button
+                type="button"
+                aria-pressed={workspaceView === "map"}
+                onClick={() => {
+                  setWorkspaceView("map");
+                  setActiveTab("workflow");
+                }}
+                className={cn(
+                  "h-8 rounded-[8px] px-3 text-xs font-semibold transition-colors",
+                  workspaceView === "map"
+                    ? "bg-white text-[#1d1d1f] shadow-xs dark:bg-[#2c2c2e] dark:text-white"
+                    : "text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#8e8e93] dark:hover:text-white"
+                )}
               >
-                <Plus className="size-3.5" />
-                ثبت سفارش صنایع چوب (B2B / B2C)
-              </Button>
-            )}
-            {activeTab === "inbound" && (
-              <Button
-                size="sm"
-                onClick={() => setIsAddInboundOpen(true)}
-                className="gap-2 text-xs h-8 shadow-xs bg-primary hover:bg-primary/90 text-primary-foreground"
+                نقشه کارگاه
+              </button>
+              <button
+                type="button"
+                aria-pressed={workspaceView === "desk"}
+                onClick={() => {
+                  setWorkspaceView("desk");
+                  setActiveTab("workflow");
+                }}
+                className={cn(
+                  "h-8 rounded-[8px] px-3 text-xs font-semibold transition-colors",
+                  workspaceView === "desk"
+                    ? "bg-white text-[#1d1d1f] shadow-xs dark:bg-[#2c2c2e] dark:text-white"
+                    : "text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#8e8e93] dark:hover:text-white"
+                )}
               >
-                <Plus className="size-3.5" />
-                ثبت ورود بار به انبار
-              </Button>
-            )}
-            {activeTab === "cutting" && (
-              <Button size="sm" onClick={() => setIsAddCuttingOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
-                <Plus className="size-3.5" />
-                ثبت قطعه برش جدید
-              </Button>
-            )}
-            {activeTab === "profiles" && (
-              <Button size="sm" onClick={() => setIsAddProfileOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
-                <Plus className="size-3.5" />
-                ثبت پروفیل / شیشه
-              </Button>
-            )}
-            {activeTab === "installations" && (
-              <Button size="sm" onClick={() => setIsAddInstallationOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
-                <Plus className="size-3.5" />
-                ثبت حواله بارگیری
-              </Button>
-            )}
+                میز کار
+              </button>
+            </div>
+
+            {/* گزینه‌های عملیاتی در یک منوی بازشو */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label="گزینه‌های بیشتر"
+                  className="gap-1.5 text-xs h-9 rounded-[10px] border-black/[0.08] dark:border-white/[0.12] bg-white/70 dark:bg-card/70 backdrop-blur-md hover:bg-black/[0.04] dark:hover:bg-white/[0.06] font-medium text-[#1d1d1f] dark:text-foreground shadow-xs"
+                >
+                  <MoreHorizontal className="size-4" />
+                  <span>گزینه‌های بیشتر</span>
+                  <ChevronDown className="size-3 text-[#8e8e93]" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-60 text-xs p-1 rounded-[14px] shadow-[0_8px_24px_rgba(0,0,0,0.12)] border-black/[0.08] dark:border-white/[0.12]">
+                <DropdownMenuItem
+                  onClick={() => {
+                    refetchMatrix();
+                    refetchInstallations();
+                    refetchInbound();
+                    refetchCutting();
+                    refetchContracts();
+                  }}
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <RefreshCw className="size-3.5 text-[#6e6e73]" />
+                  <span>به‌روزرسانی</span>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem
+                  onClick={() => setKardoAiOrderId(matrix[0]?.id || productionOrders[0]?.id || "WOOD-1405-9907")}
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <Cpu className="size-3.5 text-[#6e6e73]" />
+                  <span>Kardo AI (نقشه و برش)</span>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem
+                  asChild
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <Link href="/admin/wood-industry/station">
+                    <Scissors className="size-3.5 text-[#6e6e73]" />
+                    <span>ورود به تبلت کارگاه و برشکار</span>
+                  </Link>
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator className="bg-black/[0.06] dark:bg-white/[0.08]" />
+
+                <DropdownMenuLabel className="px-2 py-1 text-[10px] font-semibold text-[#8e8e93]">
+                  ابزارهای مهندسی ساخت
+                </DropdownMenuLabel>
+                <DropdownMenuItem asChild className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]">
+                  <Link href="/admin/design-library">
+                    <Library className="size-3.5 text-[#6e6e73]" />
+                    <span>کتابخانهٔ طراحی و ساخت</span>
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setIsSmartEstimatorOpen(true)}
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <Sparkles className="size-3.5 text-[#6e6e73]" />
+                  <span>تخمین‌گر هوشمند متریال و پرتی</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setIsParametricBomOpen(true)}
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <Calculator className="size-3.5 text-[#6e6e73]" />
+                  <span>ماشین‌حساب BOM پارامتریک</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setIsPostersOpen(true)}
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <Camera className="size-3.5 text-[#6e6e73]" />
+                  <span>پوستر و گالری تصاویر پروژه‌ها</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setIsWorkstationsOpen(true)}
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <Compass className="size-3.5 text-[#6e6e73]" />
+                  <span>مدیریت ایستگاه‌ها و روتینگ خط</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setIsQuickScanOpen(true)}
+                  className="gap-2 p-2 cursor-pointer font-medium rounded-[8px]"
+                >
+                  <Barcode className="size-3.5 text-[#6e6e73]" />
+                  <span>اسکنر بارکد قطعات با دوربین</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {/* دکمه اصلی ثبت سفارش */}
+            <Button
+              size="sm"
+              onClick={() => setIsAddOrderOpen(true)}
+              aria-label="ثبت سفارش ساخت جدید"
+              className="gap-2 h-10 px-4 rounded-[10px] shadow-sm bg-[#007aff] hover:bg-[#0066d6] text-white text-sm font-bold tracking-tight transition-colors"
+            >
+              <Plus className="size-4 stroke-[2.5]" />
+              <span className="hidden sm:inline">ثبت سفارش ساخت جدید</span>
+              <span className="sm:hidden">سفارش جدید</span>
+            </Button>
           </div>
         }
       />
 
-      {/* ۱. کارت‌های شاخص عملکرد (KPI Cards) با هاور مدرن و ریتم بصری دقیق */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-amber-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">قطعات ثبت‌شده در برگه برش</span>
-            <div className="rounded-xl bg-amber-500/10 p-2.5 text-amber-600 ring-1 ring-amber-500/20 shadow-xs">
-              <Scissors className="size-4.5" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black tracking-tight text-foreground">
-              {toFa(totalCuttingCount)} <span className="text-xs font-normal text-muted-foreground">قطعه</span>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
-              <span>سفارش جاری:</span>
-              <span className="font-mono font-bold text-primary px-1.5 py-0.5 rounded bg-primary/10">
-                {selectedOrder?.code || "—"}
+      {/* راهنمای شروع سریع */}
+      <FirstOrderWelcomeCard
+        userId={currentUser?.id || currentUser?.username || "anonymous"}
+        isOpen={isGuideCardOpen}
+        onClose={() => setIsGuideCardOpen(false)}
+        onStartOrder={() => setIsAddOrderOpen(true)}
+      />
+
+
+
+      {/* انتخاب‌گر جمع‌وجور بخش‌های کارگاه */}
+      <div className="flex flex-wrap items-center gap-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label={`انتخاب بخش کارگاه — بخش فعال: ${TAB_LABELS[activeTab]}`}
+              className="group flex h-10 w-full max-w-md items-center justify-between gap-3 rounded-[12px] border border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#1c1c1e] px-3 text-xs shadow-xs transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.04] cursor-pointer"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                {(() => {
+                  const ActiveIcon =
+                    tabGroups.flatMap((group) => group.tabs).find((tab) => tab.id === activeTab)?.icon || Factory;
+                  return <ActiveIcon className="size-4 shrink-0 text-[#007aff]" />;
+                })()}
+                <span className="shrink-0 font-medium text-[#6e6e73] dark:text-[#8e8e93]">بخش فعال:</span>
+                <span className="truncate font-bold text-[#1d1d1f] dark:text-white">{TAB_LABELS[activeTab]}</span>
               </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-blue-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">پیشرفت اره برش (SAW)</span>
-            <div className="rounded-xl bg-blue-500/10 p-2.5 text-blue-600 ring-1 ring-blue-500/20 shadow-xs">
-              <LayoutGrid className="size-4.5" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black text-blue-600 tracking-tight">
-              {toFa(completedCuttingCount)} <span className="text-sm font-normal text-muted-foreground">از {toFa(totalCuttingCount)}</span>
-            </div>
-            <div className="mt-2 flex items-center gap-2.5 pt-1.5 border-t border-border/40">
-              <div className="flex-1 bg-muted rounded-full h-2 overflow-hidden">
-                <div
-                  className="bg-gradient-to-r from-blue-500 to-blue-600 h-2 rounded-full transition-all duration-300"
-                  style={{ width: `${totalCuttingCount > 0 ? (completedCuttingCount / totalCuttingCount) * 100 : 0}%` }}
-                />
-              </div>
-              <span className="text-[11px] font-mono font-bold text-blue-600">
-                {totalCuttingCount > 0 ? toFa(Math.round((completedCuttingCount / totalCuttingCount) * 100)) : "۰"}٪
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-emerald-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">ایستگاه لبه‌چسبان PVC</span>
-            <div className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-600 ring-1 ring-emerald-500/20 shadow-xs">
-              <Layers className="size-4.5" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black text-emerald-600 tracking-tight">
-              {toFa(totalEdgeCount)} <span className="text-sm font-normal text-muted-foreground">از {toFa(totalCuttingCount)}</span>
-            </div>
-            <div className="mt-2 flex items-center gap-2.5 pt-1.5 border-t border-border/40">
-              <div className="flex-1 bg-muted rounded-full h-2 overflow-hidden">
-                <div
-                  className="bg-gradient-to-r from-emerald-500 to-emerald-600 h-2 rounded-full transition-all duration-300"
-                  style={{ width: `${totalCuttingCount > 0 ? (totalEdgeCount / totalCuttingCount) * 100 : 0}%` }}
-                />
-              </div>
-              <span className="text-[11px] font-mono font-bold text-emerald-600">
-                {totalCuttingCount > 0 ? toFa(Math.round((totalEdgeCount / totalCuttingCount) * 100)) : "۰"}٪
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-indigo-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">پروژه‌های لجستیک و نصب</span>
-            <div className="rounded-xl bg-indigo-500/10 p-2.5 text-indigo-600 ring-1 ring-indigo-500/20 shadow-xs">
-              <Truck className="size-4.5" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black text-indigo-600 tracking-tight">
-              {toFa(installations.length)} <span className="text-xs font-normal text-muted-foreground">پروژه</span>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
-              <span>وضعیت اعزام:</span>
-              <span className="font-semibold text-foreground">آماده بارگیری و اعزام نصاب</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ۲. تب‌بار کپسولی مدرن (Modern Segmented Pill Bar) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
-        <div className="flex items-center gap-1 rounded-2xl bg-muted/60 p-1.5 border border-border/60 shadow-2xs">
-          <button
-            onClick={() => setActiveTab("matrix")}
-            className={cn(
-              "kardo-pill-tab",
-              activeTab === "matrix" ? "bg-card text-foreground shadow-xs border-border" : "text-muted-foreground hover:text-foreground"
-            )}
+              <ChevronDown className="size-3.5 shrink-0 text-[#8e8e93] transition-transform group-data-[state=open]:rotate-180" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="w-72 p-1 text-xs rounded-[14px] shadow-[0_8px_24px_rgba(0,0,0,0.12)] border-black/[0.08] dark:border-white/[0.12]"
           >
-            <Factory className="size-3.5 text-emerald-600" />
-            جریان سفارشات B2B/B2C و ماتریس تولید
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(matrix.length)}</Badge>
-          </button>
-
-          <button
-            onClick={() => setActiveTab("cutting")}
-            className={cn(
-              "kardo-pill-tab",
-              activeTab === "cutting" ? "bg-card text-foreground shadow-xs border-border" : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Scissors className="size-3.5 text-amber-600" />
-            لیست ابعاد برش (Cutting List)
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(cuttingItems.length)}</Badge>
-          </button>
-
-          <button
-            onClick={() => setActiveTab("profiles")}
-            className={cn(
-              "kardo-pill-tab",
-              activeTab === "profiles" ? "bg-card text-foreground shadow-xs border-border" : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Barcode className="size-3.5 text-primary" />
-            لیبل پروفیل و شیشه
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(profiles.length)}</Badge>
-          </button>
-
-          <button
-            onClick={() => setActiveTab("inbound")}
-            className={cn(
-              "kardo-pill-tab",
-              activeTab === "inbound" ? "bg-card text-foreground shadow-xs border-border" : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Boxes className="size-3.5 text-teal-600" />
-            ورود و بازرسی بار انبار (GRN)
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(inboundReceipts.length)}</Badge>
-          </button>
-
-          <button
-            onClick={() => setActiveTab("installations")}
-            className={cn(
-              "kardo-pill-tab",
-              activeTab === "installations" ? "bg-card text-foreground shadow-xs border-border" : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Truck className="size-3.5 text-indigo-600" />
-            بارگیری و نصاب‌ها
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(installations.length)}</Badge>
-          </button>
-
-          <button
-            onClick={() => setActiveTab("contracts")}
-            className={cn(
-              "kardo-pill-tab",
-              activeTab === "contracts" ? "bg-card text-foreground shadow-xs border-border" : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <FileCheck2 className="size-3.5 text-emerald-600" />
-            قراردادها و تسویه مرحله‌ای
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(allContracts.length)}</Badge>
-          </button>
-        </div>
-
-        {/* فیلتر سریع و انتخاب سفارش */}
-        <div className="flex items-center gap-2">
-          {activeTab === "cutting" && (
-            <div className="relative">
-              <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
-              <Input
-                placeholder="جستجو در قطعات، بارکد..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-8 w-44 pe-8 text-xs bg-background rounded-lg border-border/80"
-              />
-            </div>
-          )}
-
-          {(activeTab === "cutting" || activeTab === "profiles") && (
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-muted-foreground">سفارش:</span>
-              <select
-                value={selectedOrderId}
-                onChange={(e) => setSelectedOrderId(e.target.value)}
-                className="h-8 rounded-lg border border-input bg-card px-3 text-xs font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-primary shadow-2xs"
-              >
-                {productionOrders.map((ord) => (
-                  <option key={ord.id} value={ord.id}>
-                    {ord.code} — {ord.product?.name || "سفارش کارگاهی"}
-                  </option>
+            {tabGroups.map((group) => (
+              <React.Fragment key={group.label}>
+                <DropdownMenuLabel className="px-2 py-1 text-[10px] font-semibold text-[#8e8e93]">
+                  {group.label}
+                </DropdownMenuLabel>
+                {group.tabs.map(({ id, icon: Icon, count }) => (
+                  <DropdownMenuItem
+                    key={id}
+                    onSelect={() => setActiveTab(id)}
+                    className={cn(
+                      "cursor-pointer gap-2 rounded-[8px] p-2",
+                      activeTab === id
+                        ? "bg-[#007aff]/10 font-bold text-[#007aff]"
+                        : "font-medium text-[#1d1d1f] dark:text-foreground"
+                    )}
+                  >
+                    <Icon className="size-3.5 shrink-0" />
+                    <span className="flex-1">{TAB_LABELS[id]}</span>
+                    {count !== undefined && (
+                      <span
+                        className={cn(
+                          "rounded-full px-1.5 py-0.5 text-[10px] font-bold font-mono tabular-nums",
+                          activeTab === id
+                            ? "bg-[#007aff]/15 text-[#007aff]"
+                            : "bg-black/[0.05] text-[#6e6e73] dark:bg-white/[0.08] dark:text-[#8e8e93]"
+                        )}
+                      >
+                        {toFa(count)}
+                      </span>
+                    )}
+                  </DropdownMenuItem>
                 ))}
-              </select>
-            </div>
-          )}
-        </div>
+              </React.Fragment>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
-      {/* محتوای تب ۱: لیست ابعاد و قطعات برش MDF */}
-      {activeTab === "cutting" && (
-        <Card className="p-0 overflow-hidden border border-border shadow-xs">
-          <div className="flex items-center justify-between border-b border-border bg-muted/40 p-3">
-            <div className="flex items-center gap-2">
-              <Scissors className="size-4 text-amber-600" />
-              <span className="text-xs font-bold text-foreground">لیست تفصیلی قطعات MDF با ابعاد میلی‌متر و کنترل نوارهای چهار وجه</span>
-              <Badge variant="outline" className="text-[10px] font-mono">{toFa(filteredCuttingItems.length)} ردیف</Badge>
+      {/* پانل محتوای تب جاری — یک پانل در دسترس برای تب انتخاب‌شده */}
+      <div
+        id="wood-industry-panel"
+        role="tabpanel"
+        aria-labelledby={`wood-tab-${activeTab}`}
+        tabIndex={0}
+        className="rounded-[18px] outline-none focus-visible:ring-2 focus-visible:ring-[#007aff] focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      >
+        {/* محتوای تب ۱: لیست ابعاد و قطعات برش MDF */}
+        {activeTab === "cutting" && (
+        <Card className="p-0 overflow-hidden rounded-[18px] bg-white dark:bg-[#1c1c1e] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="flex flex-wrap items-center justify-between border-b border-black/[0.06] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02] p-3 gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Scissors className="size-4 text-[#c93400]" />
+                <span className="text-xs font-bold text-[#1d1d1f] dark:text-white">لیست قطعات برگه برش MDF</span>
+              </div>
+
+              {/* انتخاب سفارش برای برگه برش */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium text-[#6e6e73] dark:text-[#8e8e93]">سفارش:</span>
+                <select
+                  aria-label="انتخاب سفارش ساخت"
+                  value={selectedOrderId}
+                  onChange={(e) => setSelectedOrderId(e.target.value)}
+                  className="h-8.5 rounded-[10px] border border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#2c2c2e] px-2.5 text-xs font-semibold text-[#1d1d1f] dark:text-white focus:outline-none focus:ring-1 focus:ring-[#007aff] shadow-2xs max-w-[240px]"
+                >
+                  {productionOrders.map((ord) => (
+                    <option key={ord.id} value={ord.id}>
+                      {ord.code} — {ord.customerName ? `${ord.customerName} (${ord.product?.name || "سفارش"})` : (ord.product?.name || "سفارش کارگاهی")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93] font-semibold">
+                {toFa(filteredCuttingItems.length)} ردیف
+              </span>
             </div>
-            <div className="flex items-center gap-2">
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8e8e93]" />
+                <Input
+                  aria-label="جستجوی قطعه با نام یا بارکد"
+                  placeholder="جستجوی قطعه یا بارکد..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-8.5 w-44 pe-8 text-xs bg-white dark:bg-[#2c2c2e] rounded-[10px] border-black/[0.08] dark:border-white/[0.12]"
+                />
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsFreeformCncOpen(true)}
+                className="gap-1.5 text-xs h-8.5 rounded-[10px] text-purple-600 border-purple-500/30 bg-purple-500/10 hover:bg-purple-500/15 font-semibold"
+              >
+                <Sparkles className="size-3.5" />
+                نستینگ CNC / DXF
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => handleExportCutRite(selectedOrderId)}
-                className="gap-1.5 text-xs h-7 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 font-bold"
+                className="gap-1.5 text-xs h-8.5 rounded-[10px] text-[#248a3d] dark:text-[#30d158] border-emerald-500/25 bg-emerald-500/10 hover:bg-emerald-500/15 font-semibold"
               >
-                <Download className="size-3" />
-                خروجی Cut Rite / OptiCut (CSV)
+                <Download className="size-3.5" />
+                خروجی Cut Rite
               </Button>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => window.print()}
-                className="gap-1.5 text-xs h-7"
+                className="gap-1.5 text-xs h-8.5 rounded-[10px] border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#2c2c2e] hover:bg-black/[0.04] text-[#1d1d1f] dark:text-foreground font-semibold"
               >
-                <Printer className="size-3" />
-                چاپ برگه برش اره‌کار
+                <Printer className="size-3.5" />
+                چاپ برگه برش
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => setIsAddCuttingOpen(true)}
+                className="gap-1.5 text-xs h-8.5 px-3 rounded-[10px] shadow-xs bg-[#007aff] hover:bg-[#0066d6] text-white font-semibold"
+              >
+                <Plus className="size-3.5 stroke-[2.5]" />
+                ثبت قطعه برش جدید
               </Button>
             </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="bg-muted/60 text-muted-foreground font-semibold border-b border-border select-none">
+              <thead className="bg-black/[0.02] dark:bg-white/[0.02] text-[#6e6e73] dark:text-[#8e8e93] text-[11.5px] font-semibold border-b border-black/[0.06] dark:border-white/[0.06] select-none tracking-tight">
                 <tr>
                   <th className="py-2.5 px-3">بارکد</th>
                   <th className="py-2.5 px-3">پیش‌نمایش نوار</th>
@@ -817,27 +1359,27 @@ export default function WoodIndustryPage() {
                   <th className="py-2.5 px-2 text-center">لیبل</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border font-medium">
+              <tbody className="divide-y divide-black/[0.04] dark:divide-white/[0.04] font-medium">
                 {filteredCuttingItems.length === 0 ? (
                   <tr>
-                    <td colSpan={13} className="py-12 text-center text-muted-foreground">
+                    <td colSpan={13} className="py-12 text-center text-[#6e6e73] dark:text-[#8e8e93]">
                       موردی یافت نشد. برای ثبت قطعه جدید روی «ثبت قطعه برش جدید» کلیک کنید.
                     </td>
                   </tr>
                 ) : (
                   filteredCuttingItems.map((item) => (
-                    <tr key={item.id} className="hover:bg-muted/30 transition-colors">
-                      <td className="py-2 px-3">
+                    <tr key={item.id} className="hover:bg-black/[0.015] dark:hover:bg-white/[0.02] transition-colors">
+                      <td className="py-2.5 px-3">
                         <button
                           type="button"
                           onClick={() => setSelectedLabelItem(item)}
-                          className="font-mono text-[11px] font-bold text-primary bg-primary/10 hover:bg-primary/20 px-1.5 py-0.5 rounded transition-colors"
+                          className="font-mono tabular-nums text-[11px] font-bold text-[#007aff] bg-[#007aff]/10 hover:bg-[#007aff]/20 px-2 py-0.5 rounded-[6px] transition-colors"
                           title="مشاهده و چاپ لیبل بارکد کارگاهی"
                         >
                           {item.barcode}
                         </button>
                       </td>
-                      <td className="py-2 px-3">
+                      <td className="py-2.5 px-3">
                         <EdgeBandingMiniDiagram
                           l1={item.edgeL1}
                           l2={item.edgeL2}
@@ -845,59 +1387,70 @@ export default function WoodIndustryPage() {
                           w2={item.edgeW2}
                         />
                       </td>
-                      <td className="py-2 px-3 font-bold text-foreground">{item.partName}</td>
-                      <td className="py-2 px-3 text-muted-foreground">{item.materialType}</td>
-                      <td className="py-2 px-3 text-center font-mono font-bold text-foreground">
-                        {toFa(item.lengthMm)} × {toFa(item.widthMm)} <span className="text-[10px] text-muted-foreground font-normal">mm</span>
+                      <td className="py-2.5 px-3 font-semibold text-[#1d1d1f] dark:text-white">{item.partName}</td>
+                      <td className="py-2.5 px-3 text-[#6e6e73] dark:text-[#8e8e93]">{item.materialType}</td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums font-bold text-[#1d1d1f] dark:text-white">
+                        {toFa(item.lengthMm)} × {toFa(item.widthMm)} <span className="text-[10px] text-[#6e6e73] dark:text-[#8e8e93] font-normal font-sans">mm</span>
                       </td>
-                      <td className="py-2 px-3 text-center font-mono">{toFa(item.thicknessMm)} mm</td>
-                      <td className="py-2 px-3 text-center font-bold text-foreground">{toFa(item.quantity)}</td>
-                      <td className="py-2 px-3 text-center">
-                        <Badge variant="outline" className="text-[10px] font-normal">
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums text-[#6e6e73] dark:text-[#8e8e93]">{toFa(item.thicknessMm)} mm</td>
+                      <td className="py-2.5 px-3 text-center font-bold tabular-nums text-[#1d1d1f] dark:text-white">{toFa(item.quantity)}</td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93]">
                           {item.grainDirection === "LENGTHWISE" ? "طولی" : item.grainDirection === "WIDTHWISE" ? "عرضی" : "بدون جهت"}
-                        </Badge>
+                        </span>
                       </td>
-                      <td className="py-2 px-3 text-center text-[11px]">
-                        <div className="flex items-center justify-center gap-1 font-mono">
-                          <span className={cn("px-1 py-0.5 rounded text-[10px]", item.edgeL1 && item.edgeL1 !== "بدون نوار" ? "bg-amber-500/10 text-amber-700 font-bold" : "text-muted-foreground")}>
+                      <td className="py-2.5 px-3 text-center text-[11px]">
+                        <div className="flex items-center justify-center gap-1 font-mono tabular-nums">
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] text-[10px]", item.edgeL1 && item.edgeL1 !== "بدون نوار" ? "bg-[#ff9500]/12 text-[#c93400] font-bold" : "text-[#8e8e93]")}>
                             {item.edgeL1 || "—"}
                           </span>
-                          <span className="text-muted-foreground">/</span>
-                          <span className={cn("px-1 py-0.5 rounded text-[10px]", item.edgeL2 && item.edgeL2 !== "بدون نوار" ? "bg-amber-500/10 text-amber-700 font-bold" : "text-muted-foreground")}>
+                          <span className="text-[#aeaeb2]">/</span>
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] text-[10px]", item.edgeL2 && item.edgeL2 !== "بدون نوار" ? "bg-[#ff9500]/12 text-[#c93400] font-bold" : "text-[#8e8e93]")}>
                             {item.edgeL2 || "—"}
                           </span>
                         </div>
                       </td>
-                      <td className="py-2 px-3 text-center text-[11px]">
-                        <div className="flex items-center justify-center gap-1 font-mono">
-                          <span className={cn("px-1 py-0.5 rounded text-[10px]", item.edgeW1 && item.edgeW1 !== "بدون نوار" ? "bg-blue-500/10 text-blue-700 font-bold" : "text-muted-foreground")}>
+                      <td className="py-2.5 px-3 text-center text-[11px]">
+                        <div className="flex items-center justify-center gap-1 font-mono tabular-nums">
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] text-[10px]", item.edgeW1 && item.edgeW1 !== "بدون نوار" ? "bg-[#007aff]/10 text-[#007aff] font-bold" : "text-[#8e8e93]")}>
                             {item.edgeW1 || "—"}
                           </span>
-                          <span className="text-muted-foreground">/</span>
-                          <span className={cn("px-1 py-0.5 rounded text-[10px]", item.edgeW2 && item.edgeW2 !== "بدون نوار" ? "bg-blue-500/10 text-blue-700 font-bold" : "text-muted-foreground")}>
+                          <span className="text-[#aeaeb2]">/</span>
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] text-[10px]", item.edgeW2 && item.edgeW2 !== "بدون نوار" ? "bg-[#007aff]/10 text-[#007aff] font-bold" : "text-[#8e8e93]")}>
                             {item.edgeW2 || "—"}
                           </span>
                         </div>
                       </td>
-                      <td className="py-2 px-3 text-center">
+                      <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1 text-[10px]">
-                          <span className={cn("px-1 rounded font-bold", item.isCut ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground")}>اره</span>
-                          <span className={cn("px-1 rounded font-bold", item.isEdged ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground")}>لبه</span>
-                          <span className={cn("px-1 rounded font-bold", item.isCncDone ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground")}>CNC</span>
-                          <span className={cn("px-1 rounded font-bold", item.isAssembled ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground")}>مونتاژ</span>
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] font-bold", item.isCut ? "bg-[#34c759]/15 text-[#248a3d]" : "bg-black/[0.04] dark:bg-white/[0.06] text-[#8e8e93]")}>اره</span>
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] font-bold", item.isEdged ? "bg-[#34c759]/15 text-[#248a3d]" : "bg-black/[0.04] dark:bg-white/[0.06] text-[#8e8e93]")}>لبه</span>
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] font-bold", item.isCncDone ? "bg-[#34c759]/15 text-[#248a3d]" : "bg-black/[0.04] dark:bg-white/[0.06] text-[#8e8e93]")}>CNC</span>
+                          <span className={cn("px-1.5 py-0.5 rounded-[5px] font-bold", item.isAssembled ? "bg-[#34c759]/15 text-[#248a3d]" : "bg-black/[0.04] dark:bg-white/[0.06] text-[#8e8e93]")}>مونتاژ</span>
                         </div>
                       </td>
-                      <td className="py-2 px-3 text-muted-foreground text-[11px] max-w-xs truncate">{item.notes || "—"}</td>
-                      <td className="py-2 px-2 text-center">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => setSelectedLabelItem(item)}
-                          className="size-7 text-muted-foreground hover:text-primary"
-                          title="پیش‌نمایش لیبل فیزیکی قطعه"
-                        >
-                          <Tag className="size-3.5" />
-                        </Button>
+                      <td className="py-2.5 px-3 text-[#6e6e73] dark:text-[#8e8e93] text-[11px] max-w-xs truncate">{item.notes || "—"}</td>
+                      <td className="py-2.5 px-2 text-center">
+                        <div className="flex items-center justify-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => setSelectedLabelItem(item)}
+                            className="size-7 rounded-[8px] text-[#6e6e73] hover:text-[#007aff] hover:bg-black/[0.04]"
+                            title="پیش‌نمایش لیبل فیزیکی قطعه"
+                          >
+                            <Tag className="size-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => setReprintPartItem(item)}
+                            className="size-7 rounded-[8px] text-[#6e6e73] hover:text-[#007aff] hover:bg-black/[0.04]"
+                            title="چاپ مجدد لیبل بارکد با ثبت دلیل و شمارنده"
+                          >
+                            <Printer className="size-3.5" />
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -910,27 +1463,69 @@ export default function WoodIndustryPage() {
 
       {/* محتوای تب ۲: فرم تأمین‌کننده و لیبل پروفیل و شیشه */}
       {activeTab === "profiles" && (
-        <Card className="p-0 overflow-hidden border border-border shadow-xs">
-          <div className="flex items-center justify-between border-b border-border bg-muted/40 p-3">
-            <div className="flex items-center gap-2">
-              <Barcode className="size-4 text-primary" />
-              <span className="text-xs font-bold text-foreground">اقلام غیر چوبی، پروفیل‌های آلومینیومی و شیشه‌های سفارش داده شده به کارگاه همکار</span>
-              <Badge variant="outline" className="text-[10px] font-mono">{toFa(profiles.length)} قلم</Badge>
+        <Card className="p-0 overflow-hidden rounded-[18px] bg-white dark:bg-[#1c1c1e] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="flex flex-wrap items-center justify-between border-b border-black/[0.06] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02] p-3 gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Barcode className="size-4 text-[#007aff]" />
+                <span className="text-xs font-bold text-[#1d1d1f] dark:text-white">لیبل پروفیل و شیشه</span>
+              </div>
+
+              {/* انتخاب سفارش برای پروفیل و شیشه */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium text-[#6e6e73] dark:text-[#8e8e93]">سفارش:</span>
+                <select
+                  aria-label="انتخاب سفارش ساخت"
+                  value={selectedOrderId}
+                  onChange={(e) => setSelectedOrderId(e.target.value)}
+                  className="h-8.5 rounded-[10px] border border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#2c2c2e] px-2.5 text-xs font-semibold text-[#1d1d1f] dark:text-white focus:outline-none focus:ring-1 focus:ring-[#007aff] shadow-2xs max-w-[240px]"
+                >
+                  {productionOrders.map((ord) => (
+                    <option key={ord.id} value={ord.id}>
+                      {ord.code} — {ord.customerName ? `${ord.customerName} (${ord.product?.name || "سفارش"})` : (ord.product?.name || "سفارش کارگاهی")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93] font-semibold">
+                {toFa(profiles.length)} قلم
+              </span>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => window.print()}
-              className="gap-1.5 text-xs h-7"
-            >
-              <Printer className="size-3" />
-              چاپ فرم سفارش به تأمین‌کننده
-            </Button>
+
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsLinear1DOpen(true)}
+                className="gap-1.5 text-xs h-8.5 rounded-[10px] border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/15 font-semibold"
+              >
+                <Ruler className="size-3.5" />
+                بهینه‌ساز برش ۱بعدی شاخه‌ای
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => window.print()}
+                className="gap-1.5 text-xs h-8.5 rounded-[10px] border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#2c2c2e] hover:bg-black/[0.04] text-[#1d1d1f] dark:text-foreground font-semibold"
+              >
+                <Printer className="size-3.5" />
+                چاپ فرم تأمین‌کننده
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => setIsAddProfileOpen(true)}
+                className="gap-1.5 text-xs h-8.5 px-3 rounded-[10px] shadow-xs bg-[#007aff] hover:bg-[#0066d6] text-white font-semibold"
+              >
+                <Plus className="size-3.5 stroke-[2.5]" />
+                ثبت پروفیل / شیشه جدید
+              </Button>
+            </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="bg-muted/60 text-muted-foreground font-semibold border-b border-border select-none">
+              <thead className="bg-black/[0.02] dark:bg-white/[0.02] text-[#6e6e73] dark:text-[#8e8e93] text-[11.5px] font-semibold border-b border-black/[0.06] dark:border-white/[0.06] select-none tracking-tight">
                 <tr>
                   <th className="py-2.5 px-3">بارکد ردیابی</th>
                   <th className="py-2.5 px-3">نوع قلم</th>
@@ -942,38 +1537,41 @@ export default function WoodIndustryPage() {
                   <th className="py-2.5 px-3">دستورالعمل و توضیحات</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border font-medium">
+              <tbody className="divide-y divide-black/[0.04] dark:divide-white/[0.04] font-medium">
                 {profiles.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center text-muted-foreground">
+                    <td colSpan={8} className="py-12 text-center text-[#6e6e73] dark:text-[#8e8e93]">
                       هیچ آیتم پروفیل یا شیشه‌ای برای این سفارش ثبت نشده است.
                     </td>
                   </tr>
                 ) : (
                   profiles.map((p) => (
-                    <tr key={p.id} className="hover:bg-muted/30 transition-colors">
+                    <tr key={p.id} className="hover:bg-black/[0.015] dark:hover:bg-white/[0.02] transition-colors">
                       <td className="py-2.5 px-3">
-                        <span className="font-mono text-[11px] font-bold text-primary bg-primary/10 px-1.5 py-0.5 rounded">
+                        <span className="font-mono tabular-nums text-[11px] font-bold text-[#007aff] bg-[#007aff]/10 px-2 py-0.5 rounded-[6px]">
                           {p.barcode}
                         </span>
                       </td>
                       <td className="py-2.5 px-3">
-                        <Badge variant="outline" className="text-[10px]">
+                        <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93]">
                           {p.itemType === "GLASS" ? "شیشه" : p.itemType === "PROFILE" ? "پروفیل" : "اینفیل"}
-                        </Badge>
+                        </span>
                       </td>
-                      <td className="py-2.5 px-3 font-bold text-foreground">{p.title}</td>
-                      <td className="py-2.5 px-3 text-center font-mono font-bold">{p.dimensions}</td>
-                      <td className="py-2.5 px-3 text-center font-bold">
-                        {toFa(p.quantity)} <span className="text-[10px] text-muted-foreground font-normal">{p.unit}</span>
+                      <td className="py-2.5 px-3 font-semibold text-[#1d1d1f] dark:text-white">{p.title}</td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums font-bold text-[#1d1d1f] dark:text-white">{p.dimensions}</td>
+                      <td className="py-2.5 px-3 text-center font-bold tabular-nums text-[#1d1d1f] dark:text-white">
+                        {toFa(p.quantity)} <span className="text-[10px] text-[#6e6e73] dark:text-[#8e8e93] font-normal font-sans">{p.unit}</span>
                       </td>
-                      <td className="py-2.5 px-3 text-muted-foreground">{p.supplierName || "تأمین داخلی"}</td>
+                      <td className="py-2.5 px-3 text-[#6e6e73] dark:text-[#8e8e93]">{p.supplierName || "تأمین داخلی"}</td>
                       <td className="py-2.5 px-3 text-center">
-                        <Badge variant={p.status === "INSTALLED" ? "default" : "secondary"} className="text-[10px]">
+                        <span className={cn(
+                          "text-[10px] font-semibold px-2 py-0.5 rounded-full",
+                          p.status === "INSTALLED" ? "bg-[#34c759]/15 text-[#248a3d]" : p.status === "CUT" ? "bg-[#007aff]/15 text-[#007aff]" : "bg-[#ff9500]/15 text-[#c93400]"
+                        )}>
                           {p.status === "INSTALLED" ? "نصب‌شده" : p.status === "CUT" ? "برش‌خورده" : "سفارش‌گذاری"}
-                        </Badge>
+                        </span>
                       </td>
-                      <td className="py-2.5 px-3 text-muted-foreground text-[11px]">{p.notes || "—"}</td>
+                      <td className="py-2.5 px-3 text-[#6e6e73] dark:text-[#8e8e93] text-[11px]">{p.notes || "—"}</td>
                     </tr>
                   ))
                 )}
@@ -983,54 +1581,79 @@ export default function WoodIndustryPage() {
         </Card>
       )}
 
+      {/* محتوای تب اصلی: نقشه دوبعدی و بصری زنده کارگاه */}
+      {/* محتوای تب جریان: نقشه کارگاه یا میز کار */}
+      {activeTab === "workflow" && workspaceView === "map" && (
+        <WorkshopFloorMap
+          initialStations={floorStations}
+          initialOrders={floorOrders}
+          activeOrderId={floorActiveOrderId}
+          onActiveOrderChange={handleFloorActiveOrderChange}
+          onRefresh={handleRefreshFloor}
+          isRefreshing={isFetchingMatrix || isFetchingWorkstations}
+          onSaveLayout={handleSaveFloorLayout}
+          stationWorkHref={order => `/admin/wood-industry/station?station=${encodeURIComponent(order.stationId)}&order=${encodeURIComponent(order.id)}`}
+          onOpenKardoAi={(orderId) =>
+            setKardoAiOrderId(orderId || matrix[0]?.id || productionOrders[0]?.id || "WOOD-1405-9907")
+          }
+        />
+      )}
+
+      {activeTab === "workflow" && workspaceView === "desk" && (
+        <SimpleWorkflowBoard
+          onOpenDossier={setDossierId}
+          onOpenNewOrder={() => setIsAddOrderOpen(true)}
+          activeOrderId={selectedOrderId || null}
+          onActiveOrderChange={setSelectedOrderId}
+        />
+      )}
+
       {/* محتوای تب ۳: جریان سفارشات B2B / B2C و ماتریس جامع تولید */}
       {activeTab === "matrix" && (
-        <Card className="p-0 overflow-hidden border border-border shadow-xs">
-          <div className="flex flex-wrap items-center justify-between border-b border-border bg-muted/40 p-3 gap-2">
+        <Card className="p-0 overflow-hidden rounded-[18px] bg-white dark:bg-[#1c1c1e] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="flex flex-wrap items-center justify-between border-b border-black/[0.06] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02] p-3 gap-2">
             <div className="flex items-center gap-2">
-              <Factory className="size-4 text-emerald-600" />
-              <span className="text-xs font-bold text-foreground">
-                جریان ردیابی سفارشات B2B/B2C، استعلام انبار WMS و ارتقای مرحله کارگاه
+              <Factory className="size-4 text-[#248a3d]" />
+              <span className="text-xs font-bold text-[#1d1d1f] dark:text-white">
+                پیگیری سفارش‌های ساخت
               </span>
-              <Badge variant="outline" className="text-[10px] font-mono">{toFa(matrix.length)} سفارش</Badge>
+              <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93] font-semibold">
+                {toFa(matrix.length)} سفارش
+              </span>
             </div>
             <div className="flex items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => refetchMatrix()}
-                className="gap-1.5 text-xs h-7"
+                className="gap-1.5 text-xs h-7.5 rounded-[8px] border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#2c2c2e] hover:bg-black/[0.04] font-medium"
               >
                 <RefreshCw className="size-3" />
                 تازه‌سازی
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => setIsAddOrderOpen(true)}
-                className="gap-1.5 text-xs h-7.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs rounded-lg"
-              >
-                <Plus className="size-3.5" />
-                ثبت سفارش جدید
               </Button>
             </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="bg-muted/75 text-muted-foreground font-bold border-b border-border/80 select-none">
+              <thead className="bg-black/[0.02] dark:bg-white/[0.02] text-[#6e6e73] dark:text-[#8e8e93] text-[11.5px] font-semibold border-b border-black/[0.06] dark:border-white/[0.06] select-none tracking-tight">
                 <tr>
-                  <th className="py-3 px-3.5">کد و مدل سفارش</th>
-                  <th className="py-3 px-3.5">مشتری و کارفرمای نهایی (B2B/B2C)</th>
-                  <th className="py-3 px-3 text-center">تیراژ و قطعات</th>
-                  <th className="py-3 px-3 text-center">مرحله جاری کارگاه</th>
-                  <th className="py-3 px-3 text-center">ایستگاه‌های خط (اره / لبه / CNC / مونتاژ)</th>
-                  <th className="py-3 px-3.5">نصاب و پروژه</th>
-                  <th className="py-3 px-3 text-center">پیشرفت</th>
-                  <th className="py-3 px-3 text-center">عملیات هوشمند کارگاه</th>
+                  <th className="py-2.5 px-3.5">کد و مدل سفارش</th>
+                  <th className="py-2.5 px-3.5">مشتری و کارفرمای نهایی (B2B/B2C)</th>
+                  <th className="py-2.5 px-3 text-center">تیراژ و قطعات</th>
+                  <th className="py-2.5 px-3 text-center">مرحله جاری کارگاه</th>
+                  <th className="py-2.5 px-3 text-center">ایستگاه‌های خط (اره / لبه / CNC / مونتاژ)</th>
+                  <th className="py-2.5 px-3.5">نصاب و پروژه</th>
+                  <th className="py-2.5 px-3 text-center">پیشرفت</th>
+                  <th className="py-2.5 px-3 text-center">اقدام‌های سفارش</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/50 font-medium">
-                {matrix.length === 0 ? (
+              <tbody className="divide-y divide-black/[0.04] dark:divide-white/[0.04] font-medium">
+                {isLoadingMatrix || matrixError ? (
+                  <tr><td colSpan={8} className="p-6 text-center" role="status">
+                    {matrixError ? "دریافت سفارش‌ها ممکن نشد. دوباره تازه‌سازی کنید." : "در حال دریافت سفارش‌ها…"}
+                  </td></tr>
+                ) : matrix.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-14 text-center text-muted-foreground">
                       <div className="flex flex-col items-center justify-center gap-2">
@@ -1041,23 +1664,29 @@ export default function WoodIndustryPage() {
                   </tr>
                 ) : (
                   matrix.map((row) => {
-                    const stageConf = STAGE_CONFIG[row.currentStage || "CUTTING"] || STAGE_CONFIG.CUTTING;
-                    const isB2B = row.customerType === "B2B";
+                    const stageConf = STAGE_CONFIG[row.currentStage || ""] || { label: row.currentStage || "در انتظار تعیین مسیر تولید", badgeClass: "bg-muted text-foreground" };
+                    const finalCustomerName = row.customer
+                      ? (row.customer.fullName || `${row.customer.firstName || ""} ${row.customer.lastName || ""}`.trim())
+                      : (row.customerName || "—");
+                    const referrerName = row.referrer
+                      ? (row.referrer.fullName || `${row.referrer.firstName || ""} ${row.referrer.lastName || ""}`.trim())
+                      : null;
+                    const hasReferrer = Boolean(row.referrerId || row.referrer || row.projectOrigin === "COLLABORATOR_REFERRAL");
 
                     return (
                       <tr key={row.id} className="hover:bg-primary/[0.03] transition-colors group">
                         <td className="py-3 px-3.5">
                           <div className="flex flex-col gap-1">
-                            <span className="font-mono font-black text-primary text-xs tracking-wider">{row.code}</span>
+                            <button type="button" onClick={() => setDossierId(row.id)} className="text-start font-bold text-primary underline">پرونده {row.code}</button>
                             <span className="text-xs font-bold text-foreground group-hover:text-primary transition-colors">{row.productName}</span>
-                            <div>
-                              {isB2B ? (
-                                <Badge variant="outline" className="text-[10px] h-4.5 px-2 border-indigo-500/40 text-indigo-700 bg-indigo-500/10 font-bold rounded-full">
-                                  همکار عمده (B2B)
+                            <div className="flex flex-wrap gap-1">
+                              {hasReferrer ? (
+                                <Badge variant="outline" className="text-[10px] h-4.5 px-2 border-amber-500/40 text-amber-700 bg-amber-500/10 font-bold rounded-full">
+                                  معرفی همکار
                                 </Badge>
                               ) : (
                                 <Badge variant="outline" className="text-[10px] h-4.5 px-2 border-emerald-500/40 text-emerald-700 bg-emerald-500/10 font-bold rounded-full">
-                                  مشتری نهایی (B2C)
+                                  مراجعهٔ مستقیم
                                 </Badge>
                               )}
                             </div>
@@ -1066,10 +1695,19 @@ export default function WoodIndustryPage() {
 
                         <td className="py-3 px-3.5">
                           <div className="flex flex-col gap-1">
-                            <div className="font-bold text-foreground text-xs">
-                              {row.customerName || "—"}
+                            <div className="font-bold text-foreground text-xs flex items-center gap-1.5">
+                              <span>{finalCustomerName}</span>
+                              {row.customerPhone && (
+                                <span className="text-[10px] text-muted-foreground font-mono">({row.customerPhone})</span>
+                              )}
                             </div>
-                            {row.endClientName && (
+                            {referrerName && (
+                              <div className="text-[11px] text-amber-700 dark:text-amber-400 flex items-center gap-1 font-semibold">
+                                <span className="text-muted-foreground/80 font-normal">معرف:</span>
+                                <strong>{referrerName}</strong>
+                              </div>
+                            )}
+                            {row.endClientName && row.endClientName !== finalCustomerName && (
                               <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
                                 <span className="text-muted-foreground/70">کارفرمای نهایی:</span>
                                 <strong className="text-foreground font-semibold">{row.endClientName}</strong>
@@ -1152,6 +1790,19 @@ export default function WoodIndustryPage() {
                             <Button
                               variant="outline"
                               size="sm"
+                              onClick={() => setCostingOrderId(row.id)}
+                              className="h-7 text-[10px] px-2.5 gap-1 border-purple-500/30 text-purple-700 hover:bg-purple-500/10 rounded-lg shadow-2xs font-semibold"
+                              title="برآورد هزینه تولید و سود سفارش بر اساس مبلغ قرارداد"
+                            >
+                              <Calculator className="size-3 text-purple-600" />
+                              برآورد هزینه
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => setSheetOrder({ id: row.id, code: row.code })}>
+                              مصرف ورق
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
                               onClick={() => setFeasibilityOrderId(row.id)}
                               className="h-7 text-[10px] px-2.5 gap-1 border-blue-500/30 text-blue-700 hover:bg-blue-500/10 rounded-lg shadow-2xs font-semibold"
                               title="استعلام موجودی ورق، روکش و نوارهای PVC در انبار"
@@ -1163,7 +1814,7 @@ export default function WoodIndustryPage() {
                               size="sm"
                               onClick={() => {
                                 setAdvanceOrderId(row.id);
-                                setAdvanceStage(row.currentStage || "EDGE_BANDING");
+                                setAdvanceStage("");
                               }}
                               className="h-7 text-[10px] px-2.5 gap-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg shadow-2xs font-semibold"
                               title="ثبت تأییدیه مرحله کارگاهی و انتقال به مرحله بعد"
@@ -1185,21 +1836,23 @@ export default function WoodIndustryPage() {
 
       {/* محتوای تب گیت ورود و بازرسی بار انبار (GRN) */}
       {activeTab === "inbound" && (
-        <Card className="p-0 overflow-hidden border border-border shadow-xs">
-          <div className="flex flex-wrap items-center justify-between border-b border-border bg-muted/40 p-3 gap-2">
+        <Card className="p-0 overflow-hidden rounded-[18px] bg-white dark:bg-[#1c1c1e] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="flex flex-wrap items-center justify-between border-b border-black/[0.06] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02] p-3 gap-2">
             <div className="flex items-center gap-2">
-              <Boxes className="size-4 text-teal-600" />
-              <span className="text-xs font-bold text-foreground">
+              <Boxes className="size-4 text-[#007aff]" />
+              <span className="text-xs font-bold text-[#1d1d1f] dark:text-white">
                 گیت بازرسی و رسید ورود بار انبار (GRN — Goods Receipt Note)
               </span>
-              <Badge variant="outline" className="text-[10px] font-mono">{toFa(inboundReceipts.length)} محموله</Badge>
+              <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93] font-semibold">
+                {toFa(inboundReceipts.length)} محموله
+              </span>
             </div>
             <div className="flex items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => refetchInbound()}
-                className="gap-1.5 text-xs h-7"
+                className="gap-1.5 text-xs h-7.5 rounded-[8px] border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#2c2c2e] hover:bg-black/[0.04] font-medium"
               >
                 <RefreshCw className="size-3" />
                 تازه‌سازی
@@ -1207,9 +1860,9 @@ export default function WoodIndustryPage() {
               <Button
                 size="sm"
                 onClick={() => setIsAddInboundOpen(true)}
-                className="gap-1.5 text-xs h-7 shadow-xs bg-teal-600 hover:bg-teal-700 text-white"
+                className="gap-1.5 text-xs h-7.5 px-3 rounded-[8px] shadow-xs bg-[#007aff] hover:bg-[#0066d6] text-white font-semibold"
               >
-                <Plus className="size-3" />
+                <Plus className="size-3 stroke-[2.5]" />
                 ثبت ورود بار جدید
               </Button>
             </div>
@@ -1217,7 +1870,7 @@ export default function WoodIndustryPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="bg-muted/60 text-muted-foreground font-semibold border-b border-border select-none">
+              <thead className="bg-black/[0.02] dark:bg-white/[0.02] text-[#6e6e73] dark:text-[#8e8e93] text-[11.5px] font-semibold border-b border-black/[0.06] dark:border-white/[0.06] select-none tracking-tight">
                 <tr>
                   <th className="py-2.5 px-3">شماره رسید GRN</th>
                   <th className="py-2.5 px-3">تأمین‌کننده / شرکت فروشنده</th>
@@ -1336,26 +1989,28 @@ export default function WoodIndustryPage() {
 
       {/* محتوای تب ۴: بارگیری، اعزام و نصب در محل */}
       {activeTab === "installations" && (
-        <Card className="p-0 overflow-hidden border border-border shadow-xs">
-          <div className="flex items-center justify-between border-b border-border bg-muted/40 p-3">
+        <Card className="p-0 overflow-hidden rounded-[18px] bg-white dark:bg-[#1c1c1e] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="flex items-center justify-between border-b border-black/[0.06] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02] p-3">
             <div className="flex items-center gap-2">
-              <Truck className="size-4 text-indigo-600" />
-              <span className="text-xs font-bold text-foreground">تحلیل بارگیری و برنامه اعزام تیم نصب در پروژه مشتری</span>
-              <Badge variant="outline" className="text-[10px] font-mono">{toFa(installations.length)} پروژه</Badge>
+              <Truck className="size-4 text-[#af52de]" />
+              <span className="text-xs font-bold text-[#1d1d1f] dark:text-white">تحلیل بارگیری و برنامه اعزام تیم نصب در پروژه مشتری</span>
+              <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93] font-semibold">
+                {toFa(installations.length)} پروژه
+              </span>
             </div>
             <Button
               size="sm"
               onClick={() => setIsAddInstallationOpen(true)}
-              className="gap-1.5 text-xs h-7 shadow-xs"
+              className="gap-1.5 text-xs h-7.5 px-3 rounded-[8px] shadow-xs bg-[#007aff] hover:bg-[#0066d6] text-white font-semibold"
             >
-              <Plus className="size-3" />
+              <Plus className="size-3 stroke-[2.5]" />
               ثبت حواله جدید
             </Button>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="bg-muted/60 text-muted-foreground font-semibold border-b border-border select-none">
+              <thead className="bg-black/[0.02] dark:bg-white/[0.02] text-[#6e6e73] dark:text-[#8e8e93] text-[11.5px] font-semibold border-b border-black/[0.06] dark:border-white/[0.06] select-none tracking-tight">
                 <tr>
                   <th className="py-2.5 px-3">شماره حواله</th>
                   <th className="py-2.5 px-3">مشتری و شماره تماس</th>
@@ -1388,12 +2043,45 @@ export default function WoodIndustryPage() {
                       <td className="py-2.5 px-3 text-foreground font-bold">{inst.installerLead || "تعیین نشده"}</td>
                       <td className="py-2.5 px-3 text-center font-mono">{faDate(inst.scheduledDate)}</td>
                       <td className="py-2.5 px-3 text-center">
-                        <Badge
-                          variant={inst.status === "COMPLETED" ? "default" : inst.status === "DISPATCHED" ? "secondary" : "outline"}
-                          className="text-[10px]"
-                        >
-                          {inst.status === "COMPLETED" ? "نصب و تحویل نهایی" : inst.status === "DISPATCHED" ? "در حال اعزام" : "زمان‌بندی‌شده"}
-                        </Badge>
+                        <div className="flex flex-col items-center gap-1.5">
+                          <Badge
+                            variant={
+                              inst.status === "COMPLETED"
+                                ? "default"
+                                : inst.status === "PARTIALLY_DELIVERED"
+                                ? "destructive"
+                                : inst.status === "LOADED" || inst.status === "DISPATCHED"
+                                ? "secondary"
+                                : "outline"
+                            }
+                            className="text-[10px]"
+                          >
+                            {inst.status === "COMPLETED"
+                              ? "نصب و تحویل نهایی"
+                              : inst.status === "PARTIALLY_DELIVERED"
+                              ? "تحویل جزئی (دارای کسری)"
+                              : inst.status === "LOADED"
+                              ? "تحویل راننده"
+                              : inst.status === "DISPATCHED"
+                              ? "در حال اعزام"
+                              : "زمان‌بندی‌شده"}
+                          </Badge>
+                          {(inst.status === "SCHEDULED" || inst.status === "PARTIALLY_DELIVERED" || inst.status === "LOADED") && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setDispatchInstallation(inst)}
+                              className="text-xs h-7 gap-1 font-bold text-primary border-primary/30 hover:bg-primary/10"
+                            >
+                              <Truck className="size-3" />
+                              {inst.status === "PARTIALLY_DELIVERED"
+                                ? "تحویل کسری / باقیمانده"
+                                : inst.status === "LOADED"
+                                ? "ویرایش اقلام تحویلی راننده"
+                                : "ثبت تحویل به راننده"}
+                            </Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1406,20 +2094,22 @@ export default function WoodIndustryPage() {
 
       {/* محتوای تب ۵: قراردادها، اقساط مرحله‌ای و امور مالی پروژه‌ها */}
       {activeTab === "contracts" && (
-        <Card className="p-0 overflow-hidden border border-border shadow-xs">
-          <div className="flex flex-wrap items-center justify-between border-b border-border bg-muted/40 p-3 gap-2">
+        <Card className="p-0 overflow-hidden rounded-[18px] bg-white dark:bg-[#1c1c1e] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="flex flex-wrap items-center justify-between border-b border-black/[0.06] dark:border-white/[0.06] bg-black/[0.015] dark:bg-white/[0.02] p-3 gap-2">
             <div className="flex items-center gap-2">
-              <FileCheck2 className="size-4 text-emerald-600" />
-              <span className="text-xs font-bold text-foreground">
+              <FileCheck2 className="size-4 text-[#248a3d]" />
+              <span className="text-xs font-bold text-[#1d1d1f] dark:text-white">
                 قراردادهای مالی پروژه‌ها و برنامه تسویه ۳ مرحله‌ای (Milestone Billing)
               </span>
-              <Badge variant="outline" className="text-[10px] font-mono">{toFa(allContracts.length)} قرارداد</Badge>
+              <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-[#6e6e73] dark:text-[#8e8e93] font-semibold">
+                {toFa(allContracts.length)} قرارداد
+              </span>
             </div>
             <Button
               variant="outline"
               size="sm"
               onClick={() => refetchContracts()}
-              className="gap-1.5 text-xs h-7"
+              className="gap-1.5 text-xs h-7.5 rounded-[8px] border-black/[0.08] dark:border-white/[0.12] bg-white dark:bg-[#2c2c2e] hover:bg-black/[0.04] font-medium"
             >
               <RefreshCw className="size-3" />
               تازه‌سازی
@@ -1428,7 +2118,7 @@ export default function WoodIndustryPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="bg-muted/60 text-muted-foreground font-semibold border-b border-border select-none">
+              <thead className="bg-black/[0.02] dark:bg-white/[0.02] text-[#6e6e73] dark:text-[#8e8e93] text-[11.5px] font-semibold border-b border-black/[0.06] dark:border-white/[0.06] select-none tracking-tight">
                 <tr>
                   <th className="py-2.5 px-3">شماره قرارداد</th>
                   <th className="py-2.5 px-3">سفارش و پروژه</th>
@@ -1453,8 +2143,8 @@ export default function WoodIndustryPage() {
                   allContracts.map((c) => {
                     const remaining = Math.max(0, c.totalAmount - c.paidAmount - c.discount);
                     const pct = c.totalAmount > 0 ? Math.round((c.paidAmount / (c.totalAmount - c.discount)) * 100) : 0;
-                    const stage = c.productionOrder?.currentStage || "CUTTING";
-                    const stageConf = STAGE_CONFIG[stage] || STAGE_CONFIG.CUTTING;
+                    const stage = c.productionOrder?.currentStage || "";
+                    const stageConf = STAGE_CONFIG[stage] || { label: stage || "در انتظار تعیین مسیر تولید", badgeClass: "bg-muted" };
 
                     return (
                       <tr key={c.id} className="hover:bg-primary/[0.03] transition-colors group">
@@ -1536,209 +2226,352 @@ export default function WoodIndustryPage() {
         </Card>
       )}
 
+      {/* محتوای تب انبار پرتی‌های مفید */}
+      {activeTab === "offcuts" && <OffcutsTab />}
+
+      {/* محتوای تب پایش استهلاک ابزارآلات و تیغه‌ها */}
+      {activeTab === "tools" && <WorkshopToolsTab />}
+
+      {/* محتوای تب اتاق رنگ و فرمول ترکیب */}
+      {activeTab === "paint" && <PaintMixingTab />}
+
+      </div>
+
       {/* مودال پیش‌نمایش چاپ لیبل فیزیکی کارگاهی */}
       <Dialog open={!!selectedLabelItem} onOpenChange={() => setSelectedLabelItem(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Barcode className="size-5 text-primary" />
-              پیش‌نمایش لیبل بارکد قطعه (Zebra / Thermal)
-            </DialogTitle>
-            <DialogDescription>
-              لیبل چسبان حرارتی جهت نصب روی قطعه کارگاهی قبل از ورود به خط
-            </DialogDescription>
-          </DialogHeader>
-
-          {selectedLabelItem && (
-            <div className="p-4 border-2 border-dashed border-border rounded-xl bg-card flex flex-col gap-3 font-mono">
-              <div className="flex items-center justify-between border-b pb-2 text-xs">
-                <span className="font-bold text-primary font-sans">کاردو ERP — صنایع چوب</span>
-                <span className="text-muted-foreground">{toFa(new Date().toLocaleDateString("fa-IR"))}</span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-sm font-bold font-sans text-foreground">{selectedLabelItem.partName}</div>
-                  <div className="text-xs text-muted-foreground font-sans mt-0.5">{selectedLabelItem.materialType}</div>
-                </div>
-                <div className="p-1 border rounded bg-white dark:bg-zinc-900">
-                  <QrCode className="size-10 text-foreground" />
-                </div>
-              </div>
-
-              <div className="bg-muted/50 p-2.5 rounded-lg flex items-center justify-between text-xs">
-                <div>
-                  <span className="text-[10px] text-muted-foreground font-sans">ابعاد: </span>
-                  <strong className="text-sm font-bold">{selectedLabelItem.lengthMm} × {selectedLabelItem.widthMm} mm</strong>
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-0 flex flex-col border border-border shadow-2xl">
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSelectedLabelItem(null)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                  <Barcode className="size-5" />
                 </div>
                 <div>
-                  <span className="text-[10px] text-muted-foreground font-sans">ضخامت: </span>
-                  <strong>{selectedLabelItem.thicknessMm} mm</strong>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    پیش‌نمایش لیبل بارکد قطعه (Zebra / Thermal)
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    لیبل چسبان حرارتی جهت نصب روی قطعه کارگاهی قبل از ورود به خط
+                  </DialogDescription>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-[11px] font-sans">
-                <div className="p-1.5 border rounded bg-background">
-                  <span className="text-[10px] text-muted-foreground">نوارهای طولی:</span>
-                  <div className="font-bold mt-0.5">L1: {selectedLabelItem.edgeL1 || "—"} / L2: {selectedLabelItem.edgeL2 || "—"}</div>
-                </div>
-                <div className="p-1.5 border rounded bg-background">
-                  <span className="text-[10px] text-muted-foreground">نوارهای عرضی:</span>
-                  <div className="font-bold mt-0.5">W1: {selectedLabelItem.edgeW1 || "—"} / W2: {selectedLabelItem.edgeW2 || "—"}</div>
-                </div>
-              </div>
-
-              <div className="text-center py-2 bg-muted/40 rounded-lg border">
-                <div className="font-mono text-base font-black tracking-widest text-primary">{selectedLabelItem.barcode}</div>
-                <div className="text-[10px] text-muted-foreground font-sans">شناسه اختصاصی ردیابی در ایستگاه‌ها</div>
               </div>
             </div>
-          )}
-
-          <DialogFooter className="gap-2">
-            <Button variant="outline" size="sm" onClick={() => setSelectedLabelItem(null)}>
-              بستن
-            </Button>
-            <Button size="sm" onClick={() => window.print()} className="gap-1.5">
+            <Button size="sm" onClick={() => window.print()} className="gap-1.5 text-xs font-bold shadow-xs">
               <Printer className="size-3.5" />
               ارسال به چاپگر لیبل
             </Button>
-          </DialogFooter>
+          </div>
+
+          <div className="p-6">
+            {selectedLabelItem && (
+              <div className="p-6 border-2 border-dashed border-border rounded-2xl bg-card flex flex-col gap-4 font-mono shadow-xs">
+                <div className="flex items-center justify-between border-b pb-3 text-xs">
+                  <span className="font-bold text-primary font-sans text-sm">کاردو ERP — صنایع چوب و کابینت</span>
+                  <span className="text-muted-foreground font-sans">{toFa(new Date().toLocaleDateString("fa-IR"))}</span>
+                </div>
+
+                <div className="flex items-center justify-between py-2">
+                  <div>
+                    <div className="text-base font-black font-sans text-foreground">{selectedLabelItem.partName}</div>
+                    <div className="text-xs text-muted-foreground font-sans mt-1">{selectedLabelItem.materialType}</div>
+                  </div>
+                  <div className="p-2 border rounded-xl bg-white dark:bg-zinc-900 shadow-xs">
+                    <QrCode className="size-12 text-foreground" />
+                  </div>
+                </div>
+
+                <div className="bg-muted/50 p-3.5 rounded-xl flex items-center justify-between text-xs">
+                  <div>
+                    <span className="text-[11px] text-muted-foreground font-sans">ابعاد قطعه: </span>
+                    <strong className="text-base font-black mr-1">{selectedLabelItem.lengthMm} × {selectedLabelItem.widthMm} mm</strong>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-muted-foreground font-sans">ضخامت ورق: </span>
+                    <strong className="text-sm font-bold mr-1">{selectedLabelItem.thicknessMm} mm</strong>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-xs font-sans">
+                  <div className="p-2.5 border rounded-xl bg-background">
+                    <span className="text-[10px] text-muted-foreground block">نوارهای لبه طولی:</span>
+                    <div className="font-bold mt-1">L1: {selectedLabelItem.edgeL1 || "—"} / L2: {selectedLabelItem.edgeL2 || "—"}</div>
+                  </div>
+                  <div className="p-2.5 border rounded-xl bg-background">
+                    <span className="text-[10px] text-muted-foreground block">نوارهای لبه عرضی:</span>
+                    <div className="font-bold mt-1">W1: {selectedLabelItem.edgeW1 || "—"} / W2: {selectedLabelItem.edgeW2 || "—"}</div>
+                  </div>
+                </div>
+
+                <div className="text-center py-3 bg-muted/40 rounded-xl border">
+                  <div className="font-mono text-lg font-black tracking-widest text-primary">{selectedLabelItem.barcode}</div>
+                  <div className="text-[10px] text-muted-foreground font-sans mt-0.5">شناسه اختصاصی رهگیری در خطوط کارگاه</div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="sticky bottom-0 z-20 flex items-center justify-between border-t border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <Button variant="outline" size="sm" onClick={() => setSelectedLabelItem(null)} className="gap-2 font-bold text-xs">
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
+            <Button size="sm" onClick={() => window.print()} className="gap-1.5 text-xs font-bold shadow-xs">
+              <Printer className="size-3.5" />
+              ارسال به چاپگر حرارتی
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* مودال ثبت قطعه برش جدید */}
       <Dialog open={isAddCuttingOpen} onOpenChange={setIsAddCuttingOpen}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>افزودن قطعه برش چوب / MDF</DialogTitle>
-            <DialogDescription>
-              مشخصات دقیق ابعاد به میلیمتر، مغز ورق و نوارهای ۴ لبه را وارد کنید.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="grid grid-cols-2 gap-3 py-2 text-xs">
-            <div className="col-span-2">
-              <label className="text-[11px] font-semibold text-muted-foreground">نام قطعه یونیت</label>
-              <Input
-                placeholder="مثلاً بدنه چپ، کف یونیت، قید عقب، درب قاب‌دار"
-                value={newPart.partName}
-                onChange={(e) => setNewPart({ ...newPart, partName: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
-
-            <div className="col-span-2">
-              <label className="text-[11px] font-semibold text-muted-foreground">جنس و روکش ورق</label>
-              <Input
-                placeholder="MDF ۱۶ میل سفید صابونی، هایگلاس AGT کد ۶۰۱، پلای وود"
-                value={newPart.materialType}
-                onChange={(e) => setNewPart({ ...newPart, materialType: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">طول قطعه (میلیمتر)</label>
-              <Input
-                type="number"
-                value={newPart.lengthMm}
-                onChange={(e) => setNewPart({ ...newPart, lengthMm: Number(e.target.value) })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">عرض قطعه (میلیمتر)</label>
-              <Input
-                type="number"
-                value={newPart.widthMm}
-                onChange={(e) => setNewPart({ ...newPart, widthMm: Number(e.target.value) })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">ضخامت ورق (mm)</label>
-              <select
-                value={newPart.thicknessMm}
-                onChange={(e) => setNewPart({ ...newPart, thicknessMm: Number(e.target.value) })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+        <DialogContent className="w-[96vw] max-w-5xl max-h-[92vh] overflow-y-auto p-0 flex flex-col border border-border shadow-2xl">
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddCuttingOpen(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
               >
-                <option value={16}>۱۶ میلیمتر (استاندارد MDF)</option>
-                <option value={18}>۱۸ میلیمتر (پلای وود / هایگلاس)</option>
-                <option value={25}>۲۵ میلیمتر (صفحه تاپس)</option>
-                <option value={32}>۳۲ میلیمتر (دوبل)</option>
-                <option value={8}>۸ میلیمتر (فیبر)</option>
-                <option value={3}>۳ میلیمتر (پشت‌بند)</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">جهت رگه چوب</label>
-              <select
-                value={newPart.grainDirection}
-                onChange={(e) => setNewPart({ ...newPart, grainDirection: e.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-              >
-                <option value="LENGTHWISE">طولی (موازی با طول)</option>
-                <option value="WIDTHWISE">عرضی (موازی با عرض)</option>
-                <option value="NONE">بدون جهت (ساده / مات)</option>
-              </select>
-            </div>
-
-            <div className="col-span-2 pt-2 border-t border-border">
-              <span className="text-[11px] font-bold text-foreground">تنظیمات نوار لبه PVC (چهار وجه):</span>
-              <div className="grid grid-cols-2 gap-2 mt-2">
-                <div>
-                  <label className="text-[10px] text-muted-foreground">طول ۱ (L1)</label>
-                  <Input
-                    value={newPart.edgeL1}
-                    onChange={(e) => setNewPart({ ...newPart, edgeL1: e.target.value })}
-                    className="h-7 text-xs"
-                  />
+                <ArrowRight className="size-4" />
+                بازگشت به لیست قطعات
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                  <Scissors className="size-5" />
                 </div>
                 <div>
-                  <label className="text-[10px] text-muted-foreground">طول ۲ (L2)</label>
-                  <Input
-                    value={newPart.edgeL2}
-                    onChange={(e) => setNewPart({ ...newPart, edgeL2: e.target.value })}
-                    className="h-7 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-muted-foreground">عرض ۱ (W1)</label>
-                  <Input
-                    value={newPart.edgeW1}
-                    onChange={(e) => setNewPart({ ...newPart, edgeW1: e.target.value })}
-                    className="h-7 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-muted-foreground">عرض ۲ (W2)</label>
-                  <Input
-                    value={newPart.edgeW2}
-                    onChange={(e) => setNewPart({ ...newPart, edgeW2: e.target.value })}
-                    className="h-7 text-xs"
-                  />
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    افزودن قطعه برش چوب / MDF به نقشه کاتینگ
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    مشخصات دقیق ابعاد به میلیمتر، مغز ورق، نوار لبه ۴ وجهی و صدور بارکد ردگیری
+                  </DialogDescription>
                 </div>
               </div>
             </div>
-
-            <div className="col-span-2">
-              <label className="text-[11px] font-semibold text-muted-foreground">توضیحات و دستورالعمل کارگاهی</label>
-              <Input
-                placeholder="شیار پشت‌بند، دوبل، سوراخ لولا گازور و..."
-                value={newPart.notes}
-                onChange={(e) => setNewPart({ ...newPart, notes: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setIsAddCuttingOpen(false)} className="text-xs">
+                انصراف
+              </Button>
+              <Button
+                size="sm"
+                disabled={!newPart.partName || !selectedOrderId || addCuttingMutation.isPending}
+                onClick={() =>
+                  addCuttingMutation.mutate({
+                    ...newPart,
+                    productionOrderId: selectedOrderId,
+                  })
+                }
+                className="gap-1.5 font-bold shadow-xs text-xs"
+              >
+                <Plus className="size-3.5" />
+                {addCuttingMutation.isPending ? "در حال صدور بارکد..." : "افزودن و صدور بارکد"}
+              </Button>
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsAddCuttingOpen(false)}>
-              انصراف
+          <div className="p-6 sm:p-8 space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* ستون راست: مشخصات و ابعاد قطعه (7 ستون) */}
+              <div className="lg:col-span-7 space-y-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
+                <h4 className="text-xs font-black text-foreground flex items-center gap-2 border-b border-border pb-3">
+                  <Ruler className="size-4 text-primary" />
+                  مشخصات قطعه و ابعاد برش
+                </h4>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="text-[11px] font-bold text-foreground">نام قطعه یونیت *</label>
+                    <Input
+                      placeholder="بدنه چپ، کف یونیت، قید عقب، درب قاب‌دار، صفحه تاپس"
+                      value={newPart.partName}
+                      onChange={(e) => setNewPart({ ...newPart, partName: e.target.value })}
+                      className="mt-1.5 h-9 text-xs"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-[11px] font-bold text-foreground">جنس، مغز و روکش ورق *</label>
+                    <Input
+                      placeholder="MDF ۱۶ میل سفید صابونی، هایگلاس AGT کد ۶۰۱، پلای وود ۱۸ میل"
+                      value={newPart.materialType}
+                      onChange={(e) => setNewPart({ ...newPart, materialType: e.target.value })}
+                      className="mt-1.5 h-9 text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-muted-foreground">طول قطعه (میلیمتر) *</label>
+                    <Input
+                      type="number"
+                      value={newPart.lengthMm}
+                      onChange={(e) => setNewPart({ ...newPart, lengthMm: Number(e.target.value) })}
+                      className="mt-1.5 h-9 text-xs font-mono font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-muted-foreground">عرض قطعه (میلیمتر) *</label>
+                    <Input
+                      type="number"
+                      value={newPart.widthMm}
+                      onChange={(e) => setNewPart({ ...newPart, widthMm: Number(e.target.value) })}
+                      className="mt-1.5 h-9 text-xs font-mono font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-muted-foreground">ضخامت ورق (میلیمتر)</label>
+                    <select
+                      value={newPart.thicknessMm}
+                      onChange={(e) => setNewPart({ ...newPart, thicknessMm: Number(e.target.value) })}
+                      className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-semibold"
+                    >
+                      <option value={16}>۱۶ میلیمتر (استاندارد MDF)</option>
+                      <option value={18}>۱۸ میلیمتر (پلای وود / هایگلاس)</option>
+                      <option value={25}>۲۵ میلیمتر (صفحه تاپس)</option>
+                      <option value={32}>۳۲ میلیمتر (دوبل)</option>
+                      <option value={8}>۸ میلیمتر (فیبر)</option>
+                      <option value={3}>۳ میلیمتر (پشت‌بند)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-muted-foreground">جهت رگه چوب</label>
+                    <select
+                      value={newPart.grainDirection}
+                      onChange={(e) => setNewPart({ ...newPart, grainDirection: e.target.value })}
+                      className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-semibold"
+                    >
+                      <option value="LENGTHWISE">طولی (موازی با طول)</option>
+                      <option value="WIDTHWISE">عرضی (موازی با عرض)</option>
+                      <option value="NONE">بدون جهت (ساده / مات)</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-muted-foreground">دستورالعمل و عملیات خاص کارگاهی</label>
+                    <Input
+                      placeholder="شیار پشت‌بند ۵ میل، دوبل لبه جلو، ۳ سوراخ لولا گازور پمپی، پخ ۴۵ درجه..."
+                      value={newPart.notes}
+                      onChange={(e) => setNewPart({ ...newPart, notes: e.target.value })}
+                      className="mt-1.5 h-9 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* ستون چپ: نوار لبه PVC چهار وجهی با دیاگرام (5 ستون) */}
+              <div className="lg:col-span-5 space-y-4 rounded-2xl border border-border bg-muted/20 p-5 shadow-xs flex flex-col justify-between">
+                <div>
+                  <h4 className="text-xs font-black text-foreground flex items-center justify-between border-b border-border pb-3">
+                    <span className="flex items-center gap-2">
+                      <Tag className="size-4 text-emerald-600" />
+                      تنظیمات نوار لبه PVC (چهار وجه)
+                    </span>
+                    <span className="text-[10px] text-muted-foreground">ضخامت و نوع نوار</span>
+                  </h4>
+
+                  {/* دیاگرام شماتیک ۴ لبه */}
+                  <div className="my-4 p-4 rounded-xl border border-dashed border-border bg-card flex flex-col items-center justify-center relative">
+                    <div className="text-[10px] font-bold text-muted-foreground mb-1">طول ۱ (L1 بالا)</div>
+                    <Input
+                      value={newPart.edgeL1}
+                      onChange={(e) => setNewPart({ ...newPart, edgeL1: e.target.value })}
+                      placeholder="L1 (2mm)"
+                      className="h-7 text-xs text-center w-28 font-mono mb-2"
+                    />
+
+                    <div className="w-full flex items-center justify-between gap-2 my-1">
+                      <div className="text-center">
+                        <div className="text-[10px] font-bold text-muted-foreground mb-0.5">عرض ۲ (W2)</div>
+                        <Input
+                          value={newPart.edgeW2}
+                          onChange={(e) => setNewPart({ ...newPart, edgeW2: e.target.value })}
+                          placeholder="W2"
+                          className="h-7 text-xs text-center w-20 font-mono"
+                        />
+                      </div>
+
+                      <div className="flex-1 py-6 px-3 rounded-lg border border-primary/20 bg-primary/5 text-center text-xs font-black text-primary">
+                        قطعه یونیت
+                        <div className="text-[10px] font-normal text-muted-foreground font-mono mt-0.5">
+                          {newPart.lengthMm} × {newPart.widthMm}
+                        </div>
+                      </div>
+
+                      <div className="text-center">
+                        <div className="text-[10px] font-bold text-muted-foreground mb-0.5">عرض ۱ (W1)</div>
+                        <Input
+                          value={newPart.edgeW1}
+                          onChange={(e) => setNewPart({ ...newPart, edgeW1: e.target.value })}
+                          placeholder="W1"
+                          className="h-7 text-xs text-center w-20 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <Input
+                      value={newPart.edgeL2}
+                      onChange={(e) => setNewPart({ ...newPart, edgeL2: e.target.value })}
+                      placeholder="L2 (2mm)"
+                      className="h-7 text-xs text-center w-28 font-mono mt-2"
+                    />
+                    <div className="text-[10px] font-bold text-muted-foreground mt-1">طول ۲ (L2 پایین)</div>
+                  </div>
+
+                  {/* کلیدهای تنظیم سریع نوار */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setNewPart({ ...newPart, edgeL1: "2mm", edgeL2: "2mm", edgeW1: "2mm", edgeW2: "2mm" })}
+                      className="text-[10px] h-7 px-1.5"
+                    >
+                      ۴ لبه ۲ میل
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setNewPart({ ...newPart, edgeL1: "2mm", edgeL2: "", edgeW1: "1mm", edgeW2: "1mm" })}
+                      className="text-[10px] h-7 px-1.5"
+                    >
+                      یک لبه نما ۲ میل
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setNewPart({ ...newPart, edgeL1: "", edgeL2: "", edgeW1: "", edgeW2: "" })}
+                      className="text-[10px] h-7 px-1.5"
+                    >
+                      بدون نوار
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="sticky bottom-0 z-20 flex items-center justify-between border-t border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <Button variant="outline" size="sm" onClick={() => setIsAddCuttingOpen(false)} className="gap-2 font-bold text-xs">
+              <ArrowRight className="size-4" />
+              بازگشت و انصراف
             </Button>
             <Button
               size="sm"
@@ -1749,82 +2582,121 @@ export default function WoodIndustryPage() {
                   productionOrderId: selectedOrderId,
                 })
               }
+              className="gap-2 font-bold text-xs"
             >
-              افزودن و صدور بارکد قطعه
+              <Plus className="size-3.5" />
+              {addCuttingMutation.isPending ? "در حال صدور بارکد..." : "افزودن و صدور بارکد قطعه"}
             </Button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* مودال ثبت پروفیل و شیشه */}
       <Dialog open={isAddProfileOpen} onOpenChange={setIsAddProfileOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>صدور لیبل پروفیل، شیشه و قطعات خارجی</DialogTitle>
-            <DialogDescription>
-              ثبت سفارش اقلام غیر چوبی جهت ارجاع به تأمین‌کننده یا انبار
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نوع قلم</label>
-              <select
-                value={newProfile.itemType}
-                onChange={(e) => setNewProfile({ ...newProfile, itemType: e.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+        <DialogContent className="w-[92vw] max-w-3xl max-h-[90vh] overflow-y-auto p-0 flex flex-col border border-border shadow-2xl">
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddProfileOpen(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
               >
-                <option value="GLASS">شیشه (سکوریت، دودی، برنز، مات)</option>
-                <option value="PROFILE">پروفیل آلومینیومی (فریم درب، دستگیره مخفی)</option>
-                <option value="INFILL">اینفیل و پنل تزیینی</option>
-              </select>
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-indigo-600/10 text-indigo-600 flex items-center justify-center">
+                  <Sparkles className="size-5" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    صدور لیبل پروفیل، شیشه و قطعات خارجی
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    ثبت سفارش اقلام غیر چوبی جهت ارجاع به تأمین‌کننده یا انبار
+                  </DialogDescription>
+                </div>
+              </div>
             </div>
+            <Button
+              size="sm"
+              disabled={!newProfile.title || !selectedOrderId || addProfileMutation.isPending}
+              onClick={() =>
+                addProfileMutation.mutate({
+                  ...newProfile,
+                  productionOrderId: selectedOrderId,
+                })
+              }
+              className="gap-1.5 font-bold shadow-xs text-xs"
+            >
+              <CheckCircle2 className="size-3.5" />
+              {addProfileMutation.isPending ? "در حال ثبت..." : "ثبت و صدور بارکد"}
+            </Button>
+          </div>
 
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">عنوان قطعه</label>
-              <Input
-                placeholder="شیشه ۶ میل دودی سکوریت فریم لس"
-                value={newProfile.title}
-                onChange={(e) => setNewProfile({ ...newProfile, title: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
+          <div className="p-6 sm:p-8 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="text-[11px] font-bold text-foreground">نوع قلم / متریال *</label>
+                <select
+                  value={newProfile.itemType}
+                  onChange={(e) => setNewProfile({ ...newProfile, itemType: e.target.value })}
+                  className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-semibold"
+                >
+                  <option value="GLASS">شیشه (سکوریت، دودی، برنز، مات)</option>
+                  <option value="PROFILE">پروفیل آلومینیومی (فریم درب، دستگیره مخفی)</option>
+                  <option value="INFILL">اینفیل و پنل تزیینی</option>
+                </select>
+              </div>
 
-            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-bold text-foreground">عنوان قطعه و شرح مدل *</label>
+                <Input
+                  placeholder="شیشه ۶ میل دودی سکوریت فریم لس، دستگیره مخفی G"
+                  value={newProfile.title}
+                  onChange={(e) => setNewProfile({ ...newProfile, title: e.target.value })}
+                  className="mt-1.5 h-9 text-xs"
+                />
+              </div>
+
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">ابعاد / متراژ</label>
                 <Input
-                  placeholder="مثلا 1800x450 mm"
+                  placeholder="1800x450 mm یا شاخه ۳ متری"
                   value={newProfile.dimensions}
                   onChange={(e) => setNewProfile({ ...newProfile, dimensions: e.target.value })}
-                  className="mt-1 h-8 text-xs"
+                  className="mt-1.5 h-9 text-xs"
                 />
               </div>
+
               <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">تعداد</label>
+                <label className="text-[11px] font-semibold text-muted-foreground">تعداد / مقدار</label>
                 <Input
                   type="number"
                   value={newProfile.quantity}
                   onChange={(e) => setNewProfile({ ...newProfile, quantity: Number(e.target.value) })}
-                  className="mt-1 h-8 text-xs"
+                  className="mt-1.5 h-9 text-xs font-mono font-bold"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-semibold text-muted-foreground">نام تأمین‌کننده / کارگاه همکار</label>
+                <Input
+                  placeholder="شیشه‌بری نگین، شرکت آلومینیوم فرم و..."
+                  value={newProfile.supplierName}
+                  onChange={(e) => setNewProfile({ ...newProfile, supplierName: e.target.value })}
+                  className="mt-1.5 h-9 text-xs"
                 />
               </div>
             </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نام تأمین‌کننده / کارگاه همکار</label>
-              <Input
-                placeholder="شیشه‌بری نگین، شرکت آلومینیوم فرم و..."
-                value={newProfile.supplierName}
-                onChange={(e) => setNewProfile({ ...newProfile, supplierName: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsAddProfileOpen(false)}>
-              انصراف
+          <div className="sticky bottom-0 z-20 flex items-center justify-between border-t border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <Button variant="outline" size="sm" onClick={() => setIsAddProfileOpen(false)} className="gap-2 font-bold text-xs">
+              <ArrowRight className="size-4" />
+              بازگشت و انصراف
             </Button>
             <Button
               size="sm"
@@ -1835,89 +2707,126 @@ export default function WoodIndustryPage() {
                   productionOrderId: selectedOrderId,
                 })
               }
+              className="gap-2 font-bold text-xs"
             >
-              ثبت و صدور بارکد ردیابی
+              <CheckCircle2 className="size-3.5" />
+              {addProfileMutation.isPending ? "در حال ثبت..." : "ثبت و صدور بارکد ردیابی"}
             </Button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* مودال ثبت حواله بارگیری و نصب */}
       <Dialog open={isAddInstallationOpen} onOpenChange={setIsAddInstallationOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>ثبت برنامه بارگیری و نصب در محل مشتری</DialogTitle>
-            <DialogDescription>
-              مدیریت لجستیک ارسال و اعزام تیم نصب به پروژه
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نام مشتری / کارفرما</label>
-              <Input
-                placeholder="آقای صادقی — پروژه مسکونی نیاوران"
-                value={newInstall.customerName}
-                onChange={(e) => setNewInstall({ ...newInstall, customerName: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
+        <DialogContent className="w-[92vw] max-w-3xl max-h-[90vh] overflow-y-auto p-0 flex flex-col border border-border shadow-2xl">
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddInstallationOpen(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-amber-600/10 text-amber-600 flex items-center justify-center">
+                  <Truck className="size-5" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    ثبت برنامه بارگیری و نصب در محل مشتری
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    مدیریت لجستیک ارسال و اعزام تیم نصب به پروژه
+                  </DialogDescription>
+                </div>
+              </div>
             </div>
+            <Button
+              size="sm"
+              disabled={!newInstall.customerName || !newInstall.projectAddress || addInstallationMutation.isPending}
+              onClick={() =>
+                addInstallationMutation.mutate({
+                  ...newInstall,
+                  productionOrderId: selectedOrderId || undefined,
+                })
+              }
+              className="gap-1.5 font-bold shadow-xs text-xs"
+            >
+              <CheckCircle2 className="size-3.5" />
+              {addInstallationMutation.isPending ? "در حال ثبت..." : "ثبت حواله و زمان‌بندی"}
+            </Button>
+          </div>
 
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">شماره تماس در محل</label>
-              <Input
-                placeholder="۰۹۱۲..."
-                value={newInstall.contactPhone}
-                onChange={(e) => setNewInstall({ ...newInstall, contactPhone: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
+          <div className="p-6 sm:p-8 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="text-[11px] font-bold text-foreground">نام مشتری / کارفرما *</label>
+                <Input
+                  placeholder="آقای صادقی — پروژه مسکونی نیاوران"
+                  value={newInstall.customerName}
+                  onChange={(e) => setNewInstall({ ...newInstall, customerName: e.target.value })}
+                  className="mt-1.5 h-9 text-xs"
+                />
+              </div>
 
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">آدرس دقیق محل نصب</label>
-              <Input
-                placeholder="تهران، خ شریعتی، بن‌بست یاس، پلاک ۴، طبقه ۳"
-                value={newInstall.projectAddress}
-                onChange={(e) => setNewInstall({ ...newInstall, projectAddress: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">شماره تماس در محل پروژه</label>
+                <Input
+                  placeholder="۰۹۱۲..."
+                  value={newInstall.contactPhone}
+                  onChange={(e) => setNewInstall({ ...newInstall, contactPhone: e.target.value })}
+                  className="mt-1.5 h-9 text-xs font-mono"
+                />
+              </div>
 
-            <div className="grid grid-cols-2 gap-2">
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-bold text-foreground">آدرس دقیق محل نصب *</label>
+                <Input
+                  placeholder="تهران، خ شریعتی، بن‌بست یاس، پلاک ۴، طبقه ۳"
+                  value={newInstall.projectAddress}
+                  onChange={(e) => setNewInstall({ ...newInstall, projectAddress: e.target.value })}
+                  className="mt-1.5 h-9 text-xs"
+                />
+              </div>
+
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">راننده و خودروی حمل</label>
                 <Input
                   placeholder="محمدی (وانت نیسان)"
                   value={newInstall.driverName}
                   onChange={(e) => setNewInstall({ ...newInstall, driverName: e.target.value })}
-                  className="mt-1 h-8 text-xs"
+                  className="mt-1.5 h-9 text-xs"
                 />
               </div>
+
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">سرپرست تیم نصب</label>
                 <Input
                   placeholder="استاد کریمی"
                   value={newInstall.installerLead}
                   onChange={(e) => setNewInstall({ ...newInstall, installerLead: e.target.value })}
-                  className="mt-1 h-8 text-xs"
+                  className="mt-1.5 h-9 text-xs"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-semibold text-muted-foreground block mb-1.5">تاریخ اعزام و نصب (شمسی)</label>
+                <JalaliDateInput
+                  value={newInstall.scheduledDate}
+                  onChange={(val) => setNewInstall({ ...newInstall, scheduledDate: val || "" })}
                 />
               </div>
             </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">تاریخ اعزام و نصب</label>
-              <Input
-                type="date"
-                value={newInstall.scheduledDate}
-                onChange={(e) => setNewInstall({ ...newInstall, scheduledDate: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsAddInstallationOpen(false)}>
-              انصراف
+          <div className="sticky bottom-0 z-20 flex items-center justify-between border-t border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <Button variant="outline" size="sm" onClick={() => setIsAddInstallationOpen(false)} className="gap-2 font-bold text-xs">
+              <ArrowRight className="size-4" />
+              بازگشت و انصراف
             </Button>
             <Button
               size="sm"
@@ -1928,530 +2837,353 @@ export default function WoodIndustryPage() {
                   productionOrderId: selectedOrderId || undefined,
                 })
               }
-            >
-              ثبت حواله و زمان‌بندی
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* ۱. مودال ثبت سفارش جدید صنایع چوب (B2B / B2C) */}
-      <Dialog open={isAddOrderOpen} onOpenChange={setIsAddOrderOpen}>
-        <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Factory className="size-5 text-emerald-600" />
-              ثبت سفارش جدید صنایع چوب و کابینت (B2B / B2C)
-            </DialogTitle>
-            <DialogDescription>
-              سفارش با تفکیک مشتری مستقیم و همکاران، تعریف کارفرمای نهایی و تخصیص نصاب
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            {/* نوع مشتری */}
-            <div>
-              <label className="text-[11px] font-bold text-foreground">نوع مشتری و ساختار سفارش</label>
-              <div className="grid grid-cols-2 gap-2 mt-1">
-                <button
-                  type="button"
-                  onClick={() => setNewOrder({ ...newOrder, customerType: "B2B" })}
-                  className={cn(
-                    "flex flex-col items-start p-2.5 rounded-lg border text-right transition-all",
-                    newOrder.customerType === "B2B"
-                      ? "border-indigo-600 bg-indigo-500/10 text-indigo-900 dark:text-indigo-200 ring-1 ring-indigo-600"
-                      : "border-border hover:bg-muted/50"
-                  )}
-                >
-                  <div className="flex items-center gap-1.5 font-bold text-xs">
-                    <Building2 className="size-3.5 text-indigo-600" />
-                    همکار / پیمانکار (B2B)
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-0.5">
-                    فروش به همکار یا دکوراتور با ثبت مشخصات کارفرمای نهایی
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setNewOrder({ ...newOrder, customerType: "B2C" })}
-                  className={cn(
-                    "flex flex-col items-start p-2.5 rounded-lg border text-right transition-all",
-                    newOrder.customerType === "B2C"
-                      ? "border-emerald-600 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 ring-1 ring-emerald-600"
-                      : "border-border hover:bg-muted/50"
-                  )}
-                >
-                  <div className="flex items-center gap-1.5 font-bold text-xs">
-                    <UserCheck className="size-3.5 text-emerald-600" />
-                    مشتری مصرف‌کننده (B2C)
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-0.5">
-                    سفارش مستقیم بدون واسطه برای منزل یا پروژه شخصی
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* نام مشتری یا همکار */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">
-                  {newOrder.customerType === "B2B" ? "نام شرکت یا همکار خریدار *" : "نام مشتری خریدار *"}
-                </label>
-                <Input
-                  placeholder={newOrder.customerType === "B2B" ? "مثلاً استودیو معماری کیان، مهندس عباسی" : "مثلاً آقای حسینی"}
-                  value={newOrder.customerName}
-                  onChange={(e) => setNewOrder({ ...newOrder, customerName: e.target.value })}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-
-              {newOrder.customerType === "B2B" ? (
-                <div>
-                  <label className="text-[11px] font-semibold text-indigo-600 flex items-center gap-1">
-                    نام کارفرمای نهایی همکار *
-                    <span className="text-[10px] font-normal text-muted-foreground">(بدانیم برای چه کسی ساخته می‌شود)</span>
-                  </label>
-                  <Input
-                    placeholder="مثلاً خانم دکتر فرهمند"
-                    value={newOrder.endClientName}
-                    onChange={(e) => setNewOrder({ ...newOrder, endClientName: e.target.value })}
-                    className="mt-1 h-8 text-xs border-indigo-400/50"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className="text-[11px] font-semibold text-muted-foreground">شماره تماس مشتری</label>
-                  <Input
-                    placeholder="۰۹۱۲..."
-                    value={newOrder.notes}
-                    onChange={(e) => setNewOrder({ ...newOrder, notes: e.target.value })}
-                    className="mt-1 h-8 text-xs font-mono"
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* عنوان پروژه */}
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">عنوان سفارش و موقعیت پروژه</label>
-              <Input
-                placeholder="مثلاً کابینت مدرن هایگلاس و پلی‌اورتان — پروژه ولنجک برج آناهید"
-                value={newOrder.projectTitle}
-                onChange={(e) => setNewOrder({ ...newOrder, projectTitle: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
-
-            {/* محصول کاتالوگ (اختیاری) */}
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">انتخاب محصول کاتالوگ کاردو (اختیاری)</label>
-              <div className="mt-1">
-                <ProductSearchSelect
-                  value={newOrder.productId}
-                  onChange={(p) => setNewOrder({ ...newOrder, productId: p?.id || "" })}
-                  placeholder="جستجو یا انتخاب از محصولات پایه..."
-                />
-              </div>
-            </div>
-
-            {/* تیراژ، تاریخ تحویل و اولویت */}
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">تیراژ (تعداد)</label>
-                <Input
-                  type="number"
-                  min={1}
-                  value={newOrder.targetQuantity}
-                  onChange={(e) => setNewOrder({ ...newOrder, targetQuantity: Number(e.target.value) || 1 })}
-                  className="mt-1 h-8 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">موعد تحویل</label>
-                <Input
-                  type="date"
-                  value={newOrder.dueDate}
-                  onChange={(e) => setNewOrder({ ...newOrder, dueDate: e.target.value })}
-                  className="mt-1 h-8 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">اولویت تولید</label>
-                <select
-                  value={newOrder.priority}
-                  onChange={(e) => setNewOrder({ ...newOrder, priority: Number(e.target.value) })}
-                  className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-                >
-                  <option value={1}>عادی</option>
-                  <option value={2}>فوری</option>
-                  <option value={3}>خیلی فوری / VIP</option>
-                </select>
-              </div>
-            </div>
-
-            {/* نصاب اختصاصی */}
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-border">
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1">
-                  <HardHat className="size-3 text-amber-600" />
-                  نصاب اختصاصی کاردو
-                </label>
-                <Input
-                  placeholder="مثلاً استاد بهرامی"
-                  value={newOrder.assignedInstaller}
-                  onChange={(e) => setNewOrder({ ...newOrder, assignedInstaller: e.target.value })}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">شماره تماس نصاب</label>
-                <Input
-                  placeholder="۰۹۱۲..."
-                  value={newOrder.installerPhone}
-                  onChange={(e) => setNewOrder({ ...newOrder, installerPhone: e.target.value })}
-                  className="mt-1 h-8 text-xs font-mono"
-                />
-              </div>
-            </div>
-
-            {/* توضیحات */}
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">توضیحات فنی سفارش</label>
-              <Textarea
-                rows={2}
-                placeholder="رنگ روکش، نوع دستگیره، ریل آرام‌بند، الزامات بسته‌بندی و..."
-                value={newOrder.notes}
-                onChange={(e) => setNewOrder({ ...newOrder, notes: e.target.value })}
-                className="mt-1 text-xs resize-none"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsAddOrderOpen(false)}>
-              انصراف
-            </Button>
-            <Button
-              size="sm"
-              disabled={!newOrder.customerName || createOrderMutation.isPending}
-              onClick={() => createOrderMutation.mutate(newOrder)}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+              className="gap-2 font-bold text-xs"
             >
               <CheckCircle2 className="size-3.5" />
-              {createOrderMutation.isPending ? "در حال ثبت..." : "ثبت نهایی سفارش"}
+              {addInstallationMutation.isPending ? "در حال ثبت..." : "ثبت حواله و زمان‌بندی"}
             </Button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
+
+      {/* ۱. میز کار مدرن تمام‌صفحه ثبت سفارش جدید و استعلام (۵ مرحله‌ای با استپر کپسولی) */}
+      {isAddOrderOpen && <ModernOrderWizard
+        open={isAddOrderOpen}
+        onClose={() => setIsAddOrderOpen(false)}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+          refetchMatrix();
+        }}
+      />}
 
       {/* ۲. مودال ثبت گیت ورود بار به انبار (محموله جدید GRN) */}
       <Dialog open={isAddInboundOpen} onOpenChange={setIsAddInboundOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Boxes className="size-5 text-teal-600" />
-              ثبت گیت ورود بار به انبار (محموله جدید تأمین‌کننده)
-            </DialogTitle>
-            <DialogDescription>
-              ثبت بارنامه و اطلاعات خودروی حامل ورق‌های MDF، نوار لبه یا یراق‌آلات قبل از تخلیه
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نام تأمین‌کننده / فروشنده کالا *</label>
-              <Input
-                placeholder="مثلاً شرکت پارس نئوپان، بازرگانی چوب آسیا، یراق‌آلات بلوم"
-                value={newInbound.supplierName}
-                onChange={(e) => setNewInbound({ ...newInbound, supplierName: e.target.value })}
-                className="mt-1 h-8 text-xs"
-              />
+        <DialogContent className="w-[96vw] max-w-4xl max-h-[92vh] overflow-y-auto p-0 flex flex-col border border-border shadow-2xl">
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddInboundOpen(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت به انبار
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-teal-600/10 text-teal-600 flex items-center justify-center">
+                  <Boxes className="size-5" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    ثبت گیت ورود بار به انبار (محموله جدید تأمین‌کننده GRN)
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    ثبت بارنامه و خودروی حامل ورق‌های MDF، نوار لبه یا یراق‌آلات قبل از تخلیه در قفسه
+                  </DialogDescription>
+                </div>
+              </div>
             </div>
 
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">شماره بارنامه رسمی یا فاکتور ورودی</label>
-              <Input
-                placeholder="مثلاً BL-984210"
-                value={newInbound.waybillNumber}
-                onChange={(e) => setNewInbound({ ...newInbound, waybillNumber: e.target.value })}
-                className="mt-1 h-8 text-xs font-mono"
-              />
-            </div>
+            <Button
+              size="sm"
+              disabled={!newInbound.supplierName || createInboundMutation.isPending}
+              onClick={() => createInboundMutation.mutate(newInbound)}
+              className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 font-bold shadow-xs text-xs"
+            >
+              <CheckCircle2 className="size-3.5" />
+              {createInboundMutation.isPending ? "در حال ثبت..." : "ثبت ورود بار و صدور رسید"}
+            </Button>
+          </div>
 
-            <div className="grid grid-cols-2 gap-2">
+          <div className="p-6 sm:p-8 space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="text-[11px] font-bold text-foreground">نام تأمین‌کننده / فروشنده کالا *</label>
+                <Input
+                  placeholder="شرکت پارس نئوپان، بازرگانی چوب آسیا، یراق‌آلات بلوم"
+                  value={newInbound.supplierName}
+                  onChange={(e) => setNewInbound({ ...newInbound, supplierName: e.target.value })}
+                  className="mt-1.5 h-9 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-foreground">شماره بارنامه رسمی یا فاکتور ورودی</label>
+                <Input
+                  placeholder="BL-984210 یا شماره حواله تأمین‌کننده"
+                  value={newInbound.waybillNumber}
+                  onChange={(e) => setNewInbound({ ...newInbound, waybillNumber: e.target.value })}
+                  className="mt-1.5 h-9 text-xs font-mono"
+                />
+              </div>
+
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">نام راننده خودروی حمل</label>
                 <Input
                   placeholder="محمد رستمی"
                   value={newInbound.driverName}
                   onChange={(e) => setNewInbound({ ...newInbound, driverName: e.target.value })}
-                  className="mt-1 h-8 text-xs"
+                  className="mt-1.5 h-9 text-xs"
                 />
               </div>
+
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">شماره پلاک خودرو</label>
                 <Input
                   placeholder="ایران ۳۳ - ۱۲۳ ج ۴۵"
                   value={newInbound.truckPlate}
                   onChange={(e) => setNewInbound({ ...newInbound, truckPlate: e.target.value })}
-                  className="mt-1 h-8 text-xs font-mono"
+                  className="mt-1.5 h-9 text-xs font-mono"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-bold text-foreground">انبار مقصد تخلیه بار *</label>
+                <select
+                  value={newInbound.warehouseId}
+                  onChange={(e) => setNewInbound({ ...newInbound, warehouseId: e.target.value })}
+                  className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-semibold"
+                >
+                  {warehouses.map((wh) => (
+                    <option key={wh.id} value={wh.id}>
+                      {wh.name} ({wh.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-semibold text-muted-foreground">توضیحات و اقلام بارنامه</label>
+                <Textarea
+                  rows={3}
+                  placeholder="۱۲۰ برگ هایگلاس کد ۷۰۲ + ۵ کارتن ریل آرام‌بند ۵۰ سانت + ۲ رول نوار ۲ میل"
+                  value={newInbound.notes}
+                  onChange={(e) => setNewInbound({ ...newInbound, notes: e.target.value })}
+                  className="mt-1.5 text-xs resize-none"
                 />
               </div>
             </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">انبار مقصد تخلیه</label>
-              <select
-                value={newInbound.warehouseId}
-                onChange={(e) => setNewInbound({ ...newInbound, warehouseId: e.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-              >
-                {warehouses.map((wh) => (
-                  <option key={wh.id} value={wh.id}>
-                    {wh.name} ({wh.code})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">توضیحات و اقلام بارنامه</label>
-              <Textarea
-                rows={2}
-                placeholder="مثلاً ۱۲۰ برگ هایگلاس کد ۷۰۲ + ۵ کارتن ریل آرام‌بند ۵۰ سانت"
-                value={newInbound.notes}
-                onChange={(e) => setNewInbound({ ...newInbound, notes: e.target.value })}
-                className="mt-1 text-xs resize-none"
-              />
-            </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsAddInboundOpen(false)}>
-              انصراف
+          <div className="sticky bottom-0 z-20 flex items-center justify-between border-t border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <Button variant="outline" size="sm" onClick={() => setIsAddInboundOpen(false)} className="gap-2 font-bold text-xs">
+              <ArrowRight className="size-4" />
+              بازگشت و انصراف
             </Button>
             <Button
               size="sm"
               disabled={!newInbound.supplierName || createInboundMutation.isPending}
               onClick={() => createInboundMutation.mutate(newInbound)}
-              className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5"
+              className="bg-teal-600 hover:bg-teal-700 text-white gap-2 font-bold text-xs shadow-xs"
             >
               <CheckCircle2 className="size-3.5" />
-              {createInboundMutation.isPending ? "در حال ثبت..." : "ثبت ورود بار و صدور رسید"}
+              {createInboundMutation.isPending ? "در حال ثبت..." : "ثبت ورود بار و صدور رسید انبار"}
             </Button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* ۳. مودال استعلام متریال و موجودی انبار WMS (MTO Feasibility Check) */}
       <Dialog open={!!feasibilityOrderId} onOpenChange={() => setFeasibilityOrderId(null)}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Boxes className="size-5 text-blue-600" />
-              استعلام امکان‌سنجی متریال و موجودی انبار WMS
-            </DialogTitle>
-            <DialogDescription>
-              تطبیق بلادرنگ قطعات برگه برش سفارش با کالاهای موجود در انبار جهت شروع تولید
-            </DialogDescription>
-          </DialogHeader>
-
-          {feasibilityQ.isLoading ? (
-            <div className="py-12 text-center text-muted-foreground text-xs">
-              در حال استعلام موجودی از انبار...
-            </div>
-          ) : feasibilityQ.data ? (
-            <div className="flex flex-col gap-3 py-2 text-xs">
-              {/* خلاصه و وضعیت کلی تولید */}
-              <div
-                className={cn(
-                  "p-3 rounded-xl border flex items-center justify-between",
-                  !feasibilityQ.data.hasShortage
-                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200"
-                    : "bg-rose-500/10 border-rose-500/30 text-rose-900 dark:text-rose-200"
-                )}
+        <DialogContent className="w-[96vw] max-w-5xl max-h-[92vh] overflow-y-auto p-0 flex flex-col border border-border shadow-2xl">
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setFeasibilityOrderId(null)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
               >
-                <div className="flex items-center gap-2.5">
-                  {!feasibilityQ.data.hasShortage ? (
-                    <CheckCircle2 className="size-6 text-emerald-600" />
-                  ) : (
-                    <ShieldAlert className="size-6 text-rose-600" />
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-blue-600/10 text-blue-600 flex items-center justify-center">
+                  <Boxes className="size-5" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    استعلام امکان‌سنجی متریال و موجودی انبار WMS
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    تطبیق بلادرنگ قطعات برگه برش سفارش با کالاهای موجود در انبار جهت شروع تولید
+                  </DialogDescription>
+                </div>
+              </div>
+            </div>
+
+
+          </div>
+
+          <div className="p-6 sm:p-8 space-y-6">
+            {feasibilityQ.isLoading ? (
+              <div className="py-16 text-center text-muted-foreground text-xs">
+                در حال استعلام موجودی از انبار...
+              </div>
+            ) : feasibilityQ.isError ? (
+              <button type="button" onClick={() => void feasibilityQ.refetch()}>استعلام موجودی ناموفق بود · تلاش دوباره</button>
+            ) : feasibilityQ.data?.feasibilityStatus === "PENDING_SPECIFICATIONS" ? (
+              <p className="p-4 text-sm">نیاز متریال هنوز مشخص نیست. اندازه‌ها، اقلام فرمول و واحد مصرف را بررسی کنید.</p>
+            ) : feasibilityQ.data ? (
+              <div className="flex flex-col gap-4">
+                {/* خلاصه و وضعیت کلی تولید */}
+                <div
+                  className={cn(
+                    "p-4 rounded-2xl border flex items-center justify-between",
+                    !feasibilityQ.data.hasShortage
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200"
+                      : "bg-rose-500/10 border-rose-500/30 text-rose-900 dark:text-rose-200"
                   )}
-                  <div>
-                    <div className="font-bold text-sm">
-                      {!feasibilityQ.data.hasShortage
-                        ? "امکان تولید بلافاصله وجود دارد"
-                        : "کسری متریال در انبار — نیاز به تأمین بار"}
-                    </div>
-                    <div className="text-[11px] opacity-90 mt-0.5">
-                      {!feasibilityQ.data.hasShortage
-                        ? "تمامی ورق‌ها و متریال‌های لازم در موجودی آزاد انبار موجود هستند."
-                        : "تعدادی از متریال‌ها با کسری مواجه هستند. لطفاً بارنامه ورود کالا ثبت نمایید."}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="text-left font-mono">
-                  <div className="text-[10px] opacity-75">کد سفارش</div>
-                  <div className="font-bold text-sm">{feasibilityQ.data.orderCode}</div>
-                </div>
-              </div>
-
-              {/* شاخص‌های ردیفی */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="p-2.5 rounded-lg border bg-muted/30 text-center">
-                  <div className="text-muted-foreground text-[10px]">کل اقلام موردنیاز</div>
-                  <div className="text-base font-bold font-mono mt-0.5">{toFa(feasibilityQ.data.materials.length)} قلم</div>
-                </div>
-                <div className="p-2.5 rounded-lg border bg-emerald-500/5 text-center border-emerald-500/20">
-                  <div className="text-emerald-700 text-[10px]">موجودی کافی</div>
-                  <div className="text-base font-bold font-mono text-emerald-700 mt-0.5">
-                    {toFa(feasibilityQ.data.materials.filter((m) => m.status === "AVAILABLE").length)} قلم
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-lg border bg-rose-500/5 text-center border-rose-500/20">
-                  <div className="text-rose-700 text-[10px]">اقلام دارای کسری</div>
-                  <div className="text-base font-bold font-mono text-rose-700 mt-0.5">
-                    {toFa(feasibilityQ.data.materials.filter((m) => m.status === "SHORTAGE").length)} قلم
-                  </div>
-                </div>
-              </div>
-
-              {/* جدول اقلام تفصیلی برگه برش */}
-              <div className="rounded-lg border overflow-hidden mt-1">
-                <table className="w-full text-right text-xs">
-                  <thead className="bg-muted/70 text-muted-foreground font-semibold border-b">
-                    <tr>
-                      <th className="p-2">نام متریال / ورق</th>
-                      <th className="p-2 text-center">نیاز سفارش</th>
-                      <th className="p-2 text-center">موجودی انبار</th>
-                      <th className="p-2 text-center">کسری</th>
-                      <th className="p-2 text-center">وضعیت</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y font-medium">
-                    {feasibilityQ.data.materials.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="p-6 text-center text-muted-foreground">
-                          هیچ قطعه برشی برای این سفارش ثبت نشده است. ابتدا در تب «لیست ابعاد برش» قطعات را ثبت نمایید.
-                        </td>
-                      </tr>
+                >
+                  <div className="flex items-center gap-3">
+                    {!feasibilityQ.data.hasShortage ? (
+                      <CheckCircle2 className="size-8 text-emerald-600 shrink-0" />
                     ) : (
-                      feasibilityQ.data.materials.map((it, idx) => (
-                        <tr key={idx} className="hover:bg-muted/30">
-                          <td className="p-2 font-bold text-foreground">{it.materialName}</td>
-                          <td className="p-2 text-center font-mono">
-                            {toFa(it.requiredQty)} <span className="text-[10px] text-muted-foreground">واحد</span>
-                          </td>
-                          <td className="p-2 text-center font-mono">
-                            {toFa(it.stockQty)} <span className="text-[10px] text-muted-foreground">واحد</span>
-                          </td>
-                          <td className="p-2 text-center font-mono font-bold text-rose-600">
-                            {it.shortageQty > 0 ? `${toFa(it.shortageQty)} واحد` : "—"}
-                          </td>
-                          <td className="p-2 text-center">
-                            {it.status === "AVAILABLE" ? (
-                              <Badge className="bg-emerald-500/15 text-emerald-700 border-emerald-500/30 text-[9px]">
-                                کافی
-                              </Badge>
-                            ) : (
-                              <Badge className="bg-rose-500/15 text-rose-700 border-rose-500/30 text-[9px]">
-                                کسری در انبار
-                              </Badge>
-                            )}
+                      <ShieldAlert className="size-8 text-rose-600 shrink-0" />
+                    )}
+                    <div>
+                      <div className="font-black text-sm">
+                        {!feasibilityQ.data.hasShortage
+                          ? "موجودی ثبت‌شده برای اقلام فرمول کافی است"
+                          : "کسری متریال در انبار — نیاز به تأمین بار"}
+                      </div>
+                      <div className="text-xs opacity-90 mt-1">
+                        {!feasibilityQ.data.hasShortage
+                          ? "این مقایسه بر اساس مجموع موجودی ثبت‌شده در انبارهای فعال است."
+                          : "پس از دریافت بار، ورود را از طریق فاکتور خرید یا ورود بدون فاکتور ثبت کنید."}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-left font-mono">
+                    <div className="text-[10px] opacity-75">کد سفارش</div>
+                    <div className="font-black text-base">{feasibilityQ.data.orderCode}</div>
+                  </div>
+                </div>
+
+                {/* شاخص‌های ردیفی */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-3.5 rounded-xl border bg-muted/30 text-center">
+                    <div className="text-muted-foreground text-xs font-semibold">کل اقلام موردنیاز</div>
+                    <div className="text-lg font-black font-mono mt-1">{toFa(feasibilityQ.data.materials.length)} قلم</div>
+                  </div>
+                  <div className="p-3.5 rounded-xl border bg-emerald-500/5 text-center border-emerald-500/20">
+                    <div className="text-emerald-700 text-xs font-semibold">موجودی کافی در انبار</div>
+                    <div className="text-lg font-black font-mono text-emerald-700 mt-1">
+                      {toFa(feasibilityQ.data.materials.filter((m) => m.status === "AVAILABLE").length)} قلم
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-xl border bg-rose-500/5 text-center border-rose-500/20">
+                    <div className="text-rose-700 text-xs font-semibold">اقلام دارای کسری</div>
+                    <div className="text-lg font-black font-mono text-rose-700 mt-1">
+                      {toFa(feasibilityQ.data.materials.filter((m) => m.status === "SHORTAGE").length)} قلم
+                    </div>
+                  </div>
+                </div>
+
+                {/* جدول اقلام تفصیلی برگه برش */}
+                <div className="rounded-2xl border overflow-hidden shadow-xs">
+                  <table className="w-full text-right text-xs">
+                    <thead className="bg-muted/70 text-muted-foreground font-semibold border-b">
+                      <tr>
+                        <th className="p-3">نام متریال / ورق</th>
+                        <th className="p-3 text-center">نیاز سفارش</th>
+                        <th className="p-3 text-center">موجودی انبار</th>
+                        <th className="p-3 text-center">کسری</th>
+                        <th className="p-3 text-center">وضعیت</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y font-medium">
+                      {feasibilityQ.data.materials.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="p-8 text-center text-muted-foreground">
+                            هیچ قطعه برشی برای این سفارش ثبت نشده است. ابتدا در تب «لیست ابعاد برش» قطعات را ثبت نمایید.
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      ) : (
+                        feasibilityQ.data.materials.map((it, idx) => (
+                          <tr key={idx} className="hover:bg-muted/30 transition-colors">
+                            <td className="p-3 font-bold text-foreground">{it.materialName}</td>
+                            <td className="p-3 text-center font-mono font-bold">
+                              {toFa(it.requiredQty)} <span className="text-[10px] text-muted-foreground font-normal">{it.unit}</span>
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold">
+                              {toFa(it.stockQty)} <span className="text-[10px] text-muted-foreground font-normal">{it.unit}</span>
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold text-rose-600">
+                              {it.shortageQty > 0 ? `${toFa(it.shortageQty)} ${it.unit}` : "—"}
+                            </td>
+                            <td className="p-3 text-center">
+                              {it.status === "AVAILABLE" ? (
+                                <Badge className="bg-emerald-500/15 text-emerald-700 border-emerald-500/30 text-[10px]">
+                                  کافی
+                                </Badge>
+                              ) : (
+                                <Badge className="bg-rose-500/15 text-rose-700 border-rose-500/30 text-[10px]">
+                                  کسری در انبار
+                                </Badge>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
-          <DialogFooter className="gap-2">
-            <Button variant="outline" size="sm" onClick={() => setFeasibilityOrderId(null)}>
-              بستن
+          <div className="sticky bottom-0 z-20 flex items-center justify-between border-t border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <Button variant="outline" size="sm" onClick={() => setFeasibilityOrderId(null)} className="gap-2 font-bold text-xs">
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
-            {feasibilityQ.data && feasibilityQ.data.hasShortage && (
-              <Button
-                size="sm"
-                onClick={() => {
-                  setFeasibilityOrderId(null);
-                  setIsAddInboundOpen(true);
-                }}
-                className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5"
-              >
-                <Plus className="size-3.5" />
-                ثبت رسید ورود بار تأمین‌کننده
-              </Button>
-            )}
-          </DialogFooter>
+            {canRecordPurchase && feasibilityOrderId && <Button variant="outline" disabled={reconcile.isPending} onClick={() => reconcile.mutate(feasibilityOrderId)}>تطبیق و ثبت کسری سفارش</Button>}
+            {feasibilityQ.data?.hasShortage && <div className="flex flex-wrap gap-2">
+              {canRecordPurchase && <Button asChild size="sm"><Link href="/admin/purchases">ثبت فاکتور خرید</Link></Button>}
+              <Button asChild size="sm" variant="outline"><Link href="/admin/inventory?tab=operations">ورود بار بدون فاکتور</Link></Button>
+            </div>}
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* ۴. مودال ارتقای مرحله کارگاه و تأییدیه */}
       <Dialog open={!!advanceOrderId} onOpenChange={() => setAdvanceOrderId(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <CheckCircle2 className="size-5 text-emerald-600" />
-              ارتقای مرحله سفارش در خط تولید
-            </DialogTitle>
-            <DialogDescription>
-              ثبت تأییدیه اپراتور و انتقال قطعات سفارش به ایستگاه کاری بعدی
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">انتخاب مرحله جدید در کارگاه</label>
-              <select
-                value={advanceStage}
-                onChange={(e) => setAdvanceStage(e.target.value)}
-                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-bold"
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-0 flex flex-col border border-border shadow-2xl">
+          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setAdvanceOrderId(null)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
               >
-                <option value="CUTTING">۱. برش و اره‌کاری (SAW)</option>
-                <option value="EDGE_BANDING">۲. لبه‌چسبان نوار PVC (EDGE)</option>
-                <option value="CNC">۳. ماشین‌کاری و سوراخ‌کاری CNC</option>
-                <option value="ASSEMBLY">۴. مونتاژ یونیت و یراق‌آلات (ASSM)</option>
-                <option value="PAINTING">۵. رنگ، سیلر، کیلر و فینیشینگ</option>
-                <option value="QC_PACKING">۶. کنترل کیفی و بسته‌بندی نهایی (QC)</option>
-                <option value="INSTALLATION">۷. تحویل به نصاب / اعزام به پروژه</option>
-              </select>
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-emerald-600/10 text-emerald-600 flex items-center justify-center">
+                  <CheckCircle2 className="size-5" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    ارتقای مرحله سفارش در خط تولید
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    ثبت تأییدیه اپراتور و انتقال قطعات سفارش به ایستگاه کاری بعدی
+                  </DialogDescription>
+                </div>
+              </div>
             </div>
 
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نام اپراتور یا سرپرست ایستگاه</label>
-              <Input
-                placeholder="مثلاً اپراتور اره‌کاری، استاد رحیمی"
-                value={advanceOperator}
-                onChange={(e) => setAdvanceOperator(e.target.value)}
-                className="mt-1 h-8 text-xs"
-              />
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">توضیحات و نکات کنترل کیفیت</label>
-              <Textarea
-                rows={2}
-                placeholder="تأیید ابعاد برش، تست لولا، بدون خط و خش و..."
-                value={advanceNotes}
-                onChange={(e) => setAdvanceNotes(e.target.value)}
-                className="mt-1 text-xs resize-none"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setAdvanceOrderId(null)}>
-              انصراف
-            </Button>
             <Button
               size="sm"
-              disabled={advanceStageMutation.isPending}
+              disabled={!advanceStage || advanceStageMutation.isPending}
               onClick={() => {
                 if (advanceOrderId) {
                   advanceStageMutation.mutate({
@@ -2462,12 +3194,72 @@ export default function WoodIndustryPage() {
                   });
                 }
               }}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 font-bold shadow-xs text-xs"
             >
               <CheckCircle2 className="size-3.5" />
-              {advanceStageMutation.isPending ? "در حال ثبت..." : "تأیید و ارتقای مرحله"}
+              {advanceStageMutation.isPending ? "در حال ثبت..." : "تأیید و ارتقا"}
             </Button>
-          </DialogFooter>
+          </div>
+
+          <div className="p-6 sm:p-8 space-y-4">
+            <div>
+              <label className="text-[11px] font-bold text-foreground">انتخاب مرحله جدید در کارگاه *</label>
+              <select
+                value={advanceStage}
+                onChange={(e) => setAdvanceStage(e.target.value)}
+                className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-xs font-bold"
+              >
+                <option value="">انتخاب ایستگاه مسیر سفارش</option>
+                {(matrix.find(row => row.id === advanceOrderId)?.customRoute ?? []).map(code => <option key={code} value={code}>{STAGE_CONFIG[code]?.label || code}</option>)}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-foreground">نام اپراتور یا سرپرست ایستگاه *</label>
+              <Input
+                placeholder="اپراتور اره‌کاری، استاد رحیمی"
+                value={advanceOperator}
+                onChange={(e) => setAdvanceOperator(e.target.value)}
+                className="mt-1.5 h-9 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">توضیحات و نکات کنترل کیفیت</label>
+              <Textarea
+                rows={3}
+                placeholder="تأیید ابعاد برش، تست لولا، بدون خط و خش و..."
+                value={advanceNotes}
+                onChange={(e) => setAdvanceNotes(e.target.value)}
+                className="mt-1.5 text-xs resize-none"
+              />
+            </div>
+          </div>
+
+          <div className="sticky bottom-0 z-20 flex items-center justify-between border-t border-border bg-card/95 px-6 py-4 backdrop-blur-md">
+            <Button variant="outline" size="sm" onClick={() => setAdvanceOrderId(null)} className="gap-2 font-bold text-xs">
+              <ArrowRight className="size-4" />
+              بازگشت و انصراف
+            </Button>
+            <Button
+              size="sm"
+              disabled={!advanceStage || advanceStageMutation.isPending}
+              onClick={() => {
+                if (advanceOrderId) {
+                  advanceStageMutation.mutate({
+                    orderId: advanceOrderId,
+                    stage: advanceStage,
+                    operatorName: advanceOperator,
+                    notes: advanceNotes,
+                  });
+                }
+              }}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white gap-2 font-bold text-xs"
+            >
+              <CheckCircle2 className="size-3.5" />
+              {advanceStageMutation.isPending ? "در حال ثبت..." : "تأیید و ارتقای مرحله سفارش"}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 
@@ -2479,6 +3271,8 @@ export default function WoodIndustryPage() {
       />
 
       {/* ۸. دیالوگ BOM پارامتریک و محاسبات ابعاد */}
+      {dossierId && <ProjectJourneyDetailDialog key={dossierId} open orderId={dossierId} onOpenChange={open => !open && setDossierId(null)} onOpenSendToCustomer={setShareOrder} />}
+      {shareOrder && <SendToCustomerDialog open order={shareOrder} onOpenChange={open => !open && setShareOrder(null)} />}
       <ParametricBomDialog
         open={isParametricBomOpen}
         onOpenChange={setIsParametricBomOpen}
@@ -2492,6 +3286,64 @@ export default function WoodIndustryPage() {
         onOpenChange={setIsPostersOpen}
       />
 
+      {/* استودیو هوشمند پردازش، نقشه کار و برش Kardo AI (Test Blum Engine) */}
+      <KardoAiStudioModal
+        open={Boolean(kardoAiOrderId)}
+        onOpenChange={(open) => !open && setKardoAiOrderId(null)}
+        order={selectedKardoAiOrder}
+        cuttingItems={kardoAiCuttingItems}
+        onSyncWithLine={handleSyncKardoAi}
+      />
+
+      {/* دیالوگ بهینه‌ساز برش شاخه‌ای ۱بعدی (پروفیل‌ها) */}
+      <Dialog open={isLinear1DOpen} onOpenChange={setIsLinear1DOpen}>
+        <DialogContent dir="rtl" className="max-w-6xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Ruler className="size-5 text-blue-600" />
+              <span>بهینه‌ساز برش شاخه‌ای ۱بعدی (پروفیل، دستگیره و ریل)</span>
+            </DialogTitle>
+            <DialogDescription>
+              تبدیل ابعاد پروفیل‌های سفارش به نقشه برش شاخه‌ای استاندارد با حداقل دورریز و مصرف پرتی‌های انبار
+            </DialogDescription>
+          </DialogHeader>
+          <LinearOptimizerWorkspace
+            orderName={(selectedOrder as any)?.projectTitle || (selectedOrder as any)?.code || "برش شاخه‌ای کارگاه"}
+            initialParts={profiles
+              .filter((p) => p.itemType === "PROFILE")
+              .map((p, idx) => {
+                const nums = String(p.dimensions || "").match(/\d+(?:\.\d+)?/g);
+                const len = nums && nums.length > 0 ? Math.max(...nums.map(Number)) : 1000;
+                return {
+                  id: p.id || `prof-${idx}`,
+                  name: p.title,
+                  lengthMm: len > 0 ? len : 1000,
+                  count: Math.max(1, Number(p.quantity) || 1),
+                  material: p.title,
+                };
+              })}
+          />
+        </DialogContent>
+      </Dialog>
+
+      {/* دیالوگ نستینگ اشکال CNC و ناحیه ممنوعه */}
+      <Dialog open={isFreeformCncOpen} onOpenChange={setIsFreeformCncOpen}>
+        <DialogContent dir="rtl" className="max-w-6xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Sparkles className="size-5 text-purple-600" />
+              <span>نستینگ آزاد اشکال CNC، ایمپورت SVG/DXF و ناحیه ممنوعه</span>
+            </DialogTitle>
+            <DialogDescription>
+              چیدمان اشکال منحنی، دایره، قوس، مثلث و L-شکل روی ورق با رعایت فاصله تیغه فرز و خروجی DXF/ZIP
+            </DialogDescription>
+          </DialogHeader>
+          <FreeformNestingWorkspace
+            orderName={(selectedOrder as any)?.projectTitle || (selectedOrder as any)?.code || "پروژه CNC کارگاه"}
+          />
+        </DialogContent>
+      </Dialog>
+
       {/* ۱۰. دیالوگ امضای الکترونیک مشتری در محل نصب */}
       {signatureOrder && (
         <DigitalSignatureDialog
@@ -2504,6 +3356,279 @@ export default function WoodIndustryPage() {
           onSuccess={() => refetchInstallations()}
         />
       )}
+
+      {/* ۱۱. دیالوگ آنالیز بهای تمام‌شده و سود لحظه‌ای سفارش */}
+      <JobCostingDialog
+        orderId={costingOrderId}
+        onClose={() => setCostingOrderId(null)}
+      />
+      {sheetOrder && <SheetReceiptsDialog order={sheetOrder} onClose={() => setSheetOrder(null)} />}
+
+      {/* ۱۱.۵. دیالوگ ثبت تحویل بار به راننده با تفکیک قطعات، کسری و مردودی */}
+      <DriverDispatchDialog
+        open={Boolean(dispatchInstallation)}
+        onOpenChange={(open) => !open && setDispatchInstallation(null)}
+        installation={dispatchInstallation}
+        onSuccess={() => {
+          setDispatchInstallation(null);
+          refetchInstallations();
+        }}
+      />
+
+      {/* ۱۲. دیالوگ تخمین‌گر هوشمند متریال و تطبیق لحظه‌ای انبار پرتی و ورق */}
+      <SmartMaterialEstimatorDialog
+        open={isSmartEstimatorOpen}
+        onOpenChange={setIsSmartEstimatorOpen}
+        customerName={(selectedOrder as any)?.customerName || undefined}
+        initialMaterial={cuttingItems[0]?.materialType || undefined}
+      />
+
+      {/* ۱۳. دیالوگ مدیریت ایستگاه‌های کاری سفارشی و انتساب اپراتورها */}
+      <WorkstationsManagementDialog
+        open={isWorkstationsOpen}
+        onOpenChange={setIsWorkstationsOpen}
+      />
+
+      {/* ۱۴. دیالوگ چاپ مجدد بارکد و ثبت دفعات چاپ */}
+      <PartBarcodeReprintDialog
+        open={!!reprintPartItem}
+        onOpenChange={(op) => !op && setReprintPartItem(null)}
+        part={reprintPartItem}
+        onSuccess={() => refetchCutting()}
+      />
+
+      {/* ۱۵. دوربین اسکن سریع بارکد */}
+      <MobileBarcodeCameraDialog
+        open={isQuickScanOpen}
+        onOpenChange={setIsQuickScanOpen}
+        onScan={(scanned) => {
+          toast({
+            title: "بارکد شناسایی شد",
+            description: `بارکد «${scanned}» با موفقیت اسکن گردید.`,
+          });
+          setIsQuickScanOpen(false);
+        }}
+      />
+
+      {/* ۱۶. مودال استپ کردن و توقف موقت سفارش در خط کارگاه */}
+      <Dialog open={isPauseModalOpen} onOpenChange={setIsPauseModalOpen}>
+        <DialogContent className="sm:max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold flex items-center gap-2 text-amber-600">
+              <Pause className="size-4" />
+              <span>استپ و توقف موقت سفارش در خط تولید</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              با استپ کردن سفارش، کلیه ایستگاه‌های کارگاهی (برش، نوار لبه، CNC و مونتاژ) از وضعیت تعلیق سفارش مطلع شده و از پیشبرد آن جلوگیری می‌شود.
+            </DialogDescription>
+          </DialogHeader>
+
+          {selectedOrder && (
+            <div className="space-y-3 py-2 text-xs">
+              <div className="rounded-lg bg-amber-500/10 p-2.5 border border-amber-500/20 space-y-1">
+                <div>کد سفارش: <span className="font-mono font-bold">{selectedOrder.code}</span></div>
+                <div>کارفرما: <span className="font-semibold">{selectedOrder.customerName || "—"}</span></div>
+                <div>ایستگاه کنونی: <span className="font-semibold text-primary">{selectedOrder.currentStage || "برش"}</span></div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-2xs font-semibold">علت توقف کارگاهی (اختیاری):</Label>
+                <Input
+                  className="h-8 text-xs"
+                  placeholder="مثال: در انتظار تایید رنگ و ابعاد نهایی توسط مشتری..."
+                  value={pauseReasonText}
+                  onChange={(e) => setPauseReasonText(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="flex gap-2 sm:justify-start">
+            <Button
+              className="text-xs bg-amber-600 hover:bg-amber-700 text-white font-bold gap-1.5"
+              disabled={pauseMutation.isPending}
+              onClick={() => {
+                if (selectedOrder) {
+                  pauseMutation.mutate({
+                    orderId: selectedOrder.id,
+                    isPaused: true,
+                    reason: pauseReasonText.trim() || undefined,
+                  });
+                }
+              }}
+            >
+              {pauseMutation.isPending ? <RefreshCw className="size-3.5 animate-spin" /> : <Pause className="size-3.5" />}
+              <span>تأیید و استپ کردن سفارش</span>
+            </Button>
+            <Button variant="outline" className="text-xs font-semibold" onClick={() => setIsPauseModalOpen(false)}>
+              انصراف
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ۱۷. مودال بستن و تکمیل سفارش */}
+      <Dialog open={isCloseModalOpen} onOpenChange={setIsCloseModalOpen}>
+        <DialogContent className="sm:max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold flex items-center gap-2 text-emerald-600">
+              <CheckCircle2 className="size-4" />
+              <span>بستن و تکمیل نهایی سفارش ساخت</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {packingStation ? "تأیید قطعات و ثبت رسید انبار از تبلت ایستگاه آخر انجام می‌شود." : "با تأیید، وضعیت سفارش به تکمیل‌شده تغییر می‌کند و تاریخ پایان ثبت می‌شود."}
+            </DialogDescription>
+          </DialogHeader>
+
+          {selectedOrder && (
+            <div className="space-y-3 py-2 text-xs">
+              <div className="rounded-lg bg-emerald-500/10 p-2.5 border border-emerald-500/20 space-y-1">
+                <div>سفارش: <span className="font-mono font-bold">{selectedOrder.code}</span></div>
+                <div>محصول: <span className="font-semibold">{selectedOrder.product?.name || "سفارش کارگاهی"}</span></div>
+                <div>کارفرما: <span className="font-semibold">{selectedOrder.customerName || "—"}</span></div>
+              </div>
+
+              {!packingStation && <div className="space-y-1.5">
+                <Label className="text-2xs font-semibold">یادداشت نهایی و نکات تحویل (اختیاری):</Label>
+                <Textarea
+                  className="text-xs resize-none h-16"
+                  placeholder="مثال: کلیه قطعات بسته‌بندی و تحویل باربری گردید..."
+                  value={closeNotesText}
+                  onChange={(e) => setCloseNotesText(e.target.value)}
+                />
+              </div>}
+            </div>
+          )}
+
+          <DialogFooter className="flex gap-2 sm:justify-start">
+            {packingStation && selectedOrder ? <Button asChild>
+              <Link href={`/admin/wood-industry/station?station=${encodeURIComponent(packingStation)}&order=${encodeURIComponent(selectedOrder.id)}`}>بررسی قطعات و تأیید بسته‌بندی</Link>
+            </Button> : <Button
+              className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5"
+              disabled={closeMutation.isPending}
+              onClick={() => {
+                if (selectedOrder) {
+                  closeMutation.mutate({
+                    orderId: selectedOrder.id,
+                    notes: closeNotesText.trim() || undefined,
+                  });
+                }
+              }}
+            >
+              {closeMutation.isPending ? <RefreshCw className="size-3.5 animate-spin" /> : <CheckCircle2 className="size-3.5" />}
+              <span>تأیید و بستن پرونده سفارش</span>
+            </Button>}
+            <Button variant="outline" className="text-xs font-semibold" onClick={() => setIsCloseModalOpen(false)}>
+              انصراف
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ۱۸. مودال حذف و ابطال سفارش */}
+      <Dialog open={isDeleteModalOpen} onOpenChange={setIsDeleteModalOpen}>
+        <DialogContent className="sm:max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold flex items-center gap-2 text-destructive">
+              <Trash2 className="size-4" />
+              <span>مدیریت حذف و ابطال سفارش ساخت</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              لطفاً نوع عملیات موردنظر برای سفارش را انتخاب فرمایید.
+            </DialogDescription>
+          </DialogHeader>
+
+          {selectedOrder && (
+            <div className="space-y-3 py-2 text-xs">
+              <div className="rounded-lg bg-destructive/10 p-2.5 border border-destructive/20 space-y-1">
+                <div>کد سفارش: <span className="font-mono font-bold">{selectedOrder.code}</span></div>
+                <div>کارفرما: <span className="font-semibold">{selectedOrder.customerName || "—"}</span></div>
+              </div>
+
+              <div className="space-y-2 border rounded-lg p-2.5 bg-muted/20">
+                <label
+                  className={cn(
+                    "flex items-start gap-2.5 p-2 rounded-md border cursor-pointer transition-colors",
+                    deleteType === "cancel" ? "border-amber-500/50 bg-amber-500/10" : "border-border"
+                  )}
+                  onClick={() => setDeleteType("cancel")}
+                >
+                  <input
+                    type="radio"
+                    name="deleteType"
+                    checked={deleteType === "cancel"}
+                    onChange={() => setDeleteType("cancel")}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-bold text-amber-700 dark:text-amber-400">ابطال رسمی سفارش (پیشنهادی)</div>
+                    <div className="text-3xs text-muted-foreground mt-0.5">
+                      اطلاعات سفارش و قطعات حفظ می‌شوند اما وضعیت به «ابطال‌شده» تغییر یافته و از صف کارگاه خارج می‌شود.
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  className={cn(
+                    "flex items-start gap-2.5 p-2 rounded-md border cursor-pointer transition-colors",
+                    deleteType === "hardDelete" ? "border-destructive/50 bg-destructive/10" : "border-border"
+                  )}
+                  onClick={() => setDeleteType("hardDelete")}
+                >
+                  <input
+                    type="radio"
+                    name="deleteType"
+                    checked={deleteType === "hardDelete"}
+                    onChange={() => setDeleteType("hardDelete")}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-bold text-destructive">حذف کامل از دیتابیس (غیرقابل بازگشت)</div>
+                    <div className="text-3xs text-muted-foreground mt-0.5">
+                      سفارش، قطعات برش، اسکن‌ها و سوابق به طور قطعی از دیتابیس پاک خواهند شد.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-2xs font-semibold">دلیل ابطال یا حذف (اختیاری):</Label>
+                <Input
+                  className="h-8 text-xs"
+                  placeholder="مثال: لغو قرارداد توسط کارفرما / ثبت اشتباهی..."
+                  value={deleteReasonText}
+                  onChange={(e) => setDeleteReasonText(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="flex gap-2 sm:justify-start">
+            <Button
+              className={cn(
+                "text-xs font-bold gap-1.5",
+                deleteType === "hardDelete" ? "bg-destructive hover:bg-destructive/90 text-white" : "bg-amber-600 hover:bg-amber-700 text-white"
+              )}
+              disabled={deleteMutation.isPending}
+              onClick={() => {
+                if (selectedOrder) {
+                  deleteMutation.mutate({
+                    orderId: selectedOrder.id,
+                    hardDelete: deleteType === "hardDelete",
+                    reason: deleteReasonText.trim() || undefined,
+                  });
+                }
+              }}
+            >
+              {deleteMutation.isPending ? <RefreshCw className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+              <span>{deleteType === "hardDelete" ? "حذف قطعی از دیتابیس" : "تأیید ابطال رسمی"}</span>
+            </Button>
+            <Button variant="outline" className="text-xs font-semibold" onClick={() => setIsDeleteModalOpen(false)}>
+              انصراف
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

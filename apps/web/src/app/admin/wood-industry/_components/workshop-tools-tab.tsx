@@ -1,0 +1,456 @@
+"use client";
+
+import * as React from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  Wrench,
+  Scissors,
+  AlertTriangle,
+  CheckCircle,
+  Plus,
+  RefreshCw,
+  Clock,
+  ArrowUpRight,
+  ShieldCheck,
+  RotateCcw,
+  Send,
+  ArrowRight,
+} from "lucide-react";
+
+import {
+  getWorkshopTools,
+  createWorkshopTool,
+  recordToolUsage,
+  sendToolToSharpening,
+  returnToolFromSharpening,
+} from "@/lib/api";
+import { toFa } from "@/lib/format";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useToast } from "@/hooks/use-toast";
+import type { WorkshopToolRow } from "@/lib/types";
+
+export function WorkshopToolsTab() {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+
+  const [isAddOpen, setIsAddOpen] = React.useState(false);
+  const [usageTarget, setUsageTarget] = React.useState<WorkshopToolRow | null>(null);
+  const [addedUsage, setAddedUsage] = React.useState<number>(150);
+
+  // New Tool Form
+  const [code, setCode] = React.useState("");
+  const [name, setName] = React.useState("");
+  const [toolType, setToolType] = React.useState<"MAIN_SAW" | "SCORER_SAW" | "CNC_BIT" | "ROUTER_BIT">("MAIN_SAW");
+  const [machineName, setMachineName] = React.useState("پانل‌بر کاتینگ پایون");
+  const [maxThreshold, setMaxThreshold] = React.useState(1500);
+  const [notes, setNotes] = React.useState("");
+
+  // Queries
+  const { data: tools = [], isLoading, refetch } = useQuery({
+    queryKey: ["workshop-tools"],
+    queryFn: () => getWorkshopTools(),
+  });
+
+  // Mutations
+  const createMutation = useMutation({
+    mutationFn: createWorkshopTool,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["workshop-tools"] });
+      toast({ title: "ثبت ابزار", description: "ابزار یا تیغ‌اره با موفقیت ثبت شد." });
+      setIsAddOpen(false);
+      setCode("");
+      setName("");
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const recordUsageMutation = useMutation({
+    mutationFn: ({ id, usage }: { id: string; usage: number }) =>
+      recordToolUsage(id, usage),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["workshop-tools"] });
+      toast({
+        title: "ثبت کارکرد",
+        description: `کارکرد به روز شد. وضعیت سلامت: ${updated.status}`,
+      });
+      setUsageTarget(null);
+    },
+  });
+
+  const sendSharpenMutation = useMutation({
+    mutationFn: (id: string) => sendToolToSharpening(id, "ارسال به کارگاه تیزکنی جهت سنگ‌زنی الماسه"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["workshop-tools"] });
+      toast({ title: "ارسال به تیزکاری", description: "تیغ‌اره به وضعیت «در حال تیزکاری» تغییر یافت." });
+    },
+  });
+
+  const returnSharpenMutation = useMutation({
+    mutationFn: returnToolFromSharpening,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["workshop-tools"] });
+      toast({ title: "دریافت تیغه", description: "تیغ‌اره تیز شد؛ کنتور کارکرد صفر و دوره جدید فعال گردید." });
+    },
+  });
+
+  const criticalTools = tools.filter((t) => t.healthStatus === "CRITICAL_SHARPEN" || t.status === "NEEDS_SHARPENING");
+
+  return (
+    <div className="space-y-4">
+      {/* هدر شاخص‌ها و آلارم‌ها */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Card className="p-3.5 border-border bg-blue-500/5 border-blue-500/20">
+          <div className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+            کل ابزارها و تیغه‌های فعال
+          </div>
+          <div className="text-2xl font-black text-blue-700 dark:text-blue-400 mt-1">
+            {toFa(tools.length)} <span className="text-xs font-normal">ابزار صنعتی</span>
+          </div>
+          <div className="text-[11px] text-muted-foreground mt-0.5">
+            پایش آنلاین متراژ برش و ساعت اسپیندل
+          </div>
+        </Card>
+
+        <Card className={`p-3.5 border transition-all ${criticalTools.length > 0 ? "bg-red-500/10 border-red-500/30" : "bg-emerald-500/5 border-emerald-500/20"}`}>
+          <div className={`text-[11px] font-semibold ${criticalTools.length > 0 ? "text-red-700 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"}`}>
+            هشدار استهلاک و تیزکاری فوری
+          </div>
+          <div className={`text-2xl font-black mt-1 ${criticalTools.length > 0 ? "text-red-700 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"}`}>
+            {toFa(criticalTools.length)} <span className="text-xs font-normal">تیغه نیازمند تیزکاری</span>
+          </div>
+          <div className="text-[11px] text-muted-foreground mt-0.5">
+            {criticalTools.length > 0 ? "خطر لب‌پریدگی روکش هایگلاس" : "تمام تیغه‌ها در محدوده استاندارد برش هستند"}
+          </div>
+        </Card>
+
+        <Card className="p-3.5 border-border flex items-center justify-between">
+          <div>
+            <div className="text-xs font-bold">تعریف تیغه یا مته جدید</div>
+            <div className="text-[11px] text-muted-foreground mt-0.5">
+              کاتینگ، سی‌ان‌سی، لولا گازور
+            </div>
+          </div>
+          <Button onClick={() => setIsAddOpen(true)} className="gap-1.5 text-xs h-8">
+            <Plus className="size-3.5" />
+            افزودن ابزار
+          </Button>
+        </Card>
+      </div>
+
+      {/* لیست کارت‌های ابزارآلات کارگاهی */}
+      {isLoading ? (
+        <div className="py-12 text-center text-xs text-muted-foreground">در حال خواندن کارنامه ابزارآلات...</div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {tools.map((tool) => {
+            const isSharpening = tool.status === "IN_SHARPENING";
+            const isCritical = tool.healthStatus === "CRITICAL_SHARPEN" || tool.status === "NEEDS_SHARPENING";
+            const isWarning = tool.healthStatus === "WARNING_80";
+
+            let barColor = "bg-emerald-500";
+            if (isCritical) barColor = "bg-red-500";
+            else if (isWarning) barColor = "bg-amber-500";
+
+            const unit = tool.toolType.includes("CNC") || tool.toolType.includes("ROUTER") ? "ساعت" : "متر طول برش";
+
+            return (
+              <Card
+                key={tool.id}
+                className={`p-4 border transition-all ${
+                  isCritical
+                    ? "border-red-500/50 bg-red-500/5 shadow-xs"
+                    : isSharpening
+                    ? "border-blue-500/30 bg-blue-500/5 opacity-80"
+                    : "border-border bg-card"
+                }`}
+              >
+                <div className="flex items-start justify-between border-b border-border/60 pb-2.5">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-black text-primary bg-primary/10 px-2 py-0.5 rounded border border-primary/20">
+                        {tool.code}
+                      </span>
+                      <h4 className="text-xs font-bold text-foreground">{tool.name}</h4>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground mt-1 flex items-center gap-2">
+                      <span>دستگاه مستقر: <b>{tool.machineName || "کارگاه"}</b></span>
+                      <span>•</span>
+                      <span>سابقۀ تیزکاری: <b>{toFa(tool.sharpeningCount)} بار</b></span>
+                    </div>
+                  </div>
+
+                  <Badge
+                    variant="outline"
+                    className={`text-[10px] ${
+                      isCritical
+                        ? "text-red-700 bg-red-500/10 border-red-500/30"
+                        : isSharpening
+                        ? "text-blue-700 bg-blue-500/10 border-blue-500/30"
+                        : "text-emerald-700 bg-emerald-500/10 border-emerald-500/30"
+                    }`}
+                  >
+                    {isSharpening ? "در کارگاه تیزکنی" : isCritical ? "تیزکاری الزامی" : "آماده کار"}
+                  </Badge>
+                </div>
+
+                {/* پراگرس‌بار مصرف و استهلاک */}
+                <div className="my-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[11px] text-muted-foreground">میزان مصرف فعلی / سقف مجاز:</span>
+                    <strong className="font-mono text-xs">
+                      {toFa(tool.currentUsage.toLocaleString())} / {toFa(tool.maxThreshold.toLocaleString())} {unit} ({toFa(tool.usagePercent)}%)
+                    </strong>
+                  </div>
+                  <div className="w-full bg-muted rounded-full h-2.5 overflow-hidden border border-border/50">
+                    <div
+                      className={`h-2.5 rounded-full transition-all ${barColor}`}
+                      style={{ width: `${tool.usagePercent}%` }}
+                    />
+                  </div>
+                </div>
+
+                {tool.notes && (
+                  <div className="text-[11px] text-muted-foreground bg-muted/40 p-2 rounded mb-3 line-clamp-1">
+                    {tool.notes}
+                  </div>
+                )}
+
+                {/* دکمه‌های عملیاتی */}
+                <div className="flex items-center gap-2 pt-2 border-t border-border/60">
+                  {!isSharpening ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="flex-1 text-[11px] h-7 gap-1"
+                        onClick={() => {
+                          setUsageTarget(tool);
+                          setAddedUsage(tool.toolType.includes("CNC") ? 5 : 200);
+                        }}
+                      >
+                        <Clock className="size-3" />
+                        ثبت کارکرد جدید
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant={isCritical ? "default" : "outline"}
+                        className={`text-[11px] h-7 gap-1 ${isCritical ? "bg-red-600 hover:bg-red-700 text-white" : ""}`}
+                        disabled={sendSharpenMutation.isPending}
+                        onClick={() => sendSharpenMutation.mutate(tool.id)}
+                      >
+                        <Send className="size-3" />
+                        ارسال به تیزکنی
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      className="w-full text-[11px] h-7 gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
+                      disabled={returnSharpenMutation.isPending}
+                      onClick={() => returnSharpenMutation.mutate(tool.id)}
+                    >
+                      <RotateCcw className="size-3" />
+                      دریافت از تیزکنی (صفر کردن کنتور کارکرد)
+                    </Button>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {/* مودال ثبت کارکرد جدید */}
+      <Dialog open={!!usageTarget} onOpenChange={(open) => !open && setUsageTarget(null)}>
+        <DialogContent className="w-[92vw] max-w-lg p-6 border border-border shadow-2xl">
+          <DialogHeader>
+            <div className="flex items-center justify-between border-b pb-3">
+              <div>
+                <DialogTitle className="text-base font-bold">ثبت کارکرد ابزار / برش</DialogTitle>
+                <DialogDescription className="text-xs mt-0.5">
+                  متراژ برش یا ساعت کارکرد انجام‌شده توسط «{usageTarget?.name}» را وارد کنید:
+                </DialogDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setUsageTarget(null)}
+                className="gap-1.5 text-xs font-bold hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+            </div>
+          </DialogHeader>
+
+          <div className="py-3 text-xs space-y-2">
+            <label className="text-[11px] font-bold text-foreground">
+              مقدار کارکرد اضافه شده ({usageTarget?.toolType.includes("CNC") ? "ساعت" : "متر طول"}):
+            </label>
+            <Input
+              type="number"
+              value={addedUsage}
+              onChange={(e) => setAddedUsage(Number(e.target.value))}
+              className="h-9 text-xs font-mono font-bold"
+            />
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setUsageTarget(null)} className="gap-2 text-xs font-bold">
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
+            <Button
+              size="sm"
+              disabled={recordUsageMutation.isPending || addedUsage <= 0}
+              onClick={() => {
+                if (usageTarget) {
+                  recordUsageMutation.mutate({ id: usageTarget.id, usage: addedUsage });
+                }
+              }}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <CheckCircle className="size-3.5" />
+              افزودن به کنتور
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* مودال تعریف ابزار جدید */}
+      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 border border-border shadow-2xl">
+          <DialogHeader>
+            <div className="flex items-center justify-between border-b pb-3">
+              <DialogTitle className="text-base font-bold">تعریف تیغه‌اره یا ابزار برشی جدید</DialogTitle>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddOpen(false)}
+                className="gap-1.5 text-xs font-bold hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-4 py-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-bold text-foreground">کد شناسایی *</label>
+                <Input
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="BLD-02 یا CNC-03"
+                  className="mt-1.5 h-9 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-foreground">نوع ابزار *</label>
+                <Select value={toolType} onValueChange={(val: any) => setToolType(val)}>
+                  <SelectTrigger className="w-full mt-1.5 h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="MAIN_SAW">تیغ‌اره دیسکی اصلی (Main Saw)</SelectItem>
+                    <SelectItem value="SCORER_SAW">تیغ‌اره خط‌زن دو تکه (Scorer)</SelectItem>
+                    <SelectItem value="CNC_BIT">مته و فرز مارپیچ CNC</SelectItem>
+                    <SelectItem value="ROUTER_BIT">مته لولا گازور / فرم‌دهی</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-foreground">نام و مشخصات ابزار *</label>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="تیغ‌اره لایتز ۳۰۰ میل ۹۶ دندانه"
+                className="mt-1.5 h-9 text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">نام دستگاه مستقر</label>
+                <Input
+                  value={machineName}
+                  onChange={(e) => setMachineName(e.target.value)}
+                  placeholder="پانل‌بر کاتینگ ۱"
+                  className="mt-1.5 h-9 text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">آستانه تیزکاری (متر/ساعت)</label>
+                <Input
+                  type="number"
+                  value={maxThreshold}
+                  onChange={(e) => setMaxThreshold(Number(e.target.value))}
+                  className="mt-1.5 h-9 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">یادداشت فنی</label>
+              <Input
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="مخصوص برش شیت‌های ام‌دی‌اف روکش ملامینه"
+                className="mt-1.5 h-9 text-xs"
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setIsAddOpen(false)} className="gap-2 text-xs font-bold">
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
+            <Button
+              size="sm"
+              disabled={createMutation.isPending || !code || !name}
+              onClick={() => {
+                createMutation.mutate({
+                  code,
+                  name,
+                  toolType,
+                  machineName,
+                  maxThreshold,
+                  notes,
+                });
+              }}
+              className="gap-2 text-xs font-bold"
+            >
+              <CheckCircle className="size-3.5" />
+              ثبت و صدور کارنامه
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

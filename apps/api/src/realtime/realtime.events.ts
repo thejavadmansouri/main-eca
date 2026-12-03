@@ -10,6 +10,7 @@
 export type RealtimeEventType =
   | 'sale.created'
   | 'sale.canceled'
+  | 'workshop.changed'
   | 'stock.changed'
   | 'receipt.created'
   | 'payout.created'

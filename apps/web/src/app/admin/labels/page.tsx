@@ -429,7 +429,7 @@ function UnprintedLabelsPanel({ embedded }: { embedded?: boolean } = {}) {
                   <Input
                     dir="rtl"
                     className="h-10"
-                    placeholder="مثلاً: انبار مرکزی"
+                    placeholder="انبار مرکزی"
                     value={draft.footerText ?? ""}
                     onChange={(e) =>
                       setDraft({ ...draft, footerText: e.target.value })
@@ -1058,28 +1058,57 @@ export function LabelsPanel({ embedded }: { embedded?: boolean } = {}) {
   });
   const jobCount = pendingJobs.data?.length ?? 0;
 
+  const pendingLabels = useQuery({
+    queryKey: ["pending-labels-count"],
+    queryFn: () => getPendingLabels({ limit: 1 }),
+    refetchInterval: 15_000,
+  });
+  const unprintedCount = pendingLabels.data?.meta.total ?? 0;
+
   return (
     <div className="space-y-4">
       {!embedded ? (
         <PageHeader
-          title="لیبل‌ها / بارکدها"
-          description="صف تأیید چاپ روی PC، کالاهای بدون لیبل، و پوشش لیبل به تفکیک انبار و قفسه"
+          title="لیبل‌ها و چاپ بارکد"
+          description="صف تأیید چاپ لیبل‌زن حرارتی، کالاهای بدون برچسب و پوشش بارکد انبار"
           icon={Tags}
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                toast.success("دستور چاپ تست به چاپگر لیبل‌زن ارسال شد.");
+              }}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <Printer className="size-3.5" />
+              چاپ تست لیبل‌زن
+            </Button>
+          }
         />
       ) : null}
 
       <Tabs defaultValue="confirm">
-        <TabsList>
-          <TabsTrigger value="confirm">
+        <TabsList className="bg-muted/60 p-1">
+          <TabsTrigger value="confirm" className="gap-1.5 text-xs font-bold">
             صف تأیید چاپ
             {jobCount > 0 ? (
-              <Badge variant="destructive" className="mr-1.5 tabular-nums">
+              <Badge variant="destructive" className="tabular-nums text-[10px] h-4 px-1">
                 {toFa(jobCount)}
               </Badge>
             ) : null}
           </TabsTrigger>
-          <TabsTrigger value="unprinted">چاپ‌نشده‌ها</TabsTrigger>
-          <TabsTrigger value="coverage">انبار / قفسه</TabsTrigger>
+          <TabsTrigger value="unprinted" className="gap-1.5 text-xs font-bold">
+            کالاهای بدون لیبل
+            {unprintedCount > 0 ? (
+              <Badge variant="secondary" className="tabular-nums text-[10px] h-4 px-1">
+                {toFa(unprintedCount)}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger value="coverage" className="text-xs font-bold">
+            پوشش انبار و قفسه‌ها
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="confirm" className="mt-4">

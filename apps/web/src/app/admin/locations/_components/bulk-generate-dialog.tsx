@@ -25,7 +25,7 @@
 
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, X, Layers } from "lucide-react";
+import { Loader2, Plus, X, Layers, ArrowRight } from "lucide-react";
 
 import { generateLocationTree } from "@/lib/api";
 import type { LocationType } from "@/lib/types";
@@ -205,14 +205,25 @@ export function BulkGenerateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Layers className="size-4" /> ساخت گروهی زیر «{parentName}»
-          </DialogTitle>
-          <DialogDescription>
-            هر سطر یک سطح است. «۶ ردیف، هر ردیف ۱۶ باکس» یعنی دو سطر.
-          </DialogDescription>
+      <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+        <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+          <div>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <Layers className="size-5 text-primary" /> ساخت گروهی زیر «{parentName}»
+            </DialogTitle>
+            <DialogDescription className="text-xs pt-1">
+              هر سطر یک سطح است. «۶ ردیف، هر ردیف ۱۶ باکس» یعنی دو سطر.
+            </DialogDescription>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+            className="gap-1.5 text-xs font-bold"
+          >
+            <ArrowRight className="size-4" />
+            بازگشت
+          </Button>
         </DialogHeader>
 
         {result ? (
@@ -343,17 +354,33 @@ export function BulkGenerateDialog({
           </div>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="gap-2 border-t pt-4">
           {result ? (
-            <Button onClick={() => onOpenChange(false)}>بستن</Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenChange(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           ) : (
             <>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
-                انصراف
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+                className="gap-1.5 text-xs font-bold"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
               </Button>
               <Button
+                size="sm"
                 disabled={!canSubmit || mut.isPending}
                 onClick={() => mut.mutate()}
+                className="gap-1.5 text-xs font-bold"
               >
                 {mut.isPending ? (
                   <Loader2 className="size-4 animate-spin" />

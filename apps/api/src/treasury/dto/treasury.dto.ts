@@ -1,24 +1,44 @@
+import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches } from 'class-validator';
+
 export class CreateTreasuryAccountDto {
+  @IsString() @Matches(/\S/, { message: "نام حساب را وارد کنید." })
   name: string;
+  @IsIn(['BANK', 'CASH_DESK', 'PETTY_CASH'])
   type: string; // BANK, CASH_DESK, PETTY_CASH
+  @IsOptional() @IsString()
   accountNumber?: string;
+  @IsOptional() @IsString()
   iban?: string;
+  @IsOptional() @IsString()
   bankName?: string;
+  @IsOptional() @IsString()
   branchName?: string;
+  @IsOptional() @IsNumber()
   balance?: number;
+  @IsOptional() @IsString()
   posTerminalId?: string;
+  @IsOptional() @IsString()
   notes?: string;
 }
 
 export class UpdateTreasuryAccountDto {
+  @IsOptional() @IsString() @Matches(/\S/, { message: "نام حساب را وارد کنید." })
   name?: string;
+  @IsOptional() @IsString()
   accountNumber?: string;
+  @IsOptional() @IsString()
   iban?: string;
+  @IsOptional() @IsString()
   bankName?: string;
+  @IsOptional() @IsString()
   branchName?: string;
+  @IsOptional() @IsNumber()
   balance?: number;
+  @IsOptional() @IsString()
   posTerminalId?: string;
+  @IsOptional() @IsBoolean()
   isActive?: boolean;
+  @IsOptional() @IsString()
   notes?: string;
 }
 

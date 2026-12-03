@@ -623,9 +623,9 @@ ${cards}
  * راهنمای جای لیبل است و روی لیبلِ بریده دیده نمی‌شود.
  */
 export interface RollSheetOptions {
-  widthMm: number; // عرض هر لیبل (مثلاً ۵۱)
-  heightMm: number; // ارتفاع لیبل/تکه‌ی رول (مثلاً ۳۲)
-  mediaWidthMm?: number | null; // عرض کل رول (مثلاً ۱۰۵)
+  widthMm: number; // عرض هر لیبل (۵۱)
+  heightMm: number; // ارتفاع لیبل/تکه‌ی رول (۳۲)
+  mediaWidthMm?: number | null; // عرض کل رول (۱۰۵)
   showName?: boolean;
   showBarcodeText?: boolean;
   footerText?: string;
@@ -889,8 +889,8 @@ ${cards}
  * قفسه می‌رود؛ با چشم هم کد درشت آدرس را لو می‌دهد.
  */
 export interface RollLocationOptions {
-  widthMm: number; // عرض هر برچسب روی رول (مثلاً ۳۳)
-  heightMm: number; // ارتفاع برچسب / تکه‌ی رول (مثلاً ۲۵)
+  widthMm: number; // عرض هر برچسب روی رول (۳۳)
+  heightMm: number; // ارتفاع برچسب / تکه‌ی رول (۲۵)
   mediaWidthMm?: number | null; // عرض فیزیکی رول — مغازه همیشه ۱۰۰mm
 }
 

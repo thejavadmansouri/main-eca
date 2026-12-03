@@ -319,7 +319,7 @@ export function CorrectionDialog({
                       value={reason}
                       onChange={(e) => setReason(e.target.value)}
                       maxLength={200}
-                      placeholder="مثلاً: قیمت پایه اشتباه ثبت شده بود"
+                      placeholder="قیمت پایه اشتباه ثبت شده بود"
                       className="h-10"
                     />
                   </div>

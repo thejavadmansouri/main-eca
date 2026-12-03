@@ -418,7 +418,7 @@ export function ReviewPanel({ embedded }: { embedded?: boolean } = {}) {
             <Textarea
               value={rejectNote}
               onChange={(e) => setRejectNote(e.target.value)}
-              placeholder="مثلاً: محصول اشتباه، تعداد نادرست…"
+              placeholder="محصول اشتباه، تعداد نادرست…"
             />
           </div>
           <DialogFooter>

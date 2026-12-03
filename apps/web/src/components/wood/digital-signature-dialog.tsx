@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { PenTool, CheckCircle, RotateCcw, ShieldCheck, X } from "lucide-react";
+import { PenTool, CheckCircle, RotateCcw, ShieldCheck, X, ArrowRight } from "lucide-react";
 
 import { saveCustomerSignature, savePublicSignature } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -162,9 +162,13 @@ export function DigitalSignatureDialog({
         qc.invalidateQueries({ queryKey: ["wood-order-detail", orderId] });
         qc.invalidateQueries({ queryKey: ["all-wood-orders"] });
         qc.invalidateQueries({ queryKey: ["wood-installations"] });
+        qc.invalidateQueries({ queryKey: ["production-matrix"] });
+        qc.invalidateQueries({ queryKey: ["production-orders"] });
       }
       if (trackingToken) {
         qc.invalidateQueries({ queryKey: ["public-tracking", trackingToken] });
+        qc.invalidateQueries({ queryKey: ["production-matrix"] });
+        qc.invalidateQueries({ queryKey: ["production-orders"] });
       }
       onOpenChange(false);
       onSuccess?.();
@@ -180,20 +184,33 @@ export function DigitalSignatureDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md w-full rounded-3xl p-5 select-none" dir="rtl">
-        <DialogHeader className="text-start">
+      <DialogContent className="w-[92vw] max-w-2xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl select-none" dir="rtl">
+        <DialogHeader className="text-start border-b border-border pb-3">
           <div className="flex items-center justify-between">
-            <DialogTitle className="text-base font-black flex items-center gap-2">
-              <PenTool className="size-5 text-emerald-600" />
-              امضای دیجیتال و تاییدیه تحویل نهایی
-            </DialogTitle>
+            <div className="flex items-center gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border hidden sm:block" />
+              <DialogTitle className="text-base font-black flex items-center gap-2">
+                <PenTool className="size-5 text-emerald-600" />
+                امضای دیجیتال و تاییدیه تحویل نهایی
+              </DialogTitle>
+            </div>
             {orderCode && (
               <span className="font-mono text-xs font-bold text-primary rounded-md bg-primary/10 px-2 py-0.5">
                 {orderCode}
               </span>
             )}
           </div>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-xs mt-1">
             پروژه: <strong className="text-foreground">{projectTitle}</strong>
           </DialogDescription>
         </DialogHeader>
@@ -266,12 +283,13 @@ export function DigitalSignatureDialog({
         <DialogFooter className="gap-2 pt-2">
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="sm"
             onClick={() => onOpenChange(false)}
-            className="text-xs"
+            className="gap-2 text-xs font-bold"
           >
-            انصراف
+            <ArrowRight className="size-4" />
+            بازگشت
           </Button>
           <Button
             type="button"

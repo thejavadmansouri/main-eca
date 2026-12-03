@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>پیشنهاد قیمت ماژول‌های کاردو</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.8 Tahoma,sans-serif;background:#f5f7fa;color:#192b38;margin:0}main{max-width:850px;margin:auto;padding:32px 16px}section{background:white;padding:20px;border:1px solid #ccd6de;border-radius:12px}input,select,button{font:inherit;padding:4px 8px}table{width:100%;border-collapse:collapse;margin:16px 0}td,th{border-bottom:1px solid #ddd;text-align:start;padding:8px}input[type=number]{width:100%;max-width:160px}button{cursor:pointer}output{font-weight:bold}@media print{button,.controls,tr:has(input[type=checkbox]:not(:checked)){display:none}body{background:white}input{border:0}main{max-width:none}}
+</style><main><h1>پیشنهاد قیمت ماژول‌های کاردو</h1><section>
+<label>نام مشتری <input id="client"></label>
+<label>دورهٔ قیمت <select id="period"><option>یک‌باره</option><option>ماهانه</option><option>سالانه</option></select></label>
+<table><thead><tr><th>انتخاب</th><th>ماژول</th><th>قیمت (تومان)</th></tr></thead><tbody id="rows"></tbody></table>
+<p>جمع پیشنهاد <output id="total" aria-live="polite"></output></p>
+<button id="print" type="button">چاپ پیشنهاد قیمت</button>
+<p class="controls">قیمت‌های هر دوره در همین مرورگر نگهداری می‌شوند.</p></section></main>
+<script>
+const modules = {accounting:'حسابداری و دفاتر',treasury:'دریافت و پرداخت و خزانه',inventory:'انبارداری',purchase:'خرید و تأمین',sales:'فروش و صندوق',crm:'ارتباط با مشتری',hr:'منابع انسانی و حقوق',production:'تولید و کارگاه',shop:'فروشگاه آنلاین',appointments:'تقویم و قرارها'};
+const period = document.querySelector('#period');
+const rows = document.querySelector('#rows');
+const selected = new Set();
+const pricesKey = () => 'kardo-module-prices-v1-' + period.value;
+let rates;
+function update(){
+  let sum=0, missing=false;
+  for(const key of selected){
+    const value=rates[key];
+    if(value==null || value==='' || !Number.isSafeInteger(Number(value)) || Number(value)<0) missing=true;
+    else sum+=Number(value);
+  }
+  const valid=selected.size>0 && !missing && Number.isSafeInteger(sum);
+  document.querySelector('#total').textContent=valid ? sum.toLocaleString('fa-IR')+' تومان' : selected.size ? 'قیمت ماژول‌های انتخابی را کامل کنید' : 'ماژولی انتخاب کنید';
+  document.querySelector('#print').disabled=!valid;
+}
+function render(){
+  try{rates=JSON.parse(localStorage.getItem(pricesKey()))||{}}catch{rates={}}
+  rows.replaceChildren();
+  for(const [key,name] of Object.entries(modules)){
+    const row=rows.insertRow(), check=document.createElement('input'), price=document.createElement('input');
+    check.type='checkbox';check.checked=selected.has(key);check.setAttribute('aria-label','انتخاب '+name);
+    check.onchange=()=>{if(check.checked)selected.add(key);else selected.delete(key);update()};
+    row.insertCell().append(check);row.insertCell().textContent=name;
+    price.type='number';price.min='0';price.step='1';price.value=rates[key]??'';price.setAttribute('aria-label','قیمت '+name);
+    price.oninput=()=>{rates[key]=price.value;try{localStorage.setItem(pricesKey(),JSON.stringify(rates))}catch{}update()};
+    row.insertCell().append(price);
+  }
+  update();
+}
+period.onchange=render;document.querySelector('#print').onclick=()=>window.print();render();
+</script></html>

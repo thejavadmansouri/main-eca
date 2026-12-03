@@ -230,7 +230,7 @@ fun NewProductRequestScreen(
                 DictatableField(
                     value = state.vehicleInput,
                     onValueChange = viewModel::onVehicleInputChange,
-                    label = "مثلاً پژو ۲۰۶",
+                    label = "پژو ۲۰۶",
                     field = DictationField.VEHICLE,
                     state = state,
                     micGranted = micPermission.status.isGranted,

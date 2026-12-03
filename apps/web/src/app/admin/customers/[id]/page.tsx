@@ -24,6 +24,7 @@ import {
   UserX,
   ReceiptText,
   BarChart3,
+  CalendarPlus,
   MoreHorizontal,
   MessageSquare,
   Pencil,
@@ -477,6 +478,18 @@ export default function CustomerPage() {
           <HandCoins className="me-1.5 size-4" /> پرداخت{" "}
           <kbd className="ms-1 rounded border px-1 text-[11px]">F7</kbd>
         </Button>
+        <Button
+          variant="outline"
+          className="h-8 px-3 text-sm"
+          onClick={() =>
+            router.push(
+              `/admin/appointments?new=1&customerId=${encodeURIComponent(id)}`,
+            )
+          }
+          title="ثبت قرار یا بازدید برای این مشتری در تقویم"
+        >
+          <CalendarPlus className="me-1.5 size-4" /> قرار
+        </Button>
 
         <span className="ms-auto flex items-center gap-2 text-sm">
           <span className="text-xs text-muted-foreground">مانده:</span>
@@ -889,7 +902,12 @@ export default function CustomerPage() {
 
         {tab === "cheques" && <CustomerChequesTab customerId={id} />}
         {tab === "wood" && (
-          <CustomerWoodTab customerName={c.fullName} customerId={id} />
+          <CustomerWoodTab
+            customerName={c.fullName}
+            customerId={id}
+            customerPhone={c.phones?.[0]?.phone}
+            customerAddress={c.address ?? undefined}
+          />
         )}
         {tab === "installations" && (
           <CustomerInstallationsTab customerName={c.fullName} customerId={id} />

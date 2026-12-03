@@ -11,7 +11,7 @@ export function PageHeader({
   className,
   compact,
 }: {
-  title: string;
+  title: React.ReactNode;
   description?: string;
   icon?: React.ComponentType<{ className?: string }>;
   actions?: React.ReactNode;
@@ -27,7 +27,7 @@ export function PageHeader({
     // چیزی برای نشان‌دادن نیست اگر دکمه‌ای هم نباشد.
     if (!actions) return null;
     return (
-      <div className={cn("flex items-center justify-end gap-2", className)}>
+      <div className={cn("flex flex-wrap items-center justify-end gap-2", className)}>
         {actions}
       </div>
     );
@@ -40,22 +40,22 @@ export function PageHeader({
         className
       )}
     >
-      <div className="flex items-start gap-3">
+      <div className="flex min-w-0 items-start gap-3">
         {Icon ? (
-          <div className="mt-0.5 rounded-xl bg-primary/10 p-2.5 text-primary">
-            <Icon className="h-7 w-7" />
+          <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--apple-blue-tint)] text-primary">
+            <Icon className="size-5" />
           </div>
         ) : null}
         <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+          <h1 className="text-[22px] font-bold leading-tight tracking-[-0.02em] text-foreground">
             {title}
           </h1>
           {description ? (
-            <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+            <p className="mt-0.5 text-[12.5px] text-muted-foreground">{description}</p>
           ) : null}
         </div>
       </div>
-      {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2 [&>div]:max-w-full [&>div.flex]:flex-wrap">{actions}</div> : null}
     </div>
   );
 }

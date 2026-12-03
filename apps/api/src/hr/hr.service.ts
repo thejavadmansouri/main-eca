@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { newDate } from 'date-fns-jalali/newDate';
 import { PrismaService } from '../prisma/prisma.service';
+import { HrDocumentsService } from './hr-documents.service';
 import {
   CalculateSlipDto,
   CreateContractDto,
@@ -12,11 +14,15 @@ import {
   UpdateLeaveStatusDto,
   CreateSalaryAdvanceDto,
   UpdateSalaryAdvanceStatusDto,
+  UpdatePayrollSlipDto,
 } from './dto/hr.dto';
 
 @Injectable()
 export class HrService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly hrDocuments: HrDocumentsService,
+  ) {}
 
   // ───────────────────────── دپارتمان‌ها و ساختار سازمانی ─────────────────────────
   async getDepartments() {
@@ -86,6 +92,22 @@ export class HrService {
     });
   }
 
+  availableAccounts() {
+    return this.prisma.user.findMany({ where: { isActive: true, employee: null }, select: { id: true, username: true, fullName: true }, orderBy: { username: 'asc' } });
+  }
+
+  async workshop(id: string) {
+    const emp = await this.prisma.employee.findUnique({ where: { id }, select: { userId: true } });
+    if (!emp) throw new NotFoundException('پرونده پیدا نشد');
+    if (!emp.userId) return { stations: [], events: [] };
+    const [stations, events] = await Promise.all([
+      this.prisma.workstation.findMany({ where: { assignedUserId: emp.userId, isActive: true }, select: { id: true, name: true } }),
+      this.prisma.stationHandoverLog.findMany({ where: { operatorUserId: emp.userId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50,
+        select: { id: true, createdAt: true, fromStationCode: true, toStationCode: true, status: true, defectReason: true, defectNotes: true, photoUrl: true, part: { select: { partName: true } }, productionOrder: { select: { code: true } } } }),
+    ]);
+    return { stations, events };
+  }
+
   async getEmployeeById(id: string) {
     const emp = await this.prisma.employee.findUnique({
       where: { id },
@@ -126,6 +148,18 @@ export class HrService {
     return emp;
   }
 
+  private async checkAvailableAccount(id: string) {
+    const account = await this.prisma.user.findFirst({ where: { id, isActive: true, employee: null }, select: { id: true } });
+    if (!account) throw new BadRequestException('حساب انتخابی غیرفعال است یا قبلاً به یک پرونده متصل شده است.');
+  }
+
+  private handleEmployeeWriteError(error: unknown): never {
+    const code = (error as { code?: string })?.code;
+    if (code === 'P2002') throw new BadRequestException('حساب ورود، کد ملی یا کد پرسنلی قبلاً ثبت شده است.');
+    if (code === 'P2025') throw new BadRequestException('پرونده تغییر کرده است. آن را دوباره باز کنید.');
+    throw error;
+  }
+
   async createEmployee(dto: CreateEmployeeDto) {
     const dup = await this.prisma.employee.findFirst({
       where: { OR: [{ personnelCode: dto.personnelCode }, { nationalId: dto.nationalId }] },
@@ -133,6 +167,7 @@ export class HrService {
     if (dup) {
       throw new BadRequestException('کد پرسنلی یا کد ملی تکراری است.');
     }
+    if (dto.userId) await this.checkAvailableAccount(dto.userId);
     return this.prisma.employee.create({
       data: {
         personnelCode: dto.personnelCode,
@@ -160,7 +195,7 @@ export class HrService {
         notes: dto.notes,
       },
       include: { department: true },
-    });
+    }).catch(error => this.handleEmployeeWriteError(error));
   }
 
   async updateEmployee(id: string, dto: UpdateEmployeeDto) {
@@ -174,8 +209,10 @@ export class HrService {
       if (dup) throw new BadRequestException('کد ملی وارد شده متعلق به شخص دیگری است.');
     }
 
+    const linking = !!dto.userId && dto.userId !== emp.userId;
+    if (linking) await this.checkAvailableAccount(dto.userId!);
     return this.prisma.employee.update({
-      where: { id },
+      where: { id, ...(linking && { AND: [{ userId: emp.userId }] }) },
       data: {
         ...(dto.firstName && { firstName: dto.firstName }),
         ...(dto.lastName && { lastName: dto.lastName }),
@@ -205,7 +242,7 @@ export class HrService {
         ...(dto.notes !== undefined && { notes: dto.notes }),
       },
       include: { department: true },
-    });
+    }).catch(error => this.handleEmployeeWriteError(error));
   }
 
   async deleteEmployee(id: string) {
@@ -223,7 +260,7 @@ export class HrService {
       });
     }
 
-    return this.prisma.employee.delete({ where: { id } });
+    return this.hrDocuments.deleteEmployeeWithDocuments(id);
   }
 
   // ───────────────────────── احکام کارگزینی (Staff Decrees) ─────────────────────────
@@ -430,6 +467,33 @@ export class HrService {
   }
 
   // ───────────────────────── موتور محاسبه فیش حقوقی مطابق قانون کار ایران ─────────────────────────
+  private async approvedLeaveDays(employeeId: string, year: number, month: number) {
+    // The leave form submits Gregorian calendar dates at midnight UTC.
+    const monthStart = (y: number, m: number) => {
+      const date = newDate(y, m - 1, 1);
+      return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+    };
+    const start = monthStart(year, month);
+    const end = month === 12 ? monthStart(year + 1, 1) : monthStart(year, month + 1);
+    const leaves = await this.prisma.employeeLeave.findMany({
+      where: {
+        employeeId, status: 'APPROVED',
+        startDate: { lt: new Date(end) }, endDate: { gte: new Date(start) },
+      },
+      select: { leaveType: true, startDate: true, endDate: true, hours: true },
+    });
+
+    const dayMs = 86400000;
+    return leaves.reduce((total, leave) => {
+      if (leave.leaveType === 'HOURLY') {
+        return total + (leave.startDate.getTime() >= start ? leave.hours / 8 : 0);
+      }
+      const first = Math.max(start, Math.floor(leave.startDate.getTime() / dayMs) * dayMs);
+      const afterLast = Math.min(end, (Math.floor(leave.endDate.getTime() / dayMs) + 1) * dayMs);
+      return total + (afterLast - first) / dayMs;
+    }, 0);
+  }
+
   async calculatePayrollSlip(dto: CalculateSlipDto) {
     const period = await this.prisma.payrollPeriod.findUnique({ where: { id: dto.periodId } });
     if (!period) throw new NotFoundException('دوره حقوق یافت نشد.');
@@ -450,7 +514,7 @@ export class HrService {
     const workingDays = dto.workingDays ?? 30;
     const overtimeHours = dto.overtimeHours ?? 0;
     const delayHours = dto.delayHours ?? 0;
-    const leaveDays = dto.leaveDays ?? 0;
+    const leaveDays = dto.leaveDays ?? await this.approvedLeaveDays(dto.employeeId, period.year, period.month);
     const absenceDays = dto.absenceDays ?? 0;
 
     // بررسی و اعمال خودکار مساعده‌های دریافتی پرسنل در این دوره حقوقی
@@ -478,7 +542,7 @@ export class HrService {
     const housingAllowance = Math.round(contract.housingAllowance * prorateRatio);
     const groceryAllowance = Math.round(contract.groceryAllowance * prorateRatio);
 
-    // ۳. حق اولاد (معاف از بیمه طبق قانون تأمین اجتماعی)
+    // ۳. حق اولاد (معاف از بیمه طبق ماده ۸۶ قانون تأمین اجتماعی)
     const childAllowance =
       employee.childrenCount > 0
         ? Math.round(contract.childAllowancePerChild * employee.childrenCount * prorateRatio)
@@ -493,14 +557,22 @@ export class HrService {
     // ۵. پایه سنوات و حق مسئولیت
     const seniorityAllowance = Math.round((contract.seniorityAllowance || 0) * prorateRatio);
     const responsibilityAllowance = Math.round((contract.responsibilityAllowance || 0) * prorateRatio);
+    const specialAllowance = Math.round((contract.specialAllowance || 0) * prorateRatio);
 
-    // ۶. اضافه‌کاری: نرخ هر ساعت = (حقوق پایه ماهانه / ۲۲۰ ساعت) * ۱.۴
+    // ۶. اضافه‌کاری، جمعه‌کاری و شب‌کاری قانون کار
     const hourlyBaseRate = contract.baseMonthlySalary / 220;
     const overtimeHourlyRate = hourlyBaseRate * 1.4;
     const overtimePay = Math.round(overtimeHours * overtimeHourlyRate);
+    const holidayHours = dto.holidayHours || 0;
+    const holidayPay = Math.round(holidayHours * (hourlyBaseRate * 1.4));
+    const nightShiftHours = dto.nightShiftHours || 0;
+    const nightShiftPay = Math.round(nightShiftHours * (hourlyBaseRate * 0.35));
 
-    // ۷. فوق‌العاده ویژه
-    const specialAllowance = Math.round((contract.specialAllowance || 0) * prorateRatio);
+    // ۷. پاداش کارگاه و مأموریت
+    const bonusAndPerks =
+      dto.bonusAndPerks !== undefined
+        ? dto.bonusAndPerks
+        : specialAllowance + seniorityAllowance + responsibilityAllowance + holidayPay + nightShiftPay;
 
     // ۸. جمع ناخالص حقوق و مزایا
     const totalGrossSalary =
@@ -509,28 +581,29 @@ export class HrService {
       groceryAllowance +
       childAllowance +
       maritalAllowance +
-      seniorityAllowance +
-      responsibilityAllowance +
       overtimePay +
-      specialAllowance;
+      bonusAndPerks;
 
-    // ۹. پایه مشمول بیمه تأمین اجتماعی (حق اولاد معاف است)
-    const insurableEarnings =
+    // ۹. پایه مشمول بیمه تأمین اجتماعی (حق اولاد طبق ماده ۸۶ معاف است)
+    const rawInsurableEarnings =
       baseSalaryEarned +
       housingAllowance +
       groceryAllowance +
       maritalAllowance +
-      seniorityAllowance +
-      responsibilityAllowance +
       overtimePay +
-      specialAllowance;
+      bonusAndPerks;
 
-    // ۱۰. کسورات بیمه: ۷٪ سهم کارگر، ۲۳٪ سهم کارفرما (۲۰٪ + ۳٪ بیکاری)
+    // اعمال سقف ۷ برابر حداقل دستمزد روزانه تأمین اجتماعی
+    const maxDailyInsurableWage = 7 * baseDaily;
+    const maxMonthlyInsurableWage = maxDailyInsurableWage * 30;
+    const insurableEarnings = Math.min(rawInsurableEarnings, maxMonthlyInsurableWage);
+
+    // ۱۰. کسورات بیمه: ۷٪ سهم کارگر، ۲۳٪ سهم کارفرما (۲۰٪ عادی + ۳٪ بیکاری)
     const workerInsurance = Math.round(insurableEarnings * 0.07);
     const employerInsurance = Math.round(insurableEarnings * 0.23);
 
-    // ۱۱. مالیات بر درآمد حقوق (ماده ۸۴: معافیت ماهانه تا سقف ۱۲ میلیون تومان معادل ۱۲۰ میلیون ریال)
-    const taxExemptionMonthly = 120000000; // ریال
+    // ۱۱. مالیات بر درآمد حقوق (ماده ۸۴: معافیت سال ۱۴۰۵ برابر ۱۸۰ میلیون ریال در ماه)
+    const taxExemptionMonthly = period.year >= 1405 ? 180000000 : (period.year === 1404 ? 144000000 : 120000000);
     const taxableEarnings = Math.max(0, totalGrossSalary - workerInsurance - taxExemptionMonthly);
     const incomeTax = taxableEarnings > 0 ? Math.round(taxableEarnings * 0.1) : 0; // ۱۰٪ پله اول
 
@@ -561,7 +634,7 @@ export class HrService {
         childAllowance,
         maritalAllowance,
         overtimePay,
-        bonusAndPerks: specialAllowance + seniorityAllowance + responsibilityAllowance,
+        bonusAndPerks,
         totalGrossSalary,
         workerInsurance,
         employerInsurance,
@@ -585,7 +658,7 @@ export class HrService {
         childAllowance,
         maritalAllowance,
         overtimePay,
-        bonusAndPerks: specialAllowance + seniorityAllowance + responsibilityAllowance,
+        bonusAndPerks,
         totalGrossSalary,
         workerInsurance,
         employerInsurance,
@@ -615,6 +688,170 @@ export class HrService {
     }
 
     return slip;
+  }
+
+  // ───────────────────────── دریافت جزئیات تکی فیش حقوقی ─────────────────────────
+  async getPayrollSlipById(id: string) {
+    const slip = await this.prisma.payrollSlip.findUnique({
+      where: { id },
+      include: {
+        employee: {
+          include: {
+            department: true,
+            contracts: { where: { isActive: true }, take: 1, orderBy: { createdAt: 'desc' } },
+          },
+        },
+        period: true,
+        advances: true,
+      },
+    });
+    if (!slip) throw new NotFoundException('فیش حقوقی مورد نظر یافت نشد.');
+    return slip;
+  }
+
+  // ───────────────────────── ویرایش و تنظیم دستی اقلام فیش حقوقی ─────────────────────────
+  async updatePayrollSlip(id: string, dto: UpdatePayrollSlipDto) {
+    const existing = await this.prisma.payrollSlip.findUnique({
+      where: { id },
+      include: {
+        period: true,
+        employee: {
+          include: {
+            contracts: { where: { isActive: true }, take: 1, orderBy: { createdAt: 'desc' } },
+          },
+        },
+      },
+    });
+    if (!existing) throw new NotFoundException('فیش حقوقی مورد نظر یافت نشد.');
+
+    const contract = existing.employee.contracts[0];
+    if (!contract) {
+      throw new BadRequestException('برای این پرسنل حکم کارگزینی فعال ثبت نشده است.');
+    }
+
+    const period = existing.period;
+    const employee = existing.employee;
+
+    const workingDays = dto.workingDays !== undefined ? dto.workingDays : existing.workingDays;
+    const overtimeHours = dto.overtimeHours !== undefined ? dto.overtimeHours : existing.overtimeHours;
+    const delayHours = dto.delayHours !== undefined ? dto.delayHours : existing.delayHours;
+    const leaveDays = dto.leaveDays !== undefined ? dto.leaveDays : existing.leaveDays;
+    const absenceDays = dto.absenceDays !== undefined ? dto.absenceDays : existing.absenceDays;
+    const loanDeductions = dto.loanDeductions !== undefined ? dto.loanDeductions : existing.loanDeductions;
+    const otherDeductions = dto.otherDeductions !== undefined ? dto.otherDeductions : existing.otherDeductions;
+
+    // ۱. دستمزد پایه کارکرد
+    const baseDaily = contract.baseDailySalary > 0 ? contract.baseDailySalary : contract.baseMonthlySalary / 30;
+    const baseSalaryEarned = Math.round(baseDaily * workingDays);
+
+    // ۲. مزایای قانون کار به نسبت کارکرد
+    const prorateRatio = Math.min(workingDays / 30, 1.0);
+    const housingAllowance = Math.round(contract.housingAllowance * prorateRatio);
+    const groceryAllowance = Math.round(contract.groceryAllowance * prorateRatio);
+
+    // ۳. حق اولاد (ماده ۸۶ تامین اجتماعی، معاف از بیمه)
+    const childAllowance =
+      employee.childrenCount > 0
+        ? Math.round(contract.childAllowancePerChild * employee.childrenCount * prorateRatio)
+        : 0;
+
+    // ۴. حق عائله‌مندی
+    const maritalAllowance =
+      employee.maritalStatus === 'MARRIED'
+        ? Math.round(contract.maritalAllowance * prorateRatio)
+        : 0;
+
+    // ۵. پایه سنوات و سایر مزایا
+    const seniorityAllowance = Math.round((contract.seniorityAllowance || 0) * prorateRatio);
+    const responsibilityAllowance = Math.round((contract.responsibilityAllowance || 0) * prorateRatio);
+    const specialAllowance = Math.round((contract.specialAllowance || 0) * prorateRatio);
+
+    // ۶. اضافه‌کاری، تعطیل‌کاری و نوبت‌کاری
+    const hourlyBaseRate = contract.baseMonthlySalary / 220;
+    const overtimeHourlyRate = hourlyBaseRate * 1.4;
+    const overtimePay = Math.round(overtimeHours * overtimeHourlyRate);
+    const holidayHours = dto.holidayHours || 0;
+    const holidayPay = Math.round(holidayHours * (hourlyBaseRate * 1.4));
+    const nightShiftHours = dto.nightShiftHours || 0;
+    const nightShiftPay = Math.round(nightShiftHours * (hourlyBaseRate * 0.35));
+
+    // ۷. پاداش و کارانه
+    const bonusAndPerks =
+      dto.bonusAndPerks !== undefined
+        ? dto.bonusAndPerks
+        : (specialAllowance + seniorityAllowance + responsibilityAllowance + holidayPay + nightShiftPay);
+
+    // ۸. جمع ناخالص
+    const totalGrossSalary =
+      baseSalaryEarned +
+      housingAllowance +
+      groceryAllowance +
+      childAllowance +
+      maritalAllowance +
+      overtimePay +
+      bonusAndPerks;
+
+    // ۹. پایه مشمول بیمه (حق اولاد معاف است)
+    const rawInsurableEarnings =
+      baseSalaryEarned +
+      housingAllowance +
+      groceryAllowance +
+      maritalAllowance +
+      overtimePay +
+      bonusAndPerks;
+
+    const maxDailyInsurableWage = 7 * baseDaily;
+    const maxMonthlyInsurableWage = maxDailyInsurableWage * 30;
+    const insurableEarnings = Math.min(rawInsurableEarnings, maxMonthlyInsurableWage);
+
+    const workerInsurance = Math.round(insurableEarnings * 0.07);
+    const employerInsurance = Math.round(insurableEarnings * 0.23);
+
+    // ۱۰. مالیات (سقف معافیت سال ۱۴۰۵: ۱۸۰ میلیون ریال در ماه)
+    const taxExemptionMonthly = period.year >= 1405 ? 180000000 : (period.year === 1404 ? 144000000 : 120000000);
+    const taxableEarnings = Math.max(0, totalGrossSalary - workerInsurance - taxExemptionMonthly);
+    const incomeTax = taxableEarnings > 0 ? Math.round(taxableEarnings * 0.1) : 0;
+
+    // ۱۱. جمع کسورات و خالص دریافتی
+    const totalDeductions = workerInsurance + incomeTax + loanDeductions + otherDeductions;
+    const netPayable = Math.max(0, totalGrossSalary - totalDeductions);
+    const totalEmployerCost = totalGrossSalary + employerInsurance;
+
+    const updatedSlip = await this.prisma.payrollSlip.update({
+      where: { id },
+      data: {
+        workingDays,
+        overtimeHours,
+        delayHours,
+        leaveDays,
+        absenceDays,
+        baseSalaryEarned,
+        housingAllowance,
+        groceryAllowance,
+        childAllowance,
+        maritalAllowance,
+        overtimePay,
+        bonusAndPerks,
+        totalGrossSalary,
+        workerInsurance,
+        employerInsurance,
+        incomeTax,
+        loanDeductions,
+        otherDeductions,
+        totalDeductions,
+        netPayable,
+        totalEmployerCost,
+        status: dto.status || existing.status,
+        ...(dto.paymentReference !== undefined && { paymentReference: dto.paymentReference }),
+      },
+      include: {
+        employee: { include: { department: true } },
+        period: true,
+      },
+    });
+
+    await this.updatePeriodAggregates(existing.periodId);
+    return updatedSlip;
   }
 
   // ───────────────────────── محاسبه دسته‌ای کلیه پرسنل در یک دوره ─────────────────────────

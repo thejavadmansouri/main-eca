@@ -19,6 +19,7 @@ import {
   Scissors,
   Truck,
   HardHat,
+  Type,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { KardoCommandPalette } from "./kardo-command-palette";
@@ -45,7 +46,7 @@ import { ConnectionInfoDialog } from "@/components/connection-info-dialog";
 import { cn } from "@/lib/utils";
 import { LiveClock } from "@/components/live-clock";
 import { NotificationBell } from "@/components/notification-bell";
-import { SiteOrdersBell } from "@/components/site-orders-bell";
+import { CompanyMessengerBell } from "./company-messenger-bell";
 import { useAuthStore } from "@/lib/auth-store";
 import { logoutServer } from "@/lib/api";
 import { ROLE_LABELS } from "@/lib/format";
@@ -123,7 +124,7 @@ export function AdminTopbar({
       فرمان شدند. آن ۲۴ پیکسل مستقیماً به ارتفاعِ جدولِ فروش اضافه می‌شود —
       یعنی یک ردیف کالای بیشتر در هر صفحه.
     */
-    <header className="sticky top-0 z-30 flex h-11 items-center gap-2 border-b border-border/80 bg-background/85 backdrop-blur-md px-3 shadow-xs transition-all">
+    <header className="sticky top-0 z-30 flex min-h-11 flex-wrap items-center gap-1 border-b border-[var(--separator)] bg-[color-mix(in_oklab,var(--background)_78%,transparent)] px-3 py-1 backdrop-blur-2xl backdrop-saturate-150 transition-all sm:h-14 sm:flex-nowrap sm:gap-2 sm:py-0 sm:px-4">
       {/* دکمه منوی موبایل */}
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetTrigger asChild>
@@ -140,7 +141,7 @@ export function AdminTopbar({
             <Menu className="size-4" />
           </Button>
         </SheetTrigger>
-        <SheetContent side="right" className="w-72 p-0">
+        <SheetContent side="right" dir="rtl" className="w-72 max-w-[90vw] gap-0 p-0 [&>button]:start-auto [&>button]:end-2 [&>button]:top-2 [&>button]:size-9 [&>button]:grid [&>button]:place-items-center">
           <SheetHeader className="sr-only">
             <SheetTitle>منوی پنل</SheetTitle>
           </SheetHeader>
@@ -165,83 +166,21 @@ export function AdminTopbar({
       <button
         type="button"
         onClick={() => setCommandPaletteOpen(true)}
-        className="flex h-7 items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="flex h-8 items-center gap-2 rounded-full bg-[rgba(118,118,128,0.12)] px-3 text-[12px] text-muted-foreground transition-colors hover:bg-[rgba(118,118,128,0.18)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer dark:bg-[rgba(118,118,128,0.2)]"
         title="جستجوی سریع در کاردو (Ctrl+K)"
       >
-        <Search className="size-3.5 text-muted-foreground/80" />
-        <span className="hidden lg:inline-block">جستجوی سریع...</span>
-        <kbd className="hidden lg:inline-flex h-4 items-center gap-0.5 rounded border border-border bg-background px-1 text-[10px] font-medium text-muted-foreground">
-          <span className="text-[9px]">Ctrl</span> K
-        </kbd>
+        <Search className="size-3.5 shrink-0" />
+        <span className="hidden font-medium lg:inline-block">جستجو در کاردو...</span>
+        <kbd className="apple-kbd hidden lg:inline-flex">Ctrl K</kbd>
       </button>
-
-      {/* دکمه‌های دسترسی مستقیم و فوق‌العاده سریع */}
-      <div className="hidden md:flex items-center gap-1 ms-1">
-        <Link
-          href="/admin"
-          className={cn(
-            "flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
-            pathname === "/admin"
-              ? "bg-primary/10 text-primary font-bold"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground"
-          )}
-          title="داشبورد و گزارشات مدیریتی"
-        >
-          <LayoutDashboard className="size-3.5" />
-          <span>داشبورد</span>
-        </Link>
-
-        <Link
-          href="/admin/pos"
-          className={cn(
-            "flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
-            pathname === "/admin/pos"
-              ? "bg-primary text-primary-foreground font-bold shadow-xs"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground"
-          )}
-          title="صندوق فروشگاهی POS (F2)"
-        >
-          <ShoppingCart className="size-3.5" />
-          <span>صندوق (F2)</span>
-        </Link>
-
-        <Link
-          href="/admin/orders/tracking"
-          className={cn(
-            "flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
-            pathname === "/admin/orders/tracking"
-              ? "bg-primary/10 text-primary font-bold"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground"
-          )}
-          title="مرکز پیگیری سفارشات و سیر تحویل"
-        >
-          <Route className="size-3.5" />
-          <span>سیر سفارشات</span>
-        </Link>
-
-        <Link
-          href="/admin/chat"
-          className={cn(
-            "flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
-            pathname === "/admin/chat"
-              ? "bg-primary/10 text-primary font-bold"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground"
-          )}
-          title="پیام‌رسان و چت سازمانی"
-        >
-          <MessageSquare className="size-3.5" />
-          <span>پیام‌رسان</span>
-        </Link>
-      </div>
 
       {/* منوی اقدام سریع (+) */}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            variant="ghost"
             size="sm"
-            className="h-7 gap-1 px-2 text-xs font-bold text-primary hover:bg-primary/10 hover:text-primary"
-            title="ایجاد سریع سند یا عملیات جدید"
+            className="ms-1 h-8 gap-1.5 px-3.5 text-xs font-medium"
+            title="ایجاد سریع سند یا عملیات جدید (+)"
           >
             <Plus className="size-3.5 stroke-[2.5]" />
             <span className="hidden sm:inline">ایجاد سریع</span>
@@ -284,79 +223,106 @@ export function AdminTopbar({
 
       <div className="flex-1" />
 
-      {/*
-        دکمه‌های صندوق (حساب باز، کارهای انبار، افزودن کالا، کسری، فاکتورهای
-        امروز، مشتری‌ها) از اینجا برداشته شدند.
-
-        همه‌شان حالا آیکنِ نوار فرمانِ خودِ سند هستند (components/document/
-        commands.ts) — یعنی هم کلید دارند، هم جایشان ثابت است، هم این نوار
-        دیگر نیمی از عرضش را به دکمه‌هایی نمی‌دهد که فقط در یک صفحه معنی دارند.
-      */}
-
       <LiveClock />
 
-      {/*
-        زنگِ سفارشِ اینترنتی — فقط برای دارندگانِ `canManageSite` و فقط در
-        صفحه‌هایِ غیر از صندوق. خودِ صندوق هیچ ردی از سایت نمی‌گیرد.
-      */}
-      {!isPos && canManageSite && <SiteOrdersBell />}
+      {/* پیام‌رسان سازمانی شرکت با نمایش پیام‌های کانال‌ها */}
+      {!isPos && <CompanyMessengerBell />}
 
+      {/* مرکز اعلان‌ها و هشدارهای مدیریت — کاملاً برجسته و شاخص */}
       <NotificationBell />
 
-      {/* تمام‌صفحه فقط سرِ صندوق معنا دارد؛ جای دیگر فقط یک دکمه‌ی اضافه است. */}
+      {/* تمام‌صفحه فقط سرِ صندوق معنا دارد */}
       {isPos && <FullscreenToggle />}
 
-      <ReadabilityToggle />
-
-      <ThemeToggle />
-
-      {/* منوی کاربر */}
+      {/* منوی کاربر: پروفایل، تنظیم تم و اندازه قلم، خروج */}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          {/*
-            فقط حرفِ اولِ نام. نامِ کامل و نقش داخلِ منو هستند — روی نوار،
-            نامِ فروشنده هیچ تصمیمی را عوض نمی‌کند و فقط عرض می‌گیرد.
-          */}
           <Button
             variant="ghost"
-            size="icon"
-            className="size-7 rounded-full bg-primary text-xs font-bold text-primary-foreground
-                       hover:bg-primary/90 hover:text-primary-foreground"
+            size="sm"
+            className="h-8 gap-1.5 rounded-full px-1.5 pe-2.5 text-xs font-medium text-foreground hover:bg-[var(--fill-quaternary)]"
             title={user?.fullName ?? "حساب کاربری"}
           >
-            {user?.fullName?.charAt(0) ?? user?.username.charAt(0)}
+            <span className="flex size-6 items-center justify-center rounded-full bg-[var(--fill-quaternary)] text-[11px] font-semibold text-foreground">
+              {user?.fullName?.charAt(0) ?? user?.username.charAt(0)}
+            </span>
+            <span className="hidden max-w-28 truncate text-xs font-medium md:inline-block">
+              {user?.fullName || user?.username}
+            </span>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuLabel>
-            <div className="flex flex-col">
-              <span className="text-sm font-bold text-foreground">{user?.fullName}</span>
-              <span className="text-xs font-normal text-muted-foreground">
-                {user ? ROLE_LABELS[user.role] : ""}
-              </span>
+        <DropdownMenuContent align="end" className="w-64 text-xs p-1.5">
+          <DropdownMenuLabel className="p-2 pb-1.5">
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-bold text-foreground">{user?.fullName}</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-muted-foreground font-mono">@{user?.username}</span>
+                <span
+                  className={cn(
+                    "rounded px-1.5 py-0.2 text-[9.5px] font-bold border",
+                    user?.role === "ADMIN"
+                      ? "bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30"
+                      : user?.role === "MANAGER"
+                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                        : user?.role === "SALES"
+                          ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30"
+                          : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                  )}
+                >
+                  {ROLE_LABELS[user?.role ?? ""] ?? user?.role}
+                </span>
+              </div>
             </div>
           </DropdownMenuLabel>
+          
           <DropdownMenuSeparator />
+
           <DropdownMenuItem asChild>
-            <Link href="/admin/profile" className="flex items-center gap-2 cursor-pointer font-medium">
+            <Link href="/admin/profile" className="flex items-center gap-2.5 p-2 cursor-pointer font-medium rounded-lg">
               <UserCircle className="size-4 text-primary" />
               <span>پروفایل و وظایف من</span>
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
-            <Link href="/worker" className="flex items-center gap-2 cursor-pointer font-medium">
+            <Link href="/worker" className="flex items-center gap-2.5 p-2 cursor-pointer font-medium rounded-lg">
               <HardHat className="size-4 text-emerald-600" />
               <span>پنل موبایل کارگاه و نصاب</span>
             </Link>
           </DropdownMenuItem>
+          
           <ConnectionInfoDialog />
+
+          {/* ── تنظیمات تم و اندازه متن در پروفایل ── */}
           <DropdownMenuSeparator />
+          <div className="px-2 py-1.5 text-[10px] font-bold text-muted-foreground">
+            ظاهر و خوانایی سیستم
+          </div>
+          
+          <div className="flex items-center justify-between px-2 py-1 rounded-md hover:bg-muted/40 transition-colors">
+            <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <Sun className="size-3.5 text-amber-500 dark:hidden" />
+              <Moon className="size-3.5 text-blue-400 hidden dark:inline" />
+              <span>حالت روز / شب</span>
+            </span>
+            <ThemeToggle />
+          </div>
+
+          <div className="flex items-center justify-between px-2 py-1 rounded-md hover:bg-muted/40 transition-colors">
+            <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <Type className="size-3.5 text-primary" />
+              <span>بزرگ‌نمایی و قلم</span>
+            </span>
+            <ReadabilityToggle />
+          </div>
+
+          <DropdownMenuSeparator />
+          
           <DropdownMenuItem
             onClick={handleLogout}
-            className="text-destructive focus:text-destructive cursor-pointer"
+            className="flex items-center gap-2.5 p-2 text-destructive focus:text-destructive cursor-pointer rounded-lg font-bold"
           >
-            <LogOut className="ms-2 h-4 w-4" />
-            خروج از حساب
+            <LogOut className="size-4" />
+            <span>خروج از حساب</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

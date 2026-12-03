@@ -31,7 +31,7 @@ export function WorkerPicker({
   /** خالی = هر کارگری؛ یک یا چند id = فقط همان‌ها. */
   onPick: (workerIds: string[], note: string) => void;
   onClose: () => void;
-  /** عنوان اختیاری — مثلاً «ارسال برای چیدن». */
+  /** عنوان اختیاری — «ارسال برای چیدن». */
   title?: string;
 }) {
   const workers = useQuery({ queryKey: ["workers"], queryFn: getWorkers, enabled: open });
@@ -84,7 +84,7 @@ export function WorkerPicker({
             value={note}
             onChange={(e) => setNote(e.target.value)}
             maxLength={200}
-            placeholder="مثلاً: پشت پیشخوان بگذارید"
+            placeholder="پشت پیشخوان بگذارید"
             className="h-10"
           />
 

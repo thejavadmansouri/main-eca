@@ -168,6 +168,11 @@ function merge(...groups: string[][][]): string[][] {
 export const KEYS_BY_EVENT: Record<string, string[][]> = {
   "sale.created": merge(MONEY_KEYS, STOCK_KEYS, QUOTATION_KEYS),
   "sale.canceled": merge(MONEY_KEYS, STOCK_KEYS),
+  "workshop.changed": k(
+    "wood-station-queue", "station-queue", "production-matrix", "shopfloor-matrix",
+    "production-orders", "all-wood-orders", "wood-order-detail", "handover-order",
+    "cutting-list", "wood-cutting-list", "workshop-pending-orders", "inventory",
+  ),
   "stock.changed": STOCK_KEYS,
   /*
    * رسید / پرداخت / برگشت و اصلاحِ پرداخت / چک / تسویه — همه فقط پول را

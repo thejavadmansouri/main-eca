@@ -263,6 +263,7 @@ export class ReceiptsService {
     const debts = await tx.saleInvoice.findMany({
       where: {
         customerId: input.customerId,
+        ...(input.targetInvoiceId && { id: input.targetInvoiceId }),
         /*
          * فاکتورِ جاریِ حساب باز هم باید پول بگیرد. وگرنه مشتری‌ای که فقط تب
          * دارد، از صفحه‌ی «دریافت» پولش در دفتر می‌نشست ولی هیچ فاکتوری
@@ -384,7 +385,10 @@ export class ReceiptsService {
      * چیزی که هنوز خریده نشده، فاکتوری وجود ندارد. حلقه وقتی فاکتورها تمام
      * شوند خودش می‌ایستد و مازاد فقط در دفتر می‌ماند.
      */
-    let remaining = amount;
+    let remaining = input.targetInvoiceId ? amount - financeCharge : amount;
+    if (input.targetInvoiceId && (!debts.length || remaining > debts[0].dueAmount)) {
+      throw new BadRequestException('مبلغ اصل دریافت از ماندهٔ فاکتور انتخابی بیشتر است یا فاکتور قابل تسویه نیست.');
+    }
 
     for (const debt of debts) {
       if (remaining <= 0) break;
@@ -407,19 +411,23 @@ export class ReceiptsService {
        * این فاکتور رد می‌شود و پول برای فاکتور بعدیِ صف می‌ماند.
        */
       const claimed = await tx.saleInvoice.updateMany({
-        where: { id: debt.id, dueAmount: { gte: applied } },
+        where: { id: debt.id, status: { not: "CANCELLED" }, dueAmount: { gte: applied } },
         data: {
           paidAmount: { increment: applied },
           dueAmount: { decrement: applied },
         },
       });
 
-      if (claimed.count === 0) continue;
+      if (claimed.count === 0) {
+        if (input.targetInvoiceId) throw new BadRequestException('ماندهٔ فاکتور تغییر کرده است. دوباره بررسی کنید.');
+        continue;
+      }
+      const updated = await tx.saleInvoice.findUniqueOrThrow({ where: { id: debt.id }, select: { dueAmount: true } });
 
       // تخصیص فقط بعد از کسرِ موفق ثبت می‌شود، وگرنه سندی می‌ماند که پشتش
       // هیچ کاهشی در مانده‌ی فاکتور نیست.
       await tx.receiptAllocation.create({
-        data: { receiptId: receipt.id, invoiceId: debt.id, amount: applied },
+        data: { receiptId: receipt.id, invoiceId: debt.id, amount: applied, dueAfter: updated.dueAmount },
       });
 
       remaining -= applied;

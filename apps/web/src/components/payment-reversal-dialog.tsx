@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MoneyInput } from "@/components/money-input";
 import { money, PAYMENT_LABELS, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
 import type { ReversePaymentDto } from "@/lib/types";
 
 /**
@@ -43,24 +45,17 @@ export function PaymentReversalDialog({
   onConfirm: (invoiceId: string, dto: ReversePaymentDto) => void;
   onClose: () => void;
 }) {
-  const [amountText, setAmountText] = useState("");
+  const [amountVal, setAmountVal] = useState(paidAmount);
   const [method, setMethod] = useState<"CARD" | "CASH" | "CHEQUE">("CARD");
   const [reason, setReason] = useState("");
   const reasonRef = useRef<HTMLInputElement>(null);
 
-  /*
-   * باز شدن → فرم از نو: مبلغِ کامل به‌عنوان پیش‌فرض و فوکوس روی دلیل.
-   * روشِ پیش‌فرض «کارت» است چون برگشتِ تراکنشِ کارتخوان رایج‌ترین سناریوست.
-   *
-   * ریست با تطبیقِ state در رندر (به ازایِ open/invoiceId)، نه effect — همان
-   * الگویِ پنلِ مشتری؛ setState داخلِ effect رندرِ آبشاری می‌سازد.
-   */
   const [prevOpen, setPrevOpen] = useState(open);
   const [prevInvoiceId, setPrevInvoiceId] = useState(invoiceId);
   if (open !== prevOpen || invoiceId !== prevInvoiceId) {
     setPrevOpen(open);
     setPrevInvoiceId(invoiceId);
-    setAmountText(open && paidAmount ? String(paidAmount) : "");
+    setAmountVal(open ? paidAmount : 0);
     setMethod("CARD");
     setReason("");
   }
@@ -73,13 +68,12 @@ export function PaymentReversalDialog({
   }, [open, invoiceId]);
 
   /* دلیلِ برگشت اختیاری است — خنثی‌سازی نباید به تایپِ دلیل گره بخورد. */
-  const amount = Number(amountText.replace(/[^\d]/g, "")) || 0;
-  const invalid = amount <= 0 || amount > paidAmount;
+  const invalid = amountVal <= 0 || amountVal > paidAmount;
 
   function confirm() {
     if (invalid || pending) return;
     onConfirm(invoiceId, {
-      amount,
+      amount: amountVal,
       method,
       reason: reason.trim(),
     });
@@ -95,24 +89,23 @@ export function PaymentReversalDialog({
             <h2 className="text-lg font-bold">برگشت پرداخت — فاکتور {toFa(invoiceNumber)}</h2>
             <p className="text-sm text-muted-foreground">
               {customerName ? `${customerName} — ` : ""}
-              پرداخت‌شدهٔ فاکتور: <span className="tabular-nums">{money(paidAmount)}</span> ریال.
+              پرداخت‌شدهٔ فاکتور: <span className="tabular-nums">{money(paidAmount)}</span> {unitLabel()}.
               مانده به بدهی مشتری برمی‌گردد.
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="reversal-amount">مبلغ برگشتی (ریال)</Label>
-            <Input
+            <Label htmlFor="reversal-amount">مبلغ برگشتی ({unitLabel()})</Label>
+            <MoneyInput
               id="reversal-amount"
-              inputMode="numeric"
-              className="tabular-nums text-end"
-              value={amountText}
-              onChange={(e) => setAmountText(e.target.value)}
+              className="tabular-nums text-end font-mono"
+              value={amountVal}
+              onChange={setAmountVal}
               onKeyDown={(e) => e.key === "Enter" && confirm()}
             />
-            {amount > paidAmount && (
+            {amountVal > paidAmount && (
               <p className="text-xs text-destructive">
-                از پرداخت‌شدهٔ فاکتور بیشتر است — بیشترین برگشت {money(paidAmount)} ریال است.
+                از پرداخت‌شدهٔ فاکتور بیشتر است — بیشترین برگشت {money(paidAmount)} {unitLabel()} است.
               </p>
             )}
           </div>
@@ -140,7 +133,7 @@ export function PaymentReversalDialog({
             <Input
               id="reversal-reason"
               ref={reasonRef}
-              placeholder="مثلاً: کارتخوان تراکنش را برگشت زد"
+              placeholder="کارتخوان تراکنش را برگشت زد"
               value={reason}
               maxLength={500}
               onChange={(e) => setReason(e.target.value)}

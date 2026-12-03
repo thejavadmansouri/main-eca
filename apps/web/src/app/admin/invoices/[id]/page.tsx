@@ -314,6 +314,9 @@ export default function InvoiceDetailPage() {
           />
         </CardContent>
       </Card>
+      {!!inv.allocations?.length && <Card className="space-y-2 p-4"><h2 className="font-bold">رسیدهای تخصیص‌یافته به این فاکتور</h2>
+        {inv.allocations.map(a => <div key={a.id}><Link className="underline" href={`/admin/receipts?receiptId=${encodeURIComponent(a.receipt.id)}`}>رسید {toFa(a.receipt.number)}</Link> · <Money value={a.amount} /></div>)}
+      </Card>}
 
       {/* اقلام فاکتور */}
       <Card className="overflow-hidden p-0">

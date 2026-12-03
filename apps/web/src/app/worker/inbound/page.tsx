@@ -491,30 +491,41 @@ export default function WorkerInboundPage() {
 
       {/* ───────────────────────── دیالوگ بازرسی کیفی و تایید/رد بار ───────────────────────── */}
       <Dialog open={Boolean(selectedReceipt)} onOpenChange={(open) => !open && setSelectedReceipt(null)}>
-        <DialogContent className="max-w-md p-6 font-sans">
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl font-sans">
           {selectedReceipt && (
             <>
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2 text-base">
-                  {isApproving ? (
-                    <ShieldCheck className="size-5 text-emerald-600" />
-                  ) : (
-                    <ShieldAlert className="size-5 text-rose-600" />
-                  )}
-                  {isApproving ? "تایید نهایی و ترخیص ورود محموله" : "رد محموله و ثبت مغایرت بازرسی"}
-                </DialogTitle>
-                <DialogDescription className="text-xs">
-                  قبض ورود: <span className="font-mono font-bold text-foreground">{selectedReceipt.receiptNumber}</span> |{" "}
-                  تأمین‌کننده: {selectedReceipt.supplierName}
-                </DialogDescription>
+              <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+                <div>
+                  <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                    {isApproving ? (
+                      <ShieldCheck className="size-5 text-emerald-600" />
+                    ) : (
+                      <ShieldAlert className="size-5 text-rose-600" />
+                    )}
+                    {isApproving ? "تایید نهایی و ترخیص ورود محموله" : "رد محموله و ثبت مغایرت بازرسی"}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs pt-1">
+                    قبض ورود: <span className="font-mono font-bold text-foreground">{selectedReceipt.receiptNumber}</span> |{" "}
+                    تأمین‌کننده: {selectedReceipt.supplierName}
+                  </DialogDescription>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSelectedReceipt(null)}
+                  className="gap-1.5 text-xs font-bold"
+                >
+                  <ArrowRight className="size-4" />
+                  بازگشت
+                </Button>
               </DialogHeader>
 
-              <div className="space-y-3.5 py-2 text-xs">
+              <div className="space-y-4 py-2 text-xs">
                 {isApproving ? (
-                  <div className="space-y-2 bg-muted/40 p-3 rounded-xl border border-border/80">
+                  <div className="space-y-2 bg-muted/40 p-4 rounded-xl border border-border/80">
                     <span className="font-bold text-foreground block mb-1">چک‌لیست بازرسی کنترل کیفی (QC):</span>
 
-                    <label className="flex items-center gap-2 cursor-pointer py-1">
+                    <label className="flex items-center gap-2 cursor-pointer py-1.5 hover:bg-muted/60 px-2 rounded-lg transition-colors">
                       <input
                         type="checkbox"
                         checked={qcPackageOk}
@@ -524,7 +535,7 @@ export default function WorkerInboundPage() {
                       <span className="font-medium text-foreground">بسته‌بندی و سلامت فیزیکی بار بدون شکستگی</span>
                     </label>
 
-                    <label className="flex items-center gap-2 cursor-pointer py-1">
+                    <label className="flex items-center gap-2 cursor-pointer py-1.5 hover:bg-muted/60 px-2 rounded-lg transition-colors">
                       <input
                         type="checkbox"
                         checked={qcCountOk}
@@ -534,7 +545,7 @@ export default function WorkerInboundPage() {
                       <span className="font-medium text-foreground">تعداد اقلام دریافتی با برگه بارنامه مطابقت دارد</span>
                     </label>
 
-                    <label className="flex items-center gap-2 cursor-pointer py-1">
+                    <label className="flex items-center gap-2 cursor-pointer py-1.5 hover:bg-muted/60 px-2 rounded-lg transition-colors">
                       <input
                         type="checkbox"
                         checked={qcSpecsOk}
@@ -545,7 +556,7 @@ export default function WorkerInboundPage() {
                     </label>
                   </div>
                 ) : (
-                  <div className="bg-rose-500/10 border border-rose-500/30 p-3 rounded-xl text-rose-800 text-xs leading-relaxed">
+                  <div className="bg-rose-500/10 border border-rose-500/30 p-4 rounded-xl text-rose-800 dark:text-rose-300 text-xs leading-relaxed">
                     با ثبت عدم تایید، محموله بار متوقف شده و گزارش مغایرت رسمی برای مدیر انبار و تأمین‌کننده ارسال می‌گردد.
                   </div>
                 )}
@@ -562,11 +573,11 @@ export default function WorkerInboundPage() {
                         ? "مثال: بار سالم تخلیه شد و برچسب انبار الصاق گردید..."
                         : "مثال: تعداد ۵ ورق های‌گلاس دارای خط و خش و گوشه‌پریدگی بود..."
                     }
-                    className="text-xs rounded-xl min-h-[80px]"
+                    className="text-xs rounded-xl min-h-[90px]"
                   />
                 </div>
 
-                <div className="text-[11px] text-muted-foreground bg-muted/40 p-2.5 rounded-lg border border-border/50">
+                <div className="text-[11px] text-muted-foreground bg-muted/40 p-3 rounded-lg border border-border/50">
                   بازرس مسئول:{" "}
                   <span className="font-semibold text-foreground">
                     {user?.fullName || user?.username || "پرسنل انبار"}
@@ -574,14 +585,15 @@ export default function WorkerInboundPage() {
                 </div>
               </div>
 
-              <DialogFooter className="gap-2">
+              <DialogFooter className="gap-2 border-t pt-4">
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => setSelectedReceipt(null)}
-                  className="text-xs"
+                  className="gap-1.5 text-xs font-bold"
                 >
-                  انصراف
+                  <ArrowRight className="size-4" />
+                  بازگشت
                 </Button>
                 <Button
                   size="sm"
@@ -612,18 +624,29 @@ export default function WorkerInboundPage() {
 
       {/* ───────────────────────── دیالوگ ثبت ورود محموله جدید ───────────────────────── */}
       <Dialog open={isNewReceiptOpen} onOpenChange={setIsNewReceiptOpen}>
-        <DialogContent className="max-w-md p-6 font-sans">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base">
-              <Truck className="size-5 text-sky-600" />
-              ثبت ورود محموله جدید بار به انبار
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              اطلاعات بارنامه و راننده مستقر پشت درب انبار را وارد کنید.
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl font-sans">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <Truck className="size-5 text-sky-600" />
+                ثبت ورود محموله جدید بار به انبار
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                اطلاعات بارنامه و راننده مستقر پشت درب انبار را وارد کنید.
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsNewReceiptOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="space-y-3 py-2 text-xs">
+          <div className="space-y-4 py-2 text-xs">
             <div>
               <label className="font-bold text-foreground block mb-1">نام شرکت یا تأمین‌کننده:</label>
               <Input
@@ -634,7 +657,7 @@ export default function WorkerInboundPage() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="font-medium text-foreground block mb-1">نام راننده:</label>
                 <Input
@@ -656,7 +679,7 @@ export default function WorkerInboundPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="font-medium text-foreground block mb-1">شماره بارنامه:</label>
                 <Input
@@ -689,19 +712,20 @@ export default function WorkerInboundPage() {
                 value={newItemsSummary}
                 onChange={(e) => setNewItemsSummary(e.target.value)}
                 placeholder="مثال: ۴۰ ورق های‌گلاس سفید، ۲۰ شاخه پروفیل تاج، ۵ کارتن یراق بلوم"
-                className="text-xs rounded-lg min-h-[70px]"
+                className="text-xs rounded-lg min-h-[80px]"
               />
             </div>
           </div>
 
-          <DialogFooter className="gap-2">
+          <DialogFooter className="gap-2 border-t pt-4">
             <Button
               variant="outline"
               size="sm"
               onClick={() => setIsNewReceiptOpen(false)}
-              className="text-xs"
+              className="gap-1.5 text-xs font-bold"
             >
-              انصراف
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"

@@ -125,7 +125,7 @@ export function QuickAddProductDialog({
               id="qa-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="مثلاً: لنت جلو پراید"
+              placeholder="لنت جلو پراید"
               autoFocus
             />
           </div>

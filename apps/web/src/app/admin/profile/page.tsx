@@ -1,6 +1,6 @@
 "use client";
 
-// پروفایل اختصاصی کاربر لاگین‌شده و کارتابل وظایف سازمانی و حقوق و دستمزد
+// پروفایل اختصاصی کاربر لاگین‌شده و کارتابل وظایف سازمانی، حقوق و دستمزد و تنظیمات حساب
 import * as React from "react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -28,12 +28,15 @@ import {
   ChevronLeft,
   Sparkles,
   Info,
+  KeyRound,
+  Lock,
+  Save,
 } from "lucide-react";
 
 import { ProfileLeavesTab } from "./profile-leaves-tab";
 import { ProfileAdvancesTab } from "./profile-advances-tab";
 
-import { getMyProfile } from "@/lib/api";
+import { getMyProfile, updateUserPassword } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
 import { amount, faDate, money, toFa, ROLE_LABELS } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -43,6 +46,8 @@ import { LoadingState, ErrorState } from "@/components/states";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const ROLE_BADGE_CLASS: Record<string, string> = {
@@ -57,10 +62,41 @@ export default function UserProfilePage() {
   const { toast } = useToast();
   const qc = useQueryClient();
 
+  const [activeTab, setActiveTab] = React.useState<string>("tasks");
+
+  // فرم تغییر رمز عبور
+  const [newPassword, setNewPassword] = React.useState("");
+  const [confirmPassword, setConfirmPassword] = React.useState("");
+
   const profileQ = useQuery({
     queryKey: ["my-profile"],
     queryFn: getMyProfile,
   });
+
+  const changePasswordMutation = useMutation({
+    mutationFn: (pwd: string) => updateUserPassword(profileQ.data!.id, { password: pwd }),
+    onSuccess: () => {
+      toast({ title: "رمز عبور با موفقیت به‌روزرسانی شد" });
+      setNewPassword("");
+      setConfirmPassword("");
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا در تغییر رمز عبور", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const handlePasswordSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPassword || newPassword.length < 6) {
+      toast({ variant: "destructive", title: "خطا", description: "رمز عبور باید حداقل ۶ کاراکتر باشد." });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast({ variant: "destructive", title: "خطا", description: "تکرار رمز عبور با رمز عبور جدید همخوانی ندارد." });
+      return;
+    }
+    changePasswordMutation.mutate(newPassword);
+  };
 
   const data = profileQ.data;
   const employee = data?.employee;
@@ -88,7 +124,7 @@ export default function UserProfilePage() {
       (activeContract.housingAllowance || 0) +
       (activeContract.groceryAllowance || 0) +
       (activeContract.maritalAllowance || 0) +
-      ((activeContract.childAllowancePerChild || 0) * (employee.childrenCount || 0)) +
+      ((activeContract.childAllowancePerChild || 0) * (employee?.childrenCount || 0)) +
       (activeContract.seniorityAllowance || 0) +
       (activeContract.responsibilityAllowance || 0)
     : 0;
@@ -104,7 +140,7 @@ export default function UserProfilePage() {
             variant="outline"
             size="sm"
             onClick={() => profileQ.refetch()}
-            className="gap-2 text-xs"
+            className="gap-2 text-xs h-8"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             به‌روزرسانی
@@ -113,8 +149,8 @@ export default function UserProfilePage() {
       />
 
       {/* کارت سربرگ هویت پرسنلی */}
-      <Card className="border-border/80 shadow-sm overflow-hidden bg-gradient-to-r from-card via-card to-primary/5">
-        <CardContent className="p-6">
+      <Card className="border-border/80 shadow-xs overflow-hidden bg-gradient-to-r from-card via-card to-primary/5">
+        <CardContent className="p-5 sm:p-6">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="flex items-center gap-4">
               <div className="size-16 sm:size-20 rounded-2xl bg-primary/10 border-2 border-primary/20 flex items-center justify-center text-primary font-black text-2xl shadow-inner">
@@ -140,7 +176,12 @@ export default function UserProfilePage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground mt-1">
-                  <span className="font-mono">نام کاربری: @{data.username}</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span>نام کاربری:</span>
+                    <span dir="ltr" className="font-mono text-left font-bold text-foreground">
+                      @{data.username}
+                    </span>
+                  </span>
                   {employee?.personnelCode && (
                     <span className="font-mono">کد پرسنلی: {employee.personnelCode}</span>
                   )}
@@ -167,7 +208,7 @@ export default function UserProfilePage() {
                 <div className="flex-1 md:flex-initial rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3 text-center min-w-[140px]">
                   <p className="text-[11px] text-emerald-800 font-medium">ناخالص حکم جاری</p>
                   <p className="text-sm font-black mt-1 text-emerald-700 font-mono">
-                    {money(grossSalary)} <span className="text-[10px]">ریال</span>
+                    {money(grossSalary)}
                   </p>
                 </div>
               )}
@@ -176,62 +217,43 @@ export default function UserProfilePage() {
         </CardContent>
       </Card>
 
-      {/* تب‌های اصلی محتوا */}
-      <Tabs defaultValue="tasks" className="w-full">
-        <TabsList className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 h-auto p-1 bg-muted/60 rounded-xl gap-1">
-          <TabsTrigger value="tasks" className="gap-1.5 py-2.5 text-xs font-bold">
+      {/* تب‌های اصلی محتوا (خلاصه شده در ۴ بخش استاندارد) */}
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 h-auto p-1.5 bg-muted/60 rounded-2xl gap-1.5 border border-border/60">
+          <TabsTrigger value="tasks" className="gap-2 py-2.5 text-xs font-bold rounded-xl data-[state=active]:shadow-xs">
             <ClipboardList className="size-3.5 text-blue-600" />
-            وظایف و تسک‌ها
-            {assignedTasks.length > 0 && (
-              <Badge variant="secondary" className="text-[10px] h-4.5 px-1 font-mono">
-                {toFa(assignedTasks.length)}
+            وظایف و پیام‌ها
+            {(assignedTasks.length > 0 || notifications.length > 0) && (
+              <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
+                {toFa(assignedTasks.length + notifications.length)}
               </Badge>
             )}
           </TabsTrigger>
 
-          <TabsTrigger value="contract" className="gap-1.5 py-2.5 text-xs font-bold">
-            <FileText className="size-3.5 text-emerald-600" />
-            حکم حقوق و مزایا
-          </TabsTrigger>
-
-          <TabsTrigger value="payroll" className="gap-1.5 py-2.5 text-xs font-bold">
-            <Receipt className="size-3.5 text-amber-600" />
-            فیش‌های حقوقی
+          <TabsTrigger value="payroll" className="gap-2 py-2.5 text-xs font-bold rounded-xl data-[state=active]:shadow-xs">
+            <Receipt className="size-3.5 text-emerald-600" />
+            حقوق و فیش‌ها
             {payrollSlips.length > 0 && (
-              <Badge variant="secondary" className="text-[10px] h-4.5 px-1 font-mono">
+              <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
                 {toFa(payrollSlips.length)}
               </Badge>
             )}
           </TabsTrigger>
 
-          <TabsTrigger value="leaves" className="gap-1.5 py-2.5 text-xs font-bold">
-            <CalendarDays className="size-3.5 text-teal-600" />
-            مرخصی و کاردکس
+          <TabsTrigger value="leaves" className="gap-2 py-2.5 text-xs font-bold rounded-xl data-[state=active]:shadow-xs">
+            <CalendarDays className="size-3.5 text-amber-600" />
+            مرخصی و مساعده
           </TabsTrigger>
 
-          <TabsTrigger value="advances" className="gap-1.5 py-2.5 text-xs font-bold">
-            <Wallet className="size-3.5 text-emerald-600" />
-            مساعده و وام
-          </TabsTrigger>
-
-          <TabsTrigger value="duties" className="gap-1.5 py-2.5 text-xs font-bold">
-            <Briefcase className="size-3.5 text-indigo-600" />
-            شرح وظایف سازمانی
-          </TabsTrigger>
-
-          <TabsTrigger value="notifications" className="gap-1.5 py-2.5 text-xs font-bold">
-            <Bell className="size-3.5 text-purple-600" />
-            پیام‌های مدیر
-            {notifications.length > 0 && (
-              <Badge variant="secondary" className="text-[10px] h-4.5 px-1 font-mono">
-                {toFa(notifications.length)}
-              </Badge>
-            )}
+          <TabsTrigger value="settings" className="gap-2 py-2.5 text-xs font-bold rounded-xl data-[state=active]:shadow-xs">
+            <KeyRound className="size-3.5 text-purple-600" />
+            تنظیمات حساب
           </TabsTrigger>
         </TabsList>
 
-        {/* ───────────────── تب ۱: وظایف و تسک‌های من ───────────────── */}
-        <TabsContent value="tasks" className="mt-4">
+        {/* ───────────────── بخش ۱: وظایف و پیام‌ها ───────────────── */}
+        <TabsContent value="tasks" className="mt-4 space-y-5">
+          {/* کارهای محوله */}
           <Card className="border-border/80 shadow-xs">
             <CardHeader className="p-4 border-b border-border/80 flex flex-row items-center justify-between">
               <div>
@@ -252,8 +274,8 @@ export default function UserProfilePage() {
             </CardHeader>
             <CardContent className="p-4">
               {assignedTasks.length === 0 ? (
-                <div className="py-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-2">
-                  <CheckCircle2 className="size-10 text-emerald-500/40" />
+                <div className="py-10 text-center text-muted-foreground flex flex-col items-center justify-center gap-2">
+                  <CheckCircle2 className="size-9 text-emerald-500/40" />
                   <p className="text-xs font-medium">عالی است! در حال حاضر هیچ وظیفه منتظر اقدامی به شما ارجاع داده نشده است.</p>
                 </div>
               ) : (
@@ -304,17 +326,58 @@ export default function UserProfilePage() {
               )}
             </CardContent>
           </Card>
+
+          {/* پیام‌ها و اعلان‌های مدیر */}
+          <Card className="border-border/80 shadow-xs">
+            <CardHeader className="p-4 border-b border-border/80">
+              <CardTitle className="text-sm font-bold flex items-center gap-2">
+                <Bell className="size-4 text-primary" />
+                پیام‌ها و اعلان‌های دریافتی از مدیر سیستم
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-4">
+              {notifications.length === 0 ? (
+                <div className="py-8 text-center text-muted-foreground flex flex-col items-center justify-center gap-2">
+                  <Bell className="size-8 text-muted-foreground/30" />
+                  <p className="text-xs">هیچ اعلان یا پیام جدیدی از طرف مدیر برای شما وجود ندارد.</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {notifications.map((n: any) => (
+                    <div
+                      key={n.id}
+                      className={cn(
+                        "p-3.5 rounded-xl border transition-colors flex items-start justify-between gap-3",
+                        n.isRead ? "bg-card border-border" : "bg-primary/5 border-primary/30",
+                      )}
+                    >
+                      <div className="flex flex-col gap-1">
+                        <h4 className="text-xs font-bold text-foreground">{n.title}</h4>
+                        <p className="text-xs text-muted-foreground leading-relaxed">{n.message}</p>
+                        <span className="text-[10px] text-muted-foreground font-mono mt-1">
+                          {faDate(n.createdAt)}
+                        </span>
+                      </div>
+                      <Badge variant="outline" className="text-[10px]">
+                        {n.type}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
 
-        {/* ───────────────── تب ۲: حکم حقوق و مزایا ───────────────── */}
-        <TabsContent value="contract" className="mt-4">
+        {/* ───────────────── بخش ۲: حقوق و فیش‌ها ───────────────── */}
+        <TabsContent value="payroll" className="mt-4 space-y-5">
+          {/* حکم حقوق و مزایا */}
           {!employee ? (
             <Card className="p-8 text-center border-amber-200 bg-amber-50/30">
               <AlertCircle className="size-8 text-amber-600 mx-auto mb-2" />
               <h3 className="text-sm font-bold text-amber-900">پرونده پرسنلی متصل نیست</h3>
               <p className="text-xs text-amber-700 mt-1">
                 حساب کاربری شما هنوز به یک پرونده کارگزینی در بخش منابع انسانی متصل نشده است.
-                لطفاً از مدیر سیستم بخواهید پرونده پرسنلی شما را به این حساب متصل کند.
               </p>
             </Card>
           ) : !activeContract ? (
@@ -327,11 +390,10 @@ export default function UserProfilePage() {
             </Card>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-              {/* خلاصه کل دریافتی */}
               <Card className="md:col-span-1 border-emerald-500/30 bg-emerald-500/5 shadow-xs flex flex-col justify-between">
                 <CardHeader className="p-5 pb-2">
-                  <Badge variant="outline" className="w-fit bg-emerald-100 text-emerald-800 border-emerald-300 text-xs">
-                    حکم کارگزینی معتبر
+                  <Badge variant="outline" className="w-fit bg-emerald-100 text-emerald-800 border-emerald-300 text-xs font-bold">
+                    حکم کارگزینی جاری
                   </Badge>
                   <CardTitle className="text-base font-black mt-2">
                     {activeContract.decreeTitle || "حکم برقراری حقوق و مزایای استخدامی"}
@@ -342,9 +404,9 @@ export default function UserProfilePage() {
                 </CardHeader>
                 <CardContent className="p-5 pt-0">
                   <div className="p-4 rounded-xl bg-card border border-emerald-500/20 mt-3">
-                    <span className="text-xs text-muted-foreground font-medium">مجموع ناخالص ماهانه مصوب:</span>
+                    <span className="text-xs text-muted-foreground font-medium">مجموع ناخالص ماهانه:</span>
                     <div className="text-2xl font-black text-emerald-700 font-mono mt-1">
-                      {money(grossSalary)} <span className="text-xs font-normal">ریال</span>
+                      {money(grossSalary)}
                     </div>
                   </div>
 
@@ -360,12 +422,12 @@ export default function UserProfilePage() {
                       </div>
                     )}
                     <div className="flex justify-between">
-                      <span>شماره بیمه تأمین اجتماعی:</span>
+                      <span>شماره بیمه:</span>
                       <strong className="text-foreground font-mono">{employee.insuranceNumber || "—"}</strong>
                     </div>
                     <div className="flex justify-between">
-                      <span>شماره شبا بانکی:</span>
-                      <strong className="text-foreground font-mono text-[10px]">{employee.iban || "—"}</strong>
+                      <span>شماره شبا:</span>
+                      <strong className="text-foreground font-mono text-[10px]" dir="ltr">{employee.iban || "—"}</strong>
                     </div>
                   </div>
                 </CardContent>
@@ -385,25 +447,25 @@ export default function UserProfilePage() {
                       <tr className="hover:bg-muted/30">
                         <td className="p-3 font-medium">دستمزد پایه ماهانه (۳۰ روزه)</td>
                         <td className="p-3 text-left font-mono font-bold text-foreground">
-                          {money(activeContract.baseDailySalary * 30)} ریال
+                          {money(activeContract.baseDailySalary * 30)}
                         </td>
                       </tr>
                       <tr className="hover:bg-muted/30">
                         <td className="p-3 font-medium">بن خواربار و اقلام مصرفی</td>
                         <td className="p-3 text-left font-mono font-bold text-foreground">
-                          {money(activeContract.groceryAllowance || 0)} ریال
+                          {money(activeContract.groceryAllowance || 0)}
                         </td>
                       </tr>
                       <tr className="hover:bg-muted/30">
                         <td className="p-3 font-medium">کمک هزینه مسکن</td>
                         <td className="p-3 text-left font-mono font-bold text-foreground">
-                          {money(activeContract.housingAllowance || 0)} ریال
+                          {money(activeContract.housingAllowance || 0)}
                         </td>
                       </tr>
                       <tr className="hover:bg-muted/30">
                         <td className="p-3 font-medium">کمک هزینه عائله‌مندی (حق تأهل)</td>
                         <td className="p-3 text-left font-mono font-bold text-foreground">
-                          {money(activeContract.maritalAllowance || 0)} ریال
+                          {money(activeContract.maritalAllowance || 0)}
                         </td>
                       </tr>
                       <tr className="hover:bg-muted/30">
@@ -411,14 +473,14 @@ export default function UserProfilePage() {
                           حق اولاد ({toFa(employee.childrenCount || 0)} فرزند تحت تکفل)
                         </td>
                         <td className="p-3 text-left font-mono font-bold text-foreground">
-                          {money((activeContract.childAllowancePerChild || 0) * (employee.childrenCount || 0))} ریال
+                          {money((activeContract.childAllowancePerChild || 0) * (employee.childrenCount || 0))}
                         </td>
                       </tr>
                       {activeContract.seniorityAllowance > 0 && (
                         <tr className="hover:bg-muted/30">
                           <td className="p-3 font-medium">پایه سنوات تجمیعی</td>
                           <td className="p-3 text-left font-mono font-bold text-foreground">
-                            {money(activeContract.seniorityAllowance)} ریال
+                            {money(activeContract.seniorityAllowance)}
                           </td>
                         </tr>
                       )}
@@ -426,14 +488,14 @@ export default function UserProfilePage() {
                         <tr className="hover:bg-muted/30">
                           <td className="p-3 font-medium">حق مسئولیت / سرپرستی / تخصص</td>
                           <td className="p-3 text-left font-mono font-bold text-foreground">
-                            {money(activeContract.responsibilityAllowance)} ریال
+                            {money(activeContract.responsibilityAllowance)}
                           </td>
                         </tr>
                       )}
                       <tr className="bg-primary/5 font-bold">
-                        <td className="p-3 text-primary">مجموع ناخالص استحقاقی ماهانه</td>
+                        <td className="p-3 text-primary">مجموع ناخالص ماهانه حکم</td>
                         <td className="p-3 text-left font-mono text-primary text-sm font-black">
-                          {money(grossSalary)} ریال
+                          {money(grossSalary)}
                         </td>
                       </tr>
                     </tbody>
@@ -442,10 +504,8 @@ export default function UserProfilePage() {
               </Card>
             </div>
           )}
-        </TabsContent>
 
-        {/* ───────────────── تب ۳: فیش‌های حقوقی ───────────────── */}
-        <TabsContent value="payroll" className="mt-4">
+          {/* فیش‌های حقوقی */}
           <Card className="border-border/80 shadow-xs">
             <CardHeader className="p-4 border-b border-border/80">
               <CardTitle className="text-sm font-bold flex items-center gap-2">
@@ -478,7 +538,7 @@ export default function UserProfilePage() {
                       {payrollSlips.map((slip: any) => (
                         <tr key={slip.id} className="hover:bg-muted/30">
                           <td className="py-3 px-4 font-bold text-foreground">
-                            {slip.period?.title || `${slip.period?.month || "—"} / ${slip.period?.year || "۱۴۰۴"}`}
+                            {slip.period?.title || `${slip.period?.month || "—"} / ${slip.period?.year || "۱۴۰۵"}`}
                           </td>
                           <td className="py-3 px-3 font-mono">{toFa(slip.workingDays)} روز</td>
                           <td className="py-3 px-3 font-mono">{toFa(slip.overtimeHours || 0)} ساعت</td>
@@ -489,7 +549,7 @@ export default function UserProfilePage() {
                             {money((slip.loanDeductions || 0) + (slip.otherDeductions || 0))}
                           </td>
                           <td className="py-3 px-4 text-left font-mono font-black text-emerald-700 text-sm">
-                            {money(slip.netPay)} ریال
+                            {money(slip.netPay)}
                           </td>
                         </tr>
                       ))}
@@ -501,109 +561,115 @@ export default function UserProfilePage() {
           </Card>
         </TabsContent>
 
-        {/* ───────────────── تب مرخصی‌ها و کاردکس ───────────────── */}
-        <TabsContent value="leaves" className="mt-4">
+        {/* ───────────────── بخش ۳: مرخصی و مساعده ───────────────── */}
+        <TabsContent value="leaves" className="mt-4 space-y-5">
           <ProfileLeavesTab employee={employee} />
-        </TabsContent>
-
-        {/* ───────────────── تب مساعده و وام ───────────────── */}
-        <TabsContent value="advances" className="mt-4">
           <ProfileAdvancesTab employee={employee} />
         </TabsContent>
 
-        {/* ───────────────── تب ۴: شرح وظایف سازمانی ───────────────── */}
-        <TabsContent value="duties" className="mt-4">
-          <Card className="border-border/80 shadow-xs">
-            <CardHeader className="p-4 border-b border-border/80">
-              <CardTitle className="text-sm font-bold flex items-center gap-2">
-                <Briefcase className="size-4 text-primary" />
-                شرح وظایف و اختیارات سازمانی
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-3.5 rounded-xl border border-border bg-muted/20">
-                  <span className="text-xs text-muted-foreground font-medium">عنوان سمت سازمانی:</span>
-                  <p className="text-sm font-bold text-foreground mt-1">
-                    {employee?.jobTitle || ROLE_LABELS[data.role] || "پرسنل رسمی"}
-                  </p>
-                </div>
-                <div className="p-3.5 rounded-xl border border-border bg-muted/20">
-                  <span className="text-xs text-muted-foreground font-medium">واحد و دپارتمان:</span>
-                  <p className="text-sm font-bold text-foreground mt-1">
-                    {employee?.department?.name || "ستاد مرکزی و عملیات کاردو"}
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl border border-border bg-card">
-                <h4 className="text-xs font-bold text-foreground mb-2 flex items-center gap-1.5">
-                  <Shield className="size-3.5 text-primary" />
-                  اختیارات و مجوزهای فعال در سیستم:
-                </h4>
-                {data.role === "ADMIN" ? (
-                  <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-xs">
-                    دسترسی تام مدیر ارشد (دسترسی به تمامی ماژول‌ها و عملیات مالی و کارگزینی)
-                  </Badge>
-                ) : data.permissions && data.permissions.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {data.permissions.map((p: string) => (
-                      <Badge key={p} variant="outline" className="text-[11px] bg-indigo-50/50 text-indigo-700 border-indigo-200">
-                        {p}
-                      </Badge>
-                    ))}
+        {/* ───────────────── بخش ۴: تنظیمات حساب کاربری ───────────────── */}
+        <TabsContent value="settings" className="mt-4 space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {/* اطلاعات سازمانی و اختیارات */}
+            <Card className="border-border/80 shadow-xs">
+              <CardHeader className="p-4 border-b border-border/80">
+                <CardTitle className="text-sm font-bold flex items-center gap-2">
+                  <Briefcase className="size-4 text-primary" />
+                  اطلاعات شغلی و مجوزهای دسترسی
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded-xl border border-border bg-muted/20">
+                    <span className="text-muted-foreground font-medium block">سمت سازمانی:</span>
+                    <strong className="text-foreground font-bold text-sm mt-1 block">
+                      {employee?.jobTitle || ROLE_LABELS[data.role] || "پرسنل رسمی"}
+                    </strong>
                   </div>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    دسترسی‌های استاندارد مبتنی بر نقش سازمانی ({ROLE_LABELS[data.role]}).
-                  </p>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
 
-        {/* ───────────────── تب ۵: پیام‌های مدیر ───────────────── */}
-        <TabsContent value="notifications" className="mt-4">
-          <Card className="border-border/80 shadow-xs">
-            <CardHeader className="p-4 border-b border-border/80">
-              <CardTitle className="text-sm font-bold flex items-center gap-2">
-                <Bell className="size-4 text-primary" />
-                پیام‌ها و اعلان‌های دریافتی از مدیر سیستم
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-4">
-              {notifications.length === 0 ? (
-                <div className="py-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-2">
-                  <Bell className="size-8 text-muted-foreground/30" />
-                  <p className="text-xs">هیچ اعلان یا پیام جدیدی از طرف مدیر برای شما وجود ندارد.</p>
+                  <div className="p-3 rounded-xl border border-border bg-muted/20">
+                    <span className="text-muted-foreground font-medium block">واحد سازمانی:</span>
+                    <strong className="text-foreground font-bold text-sm mt-1 block">
+                      {employee?.department?.name || "ستاد مرکزی کاردو"}
+                    </strong>
+                  </div>
                 </div>
-              ) : (
-                <div className="space-y-2">
-                  {notifications.map((n: any) => (
-                    <div
-                      key={n.id}
-                      className={cn(
-                        "p-3.5 rounded-xl border transition-colors flex items-start justify-between gap-3",
-                        n.isRead ? "bg-card border-border" : "bg-primary/5 border-primary/30",
-                      )}
-                    >
-                      <div className="flex flex-col gap-1">
-                        <h4 className="text-xs font-bold text-foreground">{n.title}</h4>
-                        <p className="text-xs text-muted-foreground leading-relaxed">{n.message}</p>
-                        <span className="text-[10px] text-muted-foreground font-mono mt-1">
-                          {faDate(n.createdAt)}
-                        </span>
-                      </div>
-                      <Badge variant="outline" className="text-[10px]">
-                        {n.type}
-                      </Badge>
+
+                <div className="p-3.5 rounded-xl border border-border bg-card">
+                  <h4 className="text-xs font-bold text-foreground mb-2 flex items-center gap-1.5">
+                    <Shield className="size-3.5 text-primary" />
+                    سطح دسترسی شما در کاردو ERP:
+                  </h4>
+                  {data.role === "ADMIN" ? (
+                    <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-xs">
+                      دسترسی تام مدیر ارشد (دسترسی به تمامی ماژول‌ها و عملیات مالی)
+                    </Badge>
+                  ) : data.permissions && data.permissions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {data.permissions.map((p: string) => (
+                        <Badge key={p} variant="outline" className="text-[11px] bg-indigo-50/50 text-indigo-700 border-indigo-200">
+                          {p}
+                        </Badge>
+                      ))}
                     </div>
-                  ))}
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      دسترسی‌های استاندارد مبتنی بر نقش سازمانی ({ROLE_LABELS[data.role]}).
+                    </p>
+                  )}
                 </div>
-              )}
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+
+            {/* فرم تغییر رمز عبور */}
+            <Card className="border-border/80 shadow-xs">
+              <CardHeader className="p-4 border-b border-border/80">
+                <CardTitle className="text-sm font-bold flex items-center gap-2">
+                  <Lock className="size-4 text-primary" />
+                  تغییر رمز عبور حساب کاربری
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  رمز عبور جدید باید حداقل دارای ۶ کاراکتر باشد.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4">
+                <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-3.5">
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-xs font-bold text-foreground">رمز عبور جدید</Label>
+                    <Input
+                      type="password"
+                      dir="ltr"
+                      className="font-mono text-left h-9 text-xs"
+                      placeholder="••••••••"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-xs font-bold text-foreground">تکرار رمز عبور جدید</Label>
+                    <Input
+                      type="password"
+                      dir="ltr"
+                      className="font-mono text-left h-9 text-xs"
+                      placeholder="••••••••"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                    />
+                  </div>
+
+                  <Button
+                    type="submit"
+                    disabled={changePasswordMutation.isPending || !newPassword}
+                    className="mt-2 h-9 text-xs gap-1.5 bg-primary text-primary-foreground font-bold"
+                  >
+                    <Save className="size-3.5" />
+                    {changePasswordMutation.isPending ? "در حال ذخیره..." : "به‌روزرسانی رمز عبور"}
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          </div>
         </TabsContent>
       </Tabs>
     </div>

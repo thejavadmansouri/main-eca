@@ -76,6 +76,30 @@ export const SMS_TEMPLATES: SmsTemplateSeed[] = [
     body: '{customer} عزیز، {product} که درخواست کرده بودید موجود شد. {shop}',
     vars: ['customer', 'product', 'shop'],
   },
+  {
+    key: 'appointment_confirmation',
+    title: 'تأیید قرار ملاقات',
+    body: '{customer} عزیز، قرار «{title}» در تاریخ {date} ساعت {time} تأیید شد. {shop}',
+    vars: ['customer', 'title', 'date', 'time', 'shop'],
+  },
+  {
+    key: 'appointment_reminder',
+    title: 'یادآوری قرار ملاقات',
+    body: '{customer} عزیز، یادآوری قرار «{title}» در تاریخ {date} ساعت {time}. {shop}',
+    vars: ['customer', 'title', 'date', 'time', 'shop'],
+  },
+  {
+    key: 'appointment_rescheduled',
+    title: 'تغییر زمان قرار ملاقات',
+    body: '{customer} عزیز، قرار «{title}» به تاریخ {date} ساعت {time} تغییر یافت. {shop}',
+    vars: ['customer', 'title', 'date', 'time', 'shop'],
+  },
+  {
+    key: 'appointment_cancelled',
+    title: 'لغو قرار ملاقات',
+    body: '{customer} عزیز، قرار «{title}» لغو شد. {shop}',
+    vars: ['customer', 'title', 'shop'],
+  },
 ];
 
 /** جای‌گذاری متغیرها. متغیرِ ناشناخته دست‌نخورده می‌ماند تا در پیش‌نمایش دیده شود. */

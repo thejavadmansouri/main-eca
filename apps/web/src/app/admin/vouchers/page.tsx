@@ -1,5 +1,6 @@
 "use client";
 
+import { usePageTab } from "@/hooks/use-page-tab";
 import * as React from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
@@ -44,6 +45,7 @@ import { faDate, faTime, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { VoucherRow, VoucherSourceType } from "@/lib/types";
 
+import { ReconciliationView } from "./reconciliation-view";
 import { TrialBalanceView } from "./trial-balance-view";
 import { GeneralLedgerView } from "./general-ledger-view";
 import { ChartOfAccountsView } from "./chart-of-accounts-view";
@@ -78,7 +80,7 @@ export default function VouchersPage() {
   const role = useAuthStore((s) => s.user?.role);
   const isManager = role === "ADMIN" || role === "MANAGER";
 
-  const [activeTab, setActiveTab] = React.useState("trial-balance");
+  const [activeTab, setActiveTab] = usePageTab("trial-balance", ["trial-balance", "journal", "general-ledger", "chart-of-accounts", "reconcile"], { ledger: "general-ledger", chart: "chart-of-accounts" });
   const [selectedLedgerAccount, setSelectedLedgerAccount] = React.useState("CUSTOMERS");
 
   const [sourceType, setSourceType] = React.useState<VoucherSourceType | "">("");
@@ -184,7 +186,7 @@ export default function VouchersPage() {
           dir="rtl"
           className="space-y-4"
         >
-          <TabsList className="h-9 justify-start rounded-md border bg-muted/50 p-1">
+          <TabsList className="h-auto flex-wrap justify-start rounded-md border bg-muted/50 p-1">
             <TabsTrigger value="trial-balance" className="text-xs gap-1.5">
               <Scale className="h-3.5 w-3.5" />
               <span>تراز آزمایشی (۴ و ۸ ستونی)</span>
@@ -201,7 +203,9 @@ export default function VouchersPage() {
               <Layers className="h-3.5 w-3.5" />
               <span>ساختار کدینگ حساب‌ها</span>
             </TabsTrigger>
+            <TabsTrigger value="reconcile">کنترل مغایرت‌ها</TabsTrigger>
           </TabsList>
+          <TabsContent value="reconcile"><ReconciliationView openLedger={handleSelectAccountForLedger} /></TabsContent>
 
           {/* تب ۱: تراز آزمایشی ۴ و ۸ ستونی */}
           <TabsContent value="trial-balance" className="mt-0">

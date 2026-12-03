@@ -34,6 +34,7 @@ import { ParsingEngineModule } from '../engine/parsing-engine.module';
 
   exports: [
     InventoryService,
+    ReservationService,
 
     VoiceInventoryService,
 

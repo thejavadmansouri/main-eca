@@ -916,6 +916,8 @@ export class PurchasesService {
         salePrice: number | null;
         purchasePrice: number | null;
         wholesalePrice: number | null;
+        managerPrice: number | null;
+        compareAtPrice: number | null;
       }
     >();
     for (const p of current) {
@@ -924,6 +926,8 @@ export class PurchasesService {
           salePrice: p.salePrice,
           purchasePrice: p.purchasePrice,
           wholesalePrice: p.wholesalePrice,
+          managerPrice: p.managerPrice,
+          compareAtPrice: p.compareAtPrice,
         });
       }
     }
@@ -944,6 +948,8 @@ export class PurchasesService {
         purchasePrice,
         salePrice: latest.get(productId)?.salePrice ?? null,
         wholesalePrice: latest.get(productId)?.wholesalePrice ?? null,
+        managerPrice: latest.get(productId)?.managerPrice ?? null,
+        compareAtPrice: latest.get(productId)?.compareAtPrice ?? null,
         purchasePriceAt,
       }));
 

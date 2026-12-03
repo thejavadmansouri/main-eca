@@ -25,6 +25,7 @@ import { computeChequeCharge, MAX_CHARGE_RATIO } from '../common/cheque-charge';
 import { inLockOrder } from '../common/lock-order';
 import { LedgerService } from './ledger.service';
 import { lineBalances } from './line-balance';
+import { creditLimitViolation } from './credit-limit';
 import { effectiveTotal, refundFor } from './return-pricing';
 import {
   firstWithoutInventory,
@@ -87,6 +88,51 @@ export class SalesService {
     // روز سررسید «معوق» حساب می‌شود.
     due.setHours(23, 59, 59, 999);
     return due;
+  }
+
+  /**
+   * سقف اعتبار مشتری — پیش از ساختِ فاکتور، داخلِ همان تراکنش.
+   *
+   * `creditLimit` تا امروز فقط ذخیره و نمایش داده می‌شد و هیچ‌جا جلوی فروش را
+   * نمی‌گرفت؛ یعنی مشتری با سقفِ ۵ میلیون می‌توانست ده برابر نسیه ببرد.
+   *
+   * سقفِ صفر یعنی «تعیین نشده»، نه «صفر ریال اعتبار» — پیش‌فرضِ مدل صفر است و
+   * اگر معنای دوم را می‌داد، همه‌ی مشتریانِ قدیمی یک‌باره از خرید نسیه محروم
+   * می‌شدند.
+   *
+   * مانده از دفتر خوانده می‌شود نه از جمعِ `dueAmount` فاکتورها: دفتر تنها
+   * منبعِ حقیقتِ بدهی است و پرداخت، مرجوعی و تعدیل را هم در خود دارد.
+   *
+   * بررسی داخلِ تراکنش است تا دو صندوقِ هم‌زمان با هم از سقف رد نشوند.
+   */
+  private async assertCreditLimit(
+    tx: Prisma.TransactionClient,
+    customerId: string | null,
+    dueAmount: number,
+  ): Promise<void> {
+    if (!customerId || dueAmount <= 0) return;
+
+    const customer = await tx.customer.findUnique({
+      where: { id: customerId },
+      select: { creditLimit: true },
+    });
+
+    const limit = customer?.creditLimit ?? 0;
+    if (limit <= 0) return;
+
+    const balance = await this.ledger.balance(customerId, tx);
+    const violation = creditLimitViolation(balance, dueAmount, limit);
+    if (!violation) return;
+
+    throw new BadRequestException({
+      error: 'CREDIT_LIMIT_EXCEEDED',
+      customerId,
+      ...violation,
+      message:
+        `سقف اعتبار مشتری تکمیل است: مانده ${violation.balance} + ` +
+        `این فاکتور ${violation.dueAmount} از سقف ${violation.creditLimit} ` +
+        `بیشتر می‌شود (اعتبار آزاد: ${violation.available})`,
+    });
   }
 
   /**
@@ -472,6 +518,9 @@ export class SalesService {
           dueAmount > 0 && customerId
             ? await this.resolveDueDate(tx, customerId, dto.dueDate)
             : null;
+
+        // سقف اعتبار پس از مشخص‌شدنِ مشتری و پیش از ثبتِ فاکتور.
+        await this.assertCreditLimit(tx, customerId, dueAmount);
 
         const invoice = await tx.saleInvoice.create({
           data: {
@@ -1179,6 +1228,7 @@ export class SalesService {
         customer: true,
         warehouse: { select: { id: true, name: true, code: true } },
         user: { select: { id: true, fullName: true, username: true } },
+        allocations: { select: { id: true, amount: true, receipt: { select: { id: true, number: true } } }, orderBy: { createdAt: "asc" } },
         payments: { include: { cheque: true } },
         // فقط ردیف‌های فروش. حرکت‌های RETURNِ ابطال/مرجوعی هم invoiceId همین
         // فاکتور را دارند؛ بدون این فیلتر، «ردیف‌های فاکتور» با ردیف‌های برگشتی

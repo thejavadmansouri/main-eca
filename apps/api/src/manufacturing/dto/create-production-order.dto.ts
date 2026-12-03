@@ -1,46 +1,89 @@
+import { Type } from 'class-transformer';
+import {
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsNumber,
+  IsObject,
+  IsOptional,
+  IsString,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+
 export class CreateProductionOrderDto {
-  code?: string;
-  bomId!: string;
-  productId!: string;
-  targetQuantity!: number;
-  priority?: number;
-  startDate?: string;
-  dueDate?: string;
-  warehouseId?: string;
-  targetWarehouseId?: string;
-  companyId?: string;
-  branchId?: string;
-  notes?: string;
+  @IsOptional() @IsString() code?: string;
+  @IsString() bomId!: string;
+  @IsString() productId!: string;
+  @IsNumber() targetQuantity!: number;
+  @IsOptional() @IsNumber() priority?: number;
+  @IsOptional() @IsString() startDate?: string;
+  @IsOptional() @IsString() dueDate?: string;
+  @IsOptional() @IsString() warehouseId?: string;
+  @IsOptional() @IsString() targetWarehouseId?: string;
+  @IsOptional() @IsString() companyId?: string;
+  @IsOptional() @IsString() branchId?: string;
+  @IsOptional() @IsString() notes?: string;
 }
 
 export class MaterialIssueItemInput {
-  materialId!: string;
-  quantity!: number;
-  locationId?: string;
-  unitCost?: number;
+  @IsString() materialId!: string;
+  @IsInt() @Min(1) quantity!: number;
+  @IsString() locationId!: string;
+  @IsOptional() @IsNumber() @Min(0) unitCost?: number;
 }
 
 export class IssueMaterialsDto {
+  @IsArray() @ValidateNested({each: true}) @Type(() => MaterialIssueItemInput)
   issues!: MaterialIssueItemInput[];
 }
 
 export class UpdateOperationProgressDto {
+  @IsString()
   status!: 'PENDING' | 'IN_PROGRESS' | 'DONE';
+
+  @IsOptional()
+  @IsNumber()
   actualMinutes?: number;
+
+  @IsOptional()
+  @IsString()
   operatorName?: string;
 }
 
 export class RecordQualityCheckDto {
+  @IsString()
   inspectorName!: string;
+
+  @IsBoolean()
   passed!: boolean;
+
+  @IsOptional()
+  @IsObject()
   checklist?: Record<string, boolean>;
+
+  @IsOptional()
+  @IsString()
   defects?: string;
 }
 
 export class CompleteOrderDto {
+  @IsNumber()
   completedQuantity!: number;
+
+  @IsOptional()
+  @IsNumber()
   scrapQuantity?: number;
+
+  @IsOptional()
+  @IsString()
   targetLocationId?: string;
+
+  @IsOptional()
+  @IsNumber()
   laborCost?: number;
+
+  @IsOptional()
+  @IsNumber()
   overheadCost?: number;
 }

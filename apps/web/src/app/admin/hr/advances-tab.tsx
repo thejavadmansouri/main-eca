@@ -50,6 +50,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 const ADVANCE_STATUS_META: Record<string, { label: string; badge: string }> = {
   PENDING: { label: "در انتظار بررسی", badge: "bg-amber-100 text-amber-800 border-amber-200" },
@@ -70,7 +71,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
 
   const [selectedEmpFilter, setSelectedEmpFilter] = React.useState<string>("ALL");
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
-  const [selectedYear, setSelectedYear] = React.useState<number>(1403);
+  const [selectedYear, setSelectedYear] = React.useState<number>(1405);
   const [selectedMonth, setSelectedMonth] = React.useState<string>("ALL");
   const [searchQuery, setSearchQuery] = React.useState("");
 
@@ -78,8 +79,8 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   const [isNewModalOpen, setIsNewModalOpen] = React.useState(false);
   const [manualEmpId, setManualEmpId] = React.useState("");
   const [manualAmount, setManualAmount] = React.useState("");
-  const [manualYear, setManualYear] = React.useState<number>(1403);
-  const [manualMonth, setManualMonth] = React.useState<number>(11);
+  const [manualYear, setManualYear] = React.useState<number>(1405);
+  const [manualMonth, setManualMonth] = React.useState<number>(8);
   const [manualMethod, setManualMethod] = React.useState("CARD");
   const [manualReason, setManualReason] = React.useState("");
   const [manualTrackingCode, setManualTrackingCode] = React.useState("");
@@ -532,7 +533,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
               <Input
                 type="text"
                 inputMode="numeric"
-                placeholder="مثلاً: ۲۰۰,۰۰۰,۰۰۰"
+                placeholder="۲۰۰,۰۰۰,۰۰۰"
                 value={manualAmount}
                 onChange={(e) => {
                   const raw = e.target.value.replace(/[^0-9]/g, "");
@@ -651,12 +652,10 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
 
           <div className="space-y-3 py-2 text-start">
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold">تاریخ واریز وجه:</Label>
-              <Input
-                type="date"
+              <Label className="text-xs font-bold">تاریخ واریز وجه (شمسی):</Label>
+              <JalaliDateInput
                 value={payDateInput}
-                onChange={(e) => setPayDateInput(e.target.value)}
-                className="h-10 rounded-xl text-xs font-mono"
+                onChange={(val) => setPayDateInput(val || "")}
               />
             </div>
           </div>

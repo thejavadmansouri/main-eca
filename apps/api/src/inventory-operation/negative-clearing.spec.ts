@@ -102,6 +102,13 @@ describe('صفرکردن موجودی منفی هنگام ورود', () => {
   const qtyAt = (locationId: string) =>
     rows.find((r) => r.locationId === locationId)?.quantity ?? 0;
 
+  it('records the manual receipt cost only on the incoming movement', async () => {
+    rows.push({ productId: 'p1', locationId: UNREG, quantity: -2 });
+    await service.execute({ type: 'IN', source: 'MANUAL', productId: 'p1', locationId: SHELF, quantity: 4, unitPrice: 350 });
+    expect(logs.find(row => row.action === 'IN')).toMatchObject({ unitPrice: 350, purchaseId: null });
+    expect(logs.find(row => row.action === 'ADJUST')?.unitPrice).toBeNull();
+  });
+
   it('کسریِ ثبت‌نشده صفر می‌شود و عددِ کارگر کامل اضافه می‌شود', async () => {
     rows.push({ productId: 'p1', locationId: UNREG, quantity: -33 });
 

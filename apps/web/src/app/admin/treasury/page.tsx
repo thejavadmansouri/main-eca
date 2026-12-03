@@ -16,6 +16,7 @@ import {
   Coins,
   Copy,
   CreditCard,
+  Eye,
   ExternalLink,
   FileText,
   Filter,
@@ -30,6 +31,7 @@ import {
   TrendingUp,
   User,
   Wallet,
+  ArrowRight,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -62,6 +64,14 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { TableExportMenu } from "@/components/table-export-menu";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -69,6 +79,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 const CHEQUE_STATUS_MAP: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive"; color: string }> = {
   IN_HAND: { label: "نزد صندوق (در دست)", variant: "outline", color: "text-amber-600 bg-amber-500/10 border-amber-500/20" },
@@ -92,6 +103,7 @@ export default function TreasuryPage() {
   const [isTransferOpen, setIsTransferOpen] = React.useState(false);
 
   // اکشن‌های روی چک منتخب
+  const [selectedDetailCheque, setSelectedDetailCheque] = React.useState<SayadChequeRow | null>(null);
   const [selectedChequeForDeposit, setSelectedChequeForDeposit] = React.useState<SayadChequeRow | null>(null);
   const [selectedChequeForClear, setSelectedChequeForClear] = React.useState<SayadChequeRow | null>(null);
   const [selectedChequeForBounce, setSelectedChequeForBounce] = React.useState<SayadChequeRow | null>(null);
@@ -190,6 +202,7 @@ export default function TreasuryPage() {
 
   const createAccountMutation = useMutation({
     mutationFn: createTreasuryAccount,
+    onError: (error: Error) => toast.error(error.message || "ثبت حساب خزانه ناموفق بود."),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["treasury-accounts"] });
       setIsNewAccountOpen(false);
@@ -272,24 +285,10 @@ export default function TreasuryPage() {
   return (
     <div className="flex flex-col gap-5 p-5 sm:p-6 transition-all">
       <PageHeader
-        title="خزانه‌داری، حساب‌های بانکی و کارتابل چک صیاد"
-        description="مدیریت جامع نقدینگی، حساب‌های بانکی و پوز، چرخه عمر چک‌های صیادی (واگذاری، وصول، واخواست و خرج چک) و انتقال وجوه"
+        title="خزانه‌داری و چک صیاد"
+        description="مدیریت نقدینگی، حساب‌های بانکی، پوز و چرخه عمر چک‌های صیادی"
         actions={
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                refetchAccounts();
-                refetchCheques();
-                refetchAnalytics();
-                refetchTransactions();
-              }}
-              className="gap-2 text-xs h-8"
-            >
-              <RefreshCw className="size-3.5" />
-              به‌روزرسانی
-            </Button>
             {activeTab === "cheques" && (
               <Button size="sm" onClick={() => setIsRegisterChequeOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
                 <Plus className="size-3.5" />
@@ -406,42 +405,42 @@ export default function TreasuryPage() {
           <button
             onClick={() => setActiveTab("cheques")}
             className={cn(
-              "flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-bold transition-all duration-150 select-none",
+              "flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-bold transition-all duration-150 select-none whitespace-nowrap",
               activeTab === "cheques"
                 ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
                 : "text-muted-foreground hover:text-foreground"
             )}
           >
             <CreditCard className="size-3.5 text-primary" />
-            کارتابل چک‌های صیادی
+            چک‌های صیادی
             <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(cheques.length)}</Badge>
           </button>
 
           <button
             onClick={() => setActiveTab("accounts")}
             className={cn(
-              "flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-bold transition-all duration-150 select-none",
+              "flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-bold transition-all duration-150 select-none whitespace-nowrap",
               activeTab === "accounts"
                 ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
                 : "text-muted-foreground hover:text-foreground"
             )}
           >
             <Landmark className="size-3.5 text-emerald-600" />
-            حساب‌های بانکی، پوز و صندوق‌ها
+            بانک و صندوق
             <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">{toFa(accounts.length)}</Badge>
           </button>
 
           <button
             onClick={() => setActiveTab("transfers")}
             className={cn(
-              "flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-bold transition-all duration-150 select-none",
+              "flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-bold transition-all duration-150 select-none whitespace-nowrap",
               activeTab === "transfers"
                 ? "bg-background text-foreground shadow-xs ring-1 ring-border/50"
                 : "text-muted-foreground hover:text-foreground"
             )}
           >
             <History className="size-3.5 text-indigo-600" />
-            تاریخچه تراکنش‌ها و انتقالات
+            تراکنش‌ها
           </button>
         </div>
 
@@ -451,10 +450,10 @@ export default function TreasuryPage() {
             <div className="relative">
               <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
               <Input
-                placeholder="جستجوی شناسه صیاد، شماره چک، نام..."
+                placeholder="جستجوی صیاد، شماره، نام..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-8 w-56 pe-8 text-xs bg-background"
+                className="h-8 w-48 pe-8 text-xs bg-background"
               />
             </div>
 
@@ -462,9 +461,9 @@ export default function TreasuryPage() {
               {[
                 { id: "ALL", label: "همه" },
                 { id: "IN_HAND", label: "نزد صندوق" },
-                { id: "DEPOSITED", label: "واگذار به بانک" },
+                { id: "DEPOSITED", label: "واگذار" },
                 { id: "OVERDUE", label: "سررسید گذشته" },
-                { id: "CASHED", label: "وصول‌شده" },
+                { id: "CASHED", label: "وصول" },
                 { id: "BOUNCED", label: "برگشتی" },
                 { id: "PASSED", label: "خرج‌شده" },
               ].map((f) => (
@@ -482,6 +481,29 @@ export default function TreasuryPage() {
                 </button>
               ))}
             </div>
+
+            <TableExportMenu
+              filename="گزارش_چکهای_صیادی_کاردو"
+              title="کارتابل چک‌های صیادی کاردو ERP"
+              columns={[
+                { header: "شماره چک", key: "number" },
+                { header: "شناسه صیاد", key: "sayadId" },
+                { header: "بانک و شعبه", key: "bankName" },
+                { header: "طرف حساب", key: "customerName" },
+                { header: "مبلغ (تومان)", key: "amount" },
+                { header: "سررسید", key: "dueDate" },
+                { header: "وضعیت", key: "status" },
+              ]}
+              data={cheques.map((ch) => ({
+                number: ch.number,
+                sayadId: ch.sayadId || "بدون صیاد",
+                bankName: `${ch.bankName} ${ch.branch || ""}`.trim(),
+                customerName: ch.customerName,
+                amount: ch.effectiveAmount,
+                dueDate: faDate(ch.dueDate),
+                status: CHEQUE_STATUS_MAP[ch.status]?.label || ch.status,
+              }))}
+            />
           </div>
         )}
       </div>
@@ -493,22 +515,18 @@ export default function TreasuryPage() {
             <table className="w-full text-right text-xs">
               <thead className="bg-muted/60 text-muted-foreground font-semibold border-b border-border select-none">
                 <tr>
-                  <th className="py-2.5 px-3">شناسه صیاد (۱۶ رقمی)</th>
-                  <th className="py-2.5 px-3">شماره برگه چک</th>
-                  <th className="py-2.5 px-3">نوع</th>
-                  <th className="py-2.5 px-3">مبلغ چک (ریال)</th>
-                  <th className="py-2.5 px-3">بانک و شعبه</th>
-                  <th className="py-2.5 px-3">صاحب حساب / مشتری</th>
-                  <th className="py-2.5 px-3 text-center">تاریخ سررسید</th>
-                  <th className="py-2.5 px-3 text-center">وضعیت چرخه</th>
-                  <th className="py-2.5 px-3">حساب مقصد / توضیحات</th>
-                  <th className="py-2.5 px-3 text-center">عملیات چرخه عمر</th>
+                  <th className="py-2.5 px-3">چک و بانک</th>
+                  <th className="py-2.5 px-3">طرف حساب و نوع</th>
+                  <th className="py-2.5 px-3 font-mono">مبلغ (تومان)</th>
+                  <th className="py-2.5 px-3 text-center">سررسید</th>
+                  <th className="py-2.5 px-3 text-center">وضعیت</th>
+                  <th className="py-2.5 px-3 text-center">عملیات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border font-medium">
                 {cheques.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-12 text-center text-muted-foreground">
+                    <td colSpan={6} className="py-12 text-center text-muted-foreground">
                       هیچ چکی با این فیلترها در خزانه یافت نشد.
                     </td>
                   </tr>
@@ -521,75 +539,68 @@ export default function TreasuryPage() {
                     return (
                       <tr key={ch.id} className="hover:bg-muted/30 transition-colors">
                         <td className="py-2.5 px-3">
-                          {ch.sayadId ? (
-                            <div className="flex items-center gap-1">
-                              <span className="font-mono text-[11px] font-bold text-foreground bg-muted px-1.5 py-0.5 rounded">
-                                {ch.sayadId}
-                              </span>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="size-5 text-muted-foreground hover:text-foreground"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(ch.sayadId!);
-                                  toast.success("شناسه صیاد کپی شد.");
-                                }}
-                                title="کپی شناسه صیادی"
-                              >
-                                <Copy className="size-3" />
-                              </Button>
-                            </div>
-                          ) : (
-                            <span className="text-muted-foreground text-[11px]">بدون صیاد</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-foreground">{ch.number}</td>
-                        <td className="py-2.5 px-3">
-                          <Badge variant="outline" className="text-[10px]">
-                            {ch.chequeType === "RECEIVABLE" ? "دریافتی" : "پرداختی"}
-                          </Badge>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-black text-foreground">
-                          {money(ch.effectiveAmount)}
-                        </td>
-                        <td className="py-2.5 px-3 text-foreground">
-                          {ch.bankName}
-                          {ch.branch && <span className="text-muted-foreground text-[10px] block">{ch.branch}</span>}
-                        </td>
-                        <td className="py-2.5 px-3 font-bold text-foreground">
-                          {ch.customerName}
-                          {ch.drawerNationalId && (
-                            <span className="text-muted-foreground text-[10px] font-mono block font-normal">
-                              کد ملی: {ch.drawerNationalId}
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[13px] font-bold text-foreground">
+                              {ch.number}
                             </span>
-                          )}
+                            <span className="text-xs text-muted-foreground truncate max-w-[130px]">
+                              • {ch.bankName}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 mt-0.5" dir="ltr">
+                            {ch.sayadId ? (
+                              <>
+                                <span className="font-mono text-[11px] text-muted-foreground bg-muted/60 px-1 rounded">
+                                  {ch.sayadId}
+                                </span>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-4.5 text-muted-foreground hover:text-foreground"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(ch.sayadId!);
+                                    toast.success("شناسه صیاد کپی شد.");
+                                  }}
+                                  title="کپی شناسه صیادی"
+                                >
+                                  <Copy className="size-2.5" />
+                                </Button>
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground text-[10px]">بدون شناسه صیاد</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-foreground text-xs">{ch.customerName}</div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <Badge variant="outline" className="text-[9px] h-4 px-1">
+                              {ch.chequeType === "RECEIVABLE" ? "دریافتی" : "پرداختی"}
+                            </Badge>
+                            {ch.drawerNationalId && (
+                              <span className="text-muted-foreground text-[10px] font-mono" dir="ltr">
+                                {ch.drawerNationalId}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-bold text-foreground text-xs">
+                          {money(ch.effectiveAmount)}
                         </td>
                         <td className="py-2.5 px-3 text-center">
                           <span className={cn("font-mono text-xs", isOverdue ? "text-red-600 font-bold" : "text-foreground")}>
                             {faDate(ch.dueDate)}
                           </span>
                           {isOverdue && (
-                            <Badge variant="destructive" className="text-[9px] block mx-auto mt-0.5 w-fit h-4">
+                            <Badge variant="destructive" className="text-[9px] block mx-auto mt-0.5 w-fit h-3.5 px-1">
                               سررسید گذشته
                             </Badge>
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-center">
-                          <span className={cn("px-2 py-0.5 rounded text-[10px] border inline-block", st.color)}>
+                          <span className={cn("px-2 py-0.5 rounded text-[10px] border inline-block whitespace-nowrap", st.color)}>
                             {st.label}
                           </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-muted-foreground text-[11px] max-w-xs truncate">
-                          {ch.status === "DEPOSITED" && ch.targetAccount && (
-                            <span className="text-blue-600 font-bold block">بانک: {ch.targetAccount.name}</span>
-                          )}
-                          {ch.status === "PASSED" && ch.endorsedTo && (
-                            <span className="text-purple-600 font-bold block">خرج شد به: {ch.endorsedTo}</span>
-                          )}
-                          {ch.status === "BOUNCED" && ch.bounceReason && (
-                            <span className="text-red-600 block">{ch.bounceReason}</span>
-                          )}
-                          {ch.note || "—"}
                         </td>
                         <td className="py-2.5 px-3 text-center">
                           <div className="flex items-center justify-center gap-1">
@@ -601,16 +612,16 @@ export default function TreasuryPage() {
                                   size="sm"
                                   className="h-6 text-[10px] px-2 text-blue-600 border-blue-200 hover:bg-blue-50"
                                   onClick={() => setSelectedChequeForDeposit(ch)}
-                                  title="واگذاری به بانک (خواباندن به حساب)"
+                                  title="واگذاری به بانک"
                                 >
-                                  واگذاری به بانک
+                                  واگذاری
                                 </Button>
                                 <Button
                                   variant="outline"
                                   size="sm"
                                   className="h-6 text-[10px] px-2 text-purple-600 border-purple-200 hover:bg-purple-50"
                                   onClick={() => setSelectedChequeForEndorse(ch)}
-                                  title="خرج کردن چک به تأمین‌کننده یا شخص ثالث"
+                                  title="خرج کردن چک"
                                 >
                                   خرج چک
                                 </Button>
@@ -624,7 +635,7 @@ export default function TreasuryPage() {
                                   size="sm"
                                   className="h-6 text-[10px] px-2 bg-emerald-600 hover:bg-emerald-700"
                                   onClick={() => setSelectedChequeForClear(ch)}
-                                  title="اعلام وصول چک و افزایش موجودی بانک"
+                                  title="اعلام وصول چک"
                                 >
                                   اعلام وصول
                                 </Button>
@@ -633,17 +644,16 @@ export default function TreasuryPage() {
                                   size="sm"
                                   className="h-6 text-[10px] px-2"
                                   onClick={() => setSelectedChequeForBounce(ch)}
-                                  title="برگشت چک (واخواست)"
+                                  title="برگشت چک"
                                 >
                                   برگشت
                                 </Button>
                               </>
                             )}
 
-                            {/* اگر وصول یا خرج شده است */}
                             {ch.status === "CASHED" && (
                               <span className="text-[10px] text-emerald-600 font-bold flex items-center gap-0.5">
-                                <CheckCircle2 className="size-3" /> تسویه شد
+                                <CheckCircle2 className="size-3" /> تسویه
                               </span>
                             )}
                             {ch.status === "BOUNCED" && (
@@ -652,11 +662,21 @@ export default function TreasuryPage() {
                                 size="sm"
                                 className="h-6 text-[10px] px-2 text-emerald-600"
                                 onClick={() => setSelectedChequeForClear(ch)}
-                                title="وصول مجدد پس از پیگیری برگشت"
+                                title="وصول مجدد"
                               >
                                 وصول مجدد
                               </Button>
                             )}
+
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-6 text-muted-foreground hover:text-foreground"
+                              onClick={() => setSelectedDetailCheque(ch)}
+                              title="مشاهده جزئیات کامل چک"
+                            >
+                              <Eye className="size-3.5" />
+                            </Button>
                           </div>
                         </td>
                       </tr>
@@ -784,126 +804,142 @@ export default function TreasuryPage() {
 
       {/* مودال ثبت چک صیادی جدید */}
       <Dialog open={isRegisterChequeOpen} onOpenChange={setIsRegisterChequeOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>ثبت چک صیادی جدید در خزانه</DialogTitle>
-            <DialogDescription>
-              مشخصات چک صیادی دریافتی از مشتری یا پرداختی شرکت را وارد کنید.
-            </DialogDescription>
+        <DialogContent className="w-[96vw] max-w-4xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-base font-bold">ثبت چک صیادی جدید در خزانه</DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                مشخصات چک صیادی دریافتی از مشتری یا پرداختی شرکت را وارد کنید.
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsRegisterChequeOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="grid grid-cols-2 gap-3 py-2 text-xs">
-            <div className="col-span-2">
-              <label className="text-[11px] font-semibold text-muted-foreground">شناسه ۱۶ رقمی صیاد</label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 py-2 text-xs">
+            <div className="sm:col-span-2">
+              <label className="text-xs font-bold">شناسه ۱۶ رقمی صیاد</label>
               <Input
-                placeholder="مثلاً 1209384756102938"
+                placeholder="1209384756102938"
                 value={newCheque.sayadId}
                 onChange={(e) => setNewCheque({ ...newCheque, sayadId: e.target.value })}
-                className="mt-1 h-8 font-mono tracking-widest text-xs"
+                className="mt-1 h-9 font-mono tracking-widest text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">شماره برگه چک</label>
+              <label className="text-xs font-bold">شماره برگه چک</label>
               <Input
-                placeholder="مثلاً 482910"
+                placeholder="482910"
                 value={newCheque.number}
                 onChange={(e) => setNewCheque({ ...newCheque, number: e.target.value })}
-                className="mt-1 h-8 font-mono text-xs"
+                className="mt-1 h-9 font-mono text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">مبلغ چک (ریال)</label>
+              <label className="text-xs font-bold">مبلغ چک (ریال)</label>
               <Input
                 type="number"
                 value={newCheque.amount}
                 onChange={(e) => setNewCheque({ ...newCheque, amount: Number(e.target.value) })}
-                className="mt-1 h-8 font-mono text-xs"
+                className="mt-1 h-9 font-mono text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">بانک صادرکننده</label>
+              <label className="text-xs font-bold">بانک صادرکننده</label>
               <Input
                 placeholder="بانک ملت، ملی، سامان..."
                 value={newCheque.bankName}
                 onChange={(e) => setNewCheque({ ...newCheque, bankName: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">شعبه</label>
+              <label className="text-xs font-bold">شعبه</label>
               <Input
                 placeholder="شعبه مرکزی، نیاوران..."
                 value={newCheque.branch}
                 onChange={(e) => setNewCheque({ ...newCheque, branch: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نام صادرکننده / صاحب حساب</label>
+              <label className="text-xs font-bold">نام صادرکننده / صاحب حساب</label>
               <Input
                 placeholder="نام شخص یا شرکت..."
                 value={newCheque.holderName}
                 onChange={(e) => setNewCheque({ ...newCheque, holderName: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">کد ملی صادرکننده</label>
+              <label className="text-xs font-bold">کد ملی صادرکننده</label>
               <Input
                 placeholder="۱۰ رقمی..."
                 value={newCheque.drawerNationalId}
                 onChange={(e) => setNewCheque({ ...newCheque, drawerNationalId: e.target.value })}
-                className="mt-1 h-8 font-mono text-xs"
+                className="mt-1 h-9 font-mono text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">تاریخ سررسید چک</label>
-              <Input
-                type="date"
+              <label className="text-xs font-bold block mb-1">تاریخ سررسید چک (شمسی)</label>
+              <JalaliDateInput
                 value={newCheque.dueDate}
-                onChange={(e) => setNewCheque({ ...newCheque, dueDate: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                onChange={(val) => setNewCheque({ ...newCheque, dueDate: val || "" })}
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نوع چک</label>
+              <label className="text-xs font-bold">نوع چک</label>
               <select
                 value={newCheque.chequeType}
                 onChange={(e) => setNewCheque({ ...newCheque, chequeType: e.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
               >
                 <option value="RECEIVABLE">چک دریافتی (از مشتری)</option>
                 <option value="PAYABLE">چک پرداختی (صادره شرکت)</option>
               </select>
             </div>
 
-            <div className="col-span-2">
-              <label className="text-[11px] font-semibold text-muted-foreground">توضیحات و بابت</label>
+            <div className="sm:col-span-2">
+              <label className="text-xs font-bold">توضیحات و بابت</label>
               <Input
                 placeholder="بابت تسویه فاکتور یا پروژه..."
                 value={newCheque.note}
                 onChange={(e) => setNewCheque({ ...newCheque, note: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsRegisterChequeOpen(false)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsRegisterChequeOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
               disabled={!newCheque.number || !newCheque.amount || registerChequeMutation.isPending}
               onClick={() => registerChequeMutation.mutate(newCheque)}
+              className="gap-1.5 text-xs font-bold"
             >
               ثبت در کارتابل خزانه
             </Button>
@@ -913,99 +949,115 @@ export default function TreasuryPage() {
 
       {/* مودال افتتاح حساب یا صندوق */}
       <Dialog open={isNewAccountOpen} onOpenChange={setIsNewAccountOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>افتتاح حساب بانکی یا صندوق جدید</DialogTitle>
-            <DialogDescription>
-              مشخصات حساب، شبا و پایانه کارتخوان متصل را تعریف کنید.
-            </DialogDescription>
+        <DialogContent className="w-[96vw] max-w-4xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-base font-bold">افتتاح حساب بانکی یا صندوق جدید</DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                مشخصات حساب، شبا و پایانه کارتخوان متصل را تعریف کنید.
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsNewAccountOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">عنوان حساب</label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 py-2 text-xs">
+            <div className="sm:col-span-2">
+              <label className="text-xs font-bold">عنوان حساب</label>
               <Input
-                placeholder="مثلاً بانک تجارت - جاری حقوق، صندوق کارگاه..."
+                placeholder="بانک تجارت - جاری حقوق، صندوق کارگاه..."
                 value={newAccount.name}
                 onChange={(e) => setNewAccount({ ...newAccount, name: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">نوع حساب</label>
-                <select
-                  value={newAccount.type}
-                  onChange={(e) => setNewAccount({ ...newAccount, type: e.target.value })}
-                  className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-                >
-                  <option value="BANK">حساب بانکی</option>
-                  <option value="CASH_DESK">صندوق نقدی</option>
-                  <option value="PETTY_CASH">تنخواه‌گردان</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">نام بانک</label>
-                <Input
-                  placeholder="ملت، سامان، ملی..."
-                  value={newAccount.bankName}
-                  onChange={(e) => setNewAccount({ ...newAccount, bankName: e.target.value })}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">شماره حساب</label>
-                <Input
-                  placeholder="شماره حساب..."
-                  value={newAccount.accountNumber}
-                  onChange={(e) => setNewAccount({ ...newAccount, accountNumber: e.target.value })}
-                  className="mt-1 h-8 font-mono text-xs"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">شماره پایانه کارتخوان (POS)</label>
-                <Input
-                  placeholder="POS-XXXX..."
-                  value={newAccount.posTerminalId}
-                  onChange={(e) => setNewAccount({ ...newAccount, posTerminalId: e.target.value })}
-                  className="mt-1 h-8 font-mono text-xs"
-                />
-              </div>
+            <div>
+              <label className="text-xs font-bold">نوع حساب</label>
+              <select
+                value={newAccount.type}
+                onChange={(e) => setNewAccount({ ...newAccount, type: e.target.value })}
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                <option value="BANK">حساب بانکی</option>
+                <option value="CASH_DESK">صندوق نقدی</option>
+                <option value="PETTY_CASH">تنخواه‌گردان</option>
+              </select>
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">شماره شبا (IBAN)</label>
+              <label className="text-xs font-bold">نام بانک</label>
+              <Input
+                placeholder="ملت، سامان، ملی..."
+                value={newAccount.bankName}
+                onChange={(e) => setNewAccount({ ...newAccount, bankName: e.target.value })}
+                className="mt-1 h-9 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold">شماره حساب</label>
+              <Input
+                placeholder="شماره حساب..."
+                value={newAccount.accountNumber}
+                onChange={(e) => setNewAccount({ ...newAccount, accountNumber: e.target.value })}
+                className="mt-1 h-9 font-mono text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold">شماره پایانه کارتخوان (POS)</label>
+              <Input
+                placeholder="POS-XXXX..."
+                value={newAccount.posTerminalId}
+                onChange={(e) => setNewAccount({ ...newAccount, posTerminalId: e.target.value })}
+                className="mt-1 h-9 font-mono text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold">شماره شبا (IBAN)</label>
               <Input
                 placeholder="IR..."
                 value={newAccount.iban}
                 onChange={(e) => setNewAccount({ ...newAccount, iban: e.target.value })}
-                className="mt-1 h-8 font-mono text-xs"
+                className="mt-1 h-9 font-mono text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">موجودی اولیه (ریال)</label>
+              <label className="text-xs font-bold">موجودی اولیه (ریال)</label>
               <Input
                 type="number"
                 value={newAccount.balance}
                 onChange={(e) => setNewAccount({ ...newAccount, balance: Number(e.target.value) })}
-                className="mt-1 h-8 font-mono text-xs"
+                className="mt-1 h-9 font-mono text-xs"
               />
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsNewAccountOpen(false)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsNewAccountOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
-              disabled={!newAccount.name || createAccountMutation.isPending}
+              disabled={!newAccount.name.trim() || createAccountMutation.isPending}
               onClick={() => createAccountMutation.mutate(newAccount)}
+              className="gap-1.5 text-xs font-bold"
             >
               ایجاد حساب
             </Button>
@@ -1015,28 +1067,39 @@ export default function TreasuryPage() {
 
       {/* مودال واگذاری چک به بانک (خواباندن به حساب) */}
       <Dialog open={!!selectedChequeForDeposit} onOpenChange={() => setSelectedChequeForDeposit(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>واگذاری چک به بانک (در جریان وصول)</DialogTitle>
-            <DialogDescription>
-              چک شماره {selectedChequeForDeposit?.number} به کدام حساب بانکی سپرده شود؟
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-base font-bold">واگذاری چک به بانک (در جریان وصول)</DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                چک شماره {selectedChequeForDeposit?.number} به کدام حساب بانکی سپرده شود؟
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForDeposit(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            <div className="p-3 rounded-lg bg-muted text-xs flex justify-between">
-              <span>مبلغ چک:</span>
-              <strong className="font-mono text-foreground font-black">
+          <div className="flex flex-col gap-3.5 py-2 text-xs">
+            <div className="p-3.5 rounded-xl bg-muted/60 text-xs flex justify-between items-center border">
+              <span className="font-medium text-muted-foreground">مبلغ چک:</span>
+              <strong className="font-mono text-foreground font-black text-sm">
                 {money(selectedChequeForDeposit?.effectiveAmount || 0)}
               </strong>
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">انتخاب حساب بانکی مقصد</label>
+              <label className="text-xs font-bold">انتخاب حساب بانکی مقصد</label>
               <select
                 value={depositBankId}
                 onChange={(e) => setDepositBankId(e.target.value)}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
               >
                 <option value="">-- انتخاب بانک مقصد --</option>
                 {bankAccounts.map((b) => (
@@ -1048,9 +1111,15 @@ export default function TreasuryPage() {
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setSelectedChequeForDeposit(null)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForDeposit(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
@@ -1062,6 +1131,7 @@ export default function TreasuryPage() {
                   targetAccountId: depositBankId,
                 })
               }
+              className="gap-1.5 text-xs font-bold"
             >
               تأیید واگذاری به بانک
             </Button>
@@ -1071,37 +1141,54 @@ export default function TreasuryPage() {
 
       {/* مودال اعلام وصول چک */}
       <Dialog open={!!selectedChequeForClear} onOpenChange={() => setSelectedChequeForClear(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>اعلام وصول نهایی چک</DialogTitle>
-            <DialogDescription>
-              تأیید واریز وجه چک شماره {selectedChequeForClear?.number} به حساب بانکی
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-base font-bold">اعلام وصول نهایی چک</DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                تأیید واریز وجه چک شماره {selectedChequeForClear?.number} به حساب بانکی
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForClear(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3 py-2 text-xs">
-            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs flex justify-between">
-              <span className="text-emerald-800 dark:text-emerald-200">مبلغ واریزی به حساب:</span>
-              <strong className="font-mono text-emerald-700 font-black">
+          <div className="flex flex-col gap-3.5 py-2 text-xs">
+            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs flex justify-between items-center">
+              <span className="text-emerald-800 dark:text-emerald-200 font-medium">مبلغ واریزی به حساب:</span>
+              <strong className="font-mono text-emerald-700 dark:text-emerald-300 font-black text-sm">
                 {money(selectedChequeForClear?.effectiveAmount || 0)}
               </strong>
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">واریز به حساب:</label>
-              <div className="mt-1 p-2 rounded-md border text-xs font-bold text-foreground">
+              <label className="text-xs font-bold">واریز به حساب:</label>
+              <div className="mt-1 p-2.5 rounded-lg border text-xs font-bold text-foreground bg-muted/40">
                 {selectedChequeForClear?.targetAccount?.name || "حساب پیش‌فرض خزانه‌داری"}
               </div>
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setSelectedChequeForClear(null)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForClear(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
-              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-bold"
               disabled={clearMutation.isPending}
               onClick={() =>
                 selectedChequeForClear &&
@@ -1119,24 +1206,35 @@ export default function TreasuryPage() {
 
       {/* مودال اعلام برگشت چک */}
       <Dialog open={!!selectedChequeForBounce} onOpenChange={() => setSelectedChequeForBounce(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="size-4" />
-              اعلام برگشت چک (واخواست)
-            </DialogTitle>
-            <DialogDescription>
-              ثبت علت برگشت چک شماره {selectedChequeForBounce?.number} و صدور سند واخواست
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-destructive flex items-center gap-2 text-base font-bold">
+                <AlertCircle className="size-5" />
+                اعلام برگشت چک (واخواست)
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                ثبت علت برگشت چک شماره {selectedChequeForBounce?.number} و صدور سند واخواست
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForBounce(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <div className="flex flex-col gap-3 py-2 text-xs">
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">علت واخواست / برگشت بانک</label>
+              <label className="text-xs font-bold">علت واخواست / برگشت بانک</label>
               <select
                 value={bounceReason}
                 onChange={(e) => setBounceReason(e.target.value)}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
               >
                 <option value="کسر موجودی در تاریخ سررسید">کسر موجودی در تاریخ سررسید</option>
                 <option value="عدم تطابق امضا با نمونه امضای بانک">عدم تطابق امضا با نمونه امضای بانک</option>
@@ -1147,9 +1245,15 @@ export default function TreasuryPage() {
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setSelectedChequeForBounce(null)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForBounce(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               variant="destructive"
@@ -1162,6 +1266,7 @@ export default function TreasuryPage() {
                   bounceReason,
                 })
               }
+              className="gap-1.5 text-xs font-bold"
             >
               ثبت قطعی برگشت چک
             </Button>
@@ -1171,36 +1276,53 @@ export default function TreasuryPage() {
 
       {/* مودال خرج چک به تأمین‌کننده یا شخص ثالث */}
       <Dialog open={!!selectedChequeForEndorse} onOpenChange={() => setSelectedChequeForEndorse(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>خرج کردن چک به غیر (تأمین‌کننده)</DialogTitle>
-            <DialogDescription>
-              انتقال چک شماره {selectedChequeForEndorse?.number} بابت تسویه حساب به شخص ثالث
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-base font-bold">خرج کردن چک به غیر (تأمین‌کننده)</DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                انتقال چک شماره {selectedChequeForEndorse?.number} بابت تسویه حساب به شخص ثالث
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForEndorse(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
           <div className="flex flex-col gap-3 py-2 text-xs">
-            <div className="p-3 rounded-lg bg-muted text-xs flex justify-between">
-              <span>مبلغ چک:</span>
-              <strong className="font-mono text-foreground font-black">
+            <div className="p-3.5 rounded-xl bg-muted/60 text-xs flex justify-between items-center border">
+              <span className="font-medium text-muted-foreground">مبلغ چک:</span>
+              <strong className="font-mono text-foreground font-black text-sm">
                 {money(selectedChequeForEndorse?.effectiveAmount || 0)}
               </strong>
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">نام تحویل‌گیرنده / شرکت تأمین‌کننده</label>
+              <label className="text-xs font-bold">نام تحویل‌گیرنده / شرکت تأمین‌کننده</label>
               <Input
-                placeholder="مثلاً شرکت ورق‌های صنعتی، آقای حسینی..."
+                placeholder="شرکت ورق‌های صنعتی، آقای حسینی..."
                 value={endorseTargetName}
                 onChange={(e) => setEndorseTargetName(e.target.value)}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setSelectedChequeForEndorse(null)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectedChequeForEndorse(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
@@ -1212,6 +1334,7 @@ export default function TreasuryPage() {
                   endorsedTo: endorseTargetName,
                 })
               }
+              className="gap-1.5 text-xs font-bold"
             >
               تأیید واگذاری به شخص ثالث
             </Button>
@@ -1221,21 +1344,32 @@ export default function TreasuryPage() {
 
       {/* مودال انتقال وجه بین‌حسابی */}
       <Dialog open={isTransferOpen} onOpenChange={setIsTransferOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>انتقال وجه بین حساب‌ها و صندوق‌ها</DialogTitle>
-            <DialogDescription>
-              جابجایی نقدینگی بین حساب‌های بانکی، صندوق‌ها و تنخواه‌گردان
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-base font-bold">انتقال وجه بین حساب‌ها و صندوق‌ها</DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                جابجایی نقدینگی بین حساب‌های بانکی، صندوق‌ها و تنخواه‌گردان
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsTransferOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3 py-2 text-xs">
+          <div className="flex flex-col gap-3.5 py-2 text-xs">
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">حساب مبدا (کسر وجه)</label>
+              <label className="text-xs font-bold">حساب مبدا (کسر وجه)</label>
               <select
                 value={transferData.sourceAccountId}
                 onChange={(e) => setTransferData({ ...transferData, sourceAccountId: e.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -1246,11 +1380,11 @@ export default function TreasuryPage() {
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">حساب مقصد (واریز وجه)</label>
+              <label className="text-xs font-bold">حساب مقصد (واریز وجه)</label>
               <select
                 value={transferData.targetAccountId}
                 onChange={(e) => setTransferData({ ...transferData, targetAccountId: e.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -1261,50 +1395,159 @@ export default function TreasuryPage() {
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">مبلغ انتقال (ریال)</label>
+              <label className="text-xs font-bold">مبلغ انتقال (تومان)</label>
               <Input
                 type="number"
                 value={transferData.amount}
                 onChange={(e) => setTransferData({ ...transferData, amount: Number(e.target.value) })}
-                className="mt-1 h-8 font-mono text-xs"
+                className="mt-1 h-9 font-mono text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">شماره یا کد پیگیری بانکی</label>
+              <label className="text-xs font-bold">شماره یا کد پیگیری بانکی</label>
               <Input
                 placeholder="شماره فیش یا ارجاع بانکی..."
                 value={transferData.trackingCode}
                 onChange={(e) => setTransferData({ ...transferData, trackingCode: e.target.value })}
-                className="mt-1 h-8 font-mono text-xs"
+                className="mt-1 h-9 font-mono text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">شرح سند</label>
+              <label className="text-xs font-bold">شرح سند</label>
               <Input
                 placeholder="تأمین وجه صندوق، شارژ تنخواه و..."
                 value={transferData.description}
                 onChange={(e) => setTransferData({ ...transferData, description: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsTransferOpen(false)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsTransferOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
               disabled={!transferData.amount || transferMutation.isPending}
               onClick={() => transferMutation.mutate(transferData)}
+              className="gap-1.5 text-xs font-bold"
             >
               تأیید و اجرای انتقال
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* کشوی جزئیات کامل چک صیادی */}
+      <Sheet open={selectedDetailCheque !== null} onOpenChange={(open) => !open && setSelectedDetailCheque(null)}>
+        <SheetContent side="left" className="w-[380px] sm:w-[460px] overflow-y-auto" dir="rtl">
+          {selectedDetailCheque && (
+            <div className="space-y-5 pt-4">
+              <SheetHeader>
+                <div className="flex items-center justify-between">
+                  <Badge variant="outline" className="text-xs">
+                    {selectedDetailCheque.chequeType === "RECEIVABLE" ? "چک دریافتی از مشتری" : "چک پرداختی به تأمین‌کننده"}
+                  </Badge>
+                  <span className={cn("px-2 py-0.5 rounded text-[10px] border font-bold", CHEQUE_STATUS_MAP[selectedDetailCheque.status]?.color)}>
+                    {CHEQUE_STATUS_MAP[selectedDetailCheque.status]?.label || selectedDetailCheque.status}
+                  </span>
+                </div>
+                <SheetTitle className="text-base font-bold pt-2">
+                  چک شماره <span className="font-mono">{selectedDetailCheque.number}</span>
+                </SheetTitle>
+                <SheetDescription className="text-xs">
+                  {selectedDetailCheque.bankName} {selectedDetailCheque.branch ? `• شعبه ${selectedDetailCheque.branch}` : ""}
+                </SheetDescription>
+              </SheetHeader>
+
+              <div className="rounded-lg border bg-muted/20 p-4 space-y-3">
+                <div className="flex items-center justify-between border-b pb-2">
+                  <span className="text-xs text-muted-foreground">مبلغ چک</span>
+                  <span className="text-lg font-black font-mono text-foreground">
+                    {money(selectedDetailCheque.effectiveAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-b pb-2">
+                  <span className="text-xs text-muted-foreground">تاریخ سررسید</span>
+                  <span className="text-xs font-mono font-bold text-foreground">
+                    {faDate(selectedDetailCheque.dueDate)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-b pb-2">
+                  <span className="text-xs text-muted-foreground">طرف حساب</span>
+                  <span className="text-xs font-bold text-foreground">
+                    {selectedDetailCheque.customerName}
+                  </span>
+                </div>
+                {selectedDetailCheque.drawerNationalId && (
+                  <div className="flex items-center justify-between border-b pb-2">
+                    <span className="text-xs text-muted-foreground">کد ملی صادرکننده</span>
+                    <span className="text-xs font-mono text-foreground" dir="ltr">
+                      {selectedDetailCheque.drawerNationalId}
+                    </span>
+                  </div>
+                )}
+                <div className="space-y-1 pt-1">
+                  <span className="text-xs text-muted-foreground">شناسه صیادی (۱۶ رقمی)</span>
+                  <div className="flex items-center justify-between rounded bg-background p-2 border font-mono text-xs" dir="ltr">
+                    <span>{selectedDetailCheque.sayadId || "فاقد شناسه صیادی"}</span>
+                    {selectedDetailCheque.sayadId && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-6 text-muted-foreground hover:text-foreground"
+                        onClick={() => {
+                          navigator.clipboard.writeText(selectedDetailCheque.sayadId!);
+                          toast.success("شناسه صیاد کپی شد");
+                        }}
+                      >
+                        <Copy className="size-3" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {selectedDetailCheque.targetAccount && (
+                <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 p-3 text-xs space-y-1">
+                  <span className="text-blue-700 font-bold dark:text-blue-300">حساب بانکی مقصد (واگذاری)</span>
+                  <p className="text-muted-foreground">{selectedDetailCheque.targetAccount.name}</p>
+                </div>
+              )}
+
+              {selectedDetailCheque.endorsedTo && (
+                <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-3 text-xs space-y-1">
+                  <span className="text-purple-700 font-bold dark:text-purple-300">خرج‌شده به شخص ثالث</span>
+                  <p className="text-muted-foreground">{selectedDetailCheque.endorsedTo}</p>
+                </div>
+              )}
+
+              {selectedDetailCheque.bounceReason && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-xs space-y-1">
+                  <span className="text-red-700 font-bold dark:text-red-300">علت واخواست / برگشت چک</span>
+                  <p className="text-muted-foreground">{selectedDetailCheque.bounceReason}</p>
+                </div>
+              )}
+
+              {selectedDetailCheque.note && (
+                <div className="rounded-lg border bg-muted/40 p-3 text-xs space-y-1">
+                  <span className="text-muted-foreground font-semibold">یادداشت و توضیحات</span>
+                  <p className="text-foreground leading-relaxed">{selectedDetailCheque.note}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

@@ -1,0 +1,951 @@
+"use client";
+
+import * as React from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  Award,
+  Crown,
+  Gift,
+  Coins,
+  Settings,
+  Sparkles,
+  TrendingUp,
+  Percent,
+  CheckCircle2,
+  Users,
+  ShieldCheck,
+  Plus,
+  Edit2,
+  Wallet,
+  ArrowUpRight,
+  ArrowDownRight,
+  Search,
+  Filter,
+  Layers,
+  Save,
+  HelpCircle,
+  RefreshCw,
+  ArrowRight,
+} from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
+import {
+  getLoyaltyTiers,
+  createLoyaltyTier,
+  updateLoyaltyTier,
+  getClubSettings,
+  updateClubSettings,
+  getCustomerClubProfile,
+  adjustCustomerPoints,
+  searchCustomers,
+} from "@/lib/api";
+import type {
+  CustomerLoyaltyTierRow,
+  CustomerClubSettingsRow,
+  CustomerClubProfile,
+  Customer,
+} from "@/lib/types";
+
+export default function CustomerClubPage() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const [activeTab, setActiveTab] = React.useState<"tiers" | "settings" | "wallet">("tiers");
+
+  // State for Tier Dialog (Create / Edit)
+  const [tierDialogOpen, setTierDialogOpen] = React.useState(false);
+  const [editingTier, setEditingTier] = React.useState<CustomerLoyaltyTierRow | null>(null);
+  const [tierForm, setTierForm] = React.useState({
+    name: "",
+    minSpend: 0,
+    minAreaSqM: 0,
+    discountPercent: 0,
+    pointsMultiplier: 1.0,
+    color: "#f59e0b",
+    perksString: "",
+  });
+
+  // State for Selected Customer for Wallet Adjustment
+  const [selectedCustomerId, setSelectedCustomerId] = React.useState<string>("");
+  const [searchCustomerQuery, setSearchCustomerQuery] = React.useState("");
+  const [pointsDelta, setPointsDelta] = React.useState<number>(50);
+  const [pointsReason, setPointsReason] = React.useState<string>("پاداش وفاداری و تسویه زودهنگام فاکتور");
+
+  // Data Queries
+  const { data: tiers = [], isLoading: isLoadingTiers } = useQuery({
+    queryKey: ["customer-club-tiers"],
+    queryFn: getLoyaltyTiers,
+  });
+
+  const { data: clubSettings, isLoading: isLoadingSettings } = useQuery({
+    queryKey: ["customer-club-settings"],
+    queryFn: getClubSettings,
+  });
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ["customers-list-club", searchCustomerQuery],
+    queryFn: () => searchCustomers(searchCustomerQuery, 100),
+  });
+
+  // Automatically select first customer if none selected
+  React.useEffect(() => {
+    if (!selectedCustomerId && customers.length > 0) {
+      const mirzayi = customers.find((c: Customer) => c.fullName?.includes("میرزایی") || c.firstName?.includes("میرزایی"));
+      setSelectedCustomerId(mirzayi ? mirzayi.id : customers[0].id);
+    }
+  }, [customers, selectedCustomerId]);
+
+  const { data: customerProfile, refetch: refetchProfile } = useQuery({
+    queryKey: ["customer-club-profile", selectedCustomerId],
+    queryFn: () => getCustomerClubProfile(selectedCustomerId),
+    enabled: !!selectedCustomerId,
+  });
+
+  // Local Settings form state synchronized with clubSettings
+  const [localSettings, setLocalSettings] = React.useState<CustomerClubSettingsRow | null>(null);
+  React.useEffect(() => {
+    if (clubSettings) {
+      setLocalSettings(clubSettings);
+    }
+  }, [clubSettings]);
+
+  // Mutations
+  const saveTierMutation = useMutation({
+    mutationFn: async () => {
+      const perks = tierForm.perksString;
+      if (editingTier) {
+        return updateLoyaltyTier(editingTier.id, {
+          name: tierForm.name,
+          minSpend: Number(tierForm.minSpend),
+          minAreaSqM: Number(tierForm.minAreaSqM),
+          discountPercent: Number(tierForm.discountPercent),
+          pointsMultiplier: Number(tierForm.pointsMultiplier),
+          color: tierForm.color,
+          perks,
+        });
+      } else {
+        return createLoyaltyTier({
+          name: tierForm.name,
+          minSpend: Number(tierForm.minSpend),
+          minAreaSqM: Number(tierForm.minAreaSqM),
+          discountPercent: Number(tierForm.discountPercent),
+          pointsMultiplier: Number(tierForm.pointsMultiplier),
+          color: tierForm.color,
+          perks,
+        });
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["customer-club-tiers"] });
+      setTierDialogOpen(false);
+      toast({
+        title: editingTier ? "رده وفاداری بروزرسانی شد" : "رده جدید ایجاد شد",
+        description: "تغییرات با موفقیت ذخیره گردید و در الگوریتم محاسبه تخفیف اعمال شد.",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در ذخیره رده وفاداری",
+        description: err.message || "اطلاعات ارسالی نامعتبر است.",
+      });
+    },
+  });
+
+  const saveSettingsMutation = useMutation({
+    mutationFn: async () => {
+      if (!localSettings) return;
+      return updateClubSettings({
+        scoringBasis: localSettings.scoringBasis,
+        pointToRialRate: Number(localSettings.pointToRialRate),
+        pointsPerSheet: Number(localSettings.pointsPerSheet),
+        maxDiscountPercent: Number(localSettings.maxDiscountPercent),
+        onTimePaymentBonus: Number(localSettings.onTimePaymentBonus),
+        referralPoints: Number(localSettings.referralPoints),
+        isClubActive: localSettings.isClubActive,
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["customer-club-settings"] });
+      toast({
+        title: "تنظیمات باشگاه با موفقیت ذخیره شد",
+        description: "موتور امتیازدهی و ضرایب رده‌بندی بلافاصله بهینه‌سازی شدند.",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در بروزرسانی تنظیمات",
+        description: err.message,
+      });
+    },
+  });
+
+  const adjustPointsMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedCustomerId) throw new Error("مشتری انتخاب نشده است.");
+      return adjustCustomerPoints(selectedCustomerId, {
+        pointsDelta: Number(pointsDelta),
+        reason: pointsReason,
+      });
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["customer-club-profile", selectedCustomerId] });
+      toast({
+        title: "تغییر امتیاز با موفقیت ثبت شد",
+        description: `امتیاز جدید مشتری: ${res.newPoints.toLocaleString("fa-IR")} (${res.tier ? res.tier.name : "بدون رده"})`,
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در تنظیم امتیاز",
+        description: err.message,
+      });
+    },
+  });
+
+  const openCreateTier = () => {
+    setEditingTier(null);
+    setTierForm({
+      name: "",
+      minSpend: 0,
+      minAreaSqM: 0,
+      discountPercent: 0,
+      pointsMultiplier: 1.0,
+      color: "#3b82f6",
+      perksString: "تخفیف ویژه خدمات برش و CNC\nاولویت در نوبت‌دهی تحویل\nگارانتی ۲۴ ماهه",
+    });
+    setTierDialogOpen(true);
+  };
+
+  const openEditTier = (tier: CustomerLoyaltyTierRow) => {
+    setEditingTier(tier);
+    setTierForm({
+      name: tier.name,
+      minSpend: tier.minSpend,
+      minAreaSqM: tier.minAreaSqM,
+      discountPercent: tier.discountPercent,
+      pointsMultiplier: tier.pointsMultiplier,
+      color: tier.color,
+      perksString: tier.perks || "",
+    });
+    setTierDialogOpen(true);
+  };
+
+  return (
+    <div className="p-4 md:p-6 space-y-6 max-w-7xl mx-auto bg-background text-foreground" dir="rtl">
+      {/* ───────────────────────── هدر صفحه ───────────────────────── */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-card border border-border/80 rounded-2xl p-6 shadow-xs relative overflow-hidden">
+        <div className="relative z-10 flex items-center gap-4">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400 shadow-xs">
+            <Crown className="w-8 h-8" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-2xl font-black text-foreground tracking-tight">باشگاه مشتریان و رده‌های وفاداری کاردو</h1>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                سیستم وفاداری هوشمند صنایع چوب
+              </span>
+            </div>
+            <p className="text-sm text-muted-foreground mt-1">
+              مدیریت رده‌های مشتریان (برنزی تا VIP)، تخفیف‌های خدمات برش و لبه‌چسبان، شارژ خودکار کیف‌پول و بونوس وفاداری
+            </p>
+          </div>
+        </div>
+
+        <div className="relative z-10 flex items-center gap-2">
+          <button
+            onClick={openCreateTier}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-bold text-xs shadow-xs transition-all hover:scale-[1.01]"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            تعریف رده وفاداری جدید
+          </button>
+        </div>
+      </div>
+
+      {/* ───────────────────────── کارت‌های وضعیت خلاصه (KPI Cards) ───────────────────────── */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-card border border-border/80 rounded-2xl p-4 shadow-xs flex items-center gap-4 hover:border-blue-500/40 transition-colors">
+          <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400">
+            <Award className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground font-medium">رده‌های فعال وفاداری</p>
+            <p className="text-xl font-black text-foreground mt-0.5">{tiers.length} سطح</p>
+            <p className="text-[11px] text-muted-foreground/80 mt-0.5">برنزی، نقره‌ای، طلایی، الماسی</p>
+          </div>
+        </div>
+
+        <div className="bg-card border border-border/80 rounded-2xl p-4 shadow-xs flex items-center gap-4 hover:border-amber-500/40 transition-colors">
+          <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400">
+            <Sparkles className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground font-medium">مبنای رتبه‌بندی فعال</p>
+            <p className="text-xl font-black text-amber-600 dark:text-amber-400 mt-0.5">
+              {clubSettings?.scoringBasis === "COMBINED"
+                ? "ترکیبی (مالی + متراژ)"
+                : clubSettings?.scoringBasis === "VOLUME"
+                ? "حجمی (متراژ ورق)"
+                : "مالی (گردش فاکتور)"}
+            </p>
+            <p className="text-[11px] text-muted-foreground/80 mt-0.5">ارزیابی خودکار با هر فاکتور</p>
+          </div>
+        </div>
+
+        <div className="bg-card border border-border/80 rounded-2xl p-4 shadow-xs flex items-center gap-4 hover:border-emerald-500/40 transition-colors">
+          <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+            <Coins className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground font-medium">نرخ تبدیل ریالی امتیاز</p>
+            <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">
+              {(clubSettings?.pointToRialRate || 1000).toLocaleString("fa-IR")} ریال
+            </p>
+            <p className="text-[11px] text-muted-foreground/80 mt-0.5">معادل هر ۱ امتیاز در کیف‌پول</p>
+          </div>
+        </div>
+
+        <div className="bg-card border border-border/80 rounded-2xl p-4 shadow-xs flex items-center gap-4 hover:border-purple-500/40 transition-colors">
+          <div className="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-600 dark:text-purple-400">
+            <Wallet className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground font-medium">سقف کسر از کیف‌پول</p>
+            <p className="text-xl font-black text-purple-600 dark:text-purple-400 mt-0.5 font-mono">
+              {clubSettings?.maxDiscountPercent || 30}٪ فاکتور
+            </p>
+            <p className="text-[11px] text-muted-foreground/80 mt-0.5">حداکثر سهم پرداخت با اعتبار</p>
+          </div>
+        </div>
+      </div>
+
+      {/* ───────────────────────── تب‌بار ناوبری صفحه ───────────────────────── */}
+      <div className="flex items-center gap-1.5 bg-muted/50 p-1 rounded-xl border border-border/60 w-fit">
+        <button
+          onClick={() => setActiveTab("tiers")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-xs transition-all ${
+            activeTab === "tiers"
+              ? "bg-card text-foreground shadow-xs border border-border/80"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Award className="w-4 h-4 text-amber-600" />
+          رده‌های وفاداری و مزایا ({tiers.length})
+        </button>
+
+        <button
+          onClick={() => setActiveTab("settings")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-xs transition-all ${
+            activeTab === "settings"
+              ? "bg-card text-foreground shadow-xs border border-border/80"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Settings className="w-4 h-4 text-primary" />
+          پیکربندی هوشمند موتور امتیازدهی
+        </button>
+
+        <button
+          onClick={() => setActiveTab("wallet")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-xs transition-all ${
+            activeTab === "wallet"
+              ? "bg-card text-foreground shadow-xs border border-border/80"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Wallet className="w-4 h-4 text-emerald-600" />
+          کیف‌پول و سوابق مشتریان
+        </button>
+      </div>
+
+      {/* ───────────────────────── تب ۱: رده‌های وفاداری ───────────────────────── */}
+      {activeTab === "tiers" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+            {tiers.map((tier) => {
+              const perksList = tier.perks ? tier.perks.split("\n").filter(Boolean) : [];
+              return (
+                <div
+                  key={tier.id}
+                  className="group relative bg-card border border-border/80 hover:border-amber-500/50 rounded-2xl p-5 shadow-xs flex flex-col justify-between transition-all hover:-translate-y-0.5"
+                >
+                  {/* Tier Accent Top Border */}
+                  <div
+                    className="absolute top-0 right-0 left-0 h-1.5 rounded-t-2xl"
+                    style={{ backgroundColor: tier.color }}
+                  />
+
+                  <div>
+                    <div className="flex items-center justify-between mt-1 mb-3">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-3.5 h-3.5 rounded-full inline-block shadow-xs"
+                          style={{ backgroundColor: tier.color }}
+                        />
+                        <h3 className="font-black text-lg text-foreground">{tier.name}</h3>
+                      </div>
+                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-muted text-muted-foreground">
+                        ترتیب {tier.sortOrder}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5 text-xs text-foreground bg-muted/40 p-3.5 rounded-xl border border-border/60 mb-4">
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">تخفیف خدمات برش و لبه:</span>
+                        <span className="font-bold text-amber-600 dark:text-amber-400 text-sm">
+                          {tier.discountPercent}٪
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">ضریب امتیازدهی:</span>
+                        <span className="font-bold text-blue-600 dark:text-blue-400">{tier.pointsMultiplier}x</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">حداقل خرید ریالی:</span>
+                        <span className="font-mono text-foreground">
+                          {tier.minSpend > 0 ? `${(tier.minSpend / 10000000).toLocaleString("fa-IR")} م.تومان` : "بدون سقف"}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-muted-foreground">حداقل متراژ ورق:</span>
+                        <span className="font-mono text-foreground">
+                          {tier.minAreaSqM > 0 ? `${tier.minAreaSqM.toLocaleString("fa-IR")} m²` : "بدون شرط"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Perks List */}
+                    <div className="space-y-1.5 mb-4">
+                      <p className="text-[11px] font-bold text-muted-foreground">مزایای اختصاصی:</p>
+                      {perksList.length > 0 ? (
+                        perksList.map((perk, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5 text-xs text-foreground">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span>{perk}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs text-muted-foreground">مزایای استاندارد سامانه</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => openEditTier(tier)}
+                    className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-bold transition-all border border-border/80"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    ویرایش رده و ضرایب
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ───────────────────────── تب ۲: تنظیمات پیشرفته الگوریتم ───────────────────────── */}
+      {activeTab === "settings" && localSettings && (
+        <div className="bg-card border border-border/80 rounded-2xl p-6 shadow-xs space-y-6">
+          <div className="flex items-center justify-between border-b border-border/80 pb-4">
+            <div>
+              <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
+                <Settings className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                تنظیمات موتور باشگاه و قواعد ارزیابی مشتریان
+              </h2>
+              <p className="text-xs text-muted-foreground mt-1">
+                تعیین نحوه صعود مشتریان بین رده‌ها، ارزش ریالی امتیازات در کیف‌پول و بونوس‌های تشویقی تسویه به‌موقع
+              </p>
+            </div>
+            <button
+              onClick={() => saveSettingsMutation.mutate()}
+              disabled={saveSettingsMutation.isPending}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-all disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              {saveSettingsMutation.isPending ? "در حال ذخیره..." : "ذخیره تغییرات"}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* مبنای ارزیابی رده‌ها */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                مبنای رده‌بندی و ارتقای مشتریان (Scoring Basis)
+                <span className="text-amber-500">*</span>
+              </label>
+              <select
+                value={localSettings.scoringBasis}
+                onChange={(e) =>
+                  setLocalSettings({ ...localSettings, scoringBasis: e.target.value as any })
+                }
+                className="w-full bg-muted/40 border border-border/80 rounded-xl px-4 py-2.5 text-xs text-foreground focus:outline-none focus:border-primary"
+              >
+                <option value="COMBINED">
+                  الگوریتم ترکیبی هوشمند کاردو (گردش مالی فاکتورها یا متراژ ورق و نوار PVC) - پیشنهادی
+                </option>
+                <option value="FINANCIAL">فقط مالی (مجموع مبالغ فاکتورهای پرداخت‌شده به ریال)</option>
+                <option value="VOLUME">فقط حجمی (مجموع متراژ ورق‌های چوب و طول نوار PVC)</option>
+              </select>
+              <p className="text-[11px] text-muted-foreground">
+                در حالت ترکیبی، هر کابینت‌کار با رسیدن به حد نصاب مالی یا متراژ کاری فوراً ارتقا می‌یابد.
+              </p>
+            </div>
+
+            {/* ارزش هر امتیاز در کیف‌پول */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                ارزش ریالی هر امتیاز در کیف‌پول (Point to Rial Rate)
+              </label>
+              <div className="relative">
+                <input
+                  type="number"
+                  value={localSettings.pointToRialRate}
+                  onChange={(e) =>
+                    setLocalSettings({ ...localSettings, pointToRialRate: Number(e.target.value) })
+                  }
+                  className="w-full bg-muted/40 border border-border/80 rounded-xl px-4 py-2.5 text-xs text-foreground focus:outline-none focus:border-primary font-mono"
+                />
+                <span className="absolute left-3 top-2.5 text-xs text-muted-foreground">ریال</span>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                مثال: هر ۱ امتیاز = ۱,۰۰۰ ریال (اعتبار خرید در فاکتورهای بعدی)
+              </p>
+            </div>
+
+            {/* امتیاز به ازای هر ورق چوب */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                امتیاز وفاداری به ازای هر ورق MDF مصرف‌شده
+              </label>
+              <input
+                type="number"
+                value={localSettings.pointsPerSheet}
+                onChange={(e) =>
+                  setLocalSettings({ ...localSettings, pointsPerSheet: Number(e.target.value) })
+                }
+                className="w-full bg-muted/40 border border-border/80 rounded-xl px-4 py-2.5 text-xs text-foreground focus:outline-none focus:border-primary font-mono"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                به ازای هر ورق استاندارد که در خط تولید برش می‌خورد.
+              </p>
+            </div>
+
+            {/* سقف کسر تخفیف از فاکتور */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                حداکثر سقف تخفیف از کیف‌پول در فاکتور (درصد)
+              </label>
+              <div className="relative">
+                <input
+                  type="number"
+                  min="5"
+                  max="100"
+                  value={localSettings.maxDiscountPercent}
+                  onChange={(e) =>
+                    setLocalSettings({
+                      ...localSettings,
+                      maxDiscountPercent: Number(e.target.value),
+                    })
+                  }
+                  className="w-full bg-muted/40 border border-border/80 rounded-xl px-4 py-2.5 text-xs text-foreground focus:outline-none focus:border-primary font-mono"
+                />
+                <span className="absolute left-3 top-2.5 text-xs text-muted-foreground">درصد</span>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                جلوگیری از پرداخت بیش از حد فاکتور با اعتبار (پیش‌فرض ۳۰٪)
+              </p>
+            </div>
+
+            {/* پاداش تسویه به‌موقع */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                امتیاز پاداش تسویه قبل از سررسید چک‌ها
+              </label>
+              <input
+                type="number"
+                value={localSettings.onTimePaymentBonus}
+                onChange={(e) =>
+                  setLocalSettings({
+                    ...localSettings,
+                    onTimePaymentBonus: Number(e.target.value),
+                  })
+                }
+                className="w-full bg-muted/40 border border-border/80 rounded-xl px-4 py-2.5 text-xs text-foreground focus:outline-none focus:border-primary font-mono"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                تشویق مشتریان خوش‌حساب با اضافه کردن امتیاز بونوس در زمان پاس شدن چک.
+              </p>
+            </div>
+
+            {/* پاداش معرفی مشتری جدید */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                امتیاز بونوس معرفی همکار یا مشتری جدید
+              </label>
+              <input
+                type="number"
+                value={localSettings.referralPoints}
+                onChange={(e) =>
+                  setLocalSettings({
+                    ...localSettings,
+                    referralPoints: Number(e.target.value),
+                  })
+                }
+                className="w-full bg-muted/40 border border-border/80 rounded-xl px-4 py-2.5 text-xs text-foreground focus:outline-none focus:border-primary font-mono"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                امتیاز مستقیم به معرف پس از ثبت اولین فاکتور توسط مشتری معرفی‌شده.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ───────────────────────── تب ۳: کیف‌پول و سوابق مشتریان ───────────────────────── */}
+      {activeTab === "wallet" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* لیست انتخاب مشتری */}
+          <div className="bg-card border border-border/80 rounded-2xl p-5 shadow-xs space-y-4">
+            <h3 className="font-bold text-foreground text-sm flex items-center gap-2">
+              <Users className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              انتخاب مشتری کاردو
+            </h3>
+            <div className="relative">
+              <Search className="w-4 h-4 absolute right-3 top-2.5 text-muted-foreground" />
+              <input
+                type="text"
+                placeholder="جستجوی نام یا تلفن مشتری..."
+                value={searchCustomerQuery}
+                onChange={(e) => setSearchCustomerQuery(e.target.value)}
+                className="w-full bg-muted/40 border border-border/80 rounded-xl pr-9 pl-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+              />
+            </div>
+
+            <div className="max-h-[460px] overflow-y-auto space-y-1.5 pr-1">
+              {customers.map((cust: Customer) => {
+                const isSelected = cust.id === selectedCustomerId;
+                const phone = cust.phones && cust.phones[0] ? cust.phones[0].phone : "بدون شماره";
+                return (
+                  <button
+                    key={cust.id}
+                    onClick={() => setSelectedCustomerId(cust.id)}
+                    className={`w-full text-right p-3 rounded-xl border transition-all flex items-center justify-between ${
+                      isSelected
+                        ? "bg-primary/10 border-primary/40 text-primary"
+                        : "bg-muted/30 border-border/80 text-foreground hover:bg-muted/60"
+                    }`}
+                  >
+                    <div>
+                      <p className="font-bold text-xs">{cust.fullName || cust.firstName}</p>
+                      <p className="text-[11px] text-muted-foreground font-mono mt-0.5">{phone}</p>
+                    </div>
+                    {isSelected && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* اطلاعات کارت وفاداری و عملیات شارژ */}
+          <div className="lg:col-span-2 space-y-6">
+            {customerProfile ? (
+              <>
+                {/* کارت شکیل عضویت وفاداری مشتری */}
+                <div
+                  className="relative rounded-2xl p-6 overflow-hidden shadow-xs border bg-card text-foreground"
+                  style={{
+                    borderColor: customerProfile.loyaltyTier ? `${customerProfile.loyaltyTier.color}66` : undefined,
+                  }}
+                >
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <span className="text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-full bg-muted text-foreground border border-border/80">
+                        کارت وفاداری کاردو VIP
+                      </span>
+                      <h2 className="text-xl font-black mt-2 text-foreground">
+                        {customerProfile.customerName}
+                      </h2>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        شناسه پرونده: <span className="font-mono">{customerProfile.customerId.slice(0, 8)}</span>
+                      </p>
+                    </div>
+
+                    <div className="text-left">
+                      <div className="flex items-center gap-1.5 justify-end">
+                        <Crown className="w-5 h-5 text-amber-500" />
+                        <span className="font-black text-lg text-foreground">
+                          {customerProfile.loyaltyTier ? customerProfile.loyaltyTier.name : "مشتری عادی"}
+                        </span>
+                      </div>
+                      {customerProfile.loyaltyTier && (
+                        <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold mt-1">
+                          تخفیف ویژه: {customerProfile.loyaltyTier.discountPercent}٪ خدمات
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-6 pt-6 border-t border-border/80">
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">امتیاز تجمیعی</p>
+                      <p className="text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5 font-mono">
+                        {customerProfile.loyaltyPoints.toLocaleString("fa-IR")}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">موجودی کیف‌پول</p>
+                      <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">
+                        {customerProfile.walletBalanceRials.toLocaleString("fa-IR")} <span className="text-xs">ریال</span>
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">ورق مصرف‌شده</p>
+                      <p className="text-lg font-black text-foreground mt-0.5 font-mono">
+                        {customerProfile.totalAreaPurchased.toLocaleString("fa-IR")} <span className="text-xs">m²</span>
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">نوار PVC چسبانده</p>
+                      <p className="text-lg font-black text-foreground mt-0.5 font-mono">
+                        {customerProfile.totalPvcPurchased.toLocaleString("fa-IR")} <span className="text-xs">متر</span>
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* فرم تعدیل و بونوس دستی امتیاز */}
+                <div className="bg-card border border-border/80 rounded-2xl p-5 shadow-xs space-y-4">
+                  <h3 className="font-bold text-foreground text-sm flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-amber-500" />
+                    شارژ دستی امتیاز و بونوس وفاداری
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="text-xs text-muted-foreground block mb-1">میزان تغییر امتیاز (مثبت یا منفی):</label>
+                      <input
+                        type="number"
+                        value={pointsDelta}
+                        onChange={(e) => setPointsDelta(Number(e.target.value))}
+                        className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs text-foreground font-mono focus:outline-none focus:border-primary"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="text-xs text-muted-foreground block mb-1">علت و شرح سند:</label>
+                      <input
+                        type="text"
+                        value={pointsReason}
+                        onChange={(e) => setPointsReason(e.target.value)}
+                        placeholder="تسویه زودهنگام فاکتور یا معرفی مشتری جدید"
+                        className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs text-foreground focus:outline-none focus:border-primary"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      onClick={() => adjustPointsMutation.mutate()}
+                      disabled={adjustPointsMutation.isPending}
+                      className="flex items-center gap-2 px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-bold text-xs transition-all disabled:opacity-50"
+                    >
+                      <Save className="w-4 h-4" />
+                      {adjustPointsMutation.isPending ? "در حال ثبت..." : "ثبت تراکنش کیف‌پول"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* تاریخچه تراکنش‌های کیف‌پول */}
+                <div className="bg-card border border-border/80 rounded-2xl p-5 shadow-xs space-y-3">
+                  <h3 className="font-bold text-foreground text-sm flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    ریزتراکنش‌های کیف‌پول و سوابق امتیاز
+                  </h3>
+
+                  <div className="space-y-2">
+                    {customerProfile.transactions.length > 0 ? (
+                      customerProfile.transactions.map((tx) => (
+                        <div
+                          key={tx.id}
+                          className="flex items-center justify-between p-3 rounded-xl bg-muted/30 border border-border/70 text-xs"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                                tx.points >= 0
+                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                                  : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20"
+                              }`}
+                            >
+                              {tx.points >= 0 ? (
+                                <ArrowUpRight className="w-4 h-4" />
+                              ) : (
+                                <ArrowDownRight className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div>
+                              <p className="font-bold text-foreground">{tx.notes || tx.type}</p>
+                              <p className="text-[11px] text-muted-foreground mt-0.5">
+                                {new Date(tx.createdAt).toLocaleDateString("fa-IR")}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="text-left font-mono">
+                            <p
+                              className={`font-black text-sm ${
+                                tx.points >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {tx.points > 0 ? `+${tx.points}` : tx.points} امتیاز
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {(tx.amountRials || 0).toLocaleString("fa-IR")} ریال
+                            </p>
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-xs text-muted-foreground py-4 text-center">
+                        هنوز تراکنشی برای این مشتری ثبت نشده است.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="text-center py-16 bg-card border border-border/80 rounded-2xl text-muted-foreground">
+                مشتری مورد نظر را از ستون کناری انتخاب کنید.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ───────────────────────── مدال تعریف / ویرایش رده وفاداری ───────────────────────── */}
+      {tierDialogOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl p-6 sm:p-8 w-[96vw] max-w-4xl max-h-[92vh] overflow-y-auto shadow-2xl space-y-5">
+            <div className="flex items-center justify-between border-b border-border/80 pb-3">
+              <h3 className="font-bold text-base sm:text-lg text-foreground flex items-center gap-2">
+                <Crown className="w-5 h-5 text-amber-500" />
+                {editingTier ? `ویرایش رده وفاداری «${editingTier.name}»` : "تعریف رده وفاداری جدید"}
+              </h3>
+              <button
+                onClick={() => setTierDialogOpen(false)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border hover:bg-muted text-xs font-bold text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <label className="text-foreground block mb-1 font-bold">نام رده:</label>
+                <input
+                  type="text"
+                  value={tierForm.name}
+                  onChange={(e) => setTierForm({ ...tierForm, name: e.target.value })}
+                  placeholder="طلایی یا VIP"
+                  className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-foreground block mb-1 font-bold">درصد تخفیف خدمات:</label>
+                  <input
+                    type="number"
+                    value={tierForm.discountPercent}
+                    onChange={(e) => setTierForm({ ...tierForm, discountPercent: Number(e.target.value) })}
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-foreground block mb-1 font-bold">ضریب امتیازدهی:</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={tierForm.pointsMultiplier}
+                    onChange={(e) => setTierForm({ ...tierForm, pointsMultiplier: Number(e.target.value) })}
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-foreground block mb-1 font-bold">حداقل خرید ریالی:</label>
+                  <input
+                    type="number"
+                    value={tierForm.minSpend}
+                    onChange={(e) => setTierForm({ ...tierForm, minSpend: Number(e.target.value) })}
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-foreground block mb-1 font-bold">حداقل متراژ ورق (m²):</label>
+                  <input
+                    type="number"
+                    value={tierForm.minAreaSqM}
+                    onChange={(e) => setTierForm({ ...tierForm, minAreaSqM: Number(e.target.value) })}
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-foreground block mb-1 font-bold">رنگ نمادین رده (Hex):</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={tierForm.color}
+                    onChange={(e) => setTierForm({ ...tierForm, color: e.target.value })}
+                    className="w-10 h-8 rounded-lg cursor-pointer bg-muted border border-border"
+                  />
+                  <input
+                    type="text"
+                    value={tierForm.color}
+                    onChange={(e) => setTierForm({ ...tierForm, color: e.target.value })}
+                    className="flex-1 bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-foreground block mb-1 font-bold">مزایای اختصاصی (هر خط یک مورد):</label>
+                <textarea
+                  rows={4}
+                  value={tierForm.perksString}
+                  onChange={(e) => setTierForm({ ...tierForm, perksString: e.target.value })}
+                  placeholder="مثال: اولویت نوبت برش CNC&#10;طراحی سه‌بعدی رایگان&#10;گارانتی ۲۴ ماهه"
+                  className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground focus:outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-4 border-t border-border/80">
+              <button
+                onClick={() => setTierDialogOpen(false)}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-border bg-muted hover:bg-muted/80 text-foreground text-xs font-bold transition-colors"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </button>
+              <button
+                onClick={() => saveTierMutation.mutate()}
+                disabled={saveTierMutation.isPending || !tierForm.name}
+                className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-bold disabled:opacity-50"
+              >
+                {saveTierMutation.isPending ? "در حال ذخیره..." : "ثبت و تأیید رده"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

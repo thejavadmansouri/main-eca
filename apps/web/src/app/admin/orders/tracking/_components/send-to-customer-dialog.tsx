@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Phone,
   User,
+  ArrowRight,
 } from "lucide-react";
 
 import { sendTrackingLinkSms } from "@/lib/api";
@@ -122,21 +123,32 @@ export function SendToCustomerDialog({ open, onOpenChange, order }: SendToCustom
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md w-full rounded-3xl p-5 select-none" dir="rtl">
-        <DialogHeader className="text-start">
-          <div className="flex items-center justify-between">
-            <DialogTitle className="text-base font-black flex items-center gap-2">
-              <Share2 className="size-5 text-primary" />
-              ارسال لینک رهگیری به مشتری
-            </DialogTitle>
-            <Badge variant="outline" className="font-mono text-xs font-bold text-primary">
-              {order.code}
-            </Badge>
+      <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl select-none" dir="rtl">
+        <DialogHeader className="flex flex-row items-center justify-between border-b pb-3 text-start">
+          <div>
+            <div className="flex items-center gap-2">
+              <DialogTitle className="text-base font-black flex items-center gap-2">
+                <Share2 className="size-5 text-primary" />
+                ارسال لینک رهگیری به مشتری
+              </DialogTitle>
+              <Badge variant="outline" className="font-mono text-xs font-bold text-primary">
+                {order.code}
+              </Badge>
+            </div>
+            <DialogDescription className="text-xs pt-1">
+              پروژه: <strong className="text-foreground">{order.projectTitle || "سفارش صنایع چوب"}</strong> — کارفرما:{" "}
+              <strong className="text-foreground">{order.customerName || "—"}</strong>
+            </DialogDescription>
           </div>
-          <DialogDescription className="text-xs">
-            پروژه: <strong className="text-foreground">{order.projectTitle || "سفارش صنایع چوب"}</strong> — کارفرما:{" "}
-            <strong className="text-foreground">{order.customerName || "—"}</strong>
-          </DialogDescription>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+            className="gap-1.5 text-xs font-bold shrink-0"
+          >
+            <ArrowRight className="size-4" />
+            بازگشت
+          </Button>
         </DialogHeader>
 
         <div className="space-y-4 py-2 text-start">
@@ -260,13 +272,14 @@ export function SendToCustomerDialog({ open, onOpenChange, order }: SendToCustom
           )}
         </div>
 
-        <DialogFooter className="gap-2 sm:gap-0 pt-2 border-t border-border/40">
+        <DialogFooter className="gap-2 pt-3 border-t border-border/40">
           <Button
             variant="outline"
             onClick={() => onOpenChange(false)}
-            className="rounded-xl text-xs font-bold h-10 w-full"
+            className="rounded-xl text-xs font-bold h-10 w-full gap-1.5"
           >
-            بستن
+            <ArrowRight className="size-4" />
+            بازگشت
           </Button>
         </DialogFooter>
       </DialogContent>

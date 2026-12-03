@@ -50,6 +50,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 const LEAVE_TYPE_META: Record<string, { label: string; badge: string }> = {
   DAILY: { label: "استحقاقی روزانه", badge: "bg-emerald-100 text-emerald-800 border-emerald-200" },
@@ -649,12 +650,10 @@ export function LeavesTab({ employees }: { employees: EmployeeRow[] }) {
             {/* تاریخ شروع و پایان / ساعت */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="text-xs font-bold">از تاریخ:</Label>
-                <Input
-                  type="date"
+                <Label className="text-xs font-bold">از تاریخ (شمسی):</Label>
+                <JalaliDateInput
                   value={manualStartDate}
-                  onChange={(e) => setManualStartDate(e.target.value)}
-                  className="h-10 rounded-xl text-xs font-mono"
+                  onChange={(val) => setManualStartDate(val || "")}
                 />
               </div>
 
@@ -672,12 +671,10 @@ export function LeavesTab({ employees }: { employees: EmployeeRow[] }) {
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-bold">تا تاریخ:</Label>
-                  <Input
-                    type="date"
+                  <Label className="text-xs font-bold">تا تاریخ (شمسی):</Label>
+                  <JalaliDateInput
                     value={manualEndDate}
-                    onChange={(e) => setManualEndDate(e.target.value)}
-                    className="h-10 rounded-xl text-xs font-mono"
+                    onChange={(val) => setManualEndDate(val || "")}
                   />
                 </div>
               )}

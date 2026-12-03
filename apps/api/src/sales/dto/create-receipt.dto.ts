@@ -32,6 +32,10 @@ export class CreateReceiptDto {
   @IsString()
   customerId: string;
 
+  @IsOptional()
+  @IsString()
+  targetInvoiceId?: string;
+
   /**
    * سطرهای پرداخت — تسویه‌ی ترکیبی (نقد + کارت + چک) در یک رسید.
    * وقتی فرستاده شود، `amount`/`method`/`cheque`ِ قدیمی نادیده گرفته می‌شود.

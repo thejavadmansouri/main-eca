@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { Input } from "@/components/ui/input";
 import { faToEn, money, parseNum } from "@/lib/format";
-import { fromDisplay } from "@/lib/currency";
+import { type CurrencyUnit, fromDisplay } from "@/lib/currency";
 
 /**
  * ورودی پولی با نمایشِ زنده.
@@ -21,6 +21,7 @@ import { fromDisplay } from "@/lib/currency";
 export function MoneyInput({
   value,
   onChange,
+  rialDisplayUnit,
   selectOnFocus = false,
   onFocus,
   onBlur,
@@ -28,6 +29,8 @@ export function MoneyInput({
   ref,
   ...rest
 }: Omit<React.ComponentProps<"input">, "value" | "onChange" | "dir" | "inputMode" | "ref"> & {
+  /** For fields whose API always stores rials, independently of shop settings. */
+  rialDisplayUnit?: CurrencyUnit;
   value: number;
   onChange: (n: number) => void;
   /** با فوکوس، کل عدد انتخاب شود — برای جاهایی که معمولاً کل مبلغ عوض می‌شود. */
@@ -36,7 +39,12 @@ export function MoneyInput({
 }) {
   const inputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const display = value ? money(value) : "";
+  const [decimalPending, setDecimalPending] = React.useState(false);
+  const toman = rialDisplayUnit === "TOMAN";
+  const display = rialDisplayUnit
+    ? ((value || decimalPending) ? (toman ? value / 10 : value).toLocaleString("fa-IR", { maximumFractionDigits: 1 }) : "") +
+      (toman && decimalPending && value % 10 === 0 ? "٫" : "")
+    : value ? money(value) : "";
 
   const setRef = (el: HTMLInputElement | null) => {
     inputRef.current = el;
@@ -50,14 +58,14 @@ export function MoneyInput({
       ref={setRef}
       className={className}
       dir="ltr"
-      inputMode="numeric"
+      inputMode={toman ? "decimal" : "numeric"}
       /* نمایشِ زنده: عددِ خالص → همان لحظه با ارقام فارسی و «٬». */
       value={display}
       onFocus={(e) => {
         onFocus?.(e);
         if (selectOnFocus) e.target.select();
       }}
-      onBlur={onBlur}
+      onBlur={(e) => { setDecimalPending(false); onBlur?.(e); }}
       onChange={(e) => {
         const el = e.target;
         // چند رقم قبل از مکان‌نما بود؟ جداکننده‌ها به حساب نمی‌آیند.
@@ -70,7 +78,11 @@ export function MoneyInput({
          * هم به همان واحد است و باید برگردد — وگرنه با نمایشِ تومان، هر مبلغِ
          * تایپ‌شده یک‌دهم ذخیره می‌شود.
          */
-        const next = fromDisplay(parseNum(el.value));
+        const raw = faToEn(el.value).replace(/[٬,\s]/g, "").replace("٫", ".");
+        if (rialDisplayUnit && !(toman ? /^\d*(?:\.\d?)?$/ : /^\d*$/).test(raw)) return;
+        const next = rialDisplayUnit ? Math.round(Number(raw === "." ? 0 : raw) * (toman ? 10 : 1)) : fromDisplay(parseNum(el.value));
+        if (rialDisplayUnit && !Number.isSafeInteger(next)) return;
+        setDecimalPending(toman && raw.endsWith("."));
         onChange(next);
 
         /*
@@ -88,6 +100,7 @@ export function MoneyInput({
             if (/[0-9۰-۹]/.test(formatted[pos])) seen++;
             pos++;
           }
+          if (toman && raw.endsWith(".")) pos = formatted.length;
           input.setSelectionRange(pos, pos);
         });
       }}

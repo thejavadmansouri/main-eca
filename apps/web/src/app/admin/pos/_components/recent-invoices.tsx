@@ -428,7 +428,7 @@ export function RecentInvoices({
         }
         destructive
         requireReason
-        reasonPlaceholder="دلیل ابطال (اجباری) — مثلاً: مشتری منصرف شد"
+        reasonPlaceholder="دلیل ابطال (اجباری) — مشتری منصرف شد"
         confirmText="بله، باطل کن"
         loading={doCancel.isPending}
         onConfirm={(reason) =>

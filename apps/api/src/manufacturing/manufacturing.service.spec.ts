@@ -1,3 +1,4 @@
+import { WoodIndustryService } from '../wood-industry/wood-industry.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ProductionOrderStatus } from '@prisma/client';
 
@@ -57,6 +58,7 @@ describe('ManufacturingService', () => {
   };
 
   const mockPrisma = {
+    $transaction: (fn: (tx: unknown) => unknown) => fn(mockPrisma),
     workstation: {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockImplementation((args) => Promise.resolve({ id: 'ws-1', ...args.data })),
@@ -166,6 +168,7 @@ describe('ManufacturingService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ManufacturingService,
+        {provide: WoodIndustryService, useValue: {reserveForStart: jest.fn().mockResolvedValue({feasibilityStatus: "READY_FOR_PRODUCTION"})}},
         { provide: PrismaService, useValue: mockPrisma },
         { provide: InventoryOperationService, useValue: mockInventoryOp },
       ],
@@ -209,7 +212,7 @@ describe('ManufacturingService', () => {
     expect(res.status).toBe(ProductionOrderStatus.IN_PROGRESS);
     expect(mockPrisma.productionOrder.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'mo-1' },
+        where: { id: 'mo-1', status: 'PLANNED' },
         data: expect.objectContaining({ status: ProductionOrderStatus.IN_PROGRESS }),
       }),
     );

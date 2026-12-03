@@ -1,3 +1,4 @@
+import { WoodIndustryModule } from '../wood-industry/wood-industry.module';
 import { Module } from '@nestjs/common';
 
 import { PrismaModule } from '../prisma/prisma.module';
@@ -6,7 +7,7 @@ import { ManufacturingController } from './manufacturing.controller';
 import { ManufacturingService } from './manufacturing.service';
 
 @Module({
-  imports: [PrismaModule, InventoryOperationModule],
+  imports: [WoodIndustryModule, PrismaModule, InventoryOperationModule],
   controllers: [ManufacturingController],
   providers: [ManufacturingService],
   exports: [ManufacturingService],

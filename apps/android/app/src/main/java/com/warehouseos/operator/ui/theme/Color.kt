@@ -9,8 +9,6 @@ import androidx.compose.ui.graphics.Color
  */
 
 // ---- Brand seeds (iOS system) ----
-val BrandBlue = Color(0xFF007AFF)
-val BrandBlueDark = Color(0xFF0A84FF)
 val SuccessGreen = Color(0xFF34C759)
 val ErrorRed = Color(0xFFFF3B30)
 
@@ -18,7 +16,7 @@ val SurfaceLight = Color(0xFFF2F2F7)
 val SurfaceDark = Color(0xFF000000)
 
 // ---- Light scheme ----
-val LightPrimary = BrandBlue
+val LightPrimary = Color(0xFF15566A)
 val LightOnPrimary = Color(0xFFFFFFFF)
 val LightPrimaryContainer = Color(0xFFD6E8FF)
 val LightOnPrimaryContainer = Color(0xFF003A75)
@@ -45,8 +43,8 @@ val LightErrorContainer = Color(0xFFFFDAD6)
 val LightOnErrorContainer = Color(0xFF5C0010)
 
 // ---- Dark scheme (iOS dark) ----
-val DarkPrimary = BrandBlueDark
-val DarkOnPrimary = Color(0xFFFFFFFF)
+val DarkPrimary = Color(0xFF87CDDD)
+val DarkOnPrimary = Color(0xFF102D38)
 val DarkPrimaryContainer = Color(0xFF004A99)
 val DarkOnPrimaryContainer = Color(0xFFD6E8FF)
 val DarkSecondary = Color(0xFF98989D)

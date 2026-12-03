@@ -69,6 +69,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       username: user.username,
       role: user.role,
       canManageSite: user.canManageSite,
+      // برای گاردهای سطح‌دسترسی (مثل کارگزینی) — بدون این، هر مجوزی در حافظه
+      // کاربر وجود دارد ولی هیچ مسیری نمی‌تواند آن را ببیند.
+      permissions: user.permissions ?? [],
     };
   }
 }

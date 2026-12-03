@@ -17,16 +17,20 @@ import {
   Download,
   Edit,
   ExternalLink,
+  Eye,
   FileCheck2,
   FileText,
   HeartPulse,
   KeyRound,
   Layers,
+  Loader2,
+  Lock,
   MapPin,
   Pencil,
   Phone,
   Printer,
   Receipt,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -38,16 +42,23 @@ import {
   XCircle,
 } from "lucide-react";
 import {
-  getEmployeeById,
+  getEmployeeById, getEmployeeWorkshop,
   getDepartments,
   getPayrollPeriods,
   calculatePayrollSlip,
   deleteContract,
-  createUser,
+  downloadHrDocumentPage,
+  getAvailableEmployeeAccounts,
+  getEmployeeDocuments,
+  getHrDocumentBlobUrl,
+  getHrOnboardingCapabilities,
+  manageEmployeeAccount,
 } from "@/lib/api";
 import type {
   EmployeeRow,
   EmployeeContractRow,
+  EmployeeDocumentRow,
+  HrOnboardingAccountResult,
   PayrollSlipRow,
   PayrollPeriodRow,
 } from "@/lib/types";
@@ -90,6 +101,14 @@ const DECREE_TYPE_LABELS: Record<string, string> = {
   TERMINATION: "خاتمه خدمت و قطع همکاری",
 };
 
+const DOC_TYPE_LABELS: Record<string, string> = {
+  BIRTH_CERTIFICATE: "شناسنامه",
+  NATIONAL_ID: "کارت ملی",
+  CHEQUE: "سفته ضمانت استخدام",
+  CONTRACT: "قرارداد کار",
+  OTHER: "سایر مدارک",
+};
+
 const TASK_STATUS_LABELS: Record<string, { label: string; color: string }> = {
   PENDING: { label: "در انتظار شروع", color: "bg-amber-500/10 text-amber-700 border-amber-500/30" },
   IN_PROGRESS: { label: "در حال انجام", color: "bg-sky-500/10 text-sky-700 border-sky-500/30" },
@@ -125,7 +144,7 @@ export default function EmployeeProfilePage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = React.useState<"overview" | "decrees" | "payroll" | "tasks">("overview");
+  const [activeTab, setActiveTab] = React.useState<"overview" | "decrees" | "payroll" | "tasks" | "workshop" | "documents">("overview");
   const [copiedIban, setCopiedIban] = React.useState(false);
   const [copiedCode, setCopiedCode] = React.useState(false);
 
@@ -158,6 +177,8 @@ export default function EmployeeProfilePage() {
     queryFn: () => getEmployeeById(id),
     enabled: Boolean(id),
   });
+
+  const workshop = useQuery({ queryKey: ["employee-workshop", id], queryFn: () => getEmployeeWorkshop(id), enabled: activeTab === "workshop" && !!employee?.userId });
 
   // Fetch auxiliary data
   const { data: departments = [] } = useQuery({
@@ -213,44 +234,58 @@ export default function EmployeeProfilePage() {
     },
   });
 
-  // State ساخت حساب کاربری سامانه برای این پرسنل
+  // State ساخت/اتصال حساب کاربری سامانه برای این پرسنل
   const [isCreateUserOpen, setIsCreateUserOpen] = React.useState(false);
+  const [accountMode, setAccountMode] = React.useState<"LINK" | "CREATE">("LINK");
+  const [accountUserId, setAccountUserId] = React.useState("");
   const [userForm, setUserForm] = React.useState({
     username: "",
     password: "",
-    role: "STAFF" as any,
+    role: "STAFF",
+  });
+  const [accountDelivery, setAccountDelivery] = React.useState<HrOnboardingAccountResult | null>(null);
+  const [docPreview, setDocPreview] = React.useState<{ url: string; name: string; isPdf: boolean } | null>(null);
+
+  const capabilities = useQuery({
+    queryKey: ["hr-onboarding-capabilities"],
+    queryFn: getHrOnboardingCapabilities,
   });
 
-  React.useEffect(() => {
-    if (employee) {
-      setUserForm({
-        username: `${employee.personnelCode}`,
-        password: "",
-        role: "STAFF",
-      });
-    }
-  }, [employee]);
+  const freeAccounts = useQuery({
+    queryKey: ["hr-available-accounts"],
+    queryFn: getAvailableEmployeeAccounts,
+    enabled: isCreateUserOpen && accountMode === "LINK",
+  });
+
+  const employeeDocuments = useQuery({
+    queryKey: ["employee-documents", id],
+    queryFn: () => getEmployeeDocuments(id),
+    enabled: !!id && capabilities.data?.canViewDocuments === true,
+  });
 
   const createUserMut = useMutation({
     mutationFn: () =>
-      createUser({
-        fullName: `${employee?.firstName} ${employee?.lastName}`,
-        username: userForm.username.trim(),
-        password: userForm.password.trim(),
-        role: userForm.role,
-        employeeId: employee?.id,
-        isActive: true,
+      manageEmployeeAccount(id, {
+        mode: accountMode,
+        userId: accountMode === "LINK" ? accountUserId : undefined,
+        username: accountMode === "CREATE" ? userForm.username.trim() : undefined,
+        password: accountMode === "CREATE" ? userForm.password : undefined,
+        role: accountMode === "CREATE" ? userForm.role : undefined,
       }),
-    onSuccess: () => {
-      toast({ title: "حساب کاربری سامانه با موفقیت ایجاد و متصل شد" });
+    onSuccess: (res) => {
+      setAccountDelivery(res);
       queryClient.invalidateQueries({ queryKey: ["employee", id] });
       queryClient.invalidateQueries({ queryKey: ["users"] });
-      setIsCreateUserOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["hr-available-accounts"] });
+      toast({
+        title: res.created ? "حساب کاربری ساخته و متصل شد" : "حساب کاربری متصل شد",
+        description: res.created ? "رمز اولیه را از کارت تحویل کپی کنید." : undefined,
+      });
     },
     onError: (err: any) => {
       toast({
-        title: "خطا در ایجاد حساب کاربری",
-        description: err?.message || "مشکلی در ساخت حساب رخ داد.",
+        title: "خطا در ثبت حساب کاربری",
+        description: err?.message || "مشکلی در ساخت/اتصال حساب رخ داد.",
         variant: "destructive",
       });
     },
@@ -368,15 +403,21 @@ export default function EmployeeProfilePage() {
             ویرایش مشخصات
           </Button>
 
-          {!employee.user && (
+          {!employee.user && capabilities.data?.canManageHr && (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setIsCreateUserOpen(true)}
+              onClick={() => {
+                setAccountDelivery(null);
+                setAccountMode("LINK");
+                setAccountUserId("");
+                setUserForm({ username: employee.personnelCode, password: "", role: "STAFF" });
+                setIsCreateUserOpen(true);
+              }}
               className="h-8 text-xs gap-1.5 border-indigo-500 text-indigo-700 hover:bg-indigo-50 font-bold shadow-2xs"
             >
               <KeyRound className="size-3.5" />
-              ساخت حساب کاربری سیستم
+              ساخت یا اتصال حساب کاربری
             </Button>
           )}
 
@@ -629,9 +670,156 @@ export default function EmployeeProfilePage() {
           <Layers className="size-3.5" />
           فعالیت‌های انبار و مأموریت‌ها
         </button>
+        <button className={cn("kardo-pill-tab rounded-lg px-3 py-2 text-sm", activeTab === "workshop" && "bg-primary text-primary-foreground")} onClick={() => setActiveTab("workshop")}>عملکرد کارگاهی</button>
+        {capabilities.data?.canViewDocuments && (
+          <button
+            onClick={() => setActiveTab("documents")}
+            className={cn(
+              "kardo-pill-tab flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all",
+              activeTab === "documents"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+            )}
+          >
+            <FileText className="size-3.5" />
+            مدارک و تضمین‌ها
+            {employeeDocuments.data ? ` (${toFa(employeeDocuments.data.length)})` : ""}
+          </button>
+        )}
       </div>
 
       {/* ═════════════════════════ تب ۱: مشخصات هویتی و بانکی ═════════════════════════ */}
+      {activeTab === "workshop" && <Card className="space-y-4 p-5">
+        <h2 className="font-bold">عملکرد کارگاهی</h2>
+        {!employee.userId ? <Button variant="outline" onClick={() => setIsEditEmployeeOpen(true)}>انتخاب حساب ورود برای مشاهده سوابق</Button> : workshop.isError ? <Button onClick={() => workshop.refetch()}>دریافت سوابق ناموفق بود · تلاش مجدد</Button> : !workshop.data ? <p>در حال دریافت اطلاعات…</p> : <>
+          <p>ایستگاه‌های مسئولیت فعلی · {workshop.data.stations.map(s => s.name).join("، ") || "ایستگاهی تخصیص داده نشده است"}</p>
+          <h3 className="font-semibold">۵۰ تحویل اخیر ثبت‌شده توسط این اپراتور</h3>
+          {!workshop.data.events.length && <p>تحویلی با این حساب ثبت نشده است.</p>}
+          {workshop.data.events.map(e => <article className="rounded-lg border p-3 space-y-2" key={e.id}>
+            <strong>{e.productionOrder.code} · {e.part?.partName || "کل سفارش"}</strong>
+            <p>{new Date(e.createdAt).toLocaleString("fa-IR")} · از {e.fromStationCode} به {e.toStationCode} · {({ACCEPTED:"تأیید",DEFECT_REPORTED:"گزارش عیب",REWORK:"دوباره‌کاری",SCRAPPED:"ضایعات"} as Record<string,string>)[e.status] || e.status}</p>
+            {e.defectReason && <p>{e.defectReason}</p>}{e.defectNotes && <p>{e.defectNotes}</p>}
+            {e.photoUrl && <details><summary>تصویر ثبت‌شده</summary><img loading="lazy" className="max-h-80" src={e.photoUrl} alt="تصویر کنترل کیفیت قطعه" /></details>}
+          </article>)}
+        </>}
+      </Card>}
+      {activeTab === "documents" && (
+        <Card className="space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-bold">
+                <FileText className="size-4 text-primary" />
+                مدارک و تضمین‌های پرونده
+              </h2>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                فایل‌ها خصوصی‌اند و فقط با مجوز کارگزینی از همین پرونده خوانده می‌شوند.
+              </p>
+            </div>
+            <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs" onClick={() => setIsEditEmployeeOpen(true)}>
+              <Pencil className="size-3.5" />
+              مدیریت مدارک
+            </Button>
+          </div>
+
+          {employeeDocuments.isLoading && (
+            <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> در حال دریافت مدارک…
+            </div>
+          )}
+
+          {employeeDocuments.isError && (
+            <div className="flex flex-col items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/5 py-8 text-xs text-destructive">
+              دریافت مدارک ناموفق بود.
+              <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => employeeDocuments.refetch()}>
+                <RefreshCw className="size-3.5" /> تلاش مجدد
+              </Button>
+            </div>
+          )}
+
+          {employeeDocuments.data?.length === 0 && (
+            <div className="rounded-xl border border-dashed p-8 text-center text-xs text-muted-foreground">
+              هنوز مدرکی برای این پرونده ثبت نشده است. از دکمهٔ «مدیریت مدارک» می‌توانید شناسنامه، کارت ملی، سفته یا سایر مدارک را اضافه کنید.
+            </div>
+          )}
+
+          {employeeDocuments.data?.map((doc) => (
+            <div key={doc.id} className="rounded-xl border border-border/70 bg-card p-3.5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold">{doc.title}</div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {DOC_TYPE_LABELS[doc.type] ?? doc.type} · {toFa(doc.pages.length)} صفحه
+                    {doc.chequeNumber ? ` · شماره ${toFa(doc.chequeNumber)}` : ""}
+                  </div>
+                </div>
+                {doc.type === "CHEQUE" && (
+                  <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-700">
+                    ضمانت استخدام — بدون ایجاد بدهی
+                  </Badge>
+                )}
+              </div>
+              {doc.notes && <p className="mb-2 text-[10px] text-muted-foreground">{doc.notes}</p>}
+              {doc.pages.length ? (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                  {doc.pages.map((page) => (
+                    <div key={page.id} className="overflow-hidden rounded-lg border bg-background">
+                      <div className="h-28 w-full">
+                        <HrDocThumb page={page} alt={`${doc.title} صفحه ${page.pageNumber}`} />
+                      </div>
+                      <div className="flex items-center justify-between px-1.5 py-1">
+                        <span className="text-[9px] text-muted-foreground">
+                          صفحه {toFa(page.pageNumber)}
+                          {page.side === "FRONT" ? " · رو" : page.side === "BACK" ? " · پشت" : ""}
+                        </span>
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            className="rounded p-1 text-muted-foreground hover:bg-muted"
+                            title="بزرگ‌نمایی"
+                            onClick={async () => {
+                              try {
+                                const url = await getHrDocumentBlobUrl(page.id, "full");
+                                setDocPreview({
+                                  url,
+                                  name: `${doc.title} — صفحه ${page.pageNumber}`,
+                                  isPdf: (page.asset?.mimeType ?? "").includes("pdf"),
+                                });
+                              } catch (e: any) {
+                                toast({ title: "نمایش فایل ناموفق بود", description: e?.message, variant: "destructive" });
+                              }
+                            }}
+                          >
+                            <Eye className="size-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded p-1 text-muted-foreground hover:bg-muted"
+                            title="دانلود"
+                            onClick={() =>
+                              downloadHrDocumentPage(
+                                page.id,
+                                page.asset?.fileName || `${doc.title}-${page.pageNumber}`,
+                              ).catch((e: any) =>
+                                toast({ title: "دانلود ناموفق بود", description: e?.message, variant: "destructive" }),
+                              )
+                            }
+                          >
+                            <Download className="size-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-lg border border-dashed p-3 text-center text-[10px] text-muted-foreground">
+                  این مدرک هنوز صفحه‌ای ندارد.
+                </div>
+              )}
+            </div>
+          ))}
+        </Card>
+      )}
       {activeTab === "overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {/* کارت ۱: مشخصات سجلی و هویتی */}
@@ -1523,81 +1711,287 @@ export default function EmployeeProfilePage() {
         </DialogContent>
       </Dialog>
 
-      {/* دیالوگ ایجاد حساب کاربری برای پرسنل */}
-      <Dialog open={isCreateUserOpen} onOpenChange={setIsCreateUserOpen}>
-        <DialogContent>
+      {/* دیالوگ ساخت/اتصال حساب کاربری برای پرسنل */}
+      <Dialog
+        open={isCreateUserOpen}
+        onOpenChange={(next) => {
+          setIsCreateUserOpen(next);
+          if (!next) setAccountDelivery(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <KeyRound className="size-4 text-primary" />
-              ایجاد حساب کاربری سامانه
+              دسترسی اپ برای این پرونده
             </DialogTitle>
             <DialogDescription>
-              ایجاد شناسه ورود و کلمه عبور برای «{employee.firstName} {employee.lastName}» (کد: {employee.personnelCode})
+              «{employee.firstName} {employee.lastName}» (کد: {employee.personnelCode}) — هر حساب فقط به یک پرونده متصل می‌شود.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-3 py-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="create-username">نام کاربری سامانه *</Label>
-              <Input
-                id="create-username"
-                value={userForm.username}
-                onChange={(e) => setUserForm((f) => ({ ...f, username: e.target.value }))}
-                placeholder="مثلاً 1001 یا ali.r"
-                className="font-mono text-left"
-                dir="ltr"
-              />
+
+          {accountDelivery ? (
+            <div className="flex flex-col gap-3 py-2">
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs font-bold text-emerald-800">
+                <CheckCircle2 className="size-4" />
+                {accountDelivery.created ? "حساب ساخته و به پرونده متصل شد" : "حساب موجود به پرونده متصل شد"}
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-lg border bg-background p-2.5">
+                <div className="min-w-0">
+                  <div className="text-[10px] text-muted-foreground">نام کاربری</div>
+                  <div className="truncate font-mono text-xs font-bold" dir="ltr">
+                    {accountDelivery.username}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="size-7"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(accountDelivery.username ?? "");
+                    toast({ title: "نام کاربری کپی شد" });
+                  }}
+                >
+                  <Copy className="size-3.5" />
+                </Button>
+              </div>
+              {accountDelivery.initialPassword ? (
+                <>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border-2 border-primary/40 bg-primary/5 p-2.5">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-muted-foreground">رمز اولیه (فقط یک‌بار نمایش)</div>
+                      <div className="truncate font-mono text-xs font-bold" dir="ltr">
+                        {accountDelivery.initialPassword}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      className="size-7"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(accountDelivery.initialPassword ?? "");
+                        toast({ title: "رمز اولیه کپی شد" });
+                      }}
+                    >
+                      <Copy className="size-3.5" />
+                    </Button>
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-muted-foreground">
+                    این رمز پس از بستن کارت قابل بازیابی نیست. ورود از همان مسیر اپ اندروید انجام می‌شود و تغییر اجباری رمز در اولین ورود فعال نیست.
+                  </p>
+                </>
+              ) : (
+                <p className="text-[10px] text-muted-foreground">رمز حساب موجود قابل نمایش یا بازیابی نیست.</p>
+              )}
             </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="create-password">کلمه عبور ورود *</Label>
-              <Input
-                id="create-password"
-                type="password"
-                value={userForm.password}
-                onChange={(e) => setUserForm((f) => ({ ...f, password: e.target.value }))}
-                placeholder="حداقل ۶ کاراکتر"
-                dir="ltr"
-              />
+          ) : (
+            <div className="flex flex-col gap-3 py-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setAccountMode("LINK")}
+                  className={cn(
+                    "rounded-xl border p-3 text-start text-xs",
+                    accountMode === "LINK" ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "bg-card hover:bg-muted/50",
+                  )}
+                >
+                  <div className="mb-1 flex items-center gap-1.5 font-bold">
+                    <Users className="size-4" /> اتصال حساب موجود
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">یک حساب آزاد بدون پرونده را وصل کنید</div>
+                </button>
+                <button
+                  type="button"
+                  disabled={!capabilities.data?.canCreateAccount}
+                  onClick={() => setAccountMode("CREATE")}
+                  className={cn(
+                    "rounded-xl border p-3 text-start text-xs",
+                    accountMode === "CREATE" ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "bg-card hover:bg-muted/50",
+                    !capabilities.data?.canCreateAccount && "cursor-not-allowed opacity-50",
+                  )}
+                >
+                  <div className="mb-1 flex items-center gap-1.5 font-bold">
+                    <KeyRound className="size-4" /> ساخت حساب جدید
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {capabilities.data?.canCreateAccount ? "نام کاربری و رمز اولیه تعیین می‌شود" : "فقط مدیر کل سیستم مجاز است"}
+                  </div>
+                </button>
+              </div>
+
+              {accountMode === "LINK" && (
+                <div className="flex flex-col gap-1.5">
+                  <Label>حساب آزاد</Label>
+                  <Select value={accountUserId} onValueChange={setAccountUserId}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue placeholder="انتخاب حساب…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {freeAccounts.data?.map((u) => (
+                        <SelectItem key={u.id} value={u.id}>
+                          {u.fullName ? `${u.fullName} · ` : ""}@{u.username}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {freeAccounts.data?.length === 0 && (
+                    <p className="text-[10px] text-muted-foreground">حساب آزادی وجود ندارد.</p>
+                  )}
+                </div>
+              )}
+
+              {accountMode === "CREATE" && (
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="create-username">نام کاربری *</Label>
+                    <Input
+                      id="create-username"
+                      value={userForm.username}
+                      onChange={(e) => setUserForm((f) => ({ ...f, username: e.target.value }))}
+                      placeholder="ali.r"
+                      className="font-mono text-left"
+                      dir="ltr"
+                      disabled={!capabilities.data?.canCreateAccount}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="create-password">رمز اولیه (حداقل ۸ کاراکتر) *</Label>
+                    <Input
+                      id="create-password"
+                      type="password"
+                      value={userForm.password}
+                      onChange={(e) => setUserForm((f) => ({ ...f, password: e.target.value }))}
+                      dir="ltr"
+                      disabled={!capabilities.data?.canCreateAccount}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label>نقش سازمانی</Label>
+                    <Select
+                      value={userForm.role}
+                      onValueChange={(val) => setUserForm((f) => ({ ...f, role: val }))}
+                      disabled={!capabilities.data?.canCreateAccount}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder="انتخاب نقش" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(capabilities.data?.allowedRoles?.length
+                          ? capabilities.data.allowedRoles
+                          : ["STAFF"]
+                        ).map((r) => (
+                          <SelectItem key={r} value={r}>
+                            {ROLE_LABELS[r] ?? r}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </>
+              )}
+
+              <p className="mt-1 rounded-lg bg-muted/40 p-2.5 text-[10px] leading-relaxed text-muted-foreground">
+                <Lock className="mb-0.5 inline size-3" /> گزینه‌ها بر اساس مجوز سرور نمایش داده می‌شوند. رمز اولیه فقط یک‌بار پس از ثبت موفق نمایش داده می‌شود.
+              </p>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>نقش سازمانی *</Label>
-              <Select
-                value={userForm.role}
-                onValueChange={(val: any) => setUserForm((f) => ({ ...f, role: val }))}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="انتخاب نقش" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="STAFF">کارمند / اپراتور (STAFF)</SelectItem>
-                  <SelectItem value="SALES">فروشنده / صندوق‌دار (SALES)</SelectItem>
-                  <SelectItem value="MANAGER">مدیر داخلی / سرپرست (MANAGER)</SelectItem>
-                  <SelectItem value="ADMIN">مدیر ارشد سیستم (ADMIN)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <p className="text-[11px] text-muted-foreground bg-muted/40 p-2.5 rounded-lg mt-1 leading-relaxed">
-              💡 با ساخت این حساب، کاربر می‌تواند با نام کاربری و رمز خود وارد سیستم شده و در پروفایل خود احکام کارگزینی، فیش‌های حقوقی و وظایف محوله را مشاهده نماید.
-            </p>
-          </div>
+          )}
+
           <DialogFooter>
             <Button
               variant="outline"
               size="sm"
               onClick={() => setIsCreateUserOpen(false)}
             >
-              انصراف
+              {accountDelivery ? "بستن" : "انصراف"}
             </Button>
-            <Button
-              size="sm"
-              disabled={createUserMut.isPending || !userForm.username.trim() || userForm.password.trim().length < 6}
-              onClick={() => createUserMut.mutate()}
-              className="bg-primary text-primary-foreground font-bold gap-1.5"
-            >
-              {createUserMut.isPending ? "در حال ایجاد..." : "ساخت و اتصال حساب"}
-            </Button>
+            {!accountDelivery && (
+              <Button
+                size="sm"
+                disabled={
+                  createUserMut.isPending ||
+                  (accountMode === "LINK" && !accountUserId) ||
+                  (accountMode === "CREATE" &&
+                    (!capabilities.data?.canCreateAccount ||
+                      !userForm.username.trim() ||
+                      userForm.password.length < 8))
+                }
+                onClick={() => createUserMut.mutate()}
+                className="bg-primary text-primary-foreground font-bold gap-1.5"
+              >
+                {createUserMut.isPending && <Loader2 className="size-3.5 animate-spin" />}
+                {createUserMut.isPending ? "در حال ثبت..." : accountMode === "LINK" ? "اتصال حساب" : "ساخت و اتصال حساب"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* پیش‌نمایش مدرک ذخیره‌شده */}
+      {docPreview && (
+        <div className="fixed inset-0 z-[80] flex flex-col bg-black/80 p-3 sm:p-6" role="dialog" aria-modal="true">
+          <div className="mb-2 flex items-center justify-between text-white">
+            <span className="truncate text-xs font-bold">{docPreview.name}</span>
+            <button
+              type="button"
+              className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20"
+              onClick={() => setDocPreview(null)}
+            >
+              <XCircle className="size-4" />
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-xl bg-black/40">
+            {docPreview.isPdf ? (
+              <iframe src={docPreview.url} title={docPreview.name} className="h-full w-full rounded-xl bg-white" />
+            ) : (
+              <img src={docPreview.url} alt={docPreview.name} className="max-h-full max-w-full object-contain" />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+/** تامب‌نیل مدرک خصوصی — با توکن و blob، بدون قرار دادن مسیر فایل در DOM. */
+function HrDocThumb({ page, alt }: { page: EmployeeDocumentRow["pages"][number]; alt: string }) {
+  const [url, setUrl] = React.useState("");
+  const [failed, setFailed] = React.useState(false);
+  const isPdf = (page.asset?.mimeType ?? "").includes("pdf");
+
+  React.useEffect(() => {
+    let alive = true;
+    if (isPdf) return;
+    getHrDocumentBlobUrl(page.id, "thumb")
+      .then((u) => alive && setUrl(u))
+      .catch(() => alive && setFailed(true));
+    return () => {
+      alive = false;
+    };
+  }, [page.id, isPdf]);
+
+  if (isPdf) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-muted/50 text-muted-foreground">
+        <FileText className="size-6" />
+        <span className="text-[10px] font-bold">PDF</span>
+      </div>
+    );
+  }
+  if (failed) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-muted/40 text-[10px] text-muted-foreground">
+        پیش‌نمایش ندارد
+      </div>
+    );
+  }
+  if (!url) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-muted/40">
+        <Loader2 className="size-4 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  return <img src={url} alt={alt} className="h-full w-full object-cover" />;
 }

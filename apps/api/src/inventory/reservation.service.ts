@@ -57,7 +57,7 @@ export class ReservationService {
       if (qty > 0) out.set(productId, (out.get(productId) ?? 0) + qty);
     };
 
-    const [pickItems, quotationLines, onlineLines] = await Promise.all([
+    const [pickItems, quotationLines, onlineLines, workshopIssues] = await Promise.all([
       // ۱ — کارِ برداشتِ باز
       this.prisma.workTaskItem.groupBy({
         by: ['productId'],
@@ -104,11 +104,31 @@ export class ReservationService {
         },
         _sum: { quantity: true },
       }),
+
+      // ۴ — مانده برنامه‌ریزی‌شده مواد سفارش‌های فعال کارگاه چوب (ورق‌های رزرو شده)
+      this.prisma.productionMaterialIssue.findMany({
+        where: {
+          materialId: { in: ids },
+          isReturned: false,
+          productionOrder: {
+            status: { in: ['PLANNED', 'IN_PROGRESS', 'QUALITY_CHECK'] },
+          },
+        },
+        select: {
+          materialId: true,
+          plannedQuantity: true,
+          issuedQuantity: true,
+        },
+      }),
     ]);
 
     for (const r of pickItems) add(r.productId, r._sum.quantity ?? 0);
     for (const r of quotationLines) add(r.productId, r._sum.quantity ?? 0);
     for (const r of onlineLines) add(r.productId, r._sum.quantity ?? 0);
+    for (const w of workshopIssues) {
+      const remaining = Math.max(0, w.plannedQuantity - w.issuedQuantity);
+      add(w.materialId, remaining);
+    }
 
     return out;
   }
@@ -122,7 +142,7 @@ export class ReservationService {
   async explain(productId: string) {
     const now = new Date();
 
-    const [tasks, quotations, orders] = await Promise.all([
+    const [tasks, quotations, orders, workshopOrders] = await Promise.all([
       this.prisma.workTaskItem.findMany({
         where: {
           productId,
@@ -183,6 +203,30 @@ export class ReservationService {
           order: { select: { id: true, number: true } },
         },
       }),
+
+      // ۴ — سفارش‌های فعال کارگاه چوب
+      this.prisma.productionMaterialIssue.findMany({
+        where: {
+          materialId: productId,
+          isReturned: false,
+          productionOrder: {
+            status: { in: ['PLANNED', 'IN_PROGRESS', 'QUALITY_CHECK'] },
+          },
+        },
+        select: {
+          plannedQuantity: true,
+          issuedQuantity: true,
+          productionOrder: {
+            select: {
+              id: true,
+              code: true,
+              customerName: true,
+              projectTitle: true,
+              status: true,
+            },
+          },
+        },
+      }),
     ]);
 
     return {
@@ -207,6 +251,16 @@ export class ReservationService {
         number: o.order.number,
         quantity: o.quantity,
       })),
+      workshopOrders: (workshopOrders || [])
+        .filter((w) => w.plannedQuantity > w.issuedQuantity)
+        .map((w) => ({
+          orderId: w.productionOrder.id,
+          code: w.productionOrder.code,
+          customerName: w.productionOrder.customerName,
+          projectTitle: w.productionOrder.projectTitle,
+          status: w.productionOrder.status,
+          reservedQuantity: w.plannedQuantity - w.issuedQuantity,
+        })),
     };
   }
 }

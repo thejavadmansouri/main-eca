@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { DirectionProvider } from "@radix-ui/react-direction";
 import { useLiveEvents } from "@/lib/use-live-events";
 import { setCurrencyConfig } from "@/lib/currency";
 import { getShopSettings } from "@/lib/api";
@@ -37,8 +38,8 @@ function CurrencyBridge({ onConversionActive }: { onConversionActive: () => void
     if (!settings.data || applied.current) return;
     applied.current = true;
 
-    const stored = settings.data.storedUnit ?? "RIAL";
-    const panel = settings.data.panelUnit ?? "RIAL";
+    const stored = settings.data.storedUnit ?? "TOMAN";
+    const panel = settings.data.panelUnit ?? "TOMAN";
     setCurrencyConfig({ stored, panel });
 
     /*
@@ -81,9 +82,11 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={client}>
-      <LiveEventsBridge />
-      <CurrencyBridge onConversionActive={bumpEpoch} />
-      <React.Fragment key={currencyEpoch}>{children}</React.Fragment>
+      <DirectionProvider dir="rtl">
+        <LiveEventsBridge />
+        <CurrencyBridge onConversionActive={bumpEpoch} />
+        <React.Fragment key={currencyEpoch}>{children}</React.Fragment>
+      </DirectionProvider>
     </QueryClientProvider>
   );
 }

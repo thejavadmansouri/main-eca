@@ -29,6 +29,7 @@ import type { Product, PurchaseImportRow } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -289,11 +290,10 @@ export default function PurchaseImportPage() {
             onChange={(e) => setSupplierRef(e.target.value)}
           />
         </Field>
-        <Field label="تاریخ فاکتور">
-          <Input
-            type="date"
+        <Field label="تاریخ فاکتور (شمسی)">
+          <JalaliDateInput
             value={invoiceDate}
-            onChange={(e) => setInvoiceDate(e.target.value)}
+            onChange={(val) => setInvoiceDate(val || "")}
           />
         </Field>
         <div className="flex items-end pb-1">

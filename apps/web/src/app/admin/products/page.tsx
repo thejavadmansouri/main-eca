@@ -17,6 +17,7 @@ import {
   Printer,
   BadgeDollarSign,
   Globe,
+  FolderTree,
 } from "lucide-react";
 
 import {
@@ -26,6 +27,7 @@ import {
   deleteProduct,
   assetUrl,
   bulkSetOnline,
+  getCategories,
 } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
@@ -33,6 +35,7 @@ import { useToast } from "@/hooks/use-toast";
 import { formatPrice, toFa } from "@/lib/format";
 
 import { PageHeader } from "@/components/page-header";
+import { TableExportMenu } from "@/components/table-export-menu";
 import { LoadingState, EmptyState, ErrorState } from "@/components/states";
 import {
   ActiveFilters,
@@ -45,6 +48,7 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { LabelPrintDialog } from "@/components/labels/label-print-dialog";
 import { ProductFormDialog } from "./_components/product-form-dialog";
+import { CategoryManagerDialog } from "./_components/category-manager-dialog";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -139,12 +143,22 @@ export default function ProductsListPage() {
   const [activeFilter, setActiveFilter] = React.useState<
     "all" | "active" | "inactive"
   >("all");
+  const [categoryFilter, setCategoryFilter] = React.useState<string>("all");
+  const [categoryManagerOpen, setCategoryManagerOpen] = React.useState(false);
+
+  // دسته‌بندی‌های محصولات
+  const categoriesQ = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => getCategories(),
+  });
+  const categories = categoriesQ.data ?? [];
 
   const products = React.useMemo(() => {
     let list = Array.isArray(rawProducts) ? [...rawProducts] : [];
 
     if (activeFilter === "active") list = list.filter((p) => p.isActive);
     if (activeFilter === "inactive") list = list.filter((p) => !p.isActive);
+    if (categoryFilter !== "all") list = list.filter((p) => p.categoryId === categoryFilter);
     
     list.sort((a, b) => {
       switch (sortKey) {
@@ -321,8 +335,8 @@ export default function ProductsListPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="محصولات"
-        description="مدیریت کاتالوگ قطعات و لوازم یدکی"
+        title="محصولات و کالاها"
+        description="کاتالوگ کالاهای استاندارد، مواد اولیه، یراق‌آلات و اقلام مصرفی"
         icon={Package}
       />
 
@@ -331,8 +345,6 @@ export default function ProductsListPage() {
         <ListToolbar
           actions={
             <>
-              {/* قیمت‌گذاری گروهی از منو برداشته شد: ویرایشِ انبوهِ قیمت یک
-                  «کار» است روی همین فهرست، نه یک «جا» که به آن می‌روی. */}
               {canCreate ? (
                 <Button asChild variant="outline" size="sm">
                   <Link href="/admin/pricing">
@@ -342,24 +354,45 @@ export default function ProductsListPage() {
                 </Button>
               ) : null}
               {canCreate ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCategoryManagerOpen(true)}
+                  className="gap-1.5 font-bold text-xs border-primary/30 hover:bg-primary/5 text-primary"
+                >
+                  <FolderTree className="h-4 w-4" />
+                  دسته‌بندی‌های کالا
+                </Button>
+              ) : null}
+              {canCreate ? (
                 <Button size="sm" onClick={openCreate}>
                   <Plus className="h-4 w-4" />
                   محصول جدید
                 </Button>
               ) : null}
-              <ListMoreMenu>
-                <DropdownMenuItem
-                  onSelect={() => exportM.mutate()}
-                  disabled={exportM.isPending}
-                >
-                  {exportM.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  خروجی CSV
-                </DropdownMenuItem>
-              </ListMoreMenu>
+
+              <TableExportMenu
+                filename="کاتالوگ_کالاهای_کاردو"
+                title="فهرست کاتالوگ محصولات و کالاها"
+                columns={[
+                  { header: "نام کالا", key: "name" },
+                  { header: "SKU", key: "sku" },
+                  { header: "کد فنی", key: "partNumber" },
+                  { header: "دسته‌بندی", key: "category" },
+                  { header: "برند", key: "brand" },
+                  { header: "قیمت فروش (تومان)", key: "price" },
+                  { header: "وضعیت", key: "status" },
+                ]}
+                data={products.map((p) => ({
+                  name: p.name,
+                  sku: p.sku,
+                  partNumber: p.partNumber || "—",
+                  category: p.category?.name || "—",
+                  brand: p.brand?.name || "—",
+                  price: p.salePrice,
+                  status: p.isActive ? "فعال" : "غیرفعال",
+                }))}
+              />
             </>
           }
         >
@@ -368,7 +401,7 @@ export default function ProductsListPage() {
             <Input
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="جستجو بر اساس نام، SKU، بارکد یا شماره فنی..."
+              placeholder="جستجو بر اساس نام کالا، کد SKU، بارکد یا مشخصات..."
               className="ps-9 pe-9"
             />
             {searchInput ? (
@@ -389,13 +422,30 @@ export default function ProductsListPage() {
               setActiveFilter(v as "all" | "active" | "inactive")
             }
           >
-            <SelectTrigger className="w-[150px]" size="sm">
+            <SelectTrigger className="w-[140px]" size="sm">
               <SelectValue placeholder="وضعیت" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">همه</SelectItem>
+              <SelectItem value="all">همه وضعیت‌ها</SelectItem>
               <SelectItem value="active">فقط فعال</SelectItem>
               <SelectItem value="inactive">فقط غیرفعال</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select
+            dir="rtl"
+            value={categoryFilter}
+            onValueChange={(v) => setCategoryFilter(v)}
+          >
+            <SelectTrigger className="w-[150px]" size="sm">
+              <SelectValue placeholder="دسته‌بندی" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">همه دسته‌ها</SelectItem>
+              {categories.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  {c.name}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           <Select
@@ -525,15 +575,11 @@ export default function ProductsListPage() {
                       aria-label="انتخاب همه"
                     />
                   </TableHead>
-                  <TableHead className="w-12 text-center">#</TableHead>
-                  <TableHead>نام محصول</TableHead>
-                  <TableHead>SKU</TableHead>
-                  <TableHead>شماره فنی</TableHead>
-                  <TableHead>برند</TableHead>
-                  <TableHead>مدل خودرو</TableHead>
-                  <TableHead className="text-end tabular-nums">قیمت فروش</TableHead>
-                  <TableHead className="text-center">وضعیت</TableHead>
-                  <TableHead className="text-center">عملیات</TableHead>
+                  <TableHead>محصول و دسته‌بندی</TableHead>
+                  <TableHead className="w-36">شناسه فنی و SKU</TableHead>
+                  <TableHead className="w-40 text-end">قیمت فروش (تومان)</TableHead>
+                  <TableHead className="w-28 text-center">وضعیت</TableHead>
+                  <TableHead className="w-24 text-center">عملیات</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -541,6 +587,7 @@ export default function ProductsListPage() {
                   <TableRow
                     key={p.id}
                     data-state={selectedIds.has(p.id) ? "selected" : undefined}
+                    className="hover:bg-muted/20"
                   >
                     <TableCell className="text-center">
                       <Checkbox
@@ -551,85 +598,86 @@ export default function ProductsListPage() {
                         aria-label={`انتخاب ${p.name}`}
                       />
                     </TableCell>
-                    <TableCell>
-                      <Link
-                        href={`/admin/products/${encodeURIComponent(p.id)}`}
-                        className="block"
-                      >
-                        {p.image ? (
-                          <img
-                            src={assetUrl(p.image)}
-                            alt={p.name}
-                            className="h-10 w-10 rounded-full border object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-10 w-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
-                            <Package className="h-5 w-5" />
+                    <TableCell className="min-w-[220px]">
+                      <div className="flex items-center gap-3">
+                        <Link
+                          href={`/admin/products/${encodeURIComponent(p.id)}`}
+                          className="shrink-0 block"
+                        >
+                          {p.image ? (
+                            <img
+                              src={assetUrl(p.image)}
+                              alt={p.name}
+                              className="h-10 w-10 rounded-lg border object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-10 w-10 items-center justify-center rounded-lg border bg-muted text-muted-foreground">
+                              <Package className="h-5 w-5" />
+                            </div>
+                          )}
+                        </Link>
+                        <div>
+                          <Link
+                            href={`/admin/products/${encodeURIComponent(p.id)}`}
+                            className="text-sm font-bold text-foreground hover:text-primary hover:underline line-clamp-1"
+                          >
+                            {p.name}
+                          </Link>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            {p.category?.name && (
+                              <Badge variant="outline" className="text-[10px] bg-primary/5 text-primary border-primary/20">
+                                {p.category.name}
+                              </Badge>
+                            )}
+                            {p.brand?.name && (
+                              <span className="text-[11px] text-muted-foreground">• {p.brand.name}</span>
+                            )}
                           </div>
-                        )}
-                      </Link>
-                    </TableCell>
-                    <TableCell className="min-w-[200px] whitespace-normal">
-                      <Link
-                        href={`/admin/products/${encodeURIComponent(p.id)}`}
-                        className="text-[15px] font-semibold hover:text-accent hover:underline"
-                      >
-                        {p.name}
-                      </Link>
-                      {p.description ? (
-                        <p className="line-clamp-1 max-w-xs text-xs text-muted-foreground">
-                          {p.description}
-                        </p>
-                      ) : null}
+                        </div>
+                      </div>
                     </TableCell>
                     <TableCell>
-                      <code className="rounded bg-muted px-1.5 py-0.5 text-xs">
+                      <div dir="ltr" className="font-mono text-xs font-bold text-foreground bg-muted/60 px-1.5 py-0.5 rounded w-fit">
                         {p.sku}
-                      </code>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {p.partNumber ?? "—"}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {p.brand?.name ?? "—"}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {p.vehicleModel?.name ?? "—"}
+                      </div>
+                      {p.partNumber && (
+                        <div dir="ltr" className="font-mono text-[11px] text-muted-foreground mt-0.5">
+                          {p.partNumber}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-end tabular-nums">
                       <span
                         dir="ltr"
-                        className="inline-block text-xl font-bold tabular-nums tracking-tight"
+                        className="inline-block font-mono text-sm font-bold tabular-nums tracking-tight text-foreground"
                       >
                         {formatPrice(p.salePrice)}
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
-                      {p.isActive ? (
-                        <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-400">
-                          فعال
-                        </Badge>
-                      ) : (
-                        <Badge
-                          variant="secondary"
-                          className="bg-muted text-muted-foreground hover:bg-muted"
-                        >
-                          غیرفعال
-                        </Badge>
-                      )}
-                      {/*
-                        «روی سایت» عمداً badge جدا است نه جایگزینِ وضعیت:
-                        این دو مستقل‌اند و کالا می‌تواند فعال باشد ولی آنلاین نه.
-                      */}
-                      {p.showOnline ? (
-                        <Badge
-                          variant="secondary"
-                          className="ms-1 gap-1 bg-sky-100 text-sky-700 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-400"
-                        >
-                          <Globe className="h-3 w-3" />
-                          سایت
-                        </Badge>
-                      ) : null}
+                      <div className="flex items-center justify-center gap-1">
+                        {p.isActive ? (
+                          <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-400 text-[10px]">
+                            فعال
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="secondary"
+                            className="bg-muted text-muted-foreground text-[10px]"
+                          >
+                            غیرفعال
+                          </Badge>
+                        )}
+                        {p.showOnline ? (
+                          <Badge
+                            variant="secondary"
+                            className="gap-0.5 bg-sky-100 text-sky-700 text-[10px] dark:bg-sky-500/15 dark:text-sky-400"
+                          >
+                            <Globe className="size-2.5" />
+                            سایت
+                          </Badge>
+                        ) : null}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-center gap-1">
@@ -637,24 +685,24 @@ export default function ProductsListPage() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-9 w-9"
+                            className="size-7 text-muted-foreground hover:text-foreground"
                             onClick={() => openEdit(p)}
                             aria-label="ویرایش"
                             title="ویرایش"
                           >
-                            <Pencil className="h-5 w-5" />
+                            <Pencil className="size-3.5" />
                           </Button>
                         ) : null}
                         {canDelete ? (
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-9 w-9 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            className="size-7 text-destructive hover:bg-destructive/10 hover:text-destructive"
                             onClick={() => setDeleteTarget(p)}
                             aria-label="حذف"
                             title="حذف"
                           >
-                            <Trash2 className="h-5 w-5" />
+                            <Trash2 className="size-3.5" />
                           </Button>
                         ) : null}
                       </div>
@@ -729,6 +777,12 @@ export default function ProductsListPage() {
         onOpenChange={setPrintOpen}
         mode="product"
         ids={printIds}
+      />
+
+      {/* دیالوگ مدیریت دسته‌بندی‌های کالا */}
+      <CategoryManagerDialog
+        open={categoryManagerOpen}
+        onOpenChange={setCategoryManagerOpen}
       />
     </div>
   );

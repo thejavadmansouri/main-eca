@@ -1,5 +1,7 @@
 "use client";
 
+import { bomItemsErrorAction } from "@/components/wood/bom-items-error-action";
+
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -32,21 +34,26 @@ import {
   Wallet,
   Wrench,
   X,
+  ArrowRight,
 } from "lucide-react";
 
 import {
   getProjectContract,
   createOrUpdateProjectContract,
   recordProjectPayment,
+  getTreasuryAccounts,
+  authorizeProductionRelease,
 } from "@/lib/api";
 import type { ProjectContractRow, ProjectMilestoneRow, ProjectPaymentRow } from "@/lib/types";
 import { faDate, money, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -56,6 +63,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 
 interface ProjectContractModalProps {
   orderId: string | null;
@@ -93,6 +101,36 @@ export function ProjectContractModal({
   );
   const [chequeBank, setChequeBank] = React.useState<string>("بانک ملی");
   const [paymentNotes, setPaymentNotes] = React.useState<string>("");
+  const [targetAccountId, setTargetAccountId] = React.useState<string>("");
+
+  // آزادسازی اعتباری خط تولید با مجوز مدیر
+  const [isAuthorizeReleaseOpen, setIsAuthorizeReleaseOpen] = React.useState<boolean>(false);
+  const [releaseAuthorizedBy, setReleaseAuthorizedBy] = React.useState<string>("مهندس کامران شایسته (مدیر کارگاه)");
+  const [releaseReason, setReleaseReason] = React.useState<string>("مجوز اعتباری خط تولید با تعهد پرداخت کارفرما");
+
+  const { data: treasuryAccounts = [] } = useQuery({
+    queryKey: ["treasury-accounts"],
+    queryFn: getTreasuryAccounts,
+    enabled: open,
+  });
+
+  const authorizeReleaseMutation = useMutation({
+    mutationFn: () => {
+      if (!orderId) throw new Error("شناسه سفارش نامعتبر است.");
+      return authorizeProductionRelease(orderId, { authorizedBy: releaseAuthorizedBy, reason: releaseReason });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["project-contract", orderId] });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["project-contracts"] });
+      setIsAuthorizeReleaseOpen(false);
+      toast({ title: "آزادسازی اعتباری انجام شد", description: "سفارش با مجوز مدیر وارد صف ایستگاه‌ها گردید." });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا در آزادسازی اعتباری", action: bomItemsErrorAction(err), description: err.message, variant: "destructive" });
+    },
+  });
 
   const { data: contract, isLoading, refetch } = useQuery({
     queryKey: ["project-contract", orderId],
@@ -143,27 +181,54 @@ export function ProjectContractModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <div className="flex items-center justify-between border-b pb-2">
-            <div className="flex items-center gap-2">
-              <FileCheck2 className="size-5 text-emerald-600" />
-              <div>
-                <DialogTitle className="text-sm font-bold">
-                  قرارداد مالی و تسویه مرحله‌ای پروژه (Milestone Billing)
-                </DialogTitle>
-                <DialogDescription className="text-xs mt-0.5">
-                  ارتباط مستقیم پیشرفت فیزیکی کارگاه چوب با دریافت اقساط مشتری (B2B/B2C)
-                </DialogDescription>
+      <DialogContent className="w-[96vw] max-w-none sm:max-w-7xl max-h-[94dvh] overflow-y-auto p-4 sm:p-8 space-y-6 dir-rtl border border-border shadow-2xl">
+        <DialogHeader className="border-b border-border pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت به کارگاه
+              </Button>
+              <div className="h-6 w-px bg-border hidden sm:block" />
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 rounded-xl bg-emerald-600/10 text-emerald-600 flex items-center justify-center">
+                  <FileCheck2 className="size-5" />
+                </div>
+                <div>
+                  <DialogTitle className="text-base font-bold text-foreground">
+                    قرارداد مالی و تسویه مرحله‌ای پروژه (Milestone Billing)
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                    ارتباط مستقیم پیشرفت فیزیکی کارگاه چوب با دریافت اقساط مشتری (B2B/B2C)
+                  </DialogDescription>
+                </div>
               </div>
             </div>
 
-            {contract && (
-              <div className="text-left font-mono">
-                <span className="text-[10px] text-muted-foreground block">شماره قرارداد</span>
-                <span className="font-bold text-xs text-primary">{contract.contractNumber}</span>
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAuthorizeReleaseOpen(true)}
+                className="gap-1.5 text-xs font-bold border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 shadow-2xs"
+                title="آزادسازی تولید بدون الزام به تسویه کامل بیعانه با ثبت مسئولیت مدیر"
+              >
+                <ShieldCheck className="size-3.5 text-amber-600" />
+                مجوز اعتباری آزادسازی تولید (مدیر)
+              </Button>
+              {contract && (
+                <div className="text-left font-mono">
+                  <span className="text-[10px] text-muted-foreground block">شماره قرارداد</span>
+                  <span className="font-bold text-xs text-primary">{contract.contractNumber}</span>
+                </div>
+              )}
+            </div>
           </div>
         </DialogHeader>
 
@@ -188,24 +253,19 @@ export function ProjectContractModal({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-[11px] font-bold text-foreground">مبلغ کل قرارداد (ریال) *</label>
-                <Input
-                  type="number"
+                <label className="text-[11px] font-bold text-foreground">مبلغ کل قرارداد ({unitLabel()}) *</label>
+                <MoneyInput
                   value={totalAmount}
-                  onChange={(e) => setTotalAmount(Number(e.target.value) || 0)}
+                  onChange={setTotalAmount}
                   className="mt-1 h-8 text-xs font-mono font-bold"
                 />
-                <span className="text-[10px] text-muted-foreground mt-0.5 block font-mono">
-                  {money(totalAmount)}
-                </span>
               </div>
 
               <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">تخفیف ویژه قرارداد (ریال)</label>
-                <Input
-                  type="number"
+                <label className="text-[11px] font-semibold text-muted-foreground">تخفیف ویژه قرارداد ({unitLabel()})</label>
+                <MoneyInput
                   value={discount}
-                  onChange={(e) => setDiscount(Number(e.target.value) || 0)}
+                  onChange={setDiscount}
                   className="mt-1 h-8 text-xs font-mono"
                 />
               </div>
@@ -579,23 +639,39 @@ export function ProjectContractModal({
               <span>نسخه چاپی رسمی (A4)</span>
             </Button>
           ) : <div />}
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            بستن
+          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} className="gap-2 text-xs font-bold">
+            <ArrowRight className="size-4" />
+            بازگشت به کارگاه
           </Button>
         </DialogFooter>
       </DialogContent>
 
       {/* مودال فرعی ثبت پرداخت / وصول چک */}
       <Dialog open={isAddPaymentOpen} onOpenChange={setIsAddPaymentOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="w-[96vw] max-w-none sm:max-w-3xl max-h-[94dvh] overflow-y-auto p-4 sm:p-6 border border-border shadow-2xl">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Banknote className="size-5 text-emerald-600" />
-              ثبت واریز / وصول چک صیادی قسط
-            </DialogTitle>
-            <DialogDescription>
-              ثبت دریافت وجه نقد، فیش بانکی، کارتخوان یا چک صیادی مشتری
-            </DialogDescription>
+            <div className="flex items-center justify-between border-b pb-3">
+              <div className="flex items-center gap-2">
+                <Banknote className="size-5 text-emerald-600" />
+                <div>
+                  <DialogTitle className="text-base font-bold">
+                    ثبت واریز / وصول چک صیادی قسط
+                  </DialogTitle>
+                  <DialogDescription className="text-xs mt-0.5">
+                    ثبت دریافت وجه نقد، فیش بانکی، کارتخوان یا چک صیادی مشتری
+                  </DialogDescription>
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddPaymentOpen(false)}
+                className="gap-1.5 text-xs font-bold hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+            </div>
           </DialogHeader>
 
           <div className="flex flex-col gap-3 py-2 text-xs">
@@ -616,14 +692,12 @@ export function ProjectContractModal({
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">مبلغ واریزی (ریال) *</label>
-              <Input
-                type="number"
+              <label className="text-[11px] font-semibold text-muted-foreground">مبلغ واریزی ({unitLabel()}) *</label>
+              <MoneyInput
                 value={paymentAmount}
-                onChange={(e) => setPaymentAmount(Number(e.target.value) || 0)}
+                onChange={setPaymentAmount}
                 className="mt-1 h-8 text-xs font-mono font-bold"
               />
-              <span className="text-[10px] text-muted-foreground font-mono mt-0.5 block">{money(paymentAmount)}</span>
             </div>
 
             <div>
@@ -640,12 +714,36 @@ export function ProjectContractModal({
               </select>
             </div>
 
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground flex items-center justify-between">
+                <span>حساب بانکی / صندوق مقصد کارگاه (الزامی) *</span>
+                <span className="text-[10px] text-primary">ثبت مستقیم در خزانه‌داری</span>
+              </label>
+              <select
+                value={targetAccountId}
+                onChange={(e) => setTargetAccountId(e.target.value)}
+                className={cn(
+                  "mt-1 h-8 w-full rounded-md border bg-background px-2 text-xs font-semibold",
+                  !targetAccountId ? "border-amber-500/60" : "border-input"
+                )}
+              >
+                <option value="">— لطفاً حساب یا صندوق مقصد را انتخاب کنید —</option>
+                {treasuryAccounts
+                  .filter((acc: any) => acc.isActive !== false)
+                  .map((acc: any) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.accountType === "BANK" ? "بانک" : acc.accountType === "CASH" ? "صندوق" : "کارتخوان"} - موجودی: {money(acc.balance)})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
             {paymentMethod === "CHEQUE" ? (
               <div className="space-y-2 p-2.5 rounded-lg border bg-amber-500/5 border-amber-500/20">
                 <div>
                   <label className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">شناسه ۱۶ رقمی چک صیاد *</label>
                   <Input
-                    placeholder="مثلاً 7894561230123456"
+                    placeholder="7894561230123456"
                     value={chequeNumber}
                     onChange={(e) => setChequeNumber(e.target.value)}
                     className="mt-1 h-8 text-xs font-mono"
@@ -653,12 +751,10 @@ export function ProjectContractModal({
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="text-[10px] text-muted-foreground">تاریخ سررسید چک</label>
-                    <Input
-                      type="date"
+                    <label className="text-[10px] text-muted-foreground block mb-1">تاریخ سررسید چک (شمسی)</label>
+                    <JalaliDateInput
                       value={chequeDueDate}
-                      onChange={(e) => setChequeDueDate(e.target.value)}
-                      className="mt-1 h-8 text-xs font-mono"
+                      onChange={(val) => setChequeDueDate(val || "")}
                     />
                   </div>
                   <div>
@@ -675,7 +771,7 @@ export function ProjectContractModal({
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">شماره پیگیری فیش یا تراکنش</label>
                 <Input
-                  placeholder="مثلاً 985612"
+                  placeholder="985612"
                   value={trackingCode}
                   onChange={(e) => setTrackingCode(e.target.value)}
                   className="mt-1 h-8 text-xs font-mono"
@@ -702,7 +798,16 @@ export function ProjectContractModal({
               size="sm"
               disabled={paymentAmount <= 0 || recordPaymentMutation.isPending || !contract}
               onClick={() => {
+                if (!targetAccountId) {
+                  toast({
+                    title: "انتخاب حساب مقصد الزامی است",
+                    description: "لطفاً حساب یا صندوق مشخص‌شده در خزانه‌داری را قبل از ثبت انتخاب نمایید.",
+                    variant: "destructive",
+                  });
+                  return;
+                }
                 if (contract) {
+                  const generatedIdempotencyKey = `pay_${contract.id}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
                   recordPaymentMutation.mutate({
                     contractId: contract.id,
                     milestoneId: paymentMilestoneId || undefined,
@@ -713,6 +818,8 @@ export function ProjectContractModal({
                     chequeDueDate: paymentMethod === "CHEQUE" ? chequeDueDate : undefined,
                     chequeBank: paymentMethod === "CHEQUE" ? chequeBank : undefined,
                     notes: paymentNotes,
+                    targetAccountId,
+                    idempotencyKey: generatedIdempotencyKey,
                   });
                 }
               }}
@@ -720,6 +827,69 @@ export function ProjectContractModal({
             >
               <CheckCircle2 className="size-3.5" />
               {recordPaymentMutation.isPending ? "در حال ثبت..." : "تأیید و ثبت در سوابق"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* مودال آزادسازی اعتباری خط تولید با مجوز مدیر */}
+      <Dialog open={isAuthorizeReleaseOpen} onOpenChange={setIsAuthorizeReleaseOpen}>
+        <DialogContent className="sm:max-w-md dir-rtl border border-amber-500/40 shadow-2xl">
+          <DialogHeader>
+            <div className="flex items-center gap-2.5">
+              <div className="size-9 rounded-xl bg-amber-500/15 text-amber-700 flex items-center justify-center">
+                <ShieldCheck className="size-5" />
+              </div>
+              <div>
+                <DialogTitle className="text-base font-bold text-foreground">
+                  مجوز اعتباری آزادسازی خط تولید (مدیر)
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                  آغاز فرآیند برش و ساخت بدون الزام به دریافت کامل بیعانه اولیه نقدی
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-3 py-2 text-xs">
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 text-xs">
+              <strong>قاعده مالی کارگاه:</strong> صدور مجوز اعتباری، سفارش را از حالت پیش‌نویس (DRAFT) خارج و وارد صف ایستگاه‌ها می‌کند، اما بدهی مالی کارفرما/همکار در دفتر کل حفظ می‌شود و تسویه نشده تلقی می‌گردد.
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">نام و سمت مدیر مجوزدهنده *</label>
+              <Input
+                value={releaseAuthorizedBy}
+                onChange={(e) => setReleaseAuthorizedBy(e.target.value)}
+                className="mt-1 h-8 text-xs font-semibold"
+                placeholder="مهندس کامران شایسته (مدیر کارگاه)"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">دلیل و تعهد آزادسازی اعتباری *</label>
+              <Textarea
+                rows={2}
+                value={releaseReason}
+                onChange={(e) => setReleaseReason(e.target.value)}
+                className="mt-1 text-xs resize-none"
+                placeholder="شروع برشکاری با تعهد واریز بیعانه تا پایان هفته جاری..."
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setIsAuthorizeReleaseOpen(false)}>
+              انصراف
+            </Button>
+            <Button
+              size="sm"
+              disabled={authorizeReleaseMutation.isPending || !releaseAuthorizedBy.trim()}
+              onClick={() => authorizeReleaseMutation.mutate()}
+              className="bg-amber-600 hover:bg-amber-700 text-white gap-1.5 font-bold"
+            >
+              <ShieldCheck className="size-3.5" />
+              {authorizeReleaseMutation.isPending ? "در حال صدور مجوز..." : "تأیید و آزادسازی خط تولید"}
             </Button>
           </DialogFooter>
         </DialogContent>

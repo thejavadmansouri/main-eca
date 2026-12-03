@@ -11,6 +11,7 @@ import { TokenRefreshInterceptor } from './auth/token-refresh.interceptor';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
+import { LicensedModuleGuard } from "./auth/licensed-module.guard";
 import { RolesGuard } from './auth/roles.guard';
 import { BarcodeModule } from './barcode/barcode.module';
 import { ProductsModule } from './products/products.module';
@@ -61,6 +62,11 @@ import { WoodIndustryModule } from './wood-industry/wood-industry.module';
 import { TreasuryModule } from './treasury/treasury.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { DriversModule } from './drivers/drivers.module';
+import { CustomerClubModule } from './customer-club/customer-club.module';
+import { CrmModule } from './crm/crm.module';
+import { ClientPortalModule } from './client-portal/client-portal.module';
+import { DesignLibraryModule } from './design-library/design-library.module';
+import { AppointmentsModule } from './appointments/appointments.module';
 
 /*
  * ماژول‌هایی که **فقط روی سرور انبار** لود می‌شوند.
@@ -119,6 +125,11 @@ const WAREHOUSE_ONLY = [
   TreasuryModule,
   NotificationsModule,
   DriversModule,
+  CustomerClubModule,
+  CrmModule,
+  ClientPortalModule,
+  DesignLibraryModule,
+  AppointmentsModule,
 ];
 
 /**
@@ -186,6 +197,7 @@ function rolePart() {
       provide: APP_GUARD,
       useClass: RolesGuard,
     },
+    { provide: APP_GUARD, useClass: LicensedModuleGuard },
     // Sliding session: re-issues a fresh token (same sid) past its half-life
     // via the X-Refreshed-Token header so the worker app never has to re-login.
     {

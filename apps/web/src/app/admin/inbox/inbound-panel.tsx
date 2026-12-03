@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Truck,
   XCircle,
+  ArrowRight,
 } from "lucide-react";
 
 import {
@@ -305,46 +306,57 @@ export function InboundPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* مودال ثبت محموله ورودی جدید */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Boxes className="size-5 text-teal-600" />
-              ثبت بارنامه ورودی جدید (گیت انبار)
-            </DialogTitle>
-            <DialogDescription>
-              ثبت مشخصات محموله وارده جهت بازرسی فیزیکی و تأیید تخلیه
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                <Boxes className="size-5 text-teal-600" />
+                ثبت بارنامه ورودی جدید (گیت انبار)
+              </DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                ثبت مشخصات محموله وارده جهت بازرسی فیزیکی و تأیید تخلیه
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsCreateOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3 py-2 text-xs">
+          <div className="flex flex-col gap-3.5 py-2 text-xs">
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground">نام تأمین‌کننده / فروشنده کالا *</label>
               <Input
-                placeholder="مثلاً شرکت پارس نئوپان، بازرگانی چوب آسیا، یراق‌آلات بلوم"
+                placeholder="شرکت پارس نئوپان، بازرگانی چوب آسیا، یراق‌آلات بلوم"
                 value={newInbound.supplierName}
                 onChange={(e) => setNewInbound({ ...newInbound, supplierName: e.target.value })}
-                className="mt-1 h-8 text-xs"
+                className="mt-1 h-9 text-xs"
               />
             </div>
 
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground">شماره بارنامه یا فاکتور ورودی</label>
               <Input
-                placeholder="مثلاً BL-984210"
+                placeholder="BL-984210"
                 value={newInbound.waybillNumber}
                 onChange={(e) => setNewInbound({ ...newInbound, waybillNumber: e.target.value })}
-                className="mt-1 h-8 text-xs font-mono"
+                className="mt-1 h-9 text-xs font-mono"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">نام راننده خودروی حمل</label>
                 <Input
                   placeholder="محمد رستمی"
                   value={newInbound.driverName}
                   onChange={(e) => setNewInbound({ ...newInbound, driverName: e.target.value })}
-                  className="mt-1 h-8 text-xs"
+                  className="mt-1 h-9 text-xs"
                 />
               </div>
               <div>
@@ -353,7 +365,7 @@ export function InboundPanel({ embedded = false }: { embedded?: boolean }) {
                   placeholder="ایران ۳۳ - ۱۲۳ ج ۴۵"
                   value={newInbound.truckPlate}
                   onChange={(e) => setNewInbound({ ...newInbound, truckPlate: e.target.value })}
-                  className="mt-1 h-8 text-xs font-mono"
+                  className="mt-1 h-9 text-xs font-mono"
                 />
               </div>
             </div>
@@ -363,7 +375,7 @@ export function InboundPanel({ embedded = false }: { embedded?: boolean }) {
               <select
                 value={newInbound.warehouseId}
                 onChange={(e) => setNewInbound({ ...newInbound, warehouseId: e.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
               >
                 {warehouses.map((wh) => (
                   <option key={wh.id} value={wh.id}>
@@ -376,24 +388,30 @@ export function InboundPanel({ embedded = false }: { embedded?: boolean }) {
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground">توضیحات و اقلام بارنامه</label>
               <Textarea
-                rows={2}
+                rows={3}
                 placeholder="اقلام بارنامه و نکات تخلیه..."
                 value={newInbound.notes}
                 onChange={(e) => setNewInbound({ ...newInbound, notes: e.target.value })}
-                className="mt-1 text-xs resize-none"
+                className="mt-1 text-xs resize-none rounded-lg"
               />
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsCreateOpen(false)}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsCreateOpen(false)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
               size="sm"
               disabled={!newInbound.supplierName || createMutation.isPending}
               onClick={() => createMutation.mutate(newInbound)}
-              className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5"
+              className="bg-teal-600 hover:bg-teal-700 text-white gap-1.5 text-xs font-bold"
             >
               <CheckCircle2 className="size-3.5" />
               {createMutation.isPending ? "در حال ثبت..." : "ثبت ورود بار"}

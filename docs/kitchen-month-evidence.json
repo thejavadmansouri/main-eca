@@ -1,0 +1,711 @@
+{
+  "database": "kardo_month_qa_1796211605814",
+  "orders": [
+    {
+      "code": "K1",
+      "customer": "B2B",
+      "units": 7,
+      "plannedParts": 28,
+      "trackedPanels": 28,
+      "sheets": 7,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 36,
+        "CNC": 55,
+        "VACUUM": 81,
+        "PAINT": 0,
+        "ASSM": 125,
+        "QC_PACK": 12
+      },
+      "estimated": 309,
+      "actual": 0,
+      "status": "QC_PACK",
+      "delivery": "PARTIALLY_DELIVERED",
+      "usage": {
+        "veneer": 7,
+        "glue": 1050,
+        "paint": 0,
+        "hardware": 7
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K2",
+      "customer": "B2B",
+      "units": 8,
+      "plannedParts": 32,
+      "trackedPanels": 32,
+      "sheets": 8,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 39,
+        "CNC": 60,
+        "VACUUM": 89,
+        "PAINT": 0,
+        "ASSM": 140,
+        "QC_PACK": 12
+      },
+      "estimated": 340,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 8,
+        "glue": 1200,
+        "paint": 0,
+        "hardware": 8
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K3",
+      "customer": "B2B",
+      "units": 6,
+      "plannedParts": 24,
+      "trackedPanels": 24,
+      "sheets": 6,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 33,
+        "CNC": 50,
+        "VACUUM": 73,
+        "PAINT": 0,
+        "ASSM": 110,
+        "QC_PACK": 12
+      },
+      "estimated": 278,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 7,
+        "glue": 1050,
+        "paint": 0,
+        "hardware": 6
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K4",
+      "customer": "B2B",
+      "units": 7,
+      "plannedParts": 28,
+      "trackedPanels": 28,
+      "sheets": 7,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 36,
+        "CNC": 55,
+        "VACUUM": 81,
+        "PAINT": 0,
+        "ASSM": 125,
+        "QC_PACK": 12
+      },
+      "estimated": 309,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 7,
+        "glue": 1050,
+        "paint": 0,
+        "hardware": 7
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K5",
+      "customer": "B2B",
+      "units": 8,
+      "plannedParts": 32,
+      "trackedPanels": 32,
+      "sheets": 8,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 39,
+        "CNC": 60,
+        "VACUUM": 0,
+        "PAINT": 110,
+        "ASSM": 140,
+        "QC_PACK": 12
+      },
+      "estimated": 361,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 1160,
+        "hardware": 8
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K6",
+      "customer": "B2B",
+      "units": 6,
+      "plannedParts": 24,
+      "trackedPanels": 24,
+      "sheets": 6,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 33,
+        "CNC": 50,
+        "VACUUM": 0,
+        "PAINT": 90,
+        "ASSM": 110,
+        "QC_PACK": 12
+      },
+      "estimated": 295,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 870,
+        "hardware": 6
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K7",
+      "customer": "B2B",
+      "units": 7,
+      "plannedParts": 28,
+      "trackedPanels": 28,
+      "sheets": 7,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 36,
+        "CNC": 55,
+        "VACUUM": 0,
+        "PAINT": 100,
+        "ASSM": 125,
+        "QC_PACK": 12
+      },
+      "estimated": 328,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 1160,
+        "hardware": 7
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K8",
+      "customer": "B2B",
+      "units": 8,
+      "plannedParts": 32,
+      "trackedPanels": 32,
+      "sheets": 8,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 39,
+        "CNC": 60,
+        "VACUUM": 0,
+        "PAINT": 110,
+        "ASSM": 140,
+        "QC_PACK": 12
+      },
+      "estimated": 361,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 1160,
+        "hardware": 8
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K9",
+      "customer": "B2B",
+      "units": 6,
+      "plannedParts": 24,
+      "trackedPanels": 24,
+      "sheets": 6,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 33,
+        "CNC": 50,
+        "VACUUM": 73,
+        "PAINT": 90,
+        "ASSM": 110,
+        "QC_PACK": 12
+      },
+      "estimated": 368,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 6,
+        "glue": 900,
+        "paint": 870,
+        "hardware": 6
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K10",
+      "customer": "B2B",
+      "units": 7,
+      "plannedParts": 28,
+      "trackedPanels": 28,
+      "sheets": 7,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 36,
+        "CNC": 55,
+        "VACUUM": 81,
+        "PAINT": 100,
+        "ASSM": 125,
+        "QC_PACK": 12
+      },
+      "estimated": 409,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 7,
+        "glue": 1050,
+        "paint": 1015,
+        "hardware": 7
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K11",
+      "customer": "B2C",
+      "units": 8,
+      "plannedParts": 32,
+      "trackedPanels": 32,
+      "sheets": 8,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 39,
+        "CNC": 60,
+        "VACUUM": 89,
+        "PAINT": 0,
+        "ASSM": 140,
+        "QC_PACK": 12
+      },
+      "estimated": 340,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 8,
+        "glue": 1200,
+        "paint": 0,
+        "hardware": 8
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K12",
+      "customer": "B2C",
+      "units": 6,
+      "plannedParts": 24,
+      "trackedPanels": 24,
+      "sheets": 6,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 33,
+        "CNC": 50,
+        "VACUUM": 73,
+        "PAINT": 0,
+        "ASSM": 110,
+        "QC_PACK": 12
+      },
+      "estimated": 278,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 6,
+        "glue": 900,
+        "paint": 0,
+        "hardware": 6
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K13",
+      "customer": "B2C",
+      "units": 7,
+      "plannedParts": 28,
+      "trackedPanels": 28,
+      "sheets": 7,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 36,
+        "CNC": 55,
+        "VACUUM": 81,
+        "PAINT": 0,
+        "ASSM": 125,
+        "QC_PACK": 12
+      },
+      "estimated": 309,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 7,
+        "glue": 1050,
+        "paint": 0,
+        "hardware": 7
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K14",
+      "customer": "B2C",
+      "units": 8,
+      "plannedParts": 32,
+      "trackedPanels": 32,
+      "sheets": 8,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 39,
+        "CNC": 60,
+        "VACUUM": 89,
+        "PAINT": 0,
+        "ASSM": 140,
+        "QC_PACK": 12
+      },
+      "estimated": 340,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 8,
+        "glue": 1200,
+        "paint": 0,
+        "hardware": 8
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K15",
+      "customer": "B2C",
+      "units": 6,
+      "plannedParts": 24,
+      "trackedPanels": 24,
+      "sheets": 6,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 33,
+        "CNC": 50,
+        "VACUUM": 0,
+        "PAINT": 90,
+        "ASSM": 110,
+        "QC_PACK": 12
+      },
+      "estimated": 295,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 870,
+        "hardware": 6
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K16",
+      "customer": "B2C",
+      "units": 7,
+      "plannedParts": 28,
+      "trackedPanels": 28,
+      "sheets": 7,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 36,
+        "CNC": 55,
+        "VACUUM": 0,
+        "PAINT": 100,
+        "ASSM": 125,
+        "QC_PACK": 12
+      },
+      "estimated": 328,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 1015,
+        "hardware": 7
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K17",
+      "customer": "B2C",
+      "units": 8,
+      "plannedParts": 32,
+      "trackedPanels": 32,
+      "sheets": 8,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 39,
+        "CNC": 60,
+        "VACUUM": 0,
+        "PAINT": 110,
+        "ASSM": 140,
+        "QC_PACK": 12
+      },
+      "estimated": 361,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 1160,
+        "hardware": 8
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K18",
+      "customer": "B2C",
+      "units": 6,
+      "plannedParts": 24,
+      "trackedPanels": 24,
+      "sheets": 6,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 33,
+        "CNC": 50,
+        "VACUUM": 0,
+        "PAINT": 90,
+        "ASSM": 110,
+        "QC_PACK": 12
+      },
+      "estimated": 295,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 0,
+        "glue": 0,
+        "paint": 870,
+        "hardware": 6
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K19",
+      "customer": "B2C",
+      "units": 7,
+      "plannedParts": 28,
+      "trackedPanels": 28,
+      "sheets": 7,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 36,
+        "CNC": 55,
+        "VACUUM": 81,
+        "PAINT": 100,
+        "ASSM": 125,
+        "QC_PACK": 12
+      },
+      "estimated": 409,
+      "actual": 0,
+      "status": "INSTALLED",
+      "delivery": "COMPLETED",
+      "usage": {
+        "veneer": 7,
+        "glue": 1050,
+        "paint": 1015,
+        "hardware": 7
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 0
+    },
+    {
+      "code": "K20",
+      "customer": "B2C",
+      "units": 8,
+      "plannedParts": 32,
+      "trackedPanels": 32,
+      "sheets": 8,
+      "minutes": {
+        "OFFICE": 35,
+        "SAW": 39,
+        "CNC": 60,
+        "VACUUM": 89,
+        "PAINT": 110,
+        "ASSM": 140,
+        "QC_PACK": 12
+      },
+      "estimated": 450,
+      "actual": 0,
+      "status": "READY_FOR_DELIVERY",
+      "delivery": "SCHEDULED",
+      "usage": {
+        "veneer": 8,
+        "glue": 1200,
+        "paint": 1160,
+        "hardware": 8
+      },
+      "due": "2026-12-21T12:00:00.000Z",
+      "balance": 7000000
+    }
+  ],
+  "people": [
+    {
+      "role": "OFFICE",
+      "attendanceHours": 200,
+      "gross": 90000000,
+      "net": 83700000,
+      "leaveDays": 0
+    },
+    {
+      "role": "SAW",
+      "attendanceHours": 200,
+      "gross": 93000000,
+      "net": 86490000,
+      "leaveDays": 0
+    },
+    {
+      "role": "CNC",
+      "attendanceHours": 202,
+      "gross": 97221818,
+      "net": 90416291,
+      "leaveDays": 0
+    },
+    {
+      "role": "PAINT",
+      "attendanceHours": 200,
+      "gross": 99000000,
+      "net": 92070000,
+      "leaveDays": 0
+    },
+    {
+      "role": "VACUUM",
+      "attendanceHours": 196,
+      "gross": 102000000,
+      "net": 94860000,
+      "leaveDays": 0.5
+    },
+    {
+      "role": "ASSM",
+      "attendanceHours": 200,
+      "gross": 105000000,
+      "net": 97650000,
+      "leaveDays": 0
+    },
+    {
+      "role": "HELP",
+      "attendanceHours": 16,
+      "gross": 7200000,
+      "net": 6696000,
+      "leaveDays": 0
+    }
+  ],
+  "materials": {
+    "veneer": 86,
+    "glue": 12900,
+    "paint": 12325,
+    "hardware": 141
+  },
+  "labelCounters": {
+    "_sum": {
+      "printCount": 23
+    }
+  },
+  "inventory": 19,
+  "ready": 20,
+  "printLogs": 3,
+  "handovers": 2258,
+  "batches": 12,
+  "byOperator": [
+    {
+      "_count": {
+        "_all": 280
+      },
+      "operatorName": "PAINT",
+      "status": "ACCEPTED"
+    },
+    {
+      "_count": {
+        "_all": 534
+      },
+      "operatorName": "ASSM",
+      "status": "ACCEPTED"
+    },
+    {
+      "_count": {
+        "_all": 284
+      },
+      "operatorName": "VACUUM",
+      "status": "ACCEPTED"
+    },
+    {
+      "_count": {
+        "_all": 1
+      },
+      "operatorName": "VACUUM",
+      "status": "DEFECT_REPORTED"
+    },
+    {
+      "_count": {
+        "_all": 30
+      },
+      "operatorName": "HELP",
+      "status": "ACCEPTED"
+    },
+    {
+      "_count": {
+        "_all": 564
+      },
+      "operatorName": "SAW",
+      "status": "ACCEPTED"
+    },
+    {
+      "_count": {
+        "_all": 1
+      },
+      "operatorName": "PAINT",
+      "status": "DEFECT_REPORTED"
+    },
+    {
+      "_count": {
+        "_all": 564
+      },
+      "operatorName": "CNC",
+      "status": "ACCEPTED"
+    }
+  ],
+  "cash": 193000000
+}

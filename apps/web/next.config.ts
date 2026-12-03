@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { networkInterfaces } from "node:os";
 
 const nextConfig: NextConfig = {
   output: "standalone",
@@ -10,6 +11,9 @@ const nextConfig: NextConfig = {
   images: { unoptimized: true },
 
   allowedDevOrigins: [
+    ...Object.values(networkInterfaces()).flatMap(entries => (entries ?? [])
+      .filter(entry => entry.family === "IPv4" && !entry.internal)
+      .map(entry => entry.address)),
     "10.141.233.130",
     "192.168.1.136",
     // پیش‌نمایش محلی (لوکال‌هاست) — بدون آن، Next dev منابعِ dev را از

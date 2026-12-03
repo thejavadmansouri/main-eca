@@ -3,7 +3,7 @@
 // طبق بخش ب سند افزونه — لایوت وب کارگر انبار (PWA)
 // بدون سایدبار؛ max-w-md برای مرکزیت روی دسکتاپ؛ safe area برای موبایل.
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
 import { LoadingState } from "@/components/states";
 import { WorkerSessionProvider } from "./_context/worker-session";
@@ -16,6 +16,8 @@ export default function WorkerLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
+  const isTabletRoute = pathname?.startsWith("/worker/production");
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
   const [hydrated, setHydrated] = React.useState(false);
@@ -59,7 +61,7 @@ export default function WorkerLayout({
   return (
     <WorkerSessionProvider>
       <div className="flex min-h-screen flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-        <div className="mx-auto flex w-full max-w-md flex-1 flex-col">
+        <div className={`mx-auto flex w-full flex-1 flex-col ${isTabletRoute ? "max-w-[1700px] px-2 sm:px-6" : "max-w-md"}`}>
           {children}
         </div>
       </div>

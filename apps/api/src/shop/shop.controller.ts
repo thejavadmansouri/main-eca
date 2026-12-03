@@ -2,6 +2,7 @@ import { Body, Controller, Get, Put } from '@nestjs/common';
 import { Role } from '@prisma/client';
 
 import { Roles } from '../auth/roles.decorator';
+import { Public } from '../auth/decorators/public.decorator';
 import { ShopService } from './shop.service';
 import { ShopSettingsDto } from './dto/shop-settings.dto';
 
@@ -9,8 +10,8 @@ import { ShopSettingsDto } from './dto/shop-settings.dto';
 export class ShopController {
   constructor(private readonly shop: ShopService) {}
 
-  // خواندن برای همه‌ی نقش‌ها: صفحه‌ی چاپ فاکتور را فروشنده هم باز می‌کند.
-  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES, Role.STAFF)
+  // خواندن برای همه‌ی نقش‌ها و پرتال: صفحه‌ی چاپ فاکتور یا پرتال مشتریان واحد پول را می‌خواند.
+  @Public()
   @Get()
   get() {
     return this.shop.get();

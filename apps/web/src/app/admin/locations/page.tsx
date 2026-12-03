@@ -14,6 +14,7 @@ import {
   Loader2,
   Search,
   Layers,
+  ArrowRight,
 } from "lucide-react";
 
 import {
@@ -217,7 +218,7 @@ function InlineAdd({
           if (e.key === "Enter" && canSubmit) mut.mutate();
           if (e.key === "Escape") setOpen(false);
         }}
-        placeholder="نام (مثلاً ردیف ۱)"
+        placeholder="نام (ردیف ۱)"
         className="h-9 w-44"
       />
       <Button size="sm" disabled={!canSubmit} onClick={() => mut.mutate()}>
@@ -946,7 +947,7 @@ export default function LocationsPage() {
               ) : (
                 <div className="flex flex-col gap-1">
                   <span className="text-xs text-muted-foreground">
-                    دلیلِ تصفیه (اجباری) — مثلاً «مغایرت انبارگردانی» یا «ضایعات»
+                    دلیلِ تصفیه (اجباری) — «مغایرت انبارگردانی» یا «ضایعات»
                   </span>
                   <Input
                     value={writeoffReason}
@@ -997,30 +998,41 @@ export default function LocationsPage() {
 
       {/* دیالوگ ساخت/ویرایش انبار */}
       <Dialog open={!!whDialog} onOpenChange={(o) => !o && setWhDialog(null)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{whDialog?.mode === "edit" ? "ویرایش انبار" : "انبار جدید"}</DialogTitle>
-            <DialogDescription>
-              {whDialog?.mode === "edit"
-                ? whCodeLocked
-                  ? "نام را آزادانه عوض کن. کد قفل است چون این انبار قفسه دارد و کدش روی لیبل‌ها چاپ شده."
-                  : "این انبار هنوز قفسه‌ای ندارد، پس کد هم قابل ویرایش است."
-                : "نام و یک کد کوتاه (حروف بزرگ/عدد) برای انبار وارد کنید."}
-            </DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+            <div>
+              <DialogTitle className="text-base font-bold">{whDialog?.mode === "edit" ? "ویرایش انبار" : "انبار جدید"}</DialogTitle>
+              <DialogDescription className="text-xs pt-1">
+                {whDialog?.mode === "edit"
+                  ? whCodeLocked
+                    ? "نام را آزادانه عوض کن. کد قفل است چون این انبار قفسه دارد و کدش روی لیبل‌ها چاپ شده."
+                    : "این انبار هنوز قفسه‌ای ندارد، پس کد هم قابل ویرایش است."
+                  : "نام و یک کد کوتاه (حروف بزرگ/عدد) برای انبار وارد کنید."}
+              </DialogDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setWhDialog(null)}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
+            </Button>
           </DialogHeader>
-          <div className="space-y-3">
+          <div className="space-y-4 py-2 text-xs">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">نام انبار</label>
-              <Input value={whName} onChange={(e) => setWhName(e.target.value)} placeholder="مثلاً انبار مرکزی" />
+              <label className="text-xs font-bold">نام انبار</label>
+              <Input value={whName} onChange={(e) => setWhName(e.target.value)} placeholder="انبار مرکزی" className="h-9 text-xs" />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">کد انبار</label>
+              <label className="text-xs font-bold">کد انبار</label>
               <Input
                 value={whCode}
                 onChange={(e) => setWhCode(e.target.value.toUpperCase())}
-                placeholder="مثلاً WH01"
+                placeholder="WH01"
                 disabled={whCodeLocked}
-                className="font-mono"
+                className="font-mono h-9 text-xs"
               />
               {whCodeLocked && (
                 <p className="text-xs text-muted-foreground">
@@ -1029,19 +1041,28 @@ export default function LocationsPage() {
               )}
             </div>
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setWhDialog(null)} disabled={whMut.isPending}>
-              انصراف
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setWhDialog(null)}
+              disabled={whMut.isPending}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <ArrowRight className="size-4" />
+              بازگشت
             </Button>
             <Button
+              size="sm"
               disabled={
                 whMut.isPending ||
                 whName.trim() === "" ||
                 (whDialog?.mode === "create" && whCode.trim() === "")
               }
               onClick={() => whMut.mutate()}
+              className="gap-1.5 text-xs font-bold"
             >
-              {whMut.isPending ? <Loader2 className="size-4 animate-spin" /> : "ذخیره"}
+              {whMut.isPending ? <Loader2 className="size-4 animate-spin" /> : "ذخیره انبار"}
             </Button>
           </DialogFooter>
         </DialogContent>

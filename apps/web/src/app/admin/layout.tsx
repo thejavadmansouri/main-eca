@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { licensedPage, useInstallationModules } from "@/lib/installation-modules";
 import { useAuthStore } from "@/lib/auth-store";
 import { AdminSidebar } from "@/components/layout/admin-sidebar";
 import { AdminTopbar } from "@/components/layout/admin-topbar";
@@ -18,9 +19,11 @@ export default function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const license = useInstallationModules();
   const router = useRouter();
   const pathname = usePathname();
   const isPos = pathname === "/admin/pos";
+  const isChat = pathname === "/admin/chat";
   const token = useAuthStore((s) => s.token);
   const role = useAuthStore((s) => s.user?.role);
   const [hydrated, setHydrated] = React.useState(false);
@@ -68,7 +71,9 @@ export default function AdminLayout({
     );
   }
 
-  if (isPrint) return <>{children}</>;
+  const content = licensedPage(pathname,license.data?.modules) ? children :
+    <p role="status" className="p-5">{license.isLoading ? "در حال بررسی مجوز…" : license.isError ? "دریافت وضعیت مجوز ناموفق بود." : "این بخش در قرارداد فعال شرکت وجود ندارد."}</p>;
+  if (isPrint) return <>{content}</>;
 
   return (
     <CartsProvider>
@@ -86,8 +91,8 @@ export default function AdminLayout({
           dir="rtl"
           className={cn(
             /* border-e = لبه‌ی رو به محتوا (چپِ فیزیکی وقتی منو راست است) */
-            "sticky top-0 hidden h-screen shrink-0 border-e border-sidebar-border bg-sidebar transition-[width] duration-200 lg:block",
-            collapsed ? "w-[4.5rem]" : "w-64"
+            "sticky top-0 hidden h-screen shrink-0 border-e border-sidebar-border bg-sidebar backdrop-blur-2xl backdrop-saturate-150 transition-[width] duration-200 lg:block",
+            collapsed ? "w-[4.5rem]" : "w-[15.5rem]"
           )}
         >
           <AdminSidebar collapsed={collapsed} />
@@ -105,10 +110,10 @@ export default function AdminLayout({
           onToggleCollapse={() => setCollapsed((c) => !c)}
         />
         {/*
-          صندوق فروش خودش ارتفاع کامل را مدیریت می‌کند و padding بیرونی از
-          ارتفاعِ در دسترسش کم می‌کند. بقیه‌ی صفحه‌ها padding عادی می‌گیرند.
+          صندوق فروش و پیام‌رسان سازمانی خودشان ارتفاع کامل را مدیریت می‌کنند
+          و padding بیرونی از ارتفاعِ در دسترسشان کم می‌کند.
         */}
-        <main className={cn("flex-1", isPos ? "p-0" : "p-4 sm:p-6")}>{children}</main>
+        <main className={cn("flex-1 min-h-0", (isPos || isChat) ? "p-0 overflow-hidden" : "px-4 py-5 sm:px-7 sm:py-6")}>{content}</main>
         {/* در مرورگر بی‌اثر است؛ فقط داخل قاب دسکتاپ فعال می‌شود. */}
         <BackupCloseGuard />
       </div>

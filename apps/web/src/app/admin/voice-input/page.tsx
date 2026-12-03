@@ -197,7 +197,7 @@ function DirectEntryTab() {
                 id="loc-barcode"
                 value={locationBarcode}
                 onChange={(e) => setLocationBarcode(e.target.value)}
-                placeholder="مثلاً RACK-01-A"
+                placeholder="RACK-01-A"
                 required
               />
             </div>
@@ -207,7 +207,7 @@ function DirectEntryTab() {
                 id="voice-text"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder="مثلاً: پنج تا لاستیک پراید وارد انبار کن"
+                placeholder="پنج تا لاستیک پراید وارد انبار کن"
                 rows={3}
                 required
               />
@@ -502,7 +502,7 @@ function CountVoiceTab() {
                 id="count-loc"
                 value={startLocationBarcode}
                 onChange={(e) => setStartLocationBarcode(e.target.value)}
-                placeholder="مثلاً RACK-01-A"
+                placeholder="RACK-01-A"
                 disabled={!!countStart}
               />
               <Button
@@ -553,7 +553,7 @@ function CountVoiceTab() {
               id="count-text"
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="مثلاً: سه تا لاستیک سالم و یکی خراب"
+              placeholder="سه تا لاستیک سالم و یکی خراب"
               rows={3}
             />
             <Button

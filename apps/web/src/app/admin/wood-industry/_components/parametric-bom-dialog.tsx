@@ -103,7 +103,10 @@ export function ParametricBomDialog({
         title: "قطعات به سفارش اضافه شدند",
         description: res.message,
       });
-      qc.invalidateQueries({ queryKey: ["wood-cutting-list", selectedOrderId] });
+      qc.invalidateQueries({ queryKey: ["cutting-list"] });
+      qc.invalidateQueries({ queryKey: ["wood-cutting-list"] });
+      qc.invalidateQueries({ queryKey: ["production-matrix"] });
+      qc.invalidateQueries({ queryKey: ["production-orders"] });
       qc.invalidateQueries({ queryKey: ["all-wood-orders"] });
       onOpenChange(false);
     },
@@ -144,23 +147,37 @@ export function ParametricBomDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl w-full rounded-3xl p-6 select-none max-h-[90vh] overflow-y-auto" dir="rtl">
-        <DialogHeader className="text-start">
-          <div className="flex items-center justify-between">
-            <DialogTitle className="text-lg font-black flex items-center gap-2">
-              <Calculator className="size-5 text-emerald-600" />
-              ماشین‌حساب و ساختار مواد پارامتریک صنایع چوب (Parametric BOM)
-            </DialogTitle>
-            <Badge variant="outline" className="text-xs font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40">
-              فرموله لحظه‌ای
-            </Badge>
+      <DialogContent className="w-[98vw] sm:max-w-6xl max-h-[92dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto p-6 sm:p-8 space-y-6 dir-rtl border border-border shadow-2xl" dir="rtl">
+        <DialogHeader className="text-start border-b border-border pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت به کارگاه
+              </Button>
+              <div className="h-6 w-px bg-border hidden sm:block" />
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle className="text-lg font-black flex items-center gap-2">
+                  <Calculator className="size-5 text-emerald-600" />
+                  ماشین‌حساب و ساختار مواد پارامتریک صنایع چوب (Parametric BOM)
+                </DialogTitle>
+                <Badge variant="outline" className="text-xs font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40">
+                  فرموله لحظه‌ای
+                </Badge>
+              </div>
+            </div>
           </div>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-xs mt-1">
             با وارد کردن ابعاد یونیت، تمامی قطعات بدنه، درب‌ها، تعداد ورق، متراژ نوار PVC و بهای تمام‌شده خودکار برآورد می‌شود.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 py-3">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 py-3">
           {/* ستون ۱: ورودی پارامترهای ابعاد و مشخصات */}
           <div className="space-y-4 rounded-2xl border bg-muted/20 p-4">
             <h4 className="text-xs font-black text-foreground flex items-center gap-1.5 border-b pb-2">
@@ -273,7 +290,7 @@ export function ParametricBomDialog({
           </div>
 
           {/* ستون ۲ و ۳: جدول قطعات استخراج‌شده و خلاصه مواد و هزینه‌ها */}
-          <div className="md:col-span-2 space-y-4">
+          <div className="min-w-0 lg:col-span-2 space-y-4">
             {calculationResult && (
               <>
                 {/* کارت‌های خلاصه مصرف مواد */}
@@ -305,9 +322,9 @@ export function ParametricBomDialog({
                   <div className="rounded-xl border bg-amber-500/10 border-amber-500/20 p-2.5">
                     <span className="text-[10px] text-amber-700 dark:text-amber-400 font-medium">قیمت پیشنهادی</span>
                     <p className="text-sm font-black text-amber-800 dark:text-amber-300">
-                      {money(calculationResult.summary.financials.suggestedPrice)} <span className="text-[9px] font-normal">ریال</span>
+                      در گام قیمت‌گذاری سفارش
                     </p>
-                    <span className="text-[10px] text-muted-foreground">بهای تمام‌شده: {money(calculationResult.summary.financials.totalCost)}</span>
+                    <span className="text-[10px] text-muted-foreground">با انتخاب کالا و نرخ خدمات</span>
                   </div>
                 </div>
 
@@ -394,7 +411,7 @@ export function ParametricBomDialog({
               قطعات به همراه بارکد یکتای برش مستقیم در جدول سفارش کارگاهی ذخیره می‌شوند.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedOrderId}
               onChange={(e) => setSelectedOrderId(e.target.value)}
@@ -420,8 +437,9 @@ export function ParametricBomDialog({
         </div>
 
         <DialogFooter className="gap-2 pt-3">
-          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)} className="text-xs">
-            بستن
+          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} className="gap-2 text-xs font-bold">
+            <ArrowRight className="size-4" />
+            بازگشت به کارگاه
           </Button>
         </DialogFooter>
       </DialogContent>

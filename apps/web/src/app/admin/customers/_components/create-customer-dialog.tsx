@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Tag } from "lucide-react";
+import { Tag, ArrowRight, UserPlus } from "lucide-react";
 import { createCustomer, getActiveCustomerCategories } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
 import { CustomerCategoriesDialog } from "@/components/customer-categories-dialog";
@@ -74,9 +74,26 @@ export function CreateCustomerDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onDone(false)}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="text-base">مشتری جدید</DialogTitle>
+      <DialogContent className="w-[92vw] sm:max-w-2xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+        <DialogHeader className="border-b border-border pb-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onDone(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border" />
+              <div className="flex items-center gap-2">
+                <UserPlus className="size-5 text-primary" />
+                <DialogTitle className="text-base font-bold">تعریف مشتری جدید</DialogTitle>
+              </div>
+            </div>
+          </div>
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
@@ -154,8 +171,9 @@ export function CreateCustomerDialog({
           >
             {create.isPending ? "در حال ثبت…" : "ثبت مشتری"}
           </Button>
-          <Button variant="outline" onClick={() => onDone(false)}>
-            انصراف
+          <Button variant="outline" onClick={() => onDone(false)} className="gap-2 text-xs font-bold">
+            <ArrowRight className="size-4" />
+            بازگشت
           </Button>
         </div>
       </DialogContent>

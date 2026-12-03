@@ -105,7 +105,7 @@ const PAPER_OPTIONS: LabelPaper[] = ["A4", "A5", "A6"];
 
 /*
  * نوعِ ریزشده از `as const` خیلی تنگ است — بعد از جایگزینیِ ابعادِ نیم‌برگ
- * (مثلاً w: "148mm") دیگر جایی ندارد. این نوعِ باز، هر دو شکل را می‌پذیرد.
+ * (w: "148mm") دیگر جایی ندارد. این نوعِ باز، هر دو شکل را می‌پذیرد.
  */
 interface SizePreset {
   value: string;
@@ -301,7 +301,7 @@ function ProductLabelCard({
  *
  * صفِ چاپ دقیقاً مثل `buildProductTsplPayload` ساخته می‌شود: هر کالا به تعداد
  * کپیِ خودش تکرار می‌شود و بعد به گروه‌های «تکهٔ رول» تقسیم می‌شود — هر تکه
- * `cols` لیبل کنار هم (مثلاً رول ۱۰۵ با لیبل ۵۱ → دو لیبل ۵۱×۳۲ در هر تکه).
+ * `cols` لیبل کنار هم (رول ۱۰۵ با لیبل ۵۱ → دو لیبل ۵۱×۳۲ در هر تکه).
  * اگر رول تک‌ستونه باشد، همان گرید ساده با ابعاد واقعی می‌ماند.
  */
 function ProductThermalPreview({
@@ -421,7 +421,7 @@ export interface LabelPrintDialogProps {
   onOpenChange: (v: boolean) => void;
   mode: LabelMode;
   ids: string[];
-  /** تعداد کپیِ پیش‌فرض (مثلاً از نتیجه‌ی انبارگردانی) — فقط mode=product */
+  /** تعداد کپیِ پیش‌فرض (از نتیجه‌ی انبارگردانی) — فقط mode=product */
   defaultCopies?: number;
   /**
    * حالت موجودی: چاپ به‌تعدادِ هر ردیف. اگر داده شود، به‌جای «تعداد کپیِ یکسان»
@@ -577,7 +577,7 @@ export function LabelPrintDialog({
 
   /*
    * «همان تنظیمات چاپ» — اندازه‌ی PDF با تنظیمات ذخیره‌شده‌ی مدیر یکی می‌شود
-   * (مثلاً ۵۱×۳۲ روی رول ۱۰۵ → دو ستون) تا خروجی PDF مثل پیش‌نمایش حرارتی باشد.
+   * (۵۱×۳۲ روی رول ۱۰۵ → دو ستون) تا خروجی PDF مثل پیش‌نمایش حرارتی باشد.
    */
   const settingsSize = React.useMemo(() => {
     const s = settingsQ.data;
@@ -1036,7 +1036,7 @@ export function LabelPrintDialog({
               <Input
                 dir="ltr"
                 className="h-8"
-                placeholder="مثلاً 192.168.1.50"
+                placeholder="192.168.1.50"
                 value={printerHost}
                 onChange={(e) => setPrinterHost(e.target.value)}
               />

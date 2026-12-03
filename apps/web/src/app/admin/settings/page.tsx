@@ -19,6 +19,8 @@ import { PageHeader } from "@/components/page-header";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { UsersPanel } from "../users/page";
+import { ModuleContractsPanel } from "./module-contracts-panel";
+import { CurrencyPanel } from "./currency-panel";
 import { ShopSettingsPanel } from "../shop-settings/page";
 import { ImportsPanel } from "../imports/page";
 import { BackupsPanel } from "../backups/page";
@@ -44,16 +46,24 @@ export default function SettingsPage() {
       <Tabs defaultValue={first}>
         <TabsList>
           {isAdmin && <TabsTrigger value="users">کاربران</TabsTrigger>}
+          {isAdmin && <TabsTrigger value="currency">واحد پول و محاسبات مالی</TabsTrigger>}
           {isAdmin && <TabsTrigger value="shop">مشخصات مغازه</TabsTrigger>}
           {isManager && <TabsTrigger value="imports">ورود اکسل</TabsTrigger>}
           {isAdmin && <TabsTrigger value="backups">پشتیبان‌گیری</TabsTrigger>}
           {isManager && <TabsTrigger value="voice">مانیتور صوتی</TabsTrigger>}
           {isManager && <TabsTrigger value="sms">قالب‌های پیامک</TabsTrigger>}
-        </TabsList>
+          {isAdmin && <TabsTrigger value="contracts">قرارداد ماژول‌ها</TabsTrigger>}
+</TabsList>
+        {isAdmin && <TabsContent value="contracts"><ModuleContractsPanel /></TabsContent>}
 
         {isAdmin && (
           <TabsContent value="users" className="mt-4">
             <UsersPanel embedded />
+          </TabsContent>
+        )}
+        {isAdmin && (
+          <TabsContent value="currency" className="mt-4">
+            <CurrencyPanel embedded />
           </TabsContent>
         )}
         {isAdmin && (

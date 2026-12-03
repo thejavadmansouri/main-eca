@@ -1,10 +1,13 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import { ProductionOrderStatus, Role } from '@prisma/client';
 
@@ -60,6 +63,16 @@ export class ManufacturingController {
     return this.manufacturing.getBomById(id);
   }
 
+  @Patch('boms/:id')
+  async updateBom(@Param('id') id: string, @Body() dto: any) {
+    return this.manufacturing.updateBom(id, dto);
+  }
+
+  @Delete('boms/:id')
+  async deleteBom(@Param('id') id: string) {
+    return this.manufacturing.deleteBom(id);
+  }
+
   // ───────────────────────── سفارشات تولید ─────────────────────────
 
   @Post('orders')
@@ -81,8 +94,8 @@ export class ManufacturingController {
   }
 
   @Post('orders/:id/start')
-  async startOrder(@Param('id') id: string) {
-    return this.manufacturing.startOrder(id);
+  async startOrder(@Param('id') id: string, @Req() req: any) {
+    return this.manufacturing.startOrder(id, req.user);
   }
 
   @Post('orders/:id/issue-materials')

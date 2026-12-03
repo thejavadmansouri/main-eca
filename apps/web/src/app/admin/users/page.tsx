@@ -393,12 +393,11 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>نام کامل</TableHead>
-                    <TableHead>نام کاربری</TableHead>
-                    <TableHead>نقش سازمانی</TableHead>
-                    <TableHead>سطح دسترسی و اختیارات</TableHead>
-                    <TableHead>فروشگاه اینترنتی</TableHead>
-                    <TableHead>وضعیت حساب</TableHead>
+                    <TableHead>کاربر</TableHead>
+                    <TableHead className="text-center">نقش سازمانی</TableHead>
+                    <TableHead className="text-center">سطح دسترسی و اختیارات</TableHead>
+                    <TableHead className="text-center">فروشگاه آنلاین</TableHead>
+                    <TableHead className="text-center">وضعیت</TableHead>
                     <TableHead className="text-end">عملیات</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -412,38 +411,39 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                       <TableRow key={u.id} className={!isActive ? "opacity-60 bg-muted/20" : ""}>
                         <TableCell className="font-medium">
                           <div className="flex flex-col gap-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-foreground">{u.fullName}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-foreground text-xs">{u.fullName}</span>
                               {isSelf && (
-                                <Badge variant="outline" className="text-[10px] bg-slate-100 text-slate-700">
+                                <Badge variant="outline" className="text-[9px] bg-slate-100 text-slate-700">
                                   شما
                                 </Badge>
                               )}
                               {u.employee?.personnelCode && (
-                                <Badge variant="secondary" className="text-[10px] font-mono bg-blue-50 text-blue-700 border-blue-200">
+                                <Badge variant="secondary" className="text-[9px] font-mono bg-blue-50 text-blue-700 border-blue-200">
                                   {u.employee.personnelCode}
                                 </Badge>
                               )}
                             </div>
-                            {u.employee?.jobTitle && (
-                              <span className="text-[10px] text-muted-foreground">
-                                {u.employee.jobTitle} {u.employee.department?.name ? `(${u.employee.department.name})` : ""}
+                            <div className="flex items-center gap-2">
+                              <span dir="ltr" className="font-mono text-[11px] text-muted-foreground text-left">
+                                @{u.username}
                               </span>
-                            )}
+                              {u.employee?.jobTitle && (
+                                <span className="text-[10px] text-muted-foreground">
+                                  • {u.employee.jobTitle} {u.employee.department?.name ? `(${u.employee.department.name})` : ""}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </TableCell>
 
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {u.username}
-                        </TableCell>
-
-                        <TableCell>
+                        <TableCell className="text-center">
                           <Badge className={cn("border font-normal text-xs", ROLE_BADGE_CLASS[u.role])}>
                             {ROLE_LABELS[u.role] ?? u.role}
                           </Badge>
                         </TableCell>
 
-                        <TableCell>
+                        <TableCell className="text-center">
                           {u.role === "ADMIN" ? (
                             <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-xs font-normal">
                               <ShieldCheck className="h-3 w-3 ml-1 text-purple-600 inline" />
@@ -464,13 +464,13 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                               <Shield className="h-3.5 w-3.5 text-indigo-600" />
                               {permCount > 0
                                 ? `${toFa(permCount)} مجوز فعال`
-                                : "پیش‌فرض نقش (بدون مجوز سفارشی)"}
+                                : "پیش‌فرض"}
                             </Button>
                           )}
                         </TableCell>
 
-                        <TableCell>
-                          <div className="flex items-center gap-2">
+                        <TableCell className="text-center">
+                          <div className="flex items-center justify-center gap-2">
                             <Switch
                               checked={u.canManageSite === true}
                               onCheckedChange={() => siteAccessMut.mutate(u)}
@@ -483,8 +483,8 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                           </div>
                         </TableCell>
 
-                        <TableCell>
-                          <div className="flex items-center gap-2">
+                        <TableCell className="text-center">
+                          <div className="flex items-center justify-center gap-2">
                             <Switch
                               checked={isActive}
                               onCheckedChange={() => toggleActiveMut.mutate(u)}
@@ -508,34 +508,34 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                               variant="outline"
                               size="sm"
                               onClick={() => setPermissionsTarget(u)}
-                              className="text-xs gap-1 border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                              className="h-7 text-[11px] px-2 gap-1 border-indigo-200 text-indigo-700 hover:bg-indigo-50"
                               title="تنظیم دقیق دسترسی‌ها و مجوزهای بخش‌های سیستم"
                             >
-                              <Shield className="h-3.5 w-3.5" />
+                              <Shield className="h-3 w-3" />
                               مجوزها
                             </Button>
                             <Button
                               variant="outline"
                               size="sm"
-                              className="text-xs gap-1"
+                              className="h-7 text-[11px] px-2 gap-1"
                               onClick={() => {
                                 setRoleTarget(u);
                                 setRoleValue(u.role);
                               }}
                             >
-                              <ShieldCheck className="h-3.5 w-3.5" />
-                              تغییر نقش
+                              <ShieldCheck className="h-3 w-3" />
+                              نقش
                             </Button>
                             <Button
                               variant="outline"
                               size="sm"
-                              className="text-xs gap-1"
+                              className="h-7 text-[11px] px-2 gap-1"
                               onClick={() => {
                                 setPwdTarget(u);
                                 setPwdValue("");
                               }}
                             >
-                              <KeyRound className="h-3.5 w-3.5" />
+                              <KeyRound className="h-3 w-3" />
                               رمز
                             </Button>
                           </div>
@@ -627,7 +627,7 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                 onChange={(e) =>
                   setCreateForm((f) => ({ ...f, username: e.target.value }))
                 }
-                placeholder="مثلاً ali.1001"
+                placeholder="ali.1001"
                 autoComplete="off"
               />
             </div>

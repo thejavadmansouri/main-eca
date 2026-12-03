@@ -14,6 +14,7 @@ import {
   Building,
   Image as ImageIcon,
   Tag,
+  ArrowRight,
 } from "lucide-react";
 
 import { getProjectPosts, createProjectPost, likeProjectPost, addPostComment } from "@/lib/api";
@@ -109,13 +110,27 @@ export function ProjectPostersDialog({ open, onOpenChange }: ProjectPostersDialo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl w-full rounded-3xl p-6 select-none max-h-[90vh] overflow-y-auto" dir="rtl">
-        <DialogHeader className="text-start">
-          <div className="flex items-center justify-between">
-            <DialogTitle className="text-lg font-black flex items-center gap-2">
-              <Camera className="size-5 text-rose-500" />
-              پوستر کاردو (نمایشگاه پروژه‌های نصب‌شده و شبکه اجتماعی کارگاهی)
-            </DialogTitle>
+      <DialogContent className="w-[98vw] sm:max-w-6xl max-h-[92dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto p-6 sm:p-8 space-y-6 dir-rtl border border-border shadow-2xl" dir="rtl">
+        <DialogHeader className="text-start border-b border-border pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+                className="gap-2 font-bold text-xs hover:bg-muted"
+              >
+                <ArrowRight className="size-4" />
+                بازگشت
+              </Button>
+              <div className="h-6 w-px bg-border hidden sm:block" />
+              <div className="flex items-center gap-2">
+                <Camera className="size-5 text-rose-500" />
+                <DialogTitle className="text-lg font-black">
+                  پوستر کاردو (نمایشگاه پروژه‌های نصب‌شده و شبکه اجتماعی کارگاهی)
+                </DialogTitle>
+              </div>
+            </div>
             <Button
               size="sm"
               onClick={() => setIsAddPostOpen(true)}
@@ -125,7 +140,7 @@ export function ProjectPostersDialog({ open, onOpenChange }: ProjectPostersDialo
               اشتراک پوستر جدید
             </Button>
           </div>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-xs mt-1">
             مشاهده تصاویر واقعی اجرای پروژه‌ها توسط تیم نصب، نظرات کنترل کیفی و تبادل بازخورد سازمانی
           </DialogDescription>
         </DialogHeader>
@@ -340,8 +355,9 @@ export function ProjectPostersDialog({ open, onOpenChange }: ProjectPostersDialo
         )}
 
         <DialogFooter className="pt-2">
-          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)} className="text-xs">
-            بستن
+          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} className="gap-2 text-xs font-bold">
+            <ArrowRight className="size-4" />
+            بازگشت
           </Button>
         </DialogFooter>
       </DialogContent>

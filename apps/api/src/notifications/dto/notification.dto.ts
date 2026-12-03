@@ -31,9 +31,9 @@ export class SendMessageDto {
   @IsString()
   channelId?: string; // general, sales, workshop, warehouse, logistics
 
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  content: string;
+  content?: string;
 
   @IsOptional()
   attachments?: any;

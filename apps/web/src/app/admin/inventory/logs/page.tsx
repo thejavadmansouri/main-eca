@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -186,7 +187,7 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
       <Card className="shadow-sm">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Filter className="h-4 w-4 text-accent" />
+            <Filter className="h-4 w-4 text-primary" />
             فیلترها
           </CardTitle>
           <CardDescription>
@@ -245,22 +246,20 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="f-from">از تاریخ</Label>
-              <Input
+              <Label htmlFor="f-from">از تاریخ (شمسی)</Label>
+              <JalaliDateInput
                 id="f-from"
-                type="date"
                 value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
+                onChange={(val) => setFromDate(val || "")}
               />
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="f-to">تا تاریخ</Label>
-              <Input
+              <Label htmlFor="f-to">تا تاریخ (شمسی)</Label>
+              <JalaliDateInput
                 id="f-to"
-                type="date"
                 value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
+                onChange={(val) => setToDate(val || "")}
               />
             </div>
 
@@ -286,7 +285,10 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
       {/* جدول لاگ‌ها */}
       <Card className="shadow-sm">
         <CardHeader>
-          <CardTitle className="text-base">تراکنش‌ها</CardTitle>
+          <CardTitle className="flex items-center gap-2 text-base font-bold">
+            <ClipboardList className="h-4 w-4 text-primary" />
+            تراکنش‌ها
+          </CardTitle>
           <CardDescription>
             مجموع{" "}
             <Badge variant="secondary" className="ms-1">
@@ -314,7 +316,7 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
               <div className="overflow-hidden rounded-lg border">
                 <Table>
                   <TableHeader>
-                    <TableRow className="bg-muted/40">
+                    <TableRow className="bg-muted/50">
                       <TableHead className="min-w-[180px]">محصول</TableHead>
                       <TableHead>موقعیت</TableHead>
                       <TableHead>عملیات</TableHead>

@@ -1,13 +1,21 @@
+import { randomUUID } from 'node:crypto';
+import { EventsGateway } from '../realtime/events.gateway';
+import { FinishPackingDto } from './dto/wood-industry.dto';
+import { WorkshopPackingService } from './workshop-packing.service';
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import { Role } from '@prisma/client';
+import { SheetReceiptsService } from './sheet-receipts.service';
+import { IssueSheetsDto, ReturnOffcutDto, ReturnSheetsDto } from './dto/sheet-receipts.dto';
 
 import { Roles } from '../auth/roles.decorator';
 import { Public } from '../auth/decorators/public.decorator';
@@ -28,18 +36,93 @@ import {
   SaveCustomerSignatureDto,
   CreateProjectPostDto,
   AddPostCommentDto,
+  CreateOffcutDto,
+  ConsumeOffcutDto,
+  CalculatePaintRecipeDto,
+  CreatePaintBatchDto,
+  CreateWorkshopToolDto,
+  RecordToolUsageDto,
+  SharpenToolDto,
+  SmartMaterialEstimateDto,
+  CreateWorkstationDto,
+  UpdateWorkstationDto,
+  UpdateOrderRouteDto,
+  StationHandoverDto,
+  ReprintPartBarcodeDto,
+  CreateDesignerOrderDto,
+  WorkshopServiceRateDto,
 } from './dto/wood-industry.dto';
 import { WoodIndustryService } from './wood-industry.service';
+import { WorkshopTrackingService } from './workshop-tracking.service';
+import {
+  IssuePieceLabelDto,
+  StartWorkSessionDto,
+} from './dto/workshop-tracking.dto';
 
 @Controller('wood-industry')
 @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
 export class WoodIndustryController {
-  constructor(private readonly woodService: WoodIndustryService) {}
+  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway) {}
+
+  private async publishWorkshopChange<T>(operation: Promise<T>) {
+    const result = await operation;
+    this.events.broadcast({ type: 'workshop.changed' });
+    return result;
+  }
+
+  @Get('service-rates')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES, Role.STAFF)
+  listServiceRates() { return this.woodService.listServiceRates(); }
+
+  @Post('service-rates')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  saveServiceRate(@Body() dto: WorkshopServiceRateDto) { return this.woodService.saveServiceRate(dto); }
+
+  @Get('orders/:id/sheets')
+  listSheets(@Param('id') id: string) {
+    return this.sheetReceipts.list(id);
+  }
+
+  @Post('orders/:id/sheets')
+  issueSheets(@Param('id') id: string, @Body() data: IssueSheetsDto, @Req() req: { user: { userId: string } }) {
+    return this.sheetReceipts.record(id, req.user.userId, { kind: 'issue', data });
+  }
+
+  @Post('orders/:id/sheets/:issueId/returns')
+  returnSheets(@Param('id') id: string, @Param('issueId') issueId: string, @Body() data: ReturnSheetsDto, @Req() req: { user: { userId: string } }) {
+    return this.sheetReceipts.record(id, req.user.userId, { kind: 'return', issueId, data });
+  }
+
+  @Post('orders/:id/sheets/:issueId/offcuts')
+  returnOffcut(@Param('id') id: string, @Param('issueId') issueId: string, @Body() data: ReturnOffcutDto, @Req() req: { user: { userId: string } }) {
+    return this.sheetReceipts.record(id, req.user.userId, { kind: 'offcut', issueId, data });
+  }
 
   // ───────────────────────── ثبت و مدیریت سفارش صنایع چوب (B2B / B2C) ─────────────────────────
+  @Get('management-report')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  managementReport(@Query('startDate') start: string, @Query('endDate') end: string) {
+    return this.woodService.managementReport(start, end);
+  }
+
+  @Get('daily-tracking')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  dailyTracking(@Query('start') start: string, @Query('end') end: string) {
+    return this.woodService.dailyTracking(start, end);
+  }
+
   @Get('orders')
-  async getOrders(@Query('customerName') customerName?: string) {
-    return this.woodService.getOrders({ customerName });
+  async getOrders(
+    @Query('customerName') customerName?: string,
+    @Query('customerId') customerId?: string,
+    @Query('referrerId') referrerId?: string,
+  ) {
+    return this.woodService.getOrders({ customerName, customerId, referrerId });
+  }
+
+  @Get('orders/pending-release')
+  getPendingReleaseOrders() {
+    return this.woodService.getOrders({ pendingRelease: true });
   }
 
   @Get('orders/:id')
@@ -49,7 +132,7 @@ export class WoodIndustryController {
 
   @Post('orders')
   async createWoodProductionOrder(@Body() dto: CreateWoodOrderDto) {
-    return this.woodService.createWoodProductionOrder(dto);
+    return this.publishWorkshopChange(this.woodService.createWoodProductionOrder(dto));
   }
 
   @Post('orders/:id/advance-stage')
@@ -57,7 +140,36 @@ export class WoodIndustryController {
     @Param('id') id: string,
     @Body() dto: AdvanceStageDto,
   ) {
-    return this.woodService.advanceOrderStage(id, dto);
+    return this.publishWorkshopChange(this.woodService.advanceOrderStage(id, dto));
+  }
+
+  @Post('orders/:id/accept-station')
+  async acceptStationWork(
+    @Param('id') id: string,
+    @Body() dto: { operatorName?: string },
+  ) {
+    return this.woodService.acceptStationWork(id, dto?.operatorName);
+  }
+
+  @Post('orders/:id/authorize-production')
+  async authorizeProductionRelease(
+    @Param('id') id: string,
+    @Body() dto: { authorizedBy: string; reason?: string },
+    @Req() req: any,
+  ) {
+    return this.publishWorkshopChange(this.woodService.authorizeProductionRelease(id, dto, req?.user));
+  }
+
+  @Public()
+  @Post('public/designer-orders')
+  async createDesignerOrder(@Body() dto: CreateDesignerOrderDto) {
+    return this.woodService.createDesignerOrder(dto);
+  }
+
+  @Public()
+  @Get('public/designer-orders/:code')
+  async getDesignerOrder(@Param('code') code: string) {
+    return this.woodService.getDesignerOrder(code);
   }
 
   @Post('orders/:id/tracking-token')
@@ -71,6 +183,41 @@ export class WoodIndustryController {
     @Body() dto: { progressPercent: number; estimatedCompletionDate?: string },
   ) {
     return this.woodService.updateOrderProgress(id, dto);
+  }
+
+  @Post('orders/:id/finish-packing')
+  finishPacking(@Param('id') id: string, @Body() dto: FinishPackingDto, @Req() req: any) {
+    return this.publishWorkshopChange(this.packing.finish(id, dto, req.user));
+  }
+
+  @Post('orders/:id/close')
+  async closeOrder(
+    @Param('id') id: string,
+    @Body() dto: { notes?: string },
+  ) {
+    return this.woodService.closeOrder(id, dto?.notes);
+  }
+
+  @Post('orders/:id/reopen')
+  async reopenOrder(@Param('id') id: string) {
+    return this.woodService.reopenOrder(id);
+  }
+
+  @Post('orders/:id/pause')
+  async togglePauseOrder(
+    @Param('id') id: string,
+    @Body() dto: { isPaused?: boolean; reason?: string },
+  ) {
+    return this.woodService.togglePauseOrder(id, dto);
+  }
+
+  @Delete('orders/:id')
+  async deleteOrCancelOrder(
+    @Param('id') id: string,
+    @Query('hardDelete') hardDelete?: string,
+    @Query('reason') reason?: string,
+  ) {
+    return this.woodService.deleteOrCancelOrder(id, hardDelete === 'true', reason);
   }
 
   @Get('orders/:id/stage-updates')
@@ -98,6 +245,17 @@ export class WoodIndustryController {
   @Get('public/track/:token')
   async getPublicTracking(@Param('token') token: string) {
     return this.woodService.getPublicTracking(token);
+  }
+
+  @Get('formulas/:id/stock')
+  checkFormulaStock(@Param('id') id: string, @Query('quantity') quantity: string, @Query('warehouseId') warehouseId?: string) {
+    return this.woodService.checkBomStock(id, Number(quantity), warehouseId);
+  }
+
+  @Post('orders/:id/reconcile-shortages')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  reconcileOrderShortages(@Param('id') id: string) {
+    return this.woodService.reconcileOrderShortages(id);
   }
 
   @Get('orders/:id/feasibility')
@@ -130,7 +288,7 @@ export class WoodIndustryController {
   // ───────────────────────── اسکن بارکد کارگاهی (Scan Monitor) ─────────────────────────
   @Post('scan')
   async processShopFloorScan(@Body() dto: ProcessScanDto) {
-    return this.woodService.processShopFloorScan(dto);
+    return this.publishWorkshopChange(this.woodService.processShopFloorScan(dto));
   }
 
   @Get('scans/recent')
@@ -199,8 +357,11 @@ export class WoodIndustryController {
   }
 
   @Post('contracts/payments')
-  async recordProjectPayment(@Body() dto: RecordProjectPaymentDto) {
-    return this.woodService.recordProjectPayment(dto);
+  async recordProjectPayment(
+    @Body() dto: RecordProjectPaymentDto,
+    @Req() req: any,
+  ) {
+    return this.woodService.recordProjectPayment(dto, req?.user);
   }
 
   // ───────────────────────── موتور BOM پارامتریک و خروجی Cut Rite ─────────────────────────
@@ -263,5 +424,202 @@ export class WoodIndustryController {
     @Body() dto: AddPostCommentDto,
   ) {
     return this.woodService.addPostComment(id, dto);
+  }
+
+  // ───────────────────────── انبار پرتی‌های مفید (Offcuts) ─────────────────────────
+  @Get('offcuts')
+  async getOffcuts(
+    @Query('materialType') materialType?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.woodService.getOffcuts({ materialType, status });
+  }
+
+  @Post('offcuts')
+  async createOffcut(@Body() dto: CreateOffcutDto) {
+    return this.woodService.createOffcut(dto);
+  }
+
+  @Post('offcuts/:id/consume')
+  async consumeOffcut(
+    @Param('id') id: string,
+    @Body() dto: ConsumeOffcutDto,
+  ) {
+    return this.woodService.consumeOffcut(id, dto);
+  }
+
+  // ───────────────────────── اتاق رنگ، فرمول ترکیب و ترازوی دیجیتال ─────────────────────────
+  @Post('paint/calculate')
+  calculatePaintRecipe(@Body() dto: CalculatePaintRecipeDto) {
+    return this.woodService.calculatePaintRecipe(dto);
+  }
+
+  @Get('paint/batches')
+  async getPaintBatches(@Query('productionOrderId') productionOrderId?: string) {
+    return this.woodService.getPaintBatches(productionOrderId);
+  }
+
+  @Post('paint/batches')
+  async createPaintBatch(@Body() dto: CreatePaintBatchDto) {
+    return this.woodService.createPaintBatch(dto);
+  }
+
+  // ───────────────────────── پایش استهلاک ابزارآلات و تیغه‌ها ─────────────────────────
+  @Get('tools')
+  async getWorkshopTools() {
+    return this.woodService.getWorkshopTools();
+  }
+
+  @Post('tools')
+  async createWorkshopTool(@Body() dto: CreateWorkshopToolDto) {
+    return this.woodService.createWorkshopTool(dto);
+  }
+
+  @Post('tools/:id/usage')
+  async recordToolUsage(
+    @Param('id') id: string,
+    @Body() dto: RecordToolUsageDto,
+  ) {
+    return this.woodService.recordToolUsage(id, dto);
+  }
+
+  @Post('tools/:id/sharpen')
+  async sendToolToSharpening(
+    @Param('id') id: string,
+    @Body('notes') notes?: string,
+  ) {
+    return this.woodService.sendToolToSharpening(id, notes);
+  }
+
+  @Post('tools/:id/return')
+  async returnToolFromSharpening(@Param('id') id: string) {
+    return this.woodService.returnToolFromSharpening(id);
+  }
+
+  // ───────────────────────── بهای تمام‌شده و سود واقعی سفارش ─────────────────────────
+  @Get('orders/:id/costing')
+  async getOrderCosting(@Param('id') id: string) {
+    return this.woodService.getOrderCosting(id);
+  }
+
+  // ───────────────────────── پیش‌بینی هوشمند متریال، تخصیص پرتی و انبارداری در لحظه ─────────────────────────
+  @Public()
+  @Post('smart-estimator')
+  async calculateSmartMaterialOptimization(@Body() dto: SmartMaterialEstimateDto) {
+    return this.woodService.calculateSmartMaterialOptimization(dto);
+  }
+
+  // ───────────────────────── مدیریت ایستگاه‌های کاری سفارشی ─────────────────────────
+  @Get('workstations')
+  async getWorkstations() {
+    return this.woodService.getWorkstations();
+  }
+
+  @Post('workstations')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async createWorkstation(@Body() dto: CreateWorkstationDto) {
+    return this.woodService.createWorkstation(dto);
+  }
+
+  @Patch('workstations/:id')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async updateWorkstation(@Param('id') id: string, @Body() dto: UpdateWorkstationDto) {
+    return this.woodService.updateWorkstation(id, dto);
+  }
+
+  @Delete('workstations/:id')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async deleteWorkstation(@Param('id') id: string) {
+    return this.woodService.deleteWorkstation(id);
+  }
+
+  // ───────────────────────── تنظیم مسیر سفارشی سفارش ─────────────────────────
+  @Patch('orders/:id/custom-route')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async updateOrderCustomRoute(
+    @Param('id') id: string,
+    @Body() dto: UpdateOrderRouteDto,
+    @Req() req: any,
+  ) {
+    return this.woodService.updateOrderCustomRoute(id, dto, req?.user);
+  }
+
+  // ───────────────────────── گیت کنترل کیفیت و تحویل بین‌ایستگاهی ─────────────────────────
+  @Post('handover')
+  async processStationHandover(@Body() dto: StationHandoverDto, @Req() req: any) {
+    return this.publishWorkshopChange(this.woodService.processStationHandover(dto, req.user));
+  }
+
+  // ───────────────────────── صدور و چاپ مجدد برچسب هر نسخهٔ فیزیکی ─────────────────────────
+  @Get('parts/:id/labels')
+  async partLabels(@Param('id') id: string) {
+    return this.tracking.partLabels(id);
+  }
+
+  @Post('parts/:id/labels')
+  async issuePartLabel(
+    @Param('id') id: string,
+    @Body() dto: IssuePieceLabelDto,
+    @Req() req: any,
+  ) {
+    return this.tracking.issuePieceLabel(id, dto, req.user);
+  }
+
+  @Post('parts/:id/reprint-barcode')
+  async reprintPartBarcode(
+    @Param('id') id: string,
+    @Body() dto: ReprintPartBarcodeDto,
+    @Req() req: any,
+  ) {
+    return this.tracking.issuePieceLabel(
+      id,
+      {
+        requestId: dto.requestId ?? randomUUID(),
+        pieceIndex: dto.pieceIndex ?? 1,
+        action: dto.action ?? 'REPRINT',
+        reason: dto.reason,
+        notes: dto.notes,
+        printedBy: dto.printedBy,
+      },
+      req.user,
+    );
+  }
+
+  // ───────────────────────── جلسهٔ کار پایدار اپراتور ─────────────────────────
+  @Get('work-sessions/active')
+  activeWorkSessions(@Req() req: any, @Query('orderId') orderId?: string) {
+    return this.tracking.activeWorkSessions(req.user, orderId);
+  }
+
+  @Post('work-sessions')
+  startWorkSession(@Body() dto: StartWorkSessionDto, @Req() req: any) {
+    return this.publishWorkshopChange(
+      this.tracking.startWorkSession(dto, req.user),
+    );
+  }
+
+  @Post('work-sessions/:id/finish')
+  finishWorkSession(@Param('id') id: string, @Req() req: any) {
+    return this.publishWorkshopChange(
+      this.tracking.finishWorkSession(id, req.user),
+    );
+  }
+
+  @Get('management-report/orders/:id')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  managementReportOrder(@Param('id') id: string) {
+    return this.woodService.managementReportOrder(id);
+  }
+
+  // ───────────────────────── صف کار اختصاصی ایستگاه (برای اپراتور) ─────────────────────────
+  @Get('stations/:code/queue')
+  async getStationQueue(@Param('code') code: string, @Query('order') requestedOrder?: string) {
+    return this.woodService.getStationQueue(code, requestedOrder);
+  }
+
+  // ───────────────────────── ماتریس جامع مانیتورینگ کارگاه (Control Tower) ─────────────────────────
+  @Get('shopfloor-matrix')
+  async getShopfloorMatrix() {
+    return this.woodService.getShopfloorMatrix();
   }
 }

@@ -509,7 +509,7 @@ export function ReturnDialog({
                       value={reason}
                       onChange={(e) => setReason(e.target.value)}
                       maxLength={200}
-                      placeholder="مثلاً: کالا معیوب بود"
+                      placeholder="کالا معیوب بود"
                       className="h-9 text-sm"
                     />
                     <div className="flex flex-wrap gap-1">

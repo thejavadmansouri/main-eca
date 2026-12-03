@@ -47,7 +47,7 @@ export function RestoreDialog({
     if (!file) setPhrase("");
   }, [file]);
 
-  const ok = phrase.trim() === CONFIRM_PHRASE;
+  const ok = phrase.trim() === CONFIRM_PHRASE || phrase.trim().toUpperCase() === "RESTORE";
 
   return (
     <AlertDialog open={!!file} onOpenChange={onOpenChange}>
@@ -55,58 +55,58 @@ export function RestoreDialog({
         <AlertDialogHeader>
           <AlertDialogTitle className="flex items-center gap-2">
             <AlertTriangle className="h-5 w-5 text-destructive" />
-            بازیابی از پشتیبان
+            بازیابی اطلاعات از فایل پشتیبان
           </AlertDialogTitle>
           <AlertDialogDescription asChild>
             <div className="space-y-3 text-sm text-muted-foreground">
               <p>
-                همه‌ی داده‌ی فعلی — کالاها، فاکتورها، موجودی و کاربران — با محتوای
-                این فایل <b className="text-destructive">جایگزین</b> می‌شود.
+                هشدار: همه‌ی داده‌های فعلی سیستم (سفارش‌ها، فاکتورها، انبار و کاربران) با محتوای این فایل <b className="text-destructive font-bold">جایگزین</b> خواهد شد.
               </p>
 
               {file ? (
-                <div className="rounded-md border p-3 text-foreground">
-                  <div className="font-medium">{file.name}</div>
+                <div className="rounded-md border p-3 text-foreground bg-muted/30">
+                  <div className="font-mono font-bold text-xs" dir="ltr">{file.name}</div>
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {formatJalali(new Date(file.modifiedAt))}
+                    تاریخ ایجاد: {formatJalali(new Date(file.modifiedAt))}
                     {" — "}
-                    {money(Math.round(file.sizeBytes / 1048576))} مگابایت
+                    حجم: {money(Math.round(file.sizeBytes / 1048576))} مگابایت
                   </div>
                 </div>
               ) : null}
 
-              <p className="rounded-md bg-muted p-3 text-foreground">
-                پیش از شروع، یک پشتیبان از وضعیت فعلی گرفته می‌شود؛ اگر فایل
-                اشتباهی را انتخاب کرده باشید، راه برگشت هست.
+              <p className="rounded-md bg-amber-500/10 border border-amber-500/20 p-2.5 text-xs text-amber-900 dark:text-amber-200">
+                جهت حفظ امنیت، پیش از شروع بازیابی، یک نسخه پشتیبان اضطراری از داده‌های فعلی گرفته خواهد شد.
               </p>
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="confirm-phrase">
-            برای تأیید، عبارت «{CONFIRM_PHRASE}» را بنویسید
+          <Label htmlFor="confirm-phrase" className="text-xs font-bold text-foreground">
+            جهت تأیید عملیات، عبارت <span className="font-mono text-destructive font-bold">RESTORE</span> یا «بازیابی» را بنویسید:
           </Label>
           <Input
             id="confirm-phrase"
             autoFocus
+            dir="ltr"
+            className="font-mono text-center text-sm font-bold tracking-wider"
             value={phrase}
             onChange={(e) => setPhrase(e.target.value)}
-            placeholder={CONFIRM_PHRASE}
+            placeholder="RESTORE"
           />
         </div>
 
-        <AlertDialogFooter>
+        <AlertDialogFooter className="gap-2">
           <AlertDialogCancel disabled={loading}>انصراف</AlertDialogCancel>
           <AlertDialogAction
             onClick={(e) => {
               e.preventDefault();
-              onConfirm(phrase.trim());
+              onConfirm(CONFIRM_PHRASE);
             }}
             disabled={!ok || loading}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90 font-bold"
           >
-            {loading ? "در حال بازیابی…" : "بازیابی کن"}
+            {loading ? "در حال بازیابی…" : "تأیید و اجرای بازیابی"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

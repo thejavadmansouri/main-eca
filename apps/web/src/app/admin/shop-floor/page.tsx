@@ -46,11 +46,11 @@ import { MobileBarcodeCameraDialog } from "@/components/wood/mobile-barcode-came
 import { StagePhotoUploadDialog } from "@/components/wood/stage-photo-upload-dialog";
 
 const STATIONS = [
-  { code: "SAW", name: "اره برش پانل (Saw)", icon: Scissors, color: "text-amber-500", bg: "bg-amber-500/10 border-amber-500/30", ring: "ring-amber-500/20" },
-  { code: "EDGE", name: "لبه‌چسبان PVC (Edge)", icon: Layers, color: "text-blue-500", bg: "bg-blue-500/10 border-blue-500/30", ring: "ring-blue-500/20" },
+  { code: "SAW", name: "برش پانل", icon: Scissors, color: "text-amber-500", bg: "bg-amber-500/10 border-amber-500/30", ring: "ring-amber-500/20" },
+  { code: "EDGE", name: "لبه‌چسبان PVC", icon: Layers, color: "text-blue-500", bg: "bg-blue-500/10 border-blue-500/30", ring: "ring-blue-500/20" },
   { code: "CNC", name: "ماشین‌کاری CNC و سوراخ‌کاری", icon: Wrench, color: "text-purple-500", bg: "bg-purple-500/10 border-purple-500/30", ring: "ring-purple-500/20" },
-  { code: "ASSM", name: "مونتاژ و یراق‌آلات (Assembly)", icon: Factory, color: "text-emerald-500", bg: "bg-emerald-500/10 border-emerald-500/30", ring: "ring-emerald-500/20" },
-  { code: "PACK", name: "بسته‌بندی و کنترل کیفیت (Pack)", icon: Package, color: "text-indigo-500", bg: "bg-indigo-500/10 border-indigo-500/30", ring: "ring-indigo-500/20" },
+  { code: "ASSM", name: "مونتاژ و یراق‌آلات", icon: Factory, color: "text-emerald-500", bg: "bg-emerald-500/10 border-emerald-500/30", ring: "ring-emerald-500/20" },
+  { code: "PACK", name: "بسته‌بندی و کنترل کیفیت", icon: Package, color: "text-indigo-500", bg: "bg-indigo-500/10 border-indigo-500/30", ring: "ring-indigo-500/20" },
 ];
 
 /** سنتز صوتی بومی Web Audio API برای بازخورد شنوایی اپراتور کارگاه */
@@ -108,13 +108,18 @@ export default function ShopFloorScanPage() {
     partName?: string;
     dimensions?: string;
     orderCode?: string;
+    designCode?: string;
+    designVersion?: string;
+    workFace?: string;
+    cncCount?: number;
+    productionReady?: boolean;
   } | null>(null);
 
   const barcodeInputRef = React.useRef<HTMLInputElement>(null);
 
   // نگه داشتن همیشگی فوکوس روی اینپوت بارکد برای بارکدخوان صنعتی
   React.useEffect(() => {
-    barcodeInputRef.current?.focus();
+    if (window.matchMedia("(pointer: fine)").matches) barcodeInputRef.current?.focus({ preventScroll: true });
   }, [stationCode]);
 
   // بررسی وضعیت تمام‌صفحه
@@ -133,7 +138,7 @@ export default function ShopFloorScanPage() {
   };
 
   // دریافت آخرین لاگ‌های اسکن کارگاه
-  const { data: scanLogs = [], isLoading, refetch } = useQuery({
+  const { data: scanLogs = [], isLoading, isError: scansError, refetch } = useQuery({
     queryKey: ["shop-floor-scans"],
     queryFn: () => getRecentScanLogs(30),
     refetchInterval: 4000,
@@ -152,12 +157,17 @@ export default function ShopFloorScanPage() {
         partName: data.part?.partName,
         dimensions: data.part ? `${data.part.lengthMm} × ${data.part.widthMm} mm` : undefined,
         orderCode: data.orderCode || data.order?.code,
+        designCode: data.part?.designSnapshot?.templateCode,
+        designVersion: data.part?.designSnapshot?.templateVersion,
+        workFace: data.part?.designSnapshot?.workFace,
+        cncCount: Array.isArray(data.part?.designSnapshot?.cncOps) ? data.part.designSnapshot.cncOps.length : undefined,
+        productionReady: data.part?.designSnapshot?.readiness?.production === "PRODUCTION_READY",
       });
       setBarcodeInput("");
       queryClient.invalidateQueries({ queryKey: ["shop-floor-scans"] });
       queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["cutting-list"] });
-      barcodeInputRef.current?.focus();
+      barcodeInputRef.current?.focus({ preventScroll: true });
     },
     onError: (err: any) => {
       if (soundEnabled) playScanSound(false);
@@ -168,7 +178,7 @@ export default function ShopFloorScanPage() {
       });
       setBarcodeInput("");
       queryClient.invalidateQueries({ queryKey: ["shop-floor-scans"] });
-      barcodeInputRef.current?.focus();
+      barcodeInputRef.current?.focus({ preventScroll: true });
     },
   });
 
@@ -186,12 +196,12 @@ export default function ShopFloorScanPage() {
   const successfulScans = scanLogs.filter((l) => l.isSuccess).length;
 
   return (
-    <div className="flex flex-col gap-5 p-5 sm:p-6 transition-all select-none">
+    <div className="flex flex-col gap-5">
       <PageHeader
-        title="کنسول اسکن بارکد کارگاهی (Shop-Floor Monitor)"
-        description="مانیتورینگ لمسی و آنی ایستگاه‌های خط تولید اره، لبه‌چسبان PVC، سی‌ان‌سی و مونتاژ (الگوبرداری از مانیتور اسکن FlexERP)"
+        title="اسکن قطعات کارگاه"
+        description="ایستگاه کاری را انتخاب کنید و بارکد قطعه را اسکن کنید."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               size="sm"
@@ -264,13 +274,13 @@ export default function ShopFloorScanPage() {
           return (
             <button
               key={st.code}
+              aria-pressed={isSelected}
               type="button"
               onClick={() => {
                 if (typeof navigator !== "undefined" && navigator.vibrate) {
                   navigator.vibrate(40);
                 }
                 setStationCode(st.code);
-                barcodeInputRef.current?.focus();
               }}
               className={cn(
                 "relative flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl border-2 transition-all duration-200 text-center cursor-pointer select-none",
@@ -281,7 +291,7 @@ export default function ShopFloorScanPage() {
             >
               {isSelected && (
                 <div className="absolute top-2.5 left-2.5 flex items-center justify-center">
-                  <span className="size-2 rounded-full bg-primary animate-ping" />
+                  <span className="sr-only">ایستگاه انتخاب‌شده</span><span aria-hidden="true" className="size-2 rounded-full bg-primary" />
                   <span className="absolute size-2 rounded-full bg-primary" />
                 </div>
               )}
@@ -301,14 +311,14 @@ export default function ShopFloorScanPage() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* ستون راست: فیلد ورودی بارکدخوان و نمایش نتیجه آنی */}
         <div className="lg:col-span-7 flex flex-col gap-4">
-          <Card className="p-6 border-2 border-primary/25 bg-gradient-to-br from-card via-card to-primary/5 shadow-md">
-            <div className="flex items-center justify-between border-b border-border/80 pb-3.5">
+          <Card className="p-4 sm:p-6 border-2 border-primary/25 bg-gradient-to-br from-card via-card to-primary/5 shadow-md">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-3.5">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-primary/10 text-primary shadow-2xs">
                   <ScanLine className="size-5" />
                 </div>
                 <div>
-                  <span className="font-black text-sm text-foreground">کنسول شلیک بارکدخوان صنعتی</span>
+                  <span className="font-black text-sm text-foreground">ثبت عملیات قطعه</span>
                   <div className="text-[11px] text-muted-foreground">بارکدخوان دستی لیزری، بلوتوثی یا پورت USB</div>
                 </div>
               </div>
@@ -318,7 +328,8 @@ export default function ShopFloorScanPage() {
                   type="text"
                   value={operatorName}
                   onChange={(e) => setOperatorName(e.target.value)}
-                  placeholder="نام اپراتور..."
+                  aria-label="نام اپراتور"
+                  placeholder="نام اپراتور"
                   className="h-6 w-28 text-xs bg-transparent text-foreground focus:outline-none font-bold"
                 />
               </div>
@@ -330,9 +341,9 @@ export default function ShopFloorScanPage() {
                   ref={barcodeInputRef}
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
-                  placeholder="بارکد قطعه یا سفارش را شلیک کنید (مثلاً CUT-00001)..."
+                  aria-label="بارکد قطعه یا سفارش"
+                  placeholder="بارکد قطعه یا سفارش"
                   className="h-16 text-lg font-mono font-black tracking-widest text-center border-2 border-primary/50 focus:border-primary focus:ring-4 focus:ring-primary/20 bg-background rounded-xl shadow-inner transition-all"
-                  autoFocus
                 />
               </div>
 
@@ -345,7 +356,7 @@ export default function ShopFloorScanPage() {
                   className="h-11 gap-2 rounded-xl border-2 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-black text-xs hover:bg-emerald-500/20 shadow-xs cursor-pointer"
                 >
                   <Camera className="size-4.5" />
-                  <span>📸 اسکن بارکد با دوربین گوشی</span>
+                  <span>اسکن با دوربین</span>
                 </Button>
 
                 <Button
@@ -355,11 +366,11 @@ export default function ShopFloorScanPage() {
                   className="h-11 gap-2 rounded-xl border-2 border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400 font-black text-xs hover:bg-blue-500/20 shadow-xs cursor-pointer"
                 >
                   <ImageIcon className="size-4.5" />
-                  <span>📷 عکاسی از قطعه / ثبت پیشرفت</span>
+                  <span>ثبت عکس قطعه</span>
                 </Button>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
                   <span className="inline-block size-2.5 rounded-full bg-emerald-500 animate-pulse shadow-xs" />
                   ایستگاه فعال: <strong className="text-foreground font-black px-2 py-0.5 rounded bg-muted/80">{currentStation.name}</strong>
@@ -368,54 +379,18 @@ export default function ShopFloorScanPage() {
                   type="submit"
                   size="sm"
                   disabled={!barcodeInput.trim() || scanMutation.isPending}
-                  className="gap-2 px-6 h-9.5 text-xs font-bold rounded-xl shadow-xs"
+                  className="gap-2 px-6 h-11 text-xs font-bold rounded-xl shadow-xs"
                 >
                   {scanMutation.isPending ? "در حال ثبت..." : "تأیید اسکن دستی"}
                 </Button>
               </div>
             </form>
 
-            {/* کلیدهای شبیه‌ساز سریع بارکد برای تست بدون دستگاه فیزیکی */}
-            <div className="mt-5 pt-4 border-t border-border">
-              <div className="text-[11px] font-semibold text-muted-foreground mb-2 flex items-center justify-between">
-                <span>شبیه‌ساز بارکدخوان (تست سریع کلیکی):</span>
-                <span className="text-[10px] text-muted-foreground">کلیک جهت ثبت مستقیم در ایستگاه {currentStation.code}</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {[
-                  { code: "CUT-00001", label: "بدنه راست" },
-                  { code: "CUT-00002", label: "بدنه چپ" },
-                  { code: "CUT-00003", label: "کف یونیت" },
-                  { code: "CUT-00004", label: "درب هایگلاس" },
-                  { code: "GLS-00001", label: "شیشه دودی" },
-                  { code: "PRF-00001", label: "پروفیل J" },
-                  { code: "MO-1404-0001", label: "سفارش کل" },
-                ].map((item) => (
-                  <Button
-                    key={item.code}
-                    variant="outline"
-                    size="sm"
-                    className="font-mono text-xs h-7 gap-1.5 hover:border-primary/50"
-                    onClick={() => {
-                      setBarcodeInput(item.code);
-                      scanMutation.mutate({
-                        barcode: item.code,
-                        stationCode,
-                        operatorName: operatorName.trim() || "اپراتور کارگاه",
-                      });
-                    }}
-                  >
-                    <span className="font-sans text-[10px] text-muted-foreground">{item.label}:</span>
-                    <strong className="text-primary">{item.code}</strong>
-                  </Button>
-                ))}
-              </div>
-            </div>
           </Card>
 
           {/* فیدبک بصری فوری نتیجه اسکن */}
           {lastResult && (
-            <div
+            <div role={lastResult.success ? "status" : "alert"}
               className={cn(
                 "p-4.5 rounded-2xl border-2 transition-all duration-300 animate-in fade-in-50 shadow-sm",
                 lastResult.success
@@ -441,6 +416,10 @@ export default function ShopFloorScanPage() {
                       <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 font-bold">قطعه: {lastResult.partName}</span>
                       {lastResult.dimensions && <span className="font-mono px-2 py-0.5 rounded-md bg-muted">ابعاد: {lastResult.dimensions}</span>}
                       {lastResult.orderCode && <span className="font-mono px-2 py-0.5 rounded-md bg-muted">سفارش: {lastResult.orderCode}</span>}
+                      {lastResult.designCode && <span className="font-mono px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-700">طرح: {lastResult.designCode} · v{lastResult.designVersion}</span>}
+                      {lastResult.workFace && <span className="px-2 py-0.5 rounded-md bg-muted">وجه کار: {lastResult.workFace === "FRONT" ? "رو" : lastResult.workFace === "BACK" ? "پشت" : "لبه"}</span>}
+                      {typeof lastResult.cncCount === "number" && <span className="px-2 py-0.5 rounded-md bg-muted">{lastResult.cncCount ? `${lastResult.cncCount} عملیات CNC` : "بدون CNC"}</span>}
+                      {lastResult.productionReady === false && <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 font-bold">CNC قفل است</span>}
                     </div>
                   )}
                 </div>
@@ -455,7 +434,7 @@ export default function ShopFloorScanPage() {
             <div className="flex items-center justify-between border-b border-border/80 bg-muted/50 p-3.5">
               <div className="flex items-center gap-2">
                 <Clock className="size-4 text-primary" />
-                <span className="text-xs font-black text-foreground">فید لحظه‌ای اسکن‌های خط کارخانه (Real-Time Feed)</span>
+                <span className="text-xs font-black text-foreground">آخرین اسکن‌های کارگاه</span>
               </div>
               <Badge variant="outline" className="text-[10px] font-mono font-bold bg-background">
                 {toFa(scanLogs.length)} رویداد
@@ -463,7 +442,7 @@ export default function ShopFloorScanPage() {
             </div>
 
             <div className="overflow-y-auto max-h-[500px] divide-y divide-border/60 scroll-thin">
-              {scanLogs.length === 0 ? (
+              {isLoading || scansError ? <p className="p-4 text-sm" role="status">{scansError ? "دریافت رویدادها ممکن نشد. دوباره تازه‌سازی کنید." : "در حال دریافت رویدادها…"}</p> : scanLogs.length === 0 ? (
                 <div className="py-14 text-center text-xs text-muted-foreground flex flex-col items-center justify-center gap-2">
                   <ScanLine className="size-8 text-muted-foreground/40 stroke-1" />
                   <span>هنوز اسکن جدیدی در خط ثبت نشده است.</span>

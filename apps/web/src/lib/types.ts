@@ -622,7 +622,11 @@ export interface ImportConfirmDto {
 export interface Category {
   id: string;
   name: string;
+  code?: string;
   createdAt?: string;
+  _count?: {
+    products?: number;
+  };
 }
 
 /** نحوهٔ تسویه با تأمین‌کننده — همان enum پرداخت فروش. */
@@ -1557,6 +1561,7 @@ export interface CustomerFullStatement {
 }
 
 export interface Invoice {
+  allocations?: { id: string; amount: number; receipt: { id: string; number: number } }[];
   id: string;
   number: number;
   subtotal: number;
@@ -2093,6 +2098,7 @@ export interface SalesByCategoryReport {
 // =====================================================
 
 export interface ReceiptAllocation {
+  dueAfter?: number | null;
   id: string;
   amount: number;
   invoice: { id: string; number: number; total: number };
@@ -3264,6 +3270,17 @@ export interface WorkstationRow {
   capacityMinutesPerDay: number;
   status: WorkstationStatus;
   location: string | null;
+  assignedUserId?: string | null;
+  assignedUserName?: string | null;
+  description?: string | null;
+  color?: string | null;
+  icon?: string | null;
+  sortOrder?: number;
+  isActive?: boolean;
+  requiresInspection?: boolean;
+  queuedOrdersCount?: number;
+  queuedPartsCount?: number;
+  activeOrdersCount?: number;
   createdAt: string;
 }
 
@@ -3384,11 +3401,33 @@ export interface ProductionOrderRow {
   companyId: string | null;
   branchId: string | null;
   notes: string | null;
+  isPaused?: boolean;
+  pauseReason?: string | null;
+  pausedAt?: string | null;
   totalMaterialCost: number;
   totalLaborCost: number;
   totalOverheadCost: number;
   totalCost: number;
   unitCost: number;
+  customerId?: string | null;
+  referrerId?: string | null;
+  projectOrigin?: string | null;
+  deliveryDestination?: string | null;
+  deliveryAddress?: string | null;
+  requiredServices?: string[];
+  initialMaterials?: any;
+  customer?: Customer | null;
+  referrer?: Customer | null;
+  customerName?: string | null;
+  projectTitle?: string | null;
+  currentStage?: string | null;
+  progressPercent?: number;
+  customRoute?: string[];
+  estimatedMinutes?: number;
+  actualMinutes?: number;
+  currentStationStartedAt?: string | null;
+  isDelayed?: boolean;
+  delayMinutes?: number;
   createdAt: string;
   updatedAt: string;
   product?: {
@@ -3492,6 +3531,7 @@ export interface DepartmentRow {
 }
 
 export interface EmployeeRow {
+  userId?: string | null;
   id: string;
   personnelCode: string;
   firstName: string;
@@ -3539,6 +3579,69 @@ export interface EmployeeRow {
   notes?: string | null;
   _count?: { contracts: number; payrollSlips: number };
   createdAt: string;
+}
+
+export interface EmployeeDocumentPageRow {
+  id: string;
+  pageNumber: number;
+  side?: 'FRONT' | 'BACK' | 'SINGLE' | null;
+  createdAt: string;
+  asset: {
+    mimeType?: string | null;
+    bytes?: number | null;
+    fileName?: string | null;
+  };
+}
+
+export type EmployeeDocumentType =
+  | 'BIRTH_CERTIFICATE'
+  | 'NATIONAL_ID'
+  | 'CHEQUE'
+  | 'CONTRACT'
+  | 'OTHER';
+
+export interface EmployeeDocumentRow {
+  id: string;
+  employeeId: string;
+  type: EmployeeDocumentType;
+  title: string;
+  notes?: string | null;
+  chequeNumber?: string | null;
+  chequeAmount?: number | null;
+  chequeCurrency?: 'RIAL' | 'TOMAN' | null;
+  createdAt: string;
+  updatedAt: string;
+  pages: EmployeeDocumentPageRow[];
+}
+
+export interface HrOnboardingCapabilities {
+  canViewDocuments: boolean;
+  canManageHr: boolean;
+  canLinkAccount: boolean;
+  canCreateAccount: boolean;
+  canAssignRole: boolean;
+  allowedRoles: string[];
+}
+
+export interface HrOnboardingAccountResult {
+  mode: 'NONE' | 'LINK' | 'CREATE';
+  linked: boolean;
+  created: boolean;
+  id?: string;
+  userId?: string;
+  username?: string;
+  fullName?: string | null;
+  role?: string;
+  /** فقط در همان پاسخ موفقِ ساخت حساب برمی‌گردد و جایی ذخیره نمی‌شود. */
+  initialPassword?: string;
+}
+
+export interface HrOnboardingResult {
+  employee: EmployeeRow;
+  contract: EmployeeContractRow;
+  documents: Array<EmployeeDocumentRow & { clientDocId?: string | null }>;
+  account: HrOnboardingAccountResult;
+  idempotentReplay: boolean;
 }
 
 export interface EmployeeContractRow {
@@ -3788,6 +3891,37 @@ export interface BiExecutiveMetrics {
 }
 
 // =====================================================
+// =====================================================
+// کتابخانهٔ طراحی و ساخت کاردو (Design Library)
+// =====================================================
+
+export interface DesignTemplateRow {
+  id: string;
+  code: string;
+  baseCode?: string | null;
+  nameFa: string;
+  family: string;
+  style: string;
+  version: string;
+  category: string;
+  description?: string | null;
+  productTypes: string[];
+  tags: string[];
+  params: any;
+  defaults: any;
+  spec?: any | null;
+  sourceKind: string;
+  sourceLabel?: string | null;
+  sourceUrl?: string | null;
+  license: string;
+  attribution?: string | null;
+  isActive: boolean;
+  createdById?: string | null;
+  createdByName?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 // صنایع چوب، ام‌دی‌اف و خط تولید کارگاهی (Wood Industry & Shop-Floor)
 // =====================================================
 
@@ -3810,10 +3944,147 @@ export interface CuttingListItemRow {
   isEdged: boolean;
   isCncDone: boolean;
   isAssembled: boolean;
+  currentStationCode?: string | null;
+  completedStations?: string[];
+  pieceStatuses?: any[] | null;
+  /** نسخهٔ ثابت شناسنامهٔ طراحی و ساخت در لحظهٔ ثبت سفارش */
+  designSnapshot?: any | null;
+  printCount?: number;
+  lastPrintedAt?: string | null;
+  reprintReason?: string | null;
   status: string;
   notes?: string | null;
   createdAt: string;
   productionOrder?: { code: string; product?: { name: string } };
+}
+
+export interface StationHandoverLogRow {
+  id: string;
+  productionOrderId: string;
+  partId?: string | null;
+  fromStationCode: string;
+  toStationCode: string;
+  fromStationId?: string | null;
+  toStationId?: string | null;
+  operatorName: string;
+  operatorUserId?: string | null;
+  status: 'ACCEPTED' | 'DEFECT_REPORTED' | 'REWORK' | 'SCRAPPED';
+  defectReason?: string | null;
+  defectNotes?: string | null;
+  photoUrl?: string | null;
+  createdAt: string;
+}
+
+export interface PartBarcodePrintLogRow {
+  id: string;
+  partId: string;
+  barcode: string;
+  printedBy: string;
+  userId?: string | null;
+  reason: string;
+  notes?: string | null;
+  printedAt: string;
+}
+
+export interface ShopfloorMatrixItem {
+  customRoute?: string[];
+  orderId: string;
+  orderCode: string;
+  customerName: string;
+  projectTitle: string;
+  progressPercent: number;
+  currentStage: string | null;
+  priority: number;
+  dueDate?: string | null;
+  isDelayed?: boolean;
+  totalParts: number;
+  stationStatuses: {
+    stationCode: string;
+    stationName: string;
+    color?: string | null;
+    icon?: string | null;
+    inRoute: boolean;
+    isCurrent: boolean;
+    isCompleted: boolean;
+    isPending: boolean;
+  }[];
+}
+
+export interface ShopfloorMatrixResponse {
+  workstations: WorkstationRow[];
+  totalActiveOrders: number;
+  matrix: ShopfloorMatrixItem[];
+}
+
+export interface StationQueueResponse {
+  station: WorkstationRow | null;
+  ordersCount: number;
+  orders: (ProductionOrderRow & {
+    spentMinutes: number;
+    allocatedMinutes: number;
+    isStationDelayed: boolean;
+    cuttingListItems?: CuttingListItemRow[];
+  })[];
+}
+
+export interface CreateWorkstationDto {
+  code: string;
+  name: string;
+  description?: string;
+  hourlyRate?: number;
+  capacityMinutesPerDay?: number;
+  assignedUserId?: string | null;
+  color?: string;
+  icon?: string;
+  sortOrder?: number;
+  requiresInspection?: boolean;
+}
+
+export interface UpdateWorkstationDto extends Partial<CreateWorkstationDto> {
+  status?: WorkstationStatus;
+  isActive?: boolean;
+}
+
+export interface UpdateOrderRouteDto {
+  customRoute: string[];
+  estimatedMinutes?: number;
+  notes?: string;
+  expectedUpdatedAt?: string;
+  expectedRoute?: string[];
+  transferDestinationStationCode?: string;
+  transferReason?: string;
+}
+
+export interface StationHandoverDto {
+  productionOrderId: string;
+  partId?: string;
+  fromStationCode: string;
+  toStationCode: string;
+  operatorName?: string;
+  pieceIndex?: number;
+  status: 'ACCEPTED' | 'DEFECT_REPORTED' | 'REWORK' | 'SCRAPPED';
+  defectReason?: string;
+  defectNotes?: string;
+  disposition?: string;
+  photoUrl?: string;
+}
+
+export interface ReprintPartBarcodeDto {
+  requestId?: string;
+  pieceIndex?: number;
+  action?: 'ISSUE' | 'REPRINT';
+  reason?: 'DAMAGED_LABEL' | 'REWORK' | 'REPLACEMENT' | 'INITIAL' | string;
+  notes?: string;
+  printedBy?: string;
+}
+
+export interface IssuePieceLabelDto {
+  requestId: string;
+  pieceIndex?: number;
+  action?: 'ISSUE' | 'REPRINT';
+  reason?: string;
+  notes?: string;
+  printedBy?: string;
 }
 
 export interface WoodOrderProfileRow {
@@ -3845,6 +4116,7 @@ export interface ProductionScanLogRow {
 }
 
 export interface ProductionMatrixRow {
+  customRoute?: string[];
   id: string;
   code: string;
   productName: string;
@@ -3852,8 +4124,12 @@ export interface ProductionMatrixRow {
   priority: string | number;
   status: string;
   dueDate?: string | null;
+  customerId?: string | null;
+  referrerId?: string | null;
+  projectOrigin?: "DIRECT" | "COLLABORATOR_REFERRAL" | string | null;
   customerType?: "B2B" | "B2C" | string;
   customerName?: string;
+  customerPhone?: string | null;
   endClientName?: string | null;
   projectTitle?: string;
   assignedInstaller?: string;
@@ -3865,21 +4141,55 @@ export interface ProductionMatrixRow {
   cncCount: number;
   assembledCount: number;
   progressPercent: number;
+  customer?: {
+    id: string;
+    fullName?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+  } | null;
+  referrer?: {
+    id: string;
+    fullName?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+  } | null;
 }
 
 export interface CreateWoodOrderDto {
+  cuttingRows?: Array<{
+    partName: string; materialType: string; lengthMm: number; widthMm: number; thicknessMm: number; quantity: number;
+    grainDirection?: string; edgeL1?: string; edgeL2?: string; edgeW1?: string; edgeW2?: string;
+  }>;
+  bomId?: string;
+  id?: string;
   code?: string;
+  customerId?: string;
+  referrerId?: string;
+  projectOrigin?: "DIRECT" | "COLLABORATOR_REFERRAL" | string;
   customerType?: "B2B" | "B2C";
   customerName?: string;
+  customerPhone?: string;
   endClientName?: string;
   projectTitle?: string;
   assignedInstaller?: string;
   installerPhone?: string;
+  driverName?: string;
   productId?: string;
   targetQuantity?: number;
   priority?: number;
   dueDate?: string;
+  deliveryDestination?: "NOT_SPECIFIED" | "WORKSHOP" | "PROJECT_ADDRESS" | string;
+  deliveryAddress?: string | null;
+  projectAddress?: string;
+  requiredServices?: string[];
+  initialMaterials?: any;
   notes?: string;
+  sendSms?: boolean;
+  customRoute?: string[];
+  estimatedMinutes?: number;
+  totalCost?: number;
+  totalMaterialCost?: number;
+  totalLaborCost?: number;
 }
 
 export interface AdvanceStageDto {
@@ -3892,9 +4202,10 @@ export interface MaterialsFeasibilityResult {
   productionOrderId: string;
   orderCode: string;
   hasShortage: boolean;
-  feasibilityStatus: "READY_FOR_PRODUCTION" | "REQUIRES_PURCHASE";
+  feasibilityStatus: "READY_FOR_PRODUCTION" | "REQUIRES_PURCHASE" | "PENDING_SPECIFICATIONS";
   materials: Array<{
     materialName: string;
+    unit: string;
     requiredQty: number;
     stockQty: number;
     shortageQty: number;
@@ -3980,6 +4291,17 @@ export interface UpdateInstallationStatusDto {
   status: string;
   completionNotes?: string;
   customerSignature?: boolean;
+  destination?: string; // PROJECT_ADDRESS, WORKSHOP
+  driverName?: string;
+  requiresInstallation?: boolean;
+  items?: {
+    partId: string;
+    partName: string;
+    pieceIndex?: number;
+    quantity: number;
+    status: 'DELIVERED' | 'SHORTAGE' | 'REJECTED';
+    defectReason?: string;
+  }[];
 }
 
 // =====================================================
@@ -4017,6 +4339,15 @@ export interface SayadChequeRow {
   branch?: string | null;
   holderName?: string | null;
   drawerNationalId?: string | null;
+  customerId?: string | null;
+  referrerId?: string | null;
+  projectOrigin?: string | null;
+  deliveryDestination?: string | null;
+  deliveryAddress?: string | null;
+  requiredServices?: string[];
+  initialMaterials?: any;
+  customer?: Customer | null;
+  referrer?: Customer | null;
   customerName?: string | null;
   dueDate: string;
   status: 'IN_HAND' | 'DEPOSITED' | 'CASHED' | 'BOUNCED' | 'PASSED' | 'RETURNED' | 'CANCELLED';
@@ -4172,8 +4503,14 @@ export interface UpdateDriverInput {
 }
 
 export interface WoodProductionOrderSummary {
+  customRoute?: string[];
   id: string;
   code: string;
+  customerId?: string | null;
+  referrerId?: string | null;
+  projectOrigin?: string | null;
+  customer?: { id: string; firstName: string; lastName: string | null; fullName?: string; phones?: Array<{ phone: string }> } | null;
+  referrer?: { id: string; firstName: string; lastName: string | null; fullName?: string; phones?: Array<{ phone: string }> } | null;
   projectTitle?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
@@ -4183,6 +4520,9 @@ export interface WoodProductionOrderSummary {
   trackingToken?: string | null;
   estimatedCompletionDate?: string | null;
   status: string;
+  isPaused?: boolean;
+  pauseReason?: string | null;
+  pausedAt?: string | null;
   assignedInstaller?: string | null;
   installerPhone?: string | null;
   createdAt: string;
@@ -4210,6 +4550,239 @@ export interface CreateStageUpdateInput {
   photos?: string[];
   operatorName?: string;
   advanceStage?: boolean;
+}
+
+// ───────────────────────── پرتی‌های مفید (Offcuts) ─────────────────────────
+export interface WoodOffcutRow {
+  id: string;
+  barcode: string;
+  materialType: string;
+  colorCode?: string | null;
+  lengthMm: number;
+  widthMm: number;
+  thicknessMm: number;
+  areaSqM: number;
+  estimatedValue: number;
+  status: "AVAILABLE" | "RESERVED" | "CONSUMED" | "SCRAPPED" | string;
+  shelfLocation?: string | null;
+  sourceOrderId?: string | null;
+  consumedInOrderId?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  sourceOrder?: { code: string; customerName?: string | null; projectTitle?: string | null } | null;
+  consumedOrder?: { code: string; customerName?: string | null; projectTitle?: string | null } | null;
+}
+
+export interface CreateOffcutDto {
+  materialType: string;
+  colorCode?: string;
+  lengthMm: number;
+  widthMm: number;
+  thicknessMm?: number;
+  shelfLocation?: string;
+  sourceOrderId?: string;
+  estimatedValue?: number;
+  notes?: string;
+}
+
+export interface ConsumeOffcutDto {
+  consumedInOrderId: string;
+  notes?: string;
+}
+
+// ───────────────────────── تخمین هوشمند، تطبیق پرتی و بهینه‌سازی ورق ─────────────────────────
+export interface EstimatorPartItem {
+  id?: string;
+  name: string;
+  materialType: string;
+  colorCode?: string;
+  lengthMm: number;
+  widthMm: number;
+  thicknessMm?: number;
+  quantity?: number;
+  pvcEdgesCount?: number;
+}
+
+export interface SmartMaterialEstimateDto {
+  parts: EstimatorPartItem[];
+  sheetLengthMm?: number;
+  sheetWidthMm?: number;
+  sheetPriceRials?: number;
+  cutPricePerSheet?: number;
+  pvcPricePerMeter?: number;
+  customerId?: string;
+}
+
+export interface SmartMaterialOptimizationResult {
+  summary: {
+    totalPiecesCount: number;
+    totalNetAreaSqM: number;
+    totalPvcMeters: number;
+    partsFromOffcutsCount: number;
+    partsFromNewSheetsCount: number;
+    offcutCoveragePercent: number;
+    requiredFullSheets: number;
+    wasteReductionScore: number;
+  };
+  warehouseStatus: {
+    productName: string;
+    productSku: string;
+    currentStockQty: number;
+    minStockThreshold: number;
+    projectedStockAfterOrder: number;
+    isBelowMinStock: boolean;
+    statusLevel: "CRITICAL_SHORTAGE" | "SAFE" | string;
+    alertMessage: string;
+  };
+  costSummary: {
+    rawSheetPrice: number;
+    fullSheetsGrossCost: number;
+    offcutSavingsRials: number;
+    servicesCost: number;
+    totalNetEstimatedCost: number;
+  };
+  partsAllocation: Array<{
+    pieceName: string;
+    materialType: string;
+    colorCode?: string;
+    dimensions: string;
+    lengthMm: number;
+    widthMm: number;
+    thicknessMm: number;
+    pvcEdgesCount: number;
+    source: "OFFCUT" | "NEW_SHEET";
+    offcut?: {
+      id: string;
+      barcode: string;
+      shelfLocation?: string;
+      lengthMm: number;
+      widthMm: number;
+      remainingRemnantMm: string;
+      estimatedValue: number;
+    } | null;
+    statusMessage: string;
+  }>;
+  offcutsUsed: Array<{
+    id: string;
+    barcode: string;
+    materialType: string;
+    shelfLocation?: string;
+    lengthMm: number;
+    widthMm: number;
+    areaSqM: number;
+    estimatedValue: number;
+  }>;
+}
+
+// ───────────────────────── اتاق رنگ و فرمول ترکیب (Paint Mixing) ─────────────────────────
+export interface PaintRecipeResult {
+  coatingType: string;
+  surfaceAreaSqM: number;
+  coatsCount: number;
+  recipeTitle: string;
+  mixingRatioDesc: string;
+  baseWeightGrams: number;
+  hardenerWeightGrams: number;
+  thinnerWeightGrams: number;
+  totalWeightGrams: number;
+  curingMinutes: number;
+}
+
+export interface PaintMixingBatchRow {
+  id: string;
+  batchNumber: string;
+  productionOrderId: string;
+  coatingType: string;
+  colorCode: string;
+  surfaceAreaSqM: number;
+  coatsCount: number;
+  baseWeightGrams: number;
+  hardenerWeightGrams: number;
+  thinnerWeightGrams: number;
+  actualWeightGrams?: number | null;
+  curingMinutes: number;
+  operatorName?: string | null;
+  status: string;
+  notes?: string | null;
+  createdAt: string;
+  productionOrder?: { code: string; customerName?: string | null; projectTitle?: string | null };
+}
+
+export interface CreatePaintBatchDto {
+  productionOrderId: string;
+  coatingType: string;
+  colorCode: string;
+  surfaceAreaSqM: number;
+  coatsCount?: number;
+  baseWeightGrams: number;
+  hardenerWeightGrams: number;
+  thinnerWeightGrams: number;
+  actualWeightGrams?: number;
+  curingMinutes?: number;
+  operatorName?: string;
+  notes?: string;
+}
+
+// ───────────────────────── استهلاک ابزارآلات و تیغه‌ها (Workshop Tools) ─────────────────────────
+export interface WorkshopToolRow {
+  id: string;
+  code: string;
+  name: string;
+  toolType: "MAIN_SAW" | "SCORER_SAW" | "CNC_BIT" | "ROUTER_BIT" | string;
+  machineName?: string | null;
+  currentUsage: number;
+  maxThreshold: number;
+  sharpeningCount: number;
+  status: "ACTIVE" | "NEEDS_SHARPENING" | "IN_SHARPENING" | "RETIRED" | string;
+  lastSharpenedAt?: string | null;
+  notes?: string | null;
+  usagePercent: number;
+  healthStatus: "GOOD" | "WARNING_80" | "CRITICAL_SHARPEN" | string;
+  createdAt: string;
+}
+
+export interface CreateWorkshopToolDto {
+  code: string;
+  name: string;
+  toolType: "MAIN_SAW" | "SCORER_SAW" | "CNC_BIT" | "ROUTER_BIT";
+  machineName?: string;
+  maxThreshold?: number;
+  notes?: string;
+}
+
+// ───────────────────────── بهای تمام‌شده و سود سفارش (Costing) ─────────────────────────
+export interface OrderCostingResult {
+  orderId: string;
+  orderCode: string;
+  customerId?: string | null;
+  referrerId?: string | null;
+  projectOrigin?: string | null;
+  deliveryDestination?: string | null;
+  deliveryAddress?: string | null;
+  requiredServices?: string[];
+  initialMaterials?: any;
+  customer?: Customer | null;
+  referrer?: Customer | null;
+  customerName?: string | null;
+  projectTitle?: string | null;
+  partsCount: number;
+  totalAreaSqM: number;
+  totalEdgeMeters: number;
+  glueWeightGrams: number;
+  breakdown: {
+    rawSheetsCost: number;
+    pvcCost: number;
+    glueCost: number;
+    paintCost: number;
+    offcutSavings: number;
+    netMaterialCost: number;
+    directLaborCost: number;
+    machineDepreciationCost: number;
+    totalCost: number;
+  };
+  revenue: number | null;
+  grossProfit: number | null;
+  profitMarginPercent: number | null;
 }
 
 export interface EmployeeLeaveRow {
@@ -4322,7 +4895,7 @@ export interface ParametricBomResult {
       laborCost: number;
       totalCost: number;
       suggestedPrice: number;
-    };
+    } | null;
   };
 }
 
@@ -4363,3 +4936,194 @@ export interface ProjectPostCommentRow {
 
 
 
+
+// ═══════════════════════════════════════════════════════════════════════════
+// باشگاه مشتریان، CRM و پورتال سلف‌سرویس (Customer Club, CRM & Portal)
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface CustomerLoyaltyTierRow {
+  id: string;
+  name: string;
+  color: string;
+  minSpend: number;
+  minAreaSqM: number;
+  discountPercent: number;
+  pointsMultiplier: number;
+  sortOrder: number;
+  perks?: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  _count?: {
+    customers: number;
+  };
+}
+
+export interface CustomerClubSettingsRow {
+  id: string;
+  scoringBasis: 'COMBINED' | 'FINANCIAL' | 'VOLUME';
+  pointsPerRial: number;
+  pointsPerSheet: number;
+  pointToRialRate: number;
+  maxDiscountPercent: number;
+  onTimePaymentBonus: number;
+  referralPoints: number;
+  isClubActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerWalletTransactionRow {
+  id: string;
+  customerId: string;
+  type: string;
+  points: number;
+  amountRials: number;
+  orderId?: string | null;
+  notes?: string | null;
+  createdAt: string;
+}
+
+export interface CustomerClubProfile {
+  customerId: string;
+  customerName: string;
+  loyaltyTier: CustomerLoyaltyTierRow | null;
+  loyaltyPoints: number;
+  walletBalanceRials: number;
+  totalAreaPurchased: number;
+  totalPvcPurchased: number;
+  nextTier: CustomerLoyaltyTierRow | null;
+  transactions: CustomerWalletTransactionRow[];
+  settings: CustomerClubSettingsRow;
+}
+
+export interface CrmLeadActivityRow {
+  id: string;
+  leadId: string;
+  activityType: 'CALL' | 'MEETING' | 'MEASUREMENT_VISIT' | 'NOTE' | 'STATUS_CHANGE';
+  title: string;
+  description?: string | null;
+  operatorName?: string | null;
+  createdAt: string;
+}
+
+export interface CrmLeadRow {
+  id: string;
+  title: string;
+  customerId?: string | null;
+  contactName: string;
+  contactPhone: string;
+  stage: string;
+  estimatedValue: number;
+  probability: number;
+  nextFollowUp?: string | null;
+  assignedUserId?: string | null;
+  notes?: string | null;
+  source?: string | null;
+  priority?: string;
+  expectedCloseDate?: string | null;
+  lostReason?: string | null;
+  archivedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  customer?: {
+    id: string;
+    firstName: string;
+    lastName?: string | null;
+    creditLimit: number;
+  } | null;
+  assignedUser?: {
+    id: string;
+    fullName?: string | null;
+    username: string;
+  } | null;
+  activities?: CrmLeadActivityRow[];
+}
+
+/** کاربر قابل تخصیص به پروندهٔ CRM یا تیکت پشتیبانی. */
+export interface CrmAssigneeRow {
+  id: string;
+  fullName?: string | null;
+  username: string;
+  role: string;
+}
+
+export interface CustomerTicketMessageRow {
+  id: string;
+  ticketId: string;
+  senderType: 'CLIENT' | 'STAFF' | 'SYSTEM';
+  senderName: string;
+  message: string;
+  photos: string[];
+  isInternal?: boolean;
+  createdAt: string;
+}
+
+export interface CustomerTicketRow {
+  id: string;
+  ticketNumber: string;
+  customerId: string;
+  orderId?: string | null;
+  subject: string;
+  priority: string;
+  status: string;
+  warrantyCovered: boolean;
+  assignedUserId?: string | null;
+  category?: string | null;
+  firstResponseAt?: string | null;
+  resolvedAt?: string | null;
+  closedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  customer?: {
+    id: string;
+    firstName: string;
+    lastName?: string | null;
+  };
+  assignedUser?: {
+    id: string;
+    fullName?: string | null;
+  } | null;
+  messages: CustomerTicketMessageRow[];
+}
+
+export interface ClientPortalDashboard {
+  customer: {
+    id: string;
+    name: string;
+    creditLimit: number;
+    creditDays: number;
+    loyaltyTier: CustomerLoyaltyTierRow | null;
+    loyaltyPoints: number;
+    walletBalanceRials: number;
+    currentBalance: number;
+  };
+  activeOrdersCount: number;
+  openTicketsCount: number;
+  recentOrders: Array<{
+    id: string;
+    code: string;
+    projectTitle?: string | null;
+    currentStage: string;
+    progressPercent: number;
+    status: string;
+    trackingToken?: string | null;
+    createdAt: string;
+  }>;
+  walletTransactions: CustomerWalletTransactionRow[];
+}
+
+export interface CuttingEstimateResult {
+  totalParts: number;
+  totalAreaSqM: number;
+  totalPvcMeters: number;
+  estimatedSheets: number;
+  costs: {
+    rawMaterialCost: number;
+    baseServicesCost: number;
+    customerTierDiscountPercent: number;
+    loyaltyDiscountAmount: number;
+    finalServicesCost: number;
+    totalEstimate: number;
+  };
+}

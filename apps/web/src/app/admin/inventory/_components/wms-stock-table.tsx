@@ -16,6 +16,7 @@ import {
   Coins,
   CheckCircle2,
   ExternalLink,
+  ArrowRight,
 } from "lucide-react";
 
 import { Checkbox } from "@/components/ui/checkbox";
@@ -398,12 +399,12 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
 
               {/* کادر جستجو */}
               <div className="relative flex-1">
-                <Search className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="جستجوی نام کالا، کد، SKU یا بارکد..."
-                  className="pe-9"
+                  className="ps-9"
                 />
               </div>
 
@@ -599,10 +600,7 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
                           </TableCell>
 
                           <TableCell className="text-end">
-                            <span
-                              dir="ltr"
-                              className="inline-block text-xl font-bold tabular-nums text-foreground"
-                            >
+                            <span className="inline-block text-xl font-bold tabular-nums text-foreground">
                               {toFa(row.quantity)}
                             </span>
                           </TableCell>
@@ -703,18 +701,18 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
         open={adjustTarget !== null}
         onOpenChange={(open) => !open && closeAdjustDialog()}
       >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>تعدیل و انبارگردانی سریع</DialogTitle>
-            <DialogDescription>
+        <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="border-b pb-3">
+            <DialogTitle className="text-base font-bold">تعدیل و انبارگردانی سریع</DialogTitle>
+            <DialogDescription className="text-xs pt-1">
               ثبت موجودی واقعی فیزیکی شمرده شده برای رفع مغایرت کاردکس انبار.
             </DialogDescription>
           </DialogHeader>
 
           {adjustTarget && (
-            <form onSubmit={handleAdjustSubmit} className="space-y-4 pt-2">
-              <div className="rounded-lg border bg-muted/40 p-3 text-sm">
-                <div className="font-semibold text-foreground">
+            <form onSubmit={handleAdjustSubmit} className="space-y-4 pt-2 text-xs">
+              <div className="rounded-xl border bg-muted/40 p-3.5 text-sm">
+                <div className="font-bold text-foreground">
                   {adjustTarget.product?.name ?? "کالا"}
                 </div>
                 <div className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
@@ -729,7 +727,7 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="target-qty">موجودی شمارش‌شده واقعی (تعداد جدید)</Label>
+                <Label htmlFor="target-qty" className="text-xs font-bold">موجودی شمارش‌شده واقعی (تعداد جدید)</Label>
                 <Input
                   id="target-qty"
                   type="number"
@@ -738,7 +736,7 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
                   required
                   value={newTargetQty}
                   onChange={(e) => setNewTargetQty(e.target.value)}
-                  className="font-mono text-lg font-bold"
+                  className="font-mono text-lg font-bold h-10"
                 />
                 {newTargetQty !== "" && (
                   <p className="text-xs text-muted-foreground">
@@ -759,25 +757,28 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="adjust-note">علت و توضیحات تعدیل</Label>
+                <Label htmlFor="adjust-note" className="text-xs font-bold">علت و توضیحات تعدیل</Label>
                 <Textarea
                   id="adjust-note"
-                  rows={2}
+                  rows={3}
                   value={adjustNote}
                   onChange={(e) => setAdjustNote(e.target.value)}
                   placeholder="مثال: مغایرت شمارش پایان دوره، ضایعات یا آسیب‌دیدگی"
+                  className="text-xs rounded-lg"
                 />
               </div>
 
-              <DialogFooter className="gap-2 sm:gap-0">
+              <DialogFooter className="gap-2 border-t pt-4">
                 <Button
                   type="button"
                   variant="outline"
+                  size="sm"
                   onClick={closeAdjustDialog}
+                  className="gap-1.5 text-xs font-bold"
                 >
                   انصراف
                 </Button>
-                <Button type="submit" disabled={adjustMut.isPending}>
+                <Button type="submit" size="sm" disabled={adjustMut.isPending} className="gap-1.5 text-xs font-bold">
                   {adjustMut.isPending ? "در حال ثبت..." : "تأیید و اعمال تعدیل"}
                 </Button>
               </DialogFooter>

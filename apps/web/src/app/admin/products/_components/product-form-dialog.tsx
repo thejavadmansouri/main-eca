@@ -45,6 +45,7 @@ import {
   uploadProductImage,
   updateProduct,
   getBrands,
+  getCategories,
   getVehicleModels,
   getNextProductIdentifiers,
 } from "@/lib/api";
@@ -153,6 +154,15 @@ export function ProductFormDialog({
     enabled: open,
     staleTime: 60_000,
   });
+
+  // دسته‌بندی‌های کالا — GET /categories
+  const categoriesQ = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => getCategories(),
+    enabled: open,
+    staleTime: 60_000,
+  });
+  const categories = categoriesQ.data ?? [];
 
   const defaults: FormValues = React.useMemo(
     () => ({
@@ -429,7 +439,7 @@ export function ProductFormDialog({
                       </FormLabel>
                       <FormControl>
                         <Input
-                          placeholder="مثلاً: فیلتر روغن پراید"
+                          placeholder="فیلتر روغن پراید"
                           {...field}
                         />
                       </FormControl>
@@ -459,15 +469,15 @@ export function ProductFormDialog({
                   )}
                 />
 
-                {/* شماره فنی */}
+                {/* کد فنی / شناسه رفرنس */}
                 <FormField
                   control={form.control}
                   name="partNumber"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>شماره فنی</FormLabel>
+                      <FormLabel>کد رفرنس / شناسه فنی</FormLabel>
                       <FormControl>
-                        <Input placeholder="OEM-12345" {...field} />
+                        <Input dir="ltr" className="font-mono text-left" placeholder="REF-1001" {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -551,60 +561,34 @@ export function ProductFormDialog({
                   )}
                 />
 
-                {/* مدل خودرو */}
-                <FormField
-                  control={form.control}
-                  name="vehicleModelId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>مدل خودرو</FormLabel>
-                      <Select
-                        dir="rtl"
-                        value={field.value ?? ""}
-                        onValueChange={(v) =>
-                          field.onChange(v === "__none" ? "" : v)
-                        }
-                      >
-                        <FormControl>
-                          <SelectTrigger className="w-full">
-                            <SelectValue placeholder="انتخاب مدل خودرو" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          <SelectItem value="__none">— بدون مدل —</SelectItem>
-                          {modelsQ.isLoading ? (
-                            <SelectItem value="__loading" disabled>
-                              در حال بارگذاری...
-                            </SelectItem>
-                          ) : null}
-                          {modelsQ.data?.map((m) => (
-                            <SelectItem key={m.id} value={m.id}>
-                              {m.name}
-                              {m.startYear && m.endYear
-                                ? ` (${m.startYear}-${m.endYear})`
-                                : ""}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                {/* دسته‌بندی (متن خام) */}
+                {/* دسته‌بندی کالا */}
                 <FormField
                   control={form.control}
                   name="categoryId"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>شناسه دسته‌بندی</FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder="اختیاری — شناسه دسته"
-                          {...field}
-                        />
-                      </FormControl>
+                      <FormLabel>دسته‌بندی محصول</FormLabel>
+                      <Select
+                        dir="rtl"
+                        value={field.value || "NONE"}
+                        onValueChange={(val) =>
+                          field.onChange(val === "NONE" ? "" : val)
+                        }
+                      >
+                        <FormControl>
+                          <SelectTrigger className="text-xs">
+                            <SelectValue placeholder="انتخاب دسته‌بندی..." />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="NONE">بدون دسته‌بندی</SelectItem>
+                          {categories.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.name} {c.code ? `(${c.code})` : ""}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                       <FormMessage />
                     </FormItem>
                   )}

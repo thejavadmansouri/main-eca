@@ -396,7 +396,7 @@ export default function ProductDetailPage() {
                 />
                 <InfoRow
                   icon={FileText}
-                  label="شماره فنی"
+                  label="کد فنی / رفرنس"
                   value={product.partNumber}
                   mono
                 />
@@ -438,13 +438,8 @@ export default function ProductDetailPage() {
               <div className="grid grid-cols-1 gap-x-8 gap-y-0 sm:grid-cols-2">
                 <InfoRow
                   icon={Boxes}
-                  label="برند"
+                  label="برند / تولیدکننده"
                   value={product.brand?.name ?? "—"}
-                />
-                <InfoRow
-                  icon={Boxes}
-                  label="مدل خودرو"
-                  value={product.vehicleModel?.name ?? "—"}
                 />
                 <InfoRow
                   icon={Tag}
@@ -518,16 +513,7 @@ export default function ProductDetailPage() {
                     </code>
                   </div>
                 ) : null}
-                {product.vehicleModelId ? (
-                  <div className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-2">
-                    <span className="text-sm text-muted-foreground">
-                      Vehicle Model ID
-                    </span>
-                    <code className="text-xs text-muted-foreground">
-                      {product.vehicleModelId}
-                    </code>
-                  </div>
-                ) : null}
+
               </div>
             </CardContent>
           </Card>

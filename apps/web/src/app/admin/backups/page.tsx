@@ -116,6 +116,7 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
 
   const [picked, setPicked] = React.useState<BackupFile | null>(null);
   const [result, setResult] = React.useState<RestoreResult | null>(null);
+  const [activeTab, setActiveTab] = React.useState<"files" | "history">("files");
 
   const restore = useMutation({
     mutationFn: (phrase: string) => restoreBackup(picked!.name, phrase),
@@ -209,14 +210,14 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
         </Button>
       </Card>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* تنظیمات */}
-        <Card className="space-y-5 p-4">
-          <div className="flex items-center justify-between">
+      <div className="grid gap-6 lg:grid-cols-12 items-start">
+        {/* ۱. تنظیمات زمان‌بندی بک‌آپ */}
+        <Card className="space-y-4 p-5 lg:col-span-4 border-border/80 shadow-xs">
+          <div className="flex items-center justify-between pb-3 border-b border-border/60">
             <div>
-              <p className="font-semibold">بک‌آپ خودکار روزانه</p>
+              <p className="font-bold text-sm text-foreground">بک‌آپ خودکار روزانه</p>
               <p className="text-xs text-muted-foreground">
-                هر روز در ساعت مشخص‌شده اجرا می‌شود
+                اجرای منظم در ساعت خلوت کارگاه
               </p>
             </div>
             <Switch
@@ -226,64 +227,63 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium">ساعت اجرا</label>
+            <label className="mb-1 block text-xs font-bold text-foreground">ساعت اجرای روزانه</label>
             <div className="flex items-center gap-2">
               <Input
                 dir="ltr"
-                className="h-10 w-20 text-center tabular-nums"
+                className="h-9 w-20 text-center font-mono font-bold"
                 value={String(draft.hour).padStart(2, "0")}
                 onChange={(e) =>
                   setDraft({ ...draft, hour: Math.min(23, Number(e.target.value.replace(/\D/g, "")) || 0) })
                 }
               />
-              <span className="text-muted-foreground">:</span>
+              <span className="text-muted-foreground font-bold">:</span>
               <Input
                 dir="ltr"
-                className="h-10 w-20 text-center tabular-nums"
+                className="h-9 w-20 text-center font-mono font-bold"
                 value={String(draft.minute).padStart(2, "0")}
                 onChange={(e) =>
                   setDraft({ ...draft, minute: Math.min(59, Number(e.target.value.replace(/\D/g, "")) || 0) })
                 }
               />
-              <span className="text-xs text-muted-foreground">
-                ساعتی را بگذارید که مغازه بسته است
+              <span className="text-[11px] text-muted-foreground">
+                (ساعت پایان شیفت کارگاه)
               </span>
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium">محل ذخیره</label>
+            <label className="mb-1 block text-xs font-bold text-foreground">مسیر ذخیره‌سازی روی سرور</label>
             <Input
               dir="ltr"
-              className="text-right"
+              className="text-left font-mono text-xs h-9"
               placeholder="D:\backups\warehouse"
               value={draft.destination}
               onChange={(e) => setDraft({ ...draft, destination: e.target.value })}
             />
-            <p className="mt-1 text-xs leading-6 text-amber-700">
-              ⚠️ این مسیر روی <b>سروری</b> است که دیتابیس روی آن اجرا می‌شود، نه روی
-              این کامپیوتر. اگر سرور نتواند در آن بنویسد، همین حالا خطا می‌گیرید.
+            <p className="mt-1.5 text-[11px] leading-5 text-amber-700 dark:text-amber-400 bg-amber-500/10 p-2 rounded-lg border border-amber-500/20">
+              ⚠️ این مسیر روی هارد <b>سرور دیتابیس</b> است و سرویس پشتیبان‌گیری باید دسترسی نوشتن در آن را داشته باشد.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 pt-1">
             <div>
-              <label className="mb-1 block text-sm font-medium">تعداد نسخه</label>
+              <label className="mb-1 block text-xs font-bold text-foreground">تعداد نگهداری</label>
               <Input
                 dir="ltr"
-                className="h-10 text-center tabular-nums"
+                className="h-9 text-center font-mono font-bold"
                 value={draft.keepCount}
                 onChange={(e) =>
                   setDraft({ ...draft, keepCount: Math.max(1, Number(e.target.value.replace(/\D/g, "")) || 1) })
                 }
               />
-              <p className="mt-1 text-xs text-muted-foreground">قدیمی‌ترها حذف می‌شوند</p>
+              <p className="mt-1 text-[10px] text-muted-foreground">حذف خودکار نسخه‌های قدیمی‌تر</p>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">یادآوری بعد از</label>
+              <label className="mb-1 block text-xs font-bold text-foreground">هشدار پس از (ساعت)</label>
               <Input
                 dir="ltr"
-                className="h-10 text-center tabular-nums"
+                className="h-9 text-center font-mono font-bold"
                 value={draft.remindAfterHours}
                 onChange={(e) =>
                   setDraft({
@@ -292,157 +292,195 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
                   })
                 }
               />
-              <p className="mt-1 text-xs text-muted-foreground">ساعت، پیش از بستن برنامه</p>
+              <p className="mt-1 text-[10px] text-muted-foreground">هشدار عدم تهیه بک‌آپ</p>
             </div>
           </div>
 
-          <Button className="w-full" disabled={save.isPending} onClick={() => save.mutate()}>
-            {save.isPending ? "در حال ذخیره…" : "ذخیره‌ی تنظیمات"}
+          <Button className="w-full mt-2 font-bold text-xs h-9 bg-primary text-primary-foreground" disabled={save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? "در حال ذخیره…" : "ذخیره‌ی تنظیمات زمان‌بندی"}
           </Button>
         </Card>
 
-        {/* سابقه */}
-        <Card className="overflow-hidden p-0">
-          <div className="border-b p-3 text-sm font-semibold">سابقه</div>
-          {history.isLoading ? (
-            <LoadingState />
-          ) : !history.data?.length ? (
-            <p className="p-8 text-center text-sm text-muted-foreground">
-              هنوز بک‌آپی گرفته نشده
-            </p>
-          ) : (
-            <div className="max-h-[26rem] overflow-auto">
-              <Table>
-                <TableHeader className="sticky top-0 bg-card">
-                  <TableRow>
-                    <TableHead>تاریخ</TableHead>
-                    <TableHead>نوع</TableHead>
-                    <TableHead>حجم</TableHead>
-                    <TableHead>وضعیت</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {history.data.map((r) => (
-                    <TableRow key={r.id}>
-                      <TableCell className="text-xs">{faDate(r.startedAt)}</TableCell>
-                      <TableCell className="text-xs">
-                        {TRIGGER_LABELS[r.trigger] ?? r.trigger}
-                      </TableCell>
-                      <TableCell className="text-xs tabular-nums">{mb(r.sizeBytes)}</TableCell>
-                      <TableCell>
-                        {r.status === "SUCCESS" ? (
-                          <Badge variant="outline" className="border-emerald-600 text-emerald-700">
-                            {r.verified ? "سالم" : "بدون تأیید"}
-                          </Badge>
-                        ) : r.status === "FAILED" ? (
-                          <Badge variant="destructive" title={r.error ?? ""}>ناموفق</Badge>
-                        ) : (
-                          <Badge variant="outline">در حال اجرا</Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+        {/* ۲. فایل‌های پشتیبان و سابقه عملیات (ترکیب شده در یک کارت با تب‌بار) */}
+        <Card className="overflow-hidden p-0 lg:col-span-8 border-border/80 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between border-b border-border/80 bg-muted/30 p-3.5 gap-2">
+            <div className="flex items-center gap-1.5 rounded-xl bg-muted/60 p-1 border border-border/60">
+              <button
+                onClick={() => setActiveTab("files")}
+                className={`px-3 py-1 text-xs rounded-lg transition-all font-bold ${
+                  activeTab === "files"
+                    ? "bg-card text-foreground shadow-2xs border border-border/80"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                فایل‌های پشتیبان ({toFa(files.data?.files.length ?? 0)})
+              </button>
+              <button
+                onClick={() => setActiveTab("history")}
+                className={`px-3 py-1 text-xs rounded-lg transition-all font-bold ${
+                  activeTab === "history"
+                    ? "bg-card text-foreground shadow-2xs border border-border/80"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                سابقه و گزارش عملیات ({toFa(history.data?.length ?? 0)})
+              </button>
+            </div>
+
+            <Button variant="outline" size="sm" className="h-8 text-xs gap-1" onClick={refresh}>
+              تازه‌سازی
+            </Button>
+          </div>
+
+          {result ? (
+            <div className="p-3 border-b border-border/80 bg-emerald-500/5">
+              <RestoreResultCard result={result} onDismiss={() => setResult(null)} />
+            </div>
+          ) : null}
+
+          {/* تب فایل‌های پشتیبان */}
+          {activeTab === "files" && (
+            <div>
+              {files.isLoading ? (
+                <LoadingState />
+              ) : files.isError ? (
+                <ErrorState onRetry={() => files.refetch()} />
+              ) : !files.data?.files.length ? (
+                <p className="p-12 text-center text-xs text-muted-foreground">
+                  هیچ فایل پشتیبانی در مسیر تعریف‌شده یافت نشد. با دکمه «بک‌آپ بگیر» نسخه جدید ایجاد کنید.
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-[30rem]">
+                  <Table>
+                    <TableHeader className="sticky top-0 bg-muted/80 text-xs font-bold border-b border-border/80">
+                      <TableRow>
+                        <TableHead className="text-right">نام فایل پشتیبان</TableHead>
+                        <TableHead className="text-center">تاریخ ایجاد</TableHead>
+                        <TableHead className="text-center">حجم</TableHead>
+                        <TableHead className="text-center">سلامت فایل</TableHead>
+                        <TableHead className="text-center">عملیات</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody className="text-xs font-medium">
+                      {files.data.files.map((f) => (
+                        <TableRow key={f.name} className="hover:bg-primary/[0.03] transition-colors">
+                          <TableCell className="font-mono font-bold text-xs" dir="ltr">
+                            {f.name}
+                          </TableCell>
+                          <TableCell className="text-center text-muted-foreground font-mono">
+                            {faDate(f.modifiedAt)}
+                          </TableCell>
+                          <TableCell className="text-center font-mono">
+                            {mb(f.sizeBytes)}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            {f.verified ? (
+                              <Badge variant="outline" className="border-emerald-600 bg-emerald-500/10 text-emerald-700 text-[10px] font-bold">
+                                ✓ سالم و تأییدشده
+                              </Badge>
+                            ) : (
+                              <Badge variant="destructive" className="text-[10px]">
+                                خطای ساختار فایل
+                              </Badge>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              {isAdmin && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-[11px] px-2.5 gap-1 border-primary/30 text-primary hover:bg-primary/10 shadow-2xs font-semibold"
+                                  disabled={download.isPending}
+                                  onClick={() => download.mutate(f.name)}
+                                  title="دانلود فایل پشتیبان روی حافظه محلی"
+                                >
+                                  <Download className="size-3" />
+                                  دانلود
+                                </Button>
+                              )}
+
+                              {isAdmin && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-[11px] px-2.5 gap-1 border-rose-300 text-rose-600 hover:bg-rose-50 shadow-2xs font-semibold"
+                                  disabled={!f.verified || restore.isPending}
+                                  onClick={() => setPicked(f)}
+                                  title="بازیابی کل پایگاه داده از این فایل"
+                                >
+                                  <RotateCcw className="size-3" />
+                                  بازیابی
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* تب سابقه و لاگ عملیات */}
+          {activeTab === "history" && (
+            <div>
+              {history.isLoading ? (
+                <LoadingState />
+              ) : !history.data?.length ? (
+                <p className="p-12 text-center text-xs text-muted-foreground">
+                  هنوز هیچ گزارشی از عملیات پشتیبان‌گیری ثبت نشده است.
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-[30rem]">
+                  <Table>
+                    <TableHeader className="sticky top-0 bg-muted/80 text-xs font-bold border-b border-border/80">
+                      <TableRow>
+                        <TableHead className="text-right">تاریخ و ساعت اجرا</TableHead>
+                        <TableHead className="text-center">نوع درخواست</TableHead>
+                        <TableHead className="text-center">حجم فایل</TableHead>
+                        <TableHead className="text-center">وضعیت</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody className="text-xs font-medium">
+                      {history.data.map((r) => (
+                        <TableRow key={r.id} className="hover:bg-primary/[0.03] transition-colors">
+                          <TableCell className="font-mono text-muted-foreground">
+                            {faDate(r.startedAt)}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <Badge variant="outline" className="text-[10px]">
+                              {TRIGGER_LABELS[r.trigger] ?? r.trigger}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-center font-mono">
+                            {mb(r.sizeBytes)}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            {r.status === "SUCCESS" ? (
+                              <Badge variant="outline" className="border-emerald-600 bg-emerald-500/10 text-emerald-700 text-[10px]">
+                                {r.verified ? "موفق و تأییدشده" : "موفق (بدون تست)"}
+                              </Badge>
+                            ) : r.status === "FAILED" ? (
+                              <Badge variant="destructive" className="text-[10px]" title={r.error ?? ""}>
+                                ناموفق
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px]">در حال اجرا...</Badge>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
             </div>
           )}
         </Card>
       </div>
-
-      {/* فایل‌های پشتیبان — دانلود و بازیابی */}
-      <Card className="overflow-hidden p-0">
-        <div className="flex items-center justify-between border-b p-3">
-          <div>
-            <div className="text-sm font-semibold">فایل‌های پشتیبان</div>
-            {files.data ? (
-              <div className="mt-0.5 text-xs text-muted-foreground" dir="ltr">
-                {files.data.directory}
-              </div>
-            ) : null}
-          </div>
-          <Button variant="outline" size="sm" onClick={() => files.refetch()}>
-            تازه‌سازی
-          </Button>
-        </div>
-
-        {result ? (
-          <div className="p-3">
-            <RestoreResultCard result={result} onDismiss={() => setResult(null)} />
-          </div>
-        ) : null}
-
-        {files.isLoading ? (
-          <LoadingState />
-        ) : files.isError ? (
-          <ErrorState onRetry={() => files.refetch()} />
-        ) : !files.data?.files.length ? (
-          <p className="p-8 text-center text-sm text-muted-foreground">
-            هیچ فایل پشتیبانی در این مسیر نیست
-          </p>
-        ) : (
-          <div className="max-h-[26rem] overflow-auto">
-            <Table>
-              <TableHeader className="sticky top-0 bg-card">
-                <TableRow>
-                  <TableHead>فایل</TableHead>
-                  <TableHead>تاریخ</TableHead>
-                  <TableHead>حجم</TableHead>
-                  <TableHead>سلامت</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {files.data.files.map((f) => (
-                  <TableRow key={f.name}>
-                    <TableCell className="text-xs" dir="ltr">{f.name}</TableCell>
-                    <TableCell className="text-xs">{faDate(f.modifiedAt)}</TableCell>
-                    <TableCell className="text-xs tabular-nums">{mb(f.sizeBytes)}</TableCell>
-                    <TableCell>
-                      {f.verified ? (
-                        <Badge variant="outline" className="border-emerald-600 text-emerald-700">
-                          سالم
-                        </Badge>
-                      ) : (
-                        <Badge variant="destructive">خوانده نمی‌شود</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex justify-end gap-1">
-                        {isAdmin ? (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            title="دانلود — نسخه‌ای بیرون از سرور نگه دارید"
-                            disabled={download.isPending}
-                            onClick={() => download.mutate(f.name)}
-                          >
-                            <Download className="h-4 w-4" />
-                          </Button>
-                        ) : null}
-
-                        {isAdmin ? (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-destructive"
-                            // آرشیوی که خوانده نشود بازیابی هم نمی‌شود؛ سرور هم
-                            // ردش می‌کند، ولی دکمه نباید اصلاً وسوسه‌کننده باشد.
-                            disabled={!f.verified || restore.isPending}
-                            onClick={() => setPicked(f)}
-                          >
-                            <RotateCcw className="me-1 h-4 w-4" />
-                            بازیابی
-                          </Button>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </Card>
 
       <RestoreDialog
         file={picked}
