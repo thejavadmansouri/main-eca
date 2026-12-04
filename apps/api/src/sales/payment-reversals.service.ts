@@ -17,6 +17,10 @@ import { lockInvoice } from './line-lock';
 import { ReversePaymentDto } from './dto/reverse-payment.dto';
 import { EventsGateway } from '../realtime/events.gateway';
 import { PostingService } from '../vouchers/posting.service';
+import {
+  recordTreasuryOutflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 
 /**
  * برگشتِ پرداخت — خنثی‌سازیِ یک پرداختِ ثبت‌شده روی فاکتور.
@@ -85,6 +89,7 @@ export class PaymentReversalsService {
     const invoice = await this.prisma.saleInvoice.findUnique({
       where: { id: invoiceId },
       select: {
+        number: true,
         status: true,
         paidAmount: true,
         dueAmount: true,
@@ -235,6 +240,19 @@ export class PaymentReversalsService {
         note: reason ? `برگشت پرداخت — ${reason}` : 'برگشت پرداخت',
         userId: userId ?? null,
       });
+
+      // برگشت وجه از همان حساب خزانه‌ای که دریافت شده بود.
+      if (dto.method !== PaymentMethod.CHEQUE) {
+        const account = await resolveTreasuryAccount(tx, dto.method);
+        if (account) {
+          await recordTreasuryOutflow(
+            tx,
+            account,
+            dto.amount,
+            `برگشت پرداخت فاکتور ${invoice.number}`,
+          );
+        }
+      }
 
       return reversal.id;
     });

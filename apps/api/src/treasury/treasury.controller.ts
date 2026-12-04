@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import {
   RegisterChequeDto,
   TransferFundsDto,
   UpdateTreasuryAccountDto,
+  UpdateTreasuryPaymentRulesDto,
 } from './dto/treasury.dto';
 import { TreasuryPermission } from './treasury-permission.decorator';
 import { TreasuryPermissionGuard } from './treasury-permission.guard';
@@ -65,6 +67,18 @@ export class TreasuryController {
     @Body() dto: UpdateTreasuryAccountDto,
   ) {
     return this.treasuryService.updateAccount(id, dto);
+  }
+
+  /** نگاشت روش پرداخت (نقد/کارت/…) به حساب خزانهٔ پیش‌فرض. */
+  @Get('payment-rules')
+  async getPaymentRules() {
+    return this.treasuryService.getPaymentRules();
+  }
+
+  @Put('payment-rules')
+  @TreasuryPermission('manage')
+  async updatePaymentRules(@Body() dto: UpdateTreasuryPaymentRulesDto) {
+    return this.treasuryService.updatePaymentRules(dto);
   }
 
   // ───────────────────────── کارتابل چک‌های صیادی ─────────────────────────

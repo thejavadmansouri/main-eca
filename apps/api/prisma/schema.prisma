@@ -1625,14 +1625,18 @@ model Payment {
   /// تقسیم جدید)؛ همین کلید آن‌ها را یک‌جا می‌خواند و ارسالِ دوبارهٔ همان
   /// عملیات را هم بی‌اثر می‌کند. برای پرداخت‌های عادی null است.
   operationKey String?
+  /// اگر پرداخت به حساب مشخصی از خزانه رفته باشد (override نگاشت پیش‌فرض).
+  treasuryAccountId String?
   createdAt    DateTime      @default(now())
 
   invoice SaleInvoice @relation(fields: [invoiceId], references: [id])
   cheque  Cheque?
+  treasuryAccount TreasuryAccount? @relation("PaymentTreasuryAccount", fields: [treasuryAccountId], references: [id], onDelete: SetNull)
 
   @@index([invoiceId])
   @@index([method])
   @@index([operationKey])
+  @@index([treasuryAccountId])
 }
 
 enum PaymentMethod {
@@ -1791,13 +1795,17 @@ model ReceiptPayment {
   method    PaymentMethod
   amount    Float // ریال
   note      String?
+  /// اگر پرداخت به حساب مشخصی از خزانه رفته باشد (override نگاشت پیش‌فرض).
+  treasuryAccountId String?
   createdAt DateTime      @default(now())
 
   receipt Receipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
   cheque  Cheque?
+  treasuryAccount TreasuryAccount? @relation("ReceiptPaymentTreasuryAccount", fields: [treasuryAccountId], references: [id], onDelete: SetNull)
 
   @@index([receiptId])
   @@index([method])
+  @@index([treasuryAccountId])
 }
 
 /// دفتر حساب مشتری — تنها مرجعِ «مانده‌ی مشتری».
@@ -3962,6 +3970,9 @@ model TreasuryAccount {
   outTransactions  TreasuryTransaction[] @relation("SourceAccount")
   inTransactions   TreasuryTransaction[] @relation("TargetAccount")
   ledgerLines      VoucherLine[]         @relation("TreasuryAccountLedger")
+  paymentRules     TreasuryPaymentRule[]
+  payments         Payment[]             @relation("PaymentTreasuryAccount")
+  receiptPayments  ReceiptPayment[]      @relation("ReceiptPaymentTreasuryAccount")
 
   @@index([type])
   @@index([isActive])
@@ -3986,6 +3997,16 @@ model TreasuryTransaction {
   @@index([sourceAccountId])
   @@index([targetAccountId])
   @@index([transactionDate])
+}
+
+/// نگاشتِ روش پرداخت به حساب خزانهٔ پیش‌فرض (نقد → صندوق، کارت → بانک و…).
+model TreasuryPaymentRule {
+  method            PaymentMethod  @id
+  treasuryAccountId String
+  treasuryAccount   TreasuryAccount @relation(fields: [treasuryAccountId], references: [id], onDelete: Restrict)
+  updatedAt         DateTime       @updatedAt
+
+  @@index([treasuryAccountId])
 }
 
 // ─────────────────────────────────────────────────────────────

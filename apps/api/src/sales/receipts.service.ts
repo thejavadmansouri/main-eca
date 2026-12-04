@@ -15,6 +15,11 @@ import { computeChequeCharge, MAX_CHARGE_RATIO } from '../common/cheque-charge';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
+import {
+  ledgerAccountForTreasuryType,
+  recordTreasuryInflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 import { LedgerService } from './ledger.service';
 import { CreateReceiptDto } from './dto/create-receipt.dto';
 import { EventsGateway } from '../realtime/events.gateway';
@@ -100,37 +105,6 @@ export class ReceiptsService {
         });
       }
     });
-
-    /*
-     * ---- تفاوتِ فروشِ مدت‌دار (سودِ چک) ----
-     *
-     * همان قرارداد مسیرِ فاکتور: `amount` هر سطر **پایه** است (چقدر از بدهی را
-     * می‌پوشاند)، و مبلغی که روی کاغذِ چک نوشته می‌شود پایه + سود است.
-     */
-    const priced = rows.map((p) => {
-      const c = p.cheque;
-      if (p.method !== PaymentMethod.CHEQUE || !c) {
-        return { ...p, charge: 0, rateBp: 0, months: 0 };
-      }
-
-      const rateBp = c.rateBp ?? 0;
-      const months = c.months ?? 0;
-      const computed = computeChequeCharge({
-        base: p.amount,
-        rateBp,
-        months,
-        mode: c.rateMode ?? 'MONTHLY',
-      });
-      const charge = Math.min(
-        c.charge ?? computed,
-        p.amount * MAX_CHARGE_RATIO,
-      );
-
-      return { ...p, charge, rateBp, months, amount: p.amount + charge };
-    });
-
-    const financeCharge = priced.reduce((sum, p) => sum + p.charge, 0);
-    const amount = priced.reduce((sum, p) => sum + p.amount, 0);
 
     if (input.idempotencyKey) {
       const existing = await this.prisma.receipt.findUnique({
@@ -353,15 +327,47 @@ export class ReceiptsService {
      * سطرهای پرداخت — همان الگوی Payment روی فاکتور. هر سطر چک، چکِ خودش را
      * می‌سازد تا گزارش چک‌ها و «در جریان وصول» درست بمانند.
      */
+    const cashByAccount = new Map<
+      string,
+      { account: { id: string; name: string; type: string }; amount: number }
+    >();
+    let unattributedCash = 0;
+
     for (const p of priced) {
+      const treasuryAccount =
+        p.method === PaymentMethod.CHEQUE
+          ? null
+          : await resolveTreasuryAccount(
+              tx,
+              p.method,
+              p.treasuryAccountId ?? null,
+            );
+
       const payment = await tx.receiptPayment.create({
         data: {
           receiptId: receipt.id,
           method: p.method,
           amount: p.amount,
           note: p.note ?? null,
+          treasuryAccountId: treasuryAccount?.id ?? null,
         },
       });
+
+      if (treasuryAccount) {
+        const current = cashByAccount.get(treasuryAccount.id);
+        cashByAccount.set(treasuryAccount.id, {
+          account: treasuryAccount,
+          amount: (current?.amount ?? 0) + p.amount,
+        });
+        await recordTreasuryInflow(
+          tx,
+          treasuryAccount,
+          p.amount,
+          `دریافت رسید ${receipt.number}`,
+        );
+      } else if (p.method !== PaymentMethod.CHEQUE) {
+        unattributedCash += p.amount;
+      }
 
       if (p.method === PaymentMethod.CHEQUE && p.cheque) {
         await tx.cheque.create({
@@ -386,8 +392,13 @@ export class ReceiptsService {
      * شوند خودش می‌ایستد و مازاد فقط در دفتر می‌ماند.
      */
     let remaining = input.targetInvoiceId ? amount - financeCharge : amount;
-    if (input.targetInvoiceId && (!debts.length || remaining > debts[0].dueAmount)) {
-      throw new BadRequestException('مبلغ اصل دریافت از ماندهٔ فاکتور انتخابی بیشتر است یا فاکتور قابل تسویه نیست.');
+    if (
+      input.targetInvoiceId &&
+      (!debts.length || remaining > debts[0].dueAmount)
+    ) {
+      throw new BadRequestException(
+        'مبلغ اصل دریافت از ماندهٔ فاکتور انتخابی بیشتر است یا فاکتور قابل تسویه نیست.',
+      );
     }
 
     for (const debt of debts) {
@@ -411,7 +422,11 @@ export class ReceiptsService {
        * این فاکتور رد می‌شود و پول برای فاکتور بعدیِ صف می‌ماند.
        */
       const claimed = await tx.saleInvoice.updateMany({
-        where: { id: debt.id, status: { not: "CANCELLED" }, dueAmount: { gte: applied } },
+        where: {
+          id: debt.id,
+          status: { not: 'CANCELLED' },
+          dueAmount: { gte: applied },
+        },
         data: {
           paidAmount: { increment: applied },
           dueAmount: { decrement: applied },
@@ -419,15 +434,26 @@ export class ReceiptsService {
       });
 
       if (claimed.count === 0) {
-        if (input.targetInvoiceId) throw new BadRequestException('ماندهٔ فاکتور تغییر کرده است. دوباره بررسی کنید.');
+        if (input.targetInvoiceId)
+          throw new BadRequestException(
+            'ماندهٔ فاکتور تغییر کرده است. دوباره بررسی کنید.',
+          );
         continue;
       }
-      const updated = await tx.saleInvoice.findUniqueOrThrow({ where: { id: debt.id }, select: { dueAmount: true } });
+      const updated = await tx.saleInvoice.findUniqueOrThrow({
+        where: { id: debt.id },
+        select: { dueAmount: true },
+      });
 
       // تخصیص فقط بعد از کسرِ موفق ثبت می‌شود، وگرنه سندی می‌ماند که پشتش
       // هیچ کاهشی در مانده‌ی فاکتور نیست.
       await tx.receiptAllocation.create({
-        data: { receiptId: receipt.id, invoiceId: debt.id, amount: applied, dueAfter: updated.dueAmount },
+        data: {
+          receiptId: receipt.id,
+          invoiceId: debt.id,
+          amount: applied,
+          dueAfter: updated.dueAmount,
+        },
       });
 
       remaining -= applied;
@@ -470,19 +496,25 @@ export class ReceiptsService {
      * همین توازن با دفترِ مشتری می‌خواند: لجر اول +سود و بعد −مبلغِ کامل
      * می‌زند؛ خالصِ آن = −پایه = همین بستانکاریِ CUSTOMERS.
      */
-    let cashAmt = 0;
     let chequeAmt = 0;
     for (const p of priced) {
       if (p.method === PaymentMethod.CHEQUE) chequeAmt += p.amount;
-      else cashAmt += p.amount;
     }
     const base = amount - financeCharge;
 
     const voucherLines: VoucherLineInput[] = [];
-    if (cashAmt > 0) {
+    for (const { account, amount: cashAmount } of cashByAccount.values()) {
+      voucherLines.push({
+        account: ledgerAccountForTreasuryType(account.type),
+        amount: cashAmount,
+        treasuryAccountId: account.id,
+        note: 'دریافت نقد/کارت‌خوان',
+      });
+    }
+    if (unattributedCash > 0) {
       voucherLines.push({
         account: FixedAccount.CASH,
-        amount: cashAmt,
+        amount: unattributedCash,
         note: 'دریافت نقد/کارت‌خوان',
       });
     }

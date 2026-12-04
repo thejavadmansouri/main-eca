@@ -18,6 +18,10 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
+import {
+  recordTreasuryOutflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 import { LedgerService } from './ledger.service';
 import { inLockOrder } from '../common/lock-order';
 
@@ -642,6 +646,19 @@ export class ReturnsService {
       note: `مرجوعی ${saleReturn.number} — فاکتور ${invoice.number}`,
       userId: userId ?? null,
     });
+
+    // بازگشت نقد/کارت از حساب خزانهٔ همان روش.
+    if (refundIsCash) {
+      const account = await resolveTreasuryAccount(tx, dto.refundMethod);
+      if (account) {
+        await recordTreasuryOutflow(
+          tx,
+          account,
+          refundAmount,
+          `مرجوعی ${saleReturn.number}`,
+        );
+      }
+    }
 
     return { returnId: saleReturn.id, refundAmount, number: saleReturn.number };
   }

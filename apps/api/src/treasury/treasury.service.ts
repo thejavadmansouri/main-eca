@@ -8,6 +8,7 @@ import {
 import {
   ChequeStatus,
   FixedAccount,
+  PaymentMethod,
   Prisma,
   VoucherSourceType,
 } from '@prisma/client';
@@ -24,6 +25,7 @@ import {
   RegisterChequeDto,
   TransferFundsDto,
   UpdateTreasuryAccountDto,
+  UpdateTreasuryPaymentRulesDto,
 } from './dto/treasury.dto';
 
 /** چکی که از مسیر فروش (فاکتور/رسید) آمده، دفتر و سندش را خودِ فروش می‌نویسد. */
@@ -156,6 +158,46 @@ export class TreasuryService {
         notes: dto.notes,
       },
     });
+  }
+
+  // ───────────────────────── نگاشت روش پرداخت به حساب خزانه ─────────────────────────
+  async getPaymentRules() {
+    return this.prisma.treasuryPaymentRule.findMany({
+      include: {
+        treasuryAccount: {
+          select: { id: true, name: true, type: true, isActive: true },
+        },
+      },
+      orderBy: { method: 'asc' },
+    });
+  }
+
+  async updatePaymentRules(dto: UpdateTreasuryPaymentRulesDto) {
+    for (const rule of dto.rules) {
+      const method = rule.method as PaymentMethod;
+
+      if (!rule.treasuryAccountId) {
+        await this.prisma.treasuryPaymentRule.deleteMany({ where: { method } });
+        continue;
+      }
+
+      const account = await this.prisma.treasuryAccount.findUnique({
+        where: { id: rule.treasuryAccountId },
+        select: { id: true, isActive: true },
+      });
+      if (!account) throw new NotFoundException('حساب خزانه یافت نشد.');
+      if (!account.isActive) {
+        throw new BadRequestException('حساب خزانهٔ انتخابی غیرفعال است.');
+      }
+
+      await this.prisma.treasuryPaymentRule.upsert({
+        where: { method },
+        create: { method, treasuryAccountId: account.id },
+        update: { treasuryAccountId: account.id },
+      });
+    }
+
+    return this.getPaymentRules();
   }
 
   // ───────────────────────── مدیریت چک‌های صیادی و کارتابل خزانه ─────────────────────────

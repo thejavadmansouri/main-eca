@@ -18,6 +18,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { SystemLocationsService } from '../inventory/system-locations.service';
 import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
+import {
+  ledgerAccountForTreasuryType,
+  recordTreasuryInflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 import { normalizePersian } from '../engine/utils/persian-normalize';
 import { normalizePhone } from '../common/phone.util';
 import { INT4_MAX } from '../common/money';
@@ -637,15 +642,57 @@ export class SalesService {
 
         // `priced` نه `payments`: مبلغِ چک اینجا پایه + سود است، یعنی همان عددی
         // که روی کاغذ نوشته می‌شود و بانک پاس می‌کند.
+        // تفکیکِ وجه نقد/کارت بر اساس حساب خزانهٔ تعیین‌شده (نگاشت یا انتخاب دستی).
+        const cashByAccount = new Map<
+          string,
+          {
+            account: { id: string; name: string; type: string };
+            amount: number;
+          }
+        >();
+        let unattributedCash = 0;
+
         for (const p of priced) {
+          const treasuryAccount =
+            p.method === PaymentMethod.CHEQUE ||
+            p.method === PaymentMethod.CREDIT
+              ? null
+              : await resolveTreasuryAccount(
+                  tx,
+                  p.method,
+                  (p as { treasuryAccountId?: string }).treasuryAccountId ??
+                    null,
+                );
+
           const payment = await tx.payment.create({
             data: {
               invoiceId: invoice.id,
               method: p.method,
               amount: p.amount,
               note: p.note ?? null,
+              treasuryAccountId: treasuryAccount?.id ?? null,
             },
           });
+
+          if (treasuryAccount) {
+            const key = treasuryAccount.id;
+            const current = cashByAccount.get(key);
+            cashByAccount.set(key, {
+              account: treasuryAccount,
+              amount: (current?.amount ?? 0) + p.amount,
+            });
+            await recordTreasuryInflow(
+              tx,
+              treasuryAccount,
+              p.amount,
+              `دریافت فاکتور ${invoice.number}`,
+            );
+          } else if (
+            p.method !== PaymentMethod.CHEQUE &&
+            p.method !== PaymentMethod.CREDIT
+          ) {
+            unattributedCash += p.amount;
+          }
 
           if (p.method === PaymentMethod.CHEQUE && p.cheque) {
             await tx.cheque.create({
@@ -684,12 +731,10 @@ export class SalesService {
         );
         const gross = subtotal + lineDiscounts;
 
-        let paidCash = 0;
         let paidCheque = 0;
         for (const p of priced) {
           if (p.method === PaymentMethod.CREDIT) continue;
           if (p.method === PaymentMethod.CHEQUE) paidCheque += p.amount;
-          else paidCash += p.amount;
         }
 
         /*
@@ -707,10 +752,18 @@ export class SalesService {
         );
 
         const voucherLines: VoucherLineInput[] = [];
-        if (paidCash > 0) {
+        for (const { account, amount } of cashByAccount.values()) {
+          voucherLines.push({
+            account: ledgerAccountForTreasuryType(account.type),
+            amount,
+            treasuryAccountId: account.id,
+            note: 'نقد/کارت‌خوان',
+          });
+        }
+        if (unattributedCash > 0) {
           voucherLines.push({
             account: FixedAccount.CASH,
-            amount: paidCash,
+            amount: unattributedCash,
             note: 'نقد/کارت‌خوان',
           });
         }
@@ -1228,7 +1281,14 @@ export class SalesService {
         customer: true,
         warehouse: { select: { id: true, name: true, code: true } },
         user: { select: { id: true, fullName: true, username: true } },
-        allocations: { select: { id: true, amount: true, receipt: { select: { id: true, number: true } } }, orderBy: { createdAt: "asc" } },
+        allocations: {
+          select: {
+            id: true,
+            amount: true,
+            receipt: { select: { id: true, number: true } },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
         payments: { include: { cheque: true } },
         // فقط ردیف‌های فروش. حرکت‌های RETURNِ ابطال/مرجوعی هم invoiceId همین
         // فاکتور را دارند؛ بدون این فیلتر، «ردیف‌های فاکتور» با ردیف‌های برگشتی

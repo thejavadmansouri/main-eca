@@ -14,6 +14,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService } from './ledger.service';
 import { EventsGateway } from '../realtime/events.gateway';
 import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
+import {
+  recordTreasuryOutflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 
 import { CreatePayoutDto } from './dto/create-payout.dto';
 
@@ -293,6 +297,19 @@ export class PayoutsService {
         (input.reason ? ` — ${input.reason}` : ''),
       userId: userId ?? null,
     });
+
+    // خروج وجه از حساب خزانهٔ همان روش پرداخت.
+    if (input.method !== PaymentMethod.CHEQUE) {
+      const account = await resolveTreasuryAccount(tx, input.method);
+      if (account) {
+        await recordTreasuryOutflow(
+          tx,
+          account,
+          input.amount,
+          `پرداخت به مشتری ${payout.number}`,
+        );
+      }
+    }
 
     return {
       payoutId: payout.id,

@@ -1242,6 +1242,8 @@ export interface PaymentInput {
   method: PaymentMethod;
   amount: number;
   note?: string;
+  /** انتخاب دستی حساب خزانه (override نگاشت روش پرداخت). */
+  treasuryAccountId?: string;
   cheque?: ChequeInput;
 }
 
@@ -4325,6 +4327,18 @@ export interface TreasuryAccountRow {
     depositedCheques: number;
     inTransactions: number;
     outTransactions: number;
+  };
+}
+
+/** نگاشت روش پرداخت به حساب خزانه. */
+export interface TreasuryPaymentRuleRow {
+  method: PaymentMethod;
+  treasuryAccountId: string;
+  treasuryAccount?: {
+    id: string;
+    name: string;
+    type: string;
+    isActive: boolean;
   };
 }
 

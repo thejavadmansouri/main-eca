@@ -27,6 +27,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   TrendingUp,
   User,
@@ -45,11 +46,13 @@ import {
   getSayadCheques,
   getSuppliers,
   getTreasuryAccounts,
+  getTreasuryPaymentRules,
   getTreasuryTransactions,
   registerSayadCheque,
   returnSayadCheque,
   searchCustomers,
   transferTreasuryFunds,
+  updateTreasuryPaymentRules,
 } from "@/lib/api";
 import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -171,6 +174,11 @@ function TreasuryScreen() {
   const [customerSearch, setCustomerSearch] = React.useState("");
   const [selectedCustomerName, setSelectedCustomerName] = React.useState("");
   const [endorseSupplierId, setEndorseSupplierId] = React.useState("");
+  const [isRulesOpen, setIsRulesOpen] = React.useState(false);
+  const [rulesForm, setRulesForm] = React.useState<{
+    CASH: string;
+    CARD: string;
+  }>({ CASH: "", CARD: "" });
 
   // فرم ایجاد حساب بانکی/صندوق جدید
   const [newAccount, setNewAccount] = React.useState({
@@ -231,6 +239,19 @@ function TreasuryScreen() {
     queryFn: () => searchCustomers(customerSearch.trim(), 8),
     enabled: isRegisterChequeOpen && customerSearch.trim().length >= 2,
   });
+
+  const { data: paymentRules = [] } = useQuery({
+    queryKey: ["treasury-payment-rules"],
+    queryFn: getTreasuryPaymentRules,
+    enabled: isRulesOpen,
+  });
+
+  React.useEffect(() => {
+    if (!isRulesOpen) return;
+    const get = (method: string) =>
+      paymentRules.find((r) => r.method === method)?.treasuryAccountId ?? "";
+    setRulesForm({ CASH: get("CASH"), CARD: get("CARD") });
+  }, [isRulesOpen, paymentRules]);
 
   // میوتیشن‌ها
   const registerChequeMutation = useMutation({
@@ -323,8 +344,7 @@ function TreasuryScreen() {
   });
 
   const returnMutation = useMutation({
-    mutationFn: (id: string) => returnSayadCheque(id),
-    onSuccess: () => {
+    mutationFn: (id: string) => returnSayadCheque(id),    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sayad-cheques"] });
       queryClient.invalidateQueries({ queryKey: ["cheque-analytics"] });
       toast.info("چک به صاحب حساب مسترد شد.");
@@ -341,6 +361,22 @@ function TreasuryScreen() {
     },
     onError: (err: any) => {
       toast.error(err.message || "خطا در انتقال وجه");
+    },
+  });
+
+  const rulesMutation = useMutation({
+    mutationFn: () =>
+      updateTreasuryPaymentRules([
+        { method: "CASH", treasuryAccountId: rulesForm.CASH || undefined },
+        { method: "CARD", treasuryAccountId: rulesForm.CARD || undefined },
+      ]),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["treasury-payment-rules"] });
+      setIsRulesOpen(false);
+      toast.success("نگاشت روش‌های پرداخت ذخیره شد.");
+    },
+    onError: (err: any) => {
+      toast.error(err.message || "ذخیرهٔ نگاشت ناموفق بود");
     },
   });
 
@@ -363,10 +399,21 @@ function TreasuryScreen() {
               </Button>
             )}
             {activeTab === "accounts" && (
-              <Button size="sm" onClick={() => setIsNewAccountOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
-                <Plus className="size-3.5" />
-                افتتاح حساب / صندوق
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setIsRulesOpen(true)}
+                  className="gap-2 text-xs h-8"
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                  نگاشت روش پرداخت
+                </Button>
+                <Button size="sm" onClick={() => setIsNewAccountOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
+                  <Plus className="size-3.5" />
+                  افتتاح حساب / صندوق
+                </Button>
+              </>
             )}
             <Button
               variant="secondary"
@@ -1107,6 +1154,83 @@ function TreasuryScreen() {
               className="gap-1.5 text-xs font-bold"
             >
               ثبت در کارتابل خزانه
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* مودال نگاشت روش پرداخت به حساب خزانه */}
+      <Dialog open={isRulesOpen} onOpenChange={setIsRulesOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">
+              نگاشت روش پرداخت به حساب خزانه
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-6">
+              وقتی رسید یا فاکتور نقدی/کارتی ثبت می‌شود، موجودی این حساب‌ها خودکار
+              به‌روز می‌شود. در فرم دریافت هم می‌توانید برای هر سطر حساب دیگری
+              انتخاب کنید.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-3 py-2 text-xs">
+            <div>
+              <label className="text-xs font-bold">پرداخت نقدی → حساب پیش‌فرض</label>
+              <select
+                value={rulesForm.CASH}
+                onChange={(e) =>
+                  setRulesForm({ ...rulesForm, CASH: e.target.value })
+                }
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                <option value="">بدون نگاشت (رفتار قبلی: صندوق دفتری)</option>
+                {accounts
+                  .filter((a) => a.isActive)
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.type === "BANK" ? "بانک" : "صندوق"})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs font-bold">کارت‌خوان → حساب پیش‌فرض</label>
+              <select
+                value={rulesForm.CARD}
+                onChange={(e) =>
+                  setRulesForm({ ...rulesForm, CARD: e.target.value })
+                }
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                <option value="">بدون نگاشت</option>
+                {accounts
+                  .filter((a) => a.isActive)
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.type === "BANK" ? "بانک" : "صندوق"})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <p className="text-[11px] leading-5 text-muted-foreground">
+              چک و نسیه نگاشت نمی‌شوند؛ چک ابتدا در «چک‌های دریافتی» می‌نشیند و
+              هنگام وصول به حساب بانکی می‌رود.
+            </p>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setIsRulesOpen(false)}>
+              انصراف
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => rulesMutation.mutate()}
+              disabled={rulesMutation.isPending}
+              className="bg-primary font-bold text-primary-foreground"
+            >
+              ذخیرهٔ نگاشت
             </Button>
           </DialogFooter>
         </DialogContent>

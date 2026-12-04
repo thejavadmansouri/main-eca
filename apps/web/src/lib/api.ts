@@ -2721,6 +2721,7 @@ export function createReceipt(body: {
     method: T.PaymentMethod;
     amount: number;
     note?: string;
+    treasuryAccountId?: string;
     cheque?: T.ChequeInput;
   }[];
   /** شکلِ قدیمیِ تک‌روشه — فقط برای سازگاری؛ ترجیحاً از `payments` استفاده کنید. */
@@ -4873,6 +4874,19 @@ export function getOrderCosting(orderId: string): Promise<T.OrderCostingResult> 
 
 export function getTreasuryAccounts(): Promise<T.TreasuryAccountRow[]> {
   return apiFetch<T.TreasuryAccountRow[]>('/treasury/accounts');
+}
+
+export function getTreasuryPaymentRules(): Promise<T.TreasuryPaymentRuleRow[]> {
+  return apiFetch<T.TreasuryPaymentRuleRow[]>('/treasury/payment-rules');
+}
+
+export function updateTreasuryPaymentRules(
+  rules: Array<{ method: T.PaymentMethod; treasuryAccountId?: string }>,
+): Promise<T.TreasuryPaymentRuleRow[]> {
+  return apiFetch<T.TreasuryPaymentRuleRow[]>('/treasury/payment-rules', {
+    method: 'PUT',
+    body: { rules },
+  });
 }
 
 export function getTreasuryAccount(id: string): Promise<T.TreasuryAccountRow & { depositedCheques?: any[]; inTransactions?: any[]; outTransactions?: any[] }> {

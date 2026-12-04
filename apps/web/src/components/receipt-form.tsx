@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { HandCoins } from "lucide-react";
 
@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { MoneyInput } from "@/components/money-input";
 
 import { ChequeFields } from "@/components/cheque-fields";
-import { createReceipt } from "@/lib/api";
+import { createReceipt, getTreasuryAccounts } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
 import { amount, money, toFa, PAYMENT_LABELS } from "@/lib/format";
 import { uuid } from "@/lib/uuid";
@@ -51,6 +51,12 @@ export function ReceiptForm({
   /** تأیید پیش‌دریافت — مازادِ تایپی نباید بی‌سروصدا بستانکاری بسازد. */
   const [allowOver, setAllowOver] = React.useState(false);
 
+  const { data: treasuryAccounts = [] } = useQuery({
+    queryKey: ["treasury-accounts-for-receipt"],
+    queryFn: getTreasuryAccounts,
+    staleTime: 60_000,
+  });
+
   /**
    * کلید یکتا هنگام ثبت ساخته می‌شود و تا موفق‌شدن نگه داشته می‌شود، تا اگر
    * شبکه قطع شد و کاربر دوباره زد، بدهی دو بار کم نشود.
@@ -77,6 +83,9 @@ export function ReceiptForm({
           .map((r) => ({
             method: r.method,
             amount: r.amount,
+            ...(r.method !== "CHEQUE" && r.treasuryAccountId
+              ? { treasuryAccountId: r.treasuryAccountId }
+              : {}),
             ...(r.method === "CHEQUE" && r.cheque
               ? { cheque: { ...r.cheque, bankName: r.cheque.bankName?.trim() || undefined } }
               : {}),
@@ -172,6 +181,31 @@ export function ReceiptForm({
                 defaultRateMode={chequeRateMode}
                 onChange={(cheque) => { patch(i, { cheque }); resetIdem(); }}
               />
+            )}
+
+            {r.method !== "CHEQUE" && treasuryAccounts.length > 0 && (
+              <div className="mt-1.5 flex items-center gap-2">
+                <label className="shrink-0 text-[11px] text-muted-foreground">
+                  حساب خزانه:
+                </label>
+                <select
+                  value={r.treasuryAccountId ?? ""}
+                  onChange={(e) => {
+                    patch(i, { treasuryAccountId: e.target.value || undefined });
+                    resetIdem();
+                  }}
+                  className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-[11px]"
+                >
+                  <option value="">پیش‌فرض (نگاشت روش پرداخت)</option>
+                  {treasuryAccounts
+                    .filter((a) => a.isActive)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
             )}
           </div>
         ))}

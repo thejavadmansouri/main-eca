@@ -1,5 +1,6 @@
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  IsArray,
   IsBoolean,
   IsDateString,
   IsIn,
@@ -12,6 +13,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 
 /**
@@ -282,4 +284,25 @@ export class TransferFundsDto {
   @MinLength(1, { message: 'شرح انتقال الزامی است.' })
   @MaxLength(300)
   description: string;
+}
+
+/** یک قاعدهٔ نگاشت روش پرداخت به حساب خزانه. */
+export class TreasuryPaymentRuleDto {
+  @IsIn(['CASH', 'CARD', 'CHEQUE', 'CREDIT'], {
+    message: 'روش پرداخت نامعتبر است.',
+  })
+  method: string;
+
+  /** خالی/تهی یعنی این روش نگاشت نداشته باشد. */
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsUUID('4', { message: 'حساب خزانه معتبر نیست.' })
+  treasuryAccountId?: string;
+}
+
+export class UpdateTreasuryPaymentRulesDto {
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => TreasuryPaymentRuleDto)
+  rules: TreasuryPaymentRuleDto[];
 }

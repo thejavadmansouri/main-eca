@@ -11,6 +11,7 @@ import {
   Min,
   IsEnum,
   IsDateString,
+  IsUUID,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -137,6 +138,11 @@ export class PaymentDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  /** انتخاب دستی حساب خزانه برای این پرداخت (override نگاشت روش پرداخت). */
+  @IsOptional()
+  @IsUUID()
+  treasuryAccountId?: string;
 
   @IsOptional()
   @ValidateNested()
