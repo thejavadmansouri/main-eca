@@ -100,6 +100,13 @@ interface DbMock {
   receipt: { findMany: jest.Mock<Promise<{ id: string }[]>> };
   paymentReversal: { findMany: jest.Mock<Promise<{ id: string }[]>> };
   projectContract: { findMany: jest.Mock<Promise<ProjectContractMock[]>> };
+  treasuryAccount: {
+    findMany: jest.Mock<
+      Promise<
+        Array<{ id: string; name: string; type: string; balance: number }>
+      >
+    >;
+  };
 }
 
 function line(
@@ -305,6 +312,9 @@ function mockPrisma(exclude: string[] = []): DbMock {
     projectContract: {
       findMany: resolve<ProjectContractMock>([]),
     },
+    treasuryAccount: {
+      findMany: resolve([]),
+    },
   };
 }
 
@@ -330,7 +340,7 @@ describe('ReconciliationService — تستِ تطبیقِ سندری', () => {
 
     expect(report.ok).toBe(true);
     // هر ۱۲ حسابِ ثابت در گزارش هستند.
-    expect(report.accounts).toHaveLength(13);
+    expect(report.accounts).toHaveLength(14);
     expect(report.journal).toEqual({ vouchers: 13, unbalanced: 0 });
 
     // حساب‌هایِ با مدلِ عملیاتی — اختلاف صفر.

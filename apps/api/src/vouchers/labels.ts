@@ -6,6 +6,7 @@ export const ACCOUNT_LABELS: Record<FixedAccount, string> = {
   BANK: 'بانک',
   CHEQUES: 'چک‌های دریافتی',
   CHEQUES_PAYABLE: 'چک‌های پرداختی (اسناد پرداختنی)',
+  OPENING_BALANCE: 'ماندهٔ افتتاحیه',
   CUSTOMERS: 'حساب مشتریان',
   REFUND_PAYABLE: 'بازپرداخت مشتری',
   SUPPLIERS: 'حساب تأمین‌کنندگان',
@@ -33,6 +34,7 @@ export const SOURCE_LABELS: Record<VoucherSourceType, string> = {
   PAYMENT_RECOMPOSE: 'اصلاح نحوهٔ پرداخت',
   TREASURY_TRANSFER: 'انتقال وجه خزانه',
   TREASURY_CHEQUE: 'چک دستی خزانه',
+  TREASURY_OPENING: 'ماندهٔ افتتاحیهٔ خزانه',
   PROJECT_PAYMENT: 'دریافت وجه قرارداد پروژه',
   PROJECT_CONTRACT: 'قرارداد پروژه',
 };

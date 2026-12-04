@@ -107,7 +107,8 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             fixedAccount: FixedAccount.INVENTORY,
             nature: 'DEBIT',
             category: 'BALANCE_SHEET',
-            description: 'موجودی فیزیکی کالاهای انبار با ارزش تاریخی میانگین توزین‌شده',
+            description:
+              'موجودی فیزیکی کالاهای انبار با ارزش تاریخی میانگین توزین‌شده',
           },
         ],
       },
@@ -131,7 +132,8 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             fixedAccount: FixedAccount.SUPPLIERS,
             nature: 'CREDIT',
             category: 'BALANCE_SHEET',
-            description: 'بدهی به تأمین‌کنندگان کالا و قطعات بابت فاکتورهای خرید',
+            description:
+              'بدهی به تأمین‌کنندگان کالا و قطعات بابت فاکتورهای خرید',
           },
         ],
       },
@@ -147,7 +149,8 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             fixedAccount: FixedAccount.REFUND_PAYABLE,
             nature: 'CREDIT',
             category: 'BALANCE_SHEET',
-            description: 'مانده طلب مشتریان ناشی از مرجوعی، پیش‌دریافت یا واریزی مازاد',
+            description:
+              'مانده طلب مشتریان ناشی از مرجوعی، پیش‌دریافت یا واریزی مازاد',
           },
           {
             moeinCode: '30202',
@@ -156,6 +159,31 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             nature: 'CREDIT',
             category: 'BALANCE_SHEET',
             description: 'چک‌های پرداختیِ صادرشده که هنوز وصول/تسویه نشده‌اند',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    groupCode: '4',
+    groupName: 'حقوق صاحبان سهام',
+    nature: 'CREDIT',
+    category: 'BALANCE_SHEET',
+    kols: [
+      {
+        kolCode: '401',
+        kolName: 'سرمایه و ماندهٔ افتتاحیه',
+        nature: 'CREDIT',
+        category: 'BALANCE_SHEET',
+        moeins: [
+          {
+            moeinCode: '40101',
+            moeinName: 'ماندهٔ افتتاحیهٔ نقد و بانک',
+            fixedAccount: FixedAccount.OPENING_BALANCE,
+            nature: 'CREDIT',
+            category: 'BALANCE_SHEET',
+            description:
+              'طرف حسابِ سند افتتاحیهٔ حساب‌های خزانه‌داری (موجودی اولیه)',
           },
         ],
       },
@@ -179,7 +207,8 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             fixedAccount: FixedAccount.SALES,
             nature: 'CREDIT',
             category: 'PROFIT_AND_LOSS',
-            description: 'درآمد حاصل از فروش قطعات، کالاها و خدمات به نرخ فاکتور',
+            description:
+              'درآمد حاصل از فروش قطعات، کالاها و خدمات به نرخ فاکتور',
           },
         ],
       },
@@ -243,7 +272,8 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             fixedAccount: FixedAccount.COGS,
             nature: 'DEBIT',
             category: 'PROFIT_AND_LOSS',
-            description: 'ارزش تاریخی کالاهای خارج‌شده از انبار بر اساس FIFO یا میانگین موزون',
+            description:
+              'ارزش تاریخی کالاهای خارج‌شده از انبار بر اساس FIFO یا میانگین موزون',
           },
         ],
       },

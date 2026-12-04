@@ -10,6 +10,8 @@ export interface VoucherLineInput {
   amount: number;
   /** تفصیلیِ ساده‌ی حساب CUSTOMERS — بدون سرفصل تفصیلی. */
   customerId?: string | null;
+  /** حساب خزانه‌ای که این خط به آن تعلق دارد (اختیاری، برای تطبیق موجودی). */
+  treasuryAccountId?: string | null;
   note?: string | null;
 }
 
@@ -98,6 +100,7 @@ export class PostingService {
         account: l.account,
         amount: l.amount,
         customerId: l.customerId ?? null,
+        treasuryAccountId: l.treasuryAccountId ?? null,
         note: l.note ?? null,
       })),
     });

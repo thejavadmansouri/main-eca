@@ -2505,6 +2505,7 @@ export class WoodIndustryService {
                     {
                       account: receiptAccount,
                       amount: voucherAmount,
+                      treasuryAccountId: targetAccount.id,
                       note: 'دریافت وجه قرارداد پروژه',
                     },
                     {
@@ -2518,6 +2519,7 @@ export class WoodIndustryService {
                     {
                       account: receiptAccount,
                       amount: voucherAmount,
+                      treasuryAccountId: targetAccount.id,
                       note: 'دریافت وجه قرارداد پروژه',
                     },
                     {

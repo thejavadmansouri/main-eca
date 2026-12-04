@@ -19,7 +19,8 @@
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:workshop": "node test/qa/workshop-run.cjs",
-    "db:backfill-contracts": "node scripts/backfill-project-contract-vouchers.cjs"
+    "db:backfill-contracts": "node scripts/backfill-project-contract-vouchers.cjs",
+    "db:backfill-treasury": "node scripts/backfill-treasury-opening.cjs"
   },
   "dependencies": {
     "@inquirer/checkbox": "^5.2.1",

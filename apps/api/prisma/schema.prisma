@@ -775,6 +775,7 @@ enum FixedAccount {
   BANK // بانک — چک‌های سپرده‌شده این‌جا می‌نشینند (فاز ۲)
   CHEQUES // چک‌های دریافتی (در جریان وصول)
   CHEQUES_PAYABLE // چک‌های پرداختیِ صادرشده (اسناد پرداختنی)
+  OPENING_BALANCE // ماندهٔ افتتاحیهٔ صندوق/بانک (حقوق صاحبان سهام)
   CUSTOMERS // حساب مشتریان (تفصیلی با customerId روی خط)
   REFUND_PAYABLE // بازپرداختِ مشتری — وجهِ گرفته‌شده برای کالای باطل‌شده؛ فاز ۲ صافش می‌کند
   SUPPLIERS // حساب تأمین‌کنندگان
@@ -803,6 +804,7 @@ enum VoucherSourceType {
   PAYMENT_RECOMPOSE // اصلاح نحوهٔ پرداخت — تقسیم پرداخت‌های یک فاکتور بازنویسی شد
   TREASURY_TRANSFER // انتقال وجه بین صندوق و بانک (خزانه‌داری)
   TREASURY_CHEQUE // چرخهٔ چک دستیِ خزانه (ثبت/سپردن/وصول/برگشت/خرج)
+  TREASURY_OPENING // ماندهٔ افتتاحیهٔ حساب خزانه
   PROJECT_PAYMENT // دریافت وجه قرارداد پروژه
   PROJECT_CONTRACT // ثبت/ویرایش قرارداد پروژه (درآمد و بدهی)
 }
@@ -838,12 +840,16 @@ model VoucherLine {
   amount     Float
   /// تفصیلیِ ساده‌ی حسابِ CUSTOMERS — بدون سرفصل تفصیلی.
   customerId String?
+  /// اگر خط مربوط به یک حساب مشخص خزانه باشد (برای تطبیق موجودی همان حساب).
+  treasuryAccountId String?
   note       String?
 
   voucher Voucher @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  treasuryAccount TreasuryAccount? @relation("TreasuryAccountLedger", fields: [treasuryAccountId], references: [id], onDelete: SetNull)
 
   @@index([account])
   @@index([customerId])
+  @@index([treasuryAccountId])
 }
 
 model AccountingSync {
@@ -3955,6 +3961,7 @@ model TreasuryAccount {
   depositedCheques Cheque[]              @relation("ChequeTargetAccount")
   outTransactions  TreasuryTransaction[] @relation("SourceAccount")
   inTransactions   TreasuryTransaction[] @relation("TargetAccount")
+  ledgerLines      VoucherLine[]         @relation("TreasuryAccountLedger")
 
   @@index([type])
   @@index([isActive])

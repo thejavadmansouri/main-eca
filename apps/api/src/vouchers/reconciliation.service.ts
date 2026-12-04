@@ -54,6 +54,15 @@ export interface CoverageRow {
   ok: boolean;
 }
 
+export interface TreasuryAccountBalanceRow {
+  id: string;
+  name: string;
+  type: string;
+  fromVouchers: number;
+  fromOperations: number;
+  difference: number;
+}
+
 export interface ReconciliationReport {
   ok: boolean;
   generatedAt: Date;
@@ -65,6 +74,8 @@ export interface ReconciliationReport {
   };
   accounts: AccountBalanceRow[];
   customers: CustomerBalanceRow[];
+  /** مغایرت موجودی هر حساب خزانه با خطوط سندِ متصل به همان حساب. */
+  treasuryAccounts: TreasuryAccountBalanceRow[];
   coverage: CoverageRow[];
 }
 
@@ -120,6 +131,7 @@ export class ReconciliationService {
       projectContractVouchers,
       payableCheques,
       endorsedReceivables,
+      treasuryAccounts,
     ] = await Promise.all([
       this.prisma.voucher.findMany({
         select: { sourceType: true },
@@ -130,6 +142,7 @@ export class ReconciliationService {
           amount: true,
           customerId: true,
           voucherId: true,
+          treasuryAccountId: true,
         },
       }),
       this.prisma.customerLedger.findMany({
@@ -215,11 +228,15 @@ export class ReconciliationService {
         },
         select: { amount: true },
       }),
+      this.prisma.treasuryAccount.findMany({
+        select: { id: true, name: true, type: true, balance: true },
+      }),
     ]);
 
     // ─── سمتِ اول: مانده از سندها ───────────────────────────────────────────
     const accountFromVouchers = new Map<FixedAccount, number>();
     const customerFromVouchers = new Map<string, number>();
+    const treasuryFromVouchers = new Map<string, number>();
     const perVoucherSum = new Map<string, number>();
 
     for (const l of lines) {
@@ -231,6 +248,12 @@ export class ReconciliationService {
         customerFromVouchers.set(
           l.customerId,
           (customerFromVouchers.get(l.customerId) ?? 0) + l.amount,
+        );
+      }
+      if (l.treasuryAccountId) {
+        treasuryFromVouchers.set(
+          l.treasuryAccountId,
+          (treasuryFromVouchers.get(l.treasuryAccountId) ?? 0) + l.amount,
         );
       }
       perVoucherSum.set(
@@ -417,6 +440,21 @@ export class ReconciliationService {
       })
       .sort((a, b) => a.customerId.localeCompare(b.customerId));
 
+    // ─── حساب‌های خزانه: موجودی عملیاتی در برابر خطوط سندِ همان حساب ────────
+    const treasuryAccountRows: TreasuryAccountBalanceRow[] = treasuryAccounts
+      .map((a) => {
+        const v = treasuryFromVouchers.get(a.id) ?? 0;
+        return {
+          id: a.id,
+          name: a.name,
+          type: a.type,
+          fromVouchers: v,
+          fromOperations: a.balance,
+          difference: v - a.balance,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
     // ─── پوششِ سند: هر سندِ عملیاتی سندِ مالیِ خودش را داشته باشد ───────────
     const countByType = new Map<VoucherSourceType, number>();
     for (const v of vouchers) {
@@ -462,18 +500,23 @@ export class ReconciliationService {
       (r) => r.kind === 'operational' && Math.abs(r.difference ?? 0) > EPS,
     );
     const customerDiffers = customers.some((c) => Math.abs(c.difference) > EPS);
+    const treasuryDiffers = treasuryAccountRows.some(
+      (r) => Math.abs(r.difference) > EPS,
+    );
     const coverageOk = coverage.every((c) => c.ok);
 
     return {
       ok:
         !operationalDiffers &&
         !customerDiffers &&
+        !treasuryDiffers &&
         unbalanced === 0 &&
         coverageOk,
       generatedAt: new Date(),
       journal: { vouchers: vouchers.length, unbalanced },
       accounts,
       customers,
+      treasuryAccounts: treasuryAccountRows,
       coverage,
     };
   }

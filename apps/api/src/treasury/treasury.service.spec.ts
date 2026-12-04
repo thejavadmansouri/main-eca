@@ -449,7 +449,7 @@ describe('TreasuryService', () => {
     );
   });
 
-  it('انتقال بین دو حساب بانکی سند نمی‌سازد', async () => {
+  it('انتقال بین دو حساب بانکی هم سند تفصیلی می‌سازد', async () => {
     prisma.treasuryAccount.findUnique
       .mockResolvedValueOnce(account('bank-1', 50000000, 'BANK'))
       .mockResolvedValueOnce(account('bank-2', 0, 'BANK'));
@@ -461,6 +461,22 @@ describe('TreasuryService', () => {
       description: 'جابه‌جایی بین دو بانک',
     });
 
-    expect(posting.post).not.toHaveBeenCalled();
+    expect(posting.post).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        lines: [
+          expect.objectContaining({
+            account: 'BANK',
+            amount: 5000000,
+            treasuryAccountId: 'bank-2',
+          }),
+          expect.objectContaining({
+            account: 'BANK',
+            amount: -5000000,
+            treasuryAccountId: 'bank-1',
+          }),
+        ],
+      }),
+    );
   });
 });

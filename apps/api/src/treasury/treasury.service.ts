@@ -90,19 +90,50 @@ export class TreasuryService {
   }
 
   async createAccount(dto: CreateTreasuryAccountDto) {
-    return this.prisma.treasuryAccount.create({
-      data: {
-        name: dto.name,
-        type: dto.type || 'BANK',
-        accountNumber: dto.accountNumber,
-        iban: dto.iban,
-        bankName: dto.bankName,
-        branchName: dto.branchName,
-        balance: dto.balance ? Number(dto.balance) : 0,
-        posTerminalId: dto.posTerminalId,
-        notes: dto.notes,
-        isActive: true,
-      },
+    const balance = dto.balance ? Number(dto.balance) : 0;
+
+    return this.prisma.$transaction(async (tx) => {
+      const account = await tx.treasuryAccount.create({
+        data: {
+          name: dto.name,
+          type: dto.type || 'BANK',
+          accountNumber: dto.accountNumber,
+          iban: dto.iban,
+          bankName: dto.bankName,
+          branchName: dto.branchName,
+          balance,
+          posTerminalId: dto.posTerminalId,
+          notes: dto.notes,
+          isActive: true,
+        },
+      });
+
+      // موجودی اولیه بدون سند، دفتر را از واقعیت جدا می‌کند؛ سند افتتاحیه با
+      // اتصال به همین حساب ثبت می‌شود تا تطبیقِ حساب خزانه قابل انجام باشد.
+      const opening = Math.round(balance);
+      if (opening > 0) {
+        await this.posting.post(tx, {
+          sourceType: VoucherSourceType.TREASURY_OPENING,
+          sourceId: account.id,
+          idempotencyKey: `treasury-opening:${account.id}`,
+          lines: [
+            {
+              account: this.ledgerAccountOf(account.type),
+              amount: opening,
+              treasuryAccountId: account.id,
+              note: 'موجودی افتتاحیه',
+            },
+            {
+              account: FixedAccount.OPENING_BALANCE,
+              amount: -opening,
+              note: 'طرفِ سند افتتاحیه',
+            },
+          ],
+          note: `موجودی افتتاحیهٔ ${account.name}`,
+        });
+      }
+
+      return account;
     });
   }
 
@@ -462,6 +493,7 @@ export class TreasuryService {
             {
               account: FixedAccount.BANK,
               amount,
+              treasuryAccountId: dto.targetAccountId,
               note: 'سپردن چک به بانک',
             },
             {
@@ -620,6 +652,7 @@ export class TreasuryService {
             {
               account: counterAccount,
               amount,
+              treasuryAccountId: targetAccountId,
               note: 'وصول چک',
             },
             {
@@ -644,6 +677,7 @@ export class TreasuryService {
             {
               account: counterAccount,
               amount,
+              treasuryAccountId: targetAccountId,
               note: 'وصول چک برگشتی',
             },
             {
@@ -677,6 +711,7 @@ export class TreasuryService {
             {
               account: counterAccount,
               amount: -amount,
+              treasuryAccountId: targetAccountId,
               note: 'پرداخت چک',
             },
           ],
@@ -755,6 +790,7 @@ export class TreasuryService {
               {
                 account: counter,
                 amount: -amount,
+                treasuryAccountId: cheque.targetAccountId ?? undefined,
                 note: 'چک برگشت خورد',
               },
             ],
@@ -918,6 +954,7 @@ export class TreasuryService {
               {
                 account: counter,
                 amount: -amount,
+                treasuryAccountId: cheque.targetAccountId ?? undefined,
                 note: 'چک به مشتری مسترد شد',
               },
             ],
@@ -1024,12 +1061,12 @@ export class TreasuryService {
         },
       });
 
-      // انتقال بین «صندوق» و «بانک» اثر دفتری دارد؛ انتقال بین دو حساب هم‌نوع
-      // (مثلاً دو بانک) در سطح کل فقط جابه‌جایی است و سند نمی‌خواهد.
+      // انتقال همیشه سند می‌گیرد: حتی بین دو بانک، برای تطبیق موجودیِ همان
+      // حساب‌ها به تفصیلِ `treasuryAccountId` نیاز است (جمع CASH/BANK تغییر نمی‌کند).
       const sourceLedger = this.ledgerAccountOf(source.type);
       const targetLedger = this.ledgerAccountOf(target.type);
       const voucherAmount = Math.round(amount);
-      if (sourceLedger !== targetLedger && voucherAmount > 0) {
+      if (voucherAmount > 0) {
         const voucher = await this.posting.post(tx, {
           sourceType: VoucherSourceType.TREASURY_TRANSFER,
           sourceId: transaction.id,
@@ -1038,21 +1075,24 @@ export class TreasuryService {
             {
               account: targetLedger,
               amount: voucherAmount,
+              treasuryAccountId: target.id,
               note: `انتقال وجه به ${target.name}`,
             },
             {
               account: sourceLedger,
               amount: -voucherAmount,
+              treasuryAccountId: source.id,
               note: `انتقال وجه از ${source.name}`,
             },
           ],
           note: dto.description,
         });
 
-        return tx.treasuryTransaction.update({
+        await tx.treasuryTransaction.update({
           where: { id: transaction.id },
           data: { voucherId: voucher.id },
         });
+        return { ...transaction, voucherId: voucher.id };
       }
 
       return transaction;
