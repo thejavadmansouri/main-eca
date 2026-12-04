@@ -267,6 +267,6 @@ describe('TrialBalanceService', () => {
       }
     }
     // مپینگ باید شامل تمام ۱۲ حساب ثابت باشد
-    expect(Object.keys(coa.mapping).length).toBe(12);
+    expect(Object.keys(coa.mapping).length).toBe(13);
   });
 });

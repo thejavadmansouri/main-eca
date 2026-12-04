@@ -285,6 +285,7 @@ model Supplier {
   updatedAt DateTime          @updatedAt
   products  Product[]
   purchases PurchaseInvoice[]
+  treasuryCheques Cheque[] @relation("ChequeCounterpartySupplier")
 }
 
 model VehicleModel {
@@ -731,6 +732,7 @@ enum FixedAccount {
   CASH // صندوق (نقد + کارت‌خوانِ همان لحظه)
   BANK // بانک — چک‌های سپرده‌شده این‌جا می‌نشینند (فاز ۲)
   CHEQUES // چک‌های دریافتی (در جریان وصول)
+  CHEQUES_PAYABLE // چک‌های پرداختیِ صادرشده (اسناد پرداختنی)
   CUSTOMERS // حساب مشتریان (تفصیلی با customerId روی خط)
   REFUND_PAYABLE // بازپرداختِ مشتری — وجهِ گرفته‌شده برای کالای باطل‌شده؛ فاز ۲ صافش می‌کند
   SUPPLIERS // حساب تأمین‌کنندگان
@@ -757,6 +759,10 @@ enum VoucherSourceType {
   CUSTOMER_PAYOUT // پرداخت وجه به مشتری — صاف‌کردن بستانکاری یا بازپرداخت
   PAYMENT_REVERSAL // برگشت پرداخت — پرداختی که بانک/کارت‌خوان رد کرد
   PAYMENT_RECOMPOSE // اصلاح نحوهٔ پرداخت — تقسیم پرداخت‌های یک فاکتور بازنویسی شد
+  TREASURY_TRANSFER // انتقال وجه بین صندوق و بانک (خزانه‌داری)
+  TREASURY_CHEQUE // چرخهٔ چک دستیِ خزانه
+  PROJECT_PAYMENT // دریافت وجه قرارداد پروژه
+  PROJECT_CONTRACT // ثبت/ویرایش قرارداد پروژه (درآمد و بدهی)
 }
 
 model Voucher {
@@ -1117,6 +1123,7 @@ model Customer {
   onlineOrders   OnlineOrder[]
   blankQuotations BlankQuotation[]
   repairOrders    RepairOrder[]    @relation("CustomerRepairOrders")
+  treasuryCheques Cheque[]         @relation("ChequeCounterpartyCustomer")
 
   @@index([searchName])
   @@index([lastName])
@@ -1633,6 +1640,9 @@ model Cheque {
   months           Int          @default(0)
   status           ChequeStatus @default(IN_HAND)
   targetAccountId  String? // حساب بانکی مقصد جهت واگذاری یا وصول
+  /// طرف حساب چک‌های دستیِ خزانه.
+  customerId       String?
+  supplierId       String?
   bouncedAt        DateTime? // تاریخ برگشت چک
   bounceReason     String? // علت برگشت چک
   endorsedTo       String? // شخص ثالث یا تأمین‌کننده‌ای که چک به او خرج شد
@@ -1645,6 +1655,8 @@ model Cheque {
   payment        Payment?         @relation(fields: [paymentId], references: [id])
   receiptPayment ReceiptPayment?  @relation(fields: [receiptPaymentId], references: [id])
   targetAccount  TreasuryAccount? @relation("ChequeTargetAccount", fields: [targetAccountId], references: [id])
+  counterpartyCustomer Customer?  @relation("ChequeCounterpartyCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  counterpartySupplier Supplier?  @relation("ChequeCounterpartySupplier", fields: [supplierId], references: [id], onDelete: SetNull)
 
   @@index([status, dueDate])
   @@index([number])
@@ -3280,6 +3292,17 @@ model PayrollPeriod {
   @@index([year, month])
 }
 
+/// نرخ‌های قانونی حقوق و دستمزد برای هر سال شمسی.
+model PayrollSetting {
+  id                  String   @id @default(uuid())
+  year                Int      @unique
+  minimumDailyWage    Float
+  taxExemptionMonthly Float
+  taxBrackets         Json
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
 model PayrollSlip {
   id                 String        @id @default(uuid())
   periodId           String
@@ -3638,6 +3661,8 @@ model ProjectContract {
   warrantyMonths     Int                   @default(12) // گارانتی مثلا ۱۲ ماه
   status             ProjectContractStatus @default(ACTIVE)
   signedAt           DateTime?
+  /// نسخهٔ سند درآمد قرارداد
+  ledgerVersion      Int                   @default(0)
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt
 

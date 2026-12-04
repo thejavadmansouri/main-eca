@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { WoodIndustryService } from './wood-industry.service';
+import { PostingService } from '../vouchers/posting.service';
 
 describe('WoodIndustryService', () => {
   let service: WoodIndustryService;
@@ -83,6 +84,7 @@ describe('WoodIndustryService', () => {
       providers: [
         WoodIndustryService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: PostingService, useValue: { post: jest.fn() } },
       ],
     }).compile();
 

@@ -4332,6 +4332,9 @@ export interface SayadChequeRow {
   id: string;
   number: string;
   sayadId?: string | null;
+  /** اگر چک از فاکتور/رسید آمده باشد، سند و دفترش در ماژول فروش است. */
+  paymentId?: string | null;
+  receiptPaymentId?: string | null;
   chequeType: 'RECEIVABLE' | 'PAYABLE';
   amount?: number | null;
   effectiveAmount: number;
@@ -4813,12 +4816,24 @@ export interface EmployeeLeaveRow {
 
 export interface LeaveBalance {
   employeeId: string;
+  /** سال شمسی که مانده برای آن محاسبه شده است. */
+  year?: number;
   totalEntitledDays: number;
   usedDays: number;
   usedHourlyHours: number;
   sickDays: number;
   unpaidDays: number;
   remainingDays: number;
+}
+
+/** نرخ‌های قانونی حقوق و دستمزد یک سال شمسی (ریال). */
+export interface PayrollSetting {
+  year: number;
+  minimumDailyWage: number;
+  taxExemptionMonthly: number;
+  taxBrackets: Array<{ upTo: number | null; rate: number }>;
+  isCustom: boolean;
+  updatedAt?: string;
 }
 
 export interface SalaryAdvanceRow {

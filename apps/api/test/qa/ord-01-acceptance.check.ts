@@ -17,7 +17,7 @@ async function runOrd01Acceptance() {
   const ledgerService = new LedgerService(prisma as any);
   const categoriesService = new CustomerCategoriesService(prisma as any);
   const customersService = new CustomersService(prisma as any, ledgerService, categoriesService);
-  const woodService = new WoodIndustryService(prisma as any);
+  const woodService = new WoodIndustryService(prisma as any, { post: async () => ({ id: "check", number: 0 }) } as any);
 
   const runTag = `qa_${Date.now().toString().slice(-6)}`;
   const cleanCustomerIds: string[] = [];

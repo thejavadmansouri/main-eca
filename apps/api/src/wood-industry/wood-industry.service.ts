@@ -5,8 +5,10 @@ import {
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { newDate } from 'date-fns-jalali/newDate';
-import { Prisma, ProductionOrderStatus } from '@prisma/client';
+import { getYear } from 'date-fns-jalali/getYear';
+import { FixedAccount, Prisma, ProductionOrderStatus, VoucherSourceType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { PostingService } from '../vouchers/posting.service';
 import {
   AddCuttingItemDto,
   AddProfileGlassDto,
@@ -69,7 +71,10 @@ export function normalizeStationCode(code?: string | null): string {
 export class WoodIndustryService {
   private readonly logger = new Logger(WoodIndustryService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly posting: PostingService,
+  ) {}
 
   managementReport(start: string, end: string) {
     return workshopManagementReport(this.prisma, start, end);
@@ -2180,113 +2185,157 @@ export class WoodIndustryService {
           },
         ];
 
-    let contract = await this.prisma.projectContract.findUnique({
+    const existingContract = await this.prisma.projectContract.findUnique({
       where: { productionOrderId: dto.productionOrderId },
     });
 
-    if (contract) {
-      // ویرایش قرارداد موجود
-      contract = await this.prisma.projectContract.update({
-        where: { id: contract.id },
-        data: {
-          totalAmount,
-          discount,
-          tax,
-          terms: dto.terms,
-          warrantyMonths: dto.warrantyMonths || 12,
-        },
-      });
-
-      // بازتعریف اقساط در صورتی که پرداختی نداشته باشند
-      const paidMilestones = await this.prisma.projectMilestone.count({
-        where: { contractId: contract.id, paidAmount: { gt: 0 } },
-      });
-      if (paidMilestones === 0) {
-        await this.prisma.projectMilestone.deleteMany({
-          where: { contractId: contract.id },
-        });
-        for (const ms of milestonesData) {
-          await this.prisma.projectMilestone.create({
-            data: {
-              contractId: contract.id,
-              stepNumber: ms.stepNumber,
-              title: ms.title,
-              percentage: ms.percentage,
-              amount: ms.amount,
-              dueStage: ms.dueStage || null,
-              notes: ms.notes || null,
-              dueDate: ms.dueDate ? new Date(ms.dueDate) : null,
-              status: 'PENDING',
-            },
-          });
-        }
-      }
-    } else {
-      // ایجاد قرارداد جدید
-      const count = await this.prisma.projectContract.count();
-      const contractNumber = `CONT-1404-${String(count + 1).padStart(4, '0')}`;
-
-      contract = await this.prisma.projectContract.create({
-        data: {
-          contractNumber,
-          productionOrderId: dto.productionOrderId,
-          totalAmount,
-          discount,
-          tax,
-          terms: dto.terms || 'تعهدات ساخت طبق نقشه و مشخصات تأییدشده. گارانتی شامل یراق‌آلات و نوارهای PVC.',
-          warrantyMonths: dto.warrantyMonths || 12,
-          signedAt: new Date(),
-          status: 'ACTIVE',
-          milestones: {
-            create: milestonesData.map((ms) => ({
-              stepNumber: ms.stepNumber,
-              title: ms.title,
-              percentage: ms.percentage,
-              amount: ms.amount,
-              dueStage: ms.dueStage || null,
-              notes: ms.notes || null,
-              dueDate: ms.dueDate ? new Date(ms.dueDate) : null,
-              status: 'PENDING',
-            })),
-          },
-        },
-      });
-    }
-
-    // ثبت یا به‌روزرسانی بدهی قرارداد در دفتر معین اشخاص (CustomerLedger)
     const debtorId =
       order.projectOrigin === 'COLLABORATOR_REFERRAL' && order.referrerId
         ? order.referrerId
         : order.customerId;
 
-    if (debtorId && payableTotal > 0) {
-      const existingLedger = await this.prisma.customerLedger.findFirst({
-        where: {
-          customerId: debtorId,
-          type: 'INVOICE',
-          note: { contains: order.code },
-        },
-      });
-
-      if (existingLedger) {
-        await this.prisma.customerLedger.update({
-          where: { id: existingLedger.id },
+    await this.prisma.$transaction(async (tx) => {
+      let contract;
+      if (existingContract) {
+        // ویرایش قرارداد موجود
+        contract = await tx.projectContract.update({
+          where: { id: existingContract.id },
           data: {
-            amount: payableTotal,
-            note: `قرارداد پروژه ${order.code} - ${contract.contractNumber}`,
+            totalAmount,
+            discount,
+            tax,
+            terms: dto.terms,
+            warrantyMonths: dto.warrantyMonths || 12,
           },
         });
+
+        // بازتعریف اقساط در صورتی که پرداختی نداشته باشند
+        const paidMilestones = await tx.projectMilestone.count({
+          where: { contractId: contract.id, paidAmount: { gt: 0 } },
+        });
+        if (paidMilestones === 0) {
+          await tx.projectMilestone.deleteMany({
+            where: { contractId: contract.id },
+          });
+          for (const ms of milestonesData) {
+            await tx.projectMilestone.create({
+              data: {
+                contractId: contract.id,
+                stepNumber: ms.stepNumber,
+                title: ms.title,
+                percentage: ms.percentage,
+                amount: ms.amount,
+                dueStage: ms.dueStage || null,
+                notes: ms.notes || null,
+                dueDate: ms.dueDate ? new Date(ms.dueDate) : null,
+                status: 'PENDING',
+              },
+            });
+          }
+        }
       } else {
-        await this.prisma.customerLedger.create({
+        // ایجاد قرارداد جدید — شماره از سکانس یکتا تا تداخل هم‌زمانی رخ ندهد.
+        const seqRows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+          SELECT nextval('project_contract_seq') AS nextval
+        `;
+        const seq = Number(seqRows[0]?.nextval ?? 0);
+        const contractNumber = `CONT-${getYear(new Date())}-${String(seq).padStart(4, '0')}`;
+
+        contract = await tx.projectContract.create({
           data: {
-            customerId: debtorId,
-            type: 'INVOICE',
-            amount: payableTotal,
-            note: `قرارداد پروژه ${order.code} - ${contract.contractNumber}`,
+            contractNumber,
+            productionOrderId: dto.productionOrderId,
+            totalAmount,
+            discount,
+            tax,
+            terms:
+              dto.terms ||
+              'تعهدات ساخت طبق نقشه و مشخصات تأییدشده. گارانتی شامل یراق‌آلات و نوارهای PVC.',
+            warrantyMonths: dto.warrantyMonths || 12,
+            signedAt: new Date(),
+            status: 'ACTIVE',
+            milestones: {
+              create: milestonesData.map((ms) => ({
+                stepNumber: ms.stepNumber,
+                title: ms.title,
+                percentage: ms.percentage,
+                amount: ms.amount,
+                dueStage: ms.dueStage || null,
+                notes: ms.notes || null,
+                dueDate: ms.dueDate ? new Date(ms.dueDate) : null,
+                status: 'PENDING',
+              })),
+            },
           },
         });
       }
-    }
+
+      // ثبت یا به‌روزرسانی بدهی قرارداد در دفتر معین اشخاص (CustomerLedger)
+      const existingLedger = debtorId
+        ? await tx.customerLedger.findFirst({
+            where: {
+              customerId: debtorId,
+              type: 'INVOICE',
+              note: { contains: order.code },
+            },
+          })
+        : null;
+
+      if (debtorId) {
+        if (existingLedger) {
+          await tx.customerLedger.update({
+            where: { id: existingLedger.id },
+            data: {
+              amount: payableTotal,
+              note: `قرارداد پروژه ${order.code} - ${contract.contractNumber}`,
+            },
+          });
+        } else if (payableTotal > 0) {
+          await tx.customerLedger.create({
+            data: {
+              customerId: debtorId,
+              type: 'INVOICE',
+              amount: payableTotal,
+              note: `قرارداد پروژه ${order.code} - ${contract.contractNumber}`,
+            },
+          });
+        }
+      }
+
+      // سند درآمد/بدهی قرارداد — فقط اختلاف با مقدار قبلی ثبت می‌شود تا ویرایش
+      // قرارداد سندِ تکراری نسازد و دفتر روزنامه با دفتر مشتری هم‌خوان بماند.
+      // قراردادِ قدیمیِ بدون سند (ledgerVersion=0) بار اول به‌طور کامل ثبت می‌شود.
+      const previousRecognized =
+        contract.ledgerVersion > 0 ? (existingLedger?.amount ?? 0) : 0;
+      const delta = Math.round(payableTotal - previousRecognized);
+      if (debtorId && delta !== 0) {
+        const version = (contract.ledgerVersion ?? 0) + 1;
+        contract = await tx.projectContract.update({
+          where: { id: contract.id },
+          data: { ledgerVersion: version },
+        });
+
+        await this.posting.post(tx, {
+          sourceType: VoucherSourceType.PROJECT_CONTRACT,
+          sourceId: contract.id,
+          idempotencyKey: `project-contract:${contract.id}:v${version}`,
+          lines: [
+            {
+              account: FixedAccount.CUSTOMERS,
+              amount: delta,
+              customerId: debtorId,
+              note: `بدهی قرارداد ${contract.contractNumber}`,
+            },
+            {
+              account: FixedAccount.SALES,
+              amount: -delta,
+              note: `درآمد قرارداد ${contract.contractNumber}`,
+            },
+          ],
+          note: `سند قرارداد پروژه ${contract.contractNumber}`,
+        });
+      }
+    });
 
     return this.getProjectContract(dto.productionOrderId);
   }
@@ -2351,7 +2400,7 @@ export class WoodIndustryService {
     // اجرای اتمیک پرداخت در تراکنش دیتابیس (رول‌بک قطعی همه اثرها در صورت بروز خطا)
     await this.prisma.$transaction(async (tx) => {
       // ۱. ثبت پرداخت در قرارداد
-      await tx.projectPayment.create({
+      const payment = await tx.projectPayment.create({
         data: {
           contractId: dto.contractId,
           milestoneId: dto.milestoneId || null,
@@ -2425,9 +2474,12 @@ export class WoodIndustryService {
         data: { balance: { increment: paymentAmount } },
       });
 
-      const trCount = await tx.treasuryTransaction.count();
-      const transactionNumber = `TR-1405-${String(trCount + 1).padStart(4, '0')}`;
-      await tx.treasuryTransaction.create({
+      const trRows = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+        SELECT nextval('treasury_transaction_seq') AS nextval
+      `;
+      const trSeq = Number(trRows[0]?.nextval ?? 0);
+      const transactionNumber = `TR-${getYear(new Date())}-${String(trSeq).padStart(4, '0')}`;
+      const treasuryTx = await tx.treasuryTransaction.create({
         data: {
           transactionNumber,
           type: 'DEPOSIT',
@@ -2437,6 +2489,54 @@ export class WoodIndustryService {
           description: `دریافت بابت قرارداد ${contract.contractNumber} (${order.code})`,
         },
       });
+
+      // ۵.۱ سند خودکار دریافت قرارداد: صندوق/بانک بدهکار، بدهی مشتری (یا درآمد) بستانکار.
+      const receiptAccount =
+        targetAccount.type === 'BANK' ? FixedAccount.BANK : FixedAccount.CASH;
+      const voucherAmount = Math.round(paymentAmount);
+      const voucher =
+        voucherAmount > 0
+          ? await this.posting.post(tx, {
+              sourceType: VoucherSourceType.PROJECT_PAYMENT,
+              sourceId: payment.id,
+              idempotencyKey: `project-payment:${payment.id}`,
+              lines: debtorId
+                ? [
+                    {
+                      account: receiptAccount,
+                      amount: voucherAmount,
+                      note: 'دریافت وجه قرارداد پروژه',
+                    },
+                    {
+                      account: FixedAccount.CUSTOMERS,
+                      amount: -voucherAmount,
+                      customerId: debtorId,
+                      note: `کاهش بدهی بابت قرارداد ${contract.contractNumber}`,
+                    },
+                  ]
+                : [
+                    {
+                      account: receiptAccount,
+                      amount: voucherAmount,
+                      note: 'دریافت وجه قرارداد پروژه',
+                    },
+                    {
+                      account: FixedAccount.SALES,
+                      amount: -voucherAmount,
+                      note: `درآمد قرارداد ${contract.contractNumber}`,
+                    },
+                  ],
+              note: `دریافت وجه قرارداد ${contract.contractNumber} (${order.code})`,
+              userId: currentUser?.id ?? null,
+            })
+          : null;
+
+      if (voucher) {
+        await tx.treasuryTransaction.update({
+          where: { id: treasuryTx.id },
+          data: { voucherId: voucher.id },
+        });
+      }
 
       // ۶. شروع خط تولید با دریافت بیعانه در صورت وضعیت DRAFT
       const materials = order.initialMaterials as Prisma.JsonObject | null;

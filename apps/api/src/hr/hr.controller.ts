@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseIntPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -24,7 +25,10 @@ import { Role } from '@prisma/client';
 import { Roles } from '../auth/roles.decorator';
 import { HrPermission } from './hr-permission.decorator';
 import { HrPermissionGuard } from './hr-permission.guard';
-import { HrDocumentsService, HR_DOCUMENT_MAX_BYTES } from './hr-documents.service';
+import {
+  HrDocumentsService,
+  HR_DOCUMENT_MAX_BYTES,
+} from './hr-documents.service';
 import {
   CreateEmployeeDocumentDto,
   CreateHrOnboardingDto,
@@ -44,12 +48,40 @@ import {
   UpdateLeaveStatusDto,
   CreateSalaryAdvanceDto,
   UpdateSalaryAdvanceStatusDto,
+  UpdatePayrollSettingDto,
   UpdatePayrollSlipDto,
 } from './dto/hr.dto';
 import { HrService } from './hr.service';
 
+/** کاربرِ احراز‌شده در درخواست (خروجی JwtStrategy). */
+interface HrRequestUser {
+  userId?: string;
+  username?: string;
+  role?: string;
+  canManageSite?: boolean;
+  permissions?: string[];
+}
+
+interface HrRequest {
+  user: HrRequestUser;
+}
+
+/**
+ * کنترلر کارگزینی.
+ *
+ * دو لایهٔ دسترسی:
+ *   ۱. `@Roles` — چه نقش‌هایی اجازهٔ ورود به ماژول را دارند (ADMIN/MANAGER و
+ *      کارشناس کارگزینی با نقش STAFF).
+ *   ۲. `@HrPermission` — چه سطحی از داده (`view` / `manage`) مجاز است. پیش‌فرض
+ *      کلاس `view` است تا هیچ مسیر خواندنی‌ای بدون بررسی مجوز نماند؛ مسیرهای
+ *      نوشتن صریحاً `manage` و مسیرهای سلف‌سرویس `self` گرفته‌اند.
+ *
+ * گارد در سطح کلاس نصب شده تا مسیر جدید هم به‌صورت پیش‌فرض محافظت شود.
+ */
 @Controller('hr')
-@Roles(Role.ADMIN, Role.MANAGER)
+@Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
+@HrPermission('view')
+@UseGuards(HrPermissionGuard)
 export class HrController {
   constructor(
     private readonly hrService: HrService,
@@ -61,8 +93,7 @@ export class HrController {
   /** آنچه این کاربر می‌تواند در پنجرهٔ استخدام انجام دهد (ساخت حساب فقط ADMIN). */
   @Get('onboarding/capabilities')
   @HrPermission('view')
-  @UseGuards(HrPermissionGuard)
-  onboardingCapabilities(@Req() req: any) {
+  onboardingCapabilities(@Req() req: HrRequest) {
     return this.hrDocuments.capabilities(req.user);
   }
 
@@ -72,21 +103,18 @@ export class HrController {
    */
   @Post('onboarding')
   @HrPermission('manage')
-  @UseGuards(HrPermissionGuard)
-  onboard(@Body() dto: CreateHrOnboardingDto, @Req() req: any) {
+  onboard(@Body() dto: CreateHrOnboardingDto, @Req() req: HrRequest) {
     return this.hrDocuments.onboard(dto, req.user);
   }
 
   @Get('employees/:id/documents')
   @HrPermission('view')
-  @UseGuards(HrPermissionGuard)
   listEmployeeDocuments(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.hrDocuments.listDocuments(id);
   }
 
   @Post('employees/:id/documents')
   @HrPermission('manage')
-  @UseGuards(HrPermissionGuard)
   createEmployeeDocument(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: CreateEmployeeDocumentDto,
@@ -96,8 +124,9 @@ export class HrController {
 
   @Post('documents/:documentId/pages')
   @HrPermission('manage')
-  @UseGuards(HrPermissionGuard)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: HR_DOCUMENT_MAX_BYTES } }))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: HR_DOCUMENT_MAX_BYTES } }),
+  )
   uploadDocumentPage(
     @Param('documentId', new ParseUUIDPipe()) documentId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -109,8 +138,9 @@ export class HrController {
 
   @Put('documents/pages/:pageId')
   @HrPermission('manage')
-  @UseGuards(HrPermissionGuard)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: HR_DOCUMENT_MAX_BYTES } }))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: HR_DOCUMENT_MAX_BYTES } }),
+  )
   replaceDocumentPage(
     @Param('pageId', new ParseUUIDPipe()) pageId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -120,22 +150,21 @@ export class HrController {
 
   @Delete('documents/pages/:pageId')
   @HrPermission('manage')
-  @UseGuards(HrPermissionGuard)
   deleteDocumentPage(@Param('pageId', new ParseUUIDPipe()) pageId: string) {
     return this.hrDocuments.deletePage(pageId);
   }
 
   @Delete('documents/:documentId')
   @HrPermission('manage')
-  @UseGuards(HrPermissionGuard)
-  deleteEmployeeDocument(@Param('documentId', new ParseUUIDPipe()) documentId: string) {
+  deleteEmployeeDocument(
+    @Param('documentId', new ParseUUIDPipe()) documentId: string,
+  ) {
     return this.hrDocuments.deleteDocument(documentId);
   }
 
   /** تنها راه خواندن فایل مدرک — نه /storage و نه /uploads. */
   @Get('documents/pages/:pageId/file')
   @HrPermission('view')
-  @UseGuards(HrPermissionGuard)
   async getDocumentPageFile(
     @Param('pageId', new ParseUUIDPipe()) pageId: string,
     @Query('variant') variant: string | undefined,
@@ -143,7 +172,10 @@ export class HrController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<StreamableFile> {
     const v = variant === 'thumb' ? 'thumb' : 'full';
-    const { absolute, mimeType, fileName } = await this.hrDocuments.getPageFile(pageId, v);
+    const { absolute, mimeType, fileName } = await this.hrDocuments.getPageFile(
+      pageId,
+      v,
+    );
 
     const asciiName = fileName.replace(/[^\w.\-]+/g, '_') || 'document';
     res.setHeader('Content-Type', mimeType);
@@ -159,11 +191,10 @@ export class HrController {
   /** اتصال حساب آزاد یا ساخت حساب تازه برای پروندهٔ موجود. */
   @Post('employees/:id/account')
   @HrPermission('manage')
-  @UseGuards(HrPermissionGuard)
   manageEmployeeAccount(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: ManageEmployeeAccountDto,
-    @Req() req: any,
+    @Req() req: HrRequest,
   ) {
     return this.hrDocuments.manageAccount(id, dto, req.user);
   }
@@ -181,21 +212,30 @@ export class HrController {
   }
 
   @Post('departments')
+  @HrPermission('manage')
   async createDepartment(@Body() dto: CreateDepartmentDto) {
     return this.hrService.createDepartment(dto);
   }
 
   @Patch('departments/:id')
-  async updateDepartment(@Param('id') id: string, @Body() dto: UpdateDepartmentDto) {
+  @HrPermission('manage')
+  async updateDepartment(
+    @Param('id') id: string,
+    @Body() dto: UpdateDepartmentDto,
+  ) {
     return this.hrService.updateDepartment(id, dto);
   }
 
   // ───────────────────────── پرسنل و پرونده کارگزینی ─────────────────────────
   @Get('available-accounts')
-  availableAccounts() { return this.hrService.availableAccounts(); }
+  availableAccounts() {
+    return this.hrService.availableAccounts();
+  }
 
   @Get('employees/:id/workshop')
-  workshop(@Param('id') id: string) { return this.hrService.workshop(id); }
+  workshop(@Param('id') id: string) {
+    return this.hrService.workshop(id);
+  }
 
   @Get('employees')
   async getEmployees(
@@ -203,7 +243,8 @@ export class HrController {
     @Query('search') search?: string,
     @Query('isActive') isActive?: string,
   ) {
-    const activeBool = isActive === 'true' ? true : isActive === 'false' ? false : undefined;
+    const activeBool =
+      isActive === 'true' ? true : isActive === 'false' ? false : undefined;
     return this.hrService.getEmployees(departmentId, search, activeBool);
   }
 
@@ -213,16 +254,22 @@ export class HrController {
   }
 
   @Post('employees')
+  @HrPermission('manage')
   async createEmployee(@Body() dto: CreateEmployeeDto) {
     return this.hrService.createEmployee(dto);
   }
 
   @Patch('employees/:id')
-  async updateEmployee(@Param('id') id: string, @Body() dto: UpdateEmployeeDto) {
+  @HrPermission('manage')
+  async updateEmployee(
+    @Param('id') id: string,
+    @Body() dto: UpdateEmployeeDto,
+  ) {
     return this.hrService.updateEmployee(id, dto);
   }
 
   @Delete('employees/:id')
+  @HrPermission('manage')
   async deleteEmployee(@Param('id') id: string) {
     return this.hrService.deleteEmployee(id);
   }
@@ -233,7 +280,8 @@ export class HrController {
     @Query('employeeId') employeeId?: string,
     @Query('isActive') isActive?: string,
   ) {
-    const activeBool = isActive === 'true' ? true : isActive === 'false' ? false : undefined;
+    const activeBool =
+      isActive === 'true' ? true : isActive === 'false' ? false : undefined;
     return this.hrService.getContracts(employeeId, activeBool);
   }
 
@@ -243,16 +291,22 @@ export class HrController {
   }
 
   @Post('contracts')
+  @HrPermission('manage')
   async createContract(@Body() dto: CreateContractDto) {
     return this.hrService.createContract(dto);
   }
 
   @Patch('contracts/:id')
-  async updateContract(@Param('id') id: string, @Body() dto: UpdateContractDto) {
+  @HrPermission('manage')
+  async updateContract(
+    @Param('id') id: string,
+    @Body() dto: UpdateContractDto,
+  ) {
     return this.hrService.updateContract(id, dto);
   }
 
   @Delete('contracts/:id')
+  @HrPermission('manage')
   async deleteContract(@Param('id') id: string) {
     return this.hrService.deleteContract(id);
   }
@@ -264,8 +318,29 @@ export class HrController {
   }
 
   @Post('payroll-periods')
+  @HrPermission('manage')
   async createPayrollPeriod(@Body() body: CreatePayrollPeriodDto) {
-    return this.hrService.createPayrollPeriod(body.year, body.month, body.title);
+    return this.hrService.createPayrollPeriod(
+      body.year,
+      body.month,
+      body.title,
+    );
+  }
+
+  /** نرخ‌های قانونی سال (حداقل دستمزد، معافیت و پله‌های مالیات). */
+  @Get('payroll-settings')
+  @HrPermission('view')
+  async getPayrollSetting(@Query('year') year?: string) {
+    return this.hrService.getPayrollSetting(year);
+  }
+
+  @Put('payroll-settings/:year')
+  @HrPermission('manage')
+  async updatePayrollSetting(
+    @Param('year', new ParseIntPipe()) year: number,
+    @Body() dto: UpdatePayrollSettingDto,
+  ) {
+    return this.hrService.upsertPayrollSetting(year, dto);
   }
 
   @Get('payroll-periods/:id/slips')
@@ -274,13 +349,18 @@ export class HrController {
   }
 
   @Post('payroll-slips/calculate')
+  @HrPermission('manage')
   async calculatePayrollSlip(@Body() dto: CalculateSlipDto) {
     return this.hrService.calculatePayrollSlip(dto);
   }
 
   @Post('payroll-slips/batch')
+  @HrPermission('manage')
   async batchCalculatePayrollSlip(@Body() dto: BatchCalculateSlipsDto) {
-    return this.hrService.batchCalculatePayroll(dto.periodId, dto.defaultWorkingDays);
+    return this.hrService.batchCalculatePayroll(
+      dto.periodId,
+      dto.defaultWorkingDays,
+    );
   }
 
   @Get('payroll-slips/:id')
@@ -289,7 +369,11 @@ export class HrController {
   }
 
   @Patch('payroll-slips/:id')
-  async updatePayrollSlip(@Param('id') id: string, @Body() dto: UpdatePayrollSlipDto) {
+  @HrPermission('manage')
+  async updatePayrollSlip(
+    @Param('id') id: string,
+    @Body() dto: UpdatePayrollSlipDto,
+  ) {
     return this.hrService.updatePayrollSlip(id, dto);
   }
 
@@ -304,66 +388,91 @@ export class HrController {
   }
 
   // ───────────────────────── مدیریت مرخصی پرسنل ─────────────────────────
+  // سلف‌سرویس: STAFF/SALES فقط رکورد خودشان را می‌بینند/می‌سازند (در سرویس).
   @Get('leaves')
+  @HrPermission('self')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   async getLeaves(
-    @Query('employeeId') employeeId?: string,
-    @Query('status') status?: string,
-    @Query('leaveType') leaveType?: string,
+    @Query('employeeId') employeeId: string | undefined,
+    @Query('status') status: string | undefined,
+    @Query('leaveType') leaveType: string | undefined,
+    @Req() req: HrRequest,
   ) {
-    return this.hrService.getLeaves({ employeeId, status, leaveType });
+    return this.hrService.getLeaves(
+      { employeeId, status, leaveType },
+      req.user,
+    );
   }
 
   @Get('leaves/balance/:employeeId')
+  @HrPermission('self')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
-  async getLeaveBalance(@Param('employeeId') employeeId: string) {
-    return this.hrService.getLeaveBalance(employeeId);
+  async getLeaveBalance(
+    @Param('employeeId') employeeId: string,
+    @Query('year') year: string | undefined,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrService.getLeaveBalance(employeeId, req.user, year);
   }
 
   @Post('leaves')
+  @HrPermission('self')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
-  async createLeave(@Body() dto: CreateLeaveDto) {
-    return this.hrService.createLeave(dto);
+  async createLeave(@Body() dto: CreateLeaveDto, @Req() req: HrRequest) {
+    return this.hrService.createLeave(dto, req.user);
   }
 
   @Patch('leaves/:id/status')
+  @HrPermission('manage')
   async updateLeaveStatus(
     @Param('id') id: string,
     @Body() dto: UpdateLeaveStatusDto,
-    @Req() req: any,
+    @Req() req: HrRequest,
   ) {
-    return this.hrService.updateLeaveStatus(id, dto, req.user?.id);
+    return this.hrService.updateLeaveStatus(id, dto, req.user?.userId);
   }
 
   @Delete('leaves/:id')
+  @HrPermission('self')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
-  async deleteLeave(@Param('id') id: string) {
-    return this.hrService.deleteLeave(id);
+  async deleteLeave(@Param('id') id: string, @Req() req: HrRequest) {
+    return this.hrService.deleteLeave(id, req.user);
   }
 
   // ───────────────────────── مدیریت مساعده و وام پرسنلی ─────────────────────────
   @Get('advances')
+  @HrPermission('self')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   async getSalaryAdvances(
-    @Query('employeeId') employeeId?: string,
-    @Query('periodYear') periodYear?: string,
-    @Query('periodMonth') periodMonth?: string,
-    @Query('status') status?: string,
+    @Query('employeeId') employeeId: string | undefined,
+    @Query('periodYear') periodYear: string | undefined,
+    @Query('periodMonth') periodMonth: string | undefined,
+    @Query('status') status: string | undefined,
+    @Req() req: HrRequest,
   ) {
-    return this.hrService.getSalaryAdvances({
-      employeeId,
-      periodYear: periodYear ? Number(periodYear) : undefined,
-      periodMonth: periodMonth ? Number(periodMonth) : undefined,
-      status,
-    });
+    return this.hrService.getSalaryAdvances(
+      {
+        employeeId,
+        periodYear: periodYear ? Number(periodYear) : undefined,
+        periodMonth: periodMonth ? Number(periodMonth) : undefined,
+        status,
+      },
+      req.user,
+    );
   }
 
   @Post('advances')
-  async createSalaryAdvance(@Body() dto: CreateSalaryAdvanceDto, @Req() req: any) {
-    return this.hrService.createSalaryAdvance(dto, req.user?.id);
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async createSalaryAdvance(
+    @Body() dto: CreateSalaryAdvanceDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrService.createSalaryAdvance(dto, req.user);
   }
 
   @Patch('advances/:id/status')
+  @HrPermission('manage')
   async updateSalaryAdvanceStatus(
     @Param('id') id: string,
     @Body() dto: UpdateSalaryAdvanceStatusDto,

@@ -6,7 +6,7 @@ describe('Workshop release and station queue', () => {
       billOfMaterials: { findUnique: jest.fn().mockResolvedValue({ quantity: 1, items: [] }) },
       inventory: { groupBy: jest.fn() },
     };
-    expect(await new WoodIndustryService(prisma as any).checkBomStock('bom', 1))
+    expect(await new WoodIndustryService(prisma as any, { post: jest.fn() } as any).checkBomStock('bom', 1))
       .toMatchObject({ feasibilityStatus: 'PENDING_SPECIFICATIONS', materials: [] });
     expect(prisma.inventory.groupBy).not.toHaveBeenCalled();
   });
@@ -17,7 +17,7 @@ describe('Workshop release and station queue', () => {
       billOfMaterials: { findUnique: jest.fn().mockResolvedValue({ quantity: 2, items: [item, item] }) },
       inventory: { groupBy: jest.fn().mockResolvedValue([{ productId: 'sheet', _sum: { quantity: 20 } }]) },
     };
-    const result = await new WoodIndustryService(prisma as any).checkBomStock('bom', 4, 'warehouse');
+    const result = await new WoodIndustryService(prisma as any, { post: jest.fn() } as any).checkBomStock('bom', 4, 'warehouse');
     expect(result).toMatchObject({ hasShortage: true, materials: [{ requiredQty: 22, stockQty: 20, shortageQty: 2 }] });
     expect(prisma.inventory.groupBy.mock.calls[0][0].where).toMatchObject({
       productId: { in: ['sheet'] }, location: { warehouseId: 'warehouse' },
@@ -28,7 +28,7 @@ describe('Workshop release and station queue', () => {
       productionOrder: { findUnique: jest.fn().mockResolvedValue({ id: 'order', status: 'DRAFT', initialMaterials: { technicalReadinessStatus: 'NEEDS_MEASUREMENT' } }) },
       $transaction: jest.fn(),
     };
-    const service = new WoodIndustryService(prisma as any);
+    const service = new WoodIndustryService(prisma as any, { post: jest.fn() } as any);
     await expect(service.authorizeProductionRelease('order', { authorizedBy: 'manager' }, { role: 'ADMIN' })).rejects.toThrow('اندازه‌ها');
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
@@ -36,7 +36,7 @@ describe('Workshop release and station queue', () => {
     const order = { id: 'order', status: 'DRAFT', customRoute };
     const tx = { workstation: { findMany: jest.fn().mockResolvedValue([]) }, productionOrder: { updateMany: jest.fn() } };
     const prisma = { productionOrder: { findUnique: jest.fn().mockResolvedValue(order) }, $transaction: (fn: any) => fn(tx) };
-    await expect(new WoodIndustryService(prisma as any).authorizeProductionRelease('order', { authorizedBy: 'manager' }, { role: 'ADMIN' })).rejects.toThrow('مسیر سفارش');
+    await expect(new WoodIndustryService(prisma as any, { post: jest.fn() } as any).authorizeProductionRelease('order', { authorizedBy: 'manager' }, { role: 'ADMIN' })).rejects.toThrow('مسیر سفارش');
     expect(tx.productionOrder.updateMany).not.toHaveBeenCalled();
   });
   it('commits the shortage reconciliation and leaves the order in draft', async () => {
@@ -48,7 +48,7 @@ describe('Workshop release and station queue', () => {
       committed = true;
       return result;
     } };
-    const service = new WoodIndustryService(prisma as any);
+    const service = new WoodIndustryService(prisma as any, { post: jest.fn() } as any);
     jest.spyOn(service, 'reserveForStart').mockResolvedValue({ warehouseId: 'wh', feasibilityStatus: 'REQUIRES_PURCHASE', hasShortage: true, materials: [] });
     await expect(service.authorizeProductionRelease('order', { authorizedBy: 'admin' }, { role: 'ADMIN' })).rejects.toThrow('کسری');
     expect(committed).toBe(true);
@@ -67,7 +67,7 @@ describe('Workshop release and station queue', () => {
       staffNotification: { create: jest.fn().mockResolvedValue({}) },
     };
     const prisma = { productionOrder: { findUnique: jest.fn().mockResolvedValue(order) }, $transaction: jest.fn((callback) => callback(tx)) };
-    const service = new WoodIndustryService(prisma as any);
+    const service = new WoodIndustryService(prisma as any, { post: jest.fn() } as any);
     jest.spyOn(service, 'reserveForStart').mockResolvedValue({ warehouseId: 'wh', feasibilityStatus: 'READY_FOR_PRODUCTION', hasShortage: false, materials: [] });
     await service.authorizeProductionRelease('order', { authorizedBy: 'manager', reason: 'Approved credit' }, { role: 'ADMIN', username: 'manager' });
     expect(tx.productionOrder.updateMany.mock.calls[0][0].data.currentStage).toBe('CNC');
@@ -81,7 +81,7 @@ describe('Workshop release and station queue', () => {
   it('includes a piece at the requested station even when the order is elsewhere', async () => {
     const order = { currentStage: 'SAW', createdAt: new Date(), customRoute: ['SAW', 'CNC'], cuttingListItems: [{ id: 'part', currentStationCode: 'SAW', pieceStatuses: [{ index: 1, currentStationCode: 'SAW' }, { index: 2, currentStationCode: 'CNC' }] }] };
     const prisma = { workstation: { findUnique: jest.fn().mockResolvedValue(null) }, productionOrder: { findMany: jest.fn().mockResolvedValue([order]) } };
-    const result = await new WoodIndustryService(prisma as any).getStationQueue('CNC');
+    const result = await new WoodIndustryService(prisma as any, { post: jest.fn() } as any).getStationQueue('CNC');
     expect(result.orders).toHaveLength(1);
     expect(result.orders[0].cuttingListItems[0].pieceStatuses).toEqual([{ index: 2, currentStationCode: 'CNC' }]);
     expect(prisma.productionOrder.findMany.mock.calls[0][0].where.status.in).not.toContain('DRAFT');

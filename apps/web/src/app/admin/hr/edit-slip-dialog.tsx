@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Calculator,
   Calendar,
@@ -22,8 +22,9 @@ import {
   User,
   Zap,
 } from "lucide-react";
-import { updatePayrollSlip } from "@/lib/api";
+import { updatePayrollSlip, getPayrollSetting } from "@/lib/api";
 import type { PayrollSlipRow } from "@/lib/types";
+import { FALLBACK_PAYROLL_RATES, computeIncomeTax } from "@/lib/payroll";
 import { money, toFa } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -88,19 +89,37 @@ export function EditSlipDialog({
 
   const emp = slip?.employee;
 
-  // مبنای محاسبه: استخراج دستمزد از فیش جاری
-  const baseSalaryEarned = React.useMemo(() => {
-    if (!slip) return 0;
-    const baseDaily =
-      slip.workingDays > 0 ? slip.baseSalaryEarned / slip.workingDays : 3850000;
-    return Math.round(baseDaily * workingDays);
-  }, [slip, workingDays]);
+  // نرخ‌های قانونی همان سال دوره (از سرور؛ در نبود پاسخ، پیش‌فرض مشترک).
+  const ratesQuery = useQuery({
+    queryKey: ["payroll-setting", periodYear],
+    queryFn: () => getPayrollSetting(periodYear),
+    enabled: open,
+    staleTime: 5 * 60_000,
+  });
+  const rates = ratesQuery.data ?? FALLBACK_PAYROLL_RATES;
 
-  // نرخ ساعتی پایه بر اساس ۲۲۰ ساعت کارکرد ماهانه
+  // روزهای پرداخت‌شده: غیبت از کارکرد کسر می‌شود (هم‌سو با سرور).
+  const payableDays = Math.max(0, workingDays - absenceDays);
+
+  // مبنای محاسبه: دستمزد روزانهٔ حکم فعال، وگرنه استخراج از فیش جاری
+  const baseDaily = React.useMemo(() => {
+    const contract = slip?.employee?.contracts?.[0];
+    if (contract) {
+      if (contract.baseDailySalary > 0) return contract.baseDailySalary;
+      if (contract.baseMonthlySalary > 0) return contract.baseMonthlySalary / 30;
+    }
+    if (!slip) return rates.minimumDailyWage;
+    // فیش قبلی ممکن است کسورات کارکرد داشته باشد؛ همان‌ها را برمی‌گردانیم.
+    const storedDays = Math.max(1, slip.workingDays - (slip.absenceDays ?? 0));
+    return slip.baseSalaryEarned / storedDays;
+  }, [slip, rates.minimumDailyWage]);
+
+  const baseSalaryEarned = Math.round(baseDaily * payableDays);
+
+  // نرخ ساعتی پایه بر اساس ۲۲۰ ساعت کارکرد ماهانه (از دستمزد روزانه)
   const hourlyBaseRate = React.useMemo(() => {
-    const monthlyBase = (baseSalaryEarned / (workingDays || 30)) * 30;
-    return monthlyBase / 220;
-  }, [baseSalaryEarned, workingDays]);
+    return (baseDaily * 30) / 220;
+  }, [baseDaily]);
 
   // اضافه‌کاری ۱۴۰٪
   const overtimePay = Math.round(overtimeHours * (hourlyBaseRate * 1.4));
@@ -110,7 +129,7 @@ export function EditSlipDialog({
   const nightShiftPay = Math.round(nightShiftHours * (hourlyBaseRate * 0.35));
 
   // مزایای رفاهی به نسبت کارکرد
-  const prorateRatio = Math.min((workingDays || 30) / 30, 1.0);
+  const prorateRatio = Math.min(payableDays / 30, 1.0);
   const housingAllowance = Math.round((slip?.housingAllowance || 12000000) * prorateRatio);
   const groceryAllowance = Math.round((slip?.groceryAllowance || 18000000) * prorateRatio);
   const childAllowance = Math.round((slip?.childAllowance || 0) * prorateRatio);
@@ -139,24 +158,20 @@ export function EditSlipDialog({
     overtimePay +
     totalBonusAndPerks;
 
-  // سقف بیمه تأمین اجتماعی (حداکثر ۷ برابر حداقل دستمزد روزانه)
-  const baseDailyEstimate = baseSalaryEarned / (workingDays || 30);
-  const maxInsurableCeiling = 7 * baseDailyEstimate * 30;
+  // سقف بیمه تأمین اجتماعی: ۷ برابر حداقل دستمزد روزانهٔ قانونی
+  const maxInsurableCeiling = rates.minimumDailyWage * 7 * 30;
   const liveInsurableEarnings = Math.min(rawInsurable, maxInsurableCeiling);
 
   // حق بیمه ۷٪ سهم کارگر و ۲۳٪ سهم کارفرما (۲۰٪ عادی + ۳٪ بیمه بیکاری)
   const liveWorkerInsurance = Math.round(liveInsurableEarnings * 0.07);
   const liveEmployerInsurance = Math.round(liveInsurableEarnings * 0.23);
 
-  // معافیت ماهانه مالیات بر درآمد حقوق سال ۱۴۰۵ (۱۸۰ میلیون ریال در ماه)
-  const taxExemption =
-    periodYear >= 1405 ? 180000000 : periodYear === 1404 ? 144000000 : 120000000;
+  // مالیات تصاعدی با معافیت ماهانهٔ همان سال
   const taxableEarnings = Math.max(
     0,
-    liveTotalGross - liveWorkerInsurance - taxExemption,
+    liveTotalGross - liveWorkerInsurance - rates.taxExemptionMonthly,
   );
-  const liveIncomeTax =
-    taxableEarnings > 0 ? Math.round(taxableEarnings * 0.1) : 0;
+  const liveIncomeTax = computeIncomeTax(taxableEarnings, rates.taxBrackets);
 
   // جمع کل کسورات
   const liveTotalDeductions =
@@ -459,7 +474,7 @@ export function EditSlipDialog({
               پیش‌نمایش زنده محاسبات قانونی (قانون کار و تأمین اجتماعی ۱۴۰۵)
             </span>
             <span className="text-[11px] text-muted-foreground font-mono">
-              معافیت مالیاتی ماده ۸۴: {money(taxExemption)} ریال
+              معافیت مالیاتی ماده ۸۴: {money(rates.taxExemptionMonthly)} ریال
             </span>
           </div>
 

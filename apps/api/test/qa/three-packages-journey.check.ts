@@ -19,7 +19,7 @@ async function run() {
 
   const fakeEvents = new EventsGateway(new JwtService());
   const stock = new InventoryOperationService(db, fakeEvents);
-  const wood = new WoodIndustryService(db);
+  const wood = new WoodIndustryService(db, { post: async () => ({ id: "check", number: 0 }) } as any);
   const receipts = new SheetReceiptsService(db, stock, wood, fakeEvents);
   const reservations = new ReservationService(db);
   const inventoryCount = new InventoryCountService(db, stock, reservations);

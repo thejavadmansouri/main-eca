@@ -56,6 +56,11 @@ export interface NavItem {
   href?: string;
   icon: typeof LayoutDashboard;
   roles: Role[] | "ALL";
+  /**
+   * اگر تعیین شود، کاربر باید دست‌کم یکی از این مجوزها را داشته باشد (یا `*`).
+   * ADMIN همیشه عبور می‌کند.
+   */
+  permissions?: string[];
   /** فقط برای کاربرانی که پرچم canManageSite دارند */
   site?: boolean;
   /** زیرمجموعه‌ها برای دسته‌بندی تو در تو و خلوت‌سازی منو */
@@ -359,6 +364,7 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/admin/treasury",
         icon: Wallet,
         roles: ["ADMIN", "MANAGER"],
+        permissions: ["treasury:view", "treasury:manage"],
       },
       {
         title: "دریافت و پرداخت",
@@ -429,25 +435,29 @@ export const NAV_SECTIONS: NavSection[] = [
         title: "پرسنل و احکام",
         href: "/admin/hr",
         icon: Users,
-        roles: ["ADMIN", "MANAGER"],
+        roles: ["ADMIN", "MANAGER", "STAFF"],
+        permissions: ["hr:view", "hr:manage"],
       },
       {
         title: "محاسبه حقوق و دستمزد",
         href: "/admin/hr?tab=payroll",
         icon: Scale,
-        roles: ["ADMIN", "MANAGER"],
+        roles: ["ADMIN", "MANAGER", "STAFF"],
+        permissions: ["hr:view", "hr:manage"],
       },
       {
         title: "مرخصی‌ها و کاردکس",
         href: "/admin/hr?tab=leaves",
         icon: Calendar,
-        roles: ["ADMIN", "MANAGER"],
+        roles: ["ADMIN", "MANAGER", "STAFF"],
+        permissions: ["hr:view", "hr:manage"],
       },
       {
         title: "ساختار واحدهای سازمانی",
         href: "/admin/hr?tab=departments",
         icon: Building2,
-        roles: ["ADMIN", "MANAGER"],
+        roles: ["ADMIN", "MANAGER", "STAFF"],
+        permissions: ["hr:view", "hr:manage"],
       },
     ],
   },
@@ -504,37 +514,44 @@ export const NAV_SECTIONS: NavSection[] = [
 function itemForRole(
   item: NavItem,
   role: Role,
-  canManageSite: boolean
+  canManageSite: boolean,
+  permissions: string[] = []
 ): NavItem | null {
   if (item.children) {
     const kids = item.children
-      .map((c) => itemForRole(c, role, canManageSite))
+      .map((c) => itemForRole(c, role, canManageSite, permissions))
       .filter((c): c is NavItem => c !== null);
     if (!kids.length) return null;
     return { ...item, children: kids };
   }
 
   if (item.site && !canManageSite) return null;
-  if (item.roles === "ALL") return item;
-  if (item.roles.includes(role)) return item;
-  return null;
+  if (item.roles !== "ALL" && !item.roles.includes(role)) return null;
+  if (item.permissions && role !== "ADMIN") {
+    const granted =
+      permissions.includes("*") ||
+      item.permissions.some((p) => permissions.includes(p));
+    if (!granted) return null;
+  }
+  return item;
 }
 
 /**
- * فیلتر منو بر اساس نقش و پرچم سایت.
+ * فیلتر منو بر اساس نقش، پرچم سایت و مجوزهای ریز.
  * بخش‌های خالی بعد از فیلتر، حذف می‌شوند.
  */
 export function filterNavByRole(
   sections: NavSection[],
   role: Role | undefined,
-  canManageSite = false
+  canManageSite = false,
+  permissions: string[] = []
 ): NavSection[] {
   if (!role) return [];
   return sections
     .map((s) => ({
       ...s,
       items: s.items
-        .map((it) => itemForRole(it, role, canManageSite))
+        .map((it) => itemForRole(it, role, canManageSite, permissions))
         .filter((it): it is NavItem => it !== null),
     }))
     .filter((s) => s.items.length > 0);

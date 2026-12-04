@@ -30,6 +30,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   TrendingUp,
@@ -74,6 +75,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
+import { useAuthStore } from "@/lib/auth-store";
 import {
   Dialog,
   DialogContent,
@@ -88,6 +90,7 @@ import { DecreeDialog } from "./decree-dialog";
 import { DecreePrintDialog } from "./decree-print-dialog";
 import { PayslipPrintDialog } from "./payslip-print-dialog";
 import { EditSlipDialog } from "./edit-slip-dialog";
+import { PayrollSettingsDialog } from "./payroll-settings-dialog";
 import { LeavesTab } from "./leaves-tab";
 import { AdvancesTab } from "./advances-tab";
 
@@ -101,9 +104,23 @@ const DECREE_TYPE_LABELS: Record<string, string> = {
   TERMINATION: "خاتمه خدمت",
 };
 
+/** پیام خطای سرور (ApiException) را برای نمایش در toast آماده می‌کند. */
+function apiErrorMessage(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : "خطای غیرمنتظره رخ داد";
+}
+
 export default function HrPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const user = useAuthStore((s) => s.user);
+
+  // همان سیاست گارد سمت API: ADMIN همیشه؛ بقیه با hr:view/hr:manage یا *.
+  const canViewHr = React.useMemo(() => {
+    if (!user) return false;
+    if (user.role === "ADMIN") return true;
+    const perms = user.permissions ?? [];
+    return perms.includes("*") || perms.includes("hr:view") || perms.includes("hr:manage");
+  }, [user]);
 
   const [activeTab, setActiveTab] = usePageTab("employees", ["employees", "decrees", "departments", "payroll", "leaves", "advances"]);
   const [searchTerm, setSearchTerm] = React.useState("");
@@ -134,6 +151,7 @@ export default function HrPage() {
   const [isNewPeriodOpen, setIsNewPeriodOpen] = React.useState(false);
   const [isDownloadingTamin, setIsDownloadingTamin] = React.useState(false);
   const [isDownloadingPaya, setIsDownloadingPaya] = React.useState(false);
+  const [isPayrollSettingsOpen, setIsPayrollSettingsOpen] = React.useState(false);
 
   function triggerDownload(content: string, filename: string, mimeType: string) {
     const blob = new Blob([content], { type: mimeType });
@@ -221,6 +239,7 @@ export default function HrPage() {
     queryKey: ["hr-stats"],
     queryFn: getHrStats,
     refetchInterval: 8000,
+    enabled: canViewHr,
   });
 
   const { data: employees = [], isLoading: isLoadingEmp, refetch: refetchEmployees } = useQuery({
@@ -230,22 +249,26 @@ export default function HrPage() {
         search: searchTerm || undefined,
         departmentId: departmentFilter !== "ALL" ? departmentFilter : undefined,
       }),
+    enabled: canViewHr,
   });
 
   const { data: contracts = [], isLoading: isLoadingContracts, refetch: refetchContracts } = useQuery({
     queryKey: ["contracts"],
     queryFn: () => getContracts(),
     refetchInterval: 8000,
+    enabled: canViewHr,
   });
 
   const { data: departments = [], refetch: refetchDepartments } = useQuery({
     queryKey: ["departments"],
     queryFn: getDepartments,
+    enabled: canViewHr,
   });
 
   const { data: periods = [], refetch: refetchPeriods } = useQuery({
     queryKey: ["payroll-periods"],
     queryFn: getPayrollPeriods,
+    enabled: canViewHr,
   });
 
   React.useEffect(() => {
@@ -257,7 +280,7 @@ export default function HrPage() {
   const { data: slips = [], refetch: refetchSlips } = useQuery({
     queryKey: ["payroll-slips", selectedPeriodId],
     queryFn: () => (selectedPeriodId ? getPayrollSlips(selectedPeriodId) : Promise.resolve([])),
-    enabled: !!selectedPeriodId,
+    enabled: canViewHr && !!selectedPeriodId,
   });
 
   const activePeriod = periods.find((p) => p.id === selectedPeriodId);
@@ -279,6 +302,13 @@ export default function HrPage() {
       queryClient.invalidateQueries({ queryKey: ["employees"] });
       queryClient.invalidateQueries({ queryKey: ["hr-stats"] });
       toast({ title: "حکم کارگزینی حذف شد" });
+    },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "حذف حکم انجام نشد",
+        description: apiErrorMessage(err),
+      });
     },
   });
 
@@ -331,6 +361,13 @@ export default function HrPage() {
       setIsCalcSlipOpen(false);
       toast({ title: "فیش حقوقی با موفقیت صادر شد" });
     },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "محاسبهٔ فیش انجام نشد",
+        description: apiErrorMessage(err),
+      });
+    },
   });
 
   const batchCalcMutation = useMutation({
@@ -347,6 +384,13 @@ export default function HrPage() {
       setIsBatchCalcOpen(false);
       toast({ title: "محاسبه دسته‌جمعی تکمیل شد", description: res.message });
     },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "محاسبهٔ دسته‌جمعی انجام نشد",
+        description: apiErrorMessage(err),
+      });
+    },
   });
 
   // فیلتر احکام کارگزینی
@@ -361,6 +405,22 @@ export default function HrPage() {
     }
     return true;
   });
+
+  if (!canViewHr) {
+    return (
+      <div className="flex flex-col gap-5 p-5 sm:p-6">
+        <PageHeader
+          title="مدیریت منابع انسانی، پرونده پرسنلی و احکام کارگزینی"
+          description="سامانه هوشمند صدور احکام استخدامی، پرونده الکترونیک و محاسبه فیش حقوقی"
+          icon={Users}
+        />
+        <Card className="p-6 text-sm leading-7 text-muted-foreground">
+          برای مشاهدهٔ این بخش به مجوز «مشاهدهٔ کارگزینی» (hr:view) نیاز دارید. برای دریافت
+          دسترسی با مدیر ارشد سامانه تماس بگیرید.
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-5 p-5 sm:p-6 transition-all select-none">
@@ -441,6 +501,17 @@ export default function HrPage() {
                 >
                   <Calendar className="size-3.5" />
                   دوره حقوق جدید
+                </Button>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsPayrollSettingsOpen(true)}
+                  className="gap-1.5 text-xs h-8"
+                  title="حداقل دستمزد، معافیت و پله‌های مالیات همان سال"
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                  نرخ‌های قانونی
                 </Button>
 
                 <Button
@@ -1020,13 +1091,18 @@ export default function HrPage() {
                             <Button
                               variant="ghost"
                               size="icon"
+                              disabled={cnt.isActive}
                               onClick={() => {
                                 if (confirm(`آیا از حذف حکم ${cnt.contractNumber} اطمینان دارید؟`)) {
                                   deleteContractMutation.mutate(cnt.id);
                                 }
                               }}
-                              className="size-7 text-muted-foreground hover:text-rose-600 rounded-lg hover:bg-rose-500/10"
-                              title="حذف حکم"
+                              className="size-7 text-muted-foreground hover:text-rose-600 rounded-lg hover:bg-rose-500/10 disabled:opacity-35 disabled:pointer-events-none"
+                              title={
+                                cnt.isActive
+                                  ? "حکم جاری فعال قابل حذف نیست؛ ابتدا حکم جدید صادر کنید"
+                                  : "حذف حکم"
+                              }
                             >
                               <Trash2 className="size-3.5" />
                             </Button>
@@ -1367,6 +1443,13 @@ export default function HrPage() {
         open={!!editingSlip}
         onOpenChange={(op) => !op && setEditingSlip(null)}
         periodYear={activePeriod?.year || 1405}
+      />
+
+      {/* ۴.۲ مودال نرخ‌های قانونی حقوق همان سال */}
+      <PayrollSettingsDialog
+        open={isPayrollSettingsOpen}
+        onOpenChange={setIsPayrollSettingsOpen}
+        year={activePeriod?.year ?? periods[0]?.year ?? null}
       />
 
       {/* ۵. مودال محاسبه دسته‌جمعی پرسنل در دوره جاری */}

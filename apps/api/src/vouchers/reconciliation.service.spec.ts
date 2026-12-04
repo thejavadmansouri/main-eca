@@ -67,10 +67,21 @@ type ChequeMock = {
   payment: { amount: number } | null;
   receiptPayment: { amount: number } | null;
 };
+type ProjectContractMock = {
+  id: string;
+  totalAmount: number;
+  discount: number;
+  tax: number;
+  productionOrder: {
+    customerId: string | null;
+    referrerId: string | null;
+    projectOrigin: string | null;
+  } | null;
+};
 
 /** شکلِ حداقلیِ mockِ دیتابیس — فقط همان کوئری‌هایی که سرویس می‌زند. */
 interface DbMock {
-  voucher: { findMany: jest.Mock<Promise<{ sourceType: string }[]>> };
+  voucher: { findMany: jest.Mock };
   voucherLine: { findMany: jest.Mock<Promise<VoucherLineMock[]>> };
   customerLedger: { findMany: jest.Mock<Promise<LedgerRowMock[]>> };
   saleInvoice: { findMany: jest.Mock<Promise<InvoiceMock[]>> };
@@ -88,6 +99,7 @@ interface DbMock {
   };
   receipt: { findMany: jest.Mock<Promise<{ id: string }[]>> };
   paymentReversal: { findMany: jest.Mock<Promise<{ id: string }[]>> };
+  projectContract: { findMany: jest.Mock<Promise<ProjectContractMock[]>> };
 }
 
 function line(
@@ -203,7 +215,11 @@ function resolve<T>(value: T[]) {
 /** mockِ کاملِ دیتابیس — هر findMany سناریو را برمی‌گرداند. */
 function mockPrisma(exclude: string[] = []): DbMock {
   return {
-    voucher: { findMany: resolve(scenarioVoucherHeaders(exclude)) },
+    voucher: {
+      findMany: jest.fn((args?: { where?: { sourceType?: string } }) =>
+        Promise.resolve(args?.where ? [] : scenarioVoucherHeaders(exclude)),
+      ),
+    },
     voucherLine: { findMany: resolve(scenarioVoucherLines(exclude)) },
     customerLedger: {
       findMany: resolve<LedgerRowMock>([
@@ -286,6 +302,9 @@ function mockPrisma(exclude: string[] = []): DbMock {
     paymentReversal: {
       findMany: resolve([]),
     },
+    projectContract: {
+      findMany: resolve<ProjectContractMock>([]),
+    },
   };
 }
 
@@ -311,7 +330,7 @@ describe('ReconciliationService — تستِ تطبیقِ سندری', () => {
 
     expect(report.ok).toBe(true);
     // هر ۱۲ حسابِ ثابت در گزارش هستند.
-    expect(report.accounts).toHaveLength(12);
+    expect(report.accounts).toHaveLength(13);
     expect(report.journal).toEqual({ vouchers: 13, unbalanced: 0 });
 
     // حساب‌هایِ با مدلِ عملیاتی — اختلاف صفر.

@@ -186,11 +186,11 @@ describe('manager receipt-based workshop report + CRM tab', () => {
   });
 
   it('searches CRM leads and accepts the web client ticket field', async () => {
-    const found = await crm.getLeads(undefined, 'UNIQUE');
+    const found = await crm.getLeads({ search: 'UNIQUE' });
     expect(found).toHaveLength(1);
     expect(found[0].title).toContain('QA-LEAD-UNIQUE');
 
-    const byPhone = await crm.getLeads(undefined, '09120000000');
+    const byPhone = await crm.getLeads({ search: '09120000000' });
     expect(byPhone).toHaveLength(1);
 
     const ticket = await crm.createTicket(

@@ -3,9 +3,11 @@ import {
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { Role } from '@prisma/client';
 
@@ -20,10 +22,22 @@ import {
   TransferFundsDto,
   UpdateTreasuryAccountDto,
 } from './dto/treasury.dto';
+import { TreasuryPermission } from './treasury-permission.decorator';
+import { TreasuryPermissionGuard } from './treasury-permission.guard';
 import { TreasuryService } from './treasury.service';
 
+/**
+ * خزانه‌داری و چک صیادی.
+ *
+ * دو لایهٔ دسترسی:
+ *   ۱. `@Roles` — ورود به ماژول برای ADMIN/MANAGER.
+ *   ۲. `@TreasuryPermission` — خواندن با `treasury:view`، هر حرکت مالی با
+ *      `treasury:manage`. پیش‌فرض کلاس `view` است تا مسیر جدید بی‌مجوز نماند.
+ */
 @Controller('treasury')
 @Roles(Role.ADMIN, Role.MANAGER)
+@TreasuryPermission('view')
+@UseGuards(TreasuryPermissionGuard)
 export class TreasuryController {
   constructor(private readonly treasuryService: TreasuryService) {}
 
@@ -34,18 +48,20 @@ export class TreasuryController {
   }
 
   @Get('accounts/:id')
-  async getAccountById(@Param('id') id: string) {
+  async getAccountById(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.treasuryService.getAccountById(id);
   }
 
   @Post('accounts')
+  @TreasuryPermission('manage')
   async createAccount(@Body() dto: CreateTreasuryAccountDto) {
     return this.treasuryService.createAccount(dto);
   }
 
   @Patch('accounts/:id')
+  @TreasuryPermission('manage')
   async updateAccount(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateTreasuryAccountDto,
   ) {
     return this.treasuryService.updateAccount(id, dto);
@@ -77,57 +93,65 @@ export class TreasuryController {
   }
 
   @Post('cheques')
+  @TreasuryPermission('manage')
   async registerCheque(@Body() dto: RegisterChequeDto) {
     return this.treasuryService.registerCheque(dto);
   }
 
   @Post('cheques/:id/deposit')
+  @TreasuryPermission('manage')
   async depositCheque(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: DepositChequeDto,
   ) {
     return this.treasuryService.depositCheque(id, dto);
   }
 
   @Post('cheques/:id/clear')
+  @TreasuryPermission('manage')
   async clearCheque(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: ClearChequeDto,
   ) {
     return this.treasuryService.clearCheque(id, dto);
   }
 
   @Post('cheques/:id/bounce')
+  @TreasuryPermission('manage')
   async bounceCheque(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: BounceChequeDto,
   ) {
     return this.treasuryService.bounceCheque(id, dto);
   }
 
   @Post('cheques/:id/endorse')
+  @TreasuryPermission('manage')
   async endorseCheque(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: EndorseChequeDto,
   ) {
     return this.treasuryService.endorseCheque(id, dto);
   }
 
   @Post('cheques/:id/return')
-  async returnCheque(@Param('id') id: string) {
+  @TreasuryPermission('manage')
+  async returnCheque(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.treasuryService.returnCheque(id);
   }
 
   // ───────────────────────── انتقال وجوه و تراکنش‌ها ─────────────────────────
   @Post('transfers')
+  @TreasuryPermission('manage')
   async transferFunds(@Body() dto: TransferFundsDto) {
     return this.treasuryService.transferFunds(dto);
   }
 
   @Get('transactions')
   async getTransactions(@Query('limit') limit?: string) {
-    return this.treasuryService.getTransactions(
-      limit ? parseInt(limit, 10) : 30,
-    );
+    const parsed = Number(limit);
+    const safeLimit =
+      Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 200) : 30;
+    return this.treasuryService.getTransactions(safeLimit);
   }
 }

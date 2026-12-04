@@ -341,8 +341,12 @@ export function AdminSidebar({
 
   const modules = useInstallationModules().data?.modules;
   const sections = React.useMemo(
-    () => licensedNavigation(filterNavByRole(NAV_SECTIONS, user?.role, user?.canManageSite), modules),
-    [user?.role, user?.canManageSite, modules],
+    () =>
+      licensedNavigation(
+        filterNavByRole(NAV_SECTIONS, user?.role, user?.canManageSite, user?.permissions ?? []),
+        modules,
+      ),
+    [user?.role, user?.canManageSite, user?.permissions, modules],
   );
 
   const tab = useSearchParams()?.get("tab");

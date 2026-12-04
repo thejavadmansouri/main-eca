@@ -4902,7 +4902,6 @@ export function updateTreasuryAccount(id: string, body: {
   iban?: string;
   bankName?: string;
   branchName?: string;
-  balance?: number;
   posTerminalId?: string;
   isActive?: boolean;
   notes?: string;
@@ -4947,6 +4946,8 @@ export function registerSayadCheque(body: {
   drawerNationalId?: string;
   dueDate: string;
   note?: string;
+  customerId?: string;
+  supplierId?: string;
 }): Promise<T.SayadChequeRow> {
   return apiFetch<T.SayadChequeRow>('/treasury/cheques', {
     method: 'POST',
@@ -4986,6 +4987,7 @@ export function bounceSayadCheque(id: string, body: {
 
 export function endorseSayadCheque(id: string, body: {
   endorsedTo: string;
+  supplierId?: string;
   endorsedDate?: string;
   note?: string;
 }): Promise<T.SayadChequeRow> {
@@ -5326,8 +5328,14 @@ export function getLeaves(params?: {
   return apiFetch<T.EmployeeLeaveRow[]>(`/hr/leaves${qs ? `?${qs}` : ''}`);
 }
 
-export function getLeaveBalance(employeeId: string): Promise<T.LeaveBalance> {
-  return apiFetch<T.LeaveBalance>(`/hr/leaves/balance/${encodeURIComponent(employeeId)}`);
+export function getLeaveBalance(
+  employeeId: string,
+  year?: number,
+): Promise<T.LeaveBalance> {
+  const qs = year ? `?year=${encodeURIComponent(year)}` : "";
+  return apiFetch<T.LeaveBalance>(
+    `/hr/leaves/balance/${encodeURIComponent(employeeId)}${qs}`,
+  );
 }
 
 export function createLeave(body: {
@@ -5401,6 +5409,27 @@ export function updateSalaryAdvanceStatus(
     method: 'PATCH',
     body,
   });
+}
+
+/** نرخ‌های قانونی حقوق (حداقل دستمزد، معافیت و پله‌های مالیات) برای یک سال. */
+export function getPayrollSetting(year: number): Promise<T.PayrollSetting> {
+  return apiFetch<T.PayrollSetting>(
+    `/hr/payroll-settings?year=${encodeURIComponent(year)}`,
+  );
+}
+
+export function updatePayrollSetting(
+  year: number,
+  body: {
+    minimumDailyWage: number;
+    taxExemptionMonthly: number;
+    taxBrackets: Array<{ upTo: number | null; rate: number }>;
+  },
+): Promise<T.PayrollSetting> {
+  return apiFetch<T.PayrollSetting>(
+    `/hr/payroll-settings/${encodeURIComponent(year)}`,
+    { method: 'PUT', body },
+  );
 }
 
 // ───────────────────────── موتور BOM پارامتریک و خروجی برش ─────────────────────────

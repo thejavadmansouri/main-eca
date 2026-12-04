@@ -43,17 +43,22 @@ import {
   endorseSayadCheque,
   getChequeAnalytics,
   getSayadCheques,
+  getSuppliers,
   getTreasuryAccounts,
   getTreasuryTransactions,
   registerSayadCheque,
   returnSayadCheque,
+  searchCustomers,
   transferTreasuryFunds,
 } from "@/lib/api";
 import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/lib/auth-store";
 import type {
   ChequeAnalytics,
+  Customer,
   SayadChequeRow,
+  Supplier,
   TreasuryAccountRow,
   TreasuryTransactionRow,
 } from "@/lib/types";
@@ -92,6 +97,40 @@ const CHEQUE_STATUS_MAP: Record<string, { label: string; variant: "default" | "s
 };
 
 export default function TreasuryPage() {
+  const user = useAuthStore((s) => s.user);
+
+  // همان سیاست گارد سمت API: ADMIN همیشه؛ بقیه با treasury:view/manage یا *.
+  const canView = React.useMemo(() => {
+    if (!user) return false;
+    if (user.role === "ADMIN") return true;
+    const perms = user.permissions ?? [];
+    return (
+      perms.includes("*") ||
+      perms.includes("treasury:view") ||
+      perms.includes("treasury:manage")
+    );
+  }, [user]);
+
+  if (!canView) {
+    return (
+      <div className="flex flex-col gap-5 p-5 sm:p-6">
+        <PageHeader
+          title="خزانه‌داری و چک صیاد"
+          description="مدیریت نقدینگی، حساب‌های بانکی، پوز و چرخه عمر چک‌های صیادی"
+          icon={Wallet}
+        />
+        <Card className="p-6 text-sm leading-7 text-muted-foreground">
+          برای مشاهدهٔ این بخش به مجوز «مشاهدهٔ خزانه» (treasury:view) نیاز دارید. برای
+          دریافت دسترسی با مدیر ارشد سامانه تماس بگیرید.
+        </Card>
+      </div>
+    );
+  }
+
+  return <TreasuryScreen />;
+}
+
+function TreasuryScreen() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = React.useState<"cheques" | "accounts" | "transfers">("cheques");
   const [chequeStatusFilter, setChequeStatusFilter] = React.useState<string>("ALL");
@@ -126,7 +165,12 @@ export default function TreasuryPage() {
     drawerNationalId: "",
     dueDate: new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString().split("T")[0],
     note: "",
+    customerId: "",
+    supplierId: "",
   });
+  const [customerSearch, setCustomerSearch] = React.useState("");
+  const [selectedCustomerName, setSelectedCustomerName] = React.useState("");
+  const [endorseSupplierId, setEndorseSupplierId] = React.useState("");
 
   // فرم ایجاد حساب بانکی/صندوق جدید
   const [newAccount, setNewAccount] = React.useState({
@@ -177,6 +221,17 @@ export default function TreasuryPage() {
     enabled: activeTab === "transfers",
   });
 
+  const { data: suppliers = [] } = useQuery<Supplier[]>({
+    queryKey: ["suppliers-for-treasury"],
+    queryFn: getSuppliers,
+  });
+
+  const { data: customerResults = [] } = useQuery<Customer[]>({
+    queryKey: ["treasury-customer-search", customerSearch],
+    queryFn: () => searchCustomers(customerSearch.trim(), 8),
+    enabled: isRegisterChequeOpen && customerSearch.trim().length >= 2,
+  });
+
   // میوتیشن‌ها
   const registerChequeMutation = useMutation({
     mutationFn: registerSayadCheque,
@@ -195,7 +250,11 @@ export default function TreasuryPage() {
         drawerNationalId: "",
         dueDate: new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString().split("T")[0],
         note: "",
+        customerId: "",
+        supplierId: "",
       });
+      setCustomerSearch("");
+      setSelectedCustomerName("");
       toast.success("چک صیادی با موفقیت در خزانه ثبت شد.");
     },
   });
@@ -245,12 +304,20 @@ export default function TreasuryPage() {
   });
 
   const endorseMutation = useMutation({
-    mutationFn: ({ id, endorsedTo }: { id: string; endorsedTo: string }) =>
-      endorseSayadCheque(id, { endorsedTo }),
+    mutationFn: ({
+      id,
+      endorsedTo,
+      supplierId,
+    }: {
+      id: string;
+      endorsedTo: string;
+      supplierId?: string;
+    }) => endorseSayadCheque(id, { endorsedTo, supplierId }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sayad-cheques"] });
       queryClient.invalidateQueries({ queryKey: ["cheque-analytics"] });
       setSelectedChequeForEndorse(null);
+      setEndorseSupplierId("");
       toast.success("چک با موفقیت به شخص ثالث / تأمین‌کننده خرج گردید.");
     },
   });
@@ -533,6 +600,9 @@ export default function TreasuryPage() {
                 ) : (
                   cheques.map((ch) => {
                     const st = CHEQUE_STATUS_MAP[ch.status] || { label: ch.status, variant: "outline", color: "" };
+                    // چک‌های آمده از فروش، دفتر و سندشان را فروش می‌نویسد؛ خرج/استرداد
+                    // مستقیم از خزانه برای آن‌ها پشتیبانی نمی‌شود.
+                    const isSalesCheque = !!(ch.paymentId || ch.receiptPaymentId);
                     const isOverdue =
                       ["IN_HAND", "DEPOSITED"].includes(ch.status) && new Date(ch.dueDate) < new Date();
 
@@ -621,7 +691,12 @@ export default function TreasuryPage() {
                                   size="sm"
                                   className="h-6 text-[10px] px-2 text-purple-600 border-purple-200 hover:bg-purple-50"
                                   onClick={() => setSelectedChequeForEndorse(ch)}
-                                  title="خرج کردن چک"
+                                  title={
+                                    isSalesCheque
+                                      ? "چک‌های فروش از ماژول فروش مدیریت می‌شوند"
+                                      : "خرج کردن چک"
+                                  }
+                                  disabled={isSalesCheque}
                                 >
                                   خرج چک
                                 </Button>
@@ -906,13 +981,96 @@ export default function TreasuryPage() {
               <label className="text-xs font-bold">نوع چک</label>
               <select
                 value={newCheque.chequeType}
-                onChange={(e) => setNewCheque({ ...newCheque, chequeType: e.target.value })}
+                onChange={(e) =>
+                  setNewCheque({
+                    ...newCheque,
+                    chequeType: e.target.value,
+                    customerId: "",
+                    supplierId: "",
+                  })
+                }
                 className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
               >
                 <option value="RECEIVABLE">چک دریافتی (از مشتری)</option>
                 <option value="PAYABLE">چک پرداختی (صادره شرکت)</option>
               </select>
             </div>
+
+            {newCheque.chequeType === "RECEIVABLE" ? (
+              <div className="sm:col-span-2">
+                <label className="text-xs font-bold">مشتری طرف حساب *</label>
+                {newCheque.customerId ? (
+                  <div className="mt-1 flex h-9 items-center justify-between rounded-md border border-emerald-500/40 bg-emerald-500/5 px-2 text-xs">
+                    <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                      {selectedCustomerName || "مشتری انتخاب‌شده"}
+                    </span>
+                    <button
+                      type="button"
+                      className="text-[10px] text-muted-foreground underline"
+                      onClick={() => {
+                        setNewCheque({ ...newCheque, customerId: "" });
+                        setSelectedCustomerName("");
+                      }}
+                    >
+                      تغییر
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <Input
+                      placeholder="جستجوی نام یا شمارهٔ مشتری..."
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
+                      className="mt-1 h-9 text-xs"
+                    />
+                    {customerSearch.trim().length >= 2 && (
+                      <div className="mt-1 max-h-40 overflow-y-auto rounded-md border border-border bg-card">
+                        {customerResults.length === 0 ? (
+                          <p className="p-2 text-[11px] text-muted-foreground">
+                            مشتری پیدا نشد.
+                          </p>
+                        ) : (
+                          customerResults.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              className="block w-full px-2 py-1.5 text-right text-[11px] hover:bg-muted"
+                              onClick={() => {
+                                setNewCheque({ ...newCheque, customerId: c.id });
+                                setSelectedCustomerName(
+                                  `${c.firstName} ${c.lastName || ""}`.trim(),
+                                );
+                              }}
+                            >
+                              {c.firstName} {c.lastName || ""}
+                              {c.phones?.[0]?.phone ? ` — ${c.phones[0].phone}` : ""}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="sm:col-span-2">
+                <label className="text-xs font-bold">تأمین‌کننده طرف حساب *</label>
+                <select
+                  value={newCheque.supplierId}
+                  onChange={(e) =>
+                    setNewCheque({ ...newCheque, supplierId: e.target.value })
+                  }
+                  className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+                >
+                  <option value="">انتخاب تأمین‌کننده...</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="sm:col-span-2">
               <label className="text-xs font-bold">توضیحات و بابت</label>
@@ -937,7 +1095,14 @@ export default function TreasuryPage() {
             </Button>
             <Button
               size="sm"
-              disabled={!newCheque.number || !newCheque.amount || registerChequeMutation.isPending}
+              disabled={
+                !newCheque.number ||
+                !newCheque.amount ||
+                (newCheque.chequeType === "RECEIVABLE"
+                  ? !newCheque.customerId
+                  : !newCheque.supplierId) ||
+                registerChequeMutation.isPending
+              }
               onClick={() => registerChequeMutation.mutate(newCheque)}
               className="gap-1.5 text-xs font-bold"
             >
@@ -1312,6 +1477,25 @@ export default function TreasuryPage() {
                 className="mt-1 h-9 text-xs"
               />
             </div>
+
+            <div>
+              <label className="text-xs font-bold">تأمین‌کنندهٔ طرف حساب *</label>
+              <select
+                value={endorseSupplierId}
+                onChange={(e) => setEndorseSupplierId(e.target.value)}
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                <option value="">انتخاب تأمین‌کننده...</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                برای ثبت سند تسویه با تأمین‌کننده الزامی است.
+              </p>
+            </div>
           </div>
 
           <DialogFooter className="gap-2 border-t pt-4">
@@ -1326,12 +1510,13 @@ export default function TreasuryPage() {
             </Button>
             <Button
               size="sm"
-              disabled={!endorseTargetName || endorseMutation.isPending}
+              disabled={!endorseTargetName || !endorseSupplierId || endorseMutation.isPending}
               onClick={() =>
                 selectedChequeForEndorse &&
                 endorseMutation.mutate({
                   id: selectedChequeForEndorse.id,
                   endorsedTo: endorseTargetName,
+                  supplierId: endorseSupplierId,
                 })
               }
               className="gap-1.5 text-xs font-bold"

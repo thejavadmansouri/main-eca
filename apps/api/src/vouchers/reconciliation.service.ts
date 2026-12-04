@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  ChequeStatus,
   FixedAccount,
   InvoiceStatus,
   LedgerEntryType,
@@ -115,6 +116,10 @@ export class ReconciliationService {
       receiptChequeRows,
       receipts,
       reversals,
+      projectContracts,
+      projectContractVouchers,
+      payableCheques,
+      endorsedReceivables,
     ] = await Promise.all([
       this.prisma.voucher.findMany({
         select: { sourceType: true },
@@ -154,6 +159,8 @@ export class ReconciliationService {
       this.prisma.cheque.findMany({
         where: { status: 'IN_HAND' },
         select: {
+          amount: true,
+          chequeType: true,
           payment: { select: { amount: true } },
           receiptPayment: { select: { amount: true } },
         },
@@ -167,6 +174,47 @@ export class ReconciliationService {
       }),
       this.prisma.receipt.findMany({ select: { id: true } }),
       this.prisma.paymentReversal.findMany({ select: { id: true } }),
+      this.prisma.projectContract.findMany({
+        select: {
+          id: true,
+          totalAmount: true,
+          discount: true,
+          tax: true,
+          productionOrder: {
+            select: {
+              customerId: true,
+              referrerId: true,
+              projectOrigin: true,
+            },
+          },
+        },
+      }),
+      this.prisma.voucher.findMany({
+        where: { sourceType: VoucherSourceType.PROJECT_CONTRACT },
+        select: { sourceId: true },
+      }),
+      this.prisma.cheque.findMany({
+        where: {
+          chequeType: 'PAYABLE',
+          supplierId: { not: null },
+          status: {
+            notIn: [
+              ChequeStatus.BOUNCED,
+              ChequeStatus.RETURNED,
+              ChequeStatus.CANCELLED,
+            ],
+          },
+        },
+        select: { amount: true, status: true },
+      }),
+      this.prisma.cheque.findMany({
+        where: {
+          status: 'PASSED',
+          chequeType: 'RECEIVABLE',
+          customerId: { not: null },
+        },
+        select: { amount: true },
+      }),
     ]);
 
     // ─── سمتِ اول: مانده از سندها ───────────────────────────────────────────
@@ -216,18 +264,29 @@ export class ReconciliationService {
       if (p.status === PurchaseStatus.CANCELLED) supplierReversed += p.total;
       else supplierDebt += p.total;
     }
-    const suppliersFromOps = supplierReversed - supplierDebt;
+    const suppliersFromOps =
+      supplierReversed -
+      supplierDebt +
+      payableCheques.reduce((s, c) => s + (c.amount ?? 0), 0) +
+      endorsedReceivables.reduce((s, c) => s + (c.amount ?? 0), 0);
 
     // CHEQUES — چک‌های دریافتیِ هنوز نزدِ ما؛ چکِ پرداختی به مشتری از کشو بیرون رفته.
     let chequesInHand = 0;
     for (const c of inHandCheques) {
-      chequesInHand += c.payment?.amount ?? c.receiptPayment?.amount ?? 0;
+      if (c.chequeType === 'PAYABLE') continue;
+      chequesInHand +=
+        c.amount ?? c.payment?.amount ?? c.receiptPayment?.amount ?? 0;
     }
     let chequesIssued = 0;
     for (const p of payouts) {
       if (p.method === PaymentMethod.CHEQUE) chequesIssued += p.amount;
     }
     const chequesFromOps = chequesInHand - chequesIssued;
+
+    // CHEQUES_PAYABLE — تعهد چک‌های پرداختیِ هنوز وصول‌نشده (بستانکار).
+    const payableOutstanding = -payableCheques
+      .filter((c) => c.status === 'IN_HAND' || c.status === 'DEPOSITED')
+      .reduce((s, c) => s + (c.amount ?? 0), 0);
 
     // SALES / DISCOUNT / FINANCE_CHARGE — از خودِ فاکتورهای باطل‌نشده.
     // ابطال، اثرِ فاکتور را در سندها خنثی می‌کند (فروش +gross در برابر −grossِ
@@ -248,8 +307,29 @@ export class ReconciliationService {
     }
     let correctionsTotal = 0;
     for (const c of corrections) correctionsTotal += c.amountAdjust;
+    // قراردادهای پروژه هم بدهیِ مشتری و درآمدِ فروش می‌سازند (سند PROJECT_CONTRACT)؛
+    // فقط قراردادهایی که طرفِ بدهکار دارند، چون سندشان هم فقط برای آن‌ها صادر می‌شود.
+    let projectContractsTotal = 0;
+    const voucheredContracts = new Set(
+      projectContractVouchers.map((v) => v.sourceId),
+    );
+    for (const pc of projectContracts) {
+      // قراردادهای قدیمیِ بدون سند، عمداً وارد مقایسه نمی‌شوند تا وضعیتشان
+      // بدتر از قبل دیده نشود؛ سندِ قراردادهای تازه از این پس صادر می‌شود.
+      if (!voucheredContracts.has(pc.id)) continue;
+      const order = pc.productionOrder;
+      const debtorId =
+        order?.projectOrigin === 'COLLABORATOR_REFERRAL' && order.referrerId
+          ? order.referrerId
+          : order?.customerId;
+      if (!debtorId) continue;
+      projectContractsTotal += Math.max(
+        0,
+        pc.totalAmount - pc.discount + pc.tax,
+      );
+    }
     // اصلاحیه همیشه فروش را جابه‌جا می‌کند (مثبت = فروشِ بیشتر = بستانکارِ بیشتر).
-    const salesFromOps = -salesGross - correctionsTotal;
+    const salesFromOps = -salesGross - correctionsTotal - projectContractsTotal;
 
     let returnTotal = 0;
     for (const r of returns) returnTotal += r.refundAmount;
@@ -269,6 +349,7 @@ export class ReconciliationService {
       ],
       [FixedAccount.SUPPLIERS, suppliersFromOps],
       [FixedAccount.CHEQUES, chequesFromOps],
+      [FixedAccount.CHEQUES_PAYABLE, payableOutstanding],
       [FixedAccount.SALES, salesFromOps],
       [FixedAccount.DISCOUNT, discounts],
       [FixedAccount.FINANCE_CHARGE, financeFromOps],

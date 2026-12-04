@@ -65,6 +65,34 @@ describe("ساختار ماژولار کاردو ERP", () => {
     expect(staffLeaves).not.toContain("/admin/vouchers");
   });
 
+  it("منوی منابع انسانی فقط با مجوز کارگزینی دیده می‌شود", () => {
+    const hrefsFor = (role: Role, permissions: string[]) =>
+      leaves(filterNavByRole(NAV_SECTIONS, role, false, permissions)).map((i) => i.href);
+
+    // مدیر بدون مجوز HR نباید ورودی مرده در منو ببیند.
+    expect(hrefsFor("MANAGER", [])).not.toContain("/admin/hr");
+    // مجوز مشاهده یا مدیریت کارگزینی هر دو منو را باز می‌کنند.
+    expect(hrefsFor("MANAGER", ["hr:view"])).toContain("/admin/hr");
+    expect(hrefsFor("MANAGER", ["hr:manage"])).toContain("/admin/hr");
+    expect(hrefsFor("STAFF", ["hr:view", "hr:manage"])).toContain("/admin/hr");
+    // ستاره یعنی دسترسی کامل؛ ادمین بدون هیچ مجوزی.
+    expect(hrefsFor("MANAGER", ["*"])).toContain("/admin/hr");
+    expect(hrefsFor("ADMIN", [])).toContain("/admin/hr");
+    // نقش‌های فروش و انبار همچنان بدون ورودی HR هستند.
+    expect(hrefsFor("SALES", ["hr:view"])).not.toContain("/admin/hr");
+  });
+
+  it("منوی خزانه‌داری فقط با مجوز خزانه دیده می‌شود", () => {
+    const hrefsFor = (role: Role, permissions: string[]) =>
+      leaves(filterNavByRole(NAV_SECTIONS, role, false, permissions)).map((i) => i.href);
+
+    expect(hrefsFor("MANAGER", [])).not.toContain("/admin/treasury");
+    expect(hrefsFor("MANAGER", ["treasury:view"])).toContain("/admin/treasury");
+    expect(hrefsFor("MANAGER", ["treasury:manage"])).toContain("/admin/treasury");
+    expect(hrefsFor("MANAGER", ["*"])).toContain("/admin/treasury");
+    expect(hrefsFor("ADMIN", [])).toContain("/admin/treasury");
+  });
+
   it("هیچ صفحه‌ای برای یک نقش دو بار در منو تکرار نمی‌شود", () => {
     for (const role of ROLES) {
       const hrefs = leaves(filterNavByRole(NAV_SECTIONS, role))

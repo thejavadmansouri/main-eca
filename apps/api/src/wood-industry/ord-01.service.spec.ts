@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { WoodIndustryService } from './wood-industry.service';
+import { PostingService } from '../vouchers/posting.service';
 
 describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () => {
   let service: WoodIndustryService;
@@ -36,6 +37,7 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
       providers: [
         WoodIndustryService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: PostingService, useValue: { post: jest.fn() } },
       ],
     }).compile();
 

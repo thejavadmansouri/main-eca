@@ -767,7 +767,8 @@ export function LeavesTab({ employees }: { employees: EmployeeRow[] }) {
               کاردکس مرخصی پرسنل
             </DialogTitle>
             <DialogDescription className="text-xs">
-              خلاصه محاسبات سهمیه سالانه و مانده مرخصی استحقاقی
+              خلاصه محاسبات سهمیه و ماندهٔ مرخصی استحقاقی سال{" "}
+              {toFa(cardexQ.data?.year ?? "جاری")}
             </DialogDescription>
           </DialogHeader>
 
