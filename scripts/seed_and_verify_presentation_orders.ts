@@ -418,6 +418,7 @@ async function main() {
     request(`/wood-industry/offcuts/${raceOffcut.id}/consume`, {
       method: 'POST',
       body: {
+        barcode: raceOffcut.barcode,
         consumedInOrderId: orderRace1.id,
         notes: 'درخواست ۱ هم‌زمان برای مصرف پرتی',
       },
@@ -425,6 +426,7 @@ async function main() {
     request(`/wood-industry/offcuts/${raceOffcut.id}/consume`, {
       method: 'POST',
       body: {
+        barcode: raceOffcut.barcode,
         consumedInOrderId: orderRace2.id,
         notes: 'درخواست ۲ هم‌زمان برای مصرف پرتی',
       },
@@ -452,6 +454,7 @@ async function main() {
   const consumedOffcutA = await request(`/wood-industry/offcuts/${offcutA.id}/consume`, {
     method: 'POST',
     body: {
+      barcode: offcutA.barcode,
       consumedInOrderId: orderB.id,
       notes: 'مصرف پرتی ورق دیواره کمد پروژه A در ساخت شلف B',
     },

@@ -76,6 +76,8 @@ export default function NewPurchasePage() {
     null | { mode: "anyone" } | { mode: "workers"; ids: string[] }
   >(null);
   const [putawayPickerOpen, setPutawayPickerOpen] = React.useState(false);
+  /** ورود مستقیم به موجودی کارگاه — بدون نیاز به چیدمان/انتقال بعدی. */
+  const [workshopDirect, setWorkshopDirect] = React.useState(false);
   const [priceWarnings, setPriceWarnings] = React.useState<PurchasePriceWarning[] | null>(null);
   const [scan, setScan] = React.useState("");
   const [debounced, setDebounced] = React.useState("");
@@ -241,9 +243,12 @@ export default function NewPurchasePage() {
         dueDate: dueDate || undefined,
         payMethod: payMethod || undefined,
         note: note.trim() || undefined,
-        sendPutaway: putaway ? true : undefined,
+        workshopDirect: workshopDirect || undefined,
+        sendPutaway: !workshopDirect && putaway ? true : undefined,
         assignedToIds:
-          putaway?.mode === "workers" ? putaway.ids : undefined,
+          !workshopDirect && putaway?.mode === "workers"
+            ? putaway.ids
+            : undefined,
         lines: filled.map((r) => ({
           productId: r.productId!,
           quantity: r.quantity,
@@ -305,6 +310,8 @@ export default function NewPurchasePage() {
     setNote("");
     setSupplierRef("");
     setInvoiceDate("");
+    setWorkshopDirect(false);
+    setPutaway(null);
     idem.current = null;
     focusScan();
   }, [focusScan]);
@@ -556,6 +563,21 @@ export default function NewPurchasePage() {
               ))}
             </select>
 
+            <label
+              className="flex h-9 items-center gap-1.5 rounded-md border bg-background px-2 text-xs"
+              title="ورق مستقیم به موجودی کارگاه می‌رود؛ کار چیدمان ساخته نمی‌شود"
+            >
+              <input
+                type="checkbox"
+                checked={workshopDirect}
+                onChange={(e) => {
+                  setWorkshopDirect(e.target.checked);
+                  if (e.target.checked) setPutaway(null);
+                }}
+              />
+              دریافت مستقیم به کارگاه
+            </label>
+
             <div className="w-[148px]">
               <JalaliDateInput value={invoiceDate} onChange={setInvoiceDate} />
             </div>
@@ -645,12 +667,17 @@ export default function NewPurchasePage() {
                 ) : (
                   <button
                     type="button"
-                    className="flex h-7 items-center gap-1.5 rounded-md border bg-background px-2 text-xs text-muted-foreground hover:text-foreground"
-                    title="همراه ثبت بفرستید؛ یا بعداً از جزئیات فاکتور"
+                    disabled={workshopDirect}
+                    className="flex h-7 items-center gap-1.5 rounded-md border bg-background px-2 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    title={
+                      workshopDirect
+                        ? "دریافت مستقیم کارگاه است؛ چیدمان لازم نیست"
+                        : "همراه ثبت بفرستید؛ یا بعداً از جزئیات فاکتور"
+                    }
                     onClick={() => setPutawayPickerOpen(true)}
                   >
                     <Send className="size-3" />
-                    ارسال به کارگر برای چیدن
+                    {workshopDirect ? "بدون نیاز به چیدمان" : "ارسال به کارگر برای چیدن"}
                   </button>
                 )}
               </div>

@@ -216,6 +216,10 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "open-accounts",
   ),
   "product.changed": CATALOG_KEYS,
+  // ابزارآلات/دارایی‌ها — پرونده، لیست و گزارش‌ها همان لحظه تازه می‌شوند.
+  "tool.changed": k("workshop-tools", "workshop-tool"),
+  // دستگاه‌ها — پرونده، لیست و سرویس‌های دوره‌ای همان لحظه تازه می‌شوند.
+  "machine.changed": k("machines", "machine"),
 };
 
 /**

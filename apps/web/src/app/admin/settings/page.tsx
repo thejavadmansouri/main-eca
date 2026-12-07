@@ -20,6 +20,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { UsersPanel } from "../users/page";
 import { ModuleContractsPanel } from "./module-contracts-panel";
+import { SmsConfigPanel } from "./sms-config-panel";
+import { ShortageNotificationPanel } from "./shortage-notifications-panel";
 import { CurrencyPanel } from "./currency-panel";
 import { ShopSettingsPanel } from "../shop-settings/page";
 import { ImportsPanel } from "../imports/page";
@@ -51,9 +53,12 @@ export default function SettingsPage() {
           {isManager && <TabsTrigger value="imports">ورود اکسل</TabsTrigger>}
           {isAdmin && <TabsTrigger value="backups">پشتیبان‌گیری</TabsTrigger>}
           {isManager && <TabsTrigger value="voice">مانیتور صوتی</TabsTrigger>}
+          {isAdmin && <TabsTrigger value="sms-config">تنظیمات پنل پیامکی</TabsTrigger>}
+          {isManager && <TabsTrigger value="shortage-recipients">گیرندگان اعلان کسری</TabsTrigger>}
           {isManager && <TabsTrigger value="sms">قالب‌های پیامک</TabsTrigger>}
           {isAdmin && <TabsTrigger value="contracts">قرارداد ماژول‌ها</TabsTrigger>}
 </TabsList>
+        {isAdmin && <TabsContent value="sms-config" className="mt-4"><SmsConfigPanel /></TabsContent>}
         {isAdmin && <TabsContent value="contracts"><ModuleContractsPanel /></TabsContent>}
 
         {isAdmin && (
@@ -84,6 +89,11 @@ export default function SettingsPage() {
         {isManager && (
           <TabsContent value="voice" className="mt-4">
             <VoiceInputPanel embedded />
+          </TabsContent>
+        )}
+        {isManager && (
+          <TabsContent value="shortage-recipients" className="mt-4">
+            <ShortageNotificationPanel embedded />
           </TabsContent>
         )}
         {isManager && (

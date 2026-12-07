@@ -218,19 +218,22 @@ export class PurchasesService {
           },
         });
 
-        // ردیفِ بی‌مکان روی «انبار موقت» می‌نشیند. یک بار حساب می‌شود تا برای
-        // هر ردیف کوئری تکراری نزنیم.
-        const needsStaging = dto.lines.some((l) => !l.locationId);
-        const stagingId = needsStaging
-          ? await this.systemLocations.staging(tx, dto.warehouseId)
+        // ردیفِ بی‌مکان به‌طور پیش‌فرض روی «انبار موقت» می‌نشیند؛ در حالتِ
+        // «دریافت مستقیم کارگاه» به‌جای آن روی مکان سیستمی کارگاه. یک بار
+        // حساب می‌شود تا برای هر ردیف کوئری تکراری نزنیم.
+        const needsFallback = dto.lines.some((l) => !l.locationId);
+        const fallbackLocationId = needsFallback
+          ? dto.workshopDirect
+            ? await this.systemLocations.workshop(tx, dto.warehouseId)
+            : await this.systemLocations.staging(tx, dto.warehouseId)
           : null;
 
         // ترتیبِ ثابتِ قفل‌گیری. مکان اینجا resolve می‌شود چون ردیفِ بی‌مکان
-        // قفلِ «انبار موقت» را می‌گیرد، نه قفلِ مکانی که نفرستاده.
+        // قفلِ مکانِ پیش‌فرض را می‌گیرد، نه قفلِ مکانی که نفرستاده.
         const orderedLines = inLockOrder(
           dto.lines.map((line) => ({
             line,
-            locationId: line.locationId ?? stagingId!,
+            locationId: line.locationId ?? fallbackLocationId!,
           })),
           (l) => ({ productId: l.line.productId, locationId: l.locationId }),
         );
@@ -784,6 +787,8 @@ export class PurchasesService {
     dto: CreatePurchaseDto,
     userId?: string,
   ): Promise<void> {
+    // دریافت مستقیم کارگاه یعنی جنس از همان ابتدا سرِ جای خودش است.
+    if (dto.workshopDirect) return;
     const unplaced = dto.lines.filter((l) => !l.locationId);
     if (!unplaced.length) return;
 

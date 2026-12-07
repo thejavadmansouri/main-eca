@@ -60,7 +60,8 @@ export class StorefrontAuthService {
      * چون کد فقط در لاگ سرور است و صاحبِ شماره آن را نمی‌بیند. سرورِ عمومی
      * بدون سرویس پیامک نباید ورود بدهد.
      */
-    if (!this.sms.isReal && process.env.NODE_ENV === 'production') {
+    const production = process.env.NODE_ENV === 'production';
+    if (production && !(await this.sms.hasLiveProvider())) {
       this.log.error(
         'ورود مشتری در حالت production بدون سرویس پیامک غیرفعال است',
       );
@@ -109,7 +110,7 @@ export class StorefrontAuthService {
       },
     });
 
-    const sent = await this.sms.sendOtp(phone, code);
+    const sent = await this.sms.sendOtp(phone, code, production);
 
     if (!sent.ok) {
       throw new BadRequestException({
@@ -122,7 +123,7 @@ export class StorefrontAuthService {
       sent: true,
       expiresInSeconds: CODE_TTL_MS / 1000,
       // فقط در حالت توسعه، تا تست دستی بدون پنل پیامک ممکن باشد.
-      ...(this.sms.isReal ? {} : { devCode: code }),
+      ...(!production && sent.provider === 'console' ? { devCode: code } : {}),
     };
   }
 

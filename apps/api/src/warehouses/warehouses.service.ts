@@ -25,6 +25,92 @@ export class WarehousesService {
     }));
   }
 
+  /**
+   * لیست انبارهای مجاز برای یک کاربر — مدل دسترسی چندانباره:
+   * ① ADMIN → همه
+   * ② بقیه → اگر رکورد دسترسی دارد، فقط همان انبارها؛ اگر ندارد، همه
+   *   (سازگاری با قبل از این فیچر — به‌محض اول تخصیص، محدود می‌شود).
+   */
+  async findAccessible(userId: string, role: string) {
+    if (role === 'ADMIN') return this.findAll();
+
+    const accesses = await this.prisma.userWarehouseAccess.findMany({
+      where: { userId, warehouse: { isActive: true } },
+      select: { warehouseId: true },
+    });
+
+    // هیچ رکوردی ندارد → دست به همه (back-compat)
+    if (accesses.length === 0) return this.findAll();
+
+    const rows = await this.prisma.warehouse.findMany({
+      where: { isActive: true, id: { in: accesses.map((a) => a.warehouseId) } },
+      orderBy: { name: 'asc' },
+      include: { _count: { select: { locations: true } } },
+    });
+    return rows.map(({ _count, ...w }) => ({
+      ...w,
+      locationCount: _count.locations,
+    }));
+  }
+
+  /**
+   * لیست کاربران با انبارهای متصل‌شان — برای صفحهٔ مدیریت دسترسی.
+   * @all=true همهٔ کاربران حتی غیرفعال‌ها را هم بده.
+   */
+  async listAccess(all?: boolean) {
+    const users = await this.prisma.user.findMany({
+      where: all ? {} : { isActive: true },
+      orderBy: { username: 'asc' },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        role: true,
+        warehouseAccesses: { select: { warehouseId: true } },
+      },
+    });
+    return users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.fullName,
+      role: u.role,
+      warehouseIds: u.warehouseAccesses.map((a) => a.warehouseId),
+      hasRestriction: u.warehouseAccesses.length > 0,
+    }));
+  }
+
+  /** جایگزینی کامل انبارهای مجاز یک کاربر (ADMIN) */
+  async setAccess(userId: string, warehouseIds: string[]) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!user) throw new NotFoundException('کاربر پیدا نشد.');
+
+    if (warehouseIds.length) {
+      const warehouses = await this.prisma.warehouse.findMany({
+        where: { id: { in: warehouseIds } },
+        select: { id: true },
+      });
+      if (warehouses.length !== new Set(warehouseIds).size) {
+        throw new ConflictException('یکی از انبارهای انتخابی معتبر نیست.');
+      }
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.userWarehouseAccess.deleteMany({ where: { userId } }),
+      ...(warehouseIds.length
+        ? [
+            this.prisma.userWarehouseAccess.createMany({
+              data: warehouseIds.map((warehouseId) => ({ userId, warehouseId })),
+            }),
+          ]
+        : []),
+    ]);
+
+    return { userId, warehouseIds, restricted: warehouseIds.length > 0 };
+  }
+
   // انبارهای غیرفعال — برای بخشِ «بازگردانی». این‌ها از لیستِ اصلی حذف شده‌اند
   // ولی کدشان هنوز اشغال است، پس باید یک‌جا دیده شوند تا کاربر گیج نشود.
   async findInactive() {

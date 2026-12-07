@@ -9,11 +9,13 @@ import {
   IsInt,
   IsUUID,
   IsIn,
+  IsNotEmpty,
   IsObject,
   Matches,
   Max,
   MaxLength,
   Min,
+  ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -617,20 +619,32 @@ export class AddPostCommentDto {
 // ───────────────────────── پرتی‌های مفید (Offcuts) ─────────────────────────
 export class CreateOffcutDto {
   @IsString()
+  @Matches(/\S/)
   materialType: string;
 
   @IsOptional()
   @IsString()
   colorCode?: string;
 
+  @IsOptional()
+  @IsString()
+  coreMaterial?: string;
+
+  @IsOptional()
+  @IsIn(['NONE', 'LENGTHWISE', 'WIDTHWISE'])
+  grainDirection?: 'NONE' | 'LENGTHWISE' | 'WIDTHWISE';
+
   @IsNumber()
+  @Min(0)
   lengthMm: number;
 
   @IsNumber()
+  @Min(0)
   widthMm: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
   thicknessMm?: number;
 
   @IsOptional()
@@ -643,20 +657,178 @@ export class CreateOffcutDto {
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
   estimatedValue?: number;
+
+  @IsOptional()
+  @IsString()
+  barcode?: string;
 
   @IsOptional()
   @IsString()
   notes?: string;
 }
 
-export class ConsumeOffcutDto {
+/**
+ * مشخصات قطعه‌ای که پرتی برای آن پیشنهاد/تایید می‌شود.
+ * سرور همین مشخصات را هنگام مصرف دوباره اعتبارسنجی می‌کند تا صرفاً
+ * اتکا به پیشنهاد خواندنی کلاینت کافی نباشد.
+ */
+export class OffcutPartRequirementDto {
+  @IsOptional()
   @IsString()
+  cuttingListItemId?: string;
+
+  @IsOptional()
+  @IsString()
+  partName?: string;
+
+  @IsOptional()
+  @IsString()
+  materialType?: string;
+
+  @IsOptional()
+  @IsString()
+  coreMaterial?: string;
+
+  @IsOptional()
+  @IsString()
+  colorCode?: string;
+
+  @IsOptional()
+  @IsIn(['NONE', 'LENGTHWISE', 'WIDTHWISE'])
+  grainDirection?: 'NONE' | 'LENGTHWISE' | 'WIDTHWISE';
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  thicknessMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  lengthMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  widthMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  clearanceMm?: number;
+}
+
+export class ConsumeOffcutDto {
+  /** بارکد دقیق چاپ‌شده روی لیبل فیزیکی؛ اسکن یا تایپ دستی اجباری است. */
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/\S/)
+  barcode: string;
+
+  @IsString()
+  @IsNotEmpty()
   consumedInOrderId: string;
+
+  /** شناسه ردیف لیست برش برای اعتبارسنجی جنس/رنگ/رگه/ضخامت/ابعاد/کلیرنس. */
+  @IsOptional()
+  @IsString()
+  cuttingListItemId?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OffcutPartRequirementDto)
+  part?: OffcutPartRequirementDto;
+
+  // فیلدهای مسطح برای کلاینت‌های ساده‌تر/آفلاین
+  @IsOptional()
+  @IsString()
+  materialType?: string;
+
+  @IsOptional()
+  @IsString()
+  coreMaterial?: string;
+
+  @IsOptional()
+  @IsString()
+  colorCode?: string;
+
+  @IsOptional()
+  @IsIn(['NONE', 'LENGTHWISE', 'WIDTHWISE'])
+  grainDirection?: 'NONE' | 'LENGTHWISE' | 'WIDTHWISE';
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  thicknessMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  lengthMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  widthMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  clearanceMm?: number;
+
+  /** کلید idempotency برای retry امن؛ تکرار همان کلید هزینه را دوباره کسر نمی‌کند. */
+  @IsOptional()
+  @IsString()
+  requestId?: string;
+
+  @IsOptional()
+  @IsString()
+  consumedBy?: string;
 
   @IsOptional()
   @IsString()
   notes?: string;
+}
+
+export class ClaimOffcutDto {
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/\S/)
+  barcode: string;
+
+  @IsString()
+  @IsNotEmpty()
+  consumedInOrderId: string;
+
+  @IsOptional()
+  @IsString()
+  requestId?: string;
+
+  @IsOptional()
+  @IsString()
+  claimedBy?: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}
+
+export class OffcutSuggestionQueryDto {
+  @IsOptional()
+  @IsString()
+  orderId?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  clearanceMm?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxSuggestions?: number;
 }
 
 // ───────────────────────── اتاق رنگ و فرمول ترکیب (Paint Mixing) ─────────────────────────
@@ -715,39 +887,637 @@ export class CreatePaintBatchDto {
   notes?: string;
 }
 
-// ───────────────────────── استهلاک ابزارآلات و تیغه‌ها (Tool Wear) ─────────────────────────
+// ───────────────────────── ابزارآلات و تیغه‌ها / پرونده (Tool Wear & Dossier) ─────────────────────────
+export const WORKSHOP_TOOL_TYPES = [
+  'MAIN_SAW',
+  'SCORER_SAW',
+  'CNC_BIT',
+  'ROUTER_BIT',
+] as const;
+export const WORKSHOP_TOOL_UNITS = ['METERS', 'HOURS'] as const;
+export const WORKSHOP_TOOL_STATUSES = [
+  'ACTIVE',
+  'NEEDS_SHARPENING',
+  'IN_SHARPENING',
+  'RETIRED',
+] as const;
+export const TOOL_EVENT_TYPES = [
+  'CREATED',
+  'USAGE',
+  'SENT_TO_SHARPENING',
+  'RETURNED_FROM_SHARPENING',
+  'REPAIR',
+  'BREAKDOWN',
+  'ASSIGNED',
+  'RELEASED',
+  'STATUS_CHANGE',
+  'NOTE',
+] as const;
+
 export class CreateWorkshopToolDto {
-  @IsString()
+  @IsString() @Matches(/\S/) @MaxLength(60)
   code: string;
 
-  @IsString()
+  @IsString() @Matches(/\S/) @MaxLength(200)
   name: string;
 
-  @IsString()
+  @IsIn(WORKSHOP_TOOL_TYPES)
   toolType: 'MAIN_SAW' | 'SCORER_SAW' | 'CNC_BIT' | 'ROUTER_BIT';
 
   @IsOptional()
-  @IsString()
+  @IsString() @MaxLength(120)
   machineName?: string;
 
   @IsOptional()
-  @IsNumber()
+  @IsNumber() @Min(0.01)
   maxThreshold?: number;
 
   @IsOptional()
   @IsString()
   notes?: string;
+
+  // ── پرونده (شناسنامه) ──
+  @IsOptional()
+  @IsIn(WORKSHOP_TOOL_UNITS)
+  unit?: 'METERS' | 'HOURS';
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  serialNumber?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  barcode?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  brand?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(60)
+  category?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  location?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  supplier?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  purchasePrice?: number;
+
+  /** ISO-8601 تاریخ خرید */
+  @IsOptional()
+  @IsString()
+  purchaseDate?: string;
+
+  @IsOptional()
+  @IsUUID()
+  assignedToEmployeeId?: string;
+}
+
+export class UpdateWorkshopToolDto {
+  @IsOptional()
+  @IsString() @Matches(/\S/) @MaxLength(60)
+  code?: string;
+
+  @IsOptional()
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  name?: string;
+
+  @IsOptional()
+  @IsIn(WORKSHOP_TOOL_TYPES)
+  toolType?: 'MAIN_SAW' | 'SCORER_SAW' | 'CNC_BIT' | 'ROUTER_BIT';
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  machineName?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0.01)
+  maxThreshold?: number;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  @IsOptional()
+  @IsIn(WORKSHOP_TOOL_STATUSES)
+  status?: 'ACTIVE' | 'NEEDS_SHARPENING' | 'IN_SHARPENING' | 'RETIRED';
+
+  @IsOptional()
+  @IsIn(WORKSHOP_TOOL_UNITS)
+  unit?: 'METERS' | 'HOURS';
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  serialNumber?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  barcode?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  brand?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(60)
+  category?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  location?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  supplier?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  purchasePrice?: number;
+
+  @IsOptional()
+  @IsString()
+  purchaseDate?: string;
+
+  @IsOptional()
+  @IsUUID()
+  assignedToEmployeeId?: string;
+
+  /** با true، تحویل ابزار به پرسنل آزاد می‌شود (RELEASED) */
+  @IsOptional()
+  @IsBoolean()
+  releaseAssignment?: boolean;
 }
 
 export class RecordToolUsageDto {
-  @IsNumber()
+  // کنتور کارکرد فقط جلو می‌رود — مقدار منفی/صفر سمت سرور هم رد می‌شود.
+  @IsNumber() @Min(0.01)
   addedMetersOrHours: number;
+
+  /**
+   * سفارشِ مرتبط (وقتی کارکرد از خط تولید برای یک سفارش ثبت می‌شود) —
+   * کد سفارش در تاریخچهٔ رویداد ثبت می‌شود.
+   */
+  @IsOptional()
+  @IsUUID()
+  productionOrderId?: string;
 }
 
 export class SharpenToolDto {
   @IsOptional()
   @IsString()
   notes?: string;
+}
+
+export class CreateToolEventDto {
+  @IsIn(TOOL_EVENT_TYPES)
+  type:
+    | 'CREATED'
+    | 'USAGE'
+    | 'SENT_TO_SHARPENING'
+    | 'RETURNED_FROM_SHARPENING'
+    | 'REPAIR'
+    | 'BREAKDOWN'
+    | 'ASSIGNED'
+    | 'RELEASED'
+    | 'STATUS_CHANGE'
+    | 'NOTE';
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  amount?: number;
+
+  /** هزینهٔ مالی رویداد (قطعه، تعمیر، سرویس) — ریال */
+  @IsOptional()
+  @IsNumber() @Min(0)
+  cost?: number;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+}
+
+// ── دستگاه‌ها و ماشین‌آلات کارگاهی + سرویس دوره‌ای (Machine Dossier) ──
+export const MACHINE_STATUSES = ['ACTIVE', 'DOWN', 'MAINTENANCE', 'RETIRED'] as const;
+export const MACHINE_USAGE_UNITS = ['HOURS', 'METERS'] as const;
+export const MACHINE_SERVICE_INTERVALS = ['USAGE', 'DAYS'] as const;
+export const MACHINE_SERVICE_KINDS = [
+  'LUBRICATION',
+  'INSPECTION',
+  'CALIBRATION',
+  'PARTS',
+  'CLEANING',
+  'OTHER',
+] as const;
+export const MACHINE_EVENT_TYPES = [
+  'CREATED',
+  'USAGE',
+  'SERVICE_DONE',
+  'STATUS_CHANGE',
+  'BREAKDOWN',
+  'WORK_ORDER',
+  'NOTE',
+] as const;
+
+export class CreateMachineDto {
+  @IsString() @Matches(/\S/) @MaxLength(60)
+  code: string;
+
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  name: string;
+
+  /** ایستگاه مستقر: SAW | EDGE | CNC | ASSM | PACK | PAINT | INST | ... */
+  @IsOptional()
+  @IsString() @MaxLength(30)
+  stationCode?: string;
+
+  @IsOptional()
+  @IsIn(MACHINE_STATUSES)
+  status?: 'ACTIVE' | 'DOWN' | 'MAINTENANCE' | 'RETIRED';
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  brand?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  serialNumber?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  location?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  supplier?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  purchasePrice?: number;
+
+  /** ISO-8601 */
+  @IsOptional()
+  @IsString()
+  purchaseDate?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  currentUsage?: number;
+
+  @IsOptional()
+  @IsIn(MACHINE_USAGE_UNITS)
+  usageUnit?: 'HOURS' | 'METERS';
+
+  @IsOptional()
+  @IsString() @MaxLength(2000)
+  notes?: string;
+
+  /** تیغ‌های موجود که می‌خواهی روی همین دستگاه نصب شوند */
+  @IsOptional()
+  @IsArray()
+  @IsUUID(undefined, { each: true })
+  toolIds?: string[];
+}
+
+export class UpdateMachineDto {
+  @IsOptional()
+  @IsString() @Matches(/\S/) @MaxLength(60)
+  code?: string;
+
+  @IsOptional()
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  name?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(30)
+  stationCode?: string;
+
+  @IsOptional()
+  @IsIn(MACHINE_STATUSES)
+  status?: 'ACTIVE' | 'DOWN' | 'MAINTENANCE' | 'RETIRED';
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  brand?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  serialNumber?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  location?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(120)
+  supplier?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  purchasePrice?: number;
+
+  @IsOptional()
+  @IsString()
+  purchaseDate?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0.01)
+  addUsage?: number;
+
+  @IsOptional()
+  @IsIn(MACHINE_USAGE_UNITS)
+  usageUnit?: 'HOURS' | 'METERS';
+
+  @IsOptional()
+  @IsString() @MaxLength(2000)
+  notes?: string;
+}
+
+export class CreateMachineServicePlanDto {
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  title: string;
+
+  @IsIn(MACHINE_SERVICE_KINDS)
+  kind:
+    | 'LUBRICATION'
+    | 'INSPECTION'
+    | 'CALIBRATION'
+    | 'PARTS'
+    | 'CLEANING'
+    | 'OTHER';
+
+  @IsIn(MACHINE_SERVICE_INTERVALS)
+  intervalType: 'USAGE' | 'DAYS';
+
+  @IsNumber() @Min(0.01)
+  intervalAmount: number;
+
+  /** مراحل چک‌لیست سرویس — حداکثر ۲۰ مرحله */
+  @IsOptional()
+  @IsArray() @ArrayMaxSize(20)
+  @IsString({ each: true })
+  checklist?: string[];
+
+  @IsOptional()
+  @IsUUID()
+  responsibleId?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+}
+
+export class UpdateMachineServicePlanDto {
+  @IsOptional()
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  title?: string;
+
+  @IsOptional()
+  @IsIn(MACHINE_SERVICE_KINDS)
+  kind?:
+    | 'LUBRICATION'
+    | 'INSPECTION'
+    | 'CALIBRATION'
+    | 'PARTS'
+    | 'CLEANING'
+    | 'OTHER';
+
+  @IsOptional()
+  @IsIn(MACHINE_SERVICE_INTERVALS)
+  intervalType?: 'USAGE' | 'DAYS';
+
+  @IsOptional()
+  @IsNumber() @Min(0.01)
+  intervalAmount?: number;
+
+  @IsOptional()
+  @IsArray() @ArrayMaxSize(20)
+  @IsString({ each: true })
+  checklist?: string[];
+
+  @IsOptional()
+  @IsUUID()
+  responsibleId?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+
+export class CompleteMachineServiceDto {
+  @IsOptional()
+  @IsNumber() @Min(0)
+  cost?: number;
+
+  @IsOptional()
+  @IsString() @MaxLength(200)
+  technician?: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(2000)
+  note?: string;
+
+  /** ایندکس‌های تیک‌خوردهٔ چک‌لیست (۰ مبنا) — اگر ندهید همه تیک می‌خورد */
+  @IsOptional()
+  @IsArray() @ArrayMaxSize(20)
+  @IsInt({ each: true }) @Min(0, { each: true })
+  checkedSteps?: number[];
+
+  /** شناسهٔ عکس آپلودشدهٔ لحظهٔ سرویس (اختیاری) */
+  @IsOptional()
+  @IsUUID()
+  photoAssetId?: string;
+
+  /** ثبت رویداد خرابی همزمان با سرویس (BREAKDOWN) */
+  @IsOptional()
+  @IsBoolean()
+  isBreakdown?: boolean;
+
+  /** روغن/قطعات مصرفی از انبار — از موجودی کم و در سابقهٔ سرویس ثبت می‌شود */
+  @IsOptional()
+  @IsArray() @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ServicePartDto)
+  parts?: ServicePartDto[];
+}
+
+export class ServicePartDto {
+  @IsUUID()
+  productId: string;
+
+  @IsInt() @Min(1)
+  quantity: number;
+
+  /** هزینهٔ کل این قلم (ریال) — اگر ندهید صفر ثبت می‌شود */
+  @IsOptional()
+  @IsNumber() @Min(0)
+  cost?: number;
+}
+
+export class CreateMachineEventDto {
+  @IsIn(MACHINE_EVENT_TYPES)
+  type: 'CREATED' | 'USAGE' | 'SERVICE_DONE' | 'STATUS_CHANGE' | 'BREAKDOWN' | 'WORK_ORDER' | 'NOTE';
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  amount?: number;
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  cost?: number;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+}
+
+// ── دستور کار تعمیرات (Work Order) ──
+export const WORK_ORDER_STATUSES = ['OPEN', 'IN_PROGRESS', 'BLOCKED', 'DONE', 'CANCELED'] as const;
+export const WORK_ORDER_PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const;
+export const WORK_ORDER_SOURCES = ['BREAKDOWN', 'PM_DUE', 'MANUAL', 'INSPECTION'] as const;
+
+export class CreateWorkOrderDto {
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  title: string;
+
+  @IsOptional()
+  @IsIn(WORK_ORDER_PRIORITIES)
+  priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+  @IsOptional()
+  @IsIn(WORK_ORDER_SOURCES)
+  sourceType?: 'BREAKDOWN' | 'PM_DUE' | 'MANUAL' | 'INSPECTION';
+
+  @IsOptional()
+  @IsString() @MaxLength(2000)
+  description?: string;
+
+  @IsOptional()
+  @IsUUID()
+  assigneeId?: string;
+
+  /** ISO-8601 مهلت انجام */
+  @IsOptional()
+  @IsString()
+  dueDate?: string;
+
+  @IsOptional()
+  @IsNumber() @Min(0)
+  downtimeMinutes?: number;
+}
+
+export class UpdateWorkOrderDto {
+  @IsOptional()
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  title?: string;
+
+  @IsOptional()
+  @IsIn(WORK_ORDER_STATUSES)
+  status?: 'OPEN' | 'IN_PROGRESS' | 'BLOCKED' | 'DONE' | 'CANCELED';
+
+  @IsOptional()
+  @IsIn(WORK_ORDER_PRIORITIES)
+  priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+  @IsOptional()
+  @IsString() @MaxLength(2000)
+  description?: string;
+
+  @IsOptional()
+  @IsUUID()
+  assigneeId?: string;
+
+  @IsOptional()
+  @IsString()
+  dueDate?: string;
+
+  /** هنگام بستن: زمان توقف دستگاه (دقیقه) */
+  @IsOptional()
+  @IsNumber() @Min(0)
+  downtimeMinutes?: number;
+
+  /** هنگام بستن: هزینهٔ نهایی (ریال) */
+  @IsOptional()
+  @IsNumber() @Min(0)
+  cost?: number;
+
+  @IsOptional()
+  @IsString() @MaxLength(2000)
+  closingNote?: string;
+}
+
+export class RecordMachineUsageDto {
+  @IsNumber() @Min(0.01)
+  addedHoursOrMeters: number;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+}
+
+// ── تحویل / پس‌گرفتن ابزار از پرسنل (Check-out / Check-in) ──
+export class AssignToolDto {
+  @IsUUID()
+  employeeId: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+}
+
+export class ReleaseToolDto {
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+}
+
+// ── نگهداری پیشگیرانهٔ ابزار (Preventive Maintenance) ──
+export const TOOL_MAINTENANCE_INTERVALS = ['USAGE', 'DAYS'] as const;
+
+export class CreateToolMaintenanceDto {
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  title: string;
+
+  @IsIn(MACHINE_SERVICE_INTERVALS)
+  intervalType: 'USAGE' | 'DAYS';
+
+  @IsNumber() @Min(0.01)
+  intervalAmount: number;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+}
+
+export class UpdateToolMaintenanceDto {
+  @IsOptional()
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  title?: string;
+
+  @IsOptional()
+  @IsIn(MACHINE_SERVICE_INTERVALS)
+  intervalType?: 'USAGE' | 'DAYS';
+
+  @IsOptional()
+  @IsNumber() @Min(0.01)
+  intervalAmount?: number;
+
+  @IsOptional()
+  @IsString() @MaxLength(1000)
+  note?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
 }
 
 // ───────────────────────── تخمین هوشمند، تطبیق پرتی و بهینه‌سازی متریال ─────────────────────────
@@ -765,6 +1535,10 @@ export class EstimatorPartItemDto {
   @IsOptional()
   @IsString()
   colorCode?: string;
+
+  @IsOptional()
+  @IsString()
+  coreMaterial?: string;
 
   @IsNumber()
   lengthMm: number;
@@ -812,6 +1586,11 @@ export class SmartMaterialEstimateDto {
   @IsOptional()
   @IsNumber()
   pvcPricePerMeter?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  clearanceMm?: number;
 
   @IsOptional()
   @IsString()
@@ -1054,6 +1833,27 @@ export class CreateDesignerOrderDto {
     count: number;
   }>;
 
+  /** لیست برش کامل قطعه‌به‌قطعه (نوار لبه، رگه، ضخامت، یراق، مسیر تولید) */
+  @IsOptional()
+  @IsArray()
+  parts?: Array<{
+    name: string;
+    unitName?: string;
+    lengthMm: number;
+    widthMm: number;
+    thicknessMm?: number;
+    quantity?: number;
+    materialType?: string;
+    grainDirection?: string;
+    edgeL1?: string;
+    edgeL2?: string;
+    edgeW1?: string;
+    edgeW2?: string;
+    notes?: string;
+    hardware?: Record<string, unknown>;
+    productionRoute?: string[];
+  }>;
+
   @IsOptional()
   @IsString()
   notes?: string;
@@ -1069,6 +1869,19 @@ export class CreateDesignerOrderDto {
   @IsOptional()
   @IsNumber()
   budgetTomans?: number;
+}
+
+export class PromoteDesignerOrderDto {
+  /** جنس پیش‌فرض قطعات (طراحی آنلاین جنس ندارد) */
+  @IsOptional()
+  @IsString()
+  materialType?: string;
+
+  /** ضخامت پیش‌فرض قطعات به میلی‌متر */
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  thicknessMm?: number;
 }
 
 export class FinishPackingDto {

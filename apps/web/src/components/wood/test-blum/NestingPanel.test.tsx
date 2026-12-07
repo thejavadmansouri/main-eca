@@ -1,5 +1,5 @@
 import * as React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { NestingPanel } from "./NestingPanel";
 
@@ -68,5 +68,36 @@ describe("NestingPanel Integrated Workflows", () => {
     // سوئیچ به حالت برش خطی ۱بعدی
     fireEvent.click(screen.getByRole("button", { name: /برش خطی ۱بعدی پروفیل/ }));
     expect(screen.getByText(/تنظیمات شاخه و اره فارسی‌بر/)).toBeTruthy();
+  });
+
+  it("loads current order pieces in the CNC workspace and surfaces unsupported geometry", () => {
+    const view = render(
+      <NestingPanel
+        parts={[
+          ...sampleParts,
+          {
+            id: "bad-dims",
+            name: "قطعه بدون ابعاد",
+            width: 0,
+            height: 0,
+            count: 1,
+            thickness: 16,
+            materialId: "white_16",
+            material: "ام‌دی‌اف سفید صابونی",
+          },
+        ]}
+        orderName="سفارش CNC جاری"
+        availableOffcuts={[]}
+      />,
+    );
+
+    const ui = within(view.container);
+    fireEvent.click(ui.getByRole("button", { name: /نستینگ اشکال CNC و ناحیه ممنوعه/ }));
+
+    expect(ui.getByText(/قطعات سفارش جاری/)).toBeTruthy();
+    expect(ui.getAllByText("دیواره کابینت").length).toBeGreaterThan(0);
+    expect(ui.queryByText(/درب قوسی نئوکلاسیک/)).toBeNull();
+    expect(ui.getByText(/هندسه پشتیبانی‌نشده/)).toBeTruthy();
+    expect(ui.getByText(/قطعه بدون ابعاد/)).toBeTruthy();
   });
 });

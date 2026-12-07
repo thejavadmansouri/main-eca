@@ -22,6 +22,31 @@ import { Card } from "@/components/ui/card";
 import { Cabinet3DExplodedViewer } from "../cabinet-3d-exploded-viewer";
 import type { RawPartItem } from "./edge-deduction";
 import { toFa } from "@/lib/format";
+import { snapshotFromImportedPart } from "@/lib/design-library/imported";
+
+function withParametricSnapshots(parts: RawPartItem[]): RawPartItem[] {
+  return parts.map((part) => {
+    const lengthMm = Number(part.length || part.height || 0);
+    const widthMm = Number(part.width || 0);
+    if (!(lengthMm > 0 && widthMm > 0)) return part;
+    const designSnapshot = snapshotFromImportedPart({
+      id: part.id,
+      name: part.name,
+      lengthMm,
+      widthMm,
+      thicknessMm: part.thickness,
+      material: part.material,
+      materialId: part.materialId,
+      isDoor: part.isDoor,
+      isCnc: part.isCnc,
+      edges: part.edges,
+      designSource: "PARAMETRIC",
+      allowOutlineFallback: true,
+      notes: part.notes,
+    });
+    return designSnapshot ? { ...part, designSnapshot } : part;
+  });
+}
 
 export type UnitType = "base_standard" | "base_drawers" | "wall_standard" | "tall_oven" | "door_only";
 
@@ -97,7 +122,7 @@ export function ParametricDesignBranch({ onNestingReady }: ParametricDesignBranc
         isCnc: doorStyle !== "flat",
         notes: `مدل درب: ${doorStyle} + جای کاسه لولا`,
       });
-      return parts;
+      return withParametricSnapshots(parts);
     }
 
     // ۱. دیواره‌های طرفین (۲ عدد)
@@ -249,7 +274,7 @@ export function ParametricDesignBranch({ onNestingReady }: ParametricDesignBranc
       });
     }
 
-    return parts;
+    return withParametricSnapshots(parts);
   }, [unitType, width, height, depth, thickness, plinthHeight, shelvesCount, doorStyle, bodyMaterial, doorMaterial]);
 
   const totalPieces = computedParts.reduce((sum, p) => sum + p.count, 0);

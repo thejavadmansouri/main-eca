@@ -74,6 +74,7 @@ import {
   createWoodProductionOrder,
   createCustomer,
   searchCustomers,
+  getCustomer,
   lookupCustomer,
   getWarehouses,
   checkFormulaStock,
@@ -152,6 +153,36 @@ export interface RoutingStationItem {
 }
 
 // فرمول‌های استاندارد تولید هر محصول بر اساس تجارب صنایع چوب
+
+// Query the whole customer directory, rather than filtering a local first page.
+function useWizardPeopleSearch(input: string, enabled: boolean) {
+  const query = faToEn(input.trim());
+  const [debounced, setDebounced] = React.useState(query);
+
+  React.useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setTimeout(() => setDebounced(query), 250);
+    return () => window.clearTimeout(timer);
+  }, [enabled, query]);
+
+  const needsInput = query.length < 2;
+  const waiting = query !== debounced;
+  const search = useQuery<Customer[]>({
+    queryKey: ["customers", "wood-order-search", debounced],
+    queryFn: () => searchCustomers(debounced, 25),
+    enabled: enabled && !needsInput && !waiting,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  return {
+    matches: needsInput || waiting || search.isError ? [] : search.data ?? [],
+    needsInput,
+    isSearching: !needsInput && (waiting || search.isFetching),
+    isError: !needsInput && !waiting && search.isError,
+    retry: search.refetch,
+  };
+}
 
 export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initialCustomer }: ModernOrderWizardProps) {
   const queryClient = useQueryClient();
@@ -753,12 +784,24 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
     toast.info("پیش‌نویس ذخیره‌شده حذف گردید.");
   };
 
-  // بارگذاری مشتریان سامانه
-  const { data: customers = [] } = useQuery<Customer[]>({
-    queryKey: ["customers"],
-    queryFn: () => searchCustomers("", 100),
-    enabled: open,
+  const customerSearch = useWizardPeopleSearch(customerSearchQuery, open && isCustomerDropdownOpen);
+  const referrerSearch = useWizardPeopleSearch(referrerSearchQuery, open && isReferrerDropdownOpen);
+  const filteredCustomers = customerSearch.matches;
+  const filteredReferrers = referrerSearch.matches;
+  const { data: selectedCustomer } = useQuery({
+    queryKey: ["customers", "wood-order-detail", selectedCustomerId],
+    queryFn: () => getCustomer(selectedCustomerId),
+    enabled: open && !!selectedCustomerId,
+    staleTime: 30_000,
   });
+  const { data: selectedReferrer } = useQuery({
+    queryKey: ["customers", "wood-order-detail", selectedReferrerId],
+    queryFn: () => getCustomer(selectedReferrerId),
+    enabled: open && !!selectedReferrerId,
+    staleTime: 30_000,
+  });
+  const selectedCustomerAddress = selectedCustomer?.address ||
+    (initialCustomer?.id === selectedCustomerId ? initialCustomer?.address : undefined);
 
   // بارگذاری پرسنل و کاربران سیستم برای انتصاب راننده و نصاب
   const { data: systemUsers = [] } = useQuery<SystemUser[]>({
@@ -825,55 +868,6 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
     }
   }
 
-  // کمکی‌های نرمال‌سازی برای فیلتر و جستجوی اشخاص
-  const normalizeForSearch = (str: string) => {
-    return str
-      .toLowerCase()
-      .replace(/[يى]/g, "ی")
-      .replace(/ك/g, "ک")
-      .replace(/[آأإٱ]/g, "ا")
-      .replace(/\s+/g, " ")
-      .trim();
-  };
-
-  const normalizeDigits = (str: string) => {
-    return str
-      .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
-      .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
-      .replace(/\D/g, "");
-  };
-
-  const filterPersonList = (list: Customer[], query: string) => {
-    if (!query.trim()) return list;
-    const qNorm = normalizeForSearch(query);
-    const qDigits = normalizeDigits(query);
-
-    return list.filter((c) => {
-      const full = normalizeForSearch(c.fullName || `${c.firstName || ""} ${c.lastName || ""}`);
-      const nat = (c.nationalId || "").toLowerCase();
-      const phones = (c.phones || []).map((p) => p.phone);
-
-      const matchName = full.includes(qNorm);
-      const matchPhone = phones.some((p) => {
-        const pDigits = normalizeDigits(p);
-        return p.includes(query) || (qDigits ? pDigits.includes(qDigits) : false);
-      });
-      const matchNat = nat.includes(query) || (qDigits ? nat.includes(qDigits) : false);
-
-      return matchName || matchPhone || matchNat;
-    });
-  };
-
-  // فیلتر مشتریان بر اساس متن جستجو
-  const filteredCustomers = React.useMemo(() => {
-    return filterPersonList(customers, customerSearchQuery);
-  }, [customers, customerSearchQuery]);
-
-  // فیلتر همکاران معرف بر اساس متن جستجو
-  const filteredReferrers = React.useMemo(() => {
-    return filterPersonList(customers, referrerSearchQuery);
-  }, [customers, referrerSearchQuery]);
-
   // استعلام زنده برای شماره و نام مشتری نهایی
   React.useEffect(() => {
     const hasPhone = Boolean(customerPhone.trim());
@@ -935,6 +929,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
     const full = cust.fullName || `${cust.firstName || ""} ${cust.lastName || ""}`;
     const ph = (cust.phones?.find(p => p.isPrimary) ?? cust.phones?.[0])?.phone || "";
     setAdditionalPhones((cust.phones || []).filter(p => p.phone !== ph).map(p => p.phone));
+    queryClient.setQueryData(["customers", "wood-order-detail", cust.id], cust);
     setSelectedCustomerId(cust.id);
     setCustomerName(full.trim());
     setCustomerPhone(ph);
@@ -951,6 +946,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
   function handleSelectReferrer(ref: Customer) {
     const full = ref.fullName || `${ref.firstName || ""} ${ref.lastName || ""}`;
     const ph = ref.phones?.[0]?.phone || "";
+    queryClient.setQueryData(["customers", "wood-order-detail", ref.id], ref);
     setSelectedReferrerId(ref.id);
     setReferrerName(full.trim());
     setReferrerPhone(ph);
@@ -967,6 +963,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
       queryClient.invalidateQueries({ queryKey: ["customers"] });
       queryClient.invalidateQueries({ queryKey: ["workshop-pending-orders"] });
       queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
+      queryClient.setQueryData(["customers", "wood-order-detail", newCust.id], newCust);
       setSelectedCustomerId(newCust.id);
       setCustomerPhoneConflict(null);
       setCustomerSimilarNames([]);
@@ -1023,6 +1020,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
     mutationFn: (body: any) => createCustomer(body),
     onSuccess: (newRef: Customer) => {
       queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.setQueryData(["customers", "wood-order-detail", newRef.id], newRef);
       setSelectedReferrerId(newRef.id);
       setReferrerPhoneConflict(null);
       setReferrerSimilarNames([]);
@@ -1340,6 +1338,15 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
       edgeW2: p.edges?.right ? `PVC ${p.edgeThicknessBySide?.right ?? p.edgeThickness ?? 2}mm` : undefined,
       isDoor: p.isDoor,
       isCnc: p.isCnc,
+      // شناسنامهٔ قطعهٔ واردشده (DXF/پارامتریک/اکسل) باید بدون بازسازی به ردیف برش برسد.
+      design: p.design,
+      designPartKey: p.designPartKey ?? p.designSnapshot?.partKey,
+      designInstanceId: p.designInstanceId ?? p.designSnapshot?.designInstanceId ?? undefined,
+      designWorkFace: p.designSnapshot?.workFace,
+      designOps: p.designSnapshot?.cncOps,
+      designRoute: p.designSnapshot?.route,
+      designStatus: p.designSnapshot?.readiness?.production,
+      designSnapshot: p.designSnapshot ?? undefined,
     }));
     if (!validateCuttingRows(mappedUnits, true)) return false;
     setTestBlumParts(parts);
@@ -1559,13 +1566,16 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
       customRoute: activeRouteCodes,
       cuttingRows: hasConfirmedDimensions ? productionParts.map(p => {
         const designPart = p.design?.parts.find((item) => item.key === p.designPartKey);
+        // snapshot ذخیره‌شدهٔ قطعهٔ واردشده بر بازسازی از build کتابخانه اولویت دارد.
+        const designSnapshot = p.designSnapshot
+          ?? (p.design && designPart ? partSnapshot(p.design, designPart, p.designInstanceId) : undefined);
         return {
           partName: p.name, lengthMm: p.lengthMm, widthMm: p.widthMm, thicknessMm: p.thicknessMm,
           quantity: p.count, materialType: p.material || (p.partType === "DOOR" ? doorMaterial : bodyMaterial),
           grainDirection: p.grain === "VERTICAL" ? "LENGTHWISE" : p.grain === "HORIZONTAL" ? "WIDTHWISE" : "NONE",
           edgeL1: p.edgeL1, edgeL2: p.edgeL2, edgeW1: p.edgeW1, edgeW2: p.edgeW2,
           notes: p.notes,
-          designSnapshot: p.design && designPart ? partSnapshot(p.design, designPart, p.designInstanceId) : undefined,
+          designSnapshot,
         };
       }) : undefined,
       estimatedMinutes: totalProductionMinutes,
@@ -1924,7 +1934,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                           size="sm"
                           onClick={() => {
                             setDossierCustomerId(selectedReferrerId);
-                            setDossierCustomer(customers.find((c) => c.id === selectedReferrerId) || null);
+                            setDossierCustomer(selectedReferrer ?? null);
                             setIsDossierOpen(true);
                           }}
                           className="text-xs font-bold h-7 gap-1.5 text-amber-700 border-amber-600/30 hover:bg-amber-600/10"
@@ -1988,9 +1998,23 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                             بستن ✕
                           </Button>
                         </div>
-                        {filteredReferrers.length === 0 ? (
-                          <div className="p-4 text-center text-xs text-muted-foreground">
-                            همکاری با این مشخصات یافت نشد. می‌توانید با پرکردن فرم زیر شخص را مستقیماً ثبت کنید.
+                        {referrerSearch.needsInput ? (
+                          <p role="status" className="p-4 text-xs text-muted-foreground">برای جست‌وجو دست‌کم دو حرف از نام یا دو رقم از شماره را وارد کنید.</p>
+                        ) : referrerSearch.isSearching ? (
+                          <p role="status" className="p-4 text-xs text-muted-foreground">در حال جست‌وجو در پرونده‌ها…</p>
+                        ) : referrerSearch.isError ? (
+                          <div role="alert" className="space-y-2 p-4 text-xs">
+                            <p>جست‌وجو انجام نشد. هنوز مشخص نیست پرونده‌ای وجود دارد یا نه.</p>
+                            <Button type="button" variant="outline" size="sm" onClick={() => void referrerSearch.retry()}>تلاش دوباره</Button>
+                          </div>
+                        ) : filteredReferrers.length === 0 ? (
+                          <div className="space-y-2 p-4 text-center text-xs text-muted-foreground">
+                            <p>پرونده‌ای با این مشخصات یافت نشد.</p>
+                            <Button type="button" variant="outline" size="sm" onClick={() => {
+                              setSelectedReferrerId("");
+                              setIsReferrerDropdownOpen(false);
+                              requestAnimationFrame(() => document.getElementById("order-referrer-name")?.focus());
+                            }}>ثبت همکار معرف جدید در همین سفارش</Button>
                           </div>
                         ) : (
                           filteredReferrers.map((ref) => {
@@ -2064,6 +2088,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                             نام و نام خانوادگی همکار معرف *
                           </label>
                           <Input
+                            id="order-referrer-name"
                             placeholder="علی رضایی"
                             value={referrerName}
                             onChange={(e) => setReferrerName(e.target.value)}
@@ -2170,7 +2195,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                         size="sm"
                         onClick={() => {
                           setDossierCustomerId(selectedCustomerId);
-                          setDossierCustomer(customers.find((c) => c.id === selectedCustomerId) || null);
+                          setDossierCustomer(selectedCustomer ?? null);
                           setIsDossierOpen(true);
                         }}
                         className="text-xs font-bold h-7 gap-1.5 text-primary border-primary/30 hover:bg-primary/10"
@@ -2235,9 +2260,23 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                           بستن ✕
                         </Button>
                       </div>
-                      {filteredCustomers.length === 0 ? (
-                        <div className="p-4 text-center text-xs text-muted-foreground">
-                          پرونده‌ای با این مشخصات یافت نشد. می‌توانید با پرکردن فرم زیر شخص را مستقیماً ثبت کنید.
+                      {customerSearch.needsInput ? (
+                        <p role="status" className="p-4 text-xs text-muted-foreground">برای جست‌وجو دست‌کم دو حرف از نام یا دو رقم از شماره را وارد کنید.</p>
+                      ) : customerSearch.isSearching ? (
+                        <p role="status" className="p-4 text-xs text-muted-foreground">در حال جست‌وجو در پرونده‌ها…</p>
+                      ) : customerSearch.isError ? (
+                        <div role="alert" className="space-y-2 p-4 text-xs">
+                          <p>جست‌وجو انجام نشد. هنوز مشخص نیست پرونده‌ای وجود دارد یا نه.</p>
+                          <Button type="button" variant="outline" size="sm" onClick={() => void customerSearch.retry()}>تلاش دوباره</Button>
+                        </div>
+                      ) : filteredCustomers.length === 0 ? (
+                        <div className="space-y-2 p-4 text-center text-xs text-muted-foreground">
+                          <p>پرونده‌ای با این مشخصات یافت نشد.</p>
+                          <Button type="button" variant="outline" size="sm" onClick={() => {
+                            setSelectedCustomerId("");
+                            setIsCustomerDropdownOpen(false);
+                            requestAnimationFrame(() => document.getElementById("order-customer-name")?.focus());
+                          }}>ثبت مشتری جدید در همین سفارش</Button>
                         </div>
                       ) : (
                         filteredCustomers.map((c) => {
@@ -2319,7 +2358,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                           <Badge className="bg-emerald-600 text-white text-[10px] px-2 py-0.2">احراز هویت شده</Badge>
                         </div>
                         <div className="text-[11px] text-muted-foreground mt-0.5 font-mono">
-                          تلفن: {customerPhone || "—"} | آدرس پرونده: {customers.find((item) => item.id === selectedCustomerId)?.address || "ثبت نشده"}
+                          تلفن: {customerPhone || "—"} | آدرس پرونده: {selectedCustomerAddress || "ثبت نشده"}
                           {addPhoneButton}{extraPhoneFields}
                         </div>
                       </div>
@@ -2333,6 +2372,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                           نام و نام خانوادگی مشتری نهایی *
                         </label>
                         <Input
+                          id="order-customer-name"
                           aria-label="نام و نام خانوادگی مشتری نهایی"
                           value={customerName}
                           onChange={(e) => setCustomerName(e.target.value)}
@@ -2550,7 +2590,7 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                   <summary className="cursor-pointer text-sm font-bold">نشانی محل اجرا یا بازدید و هماهنگی تحویل</summary>
                   <p className="text-xs text-muted-foreground">این اطلاعات برای همین پروژه است. نامشخص‌بودن نشانی مانع ثبت اولیه نمی‌شود.</p>
                   <div className="flex flex-wrap gap-2">
-                    {selectedCustomerId && customers.find((item) => item.id === selectedCustomerId)?.address && <Button type="button" variant="outline" size="sm" onClick={() => setProjectAddress(customers.find((item) => item.id === selectedCustomerId)?.address || "")}>استفاده از نشانی مشتری نهایی</Button>}
+                    {selectedCustomerId && selectedCustomerAddress && <Button type="button" variant="outline" size="sm" onClick={() => setProjectAddress(selectedCustomerAddress || "")}>استفاده از نشانی مشتری نهایی</Button>}
                     <Button type="button" variant="outline" size="sm" onClick={() => setProjectSite((previous) => ({ ...previous, contactName: customerName, contactPhone: customerPhone }))}>هماهنگ‌کننده همان مشتری نهایی است</Button>
                   </div>
                   <div>
@@ -2752,8 +2792,8 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                         title="مواد اولیه و ضرایب مصرف در فرمول ناقص است"
                         reason="این فرمول ماده اولیه متصل ندارد. جهت مقایسه خودکار نیاز با موجودی انبار در همین گام، اقلام فرمول را تکمیل فرمایید."
                         action={{
-                          label: "تکمیل اقلام فرمول ساخت",
-                          href: "/admin/manufacturing?tab=boms",
+                          label: "تکمیل اقلام همین فرمول",
+                          href: `/admin/manufacturing?tab=boms&editMaterials=${encodeURIComponent(bomId)}`,
                         }}
                         userRole={userRole}
                         allowedRoles={["ADMIN", "MANAGER"]}
@@ -3387,10 +3427,10 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                             <ContextualNotice
                               variant="info"
                               title="متریال به کارگاه رسیده است؟"
-                              reason="اگر بار ورق یا یراق‌آلات فیزیکاً به کارگاه رسیده ولی هنوز در سیستم ثبت نشده است، رسید ورود متریال را ثبت کنید."
+                              reason="فقط برای بار رسیده که ورودش قبلاً ثبت نشده، از عملیات انبار استفاده کنید. فاکتور خرید تأییدشده خودش ورود را ثبت می‌کند؛ دوباره موجودی اضافه نکنید."
                               action={{
-                                label: "ثبت برگه ورود چوب و ورق",
-                                href: "/admin/wood-industry?tab=sheets",
+                                label: "ثبت ورود واقعی بار بدون فاکتور",
+                                href: "/admin/inventory?tab=operations",
                               }}
                               userRole={userRole}
                               allowedRoles={["ADMIN", "MANAGER", "STAFF"]}
@@ -3410,6 +3450,10 @@ export function ModernOrderWizard({ open, onClose, onSuccess, sourceLead, initia
                               unauthorizedNotice="برای ثبت سفارش خرید، واحد تدارکات باید اقدام نماید."
                             />
                           </div>
+                          <Button type="button" variant="outline" size="sm" disabled={stockPreview.isFetching}
+                            onClick={() => void stockPreview.refetch()}>
+                            {stockPreview.isFetching ? "در حال استعلام…" : "بررسی مجدد موجودی پس از ثبت ورود"}
+                          </Button>
                         </div>
                       ) : (
                         <ContextualNotice

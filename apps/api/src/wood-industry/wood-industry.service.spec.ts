@@ -2,6 +2,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { WoodIndustryService } from './wood-industry.service';
 import { PostingService } from '../vouchers/posting.service';
+import { EventsGateway } from '../realtime/events.gateway';
+import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 
 describe('WoodIndustryService', () => {
   let service: WoodIndustryService;
@@ -85,6 +87,8 @@ describe('WoodIndustryService', () => {
         WoodIndustryService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: PostingService, useValue: { post: jest.fn() } },
+        { provide: EventsGateway, useValue: { broadcast: jest.fn() } },
+        { provide: InventoryOperationService, useValue: { execute: jest.fn() } },
       ],
     }).compile();
 
@@ -351,5 +355,93 @@ describe('WoodIndustryService', () => {
     expect(matrix[0].totalParts).toBe(1);
     expect(matrix[0].cutCount).toBe(1);
     expect(matrix[0].edgeCount).toBe(1);
+  });
+
+  it('preserves COMPLETED production status on partial installation when finished receipt exists', async () => {
+    const prodUpdate = jest.fn().mockResolvedValue({});
+    const instFindUnique = jest.fn().mockResolvedValue({
+      id: 'inst-k1',
+      orderNumber: 'INST-K1',
+      driverName: 'راننده',
+      installerLead: 'نصاب',
+      productionOrderId: 'mo-k1',
+      productionOrder: {
+        id: 'mo-k1',
+        status: 'COMPLETED',
+        currentStage: 'READY_FOR_DELIVERY',
+        finishedReceipt: { id: 'inv-log-k1' },
+      },
+    });
+    (mockPrisma.installationOrder as any).findUnique = instFindUnique;
+    const tx = {
+      installationOrder: { update: jest.fn().mockResolvedValue({ id: 'inst-k1', status: 'PARTIALLY_DELIVERED' }) },
+      productionOrder: { update: prodUpdate },
+      productionScanLog: { create: jest.fn().mockResolvedValue({}) },
+      productionStageUpdate: { create: jest.fn().mockResolvedValue({}) },
+    };
+    (mockPrisma as any).$transaction = jest.fn((cb: any) => cb(tx));
+
+    await service.updateInstallationStatus('inst-k1', {
+      status: 'PARTIALLY_DELIVERED',
+      items: [{ partName: 'درب', quantity: 1, status: 'SHORTAGE' }],
+    } as any);
+
+    expect(prodUpdate).not.toHaveBeenCalled();
+  });
+
+  it('accumulates actualMinutes when advancing stage from currentStationStartedAt', async () => {
+    const started = new Date(Date.now() - 30 * 60_000);
+    mockPrisma.productionOrder.findUnique.mockResolvedValueOnce({
+      ...mockProdOrder,
+      status: 'IN_PROGRESS',
+      progressPercent: 15,
+      actualMinutes: 10,
+      currentStationStartedAt: started,
+    } as any);
+    const prodUpdate = jest.fn().mockImplementation((args) => Promise.resolve({ id: 'mo-1', ...args.data }));
+    (mockPrisma.productionOrder as any).update = prodUpdate;
+    (mockPrisma as any).$transaction = jest.fn().mockResolvedValue({});
+
+    await service.advanceOrderStage('mo-1', { stage: 'CNC', operatorName: 'اپراتور' } as any);
+
+    expect(prodUpdate).toHaveBeenCalled();
+    const updatedData = prodUpdate.mock.calls[0][0].data;
+    expect(updatedData.actualMinutes).toBeGreaterThanOrEqual(39.9);
+    expect(updatedData.currentStationStartedAt).toBeInstanceOf(Date);
+  });
+
+  it('supports pieceIndex and requestId idempotency in reprintPartBarcode', async () => {
+    const printCreate = jest.fn().mockResolvedValue({ id: 'log-1' });
+    (mockPrisma as any).partBarcodePrintLog = {
+      findUnique: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 'log-1',
+        barcode: 'CUT-00001-3',
+        pieceIndex: 3,
+        reason: 'DAMAGED_LABEL',
+      }),
+      create: printCreate,
+    };
+    mockPrisma.cuttingListItem.findUnique.mockResolvedValue({
+      ...mockCuttingPart,
+      quantity: 4,
+      printCount: 1,
+    });
+
+    const first = await service.reprintPartBarcode('cut-1', {
+      pieceIndex: 3,
+      requestId: 'req-uuid-1',
+      reason: 'DAMAGED_LABEL',
+    });
+    expect(first.printData.barcode).toBe('CUT-00001-3');
+    expect(first.printData.pieceIndex).toBe(3);
+    expect(printCreate).toHaveBeenCalledTimes(1);
+
+    const duplicate = await service.reprintPartBarcode('cut-1', {
+      pieceIndex: 3,
+      requestId: 'req-uuid-1',
+      reason: 'DAMAGED_LABEL',
+    });
+    expect((duplicate as any).idempotent).toBe(true);
+    expect(printCreate).toHaveBeenCalledTimes(1);
   });
 });

@@ -39,6 +39,12 @@ object Routes {
     const val SETTINGS = "settings"
     const val LINK_BARCODE = "link_barcode"
 
+    // ابزار و دستگاه‌های کارگاه — کنتور کارکرد، تیزکاری و اسکن برچسب QR ابزار.
+    const val TOOLS = "tools"
+
+    // دستگاه‌ها و سرویس دوره‌ای — روغن‌کاری، بازدید، چک‌لیست سرویس و اسکن برچسب دستگاه.
+    const val MACHINES = "machines"
+
     // پیش‌فاکتور سفید — برگه‌ی قیمتِ متنی که کارگر/فروشنده از گوشی می‌سازد و
     // قیمت‌گذاری‌اش با مدیر است. به شیفت گره نمی‌خورد.
     const val BLANK_QUOTE = "blank_quote"

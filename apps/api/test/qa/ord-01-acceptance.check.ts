@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaClient, Prisma } from '@prisma/client';
 import { BadRequestException } from '@nestjs/common';
 import { WoodIndustryService } from '../../src/wood-industry/wood-industry.service';
+import { InventoryOperationService } from '../../src/inventory-operation/inventory-operation.service';
 import { CustomersService } from '../../src/sales/customers.service';
 import { LedgerService } from '../../src/sales/ledger.service';
 import { CustomerCategoriesService } from '../../src/sales/customer-categories.service';
@@ -17,7 +18,9 @@ async function runOrd01Acceptance() {
   const ledgerService = new LedgerService(prisma as any);
   const categoriesService = new CustomerCategoriesService(prisma as any);
   const customersService = new CustomersService(prisma as any, ledgerService, categoriesService);
-  const woodService = new WoodIndustryService(prisma as any, { post: async () => ({ id: "check", number: 0 }) } as any);
+  const fakeEvents = { broadcast: () => undefined } as any;
+  const stockService = new InventoryOperationService(prisma as any, fakeEvents);
+  const woodService = new WoodIndustryService(prisma as any, { post: async () => ({ id: "check", number: 0 }) } as any, fakeEvents, stockService);
 
   const runTag = `qa_${Date.now().toString().slice(-6)}`;
   const cleanCustomerIds: string[] = [];

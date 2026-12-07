@@ -1,5 +1,4 @@
 import {
-  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsEnum,
@@ -90,7 +89,6 @@ export class CreateCustomerDto {
 
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(10)
   @ValidateNested({ each: true })
   @Type(() => CustomerPhoneDto)
   phones?: CustomerPhoneDto[];

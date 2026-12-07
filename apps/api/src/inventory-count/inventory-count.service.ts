@@ -20,6 +20,94 @@ export class InventoryCountService {
     });
   }
 
+  /**
+   * انبارگردانی چرخشی — به‌جای شمارش کامل انبار، N قفسه برای شمارشِ امروز
+   * انتخاب می‌کند: اول قفسه‌هایی که دیرتر شمرده شده‌اند، بعد تصادفی.
+   * یک نشست با N کارتِ شمارشِ OPEN می‌سازد و همین‌جا آمادهٔ شمارش است.
+   */
+  async startCycle(dto: { warehouseId?: string; count?: number; excludeDays?: number }) {
+    const count = Math.min(50, Math.max(1, dto.count ?? 10));
+    const excludeDays = Math.max(1, dto.excludeDays ?? 14);
+    const excludeBefore = new Date(Date.now() - excludeDays * 86_400_000);
+
+    // برگ‌ها (قفسه‌هایی که زیرمجموعه ندارند) در محدودهٔ انبار
+    const leafs = await this.prisma.location.findMany({
+      where: {
+        isActive: true,
+        deletedAt: null,
+        warehouseId: dto.warehouseId || undefined,
+        children: { none: {} },
+      },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        barcode: true,
+        inventories: { select: { quantity: true } },
+      },
+      take: 2000,
+    });
+
+    if (leafs.length === 0) {
+      throw new NotFoundException('قفسه‌ای برای شمارش چرخشی پیدا نشد.');
+    }
+
+    // آخرین شمارش هر قفسه
+    const lastCounts = await this.prisma.inventoryCount.groupBy({
+      by: ['locationId'],
+      where: { locationId: { in: leafs.map((l) => l.id) } },
+      _max: { createdAt: true },
+    });
+    const lastCountMap = new Map(
+      lastCounts.map((g) => [g.locationId, g._max.createdAt?.getTime() ?? 0]),
+    );
+
+    // ① قفسه‌هایی که در excludeDays گذشته شمرده نشده‌اند (اولویت)، مرتب بر قدیمی‌ترین شمارش
+    // ② اگر کم بود، قفسه‌های با موجودی که اصلاً شمرده نشده‌اند
+    const candidates = leafs
+      .map((l) => ({
+        ...l,
+        lastCounted: lastCountMap.get(l.id) ?? 0,
+        stock: l.inventories.reduce((s, i) => s + i.quantity, 0),
+      }))
+      .sort((a, b) => {
+        const aFresh = a.lastCounted >= excludeBefore.getTime();
+        const bFresh = b.lastCounted >= excludeBefore.getTime();
+        if (aFresh !== bFresh) return aFresh ? 1 : -1; // تازه‌شمرده‌ها به ته
+        if (a.lastCounted !== b.lastCounted) return a.lastCounted - b.lastCounted; // قدیمی‌ترین شمارش اول
+        return b.stock - a.stock; // بعد قفسه‌های پرتر
+      });
+
+    const picked = candidates.slice(0, count);
+
+    const session = await this.prisma.inventorySession.create({
+      data: {
+        warehouseId: dto.warehouseId || null,
+        status: 'OPEN',
+        counts: {
+          create: picked.map((loc) => ({
+            locationId: loc.id,
+            status: 'OPEN',
+          })),
+        },
+      },
+      include: { counts: { include: { location: { select: { id: true, code: true, name: true, barcode: true } } } } },
+    });
+
+    return {
+      sessionId: session.id,
+      pickedCount: picked.length,
+      candidatePool: candidates.length,
+      locations: picked.map((l) => ({
+        id: l.id,
+        code: l.code,
+        name: l.name,
+        barcode: l.barcode,
+        lastCountedAt: l.lastCounted ? new Date(l.lastCounted).toISOString() : null,
+      })),
+    };
+  }
+
   async create(dto: CreateInventoryCountDto) {
     return this.prisma.inventoryCount.create({
       data: {

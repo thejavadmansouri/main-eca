@@ -75,6 +75,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { DashboardOnboardingBanner } from "./onboarding/_components/dashboard-onboarding-banner";
+import { LiveOpsCard } from "./_components/live-ops-card";
 
 export type WidgetSize = "compact" | "wide" | "full";
 
@@ -609,6 +611,10 @@ export default function AdminHome() {
           </div>
         )}
       </header>
+
+      {isManager && <LiveOpsCard />}
+
+      {isManager && <DashboardOnboardingBanner />}
 
       {/* ══════════════════════════════════════════════════════════════════════════
           ۱. پیشخوان تخصصی مدیر ارشد (Executive Cockpit) — قابل شخصی‌سازی کامل

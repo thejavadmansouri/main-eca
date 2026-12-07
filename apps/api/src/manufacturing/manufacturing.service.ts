@@ -318,12 +318,37 @@ export class ManufacturingService {
     }
     if (order.status !== 'PLANNED') throw new BadRequestException('شروع تولید فقط برای سفارش برنامه‌ریزی‌شده مجاز است.');
     const result = await this.prisma.$transaction(async tx => {
+      // فقط بازرسی موجودی؛ کمبود مانع شروع نیست و رزرو/حواله خودکار ساخته نمی‌شود.
       const stock = await this.workshop.reserveForStart(tx, order);
-      if (stock.feasibilityStatus !== 'READY_FOR_PRODUCTION') return null;
-      return tx.productionOrder.update({ where: { id, status: 'PLANNED' }, data: { status: 'IN_PROGRESS', startDate: new Date() } });
+      if (stock.feasibilityStatus === 'PENDING_SPECIFICATIONS') return { blocked: stock };
+      const updated = await tx.productionOrder.update({
+        where: { id, status: 'PLANNED' },
+        data: { status: 'IN_PROGRESS', startDate: new Date() },
+      });
+      const shortages = ((stock as any).materials ?? [])
+        .filter((row: any) => (row.shortageQty ?? 0) > 0)
+        .map((row: any) => ({
+          productId: row.productId,
+          materialName: row.materialName,
+          unit: row.unit,
+          requiredQty: row.requiredQty,
+          stockQty: row.stockQty,
+          shortageQty: row.shortageQty,
+        }));
+      return {
+        order: updated,
+        shortageReport: {
+          hasShortage: !!stock.hasShortage || shortages.length > 0,
+          feasibilityStatus: stock.feasibilityStatus,
+          warehouseId: (stock as any).warehouseId ?? null,
+          materials: shortages,
+        },
+      };
     });
-    if (!result) throw new BadRequestException('مواد یا انبار مبدأ آماده نیست. فهرست کسری سفارش را بررسی کنید.');
-    return result;
+    if ('blocked' in result) {
+      throw new BadRequestException('فرمول مواد یا انبار مبدأ سفارش کامل نیست. فهرست کسری سفارش را بررسی کنید.');
+    }
+    return { ...result.order, shortageReport: result.shortageReport };
   }
 
   async issueMaterials(id: string, dto: IssueMaterialsDto) {

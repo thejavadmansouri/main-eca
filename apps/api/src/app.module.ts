@@ -41,6 +41,9 @@ import { PurchasesModule } from './purchases/purchases.module';
 import { WorkTasksModule } from './work-tasks/work-tasks.module';
 import { ReportsModule } from './reports/reports.module';
 import { BackupsModule } from './backups/backups.module';
+import { DashboardModule } from './dashboard/dashboard.module';
+import { ExportModule } from './export/export.module';
+import { InventoryLotsModule } from './inventory-lots/inventory-lots.module';
 
 import { ShopModule } from './shop/shop.module';
 import { StorefrontModule } from './storefront/storefront.module';
@@ -100,6 +103,9 @@ const WAREHOUSE_ONLY = [
   ImportsModule,
   CategoriesModule,
   SuppliersModule,
+  DashboardModule,
+  ExportModule,
+  InventoryLotsModule,
   LabelsModule,
   PrintJobsModule,
   PendingOperationsModule,

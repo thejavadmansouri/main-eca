@@ -845,6 +845,7 @@ export function createLocation(dto: T.CreateLocationDto): Promise<T.Location> {
 }
 
 // GET /warehouses
+// GET /warehouses
 export function getWarehouses(): Promise<T.Warehouse[]> {
   return apiFetch<T.Warehouse[]>("/warehouses");
 }
@@ -920,6 +921,20 @@ export function bulkDeleteLocations(
   return apiFetch<T.BulkDeleteLocationsResult>("/locations/bulk-delete", {
     method: "POST",
     body: { ids, ...(stockOpts ?? {}) },
+  });
+}
+
+// ───────────────────────── دسترسی چندانباره (Warehouse Access) ─────────────────────────
+// GET /warehouses/access — کاربران با انبارهای متصل‌شان (مدیریت دسترسی)
+export function getWarehouseAccess(all?: boolean): Promise<T.WarehouseAccessRow[]> {
+  return apiFetch<T.WarehouseAccessRow[]>(`/warehouses/access${all ? "?all=true" : ""}`);
+}
+
+// PUT /warehouses/access/:userId — جایگزینی انبارهای مجاز کاربر
+export function setWarehouseAccess(userId: string, warehouseIds: string[]): Promise<unknown> {
+  return apiFetch<unknown>(`/warehouses/access/${encodeURIComponent(userId)}`, {
+    method: "PUT",
+    body: { warehouseIds },
   });
 }
 
@@ -1180,6 +1195,11 @@ export function applyInventoryCount(id: string): Promise<unknown> {
 // طبق بخش ۶.۱۰ — GET /users
 export function getUsers(): Promise<T.User[]> {
   return apiFetch<T.User[]>("/users");
+}
+
+/** گزینه‌های سبکِ پرسنل فعال برای انتخاب گیرنده — مجاز برای مدیر و سرپرست. */
+export function getStaffOptions(): Promise<T.StaffOption[]> {
+  return apiFetch<T.StaffOption[]>("/users/options");
 }
 
 // طبق بخش ۶.۱۰ — POST /users
@@ -2703,6 +2723,89 @@ export function cancelPurchase(
     method: "POST",
     body: { reason },
   });
+}
+
+export interface PurchasedSheetDeliveryLineResult {
+  purchaseLineId: string;
+  productId: string;
+  quantity: number;
+  locationId: string;
+  workshopLocationId: string;
+  moved: boolean;
+  deliveredQuantity: number;
+  remainingQuantity: number;
+}
+
+export interface PurchasedSheetDeliveryRequestLine {
+  purchaseLineId: string;
+  productId: string;
+  quantity: number;
+}
+
+export interface PurchasedSheetDeliveryResult {
+  id: string;
+  purchaseId: string;
+  purchaseNumber?: number;
+  deliveryRef: string;
+  replayed: boolean;
+  workshopLocationId?: string;
+  lines?: PurchasedSheetDeliveryLineResult[];
+  request?: {
+    deliveryRef: string;
+    note: string | null;
+    lines: PurchasedSheetDeliveryRequestLine[];
+  };
+  reconciledOrderIds?: string[];
+  reconciledOrderCodes?: string[];
+  note?: string;
+}
+
+export interface PurchasedSheetDeliverySummaryLine {
+  purchaseLineId: string;
+  productId: string;
+  productName: string;
+  sku: string | null;
+  unit: string | null;
+  locationId: string;
+  locationName: string;
+  purchasedQuantity: number;
+  deliveredQuantity: number;
+  remainingQuantity: number;
+  alreadyInWorkshop: boolean;
+}
+
+export interface PurchasedSheetDeliverySummary {
+  purchaseId: string;
+  purchaseNumber?: number;
+  status: string;
+  workshopLocationId: string;
+  lines: PurchasedSheetDeliverySummaryLine[];
+}
+
+export function deliverPurchasedSheetsToWorkshop(
+  purchaseId: string,
+  body: {
+    deliveryRef: string;
+    note?: string;
+    lines: Array<{
+      purchaseLineId?: string;
+      productId?: string;
+      quantity: number;
+    }>;
+  },
+): Promise<PurchasedSheetDeliveryResult> {
+  return apiFetch<PurchasedSheetDeliveryResult>(
+    `/wood-industry/purchases/${encodeURIComponent(purchaseId)}/sheet-deliveries`,
+    { method: "POST", body },
+  );
+}
+
+export function getPurchasedSheetDeliverySummary(
+  purchaseId: string,
+): Promise<PurchasedSheetDeliverySummary> {
+  return apiFetch<PurchasedSheetDeliverySummary>(
+    `/wood-industry/purchases/${encodeURIComponent(purchaseId)}/sheet-deliveries`,
+  );
 }
 
 // =====================================================
@@ -4711,6 +4814,13 @@ export function reconcileWoodShortages(orderId: string) {
   return apiFetch<T.MaterialsFeasibilityResult>('/wood-industry/orders/' + encodeURIComponent(orderId) + '/reconcile-shortages', { method: 'POST' });
 }
 
+export function reconcileAllWoodShortages() {
+  return apiFetch<{ checked: number; reconciled: number; skipped: number }>(
+    "/wood-industry/shortages/reconcile-all",
+    { method: "POST" },
+  );
+}
+
 export function checkOrderMaterialsFeasibility(
   orderId: string,
 ): Promise<T.MaterialsFeasibilityResult> {
@@ -4749,10 +4859,15 @@ export function verifyInboundReceipt(
 }
 
 // ───────────────────────── پرتی‌های مفید (Offcuts) ─────────────────────────
-export function getOffcuts(params?: { materialType?: string; status?: string }): Promise<T.WoodOffcutRow[]> {
+export function getOffcuts(params?: {
+  materialType?: string;
+  status?: string;
+  barcode?: string;
+}): Promise<T.WoodOffcutRow[]> {
   const query = new URLSearchParams();
   if (params?.materialType) query.set('materialType', params.materialType);
   if (params?.status) query.set('status', params.status);
+  if (params?.barcode) query.set('barcode', params.barcode);
   const qs = query.toString() ? `?${query.toString()}` : '';
   return apiFetch<T.WoodOffcutRow[]>(`/wood-industry/offcuts${qs}`);
 }
@@ -4769,6 +4884,39 @@ export function consumeOffcut(id: string, body: T.ConsumeOffcutDto): Promise<T.W
     method: 'POST',
     body,
   });
+}
+
+export function claimOffcut(
+  id: string,
+  body: {
+    barcode: string;
+    consumedInOrderId: string;
+    requestId?: string;
+    notes?: string;
+  },
+): Promise<T.WoodOffcutRow> {
+  return apiFetch<T.WoodOffcutRow>(
+    `/wood-industry/offcuts/${encodeURIComponent(id)}/claim`,
+    {
+      method: "POST",
+      body,
+    },
+  );
+}
+
+export function getOffcutSuggestions(
+  orderId: string,
+  params?: { clearanceMm?: number; maxSuggestions?: number },
+): Promise<T.OffcutSuggestionsResult> {
+  const query = new URLSearchParams();
+  if (params?.clearanceMm != null)
+    query.set("clearanceMm", String(params.clearanceMm));
+  if (params?.maxSuggestions != null)
+    query.set("maxSuggestions", String(params.maxSuggestions));
+  const qs = query.toString() ? `?${query.toString()}` : "";
+  return apiFetch<T.OffcutSuggestionsResult>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/offcut-suggestions${qs}`,
+  );
 }
 
 // ───────────────────────── پیش‌بینی هوشمند متریال و تطبیق پرتی‌های انبار ─────────────────────────
@@ -4830,6 +4978,336 @@ export function sendToolToSharpening(id: string, notes?: string): Promise<T.Work
 export function returnToolFromSharpening(id: string): Promise<T.WorkshopToolRow> {
   return apiFetch<T.WorkshopToolRow>(`/wood-industry/tools/${encodeURIComponent(id)}/return`, {
     method: 'POST',
+  });
+}
+
+// ── پروندهٔ ابزار (Tool Dossier) ──
+export function getWorkshopTool(id: string): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>(
+    `/wood-industry/tools/${encodeURIComponent(id)}`,
+  );
+}
+
+export function updateWorkshopTool(
+  id: string,
+  body: T.UpdateWorkshopToolDto,
+): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>(
+    `/wood-industry/tools/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body,
+    },
+  );
+}
+
+export function deleteWorkshopTool(
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/wood-industry/tools/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function getToolEvents(id: string): Promise<T.ToolEventRow[]> {
+  return apiFetch<T.ToolEventRow[]>(
+    `/wood-industry/tools/${encodeURIComponent(id)}/events?limit=200`,
+  );
+}
+
+export function addToolEvent(
+  id: string,
+  body: T.CreateToolEventDto,
+): Promise<T.ToolEventRow> {
+  return apiFetch<T.ToolEventRow>(
+    `/wood-industry/tools/${encodeURIComponent(id)}/events`,
+    { method: "POST", body },
+  );
+}
+
+// POST /uploads/tool/:id/image (multipart، فیلد file) — عکس پروندهٔ ابزار
+export function uploadToolImage(id: string, file: File): Promise<unknown> {
+  const fd = new FormData();
+  fd.append("file", file);
+  return apiFetch<unknown>(`/uploads/tool/${encodeURIComponent(id)}/image`, {
+    method: "POST",
+    body: fd,
+  });
+}
+
+// ── تحویل / پس‌گرفتن ابزار (Check-out / Check-in) ──
+export function assignTool(
+  id: string,
+  employeeId: string,
+  note?: string,
+): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>(
+    `/wood-industry/tools/${encodeURIComponent(id)}/assign`,
+    {
+      method: "POST",
+      body: { employeeId, note },
+    },
+  );
+}
+
+export function releaseTool(
+  id: string,
+  note?: string,
+): Promise<T.WorkshopToolRow> {
+  return apiFetch<T.WorkshopToolRow>(
+    `/wood-industry/tools/${encodeURIComponent(id)}/release`,
+    {
+      method: "POST",
+      body: { note },
+    },
+  );
+}
+
+// ── نگهداری پیشگیرانه (Preventive Maintenance) ──
+export function createToolMaintenance(
+  id: string,
+  body: T.CreateToolMaintenanceDto,
+): Promise<T.ToolMaintenanceRow> {
+  return apiFetch<T.ToolMaintenanceRow>(
+    `/wood-industry/tools/${encodeURIComponent(id)}/maintenance`,
+    { method: "POST", body },
+  );
+}
+
+export function updateToolMaintenance(
+  maintenanceId: string,
+  body: T.UpdateToolMaintenanceDto,
+): Promise<T.ToolMaintenanceRow> {
+  return apiFetch<T.ToolMaintenanceRow>(
+    `/wood-industry/tools/maintenance/${encodeURIComponent(maintenanceId)}`,
+    { method: "PATCH", body },
+  );
+}
+
+export function deleteToolMaintenance(
+  maintenanceId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/wood-industry/tools/maintenance/${encodeURIComponent(maintenanceId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function completeToolMaintenance(
+  maintenanceId: string,
+): Promise<T.ToolMaintenanceRow> {
+  return apiFetch<T.ToolMaintenanceRow>(
+    `/wood-industry/tools/maintenance/${encodeURIComponent(maintenanceId)}/complete`,
+    { method: "POST" },
+  );
+}
+
+// ───────────────────────── دستگاه‌ها و سرویس دوره‌ای (Machine Dossier) ─────────────────────────
+export function getMachines(stationCode?: string): Promise<T.MachineRow[]> {
+  const qs = stationCode ? `?stationCode=${encodeURIComponent(stationCode)}` : "";
+  return apiFetch<T.MachineRow[]>(`/wood-industry/machines${qs}`);
+}
+
+export function getMachine(id: string): Promise<T.MachineRow> {
+  return apiFetch<T.MachineRow>(`/wood-industry/machines/${encodeURIComponent(id)}`);
+}
+
+export function resolveMachineByScan(scan: string): Promise<T.MachineRow> {
+  return apiFetch<T.MachineRow>(
+    `/wood-industry/machines/barcode/${encodeURIComponent(scan)}`,
+  );
+}
+
+export function createMachine(body: T.CreateMachineDto): Promise<T.MachineRow> {
+  return apiFetch<T.MachineRow>("/wood-industry/machines", { method: "POST", body });
+}
+
+export function updateMachine(id: string, body: T.UpdateMachineDto): Promise<T.MachineRow> {
+  return apiFetch<T.MachineRow>(`/wood-industry/machines/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body,
+  });
+}
+
+export function deleteMachine(id: string): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/wood-industry/machines/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function recordMachineUsage(
+  id: string,
+  body: T.RecordMachineUsageDto,
+): Promise<T.MachineRow> {
+  return apiFetch<T.MachineRow>(`/wood-industry/machines/${encodeURIComponent(id)}/usage`, {
+    method: "POST",
+    body,
+  });
+}
+
+export function createMachineServicePlan(
+  machineId: string,
+  body: T.CreateMachineServicePlanDto,
+): Promise<T.MachineServicePlanRow> {
+  return apiFetch<T.MachineServicePlanRow>(
+    `/wood-industry/machines/${encodeURIComponent(machineId)}/service-plans`,
+    { method: "POST", body },
+  );
+}
+
+export function updateMachineServicePlan(
+  planId: string,
+  body: T.UpdateMachineServicePlanDto,
+): Promise<T.MachineServicePlanRow> {
+  return apiFetch<T.MachineServicePlanRow>(
+    `/wood-industry/machines/service-plans/${encodeURIComponent(planId)}`,
+    { method: "PATCH", body },
+  );
+}
+
+export function deleteMachineServicePlan(
+  planId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/wood-industry/machines/service-plans/${encodeURIComponent(planId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function completeMachineService(
+  planId: string,
+  body: T.CompleteMachineServiceDto,
+): Promise<T.MachineServiceRunRow> {
+  return apiFetch<T.MachineServiceRunRow>(
+    `/wood-industry/machines/service-plans/${encodeURIComponent(planId)}/complete`,
+    { method: "POST", body },
+  );
+}
+
+export function completeAdHocMachineService(
+  machineId: string,
+  body: T.CompleteMachineServiceDto,
+): Promise<T.MachineServiceRunRow> {
+  return apiFetch<T.MachineServiceRunRow>(
+    `/wood-industry/machines/${encodeURIComponent(machineId)}/service-runs`,
+    { method: "POST", body },
+  );
+}
+
+export function addMachineEvent(
+  machineId: string,
+  body: T.CreateMachineEventDto,
+): Promise<T.MachineEventRow> {
+  return apiFetch<T.MachineEventRow>(
+    `/wood-industry/machines/${encodeURIComponent(machineId)}/events`,
+    { method: "POST", body },
+  );
+}
+
+// POST /uploads/machine/:id/image (multipart، فیلد file) — عکس پروندهٔ دستگاه
+export function uploadMachineImage(id: string, file: File): Promise<unknown> {
+  const fd = new FormData();
+  fd.append("file", file);
+  return apiFetch<unknown>(`/uploads/machine/${encodeURIComponent(id)}/image`, {
+    method: "POST",
+    body: fd,
+  });
+}
+
+// GET /wood-industry/machines/maintenance-report?from=&to= — گزارش ماهانهٔ نگهداری
+export function getMaintenanceReport(from?: string, to?: string): Promise<T.MaintenanceReport> {
+  const qs = new URLSearchParams();
+  if (from) qs.set("from", from);
+  if (to) qs.set("to", to);
+  const q = qs.toString();
+  return apiFetch<T.MaintenanceReport>(`/wood-industry/machines/maintenance-report${q ? `?${q}` : ""}`);
+}
+
+// ───────────────────────── دستور کار تعمیرات (Work Order) ─────────────────────────
+export function listWorkOrders(status?: string): Promise<T.MachineWorkOrderRow[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return apiFetch<T.MachineWorkOrderRow[]>(`/wood-industry/work-orders${qs}`);
+}
+
+export function createWorkOrder(machineId: string, body: T.CreateWorkOrderDto): Promise<T.MachineWorkOrderRow> {
+  return apiFetch<T.MachineWorkOrderRow>(
+    `/wood-industry/machines/${encodeURIComponent(machineId)}/work-orders`,
+    { method: "POST", body },
+  );
+}
+
+export function updateWorkOrder(workOrderId: string, body: T.UpdateWorkOrderDto): Promise<T.MachineWorkOrderRow> {
+  return apiFetch<T.MachineWorkOrderRow>(
+    `/wood-industry/machines/work-orders/${encodeURIComponent(workOrderId)}`,
+    { method: "PATCH", body },
+  );
+}
+
+// ───────────────────────── بچ / انقضا (InventoryLot) ─────────────────────────
+export function createLot(body: T.CreateLotDto): Promise<T.InventoryLotRow> {
+  return apiFetch<T.InventoryLotRow>("/inventory-lots", { method: "POST", body });
+}
+
+export function getExpiringLots(days?: number): Promise<T.InventoryLotRow[]> {
+  return apiFetch<T.InventoryLotRow[]>(`/inventory-lots/expiring${days ? `?days=${days}` : ""}`);
+}
+
+export function getProductLots(productId: string): Promise<T.InventoryLotRow[]> {
+  return apiFetch<T.InventoryLotRow[]>(
+    `/inventory-lots?productId=${encodeURIComponent(productId)}`,
+  );
+}
+
+// ───────────────────────── داشبورد مدیریتی زنده ─────────────────────────
+export function getAdminDashboard(): Promise<T.AdminDashboardData> {
+  return apiFetch<T.AdminDashboardData>("/dashboard/admin");
+}
+
+// POST /shortages/reorder/run — اجرای دستی موتور نقطه سفارش
+export function runReorderCycle(): Promise<T.ReorderRunResult> {
+  return apiFetch<T.ReorderRunResult>("/shortages/reorder/run", { method: "POST" });
+}
+
+// POST /inventory-count/cycle — انبارگردانی چرخشی (انتخاب خودکار قفسه‌ها)
+export function startCycleCount(body: {
+  warehouseId?: string;
+  count?: number;
+  excludeDays?: number;
+}): Promise<T.CycleCountResult> {
+  return apiFetch<T.CycleCountResult>("/inventory-count/cycle", { method: "POST", body });
+}
+
+// ── خروجی اکسل — با توکن fetch و ذخیرهٔ فایل ──
+export async function downloadExport(
+  path: "maintenance" | "inventory" | "kardex",
+  params?: { from?: string; to?: string; warehouseId?: string; productId?: string },
+): Promise<void> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set("from", params.from);
+  if (params?.to) qs.set("to", params.to);
+  if (params?.warehouseId) qs.set("warehouseId", params.warehouseId);
+  if (params?.productId) qs.set("productId", params.productId);
+  const q = qs.toString();
+  const url = `${apiUrl()}/export/${path}.xlsx${q ? `?${q}` : ""}`;
+  const token = useAuthStore.getState().token;
+  const res = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error("خطا در تولید فایل اکسل");
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${path}.xlsx`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+// POST /wood-industry/machines/reminders/run — اجرای دستی چرخهٔ یادآور سررسید
+export function runMaintenanceReminders(): Promise<T.ReminderRunResult> {
+  return apiFetch<T.ReminderRunResult>("/wood-industry/machines/reminders/run", {
+    method: "POST",
   });
 }
 

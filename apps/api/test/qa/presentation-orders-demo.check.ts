@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { BadRequestException } from '@nestjs/common';
 import { WoodIndustryService } from '../../src/wood-industry/wood-industry.service';
+import { InventoryOperationService } from '../../src/inventory-operation/inventory-operation.service';
 import { CustomersService } from '../../src/sales/customers.service';
 import { LedgerService } from '../../src/sales/ledger.service';
 import { CustomerCategoriesService } from '../../src/sales/customer-categories.service';
@@ -24,7 +25,9 @@ async function runPresentationOrdersDemo() {
   const ledgerService = new LedgerService(prisma as any);
   const categoriesService = new CustomerCategoriesService(prisma as any);
   const customersService = new CustomersService(prisma as any, ledgerService, categoriesService);
-  const woodService = new WoodIndustryService(prisma as any, { post: async () => ({ id: "check", number: 0 }) } as any);
+  const fakeEvents = { broadcast: () => undefined } as any;
+  const stockService = new InventoryOperationService(prisma as any, fakeEvents);
+  const woodService = new WoodIndustryService(prisma as any, { post: async () => ({ id: "check", number: 0 }) } as any, fakeEvents, stockService);
 
   const runTag = `demo_${Date.now().toString().slice(-6)}`;
   const cleanCustomerIds: string[] = [];
@@ -405,6 +408,7 @@ async function runPresentationOrdersDemo() {
     console.log('\n[گام ۱۰: مصرف پرتی سفارش A در سفارش B و آزمون عدم مصرف مجدد]');
     const initialMaterialCostB = orderB.totalMaterialCost;
     const consumedOffcut = await woodService.consumeOffcut(offcutA.id, {
+      barcode: offcutA.barcode,
       consumedInOrderId: orderB.id,
       notes: 'مصرف قطعه پرتی سفید در شلف‌های سفارش B',
     });
@@ -422,6 +426,7 @@ async function runPresentationOrdersDemo() {
     // آزمون اسکن تکراری / درخواست مجدد (تضمین Idempotency)
     console.log('  -> آزمون اسکن تکراری پرتی برای همان سفارش...');
     const repeatConsumed = await woodService.consumeOffcut(offcutA.id, {
+      barcode: offcutA.barcode,
       consumedInOrderId: orderB.id,
     });
     assert.equal(repeatConsumed.id, offcutA.id);
@@ -437,6 +442,7 @@ async function runPresentationOrdersDemo() {
     let doubleConsumeBlocked = false;
     try {
       await woodService.consumeOffcut(offcutA.id, {
+        barcode: offcutA.barcode,
         consumedInOrderId: 'another-order-id',
       });
     } catch {
@@ -476,8 +482,8 @@ async function runPresentationOrdersDemo() {
 
     // ارسال واقعاً همزمان دو درخواست مصرف برای همان تکه
     const [raceRes1, raceRes2] = await Promise.allSettled([
-      woodService.consumeOffcut(offcutRace.id, { consumedInOrderId: orderRace1.id }),
-      woodService.consumeOffcut(offcutRace.id, { consumedInOrderId: orderRace2.id }),
+      woodService.consumeOffcut(offcutRace.id, { barcode: offcutRace.barcode, consumedInOrderId: orderRace1.id }),
+      woodService.consumeOffcut(offcutRace.id, { barcode: offcutRace.barcode, consumedInOrderId: orderRace2.id }),
     ]);
 
     const fulfilledCount = [raceRes1, raceRes2].filter((r) => r.status === 'fulfilled').length;

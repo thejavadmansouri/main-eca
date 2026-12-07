@@ -80,7 +80,13 @@ describe('PurchasesService', () => {
           provide: InventoryOperationService,
           useValue: { execute: jest.fn() },
         },
-        { provide: SystemLocationsService, useValue: { staging: jest.fn() } },
+        {
+          provide: SystemLocationsService,
+          useValue: {
+            staging: jest.fn().mockResolvedValue('staging-location'),
+            workshop: jest.fn().mockResolvedValue('workshop-location'),
+          },
+        },
         // «کار چیدمان» بیرون از تراکنش ساخته می‌شود و این تست‌ها کاری با آن ندارند.
         { provide: WorkTasksService, useValue: { create: jest.fn() } },
         // سندِ خودکار — این تست‌ها ریاضیِ سند را چک می‌کنند، نه سندِ پشت صحنه.
@@ -277,6 +283,51 @@ describe('PurchasesService', () => {
 
       expect(spy).toHaveBeenCalledWith('existing');
       expect(p.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('دریافت مستقیم کارگاه', () => {
+    /*
+     * فاکتورِ ورقِ کارگاه نباید اول روی «انبار موقت» بنشیند و بعد کارِ چیدن
+     * بخواهد. با پرچمِ workshopDirect، ردیفِ بدون قفسه مستقیم به مکان سیستمی
+     * کارگاه می‌رود و Task چیدمان هم ساخته نمی‌شود.
+     */
+    it('ردیفِ بدون مکان را مستقیم به موجودی کارگاه می‌برد', async () => {
+      const p = makePrisma();
+      const tx = {
+        purchaseInvoice: {
+          create: jest
+            .fn()
+            .mockResolvedValue({ id: 'purchase-1', number: 1 }),
+        },
+        productPrice: {
+          findMany: jest.fn().mockResolvedValue([]),
+          createMany: jest.fn(),
+        },
+        auditLog: { create: jest.fn() },
+      };
+      p.$transaction.mockImplementation((callback: any) => callback(tx));
+      await build(p);
+
+      jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValue({ id: 'purchase-1' } as any);
+
+      await service.create(dto({ workshopDirect: true }));
+
+      const systemLocations = (service as any).systemLocations;
+      const operation = (service as any).operation;
+      expect(systemLocations.workshop).toHaveBeenCalledWith(tx, 'w1');
+      expect(systemLocations.staging).not.toHaveBeenCalled();
+      expect(operation.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'IN',
+          productId: 'p1',
+          locationId: 'workshop-location',
+          quantity: 2,
+        }),
+        tx,
+      );
     });
   });
 });

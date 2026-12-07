@@ -94,3 +94,64 @@ it("counts closed CUT_OUTER line contours independently of the sheet border", ()
     rectangle("CUT_OUTER", 10, 40), rectangle("CUT_OUTER", 70, 100), "0\nENDSEC\n0\nEOF"].join("\n");
   expect(parseBlumDxf(drawing).parts.map(p => p.width)).toEqual([40, 80]);
 });
+
+it("keeps the real LWPOLYLINE contour order in the imported part snapshot", () => {
+  const result = parseBlumDxf(getBlumSampleDxfContent(), "cabinet-test.dxf");
+  const door = result.parts.find((part) => part.name.includes("درب چپ"));
+
+  expect(door?.designSnapshot).toBeDefined();
+  expect(door?.designSnapshot?.geometry.widthMm).toBe(716);
+  expect(door?.designSnapshot?.geometry.heightMm).toBe(446);
+  expect(door?.designSnapshot?.geometry.primitives[0]).toMatchObject({
+    kind: "polyline",
+    layer: "OUTLINE",
+    role: "cut",
+    closed: true,
+    points: [
+      [0, 0],
+      [716, 0],
+      [716, 446],
+      [0, 446],
+    ],
+  });
+});
+
+it("traces CUT_OUTER LINE entities in connected order instead of an unordered DFS", () => {
+  const corners = [
+    [10, 0],
+    [50, 0],
+    [50, 80],
+    [10, 80],
+  ];
+  // خطوط عمداً برعکس و با جهت‌های متناوب نوشته شده‌اند تا پیمایش DFS نامرتب را آشکار کند.
+  const lines = corners
+    .map(([x1, y1], i) => {
+      const [x2, y2] = corners[(i + 1) % corners.length];
+      return ["0", "LINE", "8", "CUT_OUTER", "10", x1, "20", y1, "11", x2, "21", y2].join("\n");
+    })
+    .reverse()
+    .join("\n");
+  const drawing = ["0\nSECTION\n2\nENTITIES", lines, "0\nENDSEC\n0\nEOF"].join("\n");
+
+  const [part] = parseBlumDxf(drawing).parts;
+  const primitive = part?.designSnapshot?.geometry.primitives[0];
+  expect(primitive?.kind).toBe("polyline");
+  if (primitive?.kind !== "polyline") return;
+
+  const points = primitive.points;
+  expect(points).toHaveLength(4);
+
+  // هر دو رأس متوالی باید واقعاً یک ضلع از مستطیل را بسازند؛ پرش‌های قطری DFS ممنوع‌اند.
+  const edgeLengths = points.map(([x1, y1], index) => {
+    const [x2, y2] = points[(index + 1) % points.length];
+    return Math.abs(x2 - x1) + Math.abs(y2 - y1);
+  });
+  expect(edgeLengths.sort((a, b) => a - b)).toEqual([40, 40, 80, 80]);
+
+  // مساحت مستطیل ۴۰×۸۰ باید حفظ شود؛ ترتیب نامرتب باعث مساحت اشتباه می‌شد.
+  const area = points.reduce((sum, [x1, y1], index) => {
+    const [x2, y2] = points[(index + 1) % points.length];
+    return sum + x1 * y2 - x2 * y1;
+  }, 0);
+  expect(Math.abs(area) / 2).toBe(3200);
+});

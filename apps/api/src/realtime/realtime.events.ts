@@ -33,7 +33,11 @@ export type RealtimeEventType =
   /** مشخصات مشتری (نام، شماره، سقف اعتبار، دسته…) ساخته/ویرایش شد. */
   | 'customer.changed'
   /** کالا یا قیمتش ساخته/ویرایش/حذف شد. */
-  | 'product.changed';
+  | 'product.changed'
+  /** ابزار/دارایی ساخته/ویرایش/تغییر وضعیت یا نگهداری شد. */
+  | 'tool.changed'
+  /** دستگاه ساخته/ویرایش شد، سرویس دوره‌ای سررسید یا انجام شد. */
+  | 'machine.changed';
 
 export interface RealtimeEvent {
   type: RealtimeEventType;
@@ -48,6 +52,10 @@ export interface RealtimeEvent {
   orderId?: string | null;
   purchaseId?: string | null;
   supplierId?: string | null;
+  /** ابزار/دارایی — فقط شناسه، جزئیات از REST می‌آید. */
+  toolId?: string | null;
+  /** دستگاه — فقط شناسه، جزئیات از REST می‌آید. */
+  machineId?: string | null;
   /** زمان تولید رویداد (ISO) — سرور پر می‌کند اگر خالی باشد. */
   at?: string;
 }

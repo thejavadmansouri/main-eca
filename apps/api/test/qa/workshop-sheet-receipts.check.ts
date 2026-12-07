@@ -67,7 +67,7 @@ async function main() {
     const service = new SheetReceiptsService(
       db,
       stock,
-      new WoodIndustryService(db, { post: async () => ({ id: "check", number: 0 }) } as any),
+      new WoodIndustryService(db, { post: async () => ({ id: "check", number: 0 }) } as any, events, stock),
       events,
     );
     const productId = product.id,

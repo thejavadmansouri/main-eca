@@ -45,6 +45,7 @@ import {
   Wallet,
   Warehouse,
   Wrench,
+  Cog,
   Coins,
   ShieldCheck,
   HelpCircle,
@@ -283,6 +284,18 @@ export const NAV_SECTIONS: NavSection[] = [
         roles: ["ADMIN", "MANAGER"],
       },
       {
+        title: "ابزارآلات و دارایی‌ها",
+        href: "/admin/wood-industry?tab=tools",
+        icon: Wrench,
+        roles: ["ADMIN", "MANAGER"],
+      },
+      {
+        title: "دستگاه‌ها و سرویس دوره‌ای",
+        href: "/admin/machines",
+        icon: Cog,
+        roles: ["ADMIN", "MANAGER"],
+      },
+      {
         title: "مانیتور خط تولید (Kiosk)",
         href: "/admin/shop-floor",
         icon: ScanLine,
@@ -302,6 +315,18 @@ export const NAV_SECTIONS: NavSection[] = [
     title: "انبار و لجستیک",
     icon: Warehouse,
     items: [
+      {
+        title: "جادان‌ساز انبار",
+        href: "/admin/warehouses/builder",
+        icon: Building2,
+        roles: ["ADMIN", "MANAGER"],
+      },
+      {
+        title: "دسترسی انبارها",
+        href: "/admin/warehouses/access",
+        icon: ShieldCheck,
+        roles: ["ADMIN", "MANAGER"],
+      },
       {
         title: "موجودی و کاردکس کالا",
         href: "/admin/inventory",

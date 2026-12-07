@@ -1,6 +1,7 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { SmsConfigController } from './sms-config.controller';
 import { SmsController } from './sms.controller';
 import { SmsService } from './sms.service';
 import { SmsSender } from './sms-sender';
@@ -10,7 +11,7 @@ import { SalesModule } from '../sales/sales.module';
   // فقط برای `LedgerService` — مانده‌ی مشتری در «یادآوری بدهی» لازم است.
   imports: [SalesModule],
 
-  controllers: [SmsController],
+  controllers: [SmsController, SmsConfigController],
   providers: [PrismaService, SmsService, SmsSender],
   exports: [SmsService, SmsSender],
 })

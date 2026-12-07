@@ -6,6 +6,7 @@
 
 import * as XLSX from "xlsx";
 import type { RawPartItem, PartEdgeConfig } from "./edge-deduction";
+import { snapshotFromImportedPart } from "@/lib/design-library/imported";
 
 export interface ParsedExcelSheetSummary {
   row: number;
@@ -879,6 +880,26 @@ export function parseBlumExcel(
       materialId = "mdf-synchro-16";
     }
 
+    const noteText = notes || (cncType && cncType !== "ندارد" ? `CNC: ${cncType}` : undefined);
+    const partGrain = grain === "طولی" ? "VERTICAL" : grain === "عرضی" ? "HORIZONTAL" : undefined;
+    const designSnapshot =
+      snapshotFromImportedPart({
+        id: `xl-${partIndex}`,
+        name,
+        lengthMm: length,
+        widthMm: width,
+        thicknessMm: thickness,
+        material,
+        materialId,
+        isDoor: !!isDoor,
+        isCnc,
+        grain: partGrain,
+        edges,
+        designSource: "EXCEL",
+        allowOutlineFallback: true,
+        notes: noteText,
+      }) ?? undefined;
+
     parts.push({
       id: `xl-${partIndex}`,
       baseId: `xl-${partIndex}`,
@@ -900,10 +921,11 @@ export function parseBlumExcel(
       allowRotation,
       edges,
       edgeThicknessBySide,
-      grain: grain === "طولی" ? "VERTICAL" : grain === "عرضی" ? "HORIZONTAL" : undefined,
+      grain: partGrain,
       edgeThickness,
       barcode: `XL-${partIndex}`,
-      notes: notes || (cncType && cncType !== "ندارد" ? `CNC: ${cncType}` : undefined),
+      notes: noteText,
+      designSnapshot,
       sheetIndex,
       sheetNumber: sheetRaw,
       x,

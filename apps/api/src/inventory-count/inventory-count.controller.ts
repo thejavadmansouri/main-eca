@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Param, Patch } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, Patch, BadRequestException } from '@nestjs/common';
 import { Role } from '@prisma/client';
 
 import { Roles } from '../auth/roles.decorator';
@@ -10,6 +10,14 @@ import { AddItemDto } from './dto/add-item.dto';
 @Controller('inventory-count')
 export class InventoryCountController {
   constructor(private readonly service: InventoryCountService) {}
+
+  @Roles(Role.ADMIN, Role.MANAGER)
+  @Post('cycle')
+  startCycle(
+    @Body() dto: { warehouseId?: string; count?: number; excludeDays?: number },
+  ) {
+    return this.service.startCycle(dto ?? {});
+  }
 
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post()

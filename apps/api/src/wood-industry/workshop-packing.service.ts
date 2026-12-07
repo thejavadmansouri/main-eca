@@ -82,8 +82,33 @@ export class WorkshopPackingService {
       }
       await tx.productionStageUpdate.create({ data: { productionOrderId: id, stationCode: 'READY_FOR_DELIVERY', title: 'تأیید نهایی کیفیت و بسته‌بندی · ' + station.name,
         operatorName: user.username, notes: 'رسید در ' + warehouse.name + ' / ' + location.name, photos: [] } });
+      const now = new Date();
+      let sessionMinutes = 0;
+      if ((tx as any).operatorWorkSession) {
+        const activeSessions = await tx.operatorWorkSession.findMany({
+          where: { productionOrderId: id, status: 'ACTIVE' },
+        });
+        for (const s of activeSessions) {
+          const dur = Math.max(0, Math.round(((now.getTime() - new Date(s.startedAt).getTime()) / 60000) * 100) / 100);
+          await tx.operatorWorkSession.update({
+            where: { id: s.id },
+            data: { status: 'CLOSED', endedAt: now, durationMinutes: dur },
+          });
+        }
+        const agg = await tx.operatorWorkSession.aggregate({
+          where: { productionOrderId: id, status: 'CLOSED' },
+          _sum: { durationMinutes: true },
+        });
+        sessionMinutes = agg._sum.durationMinutes || 0;
+      }
+      const prevStart = order.currentStationStartedAt ?? order.startDate;
+      const lastLegMinutes = prevStart ? Math.max(0, (now.getTime() - new Date(prevStart).getTime()) / 60000) : 0;
+      const computedActualMinutes =
+        Math.round(
+          Math.max(order.actualMinutes || 0, sessionMinutes, (order.actualMinutes || 0) + lastLegMinutes) * 100,
+        ) / 100;
       await tx.productionOrder.update({ where: { id }, data: { status: 'COMPLETED', currentStage: 'READY_FOR_DELIVERY',
-        completedQuantity: order.targetQuantity, targetWarehouseId: warehouse.id, actualEndDate: new Date(), progressPercent: 100 } });
+        completedQuantity: order.targetQuantity, targetWarehouseId: warehouse.id, actualEndDate: now, actualMinutes: computedActualMinutes, progressPercent: 100 } });
       return { completed: true, pending };
     });
   }

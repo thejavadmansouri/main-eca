@@ -29,6 +29,11 @@ export class SystemLocationsService {
   private static readonly STAGING_NAME = 'انبار موقت';
   private static readonly STAGING_PREFIX = 'SYS-STAGE-';
 
+  private static readonly WORKSHOP_TYPE_NAME = 'کارگاه';
+  private static readonly WORKSHOP_TYPE_DEPTH = 98;
+  private static readonly WORKSHOP_NAME = 'موجودی کارگاه';
+  private static readonly WORKSHOP_PREFIX = 'SYS-WSHOP-';
+
   /** مکانِ فروشِ کالای هنوز ثبت‌نشده. در اولین استفاده ساخته می‌شود. */
   unregisteredStock(
     tx: Prisma.TransactionClient,
@@ -52,11 +57,25 @@ export class SystemLocationsService {
     );
   }
 
+  /** موجودیِ کارگاه — ورق‌های خریداری‌شده پیش از مصرف در سفارش. */
+  workshop(tx: Prisma.TransactionClient, warehouseId: string): Promise<string> {
+    return this.ensure(
+      tx,
+      warehouseId,
+      SystemLocationsService.WORKSHOP_PREFIX,
+      SystemLocationsService.WORKSHOP_NAME,
+      SystemLocationsService.WORKSHOP_TYPE_DEPTH,
+      SystemLocationsService.WORKSHOP_TYPE_NAME,
+    );
+  }
+
   private async ensure(
     tx: Prisma.TransactionClient,
     warehouseId: string,
     prefix: string,
     name: string,
+    depth = SystemLocationsService.TYPE_DEPTH,
+    typeName = SystemLocationsService.TYPE_NAME,
   ): Promise<string> {
     const code = `${prefix}${warehouseId.slice(0, 8)}`;
 
@@ -95,13 +114,13 @@ export class SystemLocationsService {
       where: {
         warehouseId_depth: {
           warehouseId,
-          depth: SystemLocationsService.TYPE_DEPTH,
+          depth,
         },
       },
       create: {
         warehouseId,
-        name: SystemLocationsService.TYPE_NAME,
-        depth: SystemLocationsService.TYPE_DEPTH,
+        name: typeName,
+        depth,
       },
       update: {},
     });
@@ -112,7 +131,7 @@ export class SystemLocationsService {
         code,
         barcode: `LOC-${code}`,
         path: `${warehouse.code} > ${name}`,
-        depth: SystemLocationsService.TYPE_DEPTH,
+        depth,
         warehouseId,
         typeId: type.id,
       },

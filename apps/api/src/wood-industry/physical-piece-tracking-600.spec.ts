@@ -203,7 +203,7 @@ describe('600 physical piece tracking acceptance regression', () => {
       (code) => prisma.seedWorkstation(code, code),
     );
 
-    service = new WoodIndustryService(prisma as any, { post: jest.fn() } as any);
+    service = new WoodIndustryService(prisma as any, { post: jest.fn() } as any, { broadcast: jest.fn() } as any, { execute: jest.fn() } as any);
     row600 = await service.addCuttingItem({
       productionOrderId: ORDER_ID,
       partName: 'قید یکسان ۶۰۰ عددی',

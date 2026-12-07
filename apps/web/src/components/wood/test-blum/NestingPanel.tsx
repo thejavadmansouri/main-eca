@@ -237,7 +237,13 @@ export function NestingPanel({
       </div>
 
       {veneer && <VeneerPressWorkspace {...veneer} orderName={orderName} />}
-      {viewMode === "freeform_cnc" && <FreeformNestingWorkspace orderName={orderName} />}
+      {viewMode === "freeform_cnc" && (
+        <FreeformNestingWorkspace
+          orderName={orderName}
+          orderParts={parts}
+          sourceOrderId={sourceOrderId}
+        />
+      )}
       {viewMode === "linear_1d" && <LinearOptimizerWorkspace orderName={orderName} />}
 
       {viewMode === "panel_2d" && (

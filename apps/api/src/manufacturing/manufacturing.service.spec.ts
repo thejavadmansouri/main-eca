@@ -163,12 +163,13 @@ describe('ManufacturingService', () => {
   const mockInventoryOp = {
     execute: jest.fn().mockResolvedValue({}),
   };
+  const mockReserveForStart = jest.fn().mockResolvedValue({ feasibilityStatus: "READY_FOR_PRODUCTION" });
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ManufacturingService,
-        {provide: WoodIndustryService, useValue: {reserveForStart: jest.fn().mockResolvedValue({feasibilityStatus: "READY_FOR_PRODUCTION"})}},
+        {provide: WoodIndustryService, useValue: {reserveForStart: mockReserveForStart}},
         { provide: PrismaService, useValue: mockPrisma },
         { provide: InventoryOperationService, useValue: mockInventoryOp },
       ],
@@ -216,6 +217,24 @@ describe('ManufacturingService', () => {
         data: expect.objectContaining({ status: ProductionOrderStatus.IN_PROGRESS }),
       }),
     );
+  });
+
+  it('starts partial work with shortages and never reserves or deducts inventory', async () => {
+    mockReserveForStart.mockResolvedValueOnce({
+      warehouseId: 'wh',
+      feasibilityStatus: 'REQUIRES_PURCHASE',
+      hasShortage: true,
+      materials: [{ productId: 'mat-mdf-sheet', materialName: 'MDF', unit: 'ورق', requiredQty: 21, stockQty: 5, shortageQty: 16 }],
+    });
+
+    const res = await service.startOrder('mo-1');
+
+    expect(res.status).toBe(ProductionOrderStatus.IN_PROGRESS);
+    expect((res as any).shortageReport).toMatchObject({
+      hasShortage: true,
+      materials: [expect.objectContaining({ materialName: 'MDF', shortageQty: 16 })],
+    });
+    expect(mockInventoryOp.execute).not.toHaveBeenCalled();
   });
 
   it('should complete production order and calculate accurate COGM (total and unit cost)', async () => {

@@ -50,6 +50,38 @@ export class UploadsController {
     return this.uploadsService.setProductImageFromAsset(productId, assetId);
   }
 
+  /**
+   * عکس پروندهٔ دستگاه/ماشین‌آلات (گالری + عکسِ لحظهٔ سرویس).
+   * STAFF هم می‌تواند عکس بگیرد (اپ سرویس دستگاه).
+   */
+  @Roles(Role.STAFF, Role.MANAGER, Role.ADMIN)
+  @Post('machine/:id/image')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  async uploadMachineImage(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.uploadsService.uploadMachineImage(id, file);
+  }
+
+  /**
+   * عکس پروندهٔ ابزار/تجهیزات (گوشی کارگاه، فرم ثبت ابزار و…).
+   * STAFF هم می‌تواند عکس بگیرد؛ حذف/ویرایش فقط در پرونده با نقش مدیر.
+   */
+  @Roles(Role.STAFF, Role.MANAGER, Role.ADMIN)
+  @Post('tool/:id/image')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  async uploadToolImage(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.uploadsService.uploadToolImage(id, file);
+  }
+
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post('inventory-log/:id/image')
   @UseInterceptors(

@@ -61,6 +61,12 @@ export default function InventoryHubPage() {
     setActiveTab("kardex");
   };
 
+  function handleOpenReceipt() {
+    if (!canManage) return;
+    setReplenishProduct(null);
+    setActiveTab("operations");
+  }
+
   // تغییر به تب ورود سریع برای شارژ کسری
   const handleQuickReplenish = (id: string, name: string) => {
     setReplenishProduct({ id, name });
@@ -118,6 +124,7 @@ export default function InventoryHubPage() {
         <TabsContent value="stock" className="mt-4">
           <WmsStockTable
             onOpenKardex={handleOpenKardex}
+            onOpenReceipt={canManage ? handleOpenReceipt : undefined}
             canManage={canManage}
           />
         </TabsContent>

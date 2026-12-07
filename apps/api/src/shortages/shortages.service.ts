@@ -90,10 +90,33 @@ export class ShortagesService {
       openByProduct.map((r) => [r.productId!, r._count._all]),
     );
 
-    return rows.map((r) => ({
-      ...r,
-      timesRequested: r.productId ? (counts.get(r.productId) ?? 1) : 1,
-    }));
+    // کسری‌های تولید شناسه‌ی `wood:<orderId>:<productId>` دارند تا صفحه بتواند
+    // تصمیم را به همان سفارش کارگاه برگرداند.
+    const woodOrderIds = [...new Set(
+      rows
+        .map((r) => (r.id.startsWith('wood:') ? r.id.split(':')[1] : null))
+        .filter((id): id is string => !!id),
+    )];
+    const woodOrders = woodOrderIds.length
+      ? await this.prisma.productionOrder.findMany({
+          where: { id: { in: woodOrderIds } },
+          select: { id: true, code: true, projectTitle: true },
+        })
+      : [];
+    const ordersById = new Map(woodOrders.map((order) => [order.id, order]));
+
+    return rows.map((r) => {
+      const sourceOrderId = r.id.startsWith('wood:') ? r.id.split(':')[1] ?? null : null;
+      const sourceOrder = sourceOrderId ? ordersById.get(sourceOrderId) : null;
+      return {
+        ...r,
+        timesRequested: r.productId ? (counts.get(r.productId) ?? 1) : 1,
+        source: sourceOrderId ? 'WORKSHOP' : 'MANUAL',
+        sourceOrderId,
+        sourceOrderCode: sourceOrder?.code ?? null,
+        sourceOrderTitle: sourceOrder?.projectTitle ?? null,
+      };
+    });
   }
 
   async resolve(id: string, dto: ResolveShortageDto, userId?: string) {

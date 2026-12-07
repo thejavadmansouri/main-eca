@@ -76,10 +76,11 @@ const PAGE_SIZE = 25;
 
 interface Props {
   onOpenKardex?: (productId: string) => void;
+  onOpenReceipt?: () => void;
   canManage?: boolean;
 }
 
-export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
+export function WmsStockTable({ onOpenKardex, onOpenReceipt, canManage = true }: Props) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -87,6 +88,7 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
   const [warehouseId, setWarehouseId] = React.useState<string>("ALL");
   const [searchInput, setSearchInput] = React.useState("");
   const [activeSearch, setActiveSearch] = React.useState("");
+  const hasActiveFilters = warehouseId !== "ALL" || Boolean(activeSearch);
 
   // آمار کلی و خلاصه تجمیع انبار
   const valuationQ = useQuery({
@@ -470,11 +472,41 @@ export function WmsStockTable({ onOpenKardex, canManage = true }: Props) {
               onRetry={() => stockQ.refetch()}
             />
           ) : rows.length === 0 ? (
-            <EmptyState
-              title="موجودی‌ای یافت نشد"
-              description="با فیلترهای انتخابی هیچ کالایی در انبار ثبت نشده است."
-              icon={Boxes}
-            />
+            page > 1 ? (
+              <EmptyState
+                title="این صفحه دیگر ردیفی ندارد"
+                icon={Boxes}
+                action={
+                  <Button type="button" variant="outline" onClick={() => setPage(1)}>
+                    بازگشت به صفحه اول
+                  </Button>
+                }
+              />
+            ) : hasActiveFilters ? (
+              <EmptyState
+                title="نتیجه‌ای با این فیلترها پیدا نشد"
+                description="برای دیدن موجودی همه انبارها، فیلترها را پاک کنید."
+                icon={Boxes}
+                action={
+                  <Button type="button" variant="outline" onClick={handleResetFilters}>
+                    پاک‌کردن فیلترها
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                title="هنوز موجودی ثبت نشده است"
+                description={canManage && onOpenReceipt
+                  ? "برای کالای رسیده بدون فاکتور، ورود کالا ثبت کنید. تأیید فاکتور خرید خودش موجودی را افزایش می‌دهد."
+                  : "برای ثبت ورود کالا با مسئول انبار هماهنگ کنید."}
+                icon={Boxes}
+                action={canManage && onOpenReceipt ? (
+                  <Button type="button" onClick={onOpenReceipt}>
+                    ثبت ورود کالا
+                  </Button>
+                ) : undefined}
+              />
+            )
           ) : (
             <>
               <div className="overflow-x-auto rounded-lg border border-border">

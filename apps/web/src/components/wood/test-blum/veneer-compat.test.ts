@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { veneerPiecesFromCutlist } from "./veneer-cutlist";
 import { veneerPiecesFromStation } from "./veneer-station";
 import type { VeneerPiece } from "./veneer-layout";
+import type { RawPartItem } from "./edge-deduction";
 
 const baseMaterial = {
   core: "MDF",
@@ -40,7 +41,7 @@ function cutlistRoute(options: InputOptions = {}) {
     id: "row-1", baseId: "row-1", name: "درب", width, height, count: 1,
     thickness, material: "MDF روکش بلوط", materialId: "oak_18",
     allowRotation: options.allowRotation ?? true, grain: material.grain,
-    designSnapshot: { material, installMeta },
+    designSnapshot: { material, installMeta } as unknown as RawPartItem["designSnapshot"],
   };
   const placed = {
     ...source, id: "row-1-1", pieceIndex: 1, rotated: true,

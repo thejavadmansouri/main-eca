@@ -24,6 +24,7 @@ import {
   parseFreeformDxf,
   parseFreeformSvg,
   type FreeformExclusionZone,
+  type FreeformGeometryProvenance,
   type FreeformPartInput,
   type FreeformShapeKind,
 } from "./freeform-nesting";
@@ -38,6 +39,11 @@ import {
   buildFreeformReportHtml,
   openPrintableCuttingReport,
 } from "./cutting-report-pdf";
+import {
+  convertOrderPartsToFreeformParts,
+  type UnsupportedCncGeometry,
+} from "./cnc-order-parts";
+import type { RawPartItem } from "./edge-deduction";
 
 const SHAPE_LABELS: Record<FreeformShapeKind, string> = {
   rect: "مستطیل",
@@ -51,22 +57,59 @@ const SHAPE_LABELS: Record<FreeformShapeKind, string> = {
 };
 
 const DEMO_CNC_SHAPES: FreeformPartInput[] = [
-  { id: "c1", name: "درب قوسی نئوکلاسیک", kind: "arch", widthMm: 450, heightMm: 720, count: 2 },
-  { id: "c2", name: "تاقچه کنج L-شکل", kind: "l_shape", widthMm: 650, heightMm: 650, armWidthMm: 260, armHeightMm: 260, count: 2 },
-  { id: "c3", name: "رینگ آینه گرد", kind: "circle", diameterMm: 520, count: 2 },
-  { id: "c4", name: "لچکی مثلثی تقویتی", kind: "triangle", widthMm: 360, heightMm: 320, count: 4 },
-  { id: "c5", name: "پنل شش‌ضلعی دکوراتیو", kind: "polygon", widthMm: 340, sides: 6, count: 3 },
+  { id: "c1", name: "درب قوسی نئوکلاسیک", kind: "arch", widthMm: 450, heightMm: 720, count: 2, geometryProvenance: "demo" },
+  { id: "c2", name: "تاقچه کنج L-شکل", kind: "l_shape", widthMm: 650, heightMm: 650, armWidthMm: 260, armHeightMm: 260, count: 2, geometryProvenance: "demo" },
+  { id: "c3", name: "رینگ آینه گرد", kind: "circle", diameterMm: 520, count: 2, geometryProvenance: "demo" },
+  { id: "c4", name: "لچکی مثلثی تقویتی", kind: "triangle", widthMm: 360, heightMm: 320, count: 4, geometryProvenance: "demo" },
+  { id: "c5", name: "پنل شش‌ضلعی دکوراتیو", kind: "polygon", widthMm: 340, sides: 6, count: 3, geometryProvenance: "demo" },
 ];
 
-export function FreeformNestingWorkspace({ orderName = "پروژه نستینگ CNC" }: { orderName?: string }) {
+const PROVENANCE_LABELS: Record<FreeformGeometryProvenance, string> = {
+  order: "ابعاد سفارش",
+  "order-design": "هندسه طراحی",
+  demo: "نمونه",
+  manual: "دستی",
+  import: "واردشده",
+};
+
+interface FreeformNestingWorkspaceProps {
+  orderName?: string;
+  /** ردیف‌های واقعی سفارش جاری؛ وقتی از NestingPanel باز می‌شود ارسال می‌شود. */
+  orderParts?: RawPartItem[];
+  sourceOrderId?: string;
+}
+
+export function FreeformNestingWorkspace({
+  orderName = "پروژه نستینگ CNC",
+  orderParts,
+  sourceOrderId,
+}: FreeformNestingWorkspaceProps) {
+  const orderConversion = React.useMemo(
+    () =>
+      Array.isArray(orderParts)
+        ? convertOrderPartsToFreeformParts(orderParts, { sourceOrderId })
+        : null,
+    [orderParts, sourceOrderId],
+  );
+  const unsupportedParts: UnsupportedCncGeometry[] = orderConversion?.unsupported ?? [];
+  const hasOrderParts = Array.isArray(orderParts);
+
   const [sheetWidthMm, setSheetWidthMm] = React.useState(2440);
   const [sheetHeightMm, setSheetHeightMm] = React.useState(1220);
   const [edgeClearanceMm, setEdgeClearanceMm] = React.useState(10);
   const [minSeparationMm, setMinSeparationMm] = React.useState(8);
   const [rotationStepDeg, setRotationStepDeg] = React.useState(90);
 
-  const [parts, setParts] = React.useState<FreeformPartInput[]>(DEMO_CNC_SHAPES);
+  const [parts, setParts] = React.useState<FreeformPartInput[]>(
+    () => orderConversion?.parts ?? DEMO_CNC_SHAPES,
+  );
+  const [syncedOrderConversion, setSyncedOrderConversion] = React.useState(orderConversion);
   const [exclusionZones, setExclusionZones] = React.useState<FreeformExclusionZone[]>([]);
+
+  if (orderConversion !== syncedOrderConversion) {
+    setSyncedOrderConversion(orderConversion);
+    setParts(orderConversion?.parts ?? DEMO_CNC_SHAPES);
+  }
 
   // فرم افزودن شکل جدید
   const [newKind, setNewKind] = React.useState<FreeformShapeKind>("circle");
@@ -177,6 +220,16 @@ export function FreeformNestingWorkspace({ orderName = "پروژه نستینگ 
             <Shapes className="size-4" />
             <span>نستینگ اشکال CNC</span>
           </div>
+          <Badge
+            variant="outline"
+            className={`text-[10px] ${
+              hasOrderParts
+                ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+            }`}
+          >
+            {hasOrderParts ? `قطعات سفارش جاری (${toFa(parts.length)} ردیف)` : "نمونه نمایشی"}
+          </Badge>
           <span>ورق‌ها: <strong className="font-mono">{toFa(result.totalSheets)}</strong></span>
           <span>اشکال چیده‌شده: <strong className="font-mono text-emerald-600">{toFa(result.totalPartsPlaced)}</strong></span>
           <span>راندمان: <strong className="font-mono text-primary">{toFa(result.overallEfficiency)}%</strong></span>
@@ -234,6 +287,24 @@ export function FreeformNestingWorkspace({ orderName = "پروژه نستینگ 
           </Button>
         </div>
       </div>
+
+      {unsupportedParts.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs space-y-2 text-rose-700 dark:text-rose-300">
+          <div className="flex items-center gap-2 font-bold">
+            <AlertTriangle className="size-4 shrink-0" />
+            <span>
+              {toFa(unsupportedParts.length)} قطعه سفارش هندسه پشتیبانی‌نشده دارد و در نستینگ آزاد CNC قرار نگرفت.
+            </span>
+          </div>
+          <ul className="list-disc list-inside space-y-1 text-[11px] opacity-90">
+            {unsupportedParts.map((item) => (
+              <li key={item.partId}>
+                <strong>{item.name}</strong>: {item.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* ستون تنظیمات، اشکال و نواحی ممنوعه */}
@@ -313,6 +384,11 @@ export function FreeformNestingWorkspace({ orderName = "پروژه نستینگ 
                   <div>
                     <span className="font-bold">{p.name}</span>{" "}
                     <Badge variant="outline" className="text-[10px]">{SHAPE_LABELS[p.kind]}</Badge>
+                    {p.geometryProvenance && (
+                      <Badge variant="outline" className="text-[10px] border-sky-500/40 text-sky-700 dark:text-sky-300">
+                        {PROVENANCE_LABELS[p.geometryProvenance]}
+                      </Badge>
+                    )}
                     <div className="text-[10px] text-muted-foreground font-mono mt-0.5">
                       {p.kind === "circle" ? `Ø${p.diameterMm || p.widthMm}` : `${p.widthMm || "—"}×${p.heightMm || "—"}`} mm · {toFa(p.count)}×
                     </div>
@@ -416,7 +492,7 @@ export function FreeformNestingWorkspace({ orderName = "پروژه نستینگ 
                   const cx = p.x + p.bboxWidth / 2;
                   const cy = p.y + p.bboxHeight / 2;
                   return (
-                    <g key={p.id}>
+                    <g key={p.id} data-part-id={p.id} data-source-part-id={p.sourcePartId} data-piece-index={p.pieceIndex}>
                       <polygon points={pts} fill={p.color} fillOpacity="0.82" stroke="#ffffff" strokeWidth="2.5" />
                       <text x={cx} y={cy} fill="#ffffff" fontSize={Math.max(14, Math.min(26, Math.min(p.bboxWidth, p.bboxHeight) / 6))} fontWeight="bold" textAnchor="middle" dominantBaseline="middle">
                         {p.name}

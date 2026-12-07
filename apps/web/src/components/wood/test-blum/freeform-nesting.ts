@@ -19,11 +19,29 @@ export type FreeformShapeKind =
   | 'arch'
   | 'custom';
 
+/**
+ * منبع هندسه‌ای که شکل از آن آمده است؛ برای حفظ شناسنامهٔ قطعه در نستینگ.
+ * order: ابعاد مستطیلی ردیف برش سفارش
+ * order-design: کانتور واقعی snapshot طراحی سفارش
+ * demo/manual/import: نمونه، ورود دستی یا فایل SVG/DXF
+ */
+export type FreeformGeometryProvenance =
+  | 'order'
+  | 'order-design'
+  | 'demo'
+  | 'manual'
+  | 'import';
+
 export interface FreeformPartInput {
   id?: string;
   name: string;
   kind: FreeformShapeKind;
   count: number;
+  /** منبع هندسه (شناسنامه) برای ردیابی قطعهٔ سفارش تا خروجی DXF */
+  geometryProvenance?: FreeformGeometryProvenance;
+  /** شناسهٔ قطعهٔ اصلی سفارش پیش از باز شدن به نسخه‌های فیزیکی */
+  sourcePartId?: string;
+  sourceOrderId?: string;
   widthMm?: number;
   heightMm?: number;
   diameterMm?: number;
@@ -65,6 +83,8 @@ export interface PlacedFreeformPart {
   pieceIndex: number;
   name: string;
   kind: FreeformShapeKind;
+  geometryProvenance?: FreeformGeometryProvenance;
+  sourcePartId?: string;
   x: number;
   y: number;
   rotationDeg: number;
@@ -469,6 +489,8 @@ export function optimizeFreeformNesting(
     pieceIndex: number;
     name: string;
     kind: FreeformShapeKind;
+    geometryProvenance?: FreeformGeometryProvenance;
+    sourcePartId?: string;
     basePoly: Point2D[];
     areaMm2: number;
     diameterMm?: number;
@@ -496,6 +518,8 @@ export function optimizeFreeformNesting(
         pieceIndex: i,
         name: inp.name || `شکل ${rowIdx + 1}`,
         kind: inp.kind,
+        geometryProvenance: inp.geometryProvenance,
+        sourcePartId: inp.sourcePartId,
         basePoly,
         areaMm2,
         diameterMm: inp.diameterMm,
@@ -660,6 +684,8 @@ export function optimizeFreeformNesting(
       pieceIndex: piece.pieceIndex,
       name: piece.name,
       kind: piece.kind,
+      geometryProvenance: piece.geometryProvenance,
+      sourcePartId: piece.sourcePartId,
       x: Number(bestMatch.x.toFixed(2)),
       y: Number(bestMatch.y.toFixed(2)),
       rotationDeg: bestMatch.variant.deg,

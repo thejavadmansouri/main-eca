@@ -108,10 +108,12 @@ import { SendToCustomerDialog } from "../orders/tracking/_components/send-to-cus
 import { ParametricBomDialog } from "./_components/parametric-bom-dialog";
 import { ProjectPostersDialog } from "./_components/project-posters-dialog";
 import { OffcutsTab } from "./_components/offcuts-tab";
+import { OffcutConsumeDialog } from "./_components/offcut-consume-dialog";
 import { PaintMixingTab } from "./_components/paint-mixing-tab";
 import { WorkshopToolsTab } from "./_components/workshop-tools-tab";
 import { JobCostingDialog } from "./_components/job-costing-dialog";
 import { SheetReceiptsDialog } from "./_components/sheet-receipts-dialog";
+import { PurchaseSheetDeliveryDialog } from "./_components/purchase-sheet-delivery-dialog";
 import { ShopfloorMatrixTab } from "./_components/shopfloor-matrix-tab";
 import { SimpleWorkflowBoard } from "./_components/simple-workflow-board";
 import { WorkstationsManagementDialog } from "./_components/workstations-management-dialog";
@@ -274,6 +276,7 @@ export default function WoodIndustryPage() {
   const [searchQuery, setSearchQuery] = React.useState("");
   const [costingOrderId, setCostingOrderId] = React.useState<string | null>(null);
   const [sheetOrder, setSheetOrder] = React.useState<{ id: string; code: string } | null>(null);
+  const [purchaseDeliveryOpen, setPurchaseDeliveryOpen] = React.useState(false);
 
   // دیالوگ ایستگاه‌های کاری و چاپ مجدد بارکد
   const [isWorkstationsOpen, setIsWorkstationsOpen] = React.useState(false);
@@ -320,6 +323,7 @@ export default function WoodIndustryPage() {
 
   // پیش‌نمایش لیبل بارکد کارگاهی
   const [selectedLabelItem, setSelectedLabelItem] = React.useState<CuttingListItemRow | null>(null);
+  const [offcutAssignItem, setOffcutAssignItem] = React.useState<CuttingListItemRow | null>(null);
 
   // فرم سفارش جدید صنایع چوب
   const [newOrder, setNewOrder] = React.useState({
@@ -1450,6 +1454,15 @@ export default function WoodIndustryPage() {
                           >
                             <Printer className="size-3.5" />
                           </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => setOffcutAssignItem(item)}
+                            className="size-7 rounded-[8px] text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10"
+                            title="تخصیص قطعه پرتی مفید با تایید بارکد فیزیکی"
+                          >
+                            <Sparkles className="size-3.5" />
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -1622,6 +1635,17 @@ export default function WoodIndustryPage() {
               </span>
             </div>
             <div className="flex items-center gap-2">
+              {canRecordPurchase && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPurchaseDeliveryOpen(true)}
+                  className="gap-1.5 text-xs h-7.5 rounded-[8px] border-emerald-500/30 text-emerald-700 hover:bg-emerald-500/10 font-medium"
+                >
+                  <PackagePlus className="size-3" />
+                  تحویل ورق خرید به کارگاه
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -3363,6 +3387,7 @@ export default function WoodIndustryPage() {
         onClose={() => setCostingOrderId(null)}
       />
       {sheetOrder && <SheetReceiptsDialog order={sheetOrder} onClose={() => setSheetOrder(null)} />}
+      {purchaseDeliveryOpen && <PurchaseSheetDeliveryDialog onClose={() => setPurchaseDeliveryOpen(false)} />}
 
       {/* ۱۱.۵. دیالوگ ثبت تحویل بار به راننده با تفکیک قطعات، کسری و مردودی */}
       <DriverDispatchDialog
@@ -3382,6 +3407,32 @@ export default function WoodIndustryPage() {
         customerName={(selectedOrder as any)?.customerName || undefined}
         initialMaterial={cuttingItems[0]?.materialType || undefined}
       />
+
+      {offcutAssignItem && selectedOrderId && (
+        <OffcutConsumeDialog
+          open={Boolean(offcutAssignItem)}
+          onOpenChange={(open) => !open && setOffcutAssignItem(null)}
+          orderId={selectedOrderId}
+          orderLabel={
+            selectedOrder
+              ? `${selectedOrder.code} — ${selectedOrder.customerName || selectedOrder.projectTitle || "سفارش"}`
+              : selectedOrderId
+          }
+          cuttingItem={{
+            id: offcutAssignItem.id,
+            partName: offcutAssignItem.partName,
+            materialType: offcutAssignItem.materialType,
+            grainDirection: (offcutAssignItem.grainDirection as "NONE" | "LENGTHWISE" | "WIDTHWISE") || "NONE",
+            thicknessMm: offcutAssignItem.thicknessMm,
+            lengthMm: offcutAssignItem.lengthMm,
+            widthMm: offcutAssignItem.widthMm,
+          }}
+          onSuccess={() => {
+            setOffcutAssignItem(null);
+            refetchCutting();
+          }}
+        />
+      )}
 
       {/* ۱۳. دیالوگ مدیریت ایستگاه‌های کاری سفارشی و انتساب اپراتورها */}
       <WorkstationsManagementDialog

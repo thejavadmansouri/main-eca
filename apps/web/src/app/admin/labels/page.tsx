@@ -1073,17 +1073,20 @@ export function LabelsPanel({ embedded }: { embedded?: boolean } = {}) {
           description="صف تأیید چاپ لیبل‌زن حرارتی، کالاهای بدون برچسب و پوشش بارکد انبار"
           icon={Tags}
           actions={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                toast.success("دستور چاپ تست به چاپگر لیبل‌زن ارسال شد.");
-              }}
-              className="gap-1.5 text-xs font-bold"
-            >
-              <Printer className="size-3.5" />
-              چاپ تست لیبل‌زن
-            </Button>
+            <div className="flex max-w-xs flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled
+                className="gap-1.5 text-xs font-bold"
+              >
+                <Printer className="size-3.5" />
+                چاپ تست لیبل‌زن
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                چاپ آزمایشی در این بخش فعال نیست.
+              </span>
+            </div>
           }
         />
       ) : null}

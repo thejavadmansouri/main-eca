@@ -18,7 +18,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 
-import { getOffcuts, createOffcut, consumeOffcut, getComprehensiveProductionMatrix } from "@/lib/api";
+import { getOffcuts, createOffcut, getComprehensiveProductionMatrix } from "@/lib/api";
 import { money, toFa } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import type { WoodOffcutRow } from "@/lib/types";
+import { OffcutConsumeDialog } from "./offcut-consume-dialog";
 
 export function OffcutsTab() {
   const queryClient = useQueryClient();
@@ -50,12 +51,13 @@ export function OffcutsTab() {
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
   const [isAddOpen, setIsAddOpen] = React.useState(false);
   const [consumeTarget, setConsumeTarget] = React.useState<WoodOffcutRow | null>(null);
-  const [selectedOrderId, setSelectedOrderId] = React.useState<string>("");
   const [printLabelTarget, setPrintLabelTarget] = React.useState<WoodOffcutRow | null>(null);
 
   // Form State
   const [materialType, setMaterialType] = React.useState("ام‌دی‌اف سفید صابونی ۱۶ میل");
   const [colorCode, setColorCode] = React.useState("سفید صابونی پاک‌چوب");
+  const [coreMaterial, setCoreMaterial] = React.useState("MDF");
+  const [grainDirection, setGrainDirection] = React.useState<"NONE" | "LENGTHWISE" | "WIDTHWISE">("NONE");
   const [lengthMm, setLengthMm] = React.useState(1200);
   const [widthMm, setWidthMm] = React.useState(600);
   const [thicknessMm, setThicknessMm] = React.useState(16);
@@ -84,23 +86,6 @@ export function OffcutsTab() {
     },
     onError: (err: any) => {
       toast({ title: "خطا در ثبت", description: err.message, variant: "destructive" });
-    },
-  });
-
-  const consumeMutation = useMutation({
-    mutationFn: ({ id, orderId }: { id: string; orderId: string }) =>
-      consumeOffcut(id, { consumedInOrderId: orderId }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["wood-offcuts"] });
-      queryClient.invalidateQueries({ queryKey: ["wood-matrix-orders"] });
-      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
-      queryClient.invalidateQueries({ queryKey: ["order-costing"] });
-      toast({ title: "مصرف پرتی", description: "قطعه به سفارش تخصیص یافت و از هزینه متریال کسر شد." });
-      setConsumeTarget(null);
-      setSelectedOrderId("");
-    },
-    onError: (err: any) => {
-      toast({ title: "خطا", description: err.message, variant: "destructive" });
     },
   });
 
@@ -328,6 +313,8 @@ export function OffcutsTab() {
                 createMutation.mutate({
                   materialType,
                   colorCode,
+                  coreMaterial,
+                  grainDirection,
                   lengthMm,
                   widthMm,
                   thicknessMm,
@@ -362,6 +349,29 @@ export function OffcutsTab() {
                   placeholder="گردویی کد ۲۱۰، سفید مات"
                   className="mt-1.5 h-9 text-xs"
                 />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-foreground">مغز ورق</label>
+                <Input
+                  value={coreMaterial}
+                  onChange={(e) => setCoreMaterial(e.target.value)}
+                  placeholder="MDF، HDF، تخته چندلا"
+                  className="mt-1.5 h-9 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-foreground">جهت رگه</label>
+                <select
+                  value={grainDirection}
+                  onChange={(e) => setGrainDirection(e.target.value as "NONE" | "LENGTHWISE" | "WIDTHWISE")}
+                  className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="NONE">بدون جهت</option>
+                  <option value="LENGTHWISE">طولی</option>
+                  <option value="WIDTHWISE">عرضی</option>
+                </select>
               </div>
 
               <div>
@@ -433,6 +443,8 @@ export function OffcutsTab() {
                 createMutation.mutate({
                   materialType,
                   colorCode,
+                  coreMaterial,
+                  grainDirection,
                   lengthMm,
                   widthMm,
                   thicknessMm,
@@ -449,68 +461,17 @@ export function OffcutsTab() {
         </DialogContent>
       </Dialog>
 
-      {/* مودال تخصیص و مصرف در سفارش */}
-      <Dialog open={!!consumeTarget} onOpenChange={(open) => !open && setConsumeTarget(null)}>
-        <DialogContent className="w-[92vw] max-w-xl p-6 border border-border shadow-2xl">
-          <DialogHeader>
-            <div className="flex items-center justify-between border-b pb-3">
-              <div>
-                <DialogTitle className="text-base font-bold">تخصیص پرتی به سفارش</DialogTitle>
-                <DialogDescription className="text-xs mt-0.5">
-                  این قطعه پرتی ({consumeTarget?.barcode}) را به کدام سفارش اختصاص می‌دهید؟ ارزش ریالی آن از هزینه متریال سفارش کسر خواهد شد.
-                </DialogDescription>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setConsumeTarget(null)}
-                className="gap-1.5 text-xs font-bold hover:bg-muted"
-              >
-                <ArrowRight className="size-4" />
-                بازگشت
-              </Button>
-            </div>
-          </DialogHeader>
-
-          <div className="space-y-4 py-3 text-xs">
-            <div>
-              <label className="text-[11px] font-bold text-foreground">انتخاب سفارش تولید مقصد *</label>
-              <Select value={selectedOrderId} onValueChange={setSelectedOrderId}>
-                <SelectTrigger className="w-full mt-1.5 h-9 text-xs">
-                  <SelectValue placeholder="یک سفارش را انتخاب فرمایید..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {orders.map((ord) => (
-                    <SelectItem key={ord.id} value={ord.id}>
-                      {ord.code} — {ord.customerName || ord.projectTitle || "پروژه"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2">
-            <Button variant="outline" size="sm" onClick={() => setConsumeTarget(null)} className="gap-2 text-xs font-bold">
-              <ArrowRight className="size-4" />
-              بازگشت
-            </Button>
-            <Button
-              size="sm"
-              disabled={!selectedOrderId || consumeMutation.isPending}
-              onClick={() => {
-                if (consumeTarget && selectedOrderId) {
-                  consumeMutation.mutate({ id: consumeTarget.id, orderId: selectedOrderId });
-                }
-              }}
-              className="gap-2 text-xs font-bold"
-            >
-              <CheckCircle className="size-3.5" />
-              تایید مصرف و کسر هزینه
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* مودال تایید فیزیکی لیبل و مصرف در سفارش */}
+      <OffcutConsumeDialog
+        open={!!consumeTarget}
+        onOpenChange={(open) => !open && setConsumeTarget(null)}
+        orderOptions={orders.map((ord) => ({
+          id: ord.id,
+          label: `${ord.code} — ${ord.customerName || ord.projectTitle || "پروژه"}`,
+        }))}
+        fixedOffcut={consumeTarget}
+        onSuccess={() => setConsumeTarget(null)}
+      />
 
       {/* مودال پیش‌نمایش لیبل زرد پرتی */}
       <Dialog open={!!printLabelTarget} onOpenChange={(open) => !open && setPrintLabelTarget(null)}>

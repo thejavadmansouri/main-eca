@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -29,6 +30,7 @@ import {
   getShortages,
   createShortage,
   resolveShortage,
+  reconcileAllWoodShortages,
   getLowStock,
   getWarehouses,
   getProducts,
@@ -153,6 +155,21 @@ export default function ShortagesPage() {
     },
   });
 
+  const reconcileAllMut = useMutation({
+    mutationFn: reconcileAllWoodShortages,
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["shortages"] });
+      queryClient.invalidateQueries({ queryKey: ["inventory-shortages-dashboard"] });
+      toast({
+        title: "کسری سفارش‌های کارگاه دوباره محاسبه شد",
+        description: `${toFa(result.reconciled)} سفارش بررسی شد؛ ${toFa(result.skipped)} مورد در انتظار طراحی یا بدون فرمول بود.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "محاسبهٔ دوبارهٔ کسری ناموفق بود", description: err.message, variant: "destructive" });
+    },
+  });
+
   const lowStockItems = lowStockQ.data?.items?.data || [];
   const shortages = shortagesQ.data || [];
 
@@ -179,6 +196,17 @@ export default function ShortagesPage() {
         icon={AlertTriangle}
         actions={
           <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => reconcileAllMut.mutate()}
+              disabled={reconcileAllMut.isPending}
+              className="gap-1.5 text-xs h-8 bg-card border-border shadow-2xs"
+              title="محاسبهٔ دوبارهٔ کسری همهٔ سفارش‌های باز کارگاه"
+            >
+              <RefreshCw className={cn("size-3.5", reconcileAllMut.isPending && "animate-spin")} />
+              محاسبهٔ دوبارهٔ کسری کارگاه
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -458,8 +486,16 @@ export default function ShortagesPage() {
                     <td className="py-3 px-4 text-muted-foreground">
                       {warehousesQ.data?.find((w) => w.id === s.warehouseId)?.name || "انبار مرکزی"}
                     </td>
-                    <td className="py-3 px-4 text-muted-foreground max-w-xs truncate" title={s.note || ""}>
-                      {s.note || "—"}
+                    <td className="py-3 px-4 text-muted-foreground max-w-xs" title={s.note || ""}>
+                      <div className="truncate">{s.note || "—"}</div>
+                      {s.sourceOrderId ? (
+                        <Link
+                          href={`/admin/wood-industry?order=${encodeURIComponent(s.sourceOrderId)}`}
+                          className="mt-0.5 inline-block font-mono text-[10px] text-primary underline-offset-2 hover:underline"
+                        >
+                          سفارش {s.sourceOrderCode || s.sourceOrderId}
+                        </Link>
+                      ) : null}
                     </td>
                     <td className="py-3 px-4 text-center">
                       <span

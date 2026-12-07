@@ -1,5 +1,5 @@
 import { toFa } from "@/lib/format";
-import type { DesignBuild, DesignPartSnapshot } from "@/lib/design-library/types";
+import type { DesignBuild } from "@/lib/design-library/types";
 import type { MultiMaterialNestingResult, PlacedPart } from "./nesting-engine";
 import type { RawPartItem } from "./edge-deduction";
 import type { WorkflowStep } from "./workflow-generator";
@@ -7,7 +7,6 @@ import type { VeneerPiece } from "./veneer-layout";
 import { buildVeneerPiece } from "./veneer-compat";
 
 type PhysicalPart = RawPartItem & Partial<Pick<PlacedPart, "pieceIndex" | "rotated" | "workflow">> & {
-  designSnapshot?: DesignPartSnapshot;
   barcode?: string | null;
 };
 

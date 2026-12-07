@@ -24,6 +24,7 @@ export interface ShopSettingsInput {
   watermarkOpacity?: number;
   watermarkPosition?: 'bottom-right' | 'bottom-left' | 'center';
   autoPublishOnline?: boolean;
+  shortageNotificationUserIds?: string[];
 }
 
 @Injectable()
@@ -85,6 +86,17 @@ export class ShopService {
         : {}),
       ...(input.autoPublishOnline !== undefined
         ? { autoPublishOnline: input.autoPublishOnline }
+        : {}),
+      ...(input.shortageNotificationUserIds !== undefined
+        ? {
+            shortageNotificationUserIds: [
+              ...new Set(
+                input.shortageNotificationUserIds
+                  .map((id) => id.trim())
+                  .filter(Boolean),
+              ),
+            ],
+          }
         : {}),
     };
 

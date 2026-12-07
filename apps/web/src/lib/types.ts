@@ -166,6 +166,17 @@ export interface Warehouse {
   locationCount?: number;
 }
 
+// ── دسترسی چندانباره ──
+export interface WarehouseAccessRow {
+  id: string;
+  username: string;
+  fullName: string;
+  role: string;
+  warehouseIds: string[];
+  /** true یعنی محدود به انبارهای انتخابی؛ false یعنی دست به همه */
+  hasRestriction: boolean;
+}
+
 export interface ReactivateWarehouseResult {
   mode: "reactivated" | "already-active";
   message: string;
@@ -1158,6 +1169,16 @@ export interface ShopSettings {
   watermarkPosition?: "bottom-right" | "bottom-left" | "center";
   /** وقتی عکس + لیبل + موجودی آماده شد، صفحهٔ سایت خودکار روشن شود؟ */
   autoPublishOnline?: boolean;
+  /** گیرندگان اعلان کسری؛ خالی یعنی رفتار قدیمیِ env/نقش‌ها. */
+  shortageNotificationUserIds?: string[];
+}
+
+/** گزینهٔ سبکِ گیرندهٔ اعلان — بدون داده‌های حساسِ کاربر. */
+export interface StaffOption {
+  id: string;
+  username: string;
+  fullName: string;
+  role: Role;
 }
 
 /** واحد پول. رابطه ثابت است: ۱ تومان = ۱۰ ریال. */
@@ -2022,6 +2043,11 @@ export interface ProductShortage {
   user?: { id: string; fullName: string | null; username: string } | null;
   /** چند بارِ باز برای همین کالا ثبت شده — عددی که تصمیمِ خرید را می‌سازد. */
   timesRequested: number;
+  /** کسری تولید به سفارش کارگاه وصل است؛ کسری دستی null دارد. */
+  source?: "WORKSHOP" | "MANUAL";
+  sourceOrderId?: string | null;
+  sourceOrderCode?: string | null;
+  sourceOrderTitle?: string | null;
 }
 
 export interface CreateShortageInput {
@@ -2883,6 +2909,11 @@ export interface CreatePurchaseInput {
   sendPutaway?: boolean;
   /** گیرنده‌ها وقتی sendPutaway روشن است؛ خالی = هر کارگری. */
   assignedToIds?: string[];
+  /**
+   * دریافت مستقیم به موجودی کارگاه. ردیف‌های بدون قفسه به‌جای انبار موقت
+   * روی مکان سیستمی کارگاه ثبت می‌شوند و کارِ چیدمان ساخته نمی‌شود.
+   */
+  workshopDirect?: boolean;
   lines: PurchaseLineInput[];
 }
 
@@ -3384,6 +3415,21 @@ export interface QualityCheckRow {
   inspectedAt: string;
 }
 
+export interface ProductionShortageReport {
+  hasShortage: boolean;
+  feasibilityStatus: "READY_FOR_PRODUCTION" | "REQUIRES_PURCHASE" | "PENDING_SPECIFICATIONS" | string;
+  warehouseId?: string | null;
+  cutlistPending?: boolean;
+  materials: Array<{
+    productId: string;
+    materialName: string;
+    unit: string;
+    requiredQty: number;
+    stockQty: number;
+    shortageQty: number;
+  }>;
+}
+
 export interface ProductionOrderRow {
   id: string;
   orderNumber: number;
@@ -3448,6 +3494,8 @@ export interface ProductionOrderRow {
   materials?: ProductionMaterialIssueRow[];
   operations?: ProductionOrderOperationRow[];
   qualityChecks?: QualityCheckRow[];
+  /** گزارش فقط-خواندنی کسری که هنگام آزادسازی/شروع برگردانده می‌شود. */
+  shortageReport?: ProductionShortageReport;
   _count?: {
     operations: number;
     materials: number;
@@ -4542,6 +4590,11 @@ export interface WoodProductionOrderSummary {
   pausedAt?: string | null;
   assignedInstaller?: string | null;
   installerPhone?: string | null;
+  /** سفارش در انتظار اندازه‌گیری/طراحی است و نباید آزاد شود. */
+  designPending?: boolean;
+  /** تعداد و جمع کسری‌های بازِ همین سفارش در فهرست کسری. */
+  openShortageCount?: number;
+  openShortageQuantity?: number;
   createdAt: string;
   product?: { name: string; sku: string };
   installationOrders?: InstallationOrderRow[];
@@ -4575,6 +4628,8 @@ export interface WoodOffcutRow {
   barcode: string;
   materialType: string;
   colorCode?: string | null;
+  coreMaterial?: string | null;
+  grainDirection?: "NONE" | "LENGTHWISE" | "WIDTHWISE" | string | null;
   lengthMm: number;
   widthMm: number;
   thicknessMm: number;
@@ -4584,6 +4639,11 @@ export interface WoodOffcutRow {
   shelfLocation?: string | null;
   sourceOrderId?: string | null;
   consumedInOrderId?: string | null;
+  reservedForOrderId?: string | null;
+  reservedAt?: string | null;
+  consumedAt?: string | null;
+  consumedBy?: string | null;
+  consumptionRequestId?: string | null;
   notes?: string | null;
   createdAt: string;
   sourceOrder?: { code: string; customerName?: string | null; projectTitle?: string | null } | null;
@@ -4593,18 +4653,109 @@ export interface WoodOffcutRow {
 export interface CreateOffcutDto {
   materialType: string;
   colorCode?: string;
+  coreMaterial?: string;
+  grainDirection?: "NONE" | "LENGTHWISE" | "WIDTHWISE";
   lengthMm: number;
   widthMm: number;
   thicknessMm?: number;
   shelfLocation?: string;
   sourceOrderId?: string;
   estimatedValue?: number;
+  barcode?: string;
   notes?: string;
 }
 
+export interface OffcutPartRequirement {
+  cuttingListItemId?: string;
+  partName?: string;
+  materialType?: string;
+  coreMaterial?: string;
+  colorCode?: string;
+  grainDirection?: "NONE" | "LENGTHWISE" | "WIDTHWISE";
+  thicknessMm?: number;
+  lengthMm?: number;
+  widthMm?: number;
+  clearanceMm?: number;
+}
+
 export interface ConsumeOffcutDto {
+  barcode: string;
   consumedInOrderId: string;
+  cuttingListItemId?: string;
+  part?: OffcutPartRequirement;
+  materialType?: string;
+  coreMaterial?: string;
+  colorCode?: string;
+  grainDirection?: "NONE" | "LENGTHWISE" | "WIDTHWISE";
+  thicknessMm?: number;
+  lengthMm?: number;
+  widthMm?: number;
+  clearanceMm?: number;
+  requestId?: string;
+  consumedBy?: string;
   notes?: string;
+}
+
+export interface OffcutFitCheck {
+  key: "material" | "coreMaterial" | "colorCode" | "grainDirection" | "thickness" | "dimensions" | "clearance";
+  label: string;
+  ok: boolean;
+  expected: string | number | null;
+  actual: string | number | null;
+}
+
+export interface OffcutSuggestion {
+  cuttingListItemId: string;
+  pieceIndex: number;
+  pieceCount: number;
+  partName: string;
+  materialType: string;
+  required: OffcutPartRequirement;
+  checks: OffcutFitCheck[];
+  failedChecks: string[];
+  matchScore: number;
+  rotated: boolean;
+  clearanceMm: number;
+  remainingRemnantMm: string;
+  offcut: {
+    id: string;
+    barcode: string;
+    materialType: string;
+    coreMaterial?: string | null;
+    colorCode?: string | null;
+    grainDirection?: string | null;
+    thicknessMm: number;
+    lengthMm: number;
+    widthMm: number;
+    areaSqM: number;
+    estimatedValue: number;
+    shelfLocation?: string | null;
+  };
+  requiresBarcodeConfirmation: boolean;
+}
+
+export interface OffcutSuggestionsResult {
+  readOnly: boolean;
+  orderId: string;
+  orderCode: string;
+  generatedAt: string;
+  clearanceMm: number;
+  suggestions: OffcutSuggestion[];
+  unmatched: Array<{
+    cuttingListItemId: string;
+    pieceIndex: number;
+    pieceCount: number;
+    partName: string;
+    materialType: string;
+    required: OffcutPartRequirement;
+    reason: string;
+  }>;
+  summary: {
+    suggestionsCount: number;
+    unmatchedCount: number;
+    uniqueOffcutsCount: number;
+    totalPotentialSaving: number;
+  };
 }
 
 // ───────────────────────── تخمین هوشمند، تطبیق پرتی و بهینه‌سازی ورق ─────────────────────────
@@ -4613,11 +4764,13 @@ export interface EstimatorPartItem {
   name: string;
   materialType: string;
   colorCode?: string;
+  coreMaterial?: string;
   lengthMm: number;
   widthMm: number;
   thicknessMm?: number;
   quantity?: number;
   pvcEdgesCount?: number;
+  grainDirection?: "NONE" | "LENGTHWISE" | "WIDTHWISE";
 }
 
 export interface SmartMaterialEstimateDto {
@@ -4627,6 +4780,7 @@ export interface SmartMaterialEstimateDto {
   sheetPriceRials?: number;
   cutPricePerSheet?: number;
   pvcPricePerMeter?: number;
+  clearanceMm?: number;
   customerId?: string;
 }
 
@@ -4753,9 +4907,86 @@ export interface WorkshopToolRow {
   status: "ACTIVE" | "NEEDS_SHARPENING" | "IN_SHARPENING" | "RETIRED" | string;
   lastSharpenedAt?: string | null;
   notes?: string | null;
+  // ── پرونده (شناسنامه) ──
+  unit?: "METERS" | "HOURS" | string | null;
+  serialNumber?: string | null;
+  barcode?: string | null;
+  brand?: string | null;
+  category?: string | null;
+  location?: string | null;
+  supplier?: string | null;
+  purchasePrice?: number | null;
+  purchaseDate?: string | null;
+  assignedToEmployeeId?: string | null;
+  assignedEmployee?: {
+    id: string;
+    personnelCode: string;
+    firstName: string;
+    lastName: string;
+    jobTitle?: string | null;
+  } | null;
+  // لیست: فقط آخرین عکس؛ پرونده: همهٔ عکس‌ها
+  assets?: WorkshopToolAssetRow[];
+  // پرونده: تاریخچهٔ رویدادها
+  events?: ToolEventRow[];
+  // پرونده: برنامه‌های نگهداری پیشگیرانه (با فلگ سررسید)
+  maintenances?: ToolMaintenanceRow[];
+  dueMaintenanceCount?: number;
+  /** هزینهٔ چرخهٔ عمر — جمع cost رویدادها */
+  lifetimeCost?: number;
   usagePercent: number;
   healthStatus: "GOOD" | "WARNING_80" | "CRITICAL_SHARPEN" | string;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WorkshopToolAssetRow {
+  id: string;
+  path?: string;
+  thumbnailPath?: string | null;
+  fileName?: string | null;
+  bytes?: number | null;
+  width?: number | null;
+  height?: number | null;
+  createdAt: string;
+}
+
+export interface ToolEventRow {
+  id: string;
+  toolId: string;
+  type:
+    | "CREATED"
+    | "USAGE"
+    | "SENT_TO_SHARPENING"
+    | "RETURNED_FROM_SHARPENING"
+    | "REPAIR"
+    | "BREAKDOWN"
+    | "ASSIGNED"
+    | "RELEASED"
+    | "STATUS_CHANGE"
+    | "NOTE"
+    | string;
+  amount?: number | null;
+  /** هزینهٔ مالی رویداد (قطعه، تعمیر، سرویس) — ریال */
+  cost?: number | null;
+  note?: string | null;
+  userId?: string | null;
+  createdAt: string;
+}
+
+export interface ToolMaintenanceRow {
+  id: string;
+  toolId: string;
+  title: string;
+  intervalType: "USAGE" | "DAYS" | string;
+  intervalAmount: number;
+  note?: string | null;
+  lastDoneAt?: string | null;
+  lastDoneUsage?: number | null;
+  active: boolean;
+  /** سروریس حساب می‌کند */
+  duePercent?: number;
+  due?: boolean;
 }
 
 export interface CreateWorkshopToolDto {
@@ -4765,6 +4996,404 @@ export interface CreateWorkshopToolDto {
   machineName?: string;
   maxThreshold?: number;
   notes?: string;
+  unit?: "METERS" | "HOURS";
+  serialNumber?: string;
+  barcode?: string;
+  brand?: string;
+  category?: string;
+  location?: string;
+  supplier?: string;
+  purchasePrice?: number;
+  purchaseDate?: string;
+  assignedToEmployeeId?: string;
+}
+
+export interface UpdateWorkshopToolDto extends Partial<CreateWorkshopToolDto> {
+  status?: "ACTIVE" | "NEEDS_SHARPENING" | "IN_SHARPENING" | "RETIRED";
+  releaseAssignment?: boolean;
+}
+
+export interface CreateToolEventDto {
+  type:
+    | "CREATED"
+    | "USAGE"
+    | "SENT_TO_SHARPENING"
+    | "RETURNED_FROM_SHARPENING"
+    | "REPAIR"
+    | "BREAKDOWN"
+    | "ASSIGNED"
+    | "RELEASED"
+    | "STATUS_CHANGE"
+    | "NOTE";
+  amount?: number;
+  cost?: number;
+  note?: string;
+}
+
+export interface CreateToolMaintenanceDto {
+  title: string;
+  intervalType: "USAGE" | "DAYS";
+  intervalAmount: number;
+  note?: string;
+}
+
+// ───────────────────────── دستگاه‌ها و سرویس دوره‌ای (Machine Dossier) ─────────────────────────
+export interface MachineRow {
+  id: string;
+  code: string;
+  name: string;
+  stationCode?: string | null;
+  status: "ACTIVE" | "DOWN" | "MAINTENANCE" | "RETIRED" | string;
+  brand?: string | null;
+  serialNumber?: string | null;
+  location?: string | null;
+  supplier?: string | null;
+  purchasePrice?: number | null;
+  purchaseDate?: string | null;
+  currentUsage: number;
+  usageUnit?: "HOURS" | "METERS" | string | null;
+  notes?: string | null;
+  tools?: MachineToolRef[];
+  assets?: WorkshopToolAssetRow[];
+  servicePlans?: MachineServicePlanRow[];
+  serviceRuns?: MachineServiceRunRow[];
+  dueServiceCount?: number;
+  /** هزینهٔ چرخهٔ عمر — جمع cost سابقهٔ سرویس */
+  lifetimeCost?: number;
+  events?: MachineEventRow[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface MachineToolRef {
+  id: string;
+  code: string;
+  name: string;
+  toolType: string;
+  status: string;
+  currentUsage?: number;
+  maxThreshold?: number;
+}
+
+export interface MachineServicePlanRow {
+  id: string;
+  machineId: string;
+  title: string;
+  kind:
+    | "LUBRICATION"
+    | "INSPECTION"
+    | "CALIBRATION"
+    | "PARTS"
+    | "CLEANING"
+    | "OTHER"
+    | string;
+  intervalType: "USAGE" | "DAYS" | string;
+  intervalAmount: number;
+  checklist?: Array<{ text: string }> | null;
+  responsibleId?: string | null;
+  note?: string | null;
+  lastDoneAt?: string | null;
+  lastDoneUsage?: number | null;
+  active: boolean;
+  duePercent?: number;
+  due?: boolean;
+  createdAt?: string;
+}
+
+export interface MachineServiceRunRow {
+  id: string;
+  machineId: string;
+  planId?: string | null;
+  kind: string;
+  title: string;
+  note?: string | null;
+  cost?: number | null;
+  checklist?: Array<{ text: string; done: boolean }> | null;
+  parts?: MachineServiceRunPartRow[] | null;
+  photoAsset?: { id: string; thumbnailPath?: string | null; path?: string } | null;
+  technician?: string | null;
+  doneAt: string;
+}
+
+export interface MachineEventRow {
+  id: string;
+  machineId: string;
+  type:
+    | "CREATED"
+    | "USAGE"
+    | "SERVICE_DONE"
+    | "STATUS_CHANGE"
+    | "BREAKDOWN"
+    | "WORK_ORDER"
+    | "NOTE"
+    | string;
+  amount?: number | null;
+  cost?: number | null;
+  note?: string | null;
+  createdAt: string;
+}
+
+// ── دستور کار تعمیرات (Work Order) ──
+export interface MachineWorkOrderRow {
+  id: string;
+  machineId: string;
+  title: string;
+  priority: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | string;
+  status: "OPEN" | "IN_PROGRESS" | "BLOCKED" | "DONE" | "CANCELED" | string;
+  sourceType: "BREAKDOWN" | "PM_DUE" | "MANUAL" | "INSPECTION" | string;
+  description?: string | null;
+  assigneeId?: string | null;
+  assignee?: {
+    id: string;
+    personnelCode: string;
+    firstName: string;
+    lastName: string;
+  } | null;
+  dueDate?: string | null;
+  downtimeMinutes?: number | null;
+  cost?: number | null;
+  closingNote?: string | null;
+  closedAt?: string | null;
+  machine?: { id: string; code: string; name: string; stationCode?: string | null };
+  createdAt: string;
+}
+
+export interface CreateWorkOrderDto {
+  title: string;
+  priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  sourceType?: "BREAKDOWN" | "PM_DUE" | "MANUAL" | "INSPECTION";
+  description?: string;
+  assigneeId?: string;
+  dueDate?: string;
+  downtimeMinutes?: number;
+}
+
+export interface UpdateWorkOrderDto extends Partial<CreateWorkOrderDto> {
+  status?: "OPEN" | "IN_PROGRESS" | "BLOCKED" | "DONE" | "CANCELED";
+  cost?: number;
+  closingNote?: string;
+}
+
+// ── بچ / انقضا (InventoryLot) ──
+export interface InventoryLotRow {
+  id: string;
+  productId: string;
+  lotNumber: string;
+  expiryDate?: string | null;
+  quantity: number;
+  unitPrice?: number | null;
+  locationId?: string | null;
+  warehouseId?: string | null;
+  note?: string | null;
+  createdAt: string;
+  product?: { id: string; name: string; unit?: string | null };
+  location?: { id: string; name: string } | null;
+}
+
+export interface CreateLotDto {
+  productId: string;
+  lotNumber: string;
+  expiryDate?: string;
+  quantity?: number;
+  unitPrice?: number;
+  locationId?: string;
+  warehouseId?: string;
+  note?: string;
+}
+
+// ── داشبورد مدیریتی زنده ──
+export interface AdminDashboardData {
+  at: string;
+  salesToday: { count: number; total: number };
+  ordersInProgress: number;
+  machinesDown: number;
+  openWorkOrders: number;
+  openShortages: number;
+  dueServiceCount: number;
+  dueServiceItems: Array<{
+    kind: "MACHINE" | "TOOL";
+    id: string;
+    title: string;
+    target: string;
+    link: string;
+  }>;
+  expiringLots: Array<{
+    id: string;
+    productName: string;
+    lotNumber: string;
+    expiryDate: string;
+    quantity: number;
+  }>;
+  lowStockCount: number;
+}
+
+export interface ReminderRunResult {
+  at: string;
+  machineReminders: number;
+  toolReminders: number;
+  smsSent: number;
+  smsSkipped: number;
+  machineNotifications: string[];
+  toolNotifications: string[];
+}
+
+/** نتیجهٔ اجرای موتور نقطه سفارش */
+export interface ReorderRunResult {
+  at: string;
+  checked: number;
+  created: number;
+  kept: number;
+  resolved: number;
+  alerts: string[];
+}
+
+/** نتیجهٔ انبارگردانی چرخشی */
+export interface CycleCountResult {
+  sessionId: string;
+  pickedCount: number;
+  candidatePool: number;
+  locations: Array<{
+    id: string;
+    code: string;
+    name: string;
+    barcode: string;
+    lastCountedAt: string | null;
+  }>;
+}
+
+export interface CreateMachineDto {
+  code: string;
+  name: string;
+  stationCode?: string;
+  status?: "ACTIVE" | "DOWN" | "MAINTENANCE" | "RETIRED";
+  brand?: string;
+  serialNumber?: string;
+  location?: string;
+  supplier?: string;
+  purchasePrice?: number;
+  purchaseDate?: string;
+  currentUsage?: number;
+  usageUnit?: "HOURS" | "METERS";
+  notes?: string;
+  toolIds?: string[];
+}
+
+export interface UpdateMachineDto extends Partial<CreateMachineDto> {
+  addUsage?: number;
+}
+
+export interface CreateMachineServicePlanDto {
+  title: string;
+  kind:
+    | "LUBRICATION"
+    | "INSPECTION"
+    | "CALIBRATION"
+    | "PARTS"
+    | "CLEANING"
+    | "OTHER";
+  intervalType: "USAGE" | "DAYS";
+  intervalAmount: number;
+  checklist?: string[];
+  responsibleId?: string;
+  note?: string;
+}
+
+export interface UpdateMachineServicePlanDto
+  extends Partial<CreateMachineServicePlanDto> {
+  active?: boolean;
+}
+
+export interface CompleteMachineServiceDto {
+  cost?: number;
+  technician?: string;
+  note?: string;
+  /** ایندکس‌های تیک‌خوردهٔ چک‌لیست */
+  checkedSteps?: number[];
+  photoAssetId?: string;
+  isBreakdown?: boolean;
+}
+
+export interface CreateMachineEventDto {
+  type: "CREATED" | "USAGE" | "SERVICE_DONE" | "STATUS_CHANGE" | "BREAKDOWN" | "NOTE";
+  amount?: number;
+  cost?: number;
+  note?: string;
+}
+
+export interface RecordMachineUsageDto {
+  addedHoursOrMeters: number;
+  note?: string;
+}
+
+// ── قطعات مصرفی سرویس + گزارش ماهانه ──
+export interface ServicePartDto {
+  productId: string;
+  quantity: number;
+  cost?: number;
+}
+
+export interface CompleteMachineServicePart {
+  productId: string;
+  productName: string;
+  quantity: number;
+  cost: number;
+  fromLocation?: string | null;
+}
+
+export interface MachineServiceRunPartRow {
+  productId: string;
+  productName: string;
+  quantity: number;
+  cost: number;
+  fromLocation?: string | null;
+}
+
+export interface MaintenanceReport {
+  from: string;
+  to: string;
+  totalCost: number;
+  serviceCount: number;
+  byMachine: Array<{
+    machineId: string;
+    code: string;
+    name: string;
+    stationCode: string | null;
+    runs: number;
+    cost: number;
+  }>;
+  byStation: Array<{
+    stationCode: string;
+    runs: number;
+    cost: number;
+  }>;
+  toolCosts: {
+    totalCost: number;
+    byTool: Array<{
+      toolId: string;
+      code: string;
+      name: string;
+      events: number;
+      cost: number;
+    }>;
+  };
+}
+
+export interface ReminderRunResult {
+  at: string;
+  machineReminders: number;
+  toolReminders: number;
+  smsSent: number;
+  smsSkipped: number;
+  machineNotifications: string[];
+  toolNotifications: string[];
+}
+
+export interface UpdateToolMaintenanceDto {
+  title?: string;
+  intervalType?: "USAGE" | "DAYS";
+  intervalAmount?: number;
+  note?: string;
+  active?: boolean;
 }
 
 // ───────────────────────── بهای تمام‌شده و سود سفارش (Costing) ─────────────────────────

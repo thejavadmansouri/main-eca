@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Wrench,
@@ -15,6 +16,7 @@ import {
   RotateCcw,
   Send,
   ArrowRight,
+  FolderOpen,
 } from "lucide-react";
 
 import {
@@ -46,6 +48,13 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import type { WorkshopToolRow } from "@/lib/types";
+
+const TOOL_STATUS_LABELS: Record<string, string> = {
+  ACTIVE: "آماده کار",
+  NEEDS_SHARPENING: "تیزکاری الزامی",
+  IN_SHARPENING: "در کارگاه تیزکنی",
+  RETIRED: "بازنشسته",
+};
 
 export function WorkshopToolsTab() {
   const queryClient = useQueryClient();
@@ -91,7 +100,7 @@ export function WorkshopToolsTab() {
       queryClient.invalidateQueries({ queryKey: ["workshop-tools"] });
       toast({
         title: "ثبت کارکرد",
-        description: `کارکرد به روز شد. وضعیت سلامت: ${updated.status}`,
+        description: `کارکرد ثبت شد. وضعیت: ${TOOL_STATUS_LABELS[updated.status] ?? updated.status}`,
       });
       setUsageTarget(null);
     },
@@ -171,7 +180,7 @@ export function WorkshopToolsTab() {
             if (isCritical) barColor = "bg-red-500";
             else if (isWarning) barColor = "bg-amber-500";
 
-            const unit = tool.toolType.includes("CNC") || tool.toolType.includes("ROUTER") ? "ساعت" : "متر طول برش";
+            const unit = tool.unit === "HOURS" || tool.toolType.includes("CNC") || tool.toolType.includes("ROUTER") ? "ساعت" : "متر طول برش";
 
             return (
               <Card
@@ -190,7 +199,17 @@ export function WorkshopToolsTab() {
                       <span className="font-mono text-xs font-black text-primary bg-primary/10 px-2 py-0.5 rounded border border-primary/20">
                         {tool.code}
                       </span>
-                      <h4 className="text-xs font-bold text-foreground">{tool.name}</h4>
+                      <Link href={`/admin/wood-industry/tools/${tool.id}`} className="text-xs font-bold text-foreground hover:text-primary hover:underline">
+                        {tool.name}
+                      </Link>
+                      <Link
+                        href={`/admin/wood-industry/tools/${tool.id}`}
+                        title="پروندهٔ ابزار — عکس‌ها، شناسنامه و تاریخچه"
+                        className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+                      >
+                        <FolderOpen className="size-3" />
+                        پرونده
+                      </Link>
                     </div>
                     <div className="text-[11px] text-muted-foreground mt-1 flex items-center gap-2">
                       <span>دستگاه مستقر: <b>{tool.machineName || "کارگاه"}</b></span>
@@ -211,6 +230,11 @@ export function WorkshopToolsTab() {
                   >
                     {isSharpening ? "در کارگاه تیزکنی" : isCritical ? "تیزکاری الزامی" : "آماده کار"}
                   </Badge>
+                  {(tool as { dueMaintenanceCount?: number }).dueMaintenanceCount ? (
+                    <Badge variant="outline" className="text-[10px] text-amber-700 bg-amber-500/10 border-amber-500/30">
+                      {toFa((tool as { dueMaintenanceCount?: number }).dueMaintenanceCount ?? 0)} نگهداری سررسید
+                    </Badge>
+                  ) : null}
                 </div>
 
                 {/* پراگرس‌بار مصرف و استهلاک */}
@@ -245,7 +269,7 @@ export function WorkshopToolsTab() {
                         className="flex-1 text-[11px] h-7 gap-1"
                         onClick={() => {
                           setUsageTarget(tool);
-                          setAddedUsage(tool.toolType.includes("CNC") ? 5 : 200);
+                          setAddedUsage(tool.unit === "HOURS" || tool.toolType.includes("CNC") ? 5 : 200);
                         }}
                       >
                         <Clock className="size-3" />
@@ -306,7 +330,7 @@ export function WorkshopToolsTab() {
 
           <div className="py-3 text-xs space-y-2">
             <label className="text-[11px] font-bold text-foreground">
-              مقدار کارکرد اضافه شده ({usageTarget?.toolType.includes("CNC") ? "ساعت" : "متر طول"}):
+              مقدار کارکرد اضافه شده ({usageTarget?.unit === "HOURS" || usageTarget?.toolType.includes("CNC") ? "ساعت" : "متر طول"}):
             </label>
             <Input
               type="number"

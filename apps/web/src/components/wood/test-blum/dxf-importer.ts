@@ -5,6 +5,8 @@
 
 import { getMaterialById } from "./materials";
 import type { RawPartItem } from "./edge-deduction";
+import { snapshotFromImportedPart } from "@/lib/design-library/imported";
+import type { GeomPrimitive } from "@/lib/design-library/types";
 
 export interface DxfEntity {
   type: string;
@@ -399,7 +401,90 @@ interface RawPartBounds {
   thickness?: number;
   circles: Array<{ x: number; y: number; r: number; layer: string }>;
   lines: Array<{ x1: number; y1: number; x2: number; y2: number; layer: string }>;
+  /** کانتور واقعی قطعه به ترتیب اتصال اضلاع (نه پیمایش DFS نامرتب). */
+  contour?: Array<{ x: number; y: number }>;
+  contourClosed?: boolean;
   isDoor?: boolean;
+}
+
+const CONTOUR_TOLERANCE_MM = 0.01;
+
+function sameContourPoint(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  tolerance = CONTOUR_TOLERANCE_MM,
+): boolean {
+  return Math.abs(a.x - b.x) <= tolerance && Math.abs(a.y - b.y) <= tolerance;
+}
+
+/**
+ * Traces LINE entities into closed contours by following the actual connectivity
+ * of the drawing. The traversal keeps the segment order from the file (and
+ * reverses individual segments when needed) instead of collecting points with an
+ * unordered DFS, so the resulting polyline follows the real cut path.
+ */
+function traceClosedLineContours(
+  lines: Array<{ x1: number; y1: number; x2: number; y2: number; layer: string }>,
+): { contours: Array<{ points: Array<{ x: number; y: number }> }>; hasInvalid: boolean } {
+  const segments = lines.map((line) => ({
+    a: { x: line.x1, y: line.y1 },
+    b: { x: line.x2, y: line.y2 },
+    used: false,
+  }));
+  const contours: Array<{ points: Array<{ x: number; y: number }> }> = [];
+  let hasInvalid = false;
+
+  for (let start = 0; start < segments.length; start++) {
+    if (segments[start].used) continue;
+
+    const points: Array<{ x: number; y: number }> = [segments[start].a, segments[start].b];
+    segments[start].used = true;
+    let closed = sameContourPoint(segments[start].a, segments[start].b);
+
+    while (!closed) {
+      const tail = points[points.length - 1];
+      let nextIndex = -1;
+      let nextPoint: { x: number; y: number } | null = null;
+
+      for (let index = 0; index < segments.length; index++) {
+        if (segments[index].used) continue;
+        const candidate = segments[index];
+        if (sameContourPoint(candidate.a, tail)) {
+          nextIndex = index;
+          nextPoint = candidate.b;
+          break;
+        }
+        if (sameContourPoint(candidate.b, tail)) {
+          nextIndex = index;
+          nextPoint = candidate.a;
+          break;
+        }
+      }
+
+      if (nextIndex === -1) break;
+
+      segments[nextIndex].used = true;
+      points.push(nextPoint!);
+      if (points.length >= 4 && sameContourPoint(points[0], points[points.length - 1])) {
+        closed = true;
+      }
+    }
+
+    if (!closed) {
+      hasInvalid = true;
+      continue;
+    }
+
+    // حذف رأس تکراری پایانی؛ ترتیب بقیهٔ رأس‌ها همان ترتیب واقعی مسیر است.
+    points.pop();
+    if (points.length < 3) {
+      hasInvalid = true;
+      continue;
+    }
+    contours.push({ points });
+  }
+
+  return { contours, hasInvalid };
 }
 
 /**
@@ -421,6 +506,7 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
   const polylines: Array<{
     layer: string;
     points: Array<{ x: number; y: number }>;
+    closed?: boolean;
   }> = [];
 
   const circles: Array<{ x: number; y: number; r: number; layer: string }> = [];
@@ -438,13 +524,14 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
   let tempY2: number | null = null;
   let tempRadius: number | null = null;
   let tempText: string | null = null;
+  let tempClosed: boolean | undefined;
 
   function commitEntity() {
     if (!currentEntity) return;
 
     if (currentEntity === "LWPOLYLINE" || currentEntity === "POLYLINE") {
       if (tempPoints.length >= 2) {
-        polylines.push({ layer: currentLayer, points: [...tempPoints] });
+        polylines.push({ layer: currentLayer, points: [...tempPoints], closed: tempClosed });
       }
     } else if (currentEntity === "CIRCLE") {
       if (tempX != null && tempY != null && tempRadius != null && tempRadius > 0) {
@@ -467,6 +554,7 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
     tempY2 = null;
     tempRadius = null;
     tempText = null;
+    tempClosed = undefined;
   }
 
   for (let i = 0; i < groups.length; i++) {
@@ -509,6 +597,7 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
           tempY = null;
         }
       }
+      if (code === 70) tempClosed = (parseInt(value, 10) & 1) === 1;
     } else if (currentEntity === "CIRCLE") {
       if (code === 10) tempX = parseFloat(value);
       if (code === 20) tempY = parseFloat(value);
@@ -532,37 +621,13 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
   const outlines = lines.filter(line => line.layer.toUpperCase() === "CUT_OUTER");
   const nested = outlines.length > 0;
   if (nested) {
-    // Trace closed cutting contours independently of entity order or direction.
-    const vertices = new Map<string, number[]>();
-    const key = (x: number, y: number) => x + "," + y;
-    outlines.forEach((line, index) => {
-      for (const point of [key(line.x1, line.y1), key(line.x2, line.y2)]) {
-        const adjacent = vertices.get(point) ?? [];
-        adjacent.push(index);
-        vertices.set(point, adjacent);
-      }
-    });
-    const visited = new Set<number>();
-    outlines.forEach((_, start) => {
-      if (visited.has(start)) return;
-      const pending = [start];
-      const points: { x: number; y: number }[] = [];
-      let closed = true;
-      while (pending.length) {
-        const index = pending.pop()!;
-        if (visited.has(index)) continue;
-        visited.add(index);
-        const line = outlines[index];
-        for (const [x, y] of [[line.x1, line.y1], [line.x2, line.y2]]) {
-          points.push({ x, y });
-          const adjacent = vertices.get(key(x, y))!;
-          if (adjacent.length !== 2) closed = false;
-          for (const next of adjacent) if (!visited.has(next)) pending.push(next);
-        }
-      }
-      if (closed) polylines.push({ layer: "CUT_OUTER", points });
-      else warnings.push("مسیر برش باز یا دارای انشعاب است.");
-    });
+    // Trace closed cutting contours by following the real connected order of
+    // segments (not an unordered DFS that scrambles the cut path).
+    const traced = traceClosedLineContours(outlines);
+    for (const contour of traced.contours) {
+      polylines.push({ layer: "CUT_OUTER", points: contour.points, closed: true });
+    }
+    if (traced.hasInvalid) warnings.push("مسیر برش باز یا دارای انشعاب است.");
   }
 
   for (const pl of polylines) {
@@ -594,6 +659,8 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
       maxY,
       circles: [],
       lines: [],
+      contour: pl.points,
+      contourClosed: pl.closed !== false,
     });
   }
 
@@ -614,6 +681,10 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
     const w = Math.round(maxX - minX);
     const h = Math.round(maxY - minY);
 
+    // اگر همهٔ خطوط یک حلقهٔ بستهٔ واحد بسازند، همان کانتور واقعی را نگه می‌داریم.
+    const traced = traceClosedLineContours(lines);
+    const singleContour = traced.contours.length === 1 && !traced.hasInvalid ? traced.contours[0] : null;
+
     if (w >= 50 && h >= 50) {
       partBounds.push({
         minX,
@@ -622,8 +693,10 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
         maxY,
         circles: [],
         lines: [...lines],
+        ...(singleContour ? { contour: singleContour.points, contourClosed: true } : {}),
       });
     }
+    if (traced.hasInvalid) warnings.push("مسیر برش باز یا دارای انشعاب است.");
   }
 
   // انتساب دایره‌ها (سوراخ‌های کاسه لولا، سوراخ طبقه، الیت) به هر قطعه
@@ -704,6 +777,58 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
       ? { top: true, bottom: false, left: false, right: false }
       : { top: true, bottom: true, left: false, right: false };
 
+    const thickness = getMaterialById(materialId).thickness;
+    const notes = hasHingeBore
+      ? `دارای ${pb.circles.length} سوراخ‌کاری CNC (شامل کاسه لولا ۳۵mm)`
+      : isCnc
+      ? "نیازمند ابزارزنی CNC"
+      : undefined;
+
+    // هندسهٔ واقعی فایل: کانتور بسته را به مختصات محلی قطعه منتقل می‌کنیم و
+    // ترتیب رأس‌ها را همان‌طور که از مسیر برش خوانده شده نگه می‌داریم.
+    const contourPoints: Array<[number, number]> | undefined =
+      pb.contour && pb.contour.length >= 3 && pb.contourClosed !== false
+        ? pb.contour.map(
+            (point) =>
+              [
+                Math.round((point.x - pb.minX) * 100) / 100,
+                Math.round((point.y - pb.minY) * 100) / 100,
+              ] as [number, number],
+          )
+        : undefined;
+    const geometry: GeomPrimitive[] | undefined = contourPoints
+      ? [
+          {
+            id: `dxf-${partIndex}-outline`,
+            kind: "polyline",
+            layer: "OUTLINE",
+            role: "cut",
+            points: contourPoints,
+            closed: true,
+          },
+        ]
+      : undefined;
+
+    const designSnapshot =
+      snapshotFromImportedPart({
+        id: `dxf-${partIndex}`,
+        name,
+        lengthMm: length,
+        widthMm: width,
+        thicknessMm: thickness,
+        material,
+        materialId,
+        isDoor,
+        isCnc,
+        edges,
+        geometry,
+        geometryWidthMm: contourPoints ? rawW : undefined,
+        geometryHeightMm: contourPoints ? rawH : undefined,
+        designSource: "DXF",
+        allowOutlineFallback: false,
+        notes,
+      }) ?? undefined;
+
     parts.push({
       id: `dxf-${partIndex}`,
       baseId: `dxf-${partIndex}`,
@@ -713,7 +838,7 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
       length,
       height: length,
       width,
-      thickness: getMaterialById(materialId).thickness,
+      thickness,
       material,
       materialId,
       isDoor,
@@ -721,11 +846,8 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
       allowRotation: !name.includes("گردو") && !name.includes("طرح‌دار"),
       edges,
       barcode: `DXF-${partIndex}`,
-      notes: hasHingeBore
-        ? `دارای ${pb.circles.length} سوراخ‌کاری CNC (شامل کاسه لولا ۳۵mm)`
-        : isCnc
-        ? "نیازمند ابزارزنی CNC"
-        : undefined,
+      notes,
+      designSnapshot,
     });
 
     partIndex++;

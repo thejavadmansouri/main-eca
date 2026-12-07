@@ -6,6 +6,8 @@
  * - نوارهای چپ و راست (left / right) به طول (width) اضافه می‌شوند -> کسر از width
  */
 
+import type { DesignPartSnapshot } from "@/lib/design-library/types";
+
 export interface PartEdgeConfig {
   top?: boolean;
   bottom?: boolean;
@@ -47,6 +49,8 @@ export interface RawPartItem {
   design?: any;
   designPartKey?: string;
   designInstanceId?: string;
+  /** شناسنامهٔ ثابت قطعهٔ واردشده (DXF/پارامتریک/اکسل) برای حفظ هندسهٔ واقعی */
+  designSnapshot?: DesignPartSnapshot | null;
   // فیلدهای تکمیلی تست بلوم و کاردو AI
   sheetIndex?: number;
   sheetNumber?: string;

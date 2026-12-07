@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
@@ -78,6 +79,8 @@ fun ShiftHomeScreen(
     onBlankQuote: () -> Unit,
     onMyWork: () -> Unit,
     onWorkTasks: () -> Unit,
+    onTools: () -> Unit,
+    onMachines: () -> Unit,
     onSettings: () -> Unit,
     onLogout: () -> Unit,
     viewModel: ShiftHomeViewModel = hiltViewModel(),
@@ -176,6 +179,8 @@ fun ShiftHomeScreen(
                     onTransfer = onTransfer,
                     onMyWork = onMyWork,
                     onWorkTasks = onWorkTasks,
+                    onTools = onTools,
+                    onMachines = onMachines,
                     pendingWorkCount = pendingWorkCount,
                     onNewShift = viewModel::startShift,
                 )
@@ -285,6 +290,8 @@ private val AccentBarcode = Color(0xFF34C759)
 private val AccentMine = Color(0xFF8E8E93)
 private val AccentTransfer = Color(0xFFFF2D55)
 private val AccentBlank = Color(0xFF64D2FF)
+private val AccentTools = Color(0xFFA2845E)
+private val AccentMachines = Color(0xFF5E6BA2)
 
 @Composable
 private fun SectionLabel(text: String) {
@@ -322,6 +329,8 @@ private fun ActiveSessionContent(
     onTransfer: () -> Unit,
     onMyWork: () -> Unit,
     onWorkTasks: () -> Unit,
+    onTools: () -> Unit,
+    onMachines: () -> Unit,
     pendingWorkCount: Int,
     onNewShift: () -> Unit,
 ) {
@@ -356,6 +365,27 @@ private fun ActiveSessionContent(
             HomeAction("اتصال بارکد", "اتصال بارکد جعبه به کالا", Icons.Filled.QrCodeScanner, onLinkBarcode, accent = AccentBarcode),
             HomeAction("انتقال بین قفسه", "جابه‌جایی موجودی", Icons.Filled.SwapHoriz, onTransfer, accent = AccentTransfer),
             HomeAction("کارهای من", "ثبت، چاپ، عکس", Icons.Filled.History, onMyWork, accent = AccentMine),
+        ),
+        highlightBadged = false,
+    )
+
+    SectionLabel("ابزارآلات و ماشین‌کاری")
+    ActionGrid(
+        listOf(
+            HomeAction(
+                "ابزار کارگاه",
+                "کنتور کارکرد، تیزکاری، اسکن برچسب ابزار",
+                Icons.Filled.Build,
+                onTools,
+                accent = AccentTools,
+            ),
+            HomeAction(
+                "سرویس دستگاه",
+                "روغن‌کاری، چک‌لیست سرویس دوره‌ای، اسکن دستگاه",
+                Icons.Filled.Settings,
+                onMachines,
+                accent = AccentMachines,
+            ),
         ),
         highlightBadged = false,
     )

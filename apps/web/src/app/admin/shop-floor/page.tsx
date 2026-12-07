@@ -44,6 +44,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { MobileBarcodeCameraDialog } from "@/components/wood/mobile-barcode-camera-dialog";
 import { StagePhotoUploadDialog } from "@/components/wood/stage-photo-upload-dialog";
+import { StationToolsStrip } from "./_components/station-tools-strip";
 
 const STATIONS = [
   { code: "SAW", name: "برش پانل", icon: Scissors, color: "text-amber-500", bg: "bg-amber-500/10 border-amber-500/30", ring: "ring-amber-500/20" },
@@ -306,6 +307,9 @@ export default function ShopFloorScanPage() {
           );
         })}
       </div>
+
+      {/* ۱.۵ نوار ابزار ایستگاه — کنتور استهلاک و تیزکاری همان ایستگاه */}
+      <StationToolsStrip stationCode={stationCode} />
 
       {/* ۲. پنل اصلی اسکنر کارگاهی */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

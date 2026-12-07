@@ -9,6 +9,16 @@ import { getYear } from 'date-fns-jalali/getYear';
 import { FixedAccount, Prisma, ProductionOrderStatus, VoucherSourceType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PostingService } from '../vouchers/posting.service';
+import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
+import {
+  evaluateOffcutFit,
+  normalizeOffcutBarcode,
+  requirementFromCuttingListItem,
+  requirementFromOffcutDto,
+  type OffcutCandidate,
+  type OffcutPartRequirement,
+} from './offcut-matching';
+import { EventsGateway } from '../realtime/events.gateway';
 import {
   AddCuttingItemDto,
   AddProfileGlassDto,
@@ -28,11 +38,29 @@ import {
   AddPostCommentDto,
   CreateOffcutDto,
   ConsumeOffcutDto,
+  ClaimOffcutDto,
+  OffcutSuggestionQueryDto,
   CalculatePaintRecipeDto,
   CreatePaintBatchDto,
   CreateWorkshopToolDto,
+  UpdateWorkshopToolDto,
   RecordToolUsageDto,
   SharpenToolDto,
+  CreateToolEventDto,
+  AssignToolDto,
+  ReleaseToolDto,
+  CreateToolMaintenanceDto,
+  UpdateToolMaintenanceDto,
+  ServicePartDto,
+  CreateMachineDto,
+  UpdateMachineDto,
+  CreateMachineServicePlanDto,
+  UpdateMachineServicePlanDto,
+  CompleteMachineServiceDto,
+  CreateMachineEventDto,
+  RecordMachineUsageDto,
+  CreateWorkOrderDto,
+  UpdateWorkOrderDto,
   SmartMaterialEstimateDto,
   CreateWorkstationDto,
   UpdateWorkstationDto,
@@ -40,6 +68,7 @@ import {
   StationHandoverDto,
   ReprintPartBarcodeDto,
   CreateDesignerOrderDto,
+  PromoteDesignerOrderDto,
 } from './dto/wood-industry.dto';
 
 export function normalizeStationCode(code?: string | null): string {
@@ -74,6 +103,8 @@ export class WoodIndustryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly posting: PostingService,
+    private readonly events: EventsGateway,
+    private readonly inventoryOperation: InventoryOperationService,
   ) {}
 
   managementReport(start: string, end: string) {
@@ -1194,13 +1225,23 @@ export class WoodIndustryService {
     const defaultProgress = STAGE_PROGRESS_MAP[newStage] ?? order.progressPercent;
     const progressPercent = isFinished ? 100 : Math.max(order.progressPercent, defaultProgress);
 
+    const now = new Date();
+    const prevStageStart = order.currentStationStartedAt ?? order.startDate;
+    const stageElapsedMinutes = prevStageStart
+      ? Math.max(0, (now.getTime() - new Date(prevStageStart).getTime()) / 60000)
+      : 0;
+    const nextStageActualMinutes =
+      Math.round(((order.actualMinutes || 0) + stageElapsedMinutes) * 100) / 100;
+
     const updatedOrder = await this.prisma.productionOrder.update({
       where: { id: productionOrderId },
       data: {
         currentStage: newStage,
         progressPercent,
         status: isFinished ? 'COMPLETED' : 'IN_PROGRESS',
-        actualEndDate: isFinished ? new Date() : undefined,
+        currentStationStartedAt: now,
+        ...(stageElapsedMinutes > 0 ? { actualMinutes: nextStageActualMinutes } : {}),
+        actualEndDate: isFinished ? (order.actualEndDate ?? now) : undefined,
       },
     });
 
@@ -1231,40 +1272,153 @@ export class WoodIndustryService {
   async checkOrderMaterialsFeasibility(productionOrderId: string) {
     const order = await this.prisma.productionOrder.findUnique({
       where: { id: productionOrderId },
-      select: { id: true, code: true, bomId: true, targetQuantity: true, initialMaterials: true, warehouseId: true },
+      select: {
+        id: true, code: true, bomId: true, targetQuantity: true, initialMaterials: true,
+        warehouseId: true, priority: true, dueDate: true, createdAt: true,
+      },
     });
     if (!order) throw new NotFoundException('سفارش تولید پیدا نشد.');
     const specs = order.initialMaterials as Prisma.JsonObject | null;
-    const result = specs?.technicalReadinessStatus === 'NEEDS_MEASUREMENT' || specs?.pricingStatus === 'PENDING_MEASUREMENT'
+    const result = this.isDesignPending(specs)
       ? { feasibilityStatus: 'PENDING_SPECIFICATIONS', hasShortage: false, materials: [] }
       : await this.orderStock(this.prisma, order);
     return { productionOrderId, orderCode: order.code, ...result };
   }
 
-  private async orderStock(db: Prisma.TransactionClient, order: { id: string; bomId: string; targetQuantity: number; warehouseId: string | null }) {
+  /** آمادگی طراحی/اندازه‌گیری — تا این وضعیت روشن نشود آزادسازی معنا ندارد. */
+  private isDesignPending(specs: Prisma.JsonObject | null) {
+    return specs?.technicalReadinessStatus === 'NEEDS_MEASUREMENT'
+      || specs?.technicalReadinessStatus === 'PRELIMINARY_ESTIMATE'
+      || specs?.pricingStatus === 'PENDING_MEASUREMENT';
+  }
+
+  /**
+   * صف تقاضای رقیب: سفارش‌های فعال همان انبار بر اساس اولویت، موعد تحویل و
+   * زمان ثبت مرتب می‌شوند. سفارش جاری فقط بعد از سفارش‌های بالاتر، سهم موجودی
+   * می‌گیرد؛ هیچ رزروی ساخته نمی‌شود. مقدار مصرف‌شدهٔ رقیب از تقاضای باقی‌مانده
+   * کم می‌شود چون قبلاً از موجودی خارج شده است.
+   */
+  private releaseRank(order: { id: string; priority?: number | null; dueDate?: Date | string | null; createdAt?: Date | string | null }) {
+    const time = (value?: Date | string | null) => value ? new Date(value).getTime() : Number.MAX_SAFE_INTEGER;
+    return { due: time(order.dueDate), priority: order.priority ?? 1, created: time(order.createdAt) };
+  }
+
+  private competesBefore(
+    candidate: { id: string; priority?: number | null; dueDate?: Date | string | null; createdAt?: Date | string | null },
+    current: { id: string; priority?: number | null; dueDate?: Date | string | null; createdAt?: Date | string | null },
+  ) {
+    const a = this.releaseRank(candidate);
+    const b = this.releaseRank(current);
+    // اولویت اضطراری اول، بعد زودترین موعد تحویل، بعد قدیمی‌ترین ثبت.
+    if (a.priority !== b.priority) return a.priority > b.priority;
+    if (a.due !== b.due) return a.due < b.due;
+    if (a.created !== b.created) return a.created < b.created;
+    return candidate.id < current.id;
+  }
+
+  private async competingDemand(
+    db: Prisma.TransactionClient,
+    order: { id: string; priority?: number | null; dueDate?: Date | string | null; createdAt?: Date | string | null },
+    warehouseId: string,
+    materialIds: Set<string>,
+  ) {
+    if (!materialIds.size) return new Map<string, number>();
+    if (!(db as any).productionOrder?.findMany) return new Map<string, number>();
+    const candidates = await db.productionOrder.findMany({
+      where: {
+        id: { not: order.id },
+        warehouseId,
+        status: { in: ['IN_PROGRESS', 'QUALITY_CHECK'] },
+      },
+      select: { id: true, priority: true, dueDate: true, createdAt: true, bomId: true, targetQuantity: true },
+    });
+    const higher = candidates.filter((candidate) => this.competesBefore(candidate, order));
+    if (!higher.length) return new Map<string, number>();
+    if (!(db as any).billOfMaterials?.findMany) return new Map<string, number>();
+
+    const boms = await db.billOfMaterials.findMany({
+      where: { id: { in: [...new Set(higher.map((candidate) => candidate.bomId))] } },
+      select: { id: true, quantity: true, items: { select: { materialId: true, quantity: true, scrapPercentage: true } } },
+    });
+    const bomById = new Map(boms.map((bom) => [bom.id, bom]));
+    const demand = new Map<string, number>();
+    for (const candidate of higher) {
+      const bom = bomById.get(candidate.bomId);
+      if (!bom || bom.quantity <= 0) continue;
+      const multiplier = candidate.targetQuantity / bom.quantity;
+      for (const item of bom.items) {
+        if (!materialIds.has(item.materialId) || item.quantity <= 0) continue;
+        const quantity = item.quantity * multiplier * (1 + Math.max(0, item.scrapPercentage) / 100);
+        demand.set(item.materialId, (demand.get(item.materialId) ?? 0) + quantity);
+      }
+    }
+
+    if (!(db as any).productionMaterialIssue?.groupBy) return demand;
+    const consumed = await db.productionMaterialIssue.groupBy({
+      by: ['materialId'],
+      where: {
+        productionOrderId: { in: higher.map((candidate) => candidate.id) },
+        materialId: { in: [...materialIds] },
+        isReturned: false,
+      },
+      _sum: { issuedQuantity: true },
+    });
+    for (const row of consumed) {
+      demand.set(row.materialId, Math.max(0, (demand.get(row.materialId) ?? 0) - (row._sum.issuedQuantity ?? 0)));
+    }
+    return demand;
+  }
+
+  private async orderStock(
+    db: Prisma.TransactionClient,
+    order: {
+      id: string; bomId: string; targetQuantity: number; warehouseId: string | null;
+      priority?: number | null; dueDate?: Date | string | null; createdAt?: Date | string | null;
+    },
+  ) {
     const warehouseId = order.warehouseId ?? (await db.warehouse.findFirst({ where: { code: 'MDF-MAIN', isActive: true }, select: { id: true } }))?.id;
     if (!warehouseId) return { warehouseId: null, feasibilityStatus: 'PENDING_SPECIFICATIONS', hasShortage: false, materials: [] };
     const stock = await this.checkBomStock(order.bomId, order.targetQuantity, warehouseId, db);
-    const issues = await db.productionMaterialIssue.groupBy({ by: ['materialId'], where: { productionOrderId: order.id, isReturned: false }, _sum: { issuedQuantity: true } });
-    const reservations = await db.productionMaterialIssue.findMany({
-      where: { productionOrderId: { not: order.id }, isReturned: false,
-        materialId: { in: stock.materials.map(row => row.productId) },
-        productionOrder: { warehouseId, status: { in: ['IN_PROGRESS', 'QUALITY_CHECK'] } } },
-      select: { materialId: true, plannedQuantity: true, issuedQuantity: true },
+    if (stock.feasibilityStatus === 'PENDING_SPECIFICATIONS') return { warehouseId, ...stock };
+
+    const materialIds = new Set(stock.materials.map((row) => row.productId));
+    type IssuedAggregate = { materialId: string; _sum: { issuedQuantity: number | null } };
+    const issuedAggregatesRaw = (db as any).productionMaterialIssue?.groupBy
+      ? db.productionMaterialIssue.groupBy({
+          by: ['materialId'],
+          where: { productionOrderId: order.id, isReturned: false },
+          _sum: { issuedQuantity: true },
+        })
+      : Promise.resolve([] as IssuedAggregate[]);
+    const issuedAggregates: Promise<IssuedAggregate[]> = issuedAggregatesRaw;
+    const [issues, competing] = await Promise.all([
+      issuedAggregates,
+      this.competingDemand(db, order, warehouseId, materialIds),
+    ]);
+
+    const materials = stock.materials.map((row) => {
+      const issuedQty = issues.find((issue) => issue.materialId === row.productId)?._sum.issuedQuantity ?? 0;
+      const competingDemandQty = Math.max(0, competing.get(row.productId) ?? 0);
+      const availableQty = Math.max(0, row.stockQty - competingDemandQty);
+      const shortageQty = Math.max(0, Math.ceil(row.requiredQty) - issuedQty - availableQty);
+      return {
+        ...row,
+        totalStockQty: row.stockQty,
+        stockQty: availableQty,
+        competingDemandQty,
+        issuedQty,
+        shortageQty,
+        status: shortageQty > 0 ? 'SHORTAGE' : 'AVAILABLE',
+      };
     });
-    const reserved = new Map<string, number>();
-    for (const line of reservations) {
-      reserved.set(line.materialId, (reserved.get(line.materialId) ?? 0) + Math.max(0, line.plannedQuantity - line.issuedQuantity));
-    }
-    for (const row of stock.materials) {
-      row.stockQty = Math.max(0, row.stockQty - (reserved.get(row.productId) ?? 0));
-      const issued = issues.find(issue => issue.materialId === row.productId)?._sum.issuedQuantity ?? 0;
-      row.shortageQty = Math.max(0, Math.ceil(row.requiredQty) - issued - row.stockQty);
-      row.status = row.shortageQty > 0 ? 'SHORTAGE' : 'AVAILABLE';
-    }
-    stock.hasShortage = stock.materials.some(row => row.shortageQty > 0);
-    if (stock.materials.length) stock.feasibilityStatus = stock.hasShortage ? 'REQUIRES_PURCHASE' : 'READY_FOR_PRODUCTION';
-    return { warehouseId, ...stock };
+    const hasShortage = materials.some((row) => row.shortageQty > 0);
+    return {
+      warehouseId,
+      ...stock,
+      materials,
+      hasShortage,
+      feasibilityStatus: hasShortage ? 'REQUIRES_PURCHASE' : 'READY_FOR_PRODUCTION',
+    };
   }
 
   reconcileOrderShortages(id: string) {
@@ -1274,23 +1428,68 @@ export class WoodIndustryService {
     });
   }
 
-  async reserveForStart(db: Prisma.TransactionClient, order: { id: string; code: string; warehouseId: string | null; bomId: string; targetQuantity: number }) {
+  /**
+   * بعد از رسید خرید، اصلاح مصرف یا تغییر سفارش، کسری همهٔ سفارش‌های باز دوباره
+   * محاسبه می‌شود. این کار فقط گزارش/اعلان را تازه می‌کند و رزرو یا حواله نمی‌سازد.
+   */
+  async reconcileAllOrderShortages() {
+    const orders = await this.prisma.productionOrder.findMany({
+      where: { status: { in: ['DRAFT', 'IN_PROGRESS', 'QUALITY_CHECK'] } },
+      select: { id: true, initialMaterials: true },
+      take: 500,
+    });
+    let reconciled = 0;
+    let skipped = 0;
+    for (const candidate of orders) {
+      const specs = candidate.initialMaterials as Prisma.JsonObject | null;
+      if (this.isDesignPending(specs)) {
+        skipped++;
+        continue;
+      }
+      try {
+        await this.prisma.$transaction(async db => {
+          const order = await db.productionOrder.findUnique({ where: { id: candidate.id } });
+          if (!order) return;
+          await this.syncOrderShortages(db, order);
+        });
+        reconciled++;
+      } catch (error) {
+        skipped++;
+        this.logger.warn(`Shortage reconcile skipped for ${candidate.id}: ${(error as Error)?.message}`);
+      }
+    }
+    return { checked: orders.length, reconciled, skipped };
+  }
+
+  /**
+   * فقط بازرسی موجودی و به‌روزرسانی فهرست کسری. عمداً هیچ `ProductionMaterialIssue`
+   * یا `InventoryLog` نمی‌سازد: آزادسازی سفارش نباید رزرو یا مصرف خودکار بسازد.
+   * نام قدیمی برای سازگاری نگه داشته شده است.
+   */
+  async inspectOrderForRelease(
+    db: Prisma.TransactionClient,
+    order: {
+      id: string; code: string; warehouseId: string | null; bomId: string; targetQuantity: number;
+      priority?: number | null; dueDate?: Date | string | null; createdAt?: Date | string | null;
+    },
+  ) {
     // All release paths take this transaction lock before inspecting available stock.
     await db.$executeRaw`SELECT pg_advisory_xact_lock(40712531)`;
     const result = await this.syncOrderShortages(db, order);
-    if (result.feasibilityStatus !== 'READY_FOR_PRODUCTION' || !result.warehouseId) return result;
-    await db.productionOrder.update({ where: { id: order.id }, data: { warehouseId: result.warehouseId } });
-    const existing = await db.productionMaterialIssue.findMany({where: { productionOrderId: order.id, isReturned: false }});
-    for (const row of result.materials) {
-      const lines = existing.filter(line => line.materialId === row.productId);
-      if (!lines.length) {
-        await db.productionMaterialIssue.create({data: { productionOrderId: order.id, materialId: row.productId, plannedQuantity: Math.ceil(row.requiredQty) }});
-      } else {
-        const remaining = lines.slice(1).reduce((sum, line) => sum + line.plannedQuantity, 0);
-        await db.productionMaterialIssue.update({where: {id: lines[0].id}, data: {plannedQuantity: Math.max(lines[0].issuedQuantity, Math.ceil(row.requiredQty) - remaining)}});
-      }
+    if (result.warehouseId && result.warehouseId !== order.warehouseId) {
+      await db.productionOrder.update({ where: { id: order.id }, data: { warehouseId: result.warehouseId } });
     }
     return result;
+  }
+
+  reserveForStart(
+    db: Prisma.TransactionClient,
+    order: {
+      id: string; code: string; warehouseId: string | null; bomId: string; targetQuantity: number;
+      priority?: number | null; dueDate?: Date | string | null; createdAt?: Date | string | null;
+    },
+  ) {
+    return this.inspectOrderForRelease(db, order);
   }
 
   private async checkShortagesOnRegistration(db: Prisma.TransactionClient, order: {
@@ -1301,6 +1500,48 @@ export class WoodIndustryService {
         specs?.technicalReadinessStatus === 'PRELIMINARY_ESTIMATE' ||
         specs?.pricingStatus === 'PENDING_MEASUREMENT') return;
     await this.syncOrderShortages(db, order);
+  }
+
+  /**
+   * گیرندگان اعلان کسری: اول انتخاب ذخیره‌شده در تنظیمات، بعد لیست صریح محیط،
+   * و در آخر نقش‌ها/مجوز خرید. نصب‌های قدیمی که هنوز انتخابی ذخیره نکرده‌اند
+   * همان رفتار قبلی را می‌گیرند.
+   */
+  private async resolveShortageRecipients(db: Prisma.TransactionClient) {
+    const settings = await db.shopSettings.findUnique({
+      where: { id: 'singleton' },
+      select: { shortageNotificationUserIds: true },
+    });
+    const savedIds = (settings?.shortageNotificationUserIds || [])
+      .map((id) => id.trim()).filter(Boolean);
+    if (savedIds.length) {
+      const users = await db.user.findMany({
+        where: { isActive: true, id: { in: savedIds } },
+        select: { id: true },
+      });
+      if (users.length) return users;
+    }
+    const configuredIds = (process.env.SHORTAGE_NOTIFICATION_USER_IDS || '')
+      .split(',').map((id) => id.trim()).filter(Boolean);
+    if (configuredIds.length) {
+      const users = await db.user.findMany({
+        where: { isActive: true, id: { in: configuredIds } },
+        select: { id: true },
+      });
+      if (users.length) return users;
+    }
+    const roles = (process.env.SHORTAGE_NOTIFICATION_ROLES || 'ADMIN,MANAGER')
+      .split(',').map((role) => role.trim().toUpperCase()).filter(Boolean);
+    return db.user.findMany({
+      where: {
+        isActive: true,
+        OR: [
+          { role: { in: roles as any } },
+          { permissions: { has: 'purchases:manage' } },
+        ],
+      },
+      select: { id: true },
+    });
   }
 
   async syncOrderShortages(db: Prisma.TransactionClient, order: { id: string; code: string; bomId: string; targetQuantity: number; warehouseId: string | null }) {
@@ -1321,9 +1562,7 @@ export class WoodIndustryService {
       await db.staffNotification.updateMany({ where: { id: { startsWith: prefix }, type: 'URGENT' },
         data: { type: 'INFO', isRead: true, readAt: new Date(), message: 'کسری مواد سفارش ' + order.code + ' رفع شد.' } });
     } else {
-      const recipients = await db.user.findMany({ where: { isActive: true, OR: [
-        { role: { in: ['ADMIN', 'MANAGER'] } }, { permissions: { has: 'purchases:manage' } },
-      ] }, select: { id: true } });
+      const recipients = await this.resolveShortageRecipients(db);
       const items = result.materials.filter(row => row.shortageQty > 0).sort((a, b) => a.productId.localeCompare(b.productId));
       const message = items.map(row => row.materialName + '، ' + row.shortageQty.toLocaleString('fa-IR') + ' ' + row.unit).join('؛ ');
       const notices = recipients.map(user => ({ id: prefix + user.id, recipientId: user.id, type: 'URGENT',
@@ -1462,7 +1701,11 @@ export class WoodIndustryService {
   async updateInstallationStatus(id: string, dto: UpdateInstallationStatusDto) {
     const inst = await this.prisma.installationOrder.findUnique({
       where: { id },
-      include: { productionOrder: true },
+      include: {
+        productionOrder: {
+          include: { finishedReceipt: { select: { id: true } } },
+        },
+      },
     });
     if (!inst) throw new NotFoundException('سفارش نصب مورد نظر یافت نشد.');
 
@@ -1517,7 +1760,7 @@ export class WoodIndustryService {
             currentStage: 'INSTALLED',
             progressPercent: 100,
             status: 'COMPLETED',
-            actualEndDate: new Date(),
+            actualEndDate: inst.productionOrder?.actualEndDate ?? new Date(),
           },
         });
 
@@ -1547,14 +1790,20 @@ export class WoodIndustryService {
           },
         });
       } else if (isPartial && inst.productionOrderId) {
-        // تحویل ناقص/دارای کسری: سفارش تولید بسته نمی‌شود و در وضعیت IN_PROGRESS باقی می‌ماند
-        await tx.productionOrder.update({
-          where: { id: inst.productionOrderId },
-          data: {
-            currentStage: 'QC_PACK',
-            status: 'IN_PROGRESS',
-          },
-        });
+        // اگر رسید قطعی محصول نهایی قبلاً در انبار ثبت شده باشد، وضعیت تولید را به IN_PROGRESS برنگردان
+        const hasFinishedGoodsReceipt =
+          Boolean((inst.productionOrder as any)?.finishedReceipt) ||
+          inst.productionOrder?.currentStage === 'READY_FOR_DELIVERY' ||
+          inst.productionOrder?.status === 'COMPLETED';
+        if (!hasFinishedGoodsReceipt) {
+          await tx.productionOrder.update({
+            where: { id: inst.productionOrderId },
+            data: {
+              currentStage: 'QC_PACK',
+              status: 'IN_PROGRESS',
+            },
+          });
+        }
 
         const shortages =
           dto.items?.filter((i) => i.status === 'SHORTAGE').length || 0;
@@ -1883,8 +2132,25 @@ export class WoodIndustryService {
       },
     });
 
+    const openShortagesByOrder = new Map<string, { count: number; quantity: number }>();
+    if (params?.pendingRelease) {
+      const rows = await this.prisma.productShortage.findMany({
+        where: { id: { startsWith: 'wood:' }, status: 'OPEN' },
+        select: { id: true, quantity: true },
+      });
+      for (const row of rows) {
+        const orderId = row.id.split(':')[1];
+        if (!orderId) continue;
+        const current = openShortagesByOrder.get(orderId) ?? { count: 0, quantity: 0 };
+        openShortagesByOrder.set(orderId, { count: current.count + 1, quantity: current.quantity + row.quantity });
+      }
+    }
+
     return orders.map((order) => ({
       ...order,
+      designPending: this.isDesignPending(order.initialMaterials as Prisma.JsonObject | null),
+      openShortageCount: openShortagesByOrder.get(order.id)?.count ?? 0,
+      openShortageQuantity: openShortagesByOrder.get(order.id)?.quantity ?? 0,
       contract: order.contract
         ? {
             ...order.contract,
@@ -2560,10 +2826,7 @@ export class WoodIndustryService {
         if (await this.hasConfiguredRoute(tx, order.customRoute)) {
           await this.ensureOrderBomAndWarehouse(tx, order);
           const stock = await this.reserveForStart(tx, order);
-          if (stock.feasibilityStatus !== 'READY_FOR_PRODUCTION') {
-            if (stock.hasShortage) await this.notifyPlannedStations(tx, order, true);
-            return;
-          }
+          if (stock.feasibilityStatus === 'PENDING_SPECIFICATIONS') return;
           const released = await tx.productionOrder.updateMany({
             where: { id: order.id, status: 'DRAFT' },
             data: {
@@ -2837,11 +3100,14 @@ export class WoodIndustryService {
         }
       }
       await this.ensureOrderBomAndWarehouse(tx, order);
+      // بازرسی فقط-خواندنی: کسری گزارش می‌شود ولی رزرو/حواله/مصرف خودکار ساخته نمی‌شود.
       const stock = await this.reserveForStart(tx, order);
-      if (stock.feasibilityStatus !== 'READY_FOR_PRODUCTION') {
-        if (stock.hasShortage) await this.notifyPlannedStations(tx, order, true);
+      if (stock.feasibilityStatus === 'PENDING_SPECIFICATIONS') {
         return { blocked: stock };
       }
+      const shortages = ((stock as any).materials ?? [])
+        .filter((row: any) => (row.shortageQty ?? 0) > 0)
+        .map((row: any) => ({ productId: row.productId, materialName: row.materialName, unit: row.unit, requiredQty: row.requiredQty, stockQty: row.stockQty, shortageQty: row.shortageQty }));
       const released = await tx.productionOrder.updateMany({
         where: { id: orderId, status: 'DRAFT' },
         data: {
@@ -2853,7 +3119,7 @@ export class WoodIndustryService {
         },
       });
       if (released.count) await this.dispatchDraftPieces(tx, order);
-      return tx.productionOrder.findUniqueOrThrow({
+      const releasedOrder = await tx.productionOrder.findUniqueOrThrow({
         where: { id: orderId },
         include: {
           product: true,
@@ -2862,11 +3128,21 @@ export class WoodIndustryService {
           cuttingListItems: true,
         },
       });
+      const cutlistPending = tx.cuttingListItem?.count
+        ? (await tx.cuttingListItem.count({ where: { productionOrderId: orderId } })) === 0
+        : false;
+      return {
+        ...releasedOrder,
+        shortageReport: {
+          hasShortage: stock.hasShortage,
+          feasibilityStatus: stock.feasibilityStatus,
+          warehouseId: stock.warehouseId,
+          cutlistPending,
+          materials: shortages,
+        },
+      };
     });
     if ("blocked" in outcome && outcome.blocked) {
-      if (outcome.blocked.hasShortage) {
-        throw new BadRequestException("کسری مواد سفارش در فهرست کسری‌ها ثبت شد. پس از تأمین، آزادسازی را تکرار کنید.");
-      }
       if (!outcome.blocked.warehouseId) throw new BadRequestException("انبار مبدأ سفارش را تعیین کنید.");
       throw new BadRequestException({
         error: "ORDER_BOM_ITEMS_REQUIRED",
@@ -3314,10 +3590,11 @@ export class WoodIndustryService {
   }
 
   // ───────────────────────── انبار پرتی‌های مفید (Offcut Warehouse) ─────────────────────────
-  async getOffcuts(params?: { materialType?: string; status?: string }) {
+  async getOffcuts(params?: { materialType?: string; status?: string; barcode?: string }) {
     const where: any = {};
     if (params?.materialType) where.materialType = { contains: params.materialType, mode: 'insensitive' };
     if (params?.status) where.status = params.status;
+    if (params?.barcode) where.barcode = normalizeOffcutBarcode(params.barcode);
 
     return this.prisma.woodOffcut.findMany({
       where,
@@ -3336,7 +3613,8 @@ export class WoodIndustryService {
 
     const areaSqM = Number(((dto.lengthMm * dto.widthMm) / 1000000).toFixed(4));
     const randomHex = Math.random().toString(36).substring(2, 6).toUpperCase();
-    const barcode = `OFC-${Math.round(dto.lengthMm)}x${Math.round(dto.widthMm)}-${randomHex}`;
+    const barcode = dto.barcode?.trim()
+      || `OFC-${Math.round(dto.lengthMm)}x${Math.round(dto.widthMm)}-${randomHex}-${Date.now().toString(36).slice(-3).toUpperCase()}`;
     const estimatedValue = dto.estimatedValue ?? Math.round(areaSqM * 1800000); // برآورد پیش‌فرض ۱.۸ میلیون ریال بر مترمربع
 
     return db.woodOffcut.create({
@@ -3344,6 +3622,8 @@ export class WoodIndustryService {
         barcode,
         materialType: dto.materialType,
         colorCode: dto.colorCode || null,
+        coreMaterial: dto.coreMaterial || null,
+        grainDirection: dto.grainDirection || 'NONE',
         lengthMm: dto.lengthMm,
         widthMm: dto.widthMm,
         thicknessMm: dto.thicknessMm || 16,
@@ -3357,57 +3637,378 @@ export class WoodIndustryService {
     });
   }
 
-  async consumeOffcut(id: string, dto: ConsumeOffcutDto) {
+  private async resolveOffcutRequirement(
+    dto: ConsumeOffcutDto,
+    orderId: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<OffcutPartRequirement | null> {
+    const requirement = requirementFromOffcutDto(dto);
+    const cuttingListItemId = dto.cuttingListItemId || dto.part?.cuttingListItemId;
+
+    if (!cuttingListItemId) return requirement;
+
+    const item = await (db as any).cuttingListItem.findUnique({ where: { id: cuttingListItemId } });
+    if (!item) throw new NotFoundException('ردیف لیست برش موردنظر پیدا نشد.');
+    if (item.productionOrderId !== orderId) {
+      throw new BadRequestException({
+        error: 'OFFCUT_PART_ORDER_MISMATCH',
+        message: 'ردیف لیست برش به سفارش مقصد تعلق ندارد.',
+      });
+    }
+
+    // مشخصات صریح ارسالی کلاینت اولویت دارد؛ در غیر این صورت از ردیف برش استفاده می‌شود.
+    const fromItem = requirementFromCuttingListItem(item);
+    return {
+      ...fromItem,
+      ...Object.fromEntries(
+        Object.entries(requirement ?? {}).filter(([, value]) => value !== null && value !== undefined && value !== ''),
+      ),
+      cuttingListItemId,
+    } as OffcutPartRequirement;
+  }
+
+  private assertOffcutBarcode(offcut: { barcode: string }, suppliedBarcode: string) {
+    const expected = normalizeOffcutBarcode(offcut.barcode);
+    const supplied = normalizeOffcutBarcode(suppliedBarcode);
+    if (!supplied) {
+      throw new BadRequestException({
+        error: 'OFFCUT_BARCODE_REQUIRED',
+        message: 'بارکد فیزیکی قطعه پرتی باید اسکن یا وارد شود.',
+      });
+    }
+    if (expected !== supplied) {
+      throw new BadRequestException({
+        error: 'OFFCUT_BARCODE_MISMATCH',
+        message: `بارکد واردشده با لیبل فیزیکی قطعه مطابقت ندارد. بارکد صحیح روی لیبل: ${expected}`,
+      });
+    }
+  }
+
+  private assertOffcutFitsRequirement(
+    offcut: OffcutCandidate,
+    requirement: OffcutPartRequirement | null,
+    clearanceMm?: number,
+  ) {
+    if (!requirement) return null;
+    const fit = evaluateOffcutFit(offcut, requirement, { clearanceMm });
+    if (!fit.ok) {
+      throw new BadRequestException({
+        error: 'OFFCUT_DOES_NOT_FIT',
+        message: 'قطعه پرتی انتخاب‌شده با مشخصات جنس، مغز، رنگ، رگه، ضخامت، ابعاد یا کلیرنس قطعه سفارش سازگار نیست.',
+        failedChecks: fit.failedChecks,
+        checks: fit.checks,
+      });
+    }
+    return fit;
+  }
+
+  /**
+   * رزرو اتمیک قطعه برای سفارش. مصرف نهایی جداست و همچنان تک‌باره/قابل‌تکرار است.
+   */
+  async claimOffcut(id: string, dto: ClaimOffcutDto, actor?: string) {
     const offcut = await this.prisma.woodOffcut.findUnique({ where: { id } });
     if (!offcut) throw new NotFoundException('قطعه پرتی پیدا نشد.');
+
+    this.assertOffcutBarcode(offcut, dto.barcode);
+
+    const order = await this.prisma.productionOrder.findUnique({ where: { id: dto.consumedInOrderId } });
+    if (!order) throw new NotFoundException('سفارش مقصد پیدا نشد.');
+
+    if (offcut.status === 'CONSUMED' && offcut.consumedInOrderId === dto.consumedInOrderId) {
+      return offcut;
+    }
+    if (offcut.status === 'RESERVED' && offcut.reservedForOrderId === dto.consumedInOrderId) {
+      return offcut;
+    }
+    if (offcut.status !== 'AVAILABLE' && offcut.status !== 'RESERVED') {
+      throw new BadRequestException({
+        error: 'OFFCUT_NOT_CLAIMABLE',
+        message: 'این قطعه قابل رزرو نیست و قبلاً مصرف یا اسقاط شده است.',
+      });
+    }
+
+    const now = new Date();
+    const claimedBy = dto.claimedBy || actor || null;
+    const auditNote = `رزرو ${now.toISOString()} توسط ${claimedBy || 'سیستم'}${dto.notes ? ` | ${dto.notes}` : ''}`;
+
+    return this.prisma.$transaction(async (tx) => {
+      const updateResult = await tx.woodOffcut.updateMany({
+        where: {
+          id,
+          barcode: normalizeOffcutBarcode(dto.barcode),
+          OR: [
+            { status: 'AVAILABLE' },
+            { status: 'RESERVED', reservedForOrderId: dto.consumedInOrderId },
+          ],
+        },
+        data: {
+          status: 'RESERVED',
+          reservedForOrderId: dto.consumedInOrderId,
+          reservedAt: now,
+          notes: offcut.notes ? `${offcut.notes} | ${auditNote}` : auditNote,
+        },
+      });
+
+      if (updateResult.count === 0) {
+        const current = await tx.woodOffcut.findUnique({ where: { id } });
+        if (current?.status === 'CONSUMED' && current.consumedInOrderId === dto.consumedInOrderId) {
+          return current;
+        }
+        if (current?.status === 'RESERVED' && current.reservedForOrderId === dto.consumedInOrderId) {
+          return current;
+        }
+        throw new ConflictException({
+          error: 'OFFCUT_CLAIM_CONFLICT',
+          message: 'این قطعه پرتی هم‌زمان توسط سفارش دیگری رزرو شد و در دسترس نیست.',
+        });
+      }
+
+      return tx.woodOffcut.findUniqueOrThrow({ where: { id } });
+    });
+  }
+
+  async consumeOffcut(id: string, dto: ConsumeOffcutDto, actor?: string) {
+    const requestId = dto.requestId?.trim() || null;
+    const suppliedBarcode = normalizeOffcutBarcode(dto.barcode);
+
+    if (requestId) {
+      const replay = await this.prisma.woodOffcut.findUnique({ where: { consumptionRequestId: requestId } });
+      if (replay) {
+        this.assertOffcutBarcode(replay, suppliedBarcode);
+        if (replay.consumedInOrderId !== dto.consumedInOrderId || replay.id !== id) {
+          throw new ConflictException({
+            error: 'OFFCUT_REQUEST_ID_REUSED',
+            message: 'کلید درخواست قبلاً برای مصرف قطعه دیگری به کار رفته است.',
+          });
+        }
+        return replay;
+      }
+    }
+
+    const offcut = await this.prisma.woodOffcut.findUnique({ where: { id } });
+    if (!offcut) throw new NotFoundException('قطعه پرتی پیدا نشد.');
+
+    this.assertOffcutBarcode(offcut, suppliedBarcode);
 
     // تضمین عاری از خطا و جلوگیری از کسر مجدد هزینه در اسکن/درخواست‌های تکراری (Idempotent)
     if (offcut.status === 'CONSUMED' && offcut.consumedInOrderId === dto.consumedInOrderId) {
       return offcut;
     }
 
-    if (offcut.status !== 'AVAILABLE') {
+    if (offcut.status === 'RESERVED' && offcut.reservedForOrderId !== dto.consumedInOrderId) {
+      throw new BadRequestException({
+        error: 'OFFCUT_RESERVED_FOR_ANOTHER_ORDER',
+        message: 'این قطعه برای سفارش دیگری رزرو شده است.',
+      });
+    }
+
+    if (offcut.status !== 'AVAILABLE' && offcut.status !== 'RESERVED') {
       throw new BadRequestException('این قطعه قبلاً مصرف یا اسقاط شده است.');
     }
 
     const order = await this.prisma.productionOrder.findUnique({ where: { id: dto.consumedInOrderId } });
     if (!order) throw new NotFoundException('سفارش مقصد پیدا نشد.');
 
-    return this.prisma.$transaction(async (tx) => {
-      // به‌روزرسانی شرطی اتمیک: فقط در صورتی که تکه هنوز AVAILABLE باشد ردیف آپدیت می‌شود
-      const updateResult = await tx.woodOffcut.updateMany({
-        where: {
-          id,
-          status: 'AVAILABLE',
-        },
-        data: {
-          status: 'CONSUMED',
-          consumedInOrderId: dto.consumedInOrderId,
-          notes: dto.notes ? `${offcut.notes || ''} | ${dto.notes}` : offcut.notes,
-        },
-      });
+    const requirement = await this.resolveOffcutRequirement(dto, dto.consumedInOrderId);
+    this.assertOffcutFitsRequirement(offcut as OffcutCandidate, requirement, dto.clearanceMm);
 
-      if (updateResult.count === 0) {
-        // یعنی در همان لحظه توسط تراکنش همزمان دیگری مصرف شده است
-        throw new BadRequestException({
-          error: 'OFFCUT_ALREADY_CONSUMED',
-          message: 'این قطعه پرتی هم‌زمان توسط سفارش دیگری مصرف شد و در دسترس نیست.',
-        });
-      }
+    const consumedBy = dto.consumedBy || actor || null;
+    const now = new Date();
+    const auditNote = `مصرف ${now.toISOString()} با تایید بارکد ${suppliedBarcode} توسط ${consumedBy || 'سیستم'}${dto.notes ? ` | ${dto.notes}` : ''}`;
+    const nextNotes = offcut.notes ? `${offcut.notes} | ${auditNote}` : auditNote;
 
-      // کسر ارزش پرتی مصرف‌شده از هزینه متریال و بهای کل سفارش مقصد در همان تراکنش
-      if (offcut.estimatedValue > 0) {
-        await tx.productionOrder.update({
-          where: { id: dto.consumedInOrderId },
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        if (requestId) {
+          const replay = await tx.woodOffcut.findUnique({ where: { consumptionRequestId: requestId } });
+          if (replay) {
+            this.assertOffcutBarcode(replay, suppliedBarcode);
+            if (replay.consumedInOrderId !== dto.consumedInOrderId || replay.id !== id) {
+              throw new ConflictException({
+                error: 'OFFCUT_REQUEST_ID_REUSED',
+                message: 'کلید درخواست قبلاً برای مصرف قطعه دیگری به کار رفته است.',
+              });
+            }
+            return replay;
+          }
+        }
+
+        // به‌روزرسانی شرطی اتمیک: فقط قطعه‌ای که هنوز آزاد یا رزرو همین سفارش است claim می‌شود.
+        const updateResult = await tx.woodOffcut.updateMany({
+          where: {
+            id,
+            barcode: suppliedBarcode,
+            OR: [
+              { status: 'AVAILABLE' },
+              { status: 'RESERVED', reservedForOrderId: dto.consumedInOrderId },
+            ],
+          },
           data: {
-            totalMaterialCost: Math.max(0, order.totalMaterialCost - offcut.estimatedValue),
-            totalCost: Math.max(0, order.totalCost - offcut.estimatedValue),
+            status: 'CONSUMED',
+            consumedInOrderId: dto.consumedInOrderId,
+            consumedAt: now,
+            consumedBy,
+            consumptionRequestId: requestId,
+            reservedForOrderId: null,
+            reservedAt: null,
+            notes: nextNotes,
           },
         });
-      }
 
-      return tx.woodOffcut.findUniqueOrThrow({ where: { id } });
+        if (updateResult.count === 0) {
+          const current = await tx.woodOffcut.findUnique({ where: { id } });
+          if (current?.status === 'CONSUMED' && current.consumedInOrderId === dto.consumedInOrderId) {
+            return current;
+          }
+          // یعنی در همان لحظه توسط تراکنش همزمان دیگری مصرف شده است
+          throw new BadRequestException({
+            error: 'OFFCUT_ALREADY_CONSUMED',
+            message: 'این قطعه پرتی هم‌زمان توسط سفارش دیگری مصرف شد و در دسترس نیست.',
+          });
+        }
+
+        // کسر ارزش پرتی مصرف‌شده از هزینه متریال و بهای کل سفارش مقصد در همان تراکنش
+        if (offcut.estimatedValue > 0) {
+          const target = await tx.productionOrder.findUnique({ where: { id: dto.consumedInOrderId } });
+          if (target) {
+            await tx.productionOrder.update({
+              where: { id: dto.consumedInOrderId },
+              data: {
+                totalMaterialCost: Math.max(0, target.totalMaterialCost - offcut.estimatedValue),
+                totalCost: Math.max(0, target.totalCost - offcut.estimatedValue),
+              },
+            });
+          }
+        }
+
+        return tx.woodOffcut.findUniqueOrThrow({ where: { id } });
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002' && requestId) {
+        const replay = await this.prisma.woodOffcut.findUnique({ where: { consumptionRequestId: requestId } });
+        if (replay) {
+          this.assertOffcutBarcode(replay, suppliedBarcode);
+          if (replay.consumedInOrderId === dto.consumedInOrderId && replay.id === id) return replay;
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * پیشنهادهای فقط‌خواندنی برای ردیف‌های لیست برش یک سفارش.
+   * هیچ تغییری در دیتابیس ایجاد نمی‌کند و claim/مصرف فقط پس از تایید بارکد فیزیکی انجام می‌شود.
+   */
+  async suggestOffcutsForOrder(
+    orderId: string,
+    options: OffcutSuggestionQueryDto | { clearanceMm?: number; maxSuggestions?: number } = {},
+  ) {
+    const order = await this.prisma.productionOrder.findUnique({
+      where: { id: orderId },
+      include: { cuttingListItems: { orderBy: { createdAt: 'asc' } } },
     });
+    if (!order) throw new NotFoundException('سفارش تولید پیدا نشد.');
+
+    const clearanceMm = Math.max(0, Number((options as any)?.clearanceMm ?? 0) || 0);
+    const maxSuggestions = Math.max(1, Number((options as any)?.maxSuggestions ?? 100) || 100);
+
+    const availableOffcuts = await this.prisma.woodOffcut.findMany({
+      where: { status: 'AVAILABLE', consumedInOrderId: null },
+      orderBy: { areaSqM: 'asc' },
+    });
+
+    const usedOffcutIds = new Set<string>();
+    const suggestions: any[] = [];
+    const unmatched: any[] = [];
+
+    for (const item of order.cuttingListItems) {
+      const requirement = requirementFromCuttingListItem(item);
+      const quantity = Math.max(1, Number(item.quantity) || 1);
+
+      for (let index = 0; index < quantity; index++) {
+        let best: { offcut: any; fit: ReturnType<typeof evaluateOffcutFit> } | null = null;
+
+        for (const offcut of availableOffcuts) {
+          if (usedOffcutIds.has(offcut.id)) continue;
+          const fit = evaluateOffcutFit(offcut as OffcutCandidate, requirement, { clearanceMm });
+          if (!fit.ok) continue;
+
+          const offcutArea = offcut.lengthMm * offcut.widthMm;
+          const bestArea = best ? best.offcut.lengthMm * best.offcut.widthMm : Number.POSITIVE_INFINITY;
+          if (!best || fit.score > best.fit.score || (fit.score === best.fit.score && offcutArea < bestArea)) {
+            best = { offcut, fit };
+          }
+        }
+
+        if (best) {
+          usedOffcutIds.add(best.offcut.id);
+          suggestions.push({
+            cuttingListItemId: item.id,
+            pieceIndex: index + 1,
+            pieceCount: quantity,
+            partName: item.partName,
+            materialType: item.materialType,
+            required: requirement,
+            checks: best.fit.checks,
+            failedChecks: best.fit.failedChecks,
+            matchScore: best.fit.score,
+            rotated: best.fit.rotated,
+            clearanceMm: best.fit.clearanceMm,
+            remainingRemnantMm: best.fit.remainingRemnantMm,
+            offcut: {
+              id: best.offcut.id,
+              barcode: best.offcut.barcode,
+              materialType: best.offcut.materialType,
+              coreMaterial: best.offcut.coreMaterial,
+              colorCode: best.offcut.colorCode,
+              grainDirection: best.offcut.grainDirection,
+              thicknessMm: best.offcut.thicknessMm,
+              lengthMm: best.offcut.lengthMm,
+              widthMm: best.offcut.widthMm,
+              areaSqM: best.offcut.areaSqM,
+              estimatedValue: best.offcut.estimatedValue,
+              shelfLocation: best.offcut.shelfLocation,
+            },
+            requiresBarcodeConfirmation: true,
+          });
+        } else {
+          unmatched.push({
+            cuttingListItemId: item.id,
+            pieceIndex: index + 1,
+            pieceCount: quantity,
+            partName: item.partName,
+            materialType: item.materialType,
+            required: requirement,
+            reason: 'NO_FITTING_AVAILABLE_OFFCUT',
+          });
+        }
+      }
+    }
+
+    const limited = suggestions.slice(0, maxSuggestions);
+    return {
+      readOnly: true,
+      orderId: order.id,
+      orderCode: order.code,
+      generatedAt: new Date().toISOString(),
+      clearanceMm,
+      suggestions: limited,
+      unmatched,
+      summary: {
+        suggestionsCount: limited.length,
+        unmatchedCount: unmatched.length,
+        uniqueOffcutsCount: new Set(limited.map((s) => s.offcut.id)).size,
+        totalPotentialSaving: limited.reduce((sum, s) => sum + (Number(s.offcut.estimatedValue) || 0), 0),
+      },
+    };
+  }
+
+  async getOffcutSuggestions(orderId: string, options?: OffcutSuggestionQueryDto) {
+    return this.suggestOffcutsForOrder(orderId, options);
+  }
+
+  async suggestOffcuts(orderId: string, options?: OffcutSuggestionQueryDto) {
+    return this.suggestOffcutsForOrder(orderId, options);
   }
 
   // ───────────────────────── اتاق رنگ، فرمول ترکیب و ترازوی دیجیتال ─────────────────────────
@@ -3533,130 +4134,402 @@ export class WoodIndustryService {
     return batch;
   }
 
-  // ───────────────────────── پایش استهلاک ابزارآلات و تیغه‌ها ─────────────────────────
-  async getWorkshopTools() {
-    let tools = await this.prisma.workshopTool.findMany({
-      orderBy: { code: 'asc' },
-    });
+  // ───────────────────────── ابزارآلات و تیغه‌ها — پایش استهلاک + پرونده ─────────────────────────
 
-    // اگر ابزاری در دیتابیس ثبت نشده بود، ۴ ابزار استاندارد کارگاه ام‌دی‌اف اضافه شود
-    if (tools.length === 0) {
-      await this.prisma.workshopTool.createMany({
-        data: [
-          {
-            code: 'BLD-01',
-            name: 'تیغ‌اره دیسکی اصلی فرود ۳۰۰ میلی‌متر (Freud 300mm)',
-            toolType: 'MAIN_SAW',
-            machineName: 'پانل‌بر کاتینگ پایون',
-            currentUsage: 840,
-            maxThreshold: 1500,
-            sharpeningCount: 2,
-            status: 'ACTIVE',
-            notes: 'تیغ‌اره ایتالیایی ۹۶ دندانه مخصوص هایگلاس بدون لب‌پریدگی',
-          },
-          {
-            code: 'SCR-01',
-            name: 'تیغ‌اره خط‌زن دو تکه ۱۲۰ میلی‌متر (Scorer Blade)',
-            toolType: 'SCORER_SAW',
-            machineName: 'پانل‌بر کاتینگ پایون',
-            currentUsage: 990,
-            maxThreshold: 1200,
-            sharpeningCount: 3,
-            status: 'ACTIVE',
-            notes: 'تنظیم لقی خط‌زن متناسب با ضخامت ورق‌های ملامینه',
-          },
-          {
-            code: 'CNC-01',
-            name: 'مته شیارزن مارپیچ تنگستن ۱۰ میلی‌متر (Spiral CNC Bit)',
-            toolType: 'CNC_BIT',
-            machineName: 'سی‌ان‌سی تخت ۳ محوره',
-            currentUsage: 48,
-            maxThreshold: 60,
-            sharpeningCount: 1,
-            status: 'ACTIVE',
-            notes: 'ساعت کارکرد محاسبه می‌شود (آستانه: ۶۰ ساعت اسپیندل)',
-          },
-          {
-            code: 'HNG-01',
-            name: 'مته گازورزن لولا ۳۵ میلی‌متر کارباید (Hinge Boring Bit)',
-            toolType: 'ROUTER_BIT',
-            machineName: 'دستگاه چند محوره سوراخ‌کاری',
-            currentUsage: 72,
-            maxThreshold: 80,
-            sharpeningCount: 4,
-            status: 'ACTIVE',
-            notes: 'سوراخ‌کاری جای کاسه لولای آرام‌بند',
-          },
-        ],
-      });
-      tools = await this.prisma.workshopTool.findMany({ orderBy: { code: 'asc' } });
+  /** محاسبهٔ درصد مصرف و وضعیت سلامت — در یک نقطه تا فرانت و سرور یکی باشند. */
+  private withToolHealth<T extends {
+    currentUsage: number;
+    maxThreshold: number;
+    status: string;
+  }>(t: T) {
+    const usagePercent = Math.min(100, Math.round((t.currentUsage / t.maxThreshold) * 100));
+    let healthStatus = 'GOOD';
+    if (usagePercent >= 100 || t.status === 'NEEDS_SHARPENING') healthStatus = 'CRITICAL_SHARPEN';
+    else if (usagePercent >= 80) healthStatus = 'WARNING_80';
+    return { ...t, usagePercent, healthStatus };
+  }
+
+  private toolIncludeForList = {
+    assets: {
+      // آخرین عکس برای تامب‌نیل کارت — کاملش در پرونده (detail) می‌آید.
+      where: { type: 'TOOL_IMAGE' as const },
+      orderBy: { createdAt: 'desc' as const },
+      take: 1,
+      select: { id: true, thumbnailPath: true, path: true },
+    },
+    maintenances: {
+      where: { active: true },
+      select: {
+        id: true,
+        title: true,
+        intervalType: true,
+        intervalAmount: true,
+        createdAt: true,
+        lastDoneAt: true,
+        lastDoneUsage: true,
+      },
+    },
+  };
+
+  /**
+   * نگهداری پیشگیرانهٔ سررسید: USAGE بر اساس کنتور، DAYS بر اساس روز تقویمی.
+   * برای هر برنامه درصد پیشروی و فلگ سررسید حساب می‌شود.
+   */
+  private withMaintenanceDue(
+    schedules: Array<{
+      id: string;
+      title: string;
+      intervalType: string;
+      intervalAmount: number;
+      note?: string | null;
+      createdAt?: Date | string;
+      lastDoneAt?: Date | null;
+      lastDoneUsage?: number | null;
+    }>,
+    currentUsage: number,
+  ) {
+    const now = Date.now();
+    return schedules.map((s) => {
+      let duePercent: number;
+      let due: boolean;
+      if (s.intervalType === 'USAGE') {
+        const base = s.lastDoneUsage ?? 0;
+        const progress = Math.max(0, currentUsage - base);
+        duePercent = Math.min(100, Math.round((progress / s.intervalAmount) * 100));
+        due = progress >= s.intervalAmount;
+      } else {
+        // پایهٔ شمارش: آخرین انجام، و اگر هرگز انجام نشده، تاریخ تعریف برنامه
+        const base =
+          (s.lastDoneAt ? new Date(s.lastDoneAt) : null)?.getTime() ??
+          (s.createdAt ? new Date(s.createdAt) : null)?.getTime() ??
+          now;
+        const daysPassed = Math.floor((now - base) / 86_400_000);
+        duePercent = Math.min(100, Math.round((daysPassed / s.intervalAmount) * 100));
+        due = daysPassed >= s.intervalAmount;
+      }
+      return { ...s, duePercent, due };
+    });
+  }
+
+  /** push سبک realtime — هیچ‌وقت نباید عملیاتِ اصلی را بشکند. */
+  private notifyTool(toolId: string) {
+    try {
+      this.events.broadcast({ type: 'tool.changed', toolId });
+    } catch (e) {
+      Logger.warn(`tool.changed broadcast failed: ${e}`);
+    }
+  }
+
+  /**
+   * رزولوشن نتیجهٔ اسکن به ابزار — سه شکل پشتیبانی می‌شود:
+   * ① URL کامل برچسب QR (`.../admin/wood-industry/tools/{uuid}`)
+   * ② بارکد/QR ذخیره‌شده روی ابزار (WorkshopTool.barcode)
+   * ③ کد ابزار (BLD-01) — با حروف بزرگ/کوچک و فاصلهٔ اضافه هم می‌پذیرد.
+   */
+  async resolveWorkshopToolByScan(scan: string) {
+    const raw = (scan || '').trim();
+    if (!raw) throw new BadRequestException('متن اسکن خالی است.');
+
+    // ① اگر QR آدرس پرونده را اسکن کرده باشد، شناسه از انتهای مسیر در می‌آید.
+    const urlMatch = raw.match(/\/tools\/([0-9a-fA-F-]{36})\/?$/);
+    if (urlMatch) {
+      const tool = await this.prisma.workshopTool.findUnique({ where: { id: urlMatch[1] } });
+      if (tool) return this.getWorkshopTool(tool.id);
     }
 
-    return tools.map(t => {
-      const usagePercent = Math.min(100, Math.round((t.currentUsage / t.maxThreshold) * 100));
-      let healthStatus = 'GOOD';
-      if (usagePercent >= 100 || t.status === 'NEEDS_SHARPENING') healthStatus = 'CRITICAL_SHARPEN';
-      else if (usagePercent >= 80) healthStatus = 'WARNING_80';
+    // ② بارکد ذخیره‌شده روی ابزار
+    const byBarcode = await this.prisma.workshopTool.findFirst({
+      where: { barcode: raw },
+    });
+    if (byBarcode) return this.getWorkshopTool(byBarcode.id);
 
+    // ③ کد ابزار
+    const byCode = await this.prisma.workshopTool.findUnique({
+      where: { code: raw.toUpperCase() },
+    });
+    if (byCode) return this.getWorkshopTool(byCode.id);
+
+    throw new NotFoundException('هیچ ابزاری با این بارکد/کد پیدا نشد.');
+  }
+
+  /**
+   * لیست ابزارها + شاخص استهلاک. دیتای دمو خودکار ساخته نمی‌شود (سیدِ دستی
+   * مسئولِ ادمین است، نه side-effect یک متدِ خواندنی در محیط production).
+   */
+  async getWorkshopTools() {
+    const tools = await this.prisma.workshopTool.findMany({
+      orderBy: { code: 'asc' },
+      include: this.toolIncludeForList,
+    });
+
+    return tools.map((t) => {
+      const withHealth = this.withToolHealth(t);
+      const maintenances = this.withMaintenanceDue(t.maintenances ?? [], t.currentUsage);
       return {
-        ...t,
-        usagePercent,
-        healthStatus,
+        ...withHealth,
+        maintenances,
+        dueMaintenanceCount: maintenances.filter((m) => m.due).length,
       };
     });
   }
 
-  async createWorkshopTool(dto: CreateWorkshopToolDto) {
-    const existing = await this.prisma.workshopTool.findUnique({ where: { code: dto.code } });
-    if (existing) throw new BadRequestException(`کد ابزار ${dto.code} قبلاً ثبت شده است.`);
+  /** پروندهٔ کامل یک ابزار: شناسنامه + عکس‌ها + تاریخچه + نگهداری پیشگیرانه. */
+  async getWorkshopTool(id: string) {
+    const tool = await this.prisma.workshopTool.findUnique({
+      where: { id },
+      include: {
+        assets: {
+          where: { type: 'TOOL_IMAGE' },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            path: true,
+            thumbnailPath: true,
+            fileName: true,
+            bytes: true,
+            width: true,
+            height: true,
+            createdAt: true,
+          },
+        },
+        events: {
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+        },
+        maintenances: {
+          orderBy: { createdAt: 'asc' },
+        },
+        assignedEmployee: {
+          select: { id: true, personnelCode: true, firstName: true, lastName: true, jobTitle: true },
+        },
+      },
+    });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
 
-    return this.prisma.workshopTool.create({
+    const withHealth = this.withToolHealth(tool);
+    const maintenances = this.withMaintenanceDue(tool.maintenances, tool.currentUsage);
+    // هزینهٔ چرخهٔ عمر: جمع هزینهٔ رویدادهای مالی (تعمیر، قطعه، سرویس)
+    const lifetimeCost = tool.events.reduce((sum, ev) => sum + (ev.cost ?? 0), 0);
+
+    return {
+      ...withHealth,
+      maintenances,
+      dueMaintenanceCount: maintenances.filter((m) => m.due).length,
+      lifetimeCost,
+    };
+  }
+
+  async createWorkshopTool(dto: CreateWorkshopToolDto, userId?: string) {
+    const code = dto.code.toUpperCase().trim();
+    const existing = await this.prisma.workshopTool.findUnique({ where: { code } });
+    if (existing) throw new ConflictException(`کد ابزار ${code} قبلاً ثبت شده است.`);
+
+    if (dto.assignedToEmployeeId) {
+      const emp = await this.prisma.employee.findUnique({
+        where: { id: dto.assignedToEmployeeId },
+        select: { id: true },
+      });
+      if (!emp) throw new BadRequestException('پرسنل تحویل‌گیرنده پیدا نشد.');
+    }
+
+    const tool = await this.prisma.workshopTool.create({
       data: {
-        code: dto.code.toUpperCase(),
+        code,
         name: dto.name,
         toolType: dto.toolType,
-        machineName: dto.machineName || 'دستگاه کارگاه',
-        maxThreshold: dto.maxThreshold || 1500,
+        machineName: dto.machineName?.trim() || null,
+        maxThreshold: dto.maxThreshold ?? 1500,
         notes: dto.notes || null,
+        unit: dto.unit || 'METERS',
+        serialNumber: dto.serialNumber || null,
+        barcode: dto.barcode || null,
+        brand: dto.brand || null,
+        category: dto.category || null,
+        location: dto.location || null,
+        supplier: dto.supplier || null,
+        purchasePrice: dto.purchasePrice ?? null,
+        purchaseDate: dto.purchaseDate ? new Date(dto.purchaseDate) : null,
+        assignedToEmployeeId: dto.assignedToEmployeeId || null,
         status: 'ACTIVE',
       },
     });
+
+    // اولین سطر تاریخچهٔ پرونده
+    await this.prisma.toolEvent.create({
+      data: {
+        toolId: tool.id,
+        type: 'CREATED',
+        note: 'ابزار در سیستم ثبت و پروندهٔ آن افتتاح شد.',
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(tool.id);
+    return tool;
   }
 
-  async recordToolUsage(id: string, dto: RecordToolUsageDto) {
+  async updateWorkshopTool(id: string, dto: UpdateWorkshopToolDto, userId?: string) {
     const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+
+    if (dto.code && dto.code.toUpperCase().trim() !== tool.code) {
+      const dupe = await this.prisma.workshopTool.findUnique({
+        where: { code: dto.code.toUpperCase().trim() },
+      });
+      if (dupe) throw new ConflictException(`کد ابزار ${dto.code} قبلاً ثبت شده است.`);
+    }
+
+    if (dto.assignedToEmployeeId) {
+      const emp = await this.prisma.employee.findUnique({
+        where: { id: dto.assignedToEmployeeId },
+        select: { id: true },
+      });
+      if (!emp) throw new BadRequestException('پرسنل تحویل‌گیرنده پیدا نشد.');
+    }
+
+    const data: Prisma.WorkshopToolUpdateInput = {};
+    if (dto.code !== undefined) data.code = dto.code.toUpperCase().trim();
+    if (dto.name !== undefined) data.name = dto.name;
+    if (dto.toolType !== undefined) data.toolType = dto.toolType;
+    if (dto.machineName !== undefined) data.machineName = dto.machineName || null;
+    if (dto.maxThreshold !== undefined) data.maxThreshold = dto.maxThreshold;
+    if (dto.notes !== undefined) data.notes = dto.notes || null;
+    if (dto.unit !== undefined) data.unit = dto.unit;
+    if (dto.serialNumber !== undefined) data.serialNumber = dto.serialNumber || null;
+    if (dto.barcode !== undefined) data.barcode = dto.barcode || null;
+    if (dto.brand !== undefined) data.brand = dto.brand || null;
+    if (dto.category !== undefined) data.category = dto.category || null;
+    if (dto.location !== undefined) data.location = dto.location || null;
+    if (dto.supplier !== undefined) data.supplier = dto.supplier || null;
+    if (dto.purchasePrice !== undefined) data.purchasePrice = dto.purchasePrice;
+    if (dto.purchaseDate !== undefined)
+      data.purchaseDate = dto.purchaseDate ? new Date(dto.purchaseDate) : null;
+
+    if (dto.releaseAssignment) {
+      data.assignedEmployee = { disconnect: true };
+    } else if (dto.assignedToEmployeeId !== undefined) {
+      data.assignedEmployee = { connect: { id: dto.assignedToEmployeeId } };
+    }
+
+    // وضعیت: اگر صریحاً آمد همان؛ در غیر این صورت اگر کنتور زیر آستانه رفت و
+    // ابزار در وضعیت هشدار گیر کرده بود، آزاد می‌شود (رفع باگ «وضعیت قفل‌شده»).
+    let statusChanged = false;
+    if (dto.status !== undefined && dto.status !== tool.status) {
+      data.status = dto.status;
+      statusChanged = true;
+    }
+
+    const updated = await this.prisma.workshopTool.update({ where: { id }, data });
+    if (statusChanged) {
+      await this.prisma.toolEvent.create({
+        data: {
+          toolId: id,
+          type: 'STATUS_CHANGE',
+          note: `وضعیت از ${tool.status} به ${data.status} تغییر کرد.`,
+          userId: userId ?? null,
+        },
+      });
+    }
+
+    this.notifyTool(id);
+    return this.withToolHealth(updated);
+  }
+
+  /** حذف کامل ابزار — عکس‌ها عزل (فایل می‌ماند) و رویدادها با خود ابزار حذف می‌شوند. */
+  async deleteWorkshopTool(id: string) {
+    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+
+    await this.prisma.$transaction([
+      this.prisma.asset.updateMany({ where: { workshopToolId: id }, data: { workshopToolId: null } }),
+      this.prisma.workshopTool.delete({ where: { id } }),
+    ]);
+    this.notifyTool(id);
+    return { deleted: true, id };
+  }
+
+  /**
+   * ثبت کارکرد جدید — کنتور فقط جلو می‌رود (DTO مقدار منفی/صفر را رد می‌کند)
+   * و هر ثبت، یک رویداد USAGE در تاریخچهٔ پرونده می‌گذارد.
+   */
+  async recordToolUsage(id: string, dto: RecordToolUsageDto, userId?: string) {
+    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+    if (tool.status === 'IN_SHARPENING')
+      throw new BadRequestException('ابزار در تیزکاری است — کارکرد ثبت نمی‌شود.');
+    if (tool.status === 'RETIRED')
+      throw new BadRequestException('ابزار بازنشسته است — ابتدا وضعیت را تغییر دهید.');
+
+    // اگر از خط تولید/سفارش ثبت شده، کد سفارش در تاریخچه می‌ماند.
+    let orderContext = '';
+    if (dto.productionOrderId) {
+      const order = await this.prisma.productionOrder.findUnique({
+        where: { id: dto.productionOrderId },
+        select: { code: true, id: true },
+      });
+      if (order) orderContext = ` — سفارش ${order.code}`;
+    }
 
     const newUsage = tool.currentUsage + dto.addedMetersOrHours;
     const shouldSharpen = newUsage >= tool.maxThreshold;
 
-    return this.prisma.workshopTool.update({
+    const updated = await this.prisma.workshopTool.update({
       where: { id },
       data: {
         currentUsage: newUsage,
         status: shouldSharpen ? 'NEEDS_SHARPENING' : tool.status,
       },
     });
-  }
 
-  async sendToolToSharpening(id: string, notes?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
-    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
-
-    return this.prisma.workshopTool.update({
-      where: { id },
+    await this.prisma.toolEvent.create({
       data: {
-        status: 'IN_SHARPENING',
-        notes: notes ? `${tool.notes || ''} | ارسال به تیزکاری: ${notes}` : tool.notes,
+        toolId: id,
+        type: 'USAGE',
+        amount: dto.addedMetersOrHours,
+        note: `کنتور کارکرد: ${Math.round(tool.currentUsage)} ← ${Math.round(newUsage)} (${
+          tool.unit === 'HOURS' ? 'ساعت' : 'متر'
+        })${orderContext}`,
+        userId: userId ?? null,
       },
     });
+
+    this.notifyTool(id);
+    return this.withToolHealth(updated);
   }
 
-  async returnToolFromSharpening(id: string) {
+  async sendToolToSharpening(id: string, dto: SharpenToolDto, userId?: string) {
     const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+    if (tool.status === 'IN_SHARPENING')
+      throw new BadRequestException('ابزار قبلاً به تیزکاری ارسال شده است.');
+    if (tool.status === 'RETIRED')
+      throw new BadRequestException('ابزار بازنشسته است.');
 
-    return this.prisma.workshopTool.update({
+    const updated = await this.prisma.workshopTool.update({
+      where: { id },
+      data: { status: 'IN_SHARPENING' },
+    });
+
+    await this.prisma.toolEvent.create({
+      data: {
+        toolId: id,
+        type: 'SENT_TO_SHARPENING',
+        note: dto?.notes || 'ارسال به کارگاه تیزکاری.',
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(id);
+    return this.withToolHealth(updated);
+  }
+
+  async returnToolFromSharpening(id: string, userId?: string) {
+    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+    if (tool.status !== 'IN_SHARPENING')
+      throw new BadRequestException('ابزار در تیزکاری نیست — ابتدا آن را ارسال کنید.');
+
+    const updated = await this.prisma.workshopTool.update({
       where: { id },
       data: {
         status: 'ACTIVE',
@@ -3665,6 +4538,1010 @@ export class WoodIndustryService {
         lastSharpenedAt: new Date(),
       },
     });
+
+    await this.prisma.toolEvent.create({
+      data: {
+        toolId: id,
+        type: 'RETURNED_FROM_SHARPENING',
+        note: 'تیغه تیز شد؛ کنتور کارکرد صفر و دورهٔ جدید شروع شد.',
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(id);
+    return this.withToolHealth(updated);
+  }
+
+  /** افزودن دستی رویداد به پرونده: خرابی، تعمیر، یادداشت و… */
+  async addToolEvent(id: string, dto: CreateToolEventDto, userId?: string) {
+    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+
+    const event = await this.prisma.toolEvent.create({
+      data: {
+        toolId: id,
+        type: dto.type,
+        amount: dto.amount,
+        cost: dto.cost,
+        note: dto.note || null,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(id);
+    return event;
+  }
+
+  /**
+   * تحویل ابزار به پرسنل (Check-out) — مسئولیت انتقال می‌یابد و در پرونده ثبت می‌شود.
+   */
+  async assignTool(id: string, dto: AssignToolDto, userId?: string) {
+    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+    if (tool.status === 'RETIRED')
+      throw new BadRequestException('ابزار بازنشسته است — ابتدا آن را به سرویس برگردانید.');
+    if (tool.assignedToEmployeeId)
+      throw new ConflictException('این ابزار قبلاً به پرسنل دیگری تحویل شده — ابتدا پس بگیرید.');
+
+    const emp = await this.prisma.employee.findUnique({
+      where: { id: dto.employeeId },
+      select: { id: true, firstName: true, lastName: true, personnelCode: true },
+    });
+    if (!emp) throw new BadRequestException('پرسنل پیدا نشد.');
+
+    const updated = await this.prisma.workshopTool.update({
+      where: { id },
+      data: { assignedToEmployeeId: dto.employeeId },
+    });
+
+    await this.prisma.toolEvent.create({
+      data: {
+        toolId: id,
+        type: 'ASSIGNED',
+        note: dto.note || `تحویل به ${emp.firstName} ${emp.lastName} (${emp.personnelCode}).`,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(id);
+    return this.withToolHealth(updated);
+  }
+
+  /** پس‌گرفتن ابزار از پرسنل (Check-in). */
+  async releaseTool(id: string, dto: ReleaseToolDto, userId?: string) {
+    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+    if (!tool.assignedToEmployeeId)
+      throw new BadRequestException('این ابزار به کسی تحویل نشده است.');
+
+    const updated = await this.prisma.workshopTool.update({
+      where: { id },
+      data: { assignedToEmployeeId: null },
+    });
+
+    await this.prisma.toolEvent.create({
+      data: {
+        toolId: id,
+        type: 'RELEASED',
+        note: dto.note || 'ابزار به انبار ابزار بازگشت.',
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(id);
+    return this.withToolHealth(updated);
+  }
+
+  /** افزودن برنامهٔ نگهداری پیشگیرانه (PM) به پروندهٔ ابزار. */
+  async createToolMaintenance(id: string, dto: CreateToolMaintenanceDto, userId?: string) {    const tool = await this.prisma.workshopTool.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+
+    const schedule = await this.prisma.toolMaintenance.create({
+      data: {
+        toolId: id,
+        title: dto.title,
+        intervalType: dto.intervalType,
+        intervalAmount: dto.intervalAmount,
+        note: dto.note || null,
+      },
+    });
+
+    await this.prisma.toolEvent.create({
+      data: {
+        toolId: id,
+        type: 'NOTE',
+        note: `برنامهٔ نگهداری «${dto.title}» (${
+          dto.intervalType === 'USAGE' ? `هر ${dto.intervalAmount} متر/ساعت کارکرد` : `هر ${dto.intervalAmount} روز`
+        }) تعریف شد.`,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(id);
+    return schedule;
+  }
+
+  async updateToolMaintenance(maintenanceId: string, dto: UpdateToolMaintenanceDto) {
+    const schedule = await this.prisma.toolMaintenance.findUnique({
+      where: { id: maintenanceId },
+    });
+    if (!schedule) throw new NotFoundException('برنامهٔ نگهداری پیدا نشد.');
+
+    return this.prisma.toolMaintenance.update({
+      where: { id: maintenanceId },
+      data: {
+        ...(dto.title !== undefined ? { title: dto.title } : {}),
+        ...(dto.intervalType !== undefined ? { intervalType: dto.intervalType } : {}),
+        ...(dto.intervalAmount !== undefined ? { intervalAmount: dto.intervalAmount } : {}),
+        ...(dto.note !== undefined ? { note: dto.note || null } : {}),
+        ...(dto.active !== undefined ? { active: dto.active } : {}),
+      },
+    });
+  }
+
+  async deleteToolMaintenance(maintenanceId: string) {
+    const schedule = await this.prisma.toolMaintenance.findUnique({
+      where: { id: maintenanceId },
+    });
+    if (!schedule) throw new NotFoundException('برنامهٔ نگهداری پیدا نشد.');
+
+    await this.prisma.toolMaintenance.delete({ where: { id: maintenanceId } });
+    this.notifyTool(schedule.toolId);
+    return { deleted: true, id: maintenanceId };
+  }
+
+  /** ثبت انجام شدنِ نگهداری پیشگیرانه — کنتور/تاریخ مرجع از این لحظه دوباره شمرده می‌شود. */
+  async completeToolMaintenance(maintenanceId: string, userId?: string) {
+    const schedule = await this.prisma.toolMaintenance.findUnique({
+      where: { id: maintenanceId },
+      include: { tool: { select: { id: true, currentUsage: true } } },
+    });
+    if (!schedule) throw new NotFoundException('برنامهٔ نگهداری پیدا نشد.');
+
+    const done = await this.prisma.toolMaintenance.update({
+      where: { id: maintenanceId },
+      data: {
+        lastDoneAt: new Date(),
+        lastDoneUsage: schedule.tool.currentUsage,
+      },
+    });
+
+    await this.prisma.toolEvent.create({
+      data: {
+        toolId: schedule.toolId,
+        type: 'NOTE',
+        note: `نگهداری پیشگیرانهٔ «${schedule.title}» انجام شد.`,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyTool(schedule.toolId);
+    return done;
+  }
+
+  async listToolEvents(id: string, limit = 100) {
+    const tool = await this.prisma.workshopTool.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
+
+    return this.prisma.toolEvent.findMany({
+      where: { toolId: id },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(500, Math.max(1, limit)),
+    });
+  }
+
+  // ───────────────────────── دستگاه‌ها و ماشین‌آلات کارگاهی — پرونده + سرویس دوره‌ای ─────────────────────────
+
+  /** محاسبهٔ سررسید برنامهٔ سرویس دستگاه (USAGE بر کنتور دستگاه، DAYS بر روز تقویمی) */
+  private withMachineServiceDue(
+    plans: Array<{
+      id: string;
+      title: string;
+      kind: string;
+      intervalType: string;
+      intervalAmount: number;
+      checklist?: Prisma.JsonValue | null;
+      note?: string | null;
+      responsibleId?: string | null;
+      createdAt?: Date | string;
+      lastDoneAt?: Date | null;
+      lastDoneUsage?: number | null;
+      active?: boolean;
+    }>,
+    currentUsage: number,
+  ) {
+    const now = Date.now();
+    return plans.map((p) => {
+      let duePercent: number;
+      let due: boolean;
+      if (p.intervalType === 'USAGE') {
+        const base = p.lastDoneUsage ?? 0;
+        const progress = Math.max(0, currentUsage - base);
+        duePercent = Math.min(100, Math.round((progress / p.intervalAmount) * 100));
+        due = progress >= p.intervalAmount;
+      } else {
+        const base =
+          (p.lastDoneAt ? new Date(p.lastDoneAt) : null)?.getTime() ??
+          (p.createdAt ? new Date(p.createdAt) : null)?.getTime() ??
+          now;
+        const daysPassed = Math.floor((now - base) / 86_400_000);
+        duePercent = Math.min(100, Math.round((daysPassed / p.intervalAmount) * 100));
+        due = daysPassed >= p.intervalAmount;
+      }
+      return {
+        ...p,
+        duePercent,
+        due,
+        checklist: Array.isArray(p.checklist) ? p.checklist : [],
+      };
+    });
+  }
+
+  /** push سبک realtime برای دستگاه */
+  private notifyMachine(machineId: string) {
+    try {
+      this.events.broadcast({ type: 'machine.changed', machineId } as never);
+    } catch (e) {
+      Logger.warn(`machine.changed broadcast failed: ${e}`);
+    }
+  }
+
+  async getMachines(stationCode?: string) {
+    const [machines, costGroups] = await Promise.all([
+      this.prisma.machine.findMany({
+        where: stationCode ? { stationCode } : undefined,
+        orderBy: { code: 'asc' },
+        include: {
+          servicePlans: {
+            where: { active: true },
+            select: {
+              id: true,
+              title: true,
+              kind: true,
+              intervalType: true,
+              intervalAmount: true,
+              createdAt: true,
+              lastDoneAt: true,
+              lastDoneUsage: true,
+            },
+          },
+          tools: { select: { id: true, code: true, name: true, toolType: true, status: true } },
+          assets: {
+            where: { type: 'MACHINE_IMAGE' },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: { id: true, thumbnailPath: true, path: true },
+          },
+        },
+      }),
+      this.prisma.machineServiceRun.groupBy({ by: ['machineId'], _sum: { cost: true } }),
+    ]);
+    const costMap = new Map(costGroups.map((c) => [c.machineId, c._sum.cost ?? 0]));
+
+    return machines.map((m) => {
+      const plans = this.withMachineServiceDue(m.servicePlans, m.currentUsage);
+      return {
+        ...m,
+        servicePlans: plans,
+        dueServiceCount: plans.filter((p) => p.due).length,
+        lifetimeCost: costMap.get(m.id) ?? 0,
+      };
+    });
+  }
+
+  /** پروندهٔ کامل دستگاه: شناسنامه + تیغ‌ها + برنامه‌ها + سابقهٔ سرویس + عکس‌ها + رویدادها */
+  async getMachine(id: string) {
+    const machine = await this.prisma.machine.findUnique({
+      where: { id },
+      include: {
+        servicePlans: { orderBy: { createdAt: 'asc' } },
+        serviceRuns: {
+          orderBy: { doneAt: 'desc' },
+          take: 100,
+          include: {
+            photoAsset: { select: { id: true, thumbnailPath: true, path: true } },
+          },
+        },
+        tools: {
+          orderBy: { code: 'asc' },
+          select: {
+            id: true, code: true, name: true, toolType: true, status: true,
+            currentUsage: true, maxThreshold: true,
+          },
+        },
+        assets: {
+          where: { type: 'MACHINE_IMAGE' },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true, path: true, thumbnailPath: true, fileName: true,
+            bytes: true, width: true, height: true, createdAt: true,
+          },
+        },
+        events: { orderBy: { createdAt: 'desc' }, take: 200 },
+      },
+    });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+
+    const plans = this.withMachineServiceDue(machine.servicePlans, machine.currentUsage);
+    const lifetimeCost = machine.serviceRuns.reduce((sum, r) => sum + (r.cost ?? 0), 0);
+
+    return {
+      ...machine,
+      servicePlans: plans,
+      dueServiceCount: plans.filter((p) => p.due).length,
+      lifetimeCost,
+    };
+  }
+
+  async resolveMachineByScan(scan: string) {
+    const raw = (scan || '').trim();
+    if (!raw) throw new BadRequestException('متن اسکن خالی است.');
+
+    const urlMatch = raw.match(/\/machines\/([0-9a-fA-F-]{36})\/?$/);
+    if (urlMatch) {
+      const machine = await this.prisma.machine.findUnique({ where: { id: urlMatch[1] } });
+      if (machine) return this.getMachine(machine.id);
+    }
+
+    const bySerial = await this.prisma.machine.findFirst({ where: { serialNumber: raw } });
+    if (bySerial) return this.getMachine(bySerial.id);
+
+    const byCode = await this.prisma.machine.findUnique({ where: { code: raw.toUpperCase() } });
+    if (byCode) return this.getMachine(byCode.id);
+
+    throw new NotFoundException('هیچ دستگاهی با این بارکد/کد پیدا نشد.');
+  }
+
+  async createMachine(dto: CreateMachineDto, userId?: string) {
+    const code = dto.code.toUpperCase().trim();
+    const existing = await this.prisma.machine.findUnique({ where: { code } });
+    if (existing) throw new ConflictException(`کد دستگاه ${code} قبلاً ثبت شده است.`);
+
+    const machine = await this.prisma.machine.create({
+      data: {
+        code,
+        name: dto.name,
+        stationCode: dto.stationCode?.toUpperCase() || null,
+        status: dto.status || 'ACTIVE',
+        brand: dto.brand || null,
+        serialNumber: dto.serialNumber || null,
+        location: dto.location || null,
+        supplier: dto.supplier || null,
+        purchasePrice: dto.purchasePrice ?? null,
+        purchaseDate: dto.purchaseDate ? new Date(dto.purchaseDate) : null,
+        currentUsage: dto.currentUsage ?? 0,
+        usageUnit: dto.usageUnit || 'HOURS',
+        notes: dto.notes || null,
+      },
+    });
+
+    if (dto.toolIds?.length) {
+      // تیغ‌های انتخابی روی دستگاه نصب می‌شوند (اختیاری در فرم تعریف)
+      await this.prisma.workshopTool.updateMany({
+        where: { id: { in: dto.toolIds } },
+        data: { machineId: machine.id },
+      });
+    }
+
+    await this.prisma.machineEvent.create({
+      data: {
+        machineId: machine.id,
+        type: 'CREATED',
+        note: 'دستگاه در سیستم ثبت و پروندهٔ آن افتتاح شد.',
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyMachine(machine.id);
+    return machine;
+  }
+
+  async updateMachine(id: string, dto: UpdateMachineDto, userId?: string) {
+    const machine = await this.prisma.machine.findUnique({ where: { id } });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+
+    if (dto.code && dto.code.toUpperCase().trim() !== machine.code) {
+      const dupe = await this.prisma.machine.findUnique({
+        where: { code: dto.code.toUpperCase().trim() },
+      });
+      if (dupe) throw new ConflictException(`کد دستگاه ${dto.code} قبلاً ثبت شده است.`);
+    }
+
+    const data: Prisma.MachineUpdateInput = {};
+    if (dto.code !== undefined) data.code = dto.code.toUpperCase().trim();
+    if (dto.name !== undefined) data.name = dto.name;
+    if (dto.stationCode !== undefined) data.stationCode = dto.stationCode?.toUpperCase() || null;
+    if (dto.brand !== undefined) data.brand = dto.brand || null;
+    if (dto.serialNumber !== undefined) data.serialNumber = dto.serialNumber || null;
+    if (dto.location !== undefined) data.location = dto.location || null;
+    if (dto.supplier !== undefined) data.supplier = dto.supplier || null;
+    if (dto.purchasePrice !== undefined) data.purchasePrice = dto.purchasePrice;
+    if (dto.purchaseDate !== undefined)
+      data.purchaseDate = dto.purchaseDate ? new Date(dto.purchaseDate) : null;
+    if (dto.usageUnit !== undefined) data.usageUnit = dto.usageUnit;
+    if (dto.notes !== undefined) data.notes = dto.notes || null;
+
+    // کارکرد: فقط جلو می‌رود — به‌صورت افزودنی
+    if (dto.addUsage !== undefined && dto.addUsage > 0) {
+      data.currentUsage = machine.currentUsage + dto.addUsage;
+    }
+
+    let statusChanged = false;
+    if (dto.status !== undefined && dto.status !== machine.status) {
+      data.status = dto.status;
+      statusChanged = true;
+    }
+
+    const updated = await this.prisma.machine.update({ where: { id }, data });
+
+    const events: Prisma.MachineEventCreateManyInput[] = [];
+    if (dto.addUsage !== undefined && dto.addUsage > 0) {
+      events.push({
+        machineId: id,
+        type: 'USAGE',
+        amount: dto.addUsage,
+        note: `کنتور کارکرد دستگاه: ${Math.round(machine.currentUsage)} ← ${Math.round(
+          machine.currentUsage + dto.addUsage,
+        )} (${machine.usageUnit === 'HOURS' ? 'ساعت' : 'متر'})`,
+        userId: userId ?? null,
+      });
+    }
+    if (statusChanged) {
+      events.push({
+        machineId: id,
+        type: dto.status === 'DOWN' || dto.status === 'MAINTENANCE' ? 'BREAKDOWN' : 'STATUS_CHANGE',
+        note: `وضعیت دستگاه از ${machine.status} به ${dto.status} تغییر کرد.`,
+        userId: userId ?? null,
+      });
+    }
+    if (events.length) {
+      await this.prisma.machineEvent.createMany({ data: events });
+    }
+
+    this.notifyMachine(id);
+    return updated;
+  }
+
+  async deleteMachine(id: string) {
+    const machine = await this.prisma.machine.findUnique({ where: { id } });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+
+    await this.prisma.$transaction([
+      // تیغ‌ها عزل می‌شوند ولی حذف نمی‌شوند — فقط رابطه پاک می‌شود
+      this.prisma.workshopTool.updateMany({ where: { machineId: id }, data: { machineId: null } }),
+      this.prisma.asset.updateMany({ where: { machineId: id }, data: { machineId: null } }),
+      this.prisma.machine.delete({ where: { id } }),
+    ]);
+    this.notifyMachine(id);
+    return { deleted: true, id };
+  }
+
+  /** ثبت کارکرد دستگاه (ساعت/متر) — کنتور فقط جلو می‌رود */
+  async recordMachineUsage(id: string, dto: RecordMachineUsageDto, userId?: string) {
+    const machine = await this.prisma.machine.findUnique({ where: { id } });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+    if (machine.status === 'RETIRED')
+      throw new BadRequestException('دستگاه بازنشسته است.');
+
+    const updated = await this.prisma.machine.update({
+      where: { id },
+      data: { currentUsage: machine.currentUsage + dto.addedHoursOrMeters },
+    });
+
+    await this.prisma.machineEvent.create({
+      data: {
+        machineId: id,
+        type: 'USAGE',
+        amount: dto.addedHoursOrMeters,
+        note: dto.note || `کنتور کارکرد: ${Math.round(machine.currentUsage)} ← ${Math.round(
+          machine.currentUsage + dto.addedHoursOrMeters,
+        )} (${machine.usageUnit === 'HOURS' ? 'ساعت' : 'متر'})`,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyMachine(id);
+    return updated;
+  }
+
+  /** افزودن برنامهٔ سرویس دوره‌ای به دستگاه */
+  async createMachineServicePlan(machineId: string, dto: CreateMachineServicePlanDto, userId?: string) {
+    const machine = await this.prisma.machine.findUnique({
+      where: { id: machineId },
+      select: { id: true },
+    });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+
+    const plan = await this.prisma.machineServicePlan.create({
+      data: {
+        machineId,
+        title: dto.title,
+        kind: dto.kind,
+        intervalType: dto.intervalType,
+        intervalAmount: dto.intervalAmount,
+        checklist: dto.checklist?.length
+          ? (dto.checklist.map((text) => ({ text })) as Prisma.InputJsonValue[])
+          : undefined,
+        responsibleId: dto.responsibleId || null,
+        note: dto.note || null,
+      },
+    });
+
+    await this.prisma.machineEvent.create({
+      data: {
+        machineId,
+        type: 'NOTE',
+        note: `برنامهٔ سرویس «${dto.title}» (${
+          dto.intervalType === 'USAGE'
+            ? `هر ${dto.intervalAmount} ساعت/متر کارکرد`
+            : `هر ${dto.intervalAmount} روز`
+        }) تعریف شد.`,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyMachine(machineId);
+    return plan;
+  }
+
+  /** فقط شناسه و دستگاهِ برنامهٔ سرویس — برای کامل‌کردن سرویس از کنترلر */
+  async getMachineServicePlan(planId: string) {
+    const plan = await this.prisma.machineServicePlan.findUnique({
+      where: { id: planId },
+      select: { id: true, machineId: true },
+    });
+    if (!plan) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
+    return plan;
+  }
+
+  async updateMachineServicePlan(planId: string, dto: UpdateMachineServicePlanDto) {
+    const plan = await this.prisma.machineServicePlan.findUnique({ where: { id: planId } });
+    if (!plan) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
+
+    const data: Prisma.MachineServicePlanUpdateInput = {};
+    if (dto.title !== undefined) data.title = dto.title;
+    if (dto.kind !== undefined) data.kind = dto.kind;
+    if (dto.intervalType !== undefined) data.intervalType = dto.intervalType;
+    if (dto.intervalAmount !== undefined) data.intervalAmount = dto.intervalAmount;
+    if (dto.checklist !== undefined)
+      data.checklist = dto.checklist.map((text) => ({ text })) as Prisma.InputJsonValue[];
+    if (dto.responsibleId !== undefined)
+      data.responsible = dto.responsibleId
+        ? { connect: { id: dto.responsibleId } }
+        : { disconnect: true };
+    if (dto.note !== undefined) data.note = dto.note || null;
+    if (dto.active !== undefined) data.active = dto.active;
+
+    const updated = await this.prisma.machineServicePlan.update({
+      where: { id: planId },
+      data,
+    });
+
+    this.notifyMachine(plan.machineId);
+    return updated;
+  }
+
+  async deleteMachineServicePlan(planId: string) {
+    const plan = await this.prisma.machineServicePlan.findUnique({ where: { id: planId } });
+    if (!plan) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
+
+    await this.prisma.machineServicePlan.delete({ where: { id: planId } });
+    this.notifyMachine(plan.machineId);
+    return { deleted: true, id: planId };
+  }
+
+  /**
+   * قطعات/مواد مصرفی سرویس — از انبار کم می‌شود (بزرگ‌ترین موجودی محصول)
+   * و در سابقهٔ سرویس ثبت می‌گردد. عملیات انبار از همان تراکنشِ سرویس عبور
+   * می‌کند تا اگر سرویس شکست خورد، کسر موجودی هم برگردد.
+   */
+  private async consumeServiceParts(
+    tx: Prisma.TransactionClient,
+    parts: ServicePartDto[] | undefined,
+  ) {
+    if (!parts?.length) return { executed: [] as Array<Record<string, unknown>>, partsCost: 0 };
+
+    const executed: Array<Record<string, unknown>> = [];
+    let partsCost = 0;
+
+    for (const part of parts) {
+      const product = await tx.product.findUnique({
+        where: { id: part.productId },
+        select: { id: true, name: true },
+      });
+      if (!product) throw new NotFoundException('قطعه در کاتالوگ پیدا نشد.');
+
+      // قفسه‌ای که بیشترین موجودیِ این قطعه را دارد — کسر از همان‌جا
+      const inv = await tx.inventory.findFirst({
+        where: { productId: part.productId, quantity: { gt: 0 } },
+        orderBy: { quantity: 'desc' },
+        include: { location: { select: { name: true } } },
+      });
+      if (!inv || inv.quantity < part.quantity) {
+        throw new BadRequestException(
+          `موجودی «${product.name}» در انبار کافی نیست${inv ? ` (موجود: ${inv.quantity})` : ''}.`,
+        );
+      }
+
+      await this.inventoryOperation.execute(
+        {
+          type: 'OUT',
+          source: 'MANUAL',
+          productId: part.productId,
+          locationId: inv.locationId,
+          quantity: part.quantity,
+          note: 'مصرف در سرویس دستگاه',
+        },
+        tx,
+      );
+
+      const cost = part.cost ?? 0;
+      partsCost += cost;
+      executed.push({
+        productId: part.productId,
+        productName: product.name,
+        quantity: part.quantity,
+        cost,
+        fromLocation: inv.location?.name ?? null,
+      });
+    }
+
+    return { executed, partsCost };
+  }
+
+  /**
+   * ثبت انجام شدن سرویس دستگاه — چک‌لیست تیک می‌خورد، هزینه/تکنسین/عکس ثبت و
+   * دورهٔ بعدی از همین لحظه شروع می‌شود. اگر سرویس حاصل خرابی باشد BREAKDOWN ثبت می‌شود.
+   */
+  async completeMachineService(planId: string | null, machineId: string, dto: CompleteMachineServiceDto, userId?: string) {
+    const machine = await this.prisma.machine.findUnique({ where: { id: machineId } });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+
+    let plan: { id: string; title: string; kind: string; checklist: Prisma.JsonValue | null } | null = null;
+    if (planId) {
+      const p = await this.prisma.machineServicePlan.findUnique({ where: { id: planId } });
+      if (!p) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
+      if (p.machineId !== machineId) throw new BadRequestException('این برنامه متعلق به این دستگاه نیست.');
+      plan = { id: p.id, title: p.title, kind: p.kind, checklist: p.checklist };
+    }
+
+    const kind = dto.isBreakdown ? 'OTHER' : (plan?.kind ?? 'OTHER');
+    const title = plan?.title ?? (dto.isBreakdown ? 'رفع خرابی / تعمیر اضطراری' : 'سرویس موردی');
+    const baseChecklist = (Array.isArray(plan?.checklist) ? plan.checklist : []) as Array<{ text: string }>;
+    const checkedSet = new Set(dto.checkedSteps ?? baseChecklist.map((_, i) => i));
+    const executedChecklist = baseChecklist.map((item, i) => ({
+      text: item.text ?? String(item),
+      done: checkedSet.has(i),
+    }));
+
+    const run = await this.prisma.$transaction(async (tx) => {
+      // قطعات مصرفی — از انبار کم می‌شوند (داخل همان تراکنش)
+      const { executed: executedParts, partsCost } = await this.consumeServiceParts(tx, dto.parts);
+      const totalCost = (dto.cost ?? 0) + partsCost;
+
+      const created = await tx.machineServiceRun.create({
+        data: {
+          machineId,
+          planId: plan?.id ?? null,
+          kind: dto.isBreakdown ? 'OTHER' : kind,
+          title,
+          note: dto.note || null,
+          cost: totalCost > 0 ? totalCost : null,
+          parts: executedParts.length
+            ? (executedParts as unknown as Prisma.InputJsonValue[])
+            : undefined,
+          checklist: executedChecklist.length
+            ? (executedChecklist as unknown as Prisma.InputJsonValue[])
+            : undefined,
+          photoAssetId: dto.photoAssetId ?? null,
+          technician: dto.technician || null,
+          userId: userId ?? null,
+        },
+        include: { photoAsset: { select: { id: true, thumbnailPath: true, path: true } } },
+      });
+
+      if (plan) {
+        await tx.machineServicePlan.update({
+          where: { id: plan.id },
+          data: { lastDoneAt: new Date(), lastDoneUsage: machine.currentUsage },
+        });
+      }
+
+      const partsSummary = executedParts.length
+        ? ` — قطعات: ${executedParts
+            .map((p) => `${p.productName} ×${p.quantity}`)
+            .join('، ')}`
+        : '';
+      await tx.machineEvent.create({
+        data: {
+          machineId,
+          type: 'SERVICE_DONE',
+          cost: totalCost > 0 ? totalCost : null,
+          note: `سرویس «${title}» ${
+            dto.technician ? `توسط ${dto.technician} ` : ''
+          }انجام شد${totalCost > 0 ? ` — هزینه: ${Math.round(totalCost).toLocaleString('fa-IR')} ریال` : ''}${partsSummary}.`,
+          userId: userId ?? null,
+        },
+      });
+
+      return created;
+    });
+
+    this.notifyMachine(machineId);
+    return run;
+  }
+
+  /** ثبت رویداد دستی روی پروندهٔ دستگاه: خرابی، یادداشت و… */
+  async addMachineEvent(machineId: string, dto: CreateMachineEventDto, userId?: string) {
+    const machine = await this.prisma.machine.findUnique({
+      where: { id: machineId },
+      select: { id: true },
+    });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+
+    const event = await this.prisma.machineEvent.create({
+      data: {
+        machineId,
+        type: dto.type,
+        amount: dto.amount,
+        cost: dto.cost,
+        note: dto.note || null,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyMachine(machineId);
+    return event;
+  }
+
+  /**
+   * گزارش ماهانهٔ نگهداری — هزینه و تعداد سرویس هر دستگاه/هر ایستگاه در بازه.
+   * پیش‌فرض: ۳۰ روز گذشته. برای ماشین‌آلات + کارکرد/تعمیر ابزار.
+   */
+  async getMaintenanceReport(fromIso?: string, toIso?: string) {
+    const to = toIso ? new Date(toIso) : new Date();
+    const from = fromIso ? new Date(fromIso) : new Date(to.getTime() - 30 * 86_400_000);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+      throw new BadRequestException('بازهٔ تاریخ نامعتبر است (ISO-8601).');
+    }
+
+    const runs = await this.prisma.machineServiceRun.findMany({
+      where: { doneAt: { gte: from, lte: to } },
+      orderBy: { doneAt: 'desc' },
+      include: {
+        machine: { select: { id: true, code: true, name: true, stationCode: true } },
+      },
+    });
+
+    // گروه‌بندی به‌تفکیک دستگاه
+    const byMachineMap = new Map<
+      string,
+      { machineId: string; code: string; name: string; stationCode: string | null; runs: number; cost: number }
+    >();
+    const byStationMap = new Map<string, { stationCode: string; runs: number; cost: number }>();
+    let totalCost = 0;
+
+    for (const r of runs) {
+      const cost = r.cost ?? 0;
+      totalCost += cost;
+
+      const mKey = r.machine.id;
+      const mRow = byMachineMap.get(mKey) ?? {
+        machineId: r.machine.id,
+        code: r.machine.code,
+        name: r.machine.name,
+        stationCode: r.machine.stationCode,
+        runs: 0,
+        cost: 0,
+      };
+      mRow.runs += 1;
+      mRow.cost += cost;
+      byMachineMap.set(mKey, mRow);
+
+      const sKey = r.machine.stationCode ?? 'NONE';
+      const sRow = byStationMap.get(sKey) ?? { stationCode: sKey, runs: 0, cost: 0 };
+      sRow.runs += 1;
+      sRow.cost += cost;
+      byStationMap.set(sKey, sRow);
+    }
+
+    // هزینهٔ نگهداری/تعمیر ابزار (تیغ‌ها) در همان بازه
+    const toolEvents = await this.prisma.toolEvent.findMany({
+      where: { cost: { not: null }, createdAt: { gte: from, lte: to } },
+      include: { tool: { select: { id: true, code: true, name: true } } },
+    });
+    const toolCostMap = new Map<string, { toolId: string; code: string; name: string; events: number; cost: number }>();
+    let toolTotalCost = 0;
+    for (const ev of toolEvents) {
+      const cost = ev.cost ?? 0;
+      toolTotalCost += cost;
+      const row = toolCostMap.get(ev.tool.id) ?? {
+        toolId: ev.tool.id,
+        code: ev.tool.code,
+        name: ev.tool.name,
+        events: 0,
+        cost: 0,
+      };
+      row.events += 1;
+      row.cost += cost;
+      toolCostMap.set(ev.tool.id, row);
+    }
+
+    return {
+      from: from.toISOString(),
+      to: to.toISOString(),
+      totalCost,
+      serviceCount: runs.length,
+      byMachine: [...byMachineMap.values()].sort((a, b) => b.cost - a.cost),
+      byStation: [...byStationMap.values()].sort((a, b) => b.cost - a.cost),
+      toolCosts: {
+        totalCost: toolTotalCost,
+        byTool: [...toolCostMap.values()].sort((a, b) => b.cost - a.cost),
+      },
+    };
+  }
+
+  // ───────────────────────── دستور کار تعمیرات (Work Order) ─────────────────────────
+
+  /** دستور کارهای باز (برای لیست و داشبورد) */
+  async listWorkOrders(statuses?: string[]) {
+    const where = statuses?.length
+      ? { status: { in: statuses } }
+      : { status: { in: ['OPEN', 'IN_PROGRESS', 'BLOCKED'] } };
+
+    return this.prisma.machineWorkOrder.findMany({
+      where,
+      orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
+      take: 100,
+      include: {
+        machine: { select: { id: true, code: true, name: true, stationCode: true } },
+        assignee: {
+          select: { id: true, personnelCode: true, firstName: true, lastName: true },
+        },
+      },
+    });
+  }
+
+  async createWorkOrder(machineId: string, dto: CreateWorkOrderDto, userId?: string) {
+    const machine = await this.prisma.machine.findUnique({
+      where: { id: machineId },
+      select: { id: true, code: true, name: true },
+    });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+
+    if (dto.assigneeId) {
+      const emp = await this.prisma.employee.findUnique({
+        where: { id: dto.assigneeId },
+        select: { id: true },
+      });
+      if (!emp) throw new BadRequestException('پرسنل موظف پیدا نشد.');
+    }
+
+    const wo = await this.prisma.machineWorkOrder.create({
+      data: {
+        machineId,
+        title: dto.title,
+        priority: dto.priority || 'MEDIUM',
+        sourceType: dto.sourceType || 'MANUAL',
+        description: dto.description || null,
+        assigneeId: dto.assigneeId || null,
+        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+        downtimeMinutes: dto.downtimeMinutes,
+        status: 'OPEN',
+      },
+      include: {
+        machine: { select: { id: true, code: true, name: true, stationCode: true } },
+        assignee: {
+          select: { id: true, personnelCode: true, firstName: true, lastName: true },
+        },
+      },
+    });
+
+    await this.prisma.machineEvent.create({
+      data: {
+        machineId,
+        type: 'WORK_ORDER',
+        note: `دستور کار «${dto.title}» با اولویت ${wo.priority} باز شد.`,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyMachine(machineId);
+    return wo;
+  }
+
+  /**
+   * تغییر وضعیت دستور کار — START/RESUME/BLOCK/UNBLOCK/CLOSE/CANCEL.
+   * DONE: بسته شدن با هزینه و زمان توقف؛ رویداد + هزینهٔ چرخهٔ عمر دستگاه.
+   */
+  async updateWorkOrder(id: string, dto: UpdateWorkOrderDto, userId?: string) {
+    const wo = await this.prisma.machineWorkOrder.findUnique({
+      where: { id },
+      include: { machine: { select: { id: true, code: true, name: true } } },
+    });
+    if (!wo) throw new NotFoundException('دستور کار پیدا نشد.');
+
+    if (dto.assigneeId) {
+      const emp = await this.prisma.employee.findUnique({
+        where: { id: dto.assigneeId },
+        select: { id: true },
+      });
+      if (!emp) throw new BadRequestException('پرسنل موظف پیدا نشد.');
+    }
+
+    const data: Prisma.MachineWorkOrderUpdateInput = {};
+    if (dto.title !== undefined) data.title = dto.title;
+    if (dto.priority !== undefined) data.priority = dto.priority;
+    if (dto.description !== undefined) data.description = dto.description || null;
+    if (dto.dueDate !== undefined) data.dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
+    if (dto.assigneeId !== undefined)
+      data.assignee = dto.assigneeId ? { connect: { id: dto.assigneeId } } : { disconnect: true };
+
+    let closing = false;
+    if (dto.status !== undefined && dto.status !== wo.status) {
+      data.status = dto.status;
+      if (dto.status === 'DONE' || dto.status === 'CANCELED') {
+        closing = true;
+        data.closedAt = new Date();
+        data.closedById = userId ?? null;
+        if (dto.downtimeMinutes !== undefined) data.downtimeMinutes = dto.downtimeMinutes;
+        if (dto.cost !== undefined) data.cost = dto.cost;
+        if (dto.closingNote !== undefined) data.closingNote = dto.closingNote || null;
+      } else {
+        data.closedAt = null;
+        data.closedById = null;
+      }
+    }
+
+    const updated = await this.prisma.machineWorkOrder.update({
+      where: { id },
+      data,
+      include: {
+        machine: { select: { id: true, code: true, name: true, stationCode: true } },
+        assignee: {
+          select: { id: true, personnelCode: true, firstName: true, lastName: true },
+        },
+      },
+    });
+
+    await this.prisma.machineEvent.create({
+      data: {
+        machineId: wo.machine.id,
+        type: 'WORK_ORDER',
+        cost: closing ? (dto.cost ?? wo.cost ?? null) : null,
+        note: closing
+          ? dto.status === 'DONE'
+            ? `دستور کار «${wo.title}» بسته شد${
+                dto.downtimeMinutes ? ` — توقف: ${dto.downtimeMinutes} دقیقه` : ''
+              }${dto.cost ? ` — هزینه: ${Math.round(dto.cost).toLocaleString('fa-IR')} ریال` : ''}${
+                dto.closingNote ? ` — ${dto.closingNote}` : ''
+              }.`
+            : `دستور کار «${wo.title}» لغو شد.`
+          : `وضعیت دستور کار «${wo.title}»: ${wo.status} ← ${data.status ?? wo.status}${
+              dto.assigneeId ? ' (موظف‌شدن تکنسین)' : ''
+            }.`,
+        userId: userId ?? null,
+      },
+    });
+
+    this.notifyMachine(wo.machine.id);
+    return updated;
+  }
+
+  /** شمارش دستور کارهای باز هر دستگاه — برای نشان‌ها */
+  private async openWorkOrderCounts() {
+    const groups = await this.prisma.machineWorkOrder.groupBy({
+      by: ['machineId'],
+      where: { status: { in: ['OPEN', 'IN_PROGRESS', 'BLOCKED'] } },
+      _count: { id: true },
+    });
+    return new Map(groups.map((g) => [g.machineId, g._count.id]));
   }
 
   // ───────────────────────── موتور بهای تمام‌شده و حاشیه سود سفارش ─────────────────────────
@@ -3808,41 +5685,36 @@ export class WoodIndustryService {
 
       for (let i = 0; i < qty; i++) {
         let matchedOffcut: any = null;
+        let bestFit: ReturnType<typeof evaluateOffcutFit> | null = null;
+
+        const requirement: OffcutPartRequirement = {
+          partName: part.name,
+          materialType: part.materialType,
+          colorCode: part.colorCode,
+          coreMaterial: (part as any).coreMaterial,
+          grainDirection: part.grainDirection,
+          thicknessMm: thickness,
+          lengthMm: length,
+          widthMm: width,
+          clearanceMm: dto.clearanceMm,
+        };
 
         for (const off of availableOffcuts) {
           if (usedOffcutIds.has(off.id)) continue;
 
-          // بررسی همخوانی ضخامت (عدم تطبیق ضخامت‌های متفاوت)
-          if (off.thicknessMm != null && thickness != null && Math.abs(off.thicknessMm - thickness) > 0.5) {
-            continue;
-          }
+          // اعتبارسنجی مشترک جنس، مغز، رنگ، رگه، ضخامت، ابعاد و کلیرنس
+          const fit = evaluateOffcutFit(off as OffcutCandidate, requirement, { clearanceMm: dto.clearanceMm });
+          if (!fit.ok) continue;
 
-          // بررسی همخوانی جنس و رنگ
-          const matA = (off.materialType || '').toLowerCase();
-          const matB = (part.materialType || '').toLowerCase();
-          const matMatches = matA.includes(matB) || matB.includes(matA) || matA.replace(/\s+/g, '') === matB.replace(/\s+/g, '');
-          if (!matMatches) continue;
-
-          // بررسی جا شدن قطعه در پرتی با رعایت دقیق جهت رگه (grainDirection)
-          const fitsRegular = off.lengthMm >= length && off.widthMm >= width;
-          const fitsRotated = off.lengthMm >= width && off.widthMm >= length;
-
-          const grain = (part.grainDirection || 'NONE').toUpperCase();
-          let fits = false;
-          if (grain === 'LENGTHWISE') {
-            fits = fitsRegular; // فقط چیدمان طولی بدون چرخش ۹۰ درجه
-          } else if (grain === 'WIDTHWISE') {
-            fits = fitsRotated; // فقط چیدمان عرضی
-          } else {
-            fits = fitsRegular || fitsRotated; // بدون رگه، هر دو حالت مجاز است
-          }
-
-          if (fits) {
+          const offcutArea = off.lengthMm * off.widthMm;
+          const bestArea = matchedOffcut ? matchedOffcut.lengthMm * matchedOffcut.widthMm : Number.POSITIVE_INFINITY;
+          if (!matchedOffcut || fit.score > (bestFit?.score ?? 0) || (fit.score === bestFit?.score && offcutArea < bestArea)) {
             matchedOffcut = off;
-            usedOffcutIds.add(off.id);
-            break;
+            bestFit = fit;
           }
         }
+
+        if (matchedOffcut) usedOffcutIds.add(matchedOffcut.id);
 
         if (matchedOffcut) {
           const savings = matchedOffcut.estimatedValue || Math.round((partArea * sheetPrice) / standardSheetAreaSqM);
@@ -4392,7 +6264,15 @@ export class WoodIndustryService {
 
     // اجرای اتمیک تغییر وضعیت و ثبت سوابق درون تراکنش دیتابیس با قفل ردیف (FOR UPDATE)
     return this.prisma.$transaction(async (tx) => {
-      const [state] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "ProductionOrder" WHERE id = ${dto.productionOrderId} FOR UPDATE`;
+      const [state] = await tx.$queryRaw<
+        {
+          status: string;
+          actualMinutes?: number | null;
+          currentStationStartedAt?: Date | null;
+          startDate?: Date | null;
+          currentStage?: string | null;
+        }[]
+      >`SELECT status, "actualMinutes", "currentStationStartedAt", "startDate", "currentStage" FROM "ProductionOrder" WHERE id = ${dto.productionOrderId} FOR UPDATE`;
       if (!state || ['COMPLETED', 'CANCELLED'].includes(state.status)) {
         throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
       }
@@ -4600,12 +6480,34 @@ export class WoodIndustryService {
               ? Math.round((completedPieceSteps / totalPieceSteps) * 100)
               : 0;
 
+          const anyRemainingAtFromStation = allParts.some((pt) => {
+            if (Array.isArray(pt.pieceStatuses) && pt.pieceStatuses.length > 0) {
+              return (pt.pieceStatuses as any[]).some(
+                (p) => normalizeStationCode(p.currentStationCode) === fromStation,
+              );
+            }
+            return normalizeStationCode(pt.currentStationCode) === fromStation;
+          });
+          const now = new Date();
+          const baseActual = Number(state.actualMinutes ?? order.actualMinutes ?? 0) || 0;
+          const prevStart =
+            state.currentStationStartedAt ??
+            order.currentStationStartedAt ??
+            state.startDate ??
+            order.startDate;
+          const elapsedMinutes =
+            !anyRemainingAtFromStation && prevStart
+              ? Math.max(0, (now.getTime() - new Date(prevStart).getTime()) / 60000)
+              : 0;
+          const nextActualMinutes = Math.round((baseActual + elapsedMinutes) * 100) / 100;
+
           await tx.productionOrder.update({
             where: { id: dto.productionOrderId },
             data: {
               currentStage: toStation,
               progressPercent: Math.max(order.progressPercent, realPieceProgress),
-              currentStationStartedAt: new Date(),
+              ...(!anyRemainingAtFromStation ? { currentStationStartedAt: now } : {}),
+              ...(elapsedMinutes > 0 ? { actualMinutes: nextActualMinutes } : {}),
               isDelayed: false,
             },
           });
@@ -4646,16 +6548,57 @@ export class WoodIndustryService {
     });
     if (!part) throw new NotFoundException('قطعه مورد نظر یافت نشد.');
 
-    const printedBy = user?.fullName || user?.username || 'اپراتور چاپ لیبل';
-    const newCount = (part.printCount || 1) + 1;
+    const pieceIndex = Math.max(1, Math.min(part.quantity || 1, Number(dto.pieceIndex) || 1));
+    const action = dto.action === 'ISSUE' ? 'ISSUE' : 'REPRINT';
+    const targetBarcode = dto.pieceIndex ? `${part.barcode}-${pieceIndex}` : part.barcode;
+    const printedBy = dto.printedBy || user?.fullName || user?.username || 'اپراتور چاپ لیبل';
+
+    if (dto.requestId && (this.prisma as any).partBarcodePrintLog?.findUnique) {
+      const existing = await this.prisma.partBarcodePrintLog.findUnique({
+        where: { requestId: dto.requestId },
+      });
+      if (existing) {
+        return {
+          success: true,
+          idempotent: true,
+          message: `برچسب قطعه ${part.partName} قبلاً با همین شناسه ثبت شده است.`,
+          part,
+          printData: {
+            barcode: existing.barcode,
+            partName: part.partName,
+            pieceIndex: existing.pieceIndex,
+            orderCode: part.productionOrder?.code || 'ORD',
+            dimensions: `${part.lengthMm} × ${part.widthMm} × ${part.thicknessMm}`,
+            edges: `L1: ${part.edgeL1 || 'بدون نوار'} | L2: ${part.edgeL2 || 'بدون نوار'} | W1: ${part.edgeW1 || 'بدون نوار'} | W2: ${part.edgeW2 || 'بدون نوار'}`,
+            unitName: (part.designSnapshot as any)?.installMeta?.unitName || (part.designSnapshot as any)?.nameFa || null,
+            leafSide: (part.designSnapshot as any)?.installMeta?.leafSide || null,
+            installPosition:
+              (part.designSnapshot as any)?.installMeta?.installPosition ||
+              (part.designSnapshot as any)?.installMeta?.installLabelText ||
+              null,
+            templateCode: (part.designSnapshot as any)?.templateCode || null,
+            templateVersion: (part.designSnapshot as any)?.templateVersion || null,
+            printCount: part.printCount || 1,
+            reprintReason: existing.reason,
+          },
+          orderCode: part.productionOrder?.code,
+          customerName: part.productionOrder?.customerName,
+        };
+      }
+    }
+
+    const newCount = action === 'REPRINT' ? (part.printCount || 1) + 1 : (part.printCount || 1);
 
     await this.prisma.partBarcodePrintLog.create({
       data: {
         partId,
-        barcode: part.barcode,
+        barcode: targetBarcode,
+        pieceIndex,
+        action,
+        requestId: dto.requestId || null,
         printedBy,
         userId: user?.id || null,
-        reason: dto.reason || 'REPLACEMENT',
+        reason: dto.reason || (action === 'ISSUE' ? 'INITIAL' : 'REPLACEMENT'),
         notes: dto.notes || null,
       },
     });
@@ -4674,8 +6617,9 @@ export class WoodIndustryService {
       message: `بارکد قطعه ${part.partName} مجدداً صادر شد (نوبت چاپ: ${newCount}).`,
       part: updated,
       printData: {
-        barcode: part.barcode,
+        barcode: targetBarcode,
         partName: part.partName,
+        pieceIndex,
         orderCode: part.productionOrder?.code || 'ORD',
         dimensions: `${part.lengthMm} × ${part.widthMm} × ${part.thicknessMm}`,
         edges: `L1: ${part.edgeL1 || 'بدون نوار'} | L2: ${part.edgeL2 || 'بدون نوار'} | W1: ${part.edgeW1 || 'بدون نوار'} | W2: ${part.edgeW2 || 'بدون نوار'}`,
@@ -4819,6 +6763,7 @@ export class WoodIndustryService {
       productType: dto.productType || 'CABINET',
       address: dto.address || '',
       units: dto.units || [],
+      parts: dto.parts || [],
       renderUrl: dto.renderUrl || '',
       specialNotes: dto.notes || '',
     });
@@ -4874,9 +6819,166 @@ export class WoodIndustryService {
       productType: parsedNotes.productType || 'CABINET',
       address: parsedNotes.address || '',
       units: parsedNotes.units || [],
+      parts: parsedNotes.parts || [],
       renderUrl: parsedNotes.renderUrl || '',
       notes: parsedNotes.specialNotes || '',
       estimatedBudget: lead.estimatedValue,
+    };
+  }
+
+  /**
+   * تبدیل سفارش طراحی آنلاین (CrmLead) به سفارش تولید رسمی (ProductionOrder)
+   *
+   * - قطعات طراحی → لیست برش رسمی کارگاه
+   * - لینک دوطرفه با [CRM:leadId] در notes سفارش تولید (idempotent — دوباره اجرا شود سفارش تکراری نمی‌سازد)
+   * - استَیج لید روی WON تنظیم می‌شود
+   */
+  async promoteDesignerOrderToProduction(code: string, dto: PromoteDesignerOrderDto = {}) {
+    if (!code?.trim()) throw new BadRequestException('کد پیگیری سفارش طراحی الزامی است.');
+
+    const lead = await this.prisma.crmLead.findFirst({
+      where: {
+        OR: [{ notes: { contains: code.trim() } }, { title: { contains: code.trim() } }],
+      },
+    });
+    if (!lead) throw new NotFoundException(`سفارش طراحی با کد ${code} یافت نشد.`);
+
+    let parsedNotes: any = {};
+    try {
+      parsedNotes = JSON.parse(lead.notes || '{}');
+    } catch {
+      parsedNotes = { specialNotes: lead.notes };
+    }
+
+    // Idempotency: اگر قبلاً سفارش تولید برای این لید ساخته شده، همان را برگردان
+    const existingOrder = await this.prisma.productionOrder.findFirst({
+      where: { notes: { contains: `[CRM:${lead.id}]` } },
+      select: { id: true, code: true },
+    });
+    if (existingOrder) {
+      return {
+        success: true,
+        alreadyPromoted: true,
+        leadId: lead.id,
+        orderId: existingOrder.id,
+        orderCode: existingOrder.code,
+        message: 'این سفارش طراحی قبلاً به تولید تبدیل شده است.',
+      };
+    }
+
+    const materialType = dto.materialType?.trim() || 'MDF';
+    const thicknessMm = Number(dto.thicknessMm) || 18;
+    const units: any[] = Array.isArray(parsedNotes.units) ? parsedNotes.units : [];
+    const parts: any[] = Array.isArray(parsedNotes.parts) ? parsedNotes.parts : [];
+
+    type PromotedCuttingRow = {
+      partName: string;
+      materialType: string;
+      lengthMm: number;
+      widthMm: number;
+      thicknessMm: number;
+      quantity: number;
+      grainDirection?: string;
+      edgeL1?: string;
+      edgeL2?: string;
+      edgeW1?: string;
+      edgeW2?: string;
+      notes?: string;
+    };
+
+    // یادداشت خوانا برای کارگاه: یونیت، یراق، مسیر تولید و بارکد طراحی
+    const buildWorkshopNote = (p: any): string | undefined => {
+      const bits: string[] = [];
+      if (p?.unitName) bits.push(`یونیت: ${p.unitName}`);
+      const hw = p?.hardware || {};
+      const hwBits: string[] = [];
+      if (Number(hw?.hingeCount) > 0) hwBits.push(`${Number(hw.hingeCount)} لولا`);
+      if (Number(hw?.holes) > 0) hwBits.push(`${Number(hw.holes)} سوراخ`);
+      if (Number(hw?.grooves) > 0) hwBits.push(`${Number(hw.grooves)} شیار`);
+      if (hw?.isCnc) hwBits.push('CNC');
+      if (hwBits.length) bits.push(`یراق: ${hwBits.join('، ')}`);
+      if (Array.isArray(p?.productionRoute) && p.productionRoute.length) {
+        bits.push(`مسیر: ${p.productionRoute.join(' ← ')}`);
+      }
+      if (hw?.barcode) bits.push(`بارکد طراحی: ${hw.barcode}`);
+      if (p?.notes) bits.push(String(p.notes));
+      return bits.length ? bits.join(' | ') : undefined;
+    };
+
+    // اولویت ۱: لیست برش کامل قطعه‌به‌قطعه (نوار لبه، رگه، یراق، مسیر تولید)
+    const partRows = parts
+      .map((p: any): PromotedCuttingRow | null => {
+        const lengthMm = Number(p?.lengthMm);
+        const widthMm = Number(p?.widthMm);
+        if (!(lengthMm > 0) || !(widthMm > 0)) return null;
+        const row: PromotedCuttingRow = {
+          partName: String(p?.name || 'قطعه طراحی').trim() || 'قطعه طراحی',
+          materialType: String(p?.materialType || materialType).trim() || materialType,
+          lengthMm,
+          widthMm,
+          thicknessMm: Number(p?.thicknessMm) > 0 ? Number(p.thicknessMm) : thicknessMm,
+          quantity: Math.max(1, Math.round(Number(p?.quantity) || 1)),
+          grainDirection: p?.grainDirection || undefined,
+          edgeL1: p?.edgeL1 || undefined,
+          edgeL2: p?.edgeL2 || undefined,
+          edgeW1: p?.edgeW1 || undefined,
+          edgeW2: p?.edgeW2 || undefined,
+          notes: buildWorkshopNote(p),
+        };
+        return row;
+      })
+      .filter((row): row is PromotedCuttingRow => row !== null);
+
+    // اولویت ۲ (سازگاری با سفارش‌های قدیمی): یونیت‌های ساده بدون جزئیات قطعه
+    const unitRows = units
+      .map((u: any): PromotedCuttingRow | null => {
+        const lengthMm = Number(u?.lengthMm);
+        const widthMm = Number(u?.widthMm);
+        const quantity = Math.max(1, Math.round(Number(u?.count) || 1));
+        if (!(lengthMm > 0) || !(widthMm > 0)) return null;
+        return {
+          partName: String(u?.name || 'قطعه طراحی').trim() || 'قطعه طراحی',
+          materialType,
+          lengthMm,
+          widthMm,
+          thicknessMm,
+          quantity,
+          notes: 'تبدیل‌شده از یونیت طراحی (بدون جزئیات قطعه)',
+        };
+      })
+      .filter((row): row is PromotedCuttingRow => row !== null);
+
+    const cuttingRows = partRows.length ? partRows : unitRows;
+
+    if (!cuttingRows.length) {
+      throw new BadRequestException('این سفارش طراحی قطعهٔ معتبری برای تولید ندارد (ابعاد طول/عرض خالی است).');
+    }
+
+    const order = await this.createWoodProductionOrder({
+      crmLeadId: lead.id,
+      cuttingRows,
+      initialMaterials: { technicalReadinessStatus: 'READY_DESIGN' },
+      customerName: lead.contactName || undefined,
+      projectAddress: parsedNotes.address || undefined,
+    });
+
+    if (lead.stage !== 'WON') {
+      await this.prisma.crmLead.update({
+        where: { id: lead.id },
+        data: { stage: 'WON' },
+      });
+    }
+
+    return {
+      success: true,
+      alreadyPromoted: false,
+      leadId: lead.id,
+      orderId: (order as any)?.id || null,
+      orderCode: (order as any)?.code || null,
+      cuttingRowsCount: cuttingRows.length,
+      cuttingRowsSource: partRows.length ? 'parts' : 'units',
+      totalPieces: cuttingRows.reduce((sum, row) => sum + row.quantity, 0),
+      message: 'سفارش طراحی با موفقیت به سفارش تولید تبدیل شد.',
     };
   }
 

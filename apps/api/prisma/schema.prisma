@@ -66,6 +66,7 @@ model User {
   workTasksRequested           WorkTask[]                 @relation("WorkTaskRequester")
   workTasksAssigned            WorkTask[]                 @relation("WorkTaskAssignee")
   workTaskAssigneeRows         WorkTaskAssignee[]
+  warehouseAccesses            UserWarehouseAccess[]
   workTaskItemsDone            WorkTaskItem[]             @relation("WorkTaskItemDoneBy")
   onlineOrdersDecided          OnlineOrder[]              @relation("OnlineOrderDecider")
   paymentReversals             PaymentReversal[]          @relation("ReversalActor")
@@ -114,6 +115,23 @@ model Warehouse {
   sourceProductionOrders ProductionOrder[]  @relation("SourceWarehouseProductionOrders")
   targetProductionOrders ProductionOrder[]  @relation("TargetWarehouseProductionOrders")
   inboundReceipts        InboundReceipt[]
+  /// انباردارهای متصل به این انبار — دسترسی چندانباره
+  userAccesses           UserWarehouseAccess[]
+  lots                   InventoryLot[]
+}
+
+/// اتصال کاربر به انبارها — انباردارِ چندانباره. ADMIN به همه دست دارد (بدون رکورد).
+/// اگر کاربری هیچ رکوردی نداشته باشد → دست به همه (سازگاری با قبل از این فیچر).
+model UserWarehouseAccess {
+  id          String    @id @default(uuid())
+  userId      String
+  warehouseId String
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, warehouseId])
+  @@index([userId])
 }
 
 /// ─── ساختار سازمانی چندشرکته و شعب (Multi-Company ERP Core) ───
@@ -254,6 +272,7 @@ model Location {
   inventoryLogs       InventoryLog[]
   sessionLocations    InventorySessionLocation[]
   printJobItems       PrintJobItem[]
+  lots                InventoryLot[]
   parent              Location?                  @relation("LocationTree", fields: [parentId], references: [id])
   children            Location[]                 @relation("LocationTree")
   type                LocationType               @relation(fields: [typeId], references: [id])
@@ -381,6 +400,7 @@ model Product {
   inventories         Inventory[]
   inventoryItems      InventoryItem[]
   inventoryLogs       InventoryLog[]
+  lots                InventoryLot[]
   brand               Brand?                    @relation(fields: [brandId], references: [id])
   category            Category?                 @relation(fields: [categoryId], references: [id])
   partCatalog         PartCatalog?              @relation(fields: [partCatalogId], references: [id])
@@ -508,8 +528,17 @@ model Asset {
   pendingOperation     PendingOperation?     @relation(fields: [pendingOperationId], references: [id], onDelete: SetNull)
   // مدرک پرسنلی — فایل خصوصی، فقط از endpoint احرازشده سرو می‌شود.
   employeeDocumentPage EmployeeDocumentPage?
+  // عکس ابزار/تجهیزات کارگاهی (پروندهٔ ابزار) — پشت JWT از GET /uploads/photo سرو می‌شود.
+  workshopToolId       String?
+  workshopTool         WorkshopTool?         @relation(fields: [workshopToolId], references: [id], onDelete: SetNull)
+  // عکس دستگاه/ماشین‌آلات کارگاهی و عکسِ انجام سرویس
+  machineId            String?
+  machine              Machine?              @relation(fields: [machineId], references: [id], onDelete: SetNull)
+  machineServiceRun    MachineServiceRun?
 
   @@index([pendingOperationId])
+  @@index([workshopToolId])
+  @@index([machineId])
 }
 
 model Inventory {
@@ -904,6 +933,8 @@ enum AssetType {
   DAMAGE_IMAGE
   INVOICE_IMAGE
   INVENTORY_IMAGE
+  TOOL_IMAGE
+  MACHINE_IMAGE
   OTHER
 }
 
@@ -2309,6 +2340,10 @@ model ShopSettings {
   /// وقتی کالا عکس سایت + لیبل چاپ‌شده + موجودی دارد، showOnline خودکار روشن شود؟
   autoPublishOnline Boolean @default(false)
 
+  /// گیرندگان اعلان کسری که مدیر در تنظیمات انتخاب می‌کند.
+  /// خالی یعنی رفتار قدیمی: `SHORTAGE_NOTIFICATION_USER_IDS` و بعد نقش‌ها/مجوز خرید.
+  shortageNotificationUserIds String[] @default([])
+
   /// ─── واحد پول ───
   ///
   /// سه فیلد، ولی فقط دوتاشان «انتخاب»‌اند؛ اولی یک **واقعیت** است.
@@ -3391,6 +3426,9 @@ model Employee {
   departmentId     String?
   userId           String?   @unique
   notes            String? // توضیحات و ملاحظات پرونده کارگزینی
+  workshopTools    WorkshopTool[] // ابزارهای تحویل‌گرفتهٔ فعلی
+  machineServicePlans MachineServicePlan[] // برنامه‌های نگهداری که مسئولش هستند
+  workOrderAssignments MachineWorkOrder[] // دستور کارهای موظف‌شده
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -4226,6 +4264,8 @@ model WoodOffcut {
   barcode           String                @unique // مثلاً OFC-1404-001 یا بارکد زرد اختصاصی
   materialType      String // مثلاً «ام‌دی‌اف سفید صابونی ۱۶ میل»، «هایگلاس پاک‌چوب کد ۴۱۰»
   colorCode         String? // کد رنگ روکش
+  coreMaterial      String? // مغز ورق (MDF، HDF، تخته چندلا و ...)
+  grainDirection    String                @default("NONE") // NONE, LENGTHWISE, WIDTHWISE
   lengthMm          Float // طول قطعه پرتی
   widthMm           Float // عرض قطعه پرتی
   thicknessMm       Float                 @default(16)
@@ -4235,6 +4275,11 @@ model WoodOffcut {
   shelfLocation     String? // محل قفسه انبار پرتی مثلاً «قفسه P3 - ردیف ۲»
   sourceOrderId     String? // سفارشی که این پرتی از آن ایجاد شد
   consumedInOrderId String? // سفارشی که این پرتی در آن مصرف شد
+  reservedForOrderId String? // سفارش رزروکننده قطعه (پیش از مصرف نهایی)
+  reservedAt        DateTime?
+  consumedAt        DateTime?
+  consumedBy        String? // کاربر/اپراتور تاییدکننده لیبل فیزیکی
+  consumptionRequestId String? @unique // idempotency برای retryهای تایید مصرف
   notes             String?
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
@@ -4245,6 +4290,7 @@ model WoodOffcut {
   @@index([barcode])
   @@index([status])
   @@index([materialType])
+  @@index([reservedForOrderId])
 }
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -4293,12 +4339,222 @@ model WorkshopTool {
   status          String    @default("ACTIVE") // ACTIVE, NEEDS_SHARPENING, IN_SHARPENING, RETIRED
   lastSharpenedAt DateTime?
   notes           String?
+  // ── پرونده (Dossier) — شناسنامهٔ کامل هر قطعه و دستگاه ──
+  unit            String    @default("METERS") // METERS (متر برش) | HOURS (ساعت اسپیندل)
+  serialNumber    String? // شمارهٔ سریال سازنده
+  barcode         String? // کد/QR چاپ‌شده روی برچسب ابزار (برای اسکن)
+  brand           String? // برند سازنده (فرود، لایتز، ...)
+  category        String? // دستهٔ ابزار: برش، مته‌کاری، نصب، اندازه‌گیری، ...
+  location        String? // مکان فیزیکی: کارگاه ۱، قفسهٔ ابزار، ...
+  supplier        String? // تأمین‌کننده/فروشنده
+  purchasePrice   Float? // قیمت خرید (ریال)
+  purchaseDate    DateTime? // تاریخ خرید
+  assignedToEmployeeId String? // نگهدارنده/تحویل‌گیرندهٔ فعلی (امانت)
+  // دستگاهِ میزبان — تیغ/مته روی کدام دستگاه نصب است
+  machineId       String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
+
+  assignedEmployee Employee?    @relation(fields: [assignedToEmployeeId], references: [id], onDelete: SetNull)
+  machine          Machine?     @relation(fields: [machineId], references: [id], onDelete: SetNull)
+  assets           Asset[]
+  events           ToolEvent[]
+  maintenances     ToolMaintenance[]
 
   @@index([code])
   @@index([status])
   @@index([toolType])
+  @@index([assignedToEmployeeId])
+  @@index([machineId])
+}
+
+/// دفتر رویدادهای هر ابزار — تاریخچهٔ کامل پرونده (کارکرد، تیزکاری، خرابی، تحویل، یادداشت)
+model ToolEvent {
+  id        String       @id @default(uuid())
+  toolId    String
+  type      String // CREATED, USAGE, SENT_TO_SHARPENING, RETURNED_FROM_SHARPENING, REPAIR, BREAKDOWN, ASSIGNED, RELEASED, STATUS_CHANGE, NOTE
+  amount    Float? // مقدار کارکرد ثبت‌شده (در صورت مربوط بودن)
+  cost      Float? // هزینهٔ مالی رویداد (قطعه، تعمیر، سرویس) — ریال
+  note      String? // توضیح رویداد
+  userId    String? // ثبت‌کننده (شناسهٔ کاربر ورود کرده)
+  tool      WorkshopTool @relation(fields: [toolId], references: [id], onDelete: Cascade)
+  createdAt DateTime     @default(now())
+
+  @@index([toolId, createdAt])
+  @@index([type])
+}
+
+/// برنامهٔ نگهداری پیشگیرانهٔ هر ابزار/دستگاه (Preventive Maintenance)
+model ToolMaintenance {
+  id             String       @id @default(uuid())
+  toolId         String
+  title          String // «روغن‌کاری اسپیندل»، «تعویض بلبرینگ»، «تنظیم مجدد تیغ»
+  intervalType   String // USAGE (هر N متر/ساعت کارکرد) | DAYS (هر N روز تقویمی)
+  intervalAmount Float // مقدار فاصلهٔ انجام
+  note           String?
+  lastDoneAt     DateTime? // آخرین بار انجام شد
+  lastDoneUsage  Float? // مقدار کنتور ابزار در آخرین انجام
+  active         Boolean      @default(true)
+  tool           WorkshopTool @relation(fields: [toolId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([toolId])
+  @@index([active])
+}
+
+/// ═══════════════════════════════════════════════════════════════════════════
+/// دستگاه‌ها و ماشین‌آلات کارگاهی + سرویس‌های دوره‌ای و روغن‌کاری (Machine Dossier)
+/// ═══════════════════════════════════════════════════════════════════════════
+
+/// خود دستگاه (پانل‌بر، CNC، لبه‌چسبان، ...) — جدا از تیغ/مته
+model Machine {
+  id            String    @id @default(uuid())
+  code          String    @unique // MCH-01
+  name          String // «پانل‌بر کاتینگ پایون ۱»
+  stationCode   String? // ایستگاه مستقر: SAW | EDGE | CNC | ASSM | PACK | PAINT | INST ...
+  status        String    @default("ACTIVE") // ACTIVE, DOWN (خراب), MAINTENANCE, RETIRED
+  brand         String?
+  serialNumber  String?
+  location      String?
+  supplier      String?
+  purchasePrice Float?
+  purchaseDate  DateTime?
+  // کنتور کارکرد دستگاه (ساعت اسپیندل/کارکرد) — مبنای سرویس‌های USAGE
+  currentUsage  Float     @default(0)
+  usageUnit     String    @default("HOURS") // HOURS | METERS
+  notes         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  tools           WorkshopTool[]
+  assets      Asset[]
+  servicePlans MachineServicePlan[]
+  serviceRuns  MachineServiceRun[]
+  events      MachineEvent[]
+  workOrders  MachineWorkOrder[]
+
+  @@index([code])
+  @@index([stationCode])
+  @@index([status])
+}
+
+/// برنامهٔ سرویس دوره‌ای دستگاه — روغن‌کاری، بازدید، کالیبراسیون و…
+model MachineServicePlan {
+  id             String   @id @default(uuid())
+  machineId      String
+  title          String // «روغن‌کاری ریل‌ها»، «تعویض فیلتر»، «کالیبراسیون»
+  kind           String   @default("OTHER") // LUBRICATION (روغن‌کاری), INSPECTION, CALIBRATION, PARTS (تعویض قطعه), CLEANING, OTHER
+  intervalType   String // USAGE (هر N ساعت/متر کارکرد) | DAYS (هر N روز)
+  intervalAmount Float
+  /// چک‌لیست مراحل انجام — [{ "text": "..." }]
+  checklist      Json?
+  responsibleId  String? // پرسنل مسئول نگهداری
+  note           String?
+  lastDoneAt     DateTime?
+  lastDoneUsage  Float? // کنتور دستگاه در آخرین انجام
+  active         Boolean  @default(true)
+  machine        Machine  @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  responsible    Employee? @relation(fields: [responsibleId], references: [id], onDelete: SetNull)
+
+  runs MachineServiceRun[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([machineId])
+  @@index([active])
+}
+
+/// سابقهٔ انجام سرویس — با چک‌لیست تیک‌خورده، هزینه، عکس و تکنسین
+model MachineServiceRun {
+  id           String             @id @default(uuid())
+  machineId    String
+  planId       String? // اگر از روی برنامهٔ دوره‌ای انجام شده
+  kind         String
+  title        String
+  note         String?
+  cost         Float? // خرج روغن/قطعه (ریال)
+  /// قطعات/مواد مصرفی از انبار — [{ "productId", "productName", "quantity", "cost", "fromLocation" }]
+  parts        Json?
+  /// چک‌لیستِ اجراشده — [{ "text": "...", "done": true }]
+  checklist    Json?
+  photoAssetId String? // عکسِ لحظهٔ سرویس
+  photoAsset   Asset?             @relation(fields: [photoAssetId], references: [id], onDelete: SetNull)
+  technician   String? // نام تکنسین/اپراتور
+  userId       String? // ثبت‌کننده در سیستم
+  doneAt       DateTime           @default(now())
+  machine      Machine            @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  plan         MachineServicePlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
+
+  @@unique([photoAssetId])
+  @@index([machineId, doneAt])
+  @@index([planId])
+}
+
+/// دفتر رویدادهای دستگاه — تاریخچهٔ پرونده (کارکرد، سرویس، خرابی، تغییر وضعیت)
+model MachineEvent {
+  id        String   @id @default(uuid())
+  machineId String
+  type      String // CREATED, USAGE, SERVICE_DONE, STATUS_CHANGE, BREAKDOWN, WORK_ORDER, NOTE
+  amount    Float?
+  cost      Float?
+  note      String?
+  userId    String?
+  machine   Machine  @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([machineId, createdAt])
+  @@index([type])
+}
+
+/// دستور کار تعمیرات — کارِ باز روی دستگاه (خرابی، سرویس سررسید، اصلاح)
+/// قلب CMMS: باز می‌شود، موظف می‌شود، ممکن است منتظر قطعه بماند، بسته می‌شود با هزینه و زمان توقف.
+model MachineWorkOrder {
+  id              String    @id @default(uuid())
+  machineId       String
+  title           String
+  priority        String    @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  status          String    @default("OPEN") // OPEN, IN_PROGRESS, BLOCKED (منتظر قطعه), DONE, CANCELED
+  sourceType      String    @default("MANUAL") // BREAKDOWN, PM_DUE, MANUAL, INSPECTION
+  description     String?
+  assigneeId      String? // تکنسین/پرسنل موظف
+  dueDate         DateTime?
+  downtimeMinutes Int? // زمان توقف دستگاه — گزارش‌شده هنگام بستن
+  cost            Float? // هزینهٔ نهایی
+  closingNote     String?
+  closedAt        DateTime?
+  closedById      String?
+  machine         Machine   @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  assignee        Employee? @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([machineId, status])
+  @@index([status])
+  @@index([priority])
+}
+
+/// بچ/لو کالا با تاریخ انقضا — در لحظهٔ ورود (IN) ثبت می‌شود.
+/// دفترِ ثبتِ دسته‌های ورودی است: هشدار انقضای نزدیک و تریس‌پذیری را ممکن می‌کند.
+model InventoryLot {
+  id         String    @id @default(uuid())
+  productId  String
+  lotNumber  String // شماره بچ سازنده یا داخلی
+  expiryDate DateTime?
+  quantity   Float     @default(0) // مقدار ورودیِ این بچ
+  unitPrice  Float?
+  locationId String? // قفسه‌ای که چیدمان شد (اختیاری)
+  warehouseId String?
+  note       String?
+  createdAt  DateTime  @default(now())
+  product    Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  location   Location? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  warehouse  Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+
+  @@index([productId])
+  @@index([expiryDate])
+  @@index([lotNumber])
 }
 
 /// ═══════════════════════════════════════════════════════════════════════════

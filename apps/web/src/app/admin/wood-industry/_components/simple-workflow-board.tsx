@@ -118,13 +118,24 @@ export function SimpleWorkflowBoard({
       authorizedBy: user?.username || "مدیر",
       reason: releaseReason.trim(),
     }),
-    onSuccess: () => {
+    onSuccess: (result) => {
       setReleaseOrderId(null);
       setReleaseReason("");
       queryClient.invalidateQueries({ queryKey: ["workshop-pending-orders"] });
       queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["production-orders"] });
-      toast({ title: "سفارش وارد صف اولین ایستگاه شد" });
+      const shortage = result.shortageReport;
+      const shortageCount = shortage?.materials?.length ?? 0;
+      toast({
+        title: shortage?.hasShortage
+          ? "سفارش با کسری مواد به کارگاه آزاد شد"
+          : "سفارش وارد صف اولین ایستگاه شد",
+        description: shortage?.hasShortage
+          ? `${toFa(shortageCount)} قلم کسری در فهرست کسری‌ها ثبت شد؛ کار جزئی از ایستگاه اول شروع می‌شود.`
+          : shortage?.cutlistPending
+            ? "لیست برش هنوز ثبت نشده؛ کسری اقلام فرمول بعداً دوباره محاسبه می‌شود."
+            : undefined,
+      });
     },
     onError: (error: Error) => toast({ title: "آزادسازی انجام نشد", action: bomItemsErrorAction(error), description: error.message, variant: "destructive" }),
   });
@@ -295,6 +306,12 @@ export function SimpleWorkflowBoard({
                       {order.customRoute?.length ? null : (
                         <span className="ms-2 font-sans text-amber-700 dark:text-amber-400">· در انتظار تعیین مسیر تولید</span>
                       )}
+                      {order.designPending ? (
+                        <span className="ms-2 font-sans text-amber-700 dark:text-amber-400">· در انتظار طراحی/اندازه‌گیری</span>
+                      ) : null}
+                      {(order.openShortageCount ?? 0) > 0 ? (
+                        <span className="ms-2 font-sans text-rose-700 dark:text-rose-400">· {toFa(order.openShortageCount!)} قلم کسری</span>
+                      ) : null}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -306,9 +323,15 @@ export function SimpleWorkflowBoard({
                       بررسی مسیر ساخت
                     </button>
                     {(user?.role === "ADMIN" || user?.role === "MANAGER") && (
-                      <button type="button" onClick={() => setReleaseOrderId(order.id)} className={controlActive}>
+                      <button
+                        type="button"
+                        onClick={() => setReleaseOrderId(order.id)}
+                        disabled={!!order.designPending}
+                        title={order.designPending ? "پیش از آزادسازی، طراحی و اندازه‌ها را تکمیل کنید" : "شروع کار جزئی حتی با کسری مواد مجاز است"}
+                        className={cn(controlActive, order.designPending && "pointer-events-none opacity-50")}
+                      >
                         <UserCheck className="size-3.5" />
-                        مجوز شروع بدون پرداخت
+                        {order.designPending ? "در انتظار طراحی" : "شروع کار / آزادسازی"}
                       </button>
                     )}
                   </div>

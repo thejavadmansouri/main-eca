@@ -12,6 +12,7 @@ import { Role } from '@prisma/client';
 
 import { Roles } from '../auth/roles.decorator';
 import { ShortagesService } from './shortages.service';
+import { ReorderService } from './reorder.service';
 import {
   CreateShortageDto,
   ResolveShortageDto,
@@ -19,7 +20,14 @@ import {
 
 @Controller('shortages')
 export class ShortagesController {
-  constructor(private readonly service: ShortagesService) {}
+  constructor(private readonly service: ShortagesService, private readonly reorder: ReorderService) {}
+
+  /** اجرای دستی موتور نقطه سفارش */
+  @Roles(Role.ADMIN, Role.MANAGER)
+  @Post('reorder/run')
+  runReorder() {
+    return this.reorder.runReorderCycle();
+  }
 
   /**
    * فروشنده هم ثبت می‌کند — او تنها کسی است که لحظه‌ی ازدست‌رفتنِ فروش آنجاست.

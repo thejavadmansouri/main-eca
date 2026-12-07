@@ -26,6 +26,9 @@ import com.warehouseos.operator.data.remote.dto.ShelfStockDto
 import com.warehouseos.operator.data.remote.dto.TransferRequest
 import com.warehouseos.operator.data.remote.dto.SyncOperationsRequest
 import com.warehouseos.operator.data.remote.dto.SyncOperationsResponse
+import com.warehouseos.operator.data.remote.dto.MachinePhotoUploadResponse
+import com.warehouseos.operator.data.remote.dto.ToolSharpenRequest
+import com.warehouseos.operator.data.remote.dto.ToolUsageRequest
 import com.warehouseos.operator.data.remote.dto.VoiceConfirmRequest
 import com.warehouseos.operator.data.remote.dto.VoiceConfirmResponse
 import com.warehouseos.operator.data.remote.dto.VoiceInputRequest
@@ -35,6 +38,11 @@ import com.warehouseos.operator.data.remote.dto.VoiceSessionStartRequest
 import com.warehouseos.operator.data.remote.dto.WorkTaskDto
 import com.warehouseos.operator.data.remote.dto.WorkTaskSyncRequest
 import com.warehouseos.operator.data.remote.dto.WorkTaskSyncResponse
+import com.warehouseos.operator.data.remote.dto.MachineDto
+import com.warehouseos.operator.data.remote.dto.MachineServiceRunDto
+import com.warehouseos.operator.data.remote.dto.MachineUsageRequest
+import com.warehouseos.operator.data.remote.dto.CompleteMachineServiceRequest
+import com.warehouseos.operator.data.remote.dto.WorkshopToolDto
 import okhttp3.MultipartBody
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -209,4 +217,70 @@ interface ApiService {
         @Path("itemId") itemId: String,
         @Body body: ReviewConfirmRequest,
     ): ReviewItemDto
+
+    // ---- ابزارآلات و تیغه‌های کارگاهی (Workshop Tools) ----
+    // لیست ابزارها با شاخص استهلاک (usagePercent / healthStatus از سرور می‌آید)
+    @GET("wood-industry/tools")
+    suspend fun workshopTools(): List<WorkshopToolDto>
+
+    // پروندهٔ یک ابزار با تاریخچهٔ رویدادها
+    @GET("wood-industry/tools/{id}")
+    suspend fun workshopTool(@Path("id") id: String): WorkshopToolDto
+
+    /**
+     * رزولوشن نتیجهٔ اسکن (بارکد روی ابزار یا کد BLD-01) → پروندهٔ ابزار.
+     * برای برچسب QR که URL کامل است، اپ خودش شناسه را درمی‌آورد و workshopTool را صدا می‌زند.
+     */
+    @GET("wood-industry/tools/barcode/{scan}")
+    suspend fun resolveWorkshopTool(@Path("scan") scan: String): WorkshopToolDto
+
+    @POST("wood-industry/tools/{id}/usage")
+    suspend fun recordToolUsage(
+        @Path("id") id: String,
+        @Body body: ToolUsageRequest,
+    ): WorkshopToolDto
+
+    @POST("wood-industry/tools/{id}/sharpen")
+    suspend fun sendToolToSharpening(
+        @Path("id") id: String,
+        @Body body: ToolSharpenRequest,
+    ): WorkshopToolDto
+
+    // ---- دستگاه‌ها و سرویس دوره‌ای (Machine Dossier) ----
+    @GET("wood-industry/machines")
+    suspend fun machines(): List<MachineDto>
+
+    @GET("wood-industry/machines/{id}")
+    suspend fun machine(@Path("id") id: String): MachineDto
+
+    @GET("wood-industry/machines/barcode/{scan}")
+    suspend fun resolveMachine(@Path("scan") scan: String): MachineDto
+
+    @POST("wood-industry/machines/{id}/usage")
+    suspend fun recordMachineUsage(
+        @Path("id") id: String,
+        @Body body: MachineUsageRequest,
+    ): MachineDto
+
+    /** ثبت انجام سرویس — چک‌لیست تیک‌خورده، هزینه، تکنسین و عکس */
+    @POST("wood-industry/machines/service-plans/{planId}/complete")
+    suspend fun completeMachineService(
+        @Path("planId") planId: String,
+        @Body body: CompleteMachineServiceRequest,
+    ): MachineServiceRunDto
+
+    /** ثبت سرویس موردی بدون برنامهٔ دوره‌ای سررسید */
+    @POST("wood-industry/machines/{id}/service-runs")
+    suspend fun completeAdHocMachineService(
+        @Path("id") id: String,
+        @Body body: CompleteMachineServiceRequest,
+    ): MachineServiceRunDto
+
+    /** عکس لحظهٔ سرویس / گالری دستگاه */
+    @Multipart
+    @POST("uploads/machine/{id}/image")
+    suspend fun uploadMachineImage(
+        @Path("id") id: String,
+        @Part file: MultipartBody.Part,
+    ): MachinePhotoUploadResponse
 }

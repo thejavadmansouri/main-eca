@@ -167,11 +167,14 @@ export default function ManufacturingPage() {
   // میوتیشن‌های سفارش تولید
   const startOrderMutation = useMutation({
     mutationFn: (id: string) => startProductionOrder(id),
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      const shortage = result.shortageReport;
       toast({
-        title: "دستور ساخت شروع شد",
-        description: "سفارش به خط تولید کارگاه منتقل شد.",
+        title: shortage?.hasShortage ? "شروع کار جزئی با کسری مواد" : "دستور ساخت شروع شد",
+        description: shortage?.hasShortage
+          ? `${toFa(shortage.materials.length)} قلم کسری ثبت شد؛ کار از ایستگاه اول شروع می‌شود.`
+          : "سفارش به خط تولید کارگاه منتقل شد.",
       });
     },
     onError: (err: any) => {
@@ -610,9 +613,10 @@ export default function ManufacturingPage() {
                                 className="h-6 px-2 text-2xs gap-1 border-amber-500/40 text-amber-700 hover:bg-amber-500/10"
                                 onClick={() => startOrderMutation.mutate(o.id)}
                                 disabled={startOrderMutation.isPending}
+                                title="شروع کار جزئی؛ کسری مواد گزارش می‌شود ولی مانع شروع نیست"
                               >
                                 <Play className="h-3 w-3" />
-                                <span>شروع</span>
+                                <span>شروع کار</span>
                               </Button>
                             )}
                             {o.status === "IN_PROGRESS" && (

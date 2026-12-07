@@ -3,6 +3,8 @@ import { BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { WoodIndustryService } from './wood-industry.service';
 import { PostingService } from '../vouchers/posting.service';
+import { EventsGateway } from '../realtime/events.gateway';
+import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 
 describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () => {
   let service: WoodIndustryService;
@@ -38,6 +40,8 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
         WoodIndustryService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: PostingService, useValue: { post: jest.fn() } },
+        { provide: EventsGateway, useValue: { broadcast: jest.fn() } },
+        { provide: InventoryOperationService, useValue: { execute: jest.fn() } },
       ],
     }).compile();
 

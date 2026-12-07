@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsIn,
@@ -108,4 +110,11 @@ export class ShopSettingsDto {
   @IsOptional()
   @IsBoolean()
   autoPublishOnline?: boolean;
+
+  /** گیرندگان اعلان کسری؛ خالی یعنی رفتار قدیمیِ env/نقش‌ها. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  shortageNotificationUserIds?: string[];
 }

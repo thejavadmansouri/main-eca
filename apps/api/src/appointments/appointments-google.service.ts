@@ -267,6 +267,10 @@ export class AppointmentsGoogleService {
       return { status: 'ERROR', error: String(e?.message ?? e) };
     }
 
+    // Keep updates made during the scan eligible for the next incremental pull.
+    // Persist this checkpoint only after all fetched events have been applied.
+    const scanStartedAt = new Date();
+
     const events = await this.listGoogleEvents(accessToken, conn.calendarId, conn.lastSyncAt ?? undefined);
 
     let created = 0;
@@ -282,7 +286,7 @@ export class AppointmentsGoogleService {
 
     await this.prisma.googleCalendarConnection.update({
       where: { id: connectionId },
-      data: { lastSyncAt: new Date(), syncStatus: GoogleSyncStatus.SYNCED, lastError: null },
+      data: { lastSyncAt: scanStartedAt, syncStatus: GoogleSyncStatus.SYNCED, lastError: null },
     });
 
     return { created, updated, conflicts };
@@ -590,13 +594,27 @@ export class AppointmentsGoogleService {
   private async listGoogleEvents(token: string, calendarId: string, updatedSince?: Date) {
     const params = new URLSearchParams();
     if (updatedSince) params.set('updatedMin', updatedSince.toISOString());
-    const res = await fetch(
-      `${CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    );
-    if (!res.ok) throw new Error('GOOGLE_LIST_EVENTS_FAILED');
-    const data = (await res.json()) as any;
-    return (data.items ?? []) as any[];
+    const events: any[] = [];
+    const seenPageTokens = new Set<string>();
+
+    for (;;) {
+      const res = await fetch(
+        `${CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (!res.ok) throw new Error('GOOGLE_LIST_EVENTS_FAILED');
+      const data = (await res.json()) as { items?: any[]; nextPageToken?: string };
+      events.push(...(data.items ?? []));
+
+      // A page can be empty even when Google has returned a continuation token.
+      const nextPageToken = data.nextPageToken;
+      if (!nextPageToken) return events;
+      if (seenPageTokens.has(nextPageToken)) {
+        throw new Error('GOOGLE_LIST_EVENTS_REPEATED_PAGE_TOKEN');
+      }
+      seenPageTokens.add(nextPageToken);
+      params.set('pageToken', nextPageToken);
+    }
   }
 
   private async stopChannel(conn: any) {

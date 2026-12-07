@@ -16,6 +16,8 @@ export class UploadsService {
     'storage',
     'inventory-photos',
   );
+  private toolPath = join(process.cwd(), 'storage', 'tools');
+  private machinePath = join(process.cwd(), 'storage', 'machines');
 
   constructor(
     private prisma: PrismaService,
@@ -26,6 +28,8 @@ export class UploadsService {
       this.productPath,
       this.inventoryLogPath,
       this.inventoryPhotoPath,
+      this.toolPath,
+      this.machinePath,
     ]) {
       if (!existsSync(p)) mkdirSync(p, { recursive: true });
     }
@@ -107,6 +111,68 @@ export class UploadsService {
         height: src.height,
         sha256: sha,
         productId,
+      },
+    });
+  }
+
+  /**
+   * عکس ابزار/تجهیزات برای پروندهٔ آن (TOOL_IMAGE). زیر storage/tools است —
+   * پوشهٔ خصوصی، فقط از GET /uploads/photo/:assetId با توکن سرو می‌شود.
+   */
+  async uploadToolImage(toolId: string, file: Express.Multer.File) {
+    const tool = await this.prisma.workshopTool.findUnique({
+      where: { id: toolId },
+      select: { id: true },
+    });
+    if (!tool) throw new NotFoundException('ابزار پیدا نشد');
+
+    const p = await this.images.process(file);
+    const base = `${toolId}-${Date.now()}-${p.sha256.slice(0, 8)}`;
+    writeFileSync(join(this.toolPath, `${base}.jpg`), p.mainBuffer);
+    writeFileSync(join(this.toolPath, `${base}.thumb.jpg`), p.thumbBuffer);
+    return this.prisma.asset.create({
+      data: {
+        path: `/storage/tools/${base}.jpg`,
+        thumbnailPath: `/storage/tools/${base}.thumb.jpg`,
+        fileName: `${base}.jpg`,
+        type: 'TOOL_IMAGE',
+        mimeType: 'image/jpeg',
+        bytes: p.mainBuffer.length,
+        width: p.width,
+        height: p.height,
+        sha256: p.sha256,
+        workshopToolId: toolId,
+      },
+    });
+  }
+
+  /**
+   * عکس دستگاه/ماشین‌آلات (MACHINE_IMAGE) — گالری پروندهٔ دستگاه و عکسِ
+   * لحظهٔ سرویس. زیر storage/machines، خصوصی، سرو پشت JWT.
+   */
+  async uploadMachineImage(machineId: string, file: Express.Multer.File) {
+    const machine = await this.prisma.machine.findUnique({
+      where: { id: machineId },
+      select: { id: true },
+    });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد');
+
+    const p = await this.images.process(file);
+    const base = `${machineId}-${Date.now()}-${p.sha256.slice(0, 8)}`;
+    writeFileSync(join(this.machinePath, `${base}.jpg`), p.mainBuffer);
+    writeFileSync(join(this.machinePath, `${base}.thumb.jpg`), p.thumbBuffer);
+    return this.prisma.asset.create({
+      data: {
+        path: `/storage/machines/${base}.jpg`,
+        thumbnailPath: `/storage/machines/${base}.thumb.jpg`,
+        fileName: `${base}.jpg`,
+        type: 'MACHINE_IMAGE',
+        mimeType: 'image/jpeg',
+        bytes: p.mainBuffer.length,
+        width: p.width,
+        height: p.height,
+        sha256: p.sha256,
+        machineId,
       },
     });
   }

@@ -39,6 +39,20 @@ export class UsersService {
     });
   }
 
+  /** فهرست سبکِ پرسنل فعال برای انتخاب گیرندهٔ اعلان — بدون داده‌های حساس. */
+  async findActiveOptions() {
+    return this.prisma.user.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        role: true,
+      },
+      orderBy: [{ fullName: 'asc' }, { username: 'asc' }],
+    });
+  }
+
   async create(dto: {
     username: string;
     password: string;

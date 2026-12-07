@@ -26,6 +26,8 @@ import com.warehouseos.operator.ui.screens.shifthome.ShiftHomeScreen
 import com.warehouseos.operator.ui.screens.transfer.TransferScreen
 import com.warehouseos.operator.ui.screens.worktasks.WorkTasksScreen
 import com.warehouseos.operator.ui.screens.startup.StartupScreen
+import com.warehouseos.operator.ui.screens.machines.MachinesScreen
+import com.warehouseos.operator.ui.screens.tools.ToolsScreen
 import com.warehouseos.operator.ui.screens.voice.VoiceEntryScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -110,6 +112,8 @@ fun OperatorNavGraph(
                 onBlankQuote = { navController.navigate(Routes.BLANK_QUOTE) },
                 onMyWork = { navController.navigate(Routes.MY_WORK) },
                 onWorkTasks = { navController.navigate(Routes.WORK_TASKS) },
+                onTools = { navController.navigate(Routes.TOOLS) },
+                onMachines = { navController.navigate(Routes.MACHINES) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
                 onLogout = {
                     navController.navigate(Routes.LOGIN) {
@@ -134,6 +138,20 @@ fun OperatorNavGraph(
 
         composable(Routes.MY_WORK) {
             MyWorkScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        // ابزار و دستگاه‌های کارگاه — کنتور استهلاک، تیزکاری، اسکن برچسب QR
+        composable(Routes.TOOLS) {
+            ToolsScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        // دستگاه‌ها و سرویس دوره‌ای — روغن‌کاری، چک‌لیست سرویس، اسکن برچسب دستگاه
+        composable(Routes.MACHINES) {
+            MachinesScreen(
                 onBack = { navController.popBackStack() },
             )
         }

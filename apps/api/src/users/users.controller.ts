@@ -32,6 +32,14 @@ export class UsersController {
     return this.service.getMyProfile(req.user.userId);
   }
 
+  /** گزینه‌های سبکِ گیرنده (پرسنل فعال) — مدیر و سرپرست، بدون داده‌های حساس. */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.MANAGER)
+  @Get('options')
+  findOptions() {
+    return this.service.findActiveOptions();
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
   @Get()

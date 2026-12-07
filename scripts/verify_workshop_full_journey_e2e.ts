@@ -591,8 +591,8 @@ async function main() {
   });
 
   const [race1, race2] = await Promise.allSettled([
-    request(`/wood-industry/offcuts/${raceOffcut.id}/consume`, { method: 'POST', body: { consumedInOrderId: orderRace1.id, notes: 'درخواست ۱' } }),
-    request(`/wood-industry/offcuts/${raceOffcut.id}/consume`, { method: 'POST', body: { consumedInOrderId: orderRace2.id, notes: 'درخواست ۲' } }),
+    request(`/wood-industry/offcuts/${raceOffcut.id}/consume`, { method: 'POST', body: { barcode: raceOffcut.barcode, consumedInOrderId: orderRace1.id, notes: 'درخواست ۱' } }),
+    request(`/wood-industry/offcuts/${raceOffcut.id}/consume`, { method: 'POST', body: { barcode: raceOffcut.barcode, consumedInOrderId: orderRace2.id, notes: 'درخواست ۲' } }),
   ]);
 
   const race1Ok = race1.status === 'fulfilled';
@@ -607,7 +607,7 @@ async function main() {
   console.log('C.5. مصرف پرتی مفید سفارش A در سفارش B و کسر خودکار هزینه متریال...');
   const consumedOffcutA = await request(`/wood-industry/offcuts/${offcutA.id}/consume`, {
     method: 'POST',
-    body: { consumedInOrderId: orderB.id, notes: 'مصرف در شلف B' },
+    body: { barcode: offcutA.barcode, consumedInOrderId: orderB.id, notes: 'مصرف در شلف B' },
   });
   assert.equal(consumedOffcutA.status, 'CONSUMED');
 

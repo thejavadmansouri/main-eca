@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { readSmsSecret } from './sms-secret';
 import { PrismaService } from '../prisma/prisma.service';
 
 /**
@@ -69,8 +70,15 @@ export class SmsSender {
     }
 
     const dbConfig = await this.prisma.smsConfig
-      .findFirst()
+      .findFirst({ orderBy: { updatedAt: 'desc' } })
       .catch(() => null);
+
+    let apiKey = '';
+    try {
+      apiKey = (dbConfig?.apiKey ? readSmsSecret(dbConfig.apiKey) : process.env.KAVENEGAR_API_KEY ?? '').trim();
+    } catch {
+      this.log.error('خواندن کلید رمزنگاری‌شده پیامک ممکن نشد');
+    }
 
     const config: ResolvedConfig = {
       provider: (
@@ -80,11 +88,11 @@ export class SmsSender {
       )
         .trim()
         .toLowerCase(),
-      apiKey: (dbConfig?.apiKey || process.env.KAVENEGAR_API_KEY || '').trim(),
-      sender: (dbConfig?.sender || process.env.KAVENEGAR_SENDER || '').trim(),
+      apiKey,
+      sender: (dbConfig?.sender ?? process.env.KAVENEGAR_SENDER ?? '').trim(),
       otpTemplate: (
-        dbConfig?.otpTemplate ||
-        process.env.KAVENEGAR_OTP_TEMPLATE ||
+        dbConfig?.otpTemplate ??
+        process.env.KAVENEGAR_OTP_TEMPLATE ??
         ''
       ).trim(),
       isActive: dbConfig ? dbConfig.isActive : !!process.env.KAVENEGAR_API_KEY,
@@ -112,10 +120,18 @@ export class SmsSender {
     return (process.env.SMS_PROVIDER ?? 'console').trim().toLowerCase() !== 'console';
   }
 
-  async sendOtp(phone: string, code: string): Promise<SmsResult> {
+  async hasLiveProvider(): Promise<boolean> {
+    const cfg = await this.resolveConfig();
+    return cfg.isActive && cfg.provider === 'kavenegar' && !!cfg.apiKey;
+  }
+
+  async sendOtp(phone: string, code: string, requireLive = false): Promise<SmsResult> {
     const text = `کد ورود شما: ${code}`;
     const cfg = await this.resolveConfig();
 
+    if (requireLive && (!cfg.isActive || cfg.provider !== 'kavenegar' || !cfg.apiKey)) {
+      return { ok: false, provider: cfg.provider, detail: 'NO_LIVE_PROVIDER' };
+    }
     if (!cfg.isActive || cfg.provider === 'console') {
       this.log.warn(`[SMS-CONSOLE] ${phone} → ${text}`);
       return { ok: true, provider: 'console' };
@@ -151,7 +167,7 @@ export class SmsSender {
     }
 
     const url =
-      `https://api.kavenegar.com/v1/${cfg.apiKey}/sms/send.json` +
+      `https://api.kavenegar.com/v1/${encodeURIComponent(cfg.apiKey)}/sms/send.json` +
       `?receptor=${encodeURIComponent(phone)}` +
       `&message=${encodeURIComponent(text)}` +
       (cfg.sender
@@ -179,10 +195,10 @@ export class SmsSender {
         ok: false,
         provider: 'kavenegar',
         detail:
-          `${status ?? res.status}: ${body?.return?.message ?? ''}`.trim(),
+          `${Number.isInteger(status) ? status : res.status}`.trim(),
       };
-    } catch (e: any) {
-      this.log.error(`ارسال پیامک شکست خورد: ${e?.message ?? e}`);
+    } catch {
+      this.log.error('ارتباط با سرویس پیامک برقرار نشد');
       return { ok: false, provider: 'kavenegar', detail: 'NETWORK' };
     }
   }
@@ -220,7 +236,7 @@ export class SmsSender {
     }
 
     const url =
-      `https://api.kavenegar.com/v1/${cfg.apiKey}/sms/status.json` +
+      `https://api.kavenegar.com/v1/${encodeURIComponent(cfg.apiKey)}/sms/status.json` +
       `?messageid=${encodeURIComponent(id)}`;
 
     try {
@@ -234,13 +250,13 @@ export class SmsSender {
         return {
           status: 'UNKNOWN',
           provider: 'kavenegar',
-          detail: `${body?.return?.status ?? res.status}: ${body?.return?.message ?? ''}`.trim(),
+          detail: `${Number.isInteger(body?.return?.status) ? body.return.status : res.status}`.trim(),
         };
       }
 
       return normalizeKavenegarReceipt(entry as KavenegarReceiptEntry);
-    } catch (e: any) {
-      this.log.error(`استعلام وضعیت پیامک شکست خورد: ${e?.message ?? e}`);
+    } catch {
+      this.log.error('ارتباط با سرویس استعلام پیامک برقرار نشد');
       return { status: 'UNKNOWN', provider: 'kavenegar', detail: 'NETWORK' };
     }
   }
@@ -260,11 +276,11 @@ export class SmsSender {
     }
 
     const url = cfg.otpTemplate
-      ? `https://api.kavenegar.com/v1/${cfg.apiKey}/verify/lookup.json` +
+      ? `https://api.kavenegar.com/v1/${encodeURIComponent(cfg.apiKey)}/verify/lookup.json` +
         `?receptor=${encodeURIComponent(phone)}` +
         `&token=${encodeURIComponent(code)}` +
         `&template=${encodeURIComponent(cfg.otpTemplate)}`
-      : `https://api.kavenegar.com/v1/${cfg.apiKey}/sms/send.json` +
+      : `https://api.kavenegar.com/v1/${encodeURIComponent(cfg.apiKey)}/sms/send.json` +
         `?receptor=${encodeURIComponent(phone)}` +
         `&message=${encodeURIComponent(fallbackText)}` +
         (cfg.sender
@@ -284,15 +300,15 @@ export class SmsSender {
       }
 
       this.log.error(
-        `کاوه‌نگار پیامک را نپذیرفت: status=${status} ${body?.return?.message ?? ''}`,
+        `کاوه‌نگار پیامک را نپذیرفت: status=${Number.isInteger(status) ? status : res.status}`,
       );
       return {
         ok: false,
         provider: 'kavenegar',
-        detail: String(status ?? res.status),
+        detail: String(Number.isInteger(status) ? status : res.status),
       };
-    } catch (e: any) {
-      this.log.error(`ارسال پیامک شکست خورد: ${e?.message ?? e}`);
+    } catch {
+      this.log.error('ارتباط با سرویس پیامک برقرار نشد');
       return { ok: false, provider: 'kavenegar', detail: 'NETWORK' };
     }
   }
@@ -342,6 +358,6 @@ function normalizeKavenegarReceipt(
     status,
     provider: 'kavenegar',
     deliveredAt,
-    detail: text || undefined,
+    detail: undefined,
   };
 }
