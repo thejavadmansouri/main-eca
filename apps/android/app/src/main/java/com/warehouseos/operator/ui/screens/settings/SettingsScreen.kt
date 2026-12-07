@@ -1,6 +1,8 @@
 package com.warehouseos.operator.ui.screens.settings
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -113,6 +116,79 @@ fun SettingsScreen(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 24.dp))
 
+            Text("تجهیزات شبکه کارگاه (پرینتر و ترازو)", style = MaterialTheme.typography.titleLarge)
+
+            OutlinedTextField(
+                value = state.printerHostPort,
+                onValueChange = viewModel::onPrinterHostPortChange,
+                label = { Text("لیبل‌پرینتر حرارتی شبکه (مثلاً 192.168.1.210:9100)") },
+                supportingText = { Text("خالی = استفاده از پرینتر پیش‌فرض سرور") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "ارسال مستقیم TCP:9100 از گوشی در وای‌فای سالن",
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = state.directSocketPrint,
+                    onCheckedChange = viewModel::onDirectSocketPrintChange,
+                )
+            }
+
+            OutlinedButton(
+                onClick = viewModel::testLabelPrinter,
+                enabled = !state.isTestingPrinter,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(top = 8.dp),
+            ) {
+                if (state.isTestingPrinter) {
+                    CircularProgressIndicator(modifier = Modifier.height(24.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("تست چاپ لیبل‌پرینتر")
+                }
+            }
+
+            if (state.printerTestResult != null) {
+                Text(
+                    text = state.printerTestResult!!,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (state.printerTestOk == true) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+
+            OutlinedTextField(
+                value = state.scaleEndpoint,
+                onValueChange = viewModel::onScaleEndpointChange,
+                label = { Text("ترازوی دیجیتال شبکه سالن رنگ (مثلاً 192.168.1.220:4001)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+            )
+
+            Button(
+                onClick = viewModel::save,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(top = 12.dp),
+            ) { Text("ذخیره تنظیمات کارگاه") }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 24.dp))
+
             InfoRow("کاربر", viewModel.username)
             InfoRow("نقش", viewModel.role)
             InfoRow("نسخه‌ی برنامه", viewModel.versionName)
@@ -122,11 +198,11 @@ fun SettingsScreen(
 
 @Composable
 private fun InfoRow(label: String, value: String) {
-    androidx.compose.foundation.layout.Row(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp),
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)

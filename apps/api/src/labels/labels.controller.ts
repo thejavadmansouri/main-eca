@@ -6,6 +6,7 @@ import {
   Param,
   Body,
   Query,
+  Req,
   Res,
 } from '@nestjs/common';
 
@@ -353,6 +354,36 @@ export class LabelsController {
       printerHost: dto?.printerHost,
       printerPort: dto?.printerPort,
     });
+  }
+
+  /** چاپ مستقیم لیبل کارگاه (قطعه تولیدی، بچ رنگ، رول روکش، پرتی یا تست پرینتر شبکه). */
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
+  @Post('workshop/print-direct')
+  printWorkshopDirect(
+    @Body()
+    dto: {
+      kind: 'PART_PIECE' | 'PAINT_BATCH' | 'OFFCUT' | 'VENEER_ROLL' | 'CUSTOM' | 'TEST';
+      partId?: string;
+      pieceIndex?: number;
+      paintBatchId?: string;
+      offcutId?: string;
+      veneerRollId?: string;
+      title?: string;
+      subtitle?: string;
+      metaLine?: string;
+      barcode?: string;
+      copies?: number;
+      widthMm?: number;
+      heightMm?: number;
+      gapMm?: number;
+      printerName?: string | null;
+      printerHost?: string | null;
+      printerPort?: number | null;
+      renderOnly?: boolean;
+    },
+    @Req() req: any,
+  ) {
+    return this.service.printWorkshopLabelDirect(dto, req?.user);
   }
 
   // تنظیمات چاپ — فقط مدیر؛ نباید هر کاربرِ لاگین‌شده (حتی STAFF) عوضش کند.

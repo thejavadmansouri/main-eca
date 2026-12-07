@@ -52,6 +52,8 @@ import com.warehouseos.operator.data.remote.dto.StationHandoverResponse
 import com.warehouseos.operator.data.remote.dto.StationQueueResponseDto
 import com.warehouseos.operator.data.remote.dto.UpdateCollaborationSharesRequest
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
+import com.warehouseos.operator.data.remote.dto.WorkshopPrintRequest
+import com.warehouseos.operator.data.remote.dto.WorkshopPrintResponse
 import com.warehouseos.operator.data.remote.dto.WorkshopToolDto
 import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import okhttp3.MultipartBody
@@ -328,4 +330,10 @@ interface ApiService {
     suspend fun updateCollaborationShares(
         @Body body: UpdateCollaborationSharesRequest,
     ): List<StationCollaboratorDto>
+
+    // ---- لیبل‌پرینتر حرارتی تحت شبکه کارگاه (Workshop TSPL Direct Label Print) ----
+    @POST("labels/workshop/print-direct")
+    suspend fun printWorkshopLabel(
+        @Body body: WorkshopPrintRequest,
+    ): WorkshopPrintResponse
 }

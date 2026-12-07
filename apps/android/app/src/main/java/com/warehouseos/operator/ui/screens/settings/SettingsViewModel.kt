@@ -3,6 +3,7 @@ package com.warehouseos.operator.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.warehouseos.operator.BuildConfig
+import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
 import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.ApiService
 import com.warehouseos.operator.data.remote.safeApiCall
@@ -22,6 +23,12 @@ data class SettingsUiState(
     val testResult: String? = null,
     val testOk: Boolean? = null,
     val savedMessage: String? = null,
+    val printerHostPort: String = "",
+    val directSocketPrint: Boolean = false,
+    val scaleEndpoint: String = "",
+    val isTestingPrinter: Boolean = false,
+    val printerTestResult: String? = null,
+    val printerTestOk: Boolean? = null,
 )
 
 @HiltViewModel
@@ -29,9 +36,17 @@ class SettingsViewModel @Inject constructor(
     private val settings: SettingsStore,
     private val authRepository: AuthRepository,
     private val api: ApiService,
+    private val labelPrinter: WorkshopLabelPrinter,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SettingsUiState(baseUrl = settings.baseUrl()))
+    private val _uiState = MutableStateFlow(
+        SettingsUiState(
+            baseUrl = settings.baseUrl(),
+            printerHostPort = settings.printerHostPort(),
+            directSocketPrint = settings.directSocketPrint(),
+            scaleEndpoint = settings.scaleEndpoint(),
+        ),
+    )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     val username: String get() = authRepository.cachedUser()?.username.orEmpty()
@@ -42,9 +57,47 @@ class SettingsViewModel @Inject constructor(
         _uiState.update { it.copy(baseUrl = value, savedMessage = null, testResult = null, testOk = null) }
     }
 
+    fun onPrinterHostPortChange(value: String) {
+        _uiState.update {
+            it.copy(
+                printerHostPort = value,
+                savedMessage = null,
+                printerTestResult = null,
+                printerTestOk = null,
+            )
+        }
+    }
+
+    fun onDirectSocketPrintChange(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                directSocketPrint = enabled,
+                savedMessage = null,
+                printerTestResult = null,
+                printerTestOk = null,
+            )
+        }
+    }
+
+    fun onScaleEndpointChange(value: String) {
+        _uiState.update { it.copy(scaleEndpoint = value, savedMessage = null) }
+    }
+
     fun save() {
-        settings.setBaseUrl(_uiState.value.baseUrl)
-        _uiState.update { it.copy(savedMessage = "آدرس ذخیره شد", baseUrl = settings.baseUrl()) }
+        val current = _uiState.value
+        settings.setBaseUrl(current.baseUrl)
+        settings.setPrinterHostPort(current.printerHostPort)
+        settings.setDirectSocketPrint(current.directSocketPrint)
+        settings.setScaleEndpoint(current.scaleEndpoint)
+        _uiState.update {
+            it.copy(
+                savedMessage = "تنظیمات سرور و تجهیزات کارگاه ذخیره شد",
+                baseUrl = settings.baseUrl(),
+                printerHostPort = settings.printerHostPort(),
+                directSocketPrint = settings.directSocketPrint(),
+                scaleEndpoint = settings.scaleEndpoint(),
+            )
+        }
     }
 
     /**
@@ -63,6 +116,36 @@ class SettingsViewModel @Inject constructor(
                 is ApiResult.NetworkError -> false to "اتصال ناموفق. آدرس و شبکه را بررسی کنید"
             }
             _uiState.update { it.copy(isTesting = false, testOk = ok, testResult = message) }
+        }
+    }
+
+    fun testLabelPrinter() {
+        val current = _uiState.value
+        settings.setPrinterHostPort(current.printerHostPort)
+        settings.setDirectSocketPrint(current.directSocketPrint)
+        _uiState.update {
+            it.copy(
+                printerHostPort = settings.printerHostPort(),
+                directSocketPrint = settings.directSocketPrint(),
+                isTestingPrinter = true,
+                printerTestResult = null,
+                printerTestOk = null,
+            )
+        }
+        viewModelScope.launch {
+            val (ok, message) = when (val res = labelPrinter.printTestLabel()) {
+                is ApiResult.Success -> true to res.data
+                is ApiResult.ServerError -> false to res.message
+                is ApiResult.NetworkError -> false to "عدم دسترسی به لیبل‌پرینتر شبکه — IP و پورت ۹۱۰۰ را بررسی کنید"
+                ApiResult.Unauthorized -> false to "نیاز به ورود مجدد"
+            }
+            _uiState.update {
+                it.copy(
+                    isTestingPrinter = false,
+                    printerTestOk = ok,
+                    printerTestResult = message,
+                )
+            }
         }
     }
 }

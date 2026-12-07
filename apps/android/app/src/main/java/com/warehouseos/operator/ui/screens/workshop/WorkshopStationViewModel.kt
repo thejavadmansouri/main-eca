@@ -51,6 +51,7 @@ data class WorkshopStationUiState(
 class WorkshopStationViewModel @Inject constructor(
     private val repository: WorkshopCollaborationRepository,
     authRepository: AuthRepository,
+    private val labelPrinter: com.warehouseos.operator.data.printer.WorkshopLabelPrinter,
 ) : ViewModel() {
 
     private val currentUser = authRepository.cachedUser()
@@ -270,6 +271,25 @@ class WorkshopStationViewModel @Inject constructor(
                 is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
                 is ApiResult.NetworkError -> _uiState.update { it.copy(busyKey = null, error = "اتصال برقرار نشد") }
                 ApiResult.Unauthorized -> _uiState.update { it.copy(busyKey = null, error = "نشست منقضی شده است") }
+            }
+        }
+    }
+
+    /** چاپ ۱ تپ لیبل بارکد و مشخصات قطعه روی لیبل‌پرینتر شبکه کارگاه */
+    fun printPieceLabel(part: StationPartDto, pieceIndex: Int) {
+        _uiState.update { it.copy(busyKey = "print:${part.id}:$pieceIndex") }
+        viewModelScope.launch {
+            when (val res = labelPrinter.printPartPiece(part.id, pieceIndex)) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(busyKey = null, successMessage = res.data)
+                }
+                is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(busyKey = null, error = "اتصال به لیبل‌پرینتر شبکه برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(busyKey = null, error = "نشست کاربری منقضی شده است")
+                }
             }
         }
     }

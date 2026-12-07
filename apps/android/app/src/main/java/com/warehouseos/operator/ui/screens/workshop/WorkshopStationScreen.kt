@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.StopCircle
@@ -234,6 +235,9 @@ fun WorkshopStationScreen(
                                     onHandoverPiece = { part, pieceIdx ->
                                         viewModel.handoverPiece(order, part, pieceIdx)
                                     },
+                                    onPrintPiece = { part, pieceIdx ->
+                                        viewModel.printPieceLabel(part, pieceIdx)
+                                    },
                                 )
                             }
                         }
@@ -318,6 +322,7 @@ private fun StationOrderCollaborationCard(
     onOpenEditShares: () -> Unit,
     onFinishCollab: (String) -> Unit,
     onHandoverPiece: (StationPartDto, Int) -> Unit,
+    onPrintPiece: (StationPartDto, Int) -> Unit,
 ) {
     val activeCollabs = order.collaborators.filter { it.status == "ACTIVE" }
     val finishedCollabs = order.collaborators.filter { it.status != "ACTIVE" }
@@ -513,6 +518,18 @@ private fun StationOrderCollaborationCard(
                                         "${faNum(part.lengthMm.roundToInt())}×${faNum(part.widthMm.roundToInt())} • کد ${part.barcode}",
                                         fontSize = 10.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onPrintPiece(part, firstIndex) },
+                                    enabled = state.busyKey == null,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Print,
+                                        contentDescription = "چاپ لیبل قطعه",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                                 OutlinedButton(

@@ -7,6 +7,7 @@ import com.warehouseos.operator.data.repository.PhotoRepository
 import com.warehouseos.operator.data.settings.AppSettings
 import com.warehouseos.operator.data.settings.CatalogReadyFlag
 import com.warehouseos.operator.data.settings.SettingsStore
+import com.warehouseos.operator.data.settings.WorkshopHardwareSettings
 import com.warehouseos.operator.data.sync.PhotoUploadRequester
 import com.warehouseos.operator.data.sync.PhotoUploadScheduler
 import com.warehouseos.operator.data.sync.SyncRequester
@@ -45,6 +46,10 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindAppSettings(impl: SettingsStore): AppSettings
+
+    @Binds
+    @Singleton
+    abstract fun bindWorkshopHardwareSettings(impl: SettingsStore): WorkshopHardwareSettings
 
     @Binds
     @Singleton

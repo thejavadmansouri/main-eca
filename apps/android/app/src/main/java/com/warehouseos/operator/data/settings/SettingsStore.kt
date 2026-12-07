@@ -30,6 +30,23 @@ interface AppSettings {
 }
 
 /**
+ * تنظیمات سخت‌افزاری تحت شبکه در کارگاه (لیبل‌پرینتر حرارتی TCP:9100 و ترازوی دیجیتال شبکه).
+ */
+interface WorkshopHardwareSettings {
+    /** آدرس لیبل‌پرینتر شبکه (مثلاً `192.168.1.210:9100`). خالی = استفاده از پرینتر پیش‌فرض سرور. */
+    fun printerHostPort(): String
+    fun setPrinterHostPort(value: String)
+
+    /** اگر فعال باشد گوشی مستقیماً با سوکت TCP:9100 به پرینتر وصل می‌شود؛ در غیر این صورت سرور ارسال می‌کند. */
+    fun directSocketPrint(): Boolean
+    fun setDirectSocketPrint(enabled: Boolean)
+
+    /** آدرس ترازوی دیجیتال تحت شبکه (مثلاً `192.168.1.220:4001` یا `http://192.168.1.220/weight`). */
+    fun scaleEndpoint(): String
+    fun setScaleEndpoint(value: String)
+}
+
+/**
  * App settings (Epic 9). Currently just the backend base URL, which must be
  * runtime-configurable because the warehouse server is an on-prem LAN host whose
  * IP changes. Plain SharedPreferences (not encrypted — the URL isn't sensitive)
@@ -38,7 +55,7 @@ interface AppSettings {
 @Singleton
 class SettingsStore @Inject constructor(
     @ApplicationContext context: Context,
-) : CatalogReadyFlag, AppSettings {
+) : CatalogReadyFlag, AppSettings, WorkshopHardwareSettings {
     private val prefs = context.getSharedPreferences("operator_settings", Context.MODE_PRIVATE)
 
     /** Configured base URL, falling back to the build flavor's default. */
@@ -47,6 +64,27 @@ class SettingsStore @Inject constructor(
 
     override fun setBaseUrl(url: String) {
         prefs.edit { putString(KEY_BASE_URL, url.trim()) }
+    }
+
+    override fun printerHostPort(): String =
+        prefs.getString(KEY_PRINTER_HOST_PORT, null)?.trim().orEmpty()
+
+    override fun setPrinterHostPort(value: String) {
+        prefs.edit { putString(KEY_PRINTER_HOST_PORT, value.trim()) }
+    }
+
+    override fun directSocketPrint(): Boolean =
+        prefs.getBoolean(KEY_DIRECT_SOCKET_PRINT, false)
+
+    override fun setDirectSocketPrint(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_DIRECT_SOCKET_PRINT, enabled) }
+    }
+
+    override fun scaleEndpoint(): String =
+        prefs.getString(KEY_SCALE_ENDPOINT, null)?.trim().orEmpty()
+
+    override fun setScaleEndpoint(value: String) {
+        prefs.edit { putString(KEY_SCALE_ENDPOINT, value.trim()) }
     }
 
     /**
@@ -66,5 +104,8 @@ class SettingsStore @Inject constructor(
     private companion object {
         const val KEY_BASE_URL = "base_url"
         const val KEY_CATALOG_READY = "catalog_ready"
+        const val KEY_PRINTER_HOST_PORT = "workshop_printer_host_port"
+        const val KEY_DIRECT_SOCKET_PRINT = "workshop_direct_socket_print"
+        const val KEY_SCALE_ENDPOINT = "workshop_scale_endpoint"
     }
 }

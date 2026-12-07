@@ -41,6 +41,17 @@ export interface ProductLabelInput {
   name: string;
 }
 
+export interface WorkshopRichLabelInput {
+  /** عنوان اصلی فارسی در بالای برچسب (مثلاً بچ رنگ، نام قطعه یا رول روکش). */
+  title: string;
+  /** خط دوم اطلاعات (کد سفارش، کد رنگ، ابعاد). */
+  subtitle?: string | null;
+  /** خط سوم متادیتا (وزن، مهلت مصرف، نوار لبه، اپراتور). */
+  metaLine?: string | null;
+  /** مقدار بارکد استاندارد Code128. */
+  barcode: string;
+}
+
 /** ۲۰۳ dpi = ۸ نقطه بر میلی‌متر. مدل‌های TSC رومیزی همین‌اند. */
 const DOTS_PER_MM = 8;
 
@@ -98,6 +109,65 @@ export class TsplService {
       `BARCODE ${mm(2)},${barcodeTop},"128",${Math.max(barcodeHeightDots, 40)},2,0,2,2,"${escapeTspl(item.barcode)}"\r\n`,
       `PRINT ${Math.max(1, copies)},1\r\n`,
     ];
+
+    return Buffer.concat(
+      parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'latin1') : p)),
+    );
+  }
+
+  /**
+   * لیبل چندخطی کارگاهی (قطعه MDF، قوطی بچ رنگ، رول روکش ممبران/فلیس، پرتی).
+   * اندازهٔ پیش‌فرض ۶۰×۴۰ میلی‌متر تک‌ستونه است و متن‌های فارسی با بیت‌مپ ۱بیتی + بارکد سخت‌افزاری Code128 چاپ می‌شوند.
+   */
+  async buildWorkshopRichLabel(
+    item: WorkshopRichLabelInput,
+    size: LabelSize = { widthMm: 60, heightMm: 40, gapMm: 2 },
+    copies = 1,
+  ): Promise<Buffer> {
+    const wMm = Math.max(30, size.widthMm || 60);
+    const hMm = Math.max(25, size.heightMm || 40);
+    const gapMm = size.gapMm ?? 2;
+    const wDots = Math.round(wMm * DOTS_PER_MM);
+    const hDots = Math.round(hMm * DOTS_PER_MM);
+    const innerWidth = Math.max(80, wDots - mm(2) * 2);
+
+    const parts: (string | Buffer)[] = [
+      `SIZE ${wMm} mm,${hMm} mm\r\n`,
+      `GAP ${gapMm} mm,0 mm\r\n`,
+      'DIRECTION 1\r\n',
+      'CLS\r\n',
+    ];
+
+    let cursorY = mm(1.5);
+    const titleH = mm(5.5);
+    const titleBmp = await this.renderPersian(item.title, innerWidth, titleH);
+    parts.push(this.bitmapCommand(mm(2), cursorY, titleBmp));
+    cursorY += titleH + mm(0.8);
+
+    if (item.subtitle && item.subtitle.trim()) {
+      const subH = mm(4.5);
+      const subBmp = await this.renderPersian(item.subtitle.trim(), innerWidth, subH);
+      parts.push(this.bitmapCommand(mm(2), cursorY, subBmp));
+      cursorY += subH + mm(0.8);
+    }
+
+    if (item.metaLine && item.metaLine.trim()) {
+      const metaH = mm(4.2);
+      const metaBmp = await this.renderPersian(item.metaLine.trim(), innerWidth, metaH);
+      parts.push(this.bitmapCommand(mm(2), cursorY, metaBmp));
+      cursorY += metaH + mm(1);
+    } else {
+      cursorY += mm(0.8);
+    }
+
+    const hriDots = 24;
+    const bottomMargin = mm(1.2);
+    const barcodeHeightDots = Math.max(40, hDots - cursorY - hriDots - bottomMargin);
+
+    parts.push(
+      `BARCODE ${mm(2)},${cursorY},"128",${barcodeHeightDots},2,0,2,2,"${escapeTspl(item.barcode)}"\r\n`,
+    );
+    parts.push(`PRINT ${Math.max(1, Math.min(50, Math.floor(copies) || 1))},1\r\n`);
 
     return Buffer.concat(
       parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'latin1') : p)),

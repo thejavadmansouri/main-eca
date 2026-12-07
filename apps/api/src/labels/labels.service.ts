@@ -322,6 +322,148 @@ export class LabelsService {
     return { printed: labels.length, requested: ids.length };
   }
 
+  /**
+   * چاپ مستقیم لیبل‌های تخصصی کارگاه (قطعه تولیدی، قوطی بچ رنگ، پرتی، رول روکش یا لیبل تست شبکه)
+   * روی لیبل‌پرینتر تحت شبکه (TCP:9100) یا USB سرور، یا برگرداندن بایت‌های TSPL برای ارسال مستقیم از گوشی.
+   */
+  async printWorkshopLabelDirect(
+    dto: {
+      kind: 'PART_PIECE' | 'PAINT_BATCH' | 'OFFCUT' | 'VENEER_ROLL' | 'CUSTOM' | 'TEST';
+      partId?: string;
+      pieceIndex?: number;
+      paintBatchId?: string;
+      offcutId?: string;
+      veneerRollId?: string;
+      title?: string;
+      subtitle?: string;
+      metaLine?: string;
+      barcode?: string;
+      copies?: number;
+      widthMm?: number;
+      heightMm?: number;
+      gapMm?: number;
+      printerName?: string | null;
+      printerHost?: string | null;
+      printerPort?: number | null;
+      renderOnly?: boolean;
+    },
+    actor?: { userId?: string; id?: string; fullName?: string; username?: string },
+  ) {
+    const copies = Math.max(1, Math.min(50, Math.floor(dto.copies ?? 1) || 1));
+    let title = dto.title?.trim() || '';
+    let subtitle = dto.subtitle?.trim() || '';
+    let metaLine = dto.metaLine?.trim() || '';
+    let barcode = dto.barcode?.trim() || '';
+
+    if (dto.kind === 'TEST') {
+      title = title || 'تست لیبل‌پرینتر کارگاه کاردو';
+      subtitle = subtitle || 'اتصال شبکه و رندر فارسی برقرار است';
+      metaLine = metaLine || new Date().toISOString().slice(0, 16).replace('T', ' ');
+      barcode = barcode || 'KARDO-PRN-OK';
+    } else if (dto.kind === 'PART_PIECE') {
+      if (!dto.partId) throw new BadRequestException('شناسه قطعه الزامی است.');
+      const part = await this.prisma.cuttingListItem.findUnique({
+        where: { id: dto.partId },
+        include: { productionOrder: { select: { code: true, customerName: true, projectTitle: true } } },
+      });
+      if (!part) throw new NotFoundException('قطعه مورد نظر یافت نشد.');
+      const idx = Math.max(1, Math.min(part.quantity || 1, Math.floor(dto.pieceIndex ?? 1) || 1));
+      barcode = (part.quantity || 1) > 1 || dto.pieceIndex ? `${part.barcode}-${idx}` : part.barcode;
+      title = `${part.partName} (نسخه ${idx} از ${part.quantity || 1})`;
+      subtitle = `${part.productionOrder?.code || 'ORD'} • ${Math.round(part.lengthMm)}×${Math.round(part.widthMm)}×${Math.round(part.thicknessMm)}`;
+      const edges = [part.edgeL1, part.edgeL2, part.edgeW1, part.edgeW2].filter((e) => e && e !== 'بدون نوار').length;
+      metaLine = `${part.materialType || 'MDF'}${edges > 0 ? ` • نوار: ${edges} لبه` : ''}`;
+
+      if ((this.prisma as any).partBarcodePrintLog?.create) {
+        await this.prisma.partBarcodePrintLog.create({
+          data: {
+            partId: part.id,
+            barcode,
+            pieceIndex: idx,
+            action: 'REPRINT',
+            printedBy: actor?.fullName || actor?.username || 'اپراتور کارگاه',
+            userId: actor?.userId ?? actor?.id ?? null,
+            reason: 'WORKSHOP_DIRECT_PRINT',
+          },
+        });
+      }
+    } else if (dto.kind === 'PAINT_BATCH') {
+      if (!dto.paintBatchId) throw new BadRequestException('شناسه بچ رنگ الزامی است.');
+      const batch = await this.prisma.paintMixingBatch.findUnique({
+        where: { id: dto.paintBatchId },
+        include: { productionOrder: { select: { code: true, customerName: true, projectTitle: true } } },
+      });
+      if (!batch) throw new NotFoundException('بچ رنگ یافت نشد.');
+      barcode = batch.batchNumber;
+      title = `بچ رنگ: ${batch.batchNumber}`;
+      subtitle = `${batch.productionOrder?.code || ''} • ${batch.colorCode}`;
+      const weight = Math.round(batch.actualWeightGrams ?? (batch.baseWeightGrams + batch.hardenerWeightGrams + batch.thinnerWeightGrams));
+      metaLine = `وزن: ${weight}g • خشک‌کن: ${batch.curingMinutes}د • ${batch.operatorName || 'سالن رنگ'}`;
+    } else if (dto.kind === 'OFFCUT') {
+      if (!dto.offcutId) throw new BadRequestException('شناسه پرتی الزامی است.');
+      const offcut = await this.prisma.woodOffcut.findUnique({ where: { id: dto.offcutId } });
+      if (!offcut) throw new NotFoundException('قطعه پرتی یافت نشد.');
+      barcode = offcut.barcode;
+      title = `پرتی: ${offcut.materialType}`;
+      subtitle = `${Math.round(offcut.lengthMm)}×${Math.round(offcut.widthMm)}×${Math.round(offcut.thicknessMm)} mm`;
+      metaLine = `قفسه: ${offcut.shelfLocation || 'انبار پرتی'}`;
+    } else if (dto.kind === 'VENEER_ROLL' && dto.veneerRollId && (this.prisma as any).veneerStockItem?.findUnique) {
+      const roll = await (this.prisma as any).veneerStockItem.findUnique({ where: { id: dto.veneerRollId } });
+      if (!roll) throw new NotFoundException('رول/بسته روکش یافت نشد.');
+      barcode = roll.barcode;
+      title = `روکش: ${roll.name} (${roll.colorCode})`;
+      subtitle = `عرض ${Math.round(roll.widthMm)}mm • مانده: ${(roll.remainingLengthMm / 1000).toFixed(1)} متر`;
+      metaLine = roll.shelfLocation ? `قفسه: ${roll.shelfLocation}` : `نوع: ${roll.stockKind}`;
+    }
+
+    if (!title || !barcode) {
+      throw new BadRequestException('عنوان و بارکد برای چاپ لیبل کارگاهی الزامی است.');
+    }
+
+    const payload = await this.tspl.buildWorkshopRichLabel(
+      { title, subtitle, metaLine, barcode },
+      {
+        widthMm: dto.widthMm ?? 60,
+        heightMm: dto.heightMm ?? 40,
+        gapMm: dto.gapMm ?? 2,
+      },
+      copies,
+    );
+
+    const tsplBase64 = payload.toString('base64');
+    if (dto.renderOnly) {
+      return {
+        printed: false,
+        renderOnly: true,
+        copies,
+        label: { title, subtitle, metaLine, barcode },
+        tsplBase64,
+      };
+    }
+
+    const settings = await this.getSettings();
+    const target = this.printerTarget(settings, {
+      printerName: dto.printerName,
+      printerHost: dto.printerHost,
+      printerPort: dto.printerPort,
+    });
+    if (!target.name && !target.host) {
+      throw new BadRequestException({
+        error: 'PRINTER_NOT_CONFIGURED',
+        message: 'آدرس شبکه (IP) یا نام پرینتر لیبل تنظیم نشده است — در تنظیمات اپ یا پنل وارد کنید.',
+      });
+    }
+
+    await this.transport.send(payload, target);
+    return {
+      printed: true,
+      copies,
+      target: target.host ? `${target.host}:${target.port ?? 9100}` : target.name,
+      label: { title, subtitle, metaLine, barcode },
+      tsplBase64,
+    };
+  }
+
   async getSettings() {
     const existing = await this.prisma.labelSettings.findUnique({
       where: { id: 'singleton' },
