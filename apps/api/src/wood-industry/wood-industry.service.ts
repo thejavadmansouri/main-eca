@@ -2,6 +2,7 @@ import {
   workshopManagementReport,
   workshopOrderDrilldown,
 } from './workshop-management-report';
+import { computeEffectiveCollaboratorShares } from './workshop-collaboration.service';
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { newDate } from 'date-fns-jalali/newDate';
@@ -6212,7 +6213,21 @@ export class WoodIndustryService {
     if (operatorUser && operatorUser.role !== 'ADMIN' && operatorUser.role !== 'MANAGER') {
       const source = activeWorkstations.find(station => station.code === fromStation)
         ?? activeWorkstations.find(station => normalizeStationCode(station.code) === fromStation);
-      if (!operatorUserId || !source || (source.assignedUserId && source.assignedUserId !== operatorUserId)) {
+      const isCollaboratorAuthorized =
+        operatorUserId && source?.assignedUserId && source.assignedUserId !== operatorUserId && (this.prisma as any).stationCollaborator?.findFirst
+          ? Boolean(
+              await (this.prisma as any).stationCollaborator.findFirst({
+                where: {
+                  productionOrderId: order.id,
+                  stationCode: fromStation,
+                  userId: operatorUserId,
+                  status: 'ACTIVE',
+                },
+                select: { id: true },
+              }),
+            )
+          : false;
+      if (!operatorUserId || !source || (source.assignedUserId && source.assignedUserId !== operatorUserId && !isCollaboratorAuthorized)) {
         throw new ForbiddenException({
           error: 'OPERATOR_NOT_AUTHORIZED',
           message: `اپراتور ${operatorName} مجاز به ثبت عملیات در ایستگاه ${source?.name ?? fromStation} نیست.`,
@@ -6310,6 +6325,39 @@ export class WoodIndustryService {
         await tx.productionOrder.update({ where: { id: order.id }, data: { customRoute: route } });
       }
 
+      let collaboratorsSnapshot: any = undefined;
+      if (
+        (dto.status === 'ACCEPTED' || !dto.status || disposition === 'REWORK_ACCEPTED') &&
+        (tx as any).stationCollaborator?.findMany
+      ) {
+        const activeCollabs = await (tx as any).stationCollaborator.findMany({
+          where: {
+            productionOrderId: dto.productionOrderId,
+            stationCode: fromStation,
+            status: 'ACTIVE',
+          },
+        });
+        if (activeCollabs.length > 0) {
+          const shareMap = computeEffectiveCollaboratorShares(activeCollabs);
+          collaboratorsSnapshot = activeCollabs.map((c: any) => ({
+            userId: c.userId,
+            operatorName: c.operatorName,
+            role: c.role,
+            sharePercent: shareMap.get(c.userId) ?? 0,
+          }));
+          for (const c of activeCollabs) {
+            const share = shareMap.get(c.userId) ?? 0;
+            await (tx as any).stationCollaborator.update({
+              where: { id: c.id },
+              data: {
+                rawPiecesCount: { increment: 1 },
+                weightedPieces: Math.round(((c.weightedPieces || 0) + share / 100) * 1000) / 1000,
+              },
+            });
+          }
+        }
+      }
+
       const handoverLog = await tx.stationHandoverLog.create({
         data: {
           productionOrderId: dto.productionOrderId,
@@ -6324,6 +6372,7 @@ export class WoodIndustryService {
           defectNotes: dto.defectNotes || null,
           disposition,
           photoUrl: dto.photoUrl || null,
+          ...(collaboratorsSnapshot ? { collaboratorsSnapshot } : {}),
         },
       });
 
@@ -6668,17 +6717,41 @@ export class WoodIndustryService {
     })).filter((order) => order.cuttingListItems.length > 0 || normalizeStationCode(order.currentStage) === code ||
       ((order.id === requestedOrder || order.code === requestedOrder) && normalizeStationCode(order.customRoute.at(-1)) === code));
 
+    const orderIds = queuedOrders.map((o) => o.id);
+    const allCollabs: any[] =
+      orderIds.length > 0 && (this.prisma as any).stationCollaborator?.findMany
+        ? await (this.prisma as any).stationCollaborator.findMany({
+            where: { productionOrderId: { in: orderIds }, stationCode: code },
+            orderBy: [{ status: 'asc' }, { role: 'desc' }, { createdAt: 'asc' }],
+          })
+        : [];
+
     const enrichedOrders = queuedOrders.map((o) => {
       const now = new Date().getTime();
       const started = o.currentStationStartedAt ? new Date(o.currentStationStartedAt).getTime() : new Date(o.createdAt).getTime();
       const spentMinutes = Math.round((now - started) / 60000);
       const allocatedMinutes = Math.round((o.estimatedMinutes || 240) / (o.customRoute?.length || 5));
       const isStationDelayed = spentMinutes > allocatedMinutes;
+      const orderCollabs = allCollabs.filter((c) => c.productionOrderId === o.id);
+      const shareMap = computeEffectiveCollaboratorShares(orderCollabs);
+      const collaborators = orderCollabs.map((c) => {
+        const activeElapsed =
+          c.status === 'ACTIVE' && c.startedAt
+            ? Math.max(0, (now - new Date(c.startedAt).getTime()) / 60000)
+            : 0;
+        return {
+          ...c,
+          liveMinutes: Math.round(((c.accumulatedMinutes || 0) + activeElapsed) * 100) / 100,
+          effectiveSharePercent:
+            c.status === 'ACTIVE' ? (shareMap.get(c.userId) ?? 0) : (c.sharePercent ?? 0),
+        };
+      });
       return {
         ...o,
         spentMinutes,
         allocatedMinutes,
         isStationDelayed,
+        collaborators,
       };
     });
 

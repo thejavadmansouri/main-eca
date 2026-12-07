@@ -10,6 +10,7 @@ import { WoodIndustryController } from './wood-industry.controller';
 import { WoodIndustryService } from './wood-industry.service';
 import { WorkshopSheetDeliveriesService } from './workshop-sheet-deliveries.service';
 import { WorkshopTrackingService } from './workshop-tracking.service';
+import { WorkshopCollaborationService } from './workshop-collaboration.service';
 import { MaintenanceReminderService } from './maintenance-reminder.service';
 
 @Module({
@@ -21,9 +22,10 @@ import { MaintenanceReminderService } from './maintenance-reminder.service';
     WorkshopPackingService,
     WorkshopSheetDeliveriesService,
     WorkshopTrackingService,
+    WorkshopCollaborationService,
     SystemLocationsService,
     MaintenanceReminderService,
   ],
-  exports: [WoodIndustryService, WorkshopTrackingService, MaintenanceReminderService],
+  exports: [WoodIndustryService, WorkshopTrackingService, WorkshopCollaborationService, MaintenanceReminderService],
 })
 export class WoodIndustryModule {}

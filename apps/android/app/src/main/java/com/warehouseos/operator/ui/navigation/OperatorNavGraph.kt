@@ -29,6 +29,7 @@ import com.warehouseos.operator.ui.screens.startup.StartupScreen
 import com.warehouseos.operator.ui.screens.machines.MachinesScreen
 import com.warehouseos.operator.ui.screens.tools.ToolsScreen
 import com.warehouseos.operator.ui.screens.voice.VoiceEntryScreen
+import com.warehouseos.operator.ui.screens.workshop.WorkshopStationScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 /**
@@ -114,6 +115,7 @@ fun OperatorNavGraph(
                 onWorkTasks = { navController.navigate(Routes.WORK_TASKS) },
                 onTools = { navController.navigate(Routes.TOOLS) },
                 onMachines = { navController.navigate(Routes.MACHINES) },
+                onWorkshopStation = { navController.navigate(Routes.WORKSHOP_STATION) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
                 onLogout = {
                     navController.navigate(Routes.LOGIN) {
@@ -152,6 +154,13 @@ fun OperatorNavGraph(
         // دستگاه‌ها و سرویس دوره‌ای — روغن‌کاری، چک‌لیست سرویس، اسکن برچسب دستگاه
         composable(Routes.MACHINES) {
             MachinesScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        // ایستگاه تولید کارگاه و مشارکت همکار (رنگ، روکش، برش، مونتاژ و…)
+        composable(Routes.WORKSHOP_STATION) {
+            WorkshopStationScreen(
                 onBack = { navController.popBackStack() },
             )
         }

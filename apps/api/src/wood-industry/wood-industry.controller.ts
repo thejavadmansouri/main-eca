@@ -75,16 +75,22 @@ import {
 } from './dto/wood-industry.dto';
 import { WoodIndustryService } from './wood-industry.service';
 import { WorkshopTrackingService } from './workshop-tracking.service';
+import { WorkshopCollaborationService } from './workshop-collaboration.service';
 import { MaintenanceReminderService } from './maintenance-reminder.service';
 import {
   IssuePieceLabelDto,
   StartWorkSessionDto,
 } from './dto/workshop-tracking.dto';
+import {
+  FinishCollaborationDto,
+  JoinCollaborationDto,
+  UpdateCollaborationSharesDto,
+} from './dto/workshop-collaboration.dto';
 
 @Controller('wood-industry')
 @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
 export class WoodIndustryController {
-  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService) {}
+  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService, private readonly collaborations: WorkshopCollaborationService) {}
 
   private async publishWorkshopChange<T>(operation: Promise<T>) {
     const result = await operation;
@@ -945,6 +951,50 @@ export class WoodIndustryController {
   @Get('stations/:code/queue')
   async getStationQueue(@Param('code') code: string, @Query('order') requestedOrder?: string) {
     return this.woodService.getStationQueue(code, requestedOrder);
+  }
+
+  // ───────────────────────── مشارکت همکاران در ایستگاه‌ها (Collaborator Tracking) ─────────────────────────
+  @Get('collaborations/operators')
+  listCollaborationOperators() {
+    return this.collaborations.listWorkshopOperators();
+  }
+
+  @Get('collaborations/report')
+  collaborationReport(
+    @Query('start') start?: string,
+    @Query('end') end?: string,
+    @Query('stationCode') stationCode?: string,
+    @Query('userId') userId?: string,
+    @Query('orderId') orderId?: string,
+  ) {
+    return this.collaborations.getCollaborationReport({ start, end, stationCode, userId, orderId });
+  }
+
+  @Get('collaborations')
+  listOrderCollaborators(
+    @Query('orderId') orderId: string,
+    @Query('stationCode') stationCode?: string,
+  ) {
+    return this.collaborations.listOrderCollaborators(orderId, stationCode);
+  }
+
+  @Post('collaborations/join')
+  joinCollaboration(@Body() dto: JoinCollaborationDto, @Req() req: any) {
+    return this.publishWorkshopChange(this.collaborations.joinCollaborator(dto, req.user));
+  }
+
+  @Post('collaborations/:id/finish')
+  finishCollaboration(
+    @Param('id') id: string,
+    @Body() dto: FinishCollaborationDto,
+    @Req() req: any,
+  ) {
+    return this.publishWorkshopChange(this.collaborations.finishCollaborator(id, dto, req.user));
+  }
+
+  @Patch('collaborations/shares')
+  updateCollaborationShares(@Body() dto: UpdateCollaborationSharesDto, @Req() req: any) {
+    return this.publishWorkshopChange(this.collaborations.updateShares(dto, req.user));
   }
 
   // ───────────────────────── ماتریس جامع مانیتورینگ کارگاه (Control Tower) ─────────────────────────

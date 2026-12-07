@@ -77,6 +77,7 @@ model User {
   assignedTickets              CustomerTicket[]           @relation("AssignedTickets")
   assignedLeads                CrmLead[]                  @relation("AssignedLeads")
   operatorWorkSessions         OperatorWorkSession[]      @relation("OperatorWorkSessionUser")
+  stationCollaborations        StationCollaborator[]      @relation("UserStationCollaborations")
   notificationsReceived        StaffNotification[]        @relation("NotificationRecipient")
   notificationsSent            StaffNotification[]        @relation("NotificationSender")
   messagesSent                 InternalMessage[]          @relation("SentMessages")
@@ -3298,7 +3299,8 @@ model ProductionOrder {
   paintBatches       PaintMixingBatch[]         @relation("OrderPaintBatches")
   handoverLogs       StationHandoverLog[]
   appointments       Appointment[]
-  workSessions       OperatorWorkSession[]
+  workSessions         OperatorWorkSession[]
+  stationCollaborators StationCollaborator[]      @relation("OrderStationCollaborators")
 
   @@index([status])
   @@index([productId])
@@ -4734,7 +4736,8 @@ model StationHandoverLog {
   defectReason      String? // علت خرابی (لب‌پریدگی برش، ابعاد مغایر، خط و خش، بادخور اشتباه)
   defectNotes       String? // توضیحات تکمیلی
   disposition       String? // وضعیت رفع عیب و بازسازی (REWORK_IN_PROGRESS, REWORK_ACCEPTED, SCRAPPED)
-  photoUrl          String? // عکس مستندسازی نقص
+  photoUrl              String? // عکس مستندسازی نقص
+  collaboratorsSnapshot Json? // اسنپ‌شات همکاران فعال و درصد سهم هر فرد در لحظه تحویل
   createdAt         DateTime @default(now())
 
   productionOrder ProductionOrder  @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
@@ -4797,6 +4800,34 @@ model OperatorWorkSession {
   @@index([productionOrderId, stationCode])
   @@index([operatorUserId, status])
   @@index([startedAt])
+}
+
+/// مشارکت همکاران در سفارش و ایستگاه کارگاهی (مسئول اصلی + کمک‌کار با نفر-دقیقه و درصد سهم)
+model StationCollaborator {
+  id                 String    @id @default(uuid())
+  productionOrderId  String
+  stationCode        String
+  userId             String
+  operatorName       String
+  role               String    @default("HELPER") // LEAD | HELPER
+  status             String    @default("ACTIVE") // ACTIVE | FINISHED
+  sharePercent       Float?
+  startedAt          DateTime  @default(now())
+  endedAt            DateTime?
+  accumulatedMinutes Float     @default(0)
+  weightedPieces     Float     @default(0)
+  rawPiecesCount     Int       @default(0)
+  addedByUserId      String?
+  notes              String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  productionOrder ProductionOrder @relation("OrderStationCollaborators", fields: [productionOrderId], references: [id], onDelete: Cascade)
+  user            User            @relation("UserStationCollaborations", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([productionOrderId, stationCode, userId])
+  @@index([productionOrderId, stationCode, status])
+  @@index([userId, status])
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════════

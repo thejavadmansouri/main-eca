@@ -42,11 +42,23 @@ import com.warehouseos.operator.data.remote.dto.MachineDto
 import com.warehouseos.operator.data.remote.dto.MachineServiceRunDto
 import com.warehouseos.operator.data.remote.dto.MachineUsageRequest
 import com.warehouseos.operator.data.remote.dto.CompleteMachineServiceRequest
+import com.warehouseos.operator.data.remote.dto.FinishCollaborationRequest
+import com.warehouseos.operator.data.remote.dto.FinishCollaborationResponse
+import com.warehouseos.operator.data.remote.dto.JoinCollaborationRequest
+import com.warehouseos.operator.data.remote.dto.JoinCollaborationResponse
+import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
+import com.warehouseos.operator.data.remote.dto.StationHandoverRequest
+import com.warehouseos.operator.data.remote.dto.StationHandoverResponse
+import com.warehouseos.operator.data.remote.dto.StationQueueResponseDto
+import com.warehouseos.operator.data.remote.dto.UpdateCollaborationSharesRequest
+import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
 import com.warehouseos.operator.data.remote.dto.WorkshopToolDto
+import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import okhttp3.MultipartBody
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Multipart
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Part
 import retrofit2.http.Path
@@ -283,4 +295,37 @@ interface ApiService {
         @Path("id") id: String,
         @Part file: MultipartBody.Part,
     ): MachinePhotoUploadResponse
+
+    // ---- ایستگاه‌های کارگاه و مشارکت همکار (Workshop Stations & Collaboration) ----
+    @GET("wood-industry/workstations")
+    suspend fun workstations(): List<WorkstationDto>
+
+    @GET("wood-industry/stations/{code}/queue")
+    suspend fun stationQueue(@Path("code") code: String): StationQueueResponseDto
+
+    @POST("wood-industry/handover")
+    suspend fun stationHandover(@Body body: StationHandoverRequest): StationHandoverResponse
+
+    @GET("wood-industry/collaborations/operators")
+    suspend fun collaborationOperators(): List<WorkshopOperatorDto>
+
+    @GET("wood-industry/collaborations")
+    suspend fun orderCollaborators(
+        @Query("orderId") orderId: String,
+        @Query("stationCode") stationCode: String? = null,
+    ): List<StationCollaboratorDto>
+
+    @POST("wood-industry/collaborations/join")
+    suspend fun joinCollaboration(@Body body: JoinCollaborationRequest): JoinCollaborationResponse
+
+    @POST("wood-industry/collaborations/{id}/finish")
+    suspend fun finishCollaboration(
+        @Path("id") id: String,
+        @Body body: FinishCollaborationRequest = FinishCollaborationRequest(),
+    ): FinishCollaborationResponse
+
+    @PATCH("wood-industry/collaborations/shares")
+    suspend fun updateCollaborationShares(
+        @Body body: UpdateCollaborationSharesRequest,
+    ): List<StationCollaboratorDto>
 }

@@ -19,7 +19,21 @@ export class WorkshopPackingService {
       if (!last || normalizeStationCode(dto.stationCode) !== last) throw new BadRequestException('تأیید بسته‌بندی باید در آخرین ایستگاه مسیر ثبت شود.');
       const stations = await tx.workstation.findMany({ where: { isActive: true } });
       const station = stations.find(s => s.code === last) ?? stations.find(s => normalizeStationCode(s.code) === last);
-      if (!station || (!['ADMIN', 'MANAGER'].includes(user.role) && station.assignedUserId && station.assignedUserId !== user.userId)) {
+      const isActiveCollaborator =
+        station?.assignedUserId && station.assignedUserId !== user.userId && (tx as any).stationCollaborator?.findFirst
+          ? Boolean(
+              await (tx as any).stationCollaborator.findFirst({
+                where: {
+                  productionOrderId: id,
+                  stationCode: last,
+                  userId: user.userId,
+                  status: 'ACTIVE',
+                },
+                select: { id: true },
+              }),
+            )
+          : false;
+      if (!station || (!['ADMIN', 'MANAGER'].includes(user.role) && station.assignedUserId && station.assignedUserId !== user.userId && !isActiveCollaborator)) {
         throw new ForbiddenException('مجوز تأیید ایستگاه آخر را ندارید.');
       }
       if (order.status === 'COMPLETED' && order.currentStage === 'READY_FOR_DELIVERY') return { completed: true, pending: [] };

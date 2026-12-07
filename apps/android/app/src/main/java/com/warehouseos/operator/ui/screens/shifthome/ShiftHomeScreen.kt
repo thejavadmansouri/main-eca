@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -81,6 +82,7 @@ fun ShiftHomeScreen(
     onWorkTasks: () -> Unit,
     onTools: () -> Unit,
     onMachines: () -> Unit,
+    onWorkshopStation: () -> Unit = {},
     onSettings: () -> Unit,
     onLogout: () -> Unit,
     viewModel: ShiftHomeViewModel = hiltViewModel(),
@@ -158,7 +160,14 @@ fun ShiftHomeScreen(
              * شروع شیفت دارد. پس گره زدن این کارت به شیفت یعنی قفل کردنِ یک
              * قابلیتِ مستقل پشت چیزی که به آن نیازی ندارد.
              */
-            SectionLabel("برگه‌ی قیمت")
+            SectionLabel("برگه‌ی قیمت و خط تولید کارگاه")
+            ActionCard(
+                title = "ایستگاه تولید و مشارکت همکار",
+                subtitle = "سالن رنگ، روکش، مونتاژ • ثبت همکار کمکی، درصد سهم و تحویل قطعه",
+                icon = Icons.Filled.Group,
+                accent = AccentWorkshop,
+                onClick = onWorkshopStation,
+            )
             ActionCard(
                 title = "فاکتور سفید",
                 subtitle = "نام و تعداد را بگو؛ قیمت با مدیر",
@@ -292,6 +301,7 @@ private val AccentTransfer = Color(0xFFFF2D55)
 private val AccentBlank = Color(0xFF64D2FF)
 private val AccentTools = Color(0xFFA2845E)
 private val AccentMachines = Color(0xFF5E6BA2)
+private val AccentWorkshop = Color(0xFF10B981)
 
 @Composable
 private fun SectionLabel(text: String) {
