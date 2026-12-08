@@ -3301,6 +3301,7 @@ model ProductionOrder {
   appointments       Appointment[]
   workSessions         OperatorWorkSession[]
   stationCollaborators StationCollaborator[]      @relation("OrderStationCollaborators")
+  veneerConsumptions   VeneerConsumptionLog[]     @relation("OrderVeneerConsumptions")
 
   @@index([status])
   @@index([productId])
@@ -5236,4 +5237,66 @@ model AppointmentBookingLink {
   guest       AppointmentGuest? @relation(fields: [guestId], references: [id], onDelete: Cascade)
 
   @@index([appointmentId])
+}
+
+/// ═══════════════════════════════════════════════════════════════════════════
+/// انبار روکش، رول ممبران/وکیوم PVC، روکش فلیس‌دار و بندل طبیعی + لاگ مصرف
+/// ═══════════════════════════════════════════════════════════════════════════
+
+model VeneerStockItem {
+  id                  String   @id @default(uuid())
+  barcode             String   @unique
+  name                String
+  stockKind           String   @default("PVC_MEMBRANE_ROLL") // PVC_MEMBRANE_ROLL | FLEECE_VENEER_ROLL | NATURAL_VENEER_BUNDLE
+  colorCode           String
+  colorName           String?
+  finishType          String?  // SUPER_MATTE | HIGH_GLOSS | WOOD_GRAIN | FLEECE_NATURAL
+  widthMm             Float    // عرض رول (مثلاً 1400 یا 1250 میلی‌متر) یا عرض برگ روکش طبیعی
+  initialLengthMm     Float    // طول اولیه رول به میلی‌متر (مثلاً 50000 = ۵۰ متر)
+  remainingLengthMm   Float    // متراژ باقی‌مانده رول به میلی‌متر
+  thicknessMm         Float    @default(0.4)
+  leafCount           Int?     // تعداد برگ اولیه (برای بندل روکش طبیعی)
+  remainingLeaves     Int?     // تعداد برگ باقی‌مانده
+  grainDirection      String   @default("LENGTHWISE") // LENGTHWISE | NONE
+  warehouseId         String?
+  shelfLocation       String?
+  lotNumber           String?
+  unitPricePerSqM     Float    @default(0)
+  lowStockThresholdMm Float    @default(5000)
+  status              String   @default("AVAILABLE") // AVAILABLE | LOW | DEPLETED
+  notes               String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  consumptions VeneerConsumptionLog[]
+
+  @@index([barcode])
+  @@index([colorCode])
+  @@index([stockKind, status])
+}
+
+model VeneerConsumptionLog {
+  id                   String   @id @default(uuid())
+  requestId            String?  @unique
+  veneerStockId        String
+  productionOrderId    String?
+  operatorUserId       String?
+  operatorName         String
+  usedLengthMm         Float
+  usedLeaves           Int?
+  remainingAfterMm     Float
+  partsCount           Int      @default(0)
+  netPiecesAreaSqM     Float    @default(0)
+  grossConsumedAreaSqM Float    @default(0)
+  wastePercent         Float    @default(0)
+  costAmount           Float    @default(0)
+  layoutSnapshot       Json?
+  notes                String?
+  createdAt            DateTime @default(now())
+
+  veneerStock     VeneerStockItem  @relation(fields: [veneerStockId], references: [id], onDelete: Cascade)
+  productionOrder ProductionOrder? @relation("OrderVeneerConsumptions", fields: [productionOrderId], references: [id], onDelete: SetNull)
+
+  @@index([veneerStockId, createdAt])
+  @@index([productionOrderId])
 }

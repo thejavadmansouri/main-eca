@@ -6486,3 +6486,64 @@ export const activeCompanyModules = (company: string) => apiFetch<{day:string; m
 export const activateModuleContract = (company:string, contract:string, body:{startsOn:string; endsOn?:string}) =>
   apiFetch<{id:string}>(`/companies/${encodeURIComponent(company)}/module-contracts/${encodeURIComponent(contract)}/activation`, {method:"POST", body});
 export const installationModules = () => apiFetch<{modules:string[] | null}>("/companies/installation/modules");
+
+// ───────────────────────── انبار رول روکش / ممبران و چیدمان قطعات ─────────────────────────
+export function listVeneerStock(params?: { stockKind?: string; colorCode?: string; status?: string; q?: string }): Promise<T.VeneerStockItemRow[]> {
+  const sp = new URLSearchParams();
+  if (params?.stockKind) sp.set("stockKind", params.stockKind);
+  if (params?.colorCode) sp.set("colorCode", params.colorCode);
+  if (params?.status) sp.set("status", params.status);
+  if (params?.q) sp.set("q", params.q);
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  return apiFetch<T.VeneerStockItemRow[]>(`/wood-industry/veneer/stock${qs}`);
+}
+
+export function getVeneerSummary(): Promise<T.VeneerSummaryResult> {
+  return apiFetch<T.VeneerSummaryResult>("/wood-industry/veneer/summary");
+}
+
+export function createVeneerStock(body: T.CreateVeneerStockDto): Promise<T.VeneerStockItemRow> {
+  return apiFetch<T.VeneerStockItemRow>("/wood-industry/veneer/stock", { method: "POST", body });
+}
+
+export function planVeneerRollLayout(body: {
+  veneerStockId?: string;
+  rollWidthMm?: number;
+  remainingLengthMm?: number;
+  stockKind?: string;
+  grainDirection?: string;
+  productionOrderId?: string;
+  edgeAllowanceMm?: number;
+  partGapMm?: number;
+  maxBedLengthMm?: number;
+  allowGrainRotation?: boolean;
+}): Promise<T.VeneerLayoutPlanResult> {
+  return apiFetch<T.VeneerLayoutPlanResult>("/wood-industry/veneer/plan-layout", { method: "POST", body });
+}
+
+export function consumeVeneerStock(body: {
+  requestId?: string;
+  veneerStockId: string;
+  productionOrderId?: string;
+  usedLengthMm: number;
+  usedLeaves?: number;
+  partsCount?: number;
+  netPiecesAreaSqM?: number;
+  layoutSnapshot?: unknown;
+  notes?: string;
+}): Promise<T.VeneerConsumptionLogRow> {
+  return apiFetch<T.VeneerConsumptionLogRow>("/wood-industry/veneer/consume", { method: "POST", body });
+}
+
+export function listVeneerConsumptions(params?: { productionOrderId?: string; veneerStockId?: string; colorCode?: string }): Promise<T.VeneerConsumptionLogRow[]> {
+  const sp = new URLSearchParams();
+  if (params?.productionOrderId) sp.set("productionOrderId", params.productionOrderId);
+  if (params?.veneerStockId) sp.set("veneerStockId", params.veneerStockId);
+  if (params?.colorCode) sp.set("colorCode", params.colorCode);
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  return apiFetch<T.VeneerConsumptionLogRow[]>(`/wood-industry/veneer/consumptions${qs}`);
+}
+
+export function createHardwarePickTask(orderId: string): Promise<any> {
+  return apiFetch(`/wood-industry/orders/${encodeURIComponent(orderId)}/hardware-pick-task`, { method: "POST" });
+}

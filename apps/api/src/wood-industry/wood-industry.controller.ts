@@ -77,8 +77,15 @@ import { WoodIndustryService } from './wood-industry.service';
 import { WorkshopTrackingService } from './workshop-tracking.service';
 import { WorkshopCollaborationService } from './workshop-collaboration.service';
 import { WorkshopPaintService } from './workshop-paint.service';
+import { WorkshopVeneerService } from './workshop-veneer.service';
 import { MaintenanceReminderService } from './maintenance-reminder.service';
 import { ReadNetworkScaleDto, RecalculatePaintRecipeDto } from './dto/workshop-paint.dto';
+import {
+  ConsumeVeneerStockDto,
+  CreateVeneerStockDto,
+  PlanVeneerLayoutDto,
+  UpdateVeneerStockDto,
+} from './dto/workshop-veneer.dto';
 import {
   IssuePieceLabelDto,
   StartWorkSessionDto,
@@ -92,7 +99,7 @@ import {
 @Controller('wood-industry')
 @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
 export class WoodIndustryController {
-  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService, private readonly collaborations: WorkshopCollaborationService, private readonly workshopPaint: WorkshopPaintService) {}
+  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService, private readonly collaborations: WorkshopCollaborationService, private readonly workshopPaint: WorkshopPaintService, private readonly workshopVeneer: WorkshopVeneerService) {}
 
   private async publishWorkshopChange<T>(operation: Promise<T>) {
     const result = await operation;
@@ -579,6 +586,63 @@ export class WoodIndustryController {
     return this.publishWorkshopChange(
       this.workshopPaint.createPaintBatchWithStock(dto, req?.user),
     );
+  }
+
+  // ───────────────────────── انبار رول روکش / ممبران وکیوم و چیدمان قطعات ─────────────────────────
+  @Get('veneer/stock')
+  listVeneerStock(
+    @Query('stockKind') stockKind?: string,
+    @Query('colorCode') colorCode?: string,
+    @Query('status') status?: string,
+    @Query('q') q?: string,
+  ) {
+    return this.workshopVeneer.listStock({ stockKind, colorCode, status, q });
+  }
+
+  @Get('veneer/summary')
+  getVeneerSummary() {
+    return this.workshopVeneer.getColorAndStockSummary();
+  }
+
+  @Get('veneer/stock/resolve/:scan')
+  resolveVeneerStock(@Param('scan') scan: string) {
+    return this.workshopVeneer.resolveByScan(scan);
+  }
+
+  @Post('veneer/stock')
+  createVeneerStock(@Body() dto: CreateVeneerStockDto) {
+    return this.publishWorkshopChange(this.workshopVeneer.createStock(dto));
+  }
+
+  @Patch('veneer/stock/:id')
+  updateVeneerStock(@Param('id') id: string, @Body() dto: UpdateVeneerStockDto) {
+    return this.publishWorkshopChange(this.workshopVeneer.updateStock(id, dto));
+  }
+
+  @Post('veneer/plan-layout')
+  planVeneerRollLayout(@Body() dto: PlanVeneerLayoutDto) {
+    return this.workshopVeneer.planVeneerRollLayout(dto);
+  }
+
+  @Post('veneer/consume')
+  consumeVeneerStock(
+    @Body() dto: ConsumeVeneerStockDto,
+    @Req() req?: { user?: { userId?: string; id?: string; fullName?: string; username?: string } },
+  ) {
+    return this.publishWorkshopChange(this.workshopVeneer.consumeVeneer(dto, req?.user));
+  }
+
+  @Get('veneer/consumptions')
+  listVeneerConsumptions(
+    @Query('productionOrderId') productionOrderId?: string,
+    @Query('veneerStockId') veneerStockId?: string,
+    @Query('colorCode') colorCode?: string,
+  ) {
+    return this.workshopVeneer.listConsumptions({
+      productionOrderId,
+      veneerStockId,
+      colorCode,
+    });
   }
 
   // ───────────────────────── ابزارآلات — پایش استهلاک + پرونده ─────────────────────────

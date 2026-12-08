@@ -5844,3 +5844,149 @@ export interface CuttingEstimateResult {
     totalEstimate: number;
   };
 }
+
+// ───────────────────────── انبار رول روکش / ممبران وکیوم و نقشه چیدمان ─────────────────────────
+export type VeneerStockKind = "PVC_MEMBRANE_ROLL" | "FLEECE_VENEER_ROLL" | "NATURAL_VENEER_BUNDLE";
+
+export interface VeneerStockItemRow {
+  id: string;
+  barcode: string;
+  name: string;
+  stockKind: VeneerStockKind | string;
+  colorCode: string;
+  colorName?: string | null;
+  finishType?: string | null;
+  widthMm: number;
+  initialLengthMm: number;
+  remainingLengthMm: number;
+  thicknessMm: number;
+  leafCount?: number | null;
+  remainingLeaves?: number | null;
+  grainDirection: "LENGTHWISE" | "NONE" | string;
+  warehouseId?: string | null;
+  shelfLocation?: string | null;
+  lotNumber?: string | null;
+  unitPricePerSqM: number;
+  lowStockThresholdMm: number;
+  status: "AVAILABLE" | "LOW" | "DEPLETED" | string;
+  notes?: string | null;
+  createdAt: string;
+  _count?: { consumptions: number };
+}
+
+export interface CreateVeneerStockDto {
+  barcode?: string;
+  name: string;
+  stockKind?: VeneerStockKind;
+  colorCode: string;
+  colorName?: string;
+  finishType?: string;
+  widthMm: number;
+  initialLengthMm: number;
+  remainingLengthMm?: number;
+  thicknessMm?: number;
+  leafCount?: number;
+  grainDirection?: "LENGTHWISE" | "NONE";
+  shelfLocation?: string;
+  lotNumber?: string;
+  unitPricePerSqM?: number;
+  lowStockThresholdMm?: number;
+  notes?: string;
+}
+
+export interface VeneerColorSummaryRow {
+  colorCode: string;
+  colorName?: string | null;
+  stockKind: string;
+  rollsCount: number;
+  activeRollsCount: number;
+  lowRollsCount: number;
+  totalInitialMeters: number;
+  totalRemainingMeters: number;
+  totalConsumedMeters: number;
+  totalConsumedAreaSqM: number;
+  totalConsumedCostRials: number;
+}
+
+export interface VeneerSummaryResult {
+  totals: {
+    totalRolls: number;
+    activeRolls: number;
+    lowStockRolls: number;
+    totalRemainingMeters: number;
+    totalConsumedMeters: number;
+    totalConsumedCostRials: number;
+  };
+  byColor: VeneerColorSummaryRow[];
+  lowStockItems: VeneerStockItemRow[];
+}
+
+export interface VeneerPlacementRow {
+  partId?: string;
+  partName: string;
+  pieceIndex: number;
+  bedIndex: number;
+  xMm: number;
+  yMm: number;
+  yInBedMm: number;
+  placedWidthMm: number;
+  placedLengthMm: number;
+  rawWidthMm: number;
+  rawLengthMm: number;
+  rotated: boolean;
+  splicedLeavesAcross?: number;
+}
+
+export interface VeneerPressBedRow {
+  bedIndex: number;
+  widthMm: number;
+  usedLengthMm: number;
+  piecesCount: number;
+  placements: VeneerPlacementRow[];
+}
+
+export interface VeneerLayoutPlanResult {
+  veneerStock?: VeneerStockItemRow | null;
+  stockKind: string;
+  rollWidthMm: number;
+  usableWidthMm: number;
+  remainingLengthMm: number;
+  requiredLengthMm: number;
+  requiredMeters: number;
+  remainingAfterMm: number;
+  isEnoughInRoll: boolean;
+  shortageMm: number;
+  leavesNeeded?: number | null;
+  edgeAllowanceMm: number;
+  partGapMm: number;
+  maxBedLengthMm: number;
+  placedPiecesCount: number;
+  totalPiecesRequested: number;
+  unplacedParts: Array<{ partName: string; reason: string }>;
+  netPiecesAreaSqM: number;
+  grossRollAreaSqM: number;
+  wastePercent: number;
+  estimatedCostRials: number;
+  bedsCount: number;
+  beds: VeneerPressBedRow[];
+  sameColorAlternatives: VeneerStockItemRow[];
+}
+
+export interface VeneerConsumptionLogRow {
+  id: string;
+  veneerStockId: string;
+  productionOrderId?: string | null;
+  operatorName: string;
+  usedLengthMm: number;
+  usedLeaves?: number | null;
+  remainingAfterMm: number;
+  partsCount: number;
+  netPiecesAreaSqM: number;
+  grossConsumedAreaSqM: number;
+  wastePercent: number;
+  costAmount: number;
+  notes?: string | null;
+  createdAt: string;
+  veneerStock?: { barcode: string; name: string; colorCode: string; widthMm: number; stockKind: string };
+  productionOrder?: { id: string; code: string; customerName?: string | null; projectTitle?: string | null } | null;
+}

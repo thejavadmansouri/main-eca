@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Print
@@ -93,6 +94,7 @@ import kotlin.math.roundToInt
 fun WorkshopStationScreen(
     onBack: () -> Unit,
     onOpenPaintStation: () -> Unit = {},
+    onOpenVeneerStation: () -> Unit = {},
     viewModel: WorkshopStationViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -198,6 +200,15 @@ fun WorkshopStationScreen(
                                     text = "باز کردن ترازو و ترکیب رنگ",
                                     onClick = onOpenPaintStation,
                                     icon = Icons.Filled.FormatPaint,
+                                )
+                            }
+                        }
+                        if (WorkshopCollaborationRepository.normalizeCode(state.selectedStationCode) in listOf("VACUUM", "VENEER")) {
+                            item {
+                                SecondaryButton(
+                                    text = "باز کردن چیدمان و انبار روکش / ممبران",
+                                    onClick = onOpenVeneerStation,
+                                    icon = Icons.Filled.Layers,
                                 )
                             }
                         }

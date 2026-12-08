@@ -13,6 +13,7 @@ import { WorkshopTrackingService } from './workshop-tracking.service';
 import { WorkshopCollaborationService } from './workshop-collaboration.service';
 import { MaintenanceReminderService } from './maintenance-reminder.service';
 import { WorkshopPaintService } from './workshop-paint.service';
+import { WorkshopVeneerService } from './workshop-veneer.service';
 
 @Module({
   imports: [PrismaModule, InventoryOperationModule, RealtimeModule, SmsModule],
@@ -25,6 +26,7 @@ import { WorkshopPaintService } from './workshop-paint.service';
     WorkshopTrackingService,
     WorkshopCollaborationService,
     WorkshopPaintService,
+    WorkshopVeneerService,
     SystemLocationsService,
     MaintenanceReminderService,
   ],
@@ -33,6 +35,7 @@ import { WorkshopPaintService } from './workshop-paint.service';
     WorkshopTrackingService,
     WorkshopCollaborationService,
     WorkshopPaintService,
+    WorkshopVeneerService,
     MaintenanceReminderService,
   ],
 })

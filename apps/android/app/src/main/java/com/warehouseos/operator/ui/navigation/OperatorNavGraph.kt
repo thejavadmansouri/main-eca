@@ -29,6 +29,7 @@ import com.warehouseos.operator.ui.screens.startup.StartupScreen
 import com.warehouseos.operator.ui.screens.machines.MachinesScreen
 import com.warehouseos.operator.ui.screens.paint.PaintStationScreen
 import com.warehouseos.operator.ui.screens.tools.ToolsScreen
+import com.warehouseos.operator.ui.screens.veneer.VeneerStationScreen
 import com.warehouseos.operator.ui.screens.voice.VoiceEntryScreen
 import com.warehouseos.operator.ui.screens.workshop.WorkshopStationScreen
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -118,6 +119,7 @@ fun OperatorNavGraph(
                 onMachines = { navController.navigate(Routes.MACHINES) },
                 onWorkshopStation = { navController.navigate(Routes.WORKSHOP_STATION) },
                 onPaintStation = { navController.navigate(Routes.PAINT_STATION) },
+                onVeneerStation = { navController.navigate(Routes.VENEER_STATION) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
                 onLogout = {
                     navController.navigate(Routes.LOGIN) {
@@ -165,12 +167,20 @@ fun OperatorNavGraph(
             WorkshopStationScreen(
                 onBack = { navController.popBackStack() },
                 onOpenPaintStation = { navController.navigate(Routes.PAINT_STATION) },
+                onOpenVeneerStation = { navController.navigate(Routes.VENEER_STATION) },
             )
         }
 
         // ایستگاه رنگ، ترازوی دیجیتال شبکه و انبار رنگ
         composable(Routes.PAINT_STATION) {
             PaintStationScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        // انبار رول روکش / ممبران وکیوم و نقشه چیدمان قطعات
+        composable(Routes.VENEER_STATION) {
+            VeneerStationScreen(
                 onBack = { navController.popBackStack() },
             )
         }

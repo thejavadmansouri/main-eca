@@ -5554,6 +5554,7 @@ export class WoodIndustryService {
         contract: true,
         consumedOffcuts: true,
         paintBatches: true,
+        veneerConsumptions: true,
       },
     });
 
@@ -5594,7 +5595,15 @@ export class WoodIndustryService {
       }, 0),
     );
 
-    const netMaterialCost = Math.max(0, (estimatedRawSheetsCost + estimatedPvcCost + estimatedGlueCost + estimatedPaintCost) - offcutSavings);
+    // هزینه روکش و ممبران مصرف‌شده از انبار روکش
+    const veneerMeters = Number(
+      (((order as any).veneerConsumptions || []).reduce((sum: number, c: any) => sum + (c.usedLengthMm || 0), 0) / 1000).toFixed(2),
+    );
+    const estimatedVeneerCost = Math.round(
+      ((order as any).veneerConsumptions || []).reduce((sum: number, c: any) => sum + (c.costAmount || 0), 0),
+    );
+
+    const netMaterialCost = Math.max(0, (estimatedRawSheetsCost + estimatedPvcCost + estimatedGlueCost + estimatedPaintCost + estimatedVeneerCost) - offcutSavings);
 
     // دستمزد مستقیم (برش و نوار و مونتاژ)
     const directLaborCost = Math.round((totalAreaSqM * 450000) + (totalEdgeMeters * 18000));
@@ -5623,6 +5632,8 @@ export class WoodIndustryService {
         pvcCost: estimatedPvcCost,
         glueCost: estimatedGlueCost,
         paintCost: estimatedPaintCost,
+        veneerCost: estimatedVeneerCost,
+        veneerMeters,
         offcutSavings,
         netMaterialCost,
         directLaborCost,

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
@@ -85,6 +86,7 @@ fun ShiftHomeScreen(
     onMachines: () -> Unit,
     onWorkshopStation: () -> Unit = {},
     onPaintStation: () -> Unit = {},
+    onVeneerStation: () -> Unit = {},
     onSettings: () -> Unit,
     onLogout: () -> Unit,
     viewModel: ShiftHomeViewModel = hiltViewModel(),
@@ -176,6 +178,13 @@ fun ShiftHomeScreen(
                 icon = Icons.Filled.FormatPaint,
                 accent = AccentPaint,
                 onClick = onPaintStation,
+            )
+            ActionCard(
+                title = "انبار روکش و چیدمان ممبران/وکیوم",
+                subtitle = "نقشه چیدمان قطعات روی عرض رول، محاسبه متراژ و کسر از موجودی رنگ رول",
+                icon = Icons.Filled.Layers,
+                accent = AccentVeneer,
+                onClick = onVeneerStation,
             )
             ActionCard(
                 title = "فاکتور سفید",
@@ -312,6 +321,7 @@ private val AccentTools = Color(0xFFA2845E)
 private val AccentMachines = Color(0xFF5E6BA2)
 private val AccentWorkshop = Color(0xFF10B981)
 private val AccentPaint = Color(0xFFEC4899)
+private val AccentVeneer = Color(0xFF0EA5E9)
 
 @Composable
 private fun SectionLabel(text: String) {

@@ -43,6 +43,7 @@ import com.warehouseos.operator.data.remote.dto.MachineServiceRunDto
 import com.warehouseos.operator.data.remote.dto.MachineUsageRequest
 import com.warehouseos.operator.data.remote.dto.CompleteMachineServiceRequest
 import com.warehouseos.operator.data.remote.dto.CreatePaintBatchRequest
+import com.warehouseos.operator.data.remote.dto.ConsumeVeneerRequest
 import com.warehouseos.operator.data.remote.dto.FinishCollaborationRequest
 import com.warehouseos.operator.data.remote.dto.FinishCollaborationResponse
 import com.warehouseos.operator.data.remote.dto.JoinCollaborationRequest
@@ -50,12 +51,17 @@ import com.warehouseos.operator.data.remote.dto.JoinCollaborationResponse
 import com.warehouseos.operator.data.remote.dto.NetworkScaleReadingDto
 import com.warehouseos.operator.data.remote.dto.PaintBatchDto
 import com.warehouseos.operator.data.remote.dto.PaintWarehouseItemDto
+import com.warehouseos.operator.data.remote.dto.PlanVeneerLayoutRequest
 import com.warehouseos.operator.data.remote.dto.ReadScaleRequest
 import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
 import com.warehouseos.operator.data.remote.dto.StationHandoverRequest
 import com.warehouseos.operator.data.remote.dto.StationHandoverResponse
 import com.warehouseos.operator.data.remote.dto.StationQueueResponseDto
 import com.warehouseos.operator.data.remote.dto.UpdateCollaborationSharesRequest
+import com.warehouseos.operator.data.remote.dto.VeneerConsumptionLogDto
+import com.warehouseos.operator.data.remote.dto.VeneerLayoutPlanDto
+import com.warehouseos.operator.data.remote.dto.VeneerStockItemDto
+import com.warehouseos.operator.data.remote.dto.VeneerSummaryDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOrderSummaryDto
 import com.warehouseos.operator.data.remote.dto.WorkshopPrintRequest
@@ -367,4 +373,22 @@ interface ApiService {
     suspend fun createPaintBatch(
         @Body body: CreatePaintBatchRequest,
     ): PaintBatchDto
+
+    // ---- انبار رول روکش / ممبران وکیوم و چیدمان قطعات (Phase 4 Veneer Station) ----
+    @GET("wood-industry/veneer/stock")
+    suspend fun veneerStock(
+        @Query("q") q: String? = null,
+    ): List<VeneerStockItemDto>
+
+    @GET("wood-industry/veneer/summary")
+    suspend fun veneerSummary(): VeneerSummaryDto
+
+    @GET("wood-industry/veneer/stock/resolve/{scan}")
+    suspend fun resolveVeneerStock(@Path("scan") scan: String): VeneerStockItemDto
+
+    @POST("wood-industry/veneer/plan-layout")
+    suspend fun planVeneerLayout(@Body body: PlanVeneerLayoutRequest): VeneerLayoutPlanDto
+
+    @POST("wood-industry/veneer/consume")
+    suspend fun consumeVeneerStock(@Body body: ConsumeVeneerRequest): VeneerConsumptionLogDto
 }

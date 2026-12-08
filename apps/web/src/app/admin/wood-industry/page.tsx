@@ -110,6 +110,7 @@ import { ProjectPostersDialog } from "./_components/project-posters-dialog";
 import { OffcutsTab } from "./_components/offcuts-tab";
 import { OffcutConsumeDialog } from "./_components/offcut-consume-dialog";
 import { PaintMixingTab } from "./_components/paint-mixing-tab";
+import { VeneerRollsTab } from "./_components/veneer-rolls-tab";
 import { WorkshopToolsTab } from "./_components/workshop-tools-tab";
 import { JobCostingDialog } from "./_components/job-costing-dialog";
 import { SheetReceiptsDialog } from "./_components/sheet-receipts-dialog";
@@ -230,6 +231,7 @@ type WoodTab =
   | "profiles"
   | "contracts"
   | "tools"
+  | "veneer"
   | "paint";
 
 type WoodTabDef = {
@@ -248,6 +250,7 @@ const TAB_LABELS: Record<WoodTab, string> = {
   profiles: "لیبل پروفیل و شیشه",
   contracts: "قراردادها و تسویه مرحله‌ای",
   tools: "استهلاک ابزار و تیغه‌ها",
+  veneer: "انبار و چیدمان روکش / ممبران",
   paint: "اتاق رنگ و ترکیب مواد",
 };
 
@@ -524,6 +527,7 @@ export default function WoodIndustryPage() {
         label: "متریال و انبار",
         tabs: [
           { id: "offcuts" as const, icon: Sparkles },
+          { id: "veneer" as const, icon: Layers },
           { id: "inbound" as const, icon: Boxes, count: inboundReceipts.length },
           { id: "profiles" as const, icon: Barcode, count: profiles.length },
         ],
@@ -2257,6 +2261,8 @@ export default function WoodIndustryPage() {
       {activeTab === "tools" && <WorkshopToolsTab />}
 
       {/* محتوای تب اتاق رنگ و فرمول ترکیب */}
+      {activeTab === "veneer" && <VeneerRollsTab />}
+
       {activeTab === "paint" && <PaintMixingTab />}
 
       </div>
