@@ -76,7 +76,9 @@ import {
 import { WoodIndustryService } from './wood-industry.service';
 import { WorkshopTrackingService } from './workshop-tracking.service';
 import { WorkshopCollaborationService } from './workshop-collaboration.service';
+import { WorkshopPaintService } from './workshop-paint.service';
 import { MaintenanceReminderService } from './maintenance-reminder.service';
+import { ReadNetworkScaleDto, RecalculatePaintRecipeDto } from './dto/workshop-paint.dto';
 import {
   IssuePieceLabelDto,
   StartWorkSessionDto,
@@ -90,7 +92,7 @@ import {
 @Controller('wood-industry')
 @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
 export class WoodIndustryController {
-  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService, private readonly collaborations: WorkshopCollaborationService) {}
+  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService, private readonly collaborations: WorkshopCollaborationService, private readonly workshopPaint: WorkshopPaintService) {}
 
   private async publishWorkshopChange<T>(operation: Promise<T>) {
     const result = await operation;
@@ -541,6 +543,24 @@ export class WoodIndustryController {
   }
 
   // ───────────────────────── اتاق رنگ، فرمول ترکیب و ترازوی دیجیتال ─────────────────────────
+  @Get('paint/inventory')
+  getPaintWarehouseInventory(
+    @Query('warehouseId') warehouseId?: string,
+    @Query('q') q?: string,
+  ) {
+    return this.workshopPaint.listPaintWarehouseStock(warehouseId, q);
+  }
+
+  @Post('paint/read-scale')
+  readNetworkScale(@Body() dto: ReadNetworkScaleDto) {
+    return this.workshopPaint.readNetworkScale(dto);
+  }
+
+  @Post('paint/recalculate')
+  recalculatePaintRecipe(@Body() dto: RecalculatePaintRecipeDto) {
+    return this.workshopPaint.calculateAndAdjustRecipe(dto);
+  }
+
   @Post('paint/calculate')
   calculatePaintRecipe(@Body() dto: CalculatePaintRecipeDto) {
     return this.woodService.calculatePaintRecipe(dto);
@@ -552,8 +572,13 @@ export class WoodIndustryController {
   }
 
   @Post('paint/batches')
-  async createPaintBatch(@Body() dto: CreatePaintBatchDto) {
-    return this.woodService.createPaintBatch(dto);
+  async createPaintBatch(
+    @Body() dto: CreatePaintBatchDto,
+    @Req() req?: { user?: { userId?: string; id?: string; fullName?: string; username?: string } },
+  ) {
+    return this.publishWorkshopChange(
+      this.workshopPaint.createPaintBatchWithStock(dto, req?.user),
+    );
   }
 
   // ───────────────────────── ابزارآلات — پایش استهلاک + پرونده ─────────────────────────

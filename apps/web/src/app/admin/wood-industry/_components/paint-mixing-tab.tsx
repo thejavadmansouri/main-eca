@@ -3,24 +3,23 @@
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Sparkles,
   Calculator,
   Scale,
   Clock,
-  Layers,
-  CheckCircle,
-  Plus,
   RefreshCw,
-  Flame,
-  Droplet,
-  ShieldAlert,
+  Printer,
+  Wifi,
+  Package,
+  Wand2,
 } from "lucide-react";
 
 import {
-  calculatePaintRecipe,
   getPaintBatches,
   createPaintBatch,
   getComprehensiveProductionMatrix,
+  getPaintWarehouseInventory,
+  readWorkshopNetworkScale,
+  printWorkshopLabelDirect,
 } from "@/lib/api";
 import { toFa } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -36,6 +35,13 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 
+const COATING_RATIOS = {
+  POLYURETHANE: { basePerSqM: 110, hardenerRatio: 0.5, thinnerRatio: 0.25, curing: 240, potLife: 180 },
+  POLYESTER: { basePerSqM: 180, hardenerRatio: 0.04, thinnerRatio: 0.15, curing: 120, potLife: 35 },
+  SEALER_CLEAR: { basePerSqM: 130, hardenerRatio: 0, thinnerRatio: 0.6, curing: 60, potLife: 360 },
+  STAIN: { basePerSqM: 40, hardenerRatio: 0, thinnerRatio: 1.5, curing: 45, potLife: 480 },
+} as const;
+
 export function PaintMixingTab() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -46,11 +52,32 @@ export function PaintMixingTab() {
   const [colorCode, setColorCode] = React.useState("RAL 7035 طوسی مات صنعتی");
   const [surfaceAreaSqM, setSurfaceAreaSqM] = React.useState<number>(12.5);
   const [coatsCount, setCoatsCount] = React.useState<number>(2);
-  const [actualScaleWeight, setActualScaleWeight] = React.useState<number | "">("");
   const [operatorName, setOperatorName] = React.useState("استادکار سالن رنگ (مرادی)");
 
+  // Scale & Actual Component Weights State
+  const [scaleEndpoint, setScaleEndpoint] = React.useState<string>("192.168.1.220:4001");
+  const [scaleSource, setScaleSource] = React.useState<"MANUAL" | "NETWORK_TCP" | "NETWORK_HTTP">("MANUAL");
+  const [actualBaseGrams, setActualBaseGrams] = React.useState<string>("");
+  const [actualHardenerGrams, setActualHardenerGrams] = React.useState<string>("");
+  const [actualThinnerGrams, setActualThinnerGrams] = React.useState<string>("");
+  const [actualScaleWeight, setActualScaleWeight] = React.useState<number | "">("");
+
+  // Paint Warehouse Stock Selection (optional per component)
+  const [baseSelection, setBaseSelection] = React.useState<string>("NONE");
+  const [hardenerSelection, setHardenerSelection] = React.useState<string>("NONE");
+  const [thinnerSelection, setThinnerSelection] = React.useState<string>("NONE");
+
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("kardo_paint_scale_endpoint");
+      if (saved) setScaleEndpoint(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   // Queries
-  const { data: batches = [], isLoading, refetch } = useQuery({
+  const { data: batches = [], refetch } = useQuery({
     queryKey: ["paint-batches"],
     queryFn: () => getPaintBatches(),
   });
@@ -60,60 +87,125 @@ export function PaintMixingTab() {
     queryFn: () => getComprehensiveProductionMatrix(),
   });
 
+  const { data: paintInventory = [] } = useQuery({
+    queryKey: ["paint-warehouse-inventory"],
+    queryFn: () => getPaintWarehouseInventory(),
+  });
+
   // Dynamic Recipe Calculation
   const recipe = React.useMemo(() => {
-    let base = 0;
-    let hardener = 0;
-    let thinner = 0;
-    let curing = 180;
+    const spec = COATING_RATIOS[coatingType];
+    const base = Math.round(surfaceAreaSqM * spec.basePerSqM * coatsCount);
+    const hardener = Math.round(base * spec.hardenerRatio);
+    const thinner = Math.round(base * spec.thinnerRatio);
     let desc = "";
 
     switch (coatingType) {
       case "POLYURETHANE":
-        base = Math.round(surfaceAreaSqM * 110 * coatsCount);
-        hardener = Math.round(base * 0.5);
-        thinner = Math.round(base * 0.25);
-        curing = 240;
         desc = "۱۰۰ واحد رنگ پایه + ۵۰ واحد هاردنر (۲ به ۱) + ۲۵ واحد تینر پلی‌اورتان";
         break;
       case "POLYESTER":
-        base = Math.round(surfaceAreaSqM * 180 * coatsCount);
-        hardener = Math.round(base * 0.04);
-        thinner = Math.round(base * 0.15);
-        curing = 120;
         desc = "۱۰۰ واحد رزین پلی‌استر + ۲ واحد کبالت + ۲ واحد اسید هاردنر + ۱۵ واحد تینر";
         break;
       case "SEALER_CLEAR":
-        base = Math.round(surfaceAreaSqM * 130 * coatsCount);
-        hardener = 0;
-        thinner = Math.round(base * 0.6);
-        curing = 60;
         desc = "۱۰۰ واحد سیلر چوب + ۶۰ واحد تینر فوری ۱۵۰۰۰ (بدون هاردنر)";
         break;
-      case "STAIN":
       default:
-        base = Math.round(surfaceAreaSqM * 40 * coatsCount);
-        hardener = 0;
-        thinner = Math.round(base * 1.5);
-        curing = 45;
         desc = "محلول تینری جوهر چوب و شاپان جهت آستری";
         break;
     }
 
     const total = base + hardener + thinner;
-    return { base, hardener, thinner, total, curing, desc };
-  }, [coatingType, surfaceAreaSqM, coatsCount]);
+    const parsedActualBase = Number(actualBaseGrams);
+    const hasOverPour = Number.isFinite(parsedActualBase) && parsedActualBase > 0 && Math.round(parsedActualBase) !== base;
+    const adjustedHardener = hasOverPour ? Math.round(parsedActualBase * spec.hardenerRatio) : hardener;
+    const adjustedThinner = hasOverPour ? Math.round(parsedActualBase * spec.thinnerRatio) : thinner;
 
-  // Set default actual weight when calculated
+    return {
+      base,
+      hardener,
+      thinner,
+      total,
+      curing: spec.curing,
+      potLife: spec.potLife,
+      desc,
+      hasOverPour,
+      adjustedHardener,
+      adjustedThinner,
+    };
+  }, [coatingType, surfaceAreaSqM, coatsCount, actualBaseGrams]);
+
   React.useEffect(() => {
+    setActualBaseGrams(String(recipe.base));
+    setActualHardenerGrams(String(recipe.hardener));
+    setActualThinnerGrams(String(recipe.thinner));
     setActualScaleWeight(recipe.total);
-  }, [recipe.total]);
+  }, [recipe.base, recipe.hardener, recipe.thinner, recipe.total]);
 
-  // Mutation
+  const computeTotalActual = React.useCallback(
+    (b: string, h: string, t: string) => {
+      const sum = (Number(b) || 0) + (Number(h) || 0) + (Number(t) || 0);
+      if (sum > 0) setActualScaleWeight(Math.round(sum));
+    },
+    [],
+  );
+
+  // Network Scale Read Mutation
+  const scaleMutation = useMutation({
+    mutationFn: async (target: "BASE" | "HARDENER" | "THINNER" | "TOTAL") => {
+      try {
+        window.localStorage.setItem("kardo_paint_scale_endpoint", scaleEndpoint);
+      } catch {
+        // ignore
+      }
+      const reading = await readWorkshopNetworkScale(scaleEndpoint);
+      return { reading, target };
+    },
+    onSuccess: ({ reading, target }) => {
+      setScaleSource(reading.source);
+      const rounded = String(Math.round(reading.weightGrams));
+      if (target === "BASE") {
+        setActualBaseGrams(rounded);
+        computeTotalActual(rounded, actualHardenerGrams, actualThinnerGrams);
+      } else if (target === "HARDENER") {
+        setActualHardenerGrams(rounded);
+        computeTotalActual(actualBaseGrams, rounded, actualThinnerGrams);
+      } else if (target === "THINNER") {
+        setActualThinnerGrams(rounded);
+        computeTotalActual(actualBaseGrams, actualHardenerGrams, rounded);
+      } else {
+        setActualScaleWeight(Math.round(reading.weightGrams));
+      }
+      toast({
+        title: `وزن ترازوی شبکه (${reading.stable ? "پایدار" : "در حال تثبیت"})`,
+        description: `${toFa(reading.weightGrams)} گرم ثبت شد.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطای ترازوی شبکه", description: err.message, variant: "destructive" });
+    },
+  });
+
+  // Print label mutation
+  const printMutation = useMutation({
+    mutationFn: (paintBatchId: string) =>
+      printWorkshopLabelDirect({ kind: "PAINT_BATCH", paintBatchId }),
+    onSuccess: (res) => {
+      toast({
+        title: "لیبل قوطی رنگ ارسال شد",
+        description: `بارکد ${res.label.barcode} روی ${res.target || "لیبل‌پرینتر"} چاپ شد.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطای چاپ لیبل", description: err.message, variant: "destructive" });
+    },
+  });
+
   const batchMutation = useMutation({
     mutationFn: createPaintBatch,
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["paint-batches"] });
+      queryClient.invalidateQueries({ queryKey: ["paint-warehouse-inventory"] });
       queryClient.invalidateQueries({ queryKey: ["wood-matrix-orders"] });
       queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["order-costing"] });
@@ -127,16 +219,34 @@ export function PaintMixingTab() {
     },
   });
 
+  const parseSelection = (val: string): { productId?: string; locationId?: string } => {
+    if (!val || val === "NONE") return {};
+    const [productId, locationId] = val.split("::");
+    return { productId, locationId };
+  };
+
+  const stockOptions = React.useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [];
+    for (const item of paintInventory) {
+      for (const loc of item.locations) {
+        opts.push({
+          value: `${item.id}::${loc.locationId}`,
+          label: `${item.name} — ${loc.warehouseName}/${loc.locationCode} (${toFa(loc.quantity)} ${item.unit})`,
+        });
+      }
+    }
+    return opts;
+  }, [paintInventory]);
+
   return (
     <div className="space-y-4">
-      {/* ماشین‌حساب فرمول ترکیب و وزن‌کشی */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* پنل ورودی متغیرها */}
         <Card className="lg:col-span-7 p-4 border-border space-y-3.5">
           <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
             <div className="flex items-center gap-2">
               <Calculator className="size-4 text-pink-600" />
-              <h3 className="text-xs font-bold text-foreground">ماشین‌حساب فرمولاسیون و نسبت ترکیب رنگ (ATEX Standard)</h3>
+              <h3 className="text-xs font-bold text-foreground">ماشین‌حساب فرمولاسیون، ترازوی شبکه و انبار رنگ</h3>
             </div>
             <Badge variant="outline" className="text-[10px] text-pink-700 bg-pink-500/10 border-pink-500/20">
               دقت گرمی
@@ -162,10 +272,7 @@ export function PaintMixingTab() {
 
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground">نوع رنگ و رزین پوششی</label>
-              <Select
-                value={coatingType}
-                onValueChange={(val: any) => setCoatingType(val)}
-              >
+              <Select value={coatingType} onValueChange={(val: any) => setCoatingType(val)}>
                 <SelectTrigger className="w-full mt-1 h-8 text-xs">
                   <SelectValue />
                 </SelectTrigger>
@@ -221,25 +328,186 @@ export function PaintMixingTab() {
 
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1">
-                <Scale className="size-3 text-primary" />
-                وزن خوانده‌شده از ترازوی دیجیتال (گرم)
+                <Wifi className="size-3 text-emerald-600" />
+                آدرس ترازوی دیجیتال شبکه (IP:Port / URL)
               </label>
+              <div className="flex gap-1.5 mt-1">
+                <Input
+                  value={scaleEndpoint}
+                  onChange={(e) => setScaleEndpoint(e.target.value)}
+                  placeholder="192.168.1.220:4001"
+                  className="h-8 text-xs font-mono"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={scaleMutation.isPending}
+                  onClick={() => scaleMutation.mutate("TOTAL")}
+                  className="h-8 px-2.5 text-[11px] shrink-0 gap-1"
+                >
+                  <Scale className="size-3" />
+                  خواندن
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* توزین تک‌تک اجزا + انتخاب کالای انبار رنگ */}
+          <div className="border-t border-border/60 pt-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-foreground flex items-center gap-1.5">
+                <Package className="size-3.5 text-primary" />
+                توزین اجزا روی ترازو و اتصال اختیاری به انبار رنگ (کسر گرمی)
+              </span>
+              {recipe.hasOverPour && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setActualHardenerGrams(String(recipe.adjustedHardener));
+                    setActualThinnerGrams(String(recipe.adjustedThinner));
+                    computeTotalActual(
+                      actualBaseGrams,
+                      String(recipe.adjustedHardener),
+                      String(recipe.adjustedThinner),
+                    );
+                  }}
+                  className="h-7 px-2 text-[10px] gap-1 text-amber-700 bg-amber-500/15 hover:bg-amber-500/25"
+                >
+                  <Wand2 className="size-3" />
+                  تنظیم هاردنر ({toFa(recipe.adjustedHardener)}g) و تینر ({toFa(recipe.adjustedThinner)}g) طبق رنگ پایه
+                </Button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <div className="p-2 rounded-lg border bg-muted/20 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold">۱. رنگ پایه (g)</span>
+                  <button
+                    type="button"
+                    onClick={() => scaleMutation.mutate("BASE")}
+                    className="text-[10px] text-primary hover:underline"
+                  >
+                    از ترازو
+                  </button>
+                </div>
+                <Input
+                  type="number"
+                  value={actualBaseGrams}
+                  onChange={(e) => {
+                    setActualBaseGrams(e.target.value);
+                    setScaleSource("MANUAL");
+                    computeTotalActual(e.target.value, actualHardenerGrams, actualThinnerGrams);
+                  }}
+                  className="h-7 text-xs font-mono font-bold"
+                />
+                <Select value={baseSelection} onValueChange={setBaseSelection}>
+                  <SelectTrigger className="h-7 text-[10px]">
+                    <SelectValue placeholder="کسر از انبار (اختیاری)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">بدون اتصال به انبار</SelectItem>
+                    {stockOptions.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="p-2 rounded-lg border bg-muted/20 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold">۲. هاردنر (g)</span>
+                  <button
+                    type="button"
+                    onClick={() => scaleMutation.mutate("HARDENER")}
+                    className="text-[10px] text-primary hover:underline"
+                  >
+                    از ترازو
+                  </button>
+                </div>
+                <Input
+                  type="number"
+                  value={actualHardenerGrams}
+                  onChange={(e) => {
+                    setActualHardenerGrams(e.target.value);
+                    setScaleSource("MANUAL");
+                    computeTotalActual(actualBaseGrams, e.target.value, actualThinnerGrams);
+                  }}
+                  className="h-7 text-xs font-mono font-bold"
+                />
+                <Select value={hardenerSelection} onValueChange={setHardenerSelection}>
+                  <SelectTrigger className="h-7 text-[10px]">
+                    <SelectValue placeholder="کسر از انبار (اختیاری)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">بدون اتصال به انبار</SelectItem>
+                    {stockOptions.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="p-2 rounded-lg border bg-muted/20 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold">۳. تینر / حلال (g)</span>
+                  <button
+                    type="button"
+                    onClick={() => scaleMutation.mutate("THINNER")}
+                    className="text-[10px] text-primary hover:underline"
+                  >
+                    از ترازو
+                  </button>
+                </div>
+                <Input
+                  type="number"
+                  value={actualThinnerGrams}
+                  onChange={(e) => {
+                    setActualThinnerGrams(e.target.value);
+                    setScaleSource("MANUAL");
+                    computeTotalActual(actualBaseGrams, actualHardenerGrams, e.target.value);
+                  }}
+                  className="h-7 text-xs font-mono font-bold"
+                />
+                <Select value={thinnerSelection} onValueChange={setThinnerSelection}>
+                  <SelectTrigger className="h-7 text-[10px]">
+                    <SelectValue placeholder="کسر از انبار (اختیاری)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">بدون اتصال به انبار</SelectItem>
+                    {stockOptions.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-[11px] font-semibold text-muted-foreground">وزن کل روی ترازو (گرم):</span>
               <Input
                 type="number"
                 value={actualScaleWeight}
                 onChange={(e) => setActualScaleWeight(Number(e.target.value))}
-                placeholder="وزن نهایی قوطی روی ترازو"
-                className="mt-1 h-8 text-xs font-mono font-bold"
+                className="w-28 h-8 text-xs font-mono font-bold"
               />
             </div>
-          </div>
 
-          <div className="pt-2 flex justify-end">
             <Button
               size="sm"
               disabled={!selectedOrderId || batchMutation.isPending}
               onClick={() => {
+                const baseStock = parseSelection(baseSelection);
+                const hardStock = parseSelection(hardenerSelection);
+                const thinStock = parseSelection(thinnerSelection);
+
                 batchMutation.mutate({
+                  requestId: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `web-${Date.now()}`,
                   productionOrderId: selectedOrderId,
                   coatingType,
                   colorCode,
@@ -248,8 +516,19 @@ export function PaintMixingTab() {
                   baseWeightGrams: recipe.base,
                   hardenerWeightGrams: recipe.hardener,
                   thinnerWeightGrams: recipe.thinner,
+                  actualBaseGrams: Number(actualBaseGrams) || recipe.base,
+                  actualHardenerGrams: Number(actualHardenerGrams) || recipe.hardener,
+                  actualThinnerGrams: Number(actualThinnerGrams) || recipe.thinner,
                   actualWeightGrams: Number(actualScaleWeight) || recipe.total,
+                  scaleSource,
+                  potLifeMinutes: recipe.potLife,
                   curingMinutes: recipe.curing,
+                  baseProductId: baseStock.productId,
+                  baseLocationId: baseStock.locationId,
+                  hardenerProductId: hardStock.productId,
+                  hardenerLocationId: hardStock.locationId,
+                  thinnerProductId: thinStock.productId,
+                  thinnerLocationId: thinStock.locationId,
                   operatorName,
                 });
               }}
@@ -266,7 +545,9 @@ export function PaintMixingTab() {
           <div>
             <div className="flex items-center justify-between border-b border-border/60 pb-2">
               <span className="text-xs font-bold text-foreground">دستور ترکیب دقیق آزمایشگاهی</span>
-              <span className="text-[11px] text-muted-foreground font-mono">{recipe.curing} دقیقه خشک‌کن</span>
+              <span className="text-[11px] text-muted-foreground font-mono">
+                خشک‌کن {toFa(recipe.curing)}د • عمر پات {toFa(recipe.potLife)}د
+              </span>
             </div>
 
             <div className="text-[11px] text-pink-700 dark:text-pink-400 bg-pink-500/10 p-2 rounded-lg mt-2.5 border border-pink-500/20 leading-relaxed">
@@ -287,7 +568,9 @@ export function PaintMixingTab() {
                   <span className="size-2 rounded-full bg-amber-500"></span>
                   <span>خشک‌کن / هاردنر (Hardener):</span>
                 </div>
-                <strong className="font-mono text-sm">{toFa(recipe.hardener.toLocaleString())} گرم</strong>
+                <strong className="font-mono text-sm">
+                  {toFa((recipe.hasOverPour ? recipe.adjustedHardener : recipe.hardener).toLocaleString())} گرم
+                </strong>
               </div>
 
               <div className="flex items-center justify-between p-2 rounded bg-background border border-border/60 text-xs">
@@ -295,7 +578,9 @@ export function PaintMixingTab() {
                   <span className="size-2 rounded-full bg-emerald-500"></span>
                   <span>تینر فوری / حلال (Thinner):</span>
                 </div>
-                <strong className="font-mono text-sm">{toFa(recipe.thinner.toLocaleString())} گرم</strong>
+                <strong className="font-mono text-sm">
+                  {toFa((recipe.hasOverPour ? recipe.adjustedThinner : recipe.thinner).toLocaleString())} گرم
+                </strong>
               </div>
             </div>
           </div>
@@ -303,7 +588,7 @@ export function PaintMixingTab() {
           <div className="mt-4 pt-3 border-t border-border flex items-center justify-between">
             <span className="text-xs font-bold text-foreground">وزن کل مخلوط آماده پاشش:</span>
             <div className="text-xl font-black font-mono text-pink-600">
-              {toFa(recipe.total.toLocaleString())} <span className="text-xs font-normal">گرم</span>
+              {toFa((Number(actualScaleWeight) || recipe.total).toLocaleString())} <span className="text-xs font-normal">گرم</span>
             </div>
           </div>
         </Card>
@@ -331,17 +616,18 @@ export function PaintMixingTab() {
                 <th className="py-2.5 px-3">سفارش / پروژه</th>
                 <th className="py-2.5 px-3">نوع رنگ و فام</th>
                 <th className="py-2.5 px-3 text-center">مساحت سطح</th>
-                <th className="py-2.5 px-3 text-center">وزن رنگ + هاردنر</th>
+                <th className="py-2.5 px-3 text-center">پایه + هاردنر + تینر</th>
                 <th className="py-2.5 px-3 text-center">وزن ترازو</th>
-                <th className="py-2.5 px-3 text-center">زمان خشک‌کن</th>
+                <th className="py-2.5 px-3 text-center">خشک‌کن</th>
                 <th className="py-2.5 px-3 text-center">استادکار</th>
                 <th className="py-2.5 px-3 text-center">وضعیت</th>
+                <th className="py-2.5 px-3 text-center">لیبل</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border font-medium">
               {batches.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-muted-foreground">
+                  <td colSpan={10} className="py-10 text-center text-muted-foreground">
                     هنوز هیچ بچ رنگی صادر نشده است. با ماشین‌حساب بالا وزن رنگ را محاسبه و تایید کنید.
                   </td>
                 </tr>
@@ -360,8 +646,10 @@ export function PaintMixingTab() {
                       <div className="text-[10px] text-muted-foreground">{b.coatingType}</div>
                     </td>
                     <td className="py-2.5 px-3 text-center font-mono">{toFa(b.surfaceAreaSqM)} m²</td>
-                    <td className="py-2.5 px-3 text-center font-mono">
-                      {toFa(b.baseWeightGrams)}g + {toFa(b.hardenerWeightGrams)}g
+                    <td className="py-2.5 px-3 text-center font-mono text-[11px]">
+                      {toFa(Math.round(b.actualBaseGrams ?? b.baseWeightGrams))}g +{" "}
+                      {toFa(Math.round(b.actualHardenerGrams ?? b.hardenerWeightGrams))}g +{" "}
+                      {toFa(Math.round(b.actualThinnerGrams ?? b.thinnerWeightGrams))}g
                     </td>
                     <td className="py-2.5 px-3 text-center font-mono font-bold text-primary">
                       {toFa((b.actualWeightGrams || 0).toLocaleString())} g
@@ -376,6 +664,19 @@ export function PaintMixingTab() {
                       <Badge variant="outline" className="text-[10px] text-emerald-700 bg-emerald-500/10 border-emerald-500/20">
                         {b.status === "MIXED" ? "پاشش / خشک‌کن" : b.status}
                       </Badge>
+                    </td>
+                    <td className="py-2.5 px-3 text-center">
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        disabled={printMutation.isPending}
+                        onClick={() => printMutation.mutate(b.id)}
+                        title="چاپ لیبل قوطی بچ رنگ"
+                        className="size-7 text-pink-600 hover:bg-pink-500/10"
+                      >
+                        <Printer className="size-3.5" />
+                      </Button>
                     </td>
                   </tr>
                 ))

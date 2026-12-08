@@ -4301,8 +4301,10 @@ model WoodOffcut {
 
 model PaintMixingBatch {
   id                  String   @id @default(uuid())
+  requestId           String?  @unique
   batchNumber         String   @unique // PNT-1404-0001
   productionOrderId   String
+  warehouseId         String?
   coatingType         String // POLYURETHANE, POLYESTER, SEALER_CLEAR, STAIN
   colorCode           String // مثلاً «طوسی مات RAL 7035» یا «سیلر دو دست»
   surfaceAreaSqM      Float // مساحت کل قطعات رنگ‌خور به متر مربع
@@ -4311,7 +4313,23 @@ model PaintMixingBatch {
   hardenerWeightGrams Float // وزن تئوریک هاردنر (گرم)
   thinnerWeightGrams  Float // وزن تئوریک تینر فوری (گرم)
   actualWeightGrams   Float? // وزن واقعی خوانده شده از ترازوی دیجیتال
+  actualBaseGrams     Float?
+  actualHardenerGrams Float?
+  actualThinnerGrams  Float?
+  scaleSource         String   @default("MANUAL") // MANUAL | NETWORK_TCP | NETWORK_HTTP
+  potLifeMinutes      Int      @default(180)
   curingMinutes       Int      @default(180) // زمان خشک‌کن به دقیقه
+  baseProductId       String?
+  baseLocationId      String?
+  baseLotId           String?
+  hardenerProductId   String?
+  hardenerLocationId  String?
+  hardenerLotId       String?
+  thinnerProductId    String?
+  thinnerLocationId   String?
+  thinnerLotId        String?
+  materialCostRials   Float    @default(0)
+  operatorUserId      String?
   operatorName        String? // اپراتور یا استادکار سالن رنگ
   status              String   @default("MIXED") // MIXED, APPLIED, CURING, COMPLETED
   notes               String?

@@ -42,16 +42,22 @@ import com.warehouseos.operator.data.remote.dto.MachineDto
 import com.warehouseos.operator.data.remote.dto.MachineServiceRunDto
 import com.warehouseos.operator.data.remote.dto.MachineUsageRequest
 import com.warehouseos.operator.data.remote.dto.CompleteMachineServiceRequest
+import com.warehouseos.operator.data.remote.dto.CreatePaintBatchRequest
 import com.warehouseos.operator.data.remote.dto.FinishCollaborationRequest
 import com.warehouseos.operator.data.remote.dto.FinishCollaborationResponse
 import com.warehouseos.operator.data.remote.dto.JoinCollaborationRequest
 import com.warehouseos.operator.data.remote.dto.JoinCollaborationResponse
+import com.warehouseos.operator.data.remote.dto.NetworkScaleReadingDto
+import com.warehouseos.operator.data.remote.dto.PaintBatchDto
+import com.warehouseos.operator.data.remote.dto.PaintWarehouseItemDto
+import com.warehouseos.operator.data.remote.dto.ReadScaleRequest
 import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
 import com.warehouseos.operator.data.remote.dto.StationHandoverRequest
 import com.warehouseos.operator.data.remote.dto.StationHandoverResponse
 import com.warehouseos.operator.data.remote.dto.StationQueueResponseDto
 import com.warehouseos.operator.data.remote.dto.UpdateCollaborationSharesRequest
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
+import com.warehouseos.operator.data.remote.dto.WorkshopOrderSummaryDto
 import com.warehouseos.operator.data.remote.dto.WorkshopPrintRequest
 import com.warehouseos.operator.data.remote.dto.WorkshopPrintResponse
 import com.warehouseos.operator.data.remote.dto.WorkshopToolDto
@@ -336,4 +342,29 @@ interface ApiService {
     suspend fun printWorkshopLabel(
         @Body body: WorkshopPrintRequest,
     ): WorkshopPrintResponse
+
+    // ---- ایستگاه رنگ، ترازوی دیجیتال شبکه و انبار رنگ (Phase 3 Paint Station) ----
+    @GET("wood-industry/orders")
+    suspend fun woodOrders(): List<WorkshopOrderSummaryDto>
+
+    @GET("wood-industry/paint/inventory")
+    suspend fun paintInventory(
+        @Query("warehouseId") warehouseId: String? = null,
+        @Query("q") q: String? = null,
+    ): List<PaintWarehouseItemDto>
+
+    @POST("wood-industry/paint/read-scale")
+    suspend fun readNetworkScale(
+        @Body body: ReadScaleRequest,
+    ): NetworkScaleReadingDto
+
+    @GET("wood-industry/paint/batches")
+    suspend fun paintBatches(
+        @Query("productionOrderId") productionOrderId: String? = null,
+    ): List<PaintBatchDto>
+
+    @POST("wood-industry/paint/batches")
+    suspend fun createPaintBatch(
+        @Body body: CreatePaintBatchRequest,
+    ): PaintBatchDto
 }

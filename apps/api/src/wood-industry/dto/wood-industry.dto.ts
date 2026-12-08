@@ -885,6 +885,70 @@ export class CreatePaintBatchDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @IsOptional()
+  @IsString()
+  requestId?: string;
+
+  @IsOptional()
+  @IsString()
+  warehouseId?: string;
+
+  @IsOptional()
+  @IsString()
+  baseProductId?: string;
+
+  @IsOptional()
+  @IsString()
+  baseLocationId?: string;
+
+  @IsOptional()
+  @IsString()
+  baseLotId?: string;
+
+  @IsOptional()
+  @IsString()
+  hardenerProductId?: string;
+
+  @IsOptional()
+  @IsString()
+  hardenerLocationId?: string;
+
+  @IsOptional()
+  @IsString()
+  hardenerLotId?: string;
+
+  @IsOptional()
+  @IsString()
+  thinnerProductId?: string;
+
+  @IsOptional()
+  @IsString()
+  thinnerLocationId?: string;
+
+  @IsOptional()
+  @IsString()
+  thinnerLotId?: string;
+
+  @IsOptional()
+  @IsNumber()
+  actualBaseGrams?: number;
+
+  @IsOptional()
+  @IsNumber()
+  actualHardenerGrams?: number;
+
+  @IsOptional()
+  @IsNumber()
+  actualThinnerGrams?: number;
+
+  @IsOptional()
+  @IsString()
+  scaleSource?: string;
+
+  @IsOptional()
+  @IsNumber()
+  potLifeMinutes?: number;
 }
 
 // ───────────────────────── ابزارآلات و تیغه‌ها / پرونده (Tool Wear & Dossier) ─────────────────────────

@@ -5587,7 +5587,12 @@ export class WoodIndustryService {
 
     // هزینه رنگ مصرف‌شده
     const paintWeightGrams = order.paintBatches.reduce((sum, b) => sum + (b.actualWeightGrams || 0), 0);
-    const estimatedPaintCost = Math.round((paintWeightGrams / 1000) * 1600000);
+    const estimatedPaintCost = Math.round(
+      order.paintBatches.reduce((sum, b: any) => {
+        if ((b.materialCostRials || 0) > 0) return sum + b.materialCostRials;
+        return sum + ((b.actualWeightGrams || 0) / 1000) * 1600000;
+      }, 0),
+    );
 
     const netMaterialCost = Math.max(0, (estimatedRawSheetsCost + estimatedPvcCost + estimatedGlueCost + estimatedPaintCost) - offcutSavings);
 

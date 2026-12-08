@@ -4871,6 +4871,12 @@ export interface PaintMixingBatchRow {
   hardenerWeightGrams: number;
   thinnerWeightGrams: number;
   actualWeightGrams?: number | null;
+  actualBaseGrams?: number | null;
+  actualHardenerGrams?: number | null;
+  actualThinnerGrams?: number | null;
+  scaleSource?: string | null;
+  potLifeMinutes?: number | null;
+  materialCostRials?: number | null;
   curingMinutes: number;
   operatorName?: string | null;
   status: string;
@@ -4880,7 +4886,9 @@ export interface PaintMixingBatchRow {
 }
 
 export interface CreatePaintBatchDto {
+  requestId?: string;
   productionOrderId: string;
+  warehouseId?: string;
   coatingType: string;
   colorCode: string;
   surfaceAreaSqM: number;
@@ -4889,11 +4897,62 @@ export interface CreatePaintBatchDto {
   hardenerWeightGrams: number;
   thinnerWeightGrams: number;
   actualWeightGrams?: number;
+  actualBaseGrams?: number;
+  actualHardenerGrams?: number;
+  actualThinnerGrams?: number;
+  scaleSource?: string;
+  potLifeMinutes?: number;
   curingMinutes?: number;
+  baseProductId?: string;
+  baseLocationId?: string;
+  baseLotId?: string;
+  hardenerProductId?: string;
+  hardenerLocationId?: string;
+  hardenerLotId?: string;
+  thinnerProductId?: string;
+  thinnerLocationId?: string;
+  thinnerLotId?: string;
   operatorName?: string;
   notes?: string;
 }
 
+export interface PaintWarehouseLocationRow {
+  locationId: string;
+  locationCode: string;
+  locationName: string;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  quantity: number;
+}
+
+export interface PaintWarehouseLotRow {
+  id: string;
+  lotNumber: string;
+  expiryDate?: string | null;
+  quantity: number;
+  unitPrice?: number | null;
+}
+
+export interface PaintWarehouseItemRow {
+  id: string;
+  sku: string;
+  name: string;
+  unit: string;
+  categoryName?: string | null;
+  totalQuantityGrams: number;
+  unitPricePerGram: number;
+  locations: PaintWarehouseLocationRow[];
+  lots: PaintWarehouseLotRow[];
+}
+
+export interface NetworkScaleReadingRow {
+  weightGrams: number;
+  stable: boolean;
+  unit: "g" | "kg";
+  raw: string;
+  source: "NETWORK_TCP" | "NETWORK_HTTP";
+}
 // ───────────────────────── استهلاک ابزارآلات و تیغه‌ها (Workshop Tools) ─────────────────────────
 export interface WorkshopToolRow {
   id: string;

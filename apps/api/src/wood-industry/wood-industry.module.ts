@@ -12,6 +12,7 @@ import { WorkshopSheetDeliveriesService } from './workshop-sheet-deliveries.serv
 import { WorkshopTrackingService } from './workshop-tracking.service';
 import { WorkshopCollaborationService } from './workshop-collaboration.service';
 import { MaintenanceReminderService } from './maintenance-reminder.service';
+import { WorkshopPaintService } from './workshop-paint.service';
 
 @Module({
   imports: [PrismaModule, InventoryOperationModule, RealtimeModule, SmsModule],
@@ -23,9 +24,16 @@ import { MaintenanceReminderService } from './maintenance-reminder.service';
     WorkshopSheetDeliveriesService,
     WorkshopTrackingService,
     WorkshopCollaborationService,
+    WorkshopPaintService,
     SystemLocationsService,
     MaintenanceReminderService,
   ],
-  exports: [WoodIndustryService, WorkshopTrackingService, WorkshopCollaborationService, MaintenanceReminderService],
+  exports: [
+    WoodIndustryService,
+    WorkshopTrackingService,
+    WorkshopCollaborationService,
+    WorkshopPaintService,
+    MaintenanceReminderService,
+  ],
 })
 export class WoodIndustryModule {}

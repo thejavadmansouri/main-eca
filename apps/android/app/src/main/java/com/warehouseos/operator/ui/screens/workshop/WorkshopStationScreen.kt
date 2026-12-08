@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.PersonAdd
@@ -91,6 +92,7 @@ import kotlin.math.roundToInt
 @Composable
 fun WorkshopStationScreen(
     onBack: () -> Unit,
+    onOpenPaintStation: () -> Unit = {},
     viewModel: WorkshopStationViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -189,6 +191,15 @@ fun WorkshopStationScreen(
                                 onClick = viewModel::startScanning,
                                 icon = Icons.Filled.QrCodeScanner,
                             )
+                        }
+                        if (WorkshopCollaborationRepository.normalizeCode(state.selectedStationCode) in listOf("PAINT", "FINISHING")) {
+                            item {
+                                SecondaryButton(
+                                    text = "باز کردن ترازو و ترکیب رنگ",
+                                    onClick = onOpenPaintStation,
+                                    icon = Icons.Filled.FormatPaint,
+                                )
+                            }
                         }
 
                         if (state.orders.isEmpty()) {

@@ -27,6 +27,7 @@ import com.warehouseos.operator.ui.screens.transfer.TransferScreen
 import com.warehouseos.operator.ui.screens.worktasks.WorkTasksScreen
 import com.warehouseos.operator.ui.screens.startup.StartupScreen
 import com.warehouseos.operator.ui.screens.machines.MachinesScreen
+import com.warehouseos.operator.ui.screens.paint.PaintStationScreen
 import com.warehouseos.operator.ui.screens.tools.ToolsScreen
 import com.warehouseos.operator.ui.screens.voice.VoiceEntryScreen
 import com.warehouseos.operator.ui.screens.workshop.WorkshopStationScreen
@@ -116,6 +117,7 @@ fun OperatorNavGraph(
                 onTools = { navController.navigate(Routes.TOOLS) },
                 onMachines = { navController.navigate(Routes.MACHINES) },
                 onWorkshopStation = { navController.navigate(Routes.WORKSHOP_STATION) },
+                onPaintStation = { navController.navigate(Routes.PAINT_STATION) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
                 onLogout = {
                     navController.navigate(Routes.LOGIN) {
@@ -161,6 +163,14 @@ fun OperatorNavGraph(
         // ایستگاه تولید کارگاه و مشارکت همکار (رنگ، روکش، برش، مونتاژ و…)
         composable(Routes.WORKSHOP_STATION) {
             WorkshopStationScreen(
+                onBack = { navController.popBackStack() },
+                onOpenPaintStation = { navController.navigate(Routes.PAINT_STATION) },
+            )
+        }
+
+        // ایستگاه رنگ، ترازوی دیجیتال شبکه و انبار رنگ
+        composable(Routes.PAINT_STATION) {
+            PaintStationScreen(
                 onBack = { navController.popBackStack() },
             )
         }

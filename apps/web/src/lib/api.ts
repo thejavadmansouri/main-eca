@@ -4949,6 +4949,38 @@ export function createPaintBatch(body: T.CreatePaintBatchDto): Promise<T.PaintMi
   });
 }
 
+export function getPaintWarehouseInventory(warehouseId?: string, q?: string): Promise<T.PaintWarehouseItemRow[]> {
+  const sp = new URLSearchParams();
+  if (warehouseId) sp.set('warehouseId', warehouseId);
+  if (q) sp.set('q', q);
+  const qs = sp.toString() ? `?${sp.toString()}` : '';
+  return apiFetch<T.PaintWarehouseItemRow[]>(`/wood-industry/paint/inventory${qs}`);
+}
+
+export function readWorkshopNetworkScale(endpoint: string): Promise<T.NetworkScaleReadingRow> {
+  return apiFetch<T.NetworkScaleReadingRow>('/wood-industry/paint/read-scale', {
+    method: 'POST',
+    body: { endpoint, timeoutMs: 2500 },
+  });
+}
+
+export function printWorkshopLabelDirect(body: {
+  kind: 'PART_PIECE' | 'PAINT_BATCH' | 'OFFCUT' | 'VENEER_ROLL' | 'CUSTOM' | 'TEST';
+  paintBatchId?: string;
+  veneerRollId?: string;
+  offcutId?: string;
+  partId?: string;
+  pieceIndex?: number;
+  copies?: number;
+  printerHost?: string | null;
+  printerPort?: number | null;
+}): Promise<{ printed: boolean; target?: string; label: { barcode: string; title: string } }> {
+  return apiFetch('/labels/workshop/print-direct', {
+    method: 'POST',
+    body,
+  });
+}
+
 // ───────────────────────── ابزارآلات و تیغه‌ها (Workshop Tools) ─────────────────────────
 export function getWorkshopTools(): Promise<T.WorkshopToolRow[]> {
   return apiFetch<T.WorkshopToolRow[]>('/wood-industry/tools');
