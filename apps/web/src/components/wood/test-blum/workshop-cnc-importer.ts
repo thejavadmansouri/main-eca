@@ -1,0 +1,1501 @@
+/**
+ * موتور یکپارچه ورود فایل‌های کارگاهی واقعی کاردو از پوشه مشتریان (ArtCAM / AutoCAD / CNC)
+ * پشتیبانی کامل از:
+ *  - کدهای G-Code کارگاهی (.GC / .NC / .TAP / .MMG): بازسازی شکل واقعی قطعات، کلاسترینگ درب‌ها، بازیابی مارجین بیرونی و تشخیص ابزار T1..T20
+ *  - فایل‌های باینری ArtCAM (.TPL / .ART / .TDB): استخراج خودکار نام تیغ‌ها (T-V، TBN، TT، Endmill) و کد طرح (مثل DC 2061)
+ *  - فایل‌های DXF لایه‌بندی نشده AutoCAD / ArtCAM: درخت حصر سلسله‌مراتبی برای جدا کردن کادر بیرونی قطعه از شیارهای داخلی
+ *  - تولید خودکار مسیر ایستگاه‌های کارگاه (SAW -> CNC -> SANDING -> GLUE -> VACUUM / PAINT -> QC_PACK)
+ */
+
+import { snapshotFromImportedPart } from "@/lib/design-library/imported";
+import type { CrossSectionSpec, GeomPrimitive } from "@/lib/design-library/types";
+import { parseBlumDxf, parseDxfGroupCodes } from "./dxf-importer";
+import type { RawPartItem } from "./edge-deduction";
+import { generateDefaultWorkflow, type WorkflowStep } from "./workflow-generator";
+
+export type WorkshopFinishMode = "VACUUM_MEMBRANE" | "POLYURETHANE_PAINT" | "WOOD_VENEER";
+
+export type RouterBitFamily = "V_BIT" | "BALL_NOSE" | "PROFILE_TT" | "END_MILL" | "CUSTOM";
+
+export interface DetectedRouterBit {
+  code: string;
+  family: RouterBitFamily;
+  familyFa: string;
+  diameterMm?: number;
+  angleDeg?: number;
+  heightMm?: number;
+  toolSlot?: number | null;
+  strategyName?: string;
+  maxDepthMm?: number;
+  sourceFile: string;
+  descriptionFa: string;
+}
+
+export interface WorkshopProductionStageNode {
+  stationCode: string;
+  titleFa: string;
+  reason: string;
+}
+
+export interface WorkshopFileSemanticInfo {
+  baseName: string;
+  declaredQuantity: number | null;
+  dimensionPairs: Array<{ lengthMm: number; widthMm: number }>;
+  roleFa: string;
+  isDoor: boolean;
+  hasGlassCutout: boolean;
+  hasCurvedTemplate: boolean;
+  hasMiter45: boolean;
+  isGrooved: boolean;
+  isFlutedLouver: boolean;
+  isRevisionOrTest: boolean;
+  finishHint: WorkshopFinishMode;
+}
+
+export interface GCodeToolpathCluster {
+  index: number;
+  widthMm: number;
+  heightMm: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  toolSlots: number[];
+  toolDetails?: Record<number, { maxDepthMm: number; hasMiterCorner3D: boolean; isRasterPocket: boolean }>;
+  maxDepthMm: number;
+  primitives: GeomPrimitive[];
+}
+
+export interface ImportedWorkshopPart extends RawPartItem {
+  sourceFiles: string[];
+  roleFa: string;
+  toolSlots: number[];
+  matchedBits: string[];
+  maxCutDepthMm: number;
+  isRevisionOrTest: boolean;
+  productionRoute: WorkshopProductionStageNode[];
+  customWorkflowSteps: WorkflowStep[];
+}
+
+export interface WorkshopCustomerImportResult {
+  projectName: string;
+  designModelCode?: string | null;
+  finishMode: WorkshopFinishMode;
+  detectedBits: DetectedRouterBit[];
+  parts: ImportedWorkshopPart[];
+  testOrRevisionPartsCount: number;
+  totalPartsCount: number;
+  warnings: string[];
+  sheetFilesSummary: Array<{
+    fileName: string;
+    sheetWidthMm?: number;
+    sheetHeightMm?: number;
+    islandsCount: number;
+    toolSlots: number[];
+    maxDepthMm: number;
+    isRevisionOrTest: boolean;
+  }>;
+}
+
+export interface RawUploadFileInput {
+  name: string;
+  path?: string;
+  text?: string;
+  bytes?: Uint8Array;
+}
+
+/**
+ * استخراج کاتالوگ تیغ‌ها از کد استاندارد کارگاهی (مطابق `تیغ.pdf` و `tools.tdb`):
+ * T-V / TV (زاویه‌دار V-Bit)، TBN (بال‌نوز / Ball Nose)، TT (پروفیل تونیک/ناودانی)، TCU / Endmill (کف‌تخت)
+ */
+export function describeRouterBitCode(rawCode: string, strategyName?: string, sourceFile = ""): DetectedRouterBit {
+  const clean = rawCode.replace(/\s+/g, " ").trim();
+  const upper = clean.toUpperCase();
+
+  // T-V 150-60 یا T-V 120-30 یا TV60-20 یا T-V 90-19
+  const tvMatch = upper.match(/T-?V\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?/);
+  if (tvMatch) {
+    const first = Number(tvMatch[1]);
+    const second = tvMatch[2] ? Number(tvMatch[2]) : undefined;
+    // در کدهای T-V 150-60 اول زاویه است و دوم قطر؛ در T-V 254 یا T-V 90-19
+    const angleDeg = first >= 60 && first <= 170 ? first : second;
+    const diameterMm = second !== undefined ? (first >= 60 ? second : first) : first === 254 ? 25.4 : first;
+    return {
+      code: clean,
+      family: "V_BIT",
+      familyFa: "تیغ V-Bit (ابزار فارسی‌تیز سه‌بعدی)",
+      diameterMm,
+      angleDeg,
+      strategyName,
+      sourceFile,
+      descriptionFa: `تیغ V زاویه ${angleDeg ?? "—"}° با قطر ${diameterMm ?? "—"}mm (گوشه‌تیزکن و خط‌انداز قاب)`,
+    };
+  }
+
+  // V-Bit 60 mm 120 degree
+  const vbitMatch = clean.match(/V-Bit\s*(\d+(?:\.\d+)?)\s*(?:mm)?\s*(\d+(?:\.\d+)?)\s*deg/i);
+  if (vbitMatch) {
+    const diameterMm = Number(vbitMatch[1]);
+    const angleDeg = Number(vbitMatch[2]);
+    return {
+      code: clean,
+      family: "V_BIT",
+      familyFa: "تیغ V-Bit",
+      diameterMm,
+      angleDeg,
+      strategyName,
+      sourceFile,
+      descriptionFa: `تیغ V قطر ${diameterMm}mm زاویه ${angleDeg}°`,
+    };
+  }
+
+  // TBN 6-5 یا TBN 25.4-16 یا TBN 12.7-9.5
+  const tbnMatch = upper.match(/TBN\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?/);
+  if (tbnMatch) {
+    const diameterMm = Number(tbnMatch[1]);
+    const heightMm = tbnMatch[2] ? Number(tbnMatch[2]) : undefined;
+    return {
+      code: clean,
+      family: "BALL_NOSE",
+      familyFa: "تیغ بال‌نوز / سرگرد (Ball Nose)",
+      diameterMm,
+      heightMm,
+      strategyName,
+      sourceFile,
+      descriptionFa: `تیغ سرگرد قطر ${diameterMm}mm${heightMm ? ` (ارتفاع کارگیر ${heightMm}mm)` : ""} — شیار هلالی و نوار قاب`,
+    };
+  }
+
+  // TT 31.8-15.9 یا TT19-10 (ناودانی / تونیک کلاسیک)
+  const ttMatch = upper.match(/TT\s*0*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?/);
+  if (ttMatch) {
+    const diameterMm = Number(ttMatch[1]);
+    const heightMm = ttMatch[2] ? Number(ttMatch[2]) : undefined;
+    return {
+      code: clean,
+      family: "PROFILE_TT",
+      familyFa: "تیغ پروفیل کلاسیک (تونیک / ناودانی)",
+      diameterMm,
+      heightMm,
+      strategyName,
+      sourceFile,
+      descriptionFa: `تیغ پروفیل قطر ${diameterMm}mm${heightMm ? ` ارتفاع ${heightMm}mm` : ""} — قاب کلاسیک و ابزار پله‌ای`,
+    };
+  }
+
+  // Endmill 10 / End Mill 19 mm / TCU 6-22
+  const emMatch = upper.match(/(?:END\s*MILL?|TCU)\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?/);
+  if (emMatch) {
+    const diameterMm = Number(emMatch[1]);
+    const heightMm = emMatch[2] ? Number(emMatch[2]) : undefined;
+    return {
+      code: clean,
+      family: "END_MILL",
+      familyFa: "تیغ اندمیل / کف‌تخت (End-Mill)",
+      diameterMm,
+      heightMm,
+      strategyName,
+      sourceFile,
+      descriptionFa: `تیغ کف‌تخت قطر ${diameterMm}mm${heightMm ? ` ارتفاع ${heightMm}mm` : ""} — پاکت‌زنی، شیار و برش پیرامونی`,
+    };
+  }
+
+  return {
+    code: clean,
+    family: "CUSTOM",
+    familyFa: "تیغ سفارشی کارگاه",
+    strategyName,
+    sourceFile,
+    descriptionFa: `ابزار ${clean}`,
+  };
+}
+
+/**
+ * استخراج اسامی تیغ‌ها، استراتژی‌های ArtCAM و کد طرح از فایل‌های باینری .TPL، .ART و .TDB
+ */
+export function extractArtcamBinaryMetadata(
+  bytes: Uint8Array,
+  fileName = "toolpath.tpl",
+): { designModelCode: string | null; bits: DetectedRouterBit[]; rawStringsCount: number } {
+  let utf16 = "";
+  try {
+    utf16 = new TextDecoder("utf-16le", { fatal: false }).decode(bytes);
+  } catch {
+    // fallback manual utf-16le decode
+    const parts: string[] = [];
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      parts.push(String.fromCharCode(bytes[i]! | (bytes[i + 1]! << 8)));
+    }
+    utf16 = parts.join("");
+  }
+
+  const sequences = utf16.match(/[\x20-\x7e\u0600-\u06ff]{3,}/g) ?? [];
+  const joined = sequences.join("\n");
+
+  // استخراج کد مدل از نام فایل مثل "2061 toolpath.tpl" یا رشته‌های داخل فایل
+  const modelMatch =
+    fileName.match(/\b(20[3-9]\d)\b/) ??
+    joined.match(/\b(?:DC\s*)?(20[3-9]\d)\b/i);
+  const designModelCode = modelMatch ? `DC ${modelMatch[1]}` : null;
+
+  const bitsByCode = new Map<string, DetectedRouterBit>();
+  let lastStrategy: string | undefined;
+
+  for (let i = 0; i < sequences.length; i++) {
+    const token = sequences[i]!.trim();
+    if (/^(?:engrave|balnose|ballnose|endmill|endmil|test|pakh|shiar)/i.test(token) && token.length < 40) {
+      lastStrategy = token;
+    }
+
+    const matches = [
+      ...(token.match(/\b(?:T-V|TV|TBN|TT|TCU)\s*\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\b/gi) ?? []),
+      ...(token.match(/\bEnd\s*mill?\s*\d+(?:\.\d+)?(?:\s*mm)?\b/gi) ?? []),
+      ...(token.match(/\bV-Bit\s*\d+(?:\.\d+)?\s*(?:mm)?\s*\d+\s*degree\b/gi) ?? []),
+    ];
+
+    for (const rawCode of matches) {
+      const normalizedKey = rawCode.replace(/\s+/g, " ").trim().toUpperCase();
+      if (!bitsByCode.has(normalizedKey)) {
+        bitsByCode.set(
+          normalizedKey,
+          describeRouterBitCode(rawCode, lastStrategy, fileName),
+        );
+      }
+    }
+  }
+
+  return {
+    designModelCode,
+    bits: Array.from(bitsByCode.values()),
+    rawStringsCount: sequences.length,
+  };
+}
+
+/**
+ * استخراج معنای فارسی / فینگیلیش از نام فایل و نام پوشه مشتری
+ */
+export function parseWorkshopFileSemantics(
+  fileName: string,
+  folderPath = "",
+): WorkshopFileSemanticInfo {
+  const baseName = fileName.replace(/\.(gc|nc|tap|mmg|dxf|tpl|art|tdb)$/i, "").trim();
+  const lower = baseName.toLowerCase();
+  const fullLower = `${folderPath} ${baseName}`.toLowerCase();
+
+  const qtyMatch = lower.match(/(\d+)\s*add\b/i);
+  const declaredQuantity = qtyMatch ? Number(qtyMatch[1]) : null;
+
+  const dimensionPairs: Array<{ lengthMm: number; widthMm: number }> = [];
+  // مثلاً 650-447 یا 2370-566 یا 2405---530 یا 787-593--2add---787-677
+  const pairRegex = /(\d{2,4})\s*-{1,4}\s*(\d{2,4})(?!\s*add\b)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = pairRegex.exec(lower)) !== null) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a >= 50 && b >= 50) {
+      dimensionPairs.push({ lengthMm: Math.max(a, b), widthMm: Math.min(a, b) });
+    }
+  }
+
+  const isDoor = /\b(door\d*|darb\d*)\b|درب/i.test(lower);
+  const hasGlassCutout = /shishe|glass|شیشه/i.test(lower);
+  const hasCurvedTemplate = /helal|shablon|هلال|شابلون/i.test(lower);
+  const hasMiter45 = /\bfarsi\b|فارسی/i.test(lower);
+  const isGrooved = /shiar|شیار|jagilasi|جاگیلاسی/i.test(lower);
+  const isFlutedLouver = /rah\s*rah|rahrah|راه‌راه|لوور/i.test(lower);
+  const isRevisionOrTest = /(^|[\s_-])(test\d*|eslah|eslahi|es|kasri)([\s_-]|$)/i.test(lower);
+
+  let roleFa = "قطعه کارگاهی CNC";
+  if (hasGlassCutout) roleFa = "درب شیشه‌خور";
+  else if (isDoor) roleFa = "درب کابینت / کمد CNC";
+  else if (/sotoon|ستون/i.test(lower)) roleFa = "ستون نما";
+  else if (/zircheragh|زیرچراغ/i.test(lower)) roleFa = "زیرچراغ";
+  else if (/pakhor|پاخور/i.test(lower)) roleFa = "تاج / پاخور";
+  else if (/taj|rootaji|تاج/i.test(lower)) roleFa = hasCurvedTemplate ? "تاج هلال / ابزارخور" : "تاج کابینت";
+  else if (/jagilasi/i.test(lower)) roleFa = "جاگیلاسی CNC";
+  else if (isFlutedLouver) roleFa = "نمای راه‌راه / ابزارخور";
+  else if (/hood/i.test(lower)) roleFa = "قطعه کاور هود";
+  else if (hasMiter45) roleFa = "قطعه فارسی‌بر ۴۵ درجه";
+  else if (/safhe|صفحه/i.test(lower)) roleFa = "صفحه کابینت / جزیره";
+  else if (/coffee\s*bar/i.test(lower)) roleFa = "درب کافی‌بار";
+  else if (/nardebani/i.test(lower)) roleFa = "قطعه نردبانی / مشبک";
+  else if (/linear/i.test(lower)) roleFa = "پنل خطی CNC";
+  else if (/boresh|برش/i.test(lower)) roleFa = "قطعه برش";
+  else if (/poshti/i.test(lower)) roleFa = "پشتی یونیت";
+  else if (isGrooved) roleFa = "قطعه شیاردار";
+  else if (hasCurvedTemplate) roleFa = "شابلون / نمای قوس‌دار";
+
+  const finishHint: WorkshopFinishMode =
+    /rukesh|rookesh|choob|روکش چوب/i.test(fullLower) ? "WOOD_VENEER" : "VACUUM_MEMBRANE";
+
+  return {
+    baseName,
+    declaredQuantity,
+    dimensionPairs,
+    roleFa,
+    isDoor,
+    hasGlassCutout,
+    hasCurvedTemplate,
+    hasMiter45,
+    isGrooved,
+    isFlutedLouver,
+    isRevisionOrTest,
+    finishHint,
+  };
+}
+
+interface RawGCodeStroke {
+  toolSlot: number;
+  points: Array<[number, number]>;
+  maxDepthMm: number;
+  isMiterCorner3D: boolean;
+  isZigZagRaster: boolean;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/**
+ * تشخیص خودکار جهت Z برش (برخی پست‌پروسسورهای ArtCAM روی میز معکوس Z+ را عمق برش می‌گیرند و Z-17 حرکت سریع هوا است)
+ */
+function detectGCodeZOrientation(lines: string[]): "ARTCAM_POSITIVE_CUT" | "STANDARD_NEGATIVE_CUT" {
+  let g0PosSum = 0;
+  let g0NegSum = 0;
+  let g1PosCount = 0;
+  let g1NegCount = 0;
+  let motion = 0;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line === "%" || line.startsWith("(") || line.startsWith(";")) continue;
+    const gMatch = line.match(/\bG0*(\d+)\b/i);
+    if (gMatch) motion = Number(gMatch[1]);
+    const zMatch = line.match(/Z([+-]?\d+(?:\.\d+)?)/i);
+    if (!zMatch) continue;
+    const z = Number(zMatch[1]);
+    if (motion === 0) {
+      if (z < -5) g0NegSum += Math.abs(z);
+      else if (z > 5) g0PosSum += z;
+    } else if (motion === 1 || motion === 2 || motion === 3) {
+      if (z > 0.1 && z <= 25) g1PosCount++;
+      if (z < -0.1 && z >= -25) g1NegCount++;
+    }
+  }
+
+  if (g0NegSum > g0PosSum || (g1PosCount > g1NegCount && g0PosSum === 0)) {
+    return "ARTCAM_POSITIVE_CUT";
+  }
+  return "STANDARD_NEGATIVE_CUT";
+}
+
+function isZigZagStroke(points: Array<[number, number]>): boolean {
+  if (points.length < 24) return false;
+  let axisAlternations = 0;
+  for (let i = 2; i < Math.min(points.length, 60); i++) {
+    const dx1 = Math.abs(points[i - 1]![0] - points[i - 2]![0]);
+    const dy1 = Math.abs(points[i - 1]![1] - points[i - 2]![1]);
+    const dx2 = Math.abs(points[i]![0] - points[i - 1]![0]);
+    const dy2 = Math.abs(points[i]![1] - points[i - 1]![1]);
+    if ((dx1 > 50 && dy2 > 2 && dy2 < 40) || (dy1 > 50 && dx2 > 2 && dx2 < 40)) {
+      axisAlternations++;
+    }
+  }
+  return axisAlternations >= 8;
+}
+
+/**
+ * استخراج مسیرهای ابزار از کد G-Code (.GC) و خوشه‌بندی جزیره‌های قطعات روی میز شیت CNC
+ */
+export function parseWorkshopGCodeFile(
+  content: string,
+  fileName: string,
+  folderPath = "",
+): {
+  semantics: WorkshopFileSemanticInfo;
+  toolSlots: number[];
+  maxDepthMm: number;
+  sheetWidthMm: number;
+  sheetHeightMm: number;
+  clusters: GCodeToolpathCluster[];
+} {
+  const semantics = parseWorkshopFileSemantics(fileName, folderPath);
+  const lines = content.split(/\r?\n/);
+  const zMode = detectGCodeZOrientation(lines);
+
+  let motion = 0;
+  let toolSlot = 1;
+  let curX = 0;
+  let curY = 0;
+  let curZ = zMode === "ARTCAM_POSITIVE_CUT" ? -17 : 17;
+  let inCut = false;
+
+  const strokes: RawGCodeStroke[] = [];
+  let activePts: Array<[number, number]> = [];
+  let activeMaxDepth = 0;
+  let activeHasZeroRamp = false;
+  const toolSet = new Set<number>();
+
+  const depthOf = (z: number) =>
+    zMode === "ARTCAM_POSITIVE_CUT" ? z : -z;
+
+  const flushStroke = () => {
+    if (activePts.length >= 2) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [px, py] of activePts) {
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+      }
+      const w = maxX - minX;
+      const h = maxY - minY;
+      if (w >= 5 || h >= 5) {
+        strokes.push({
+          toolSlot,
+          points: activePts,
+          maxDepthMm: Math.round(activeMaxDepth * 100) / 100,
+          isMiterCorner3D: activeHasZeroRamp && activeMaxDepth >= 3,
+          isZigZagRaster: isZigZagStroke(activePts),
+          minX,
+          minY,
+          maxX,
+          maxY,
+        });
+      }
+    }
+    activePts = [];
+    activeMaxDepth = 0;
+    activeHasZeroRamp = false;
+    inCut = false;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line === "%" || line.startsWith("(") || line.startsWith(";")) continue;
+
+    const tMatch = line.match(/^\s*T(\d+)\b/i);
+    if (tMatch) {
+      flushStroke();
+      toolSlot = Number(tMatch[1]);
+      toolSet.add(toolSlot);
+      continue;
+    }
+    if (/\bM30\b|\bM2\b|\bM02\b/i.test(line)) {
+      flushStroke();
+      continue;
+    }
+
+    const gMatch = line.match(/\bG0*(\d+)\b/i);
+    if (gMatch) motion = Number(gMatch[1]);
+
+    const xMatch = line.match(/X([+-]?\d+(?:\.\d+)?)/i);
+    const yMatch = line.match(/Y([+-]?\d+(?:\.\d+)?)/i);
+    const zMatch = line.match(/Z([+-]?\d+(?:\.\d+)?)/i);
+
+    const nextX = xMatch ? Number(xMatch[1]) : curX;
+    const nextY = yMatch ? Number(yMatch[1]) : curY;
+    const nextZ = zMatch ? Number(zMatch[1]) : curZ;
+    const nextDepth = depthOf(nextZ);
+
+    if (motion === 0) {
+      // حرکت سریع هوایی
+      if (nextDepth < -0.5) {
+        flushStroke();
+      }
+      curX = nextX;
+      curY = nextY;
+      curZ = nextZ;
+      continue;
+    }
+
+    // حرکت برش G1 / G2 / G3
+    if (nextDepth >= -0.05) {
+      if (!inCut) {
+        inCut = true;
+        activePts = [[curX, curY]];
+      }
+      if (Math.abs(nextDepth) <= 0.05 && zMatch) {
+        activeHasZeroRamp = true;
+      }
+      if (nextDepth > activeMaxDepth) {
+        activeMaxDepth = nextDepth;
+      }
+      if (xMatch || yMatch) {
+        const last = activePts[activePts.length - 1]!;
+        if (Math.abs(last[0] - nextX) > 0.01 || Math.abs(last[1] - nextY) > 0.01) {
+          activePts.push([nextX, nextY]);
+        }
+      }
+    } else if (inCut) {
+      flushStroke();
+    }
+
+    curX = nextX;
+    curY = nextY;
+    curZ = nextZ;
+  }
+  flushStroke();
+
+  if (toolSet.size === 0 && strokes.length > 0) {
+    strokes.forEach((s) => toolSet.add(s.toolSlot));
+  }
+
+  // خوشه‌بندی (Clustering) استروک‌های هم‌پوشان یا هم‌مرکز به جزیره‌های قطعات فیزیکی
+  const rawClusters: Array<{
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    strokes: RawGCodeStroke[];
+  }> = [];
+
+  const boxesOverlapOrContain = (
+    a: { minX: number; minY: number; maxX: number; maxY: number },
+    b: { minX: number; minY: number; maxX: number; maxY: number },
+    tol = 8,
+  ) =>
+    a.minX - tol <= b.maxX &&
+    a.maxX + tol >= b.minX &&
+    a.minY - tol <= b.maxY &&
+    a.maxY + tol >= b.minY;
+
+  for (const stroke of strokes) {
+    const matchingIndices: number[] = [];
+    for (let idx = 0; idx < rawClusters.length; idx++) {
+      if (boxesOverlapOrContain(rawClusters[idx]!, stroke)) {
+        matchingIndices.push(idx);
+      }
+    }
+
+    if (matchingIndices.length === 0) {
+      rawClusters.push({
+        minX: stroke.minX,
+        minY: stroke.minY,
+        maxX: stroke.maxX,
+        maxY: stroke.maxY,
+        strokes: [stroke],
+      });
+    } else {
+      const targetIdx = matchingIndices[0]!;
+      const target = rawClusters[targetIdx]!;
+      target.strokes.push(stroke);
+      target.minX = Math.min(target.minX, stroke.minX);
+      target.minY = Math.min(target.minY, stroke.minY);
+      target.maxX = Math.max(target.maxX, stroke.maxX);
+      target.maxY = Math.max(target.maxY, stroke.maxY);
+
+      for (let k = matchingIndices.length - 1; k >= 1; k--) {
+        const mergeIdx = matchingIndices[k]!;
+        const other = rawClusters[mergeIdx]!;
+        target.strokes.push(...other.strokes);
+        target.minX = Math.min(target.minX, other.minX);
+        target.minY = Math.min(target.minY, other.minY);
+        target.maxX = Math.max(target.maxX, other.maxX);
+        target.maxY = Math.max(target.maxY, other.maxY);
+        rawClusters.splice(mergeIdx, 1);
+      }
+    }
+  }
+
+  const maxDepthMm = strokes.reduce((m, s) => Math.max(m, s.maxDepthMm), 0);
+  const isThroughCutSheet = maxDepthMm >= 14;
+
+  // محاسبه مارجین حاشیه بیرونی بین قاب CNC و لبه برش واقعی قطعه
+  let estimatedMarginMm = isThroughCutSheet ? 0 : 0;
+  if (!isThroughCutSheet && rawClusters.length > 0) {
+    // ۱. اگر در نام فایل درب ابعاد تکی قطعه مثل 650-447 مشخص است، دقیقاً مارجین را از تفاوتش درمی‌آوریم
+    const singleExplicitDim =
+      semantics.dimensionPairs.length === 1 &&
+      !semantics.isDoor &&
+      semantics.dimensionPairs[0]!.lengthMm <= 2600 &&
+      semantics.dimensionPairs[0]!.widthMm <= 1250
+        ? semantics.dimensionPairs[0]!
+        : null;
+
+    if (singleExplicitDim) {
+      const first = rawClusters[0]!;
+      const fw = first.maxX - first.minX;
+      const fh = first.maxY - first.minY;
+      // مطابقت طول و عرض واقعی با باکس استروک
+      const targetW =
+        Math.abs(singleExplicitDim.widthMm - fw) < Math.abs(singleExplicitDim.lengthMm - fw)
+          ? singleExplicitDim.widthMm
+          : singleExplicitDim.lengthMm;
+      const marginGuess = Math.round(((targetW - fw) / 2) * 10) / 10;
+      if (marginGuess >= 5 && marginGuess <= 120) {
+        estimatedMarginMm = marginGuess;
+      }
+    }
+
+    // ۲. در فایل‌های درب چندتایی (مثل door1---14add)، فاصله بین دو قاب مجاور = 2 * حاشیه است و Xmin هم = 1 * حاشیه است
+    if (estimatedMarginMm === 0 && semantics.isDoor) {
+      let minOriginMargin = Infinity;
+      for (const c of rawClusters) {
+        if (c.minX >= 25 && c.minX <= 120) minOriginMargin = Math.min(minOriginMargin, c.minX);
+        if (c.minY >= 25 && c.minY <= 120) minOriginMargin = Math.min(minOriginMargin, c.minY);
+      }
+      if (Number.isFinite(minOriginMargin)) {
+        estimatedMarginMm = Math.round(minOriginMargin);
+      } else {
+        estimatedMarginMm = 65; // استاندارد قاب ۶۵ میلی‌متری در درب‌های فریم‌دار کاردو/آرت‌کم
+      }
+    }
+  }
+
+  let sheetMinX = Infinity;
+  let sheetMinY = Infinity;
+  let sheetMaxX = -Infinity;
+  let sheetMaxY = -Infinity;
+
+  const clusters: GCodeToolpathCluster[] = rawClusters.map((c, index) => {
+    const outerMinX = Math.max(0, c.minX - estimatedMarginMm);
+    const outerMinY = Math.max(0, c.minY - estimatedMarginMm);
+    const outerMaxX = c.maxX + estimatedMarginMm;
+    const outerMaxY = c.maxY + estimatedMarginMm;
+
+    const widthMm = Math.max(10, Math.round(outerMaxX - outerMinX));
+    const heightMm = Math.max(10, Math.round(outerMaxY - outerMinY));
+
+    sheetMinX = Math.min(sheetMinX, outerMinX);
+    sheetMinY = Math.min(sheetMinY, outerMinY);
+    sheetMaxX = Math.max(sheetMaxX, outerMaxX);
+    sheetMaxY = Math.max(sheetMaxY, outerMaxY);
+
+    const primitives: GeomPrimitive[] = [
+      {
+        id: `gc-${index + 1}-outline`,
+        kind: "rect",
+        layer: "OUTLINE",
+        role: "cut",
+        x: 0,
+        y: 0,
+        w: widthMm,
+        h: heightMm,
+      },
+    ];
+
+    const cTools = new Set<number>();
+    const toolDetails: Record<number, { maxDepthMm: number; hasMiterCorner3D: boolean; isRasterPocket: boolean }> = {};
+    let cMaxDepth = 0;
+
+    c.strokes.forEach((stroke, sIdx) => {
+      cTools.add(stroke.toolSlot);
+      cMaxDepth = Math.max(cMaxDepth, stroke.maxDepthMm);
+      const prev = toolDetails[stroke.toolSlot] ?? {
+        maxDepthMm: 0,
+        hasMiterCorner3D: false,
+        isRasterPocket: false,
+      };
+      toolDetails[stroke.toolSlot] = {
+        maxDepthMm: Math.max(prev.maxDepthMm, stroke.maxDepthMm),
+        hasMiterCorner3D: prev.hasMiterCorner3D || stroke.isMiterCorner3D,
+        isRasterPocket: prev.isRasterPocket || stroke.isZigZagRaster,
+      };
+
+      if (stroke.isZigZagRaster) {
+        const rx = Math.round((stroke.minX - outerMinX) * 10) / 10;
+        const ry = Math.round((stroke.minY - outerMinY) * 10) / 10;
+        const rw = Math.max(4, Math.round((stroke.maxX - stroke.minX) * 10) / 10);
+        const rh = Math.max(4, Math.round((stroke.maxY - stroke.minY) * 10) / 10);
+        primitives.push({
+          id: `gc-${index + 1}-pocket-${sIdx}`,
+          kind: "rect",
+          layer: "POCKET",
+          role: "pocket",
+          x: rx,
+          y: ry,
+          w: rw,
+          h: rh,
+        });
+        // خطوط مورب ظریف نشانگر کف‌تراشی/پاکت
+        primitives.push(
+          {
+            id: `gc-${index + 1}-pocket-d1-${sIdx}`,
+            kind: "line",
+            layer: "DISPLAY",
+            role: "display",
+            x1: rx,
+            y1: ry,
+            x2: rx + rw,
+            y2: ry + rh,
+          },
+          {
+            id: `gc-${index + 1}-pocket-d2-${sIdx}`,
+            kind: "line",
+            layer: "DISPLAY",
+            role: "display",
+            x1: rx + rw,
+            y1: ry,
+            x2: rx,
+            y2: ry + rh,
+          },
+        );
+        return;
+      }
+
+      const layer =
+        stroke.maxDepthMm >= 14
+          ? "OUTLINE"
+          : stroke.isMiterCorner3D || stroke.maxDepthMm >= 3
+            ? "GROOVE"
+            : "INNER";
+
+      const role = layer === "OUTLINE" ? "cut" : "groove";
+      const localPts: Array<[number, number]> = stroke.points.map(([px, py]) => [
+        Math.round((px - outerMinX) * 100) / 100,
+        Math.round((py - outerMinY) * 100) / 100,
+      ]);
+
+      primitives.push({
+        id: `gc-${index + 1}-path-${sIdx}`,
+        kind: "polyline",
+        layer,
+        role,
+        points: localPts,
+        closed:
+          Math.abs(localPts[0]![0] - localPts[localPts.length - 1]![0]) < 1 &&
+          Math.abs(localPts[0]![1] - localPts[localPts.length - 1]![1]) < 1,
+      });
+    });
+
+    return {
+      index: index + 1,
+      widthMm,
+      heightMm,
+      minX: Math.round(outerMinX),
+      minY: Math.round(outerMinY),
+      maxX: Math.round(outerMaxX),
+      maxY: Math.round(outerMaxY),
+      toolSlots: Array.from(cTools).sort((a, b) => a - b),
+      toolDetails,
+      maxDepthMm: cMaxDepth,
+      primitives,
+    };
+  });
+
+  const sheetWidthMm = Number.isFinite(sheetMaxX) ? Math.round(sheetMaxX + estimatedMarginMm) : 0;
+  const sheetHeightMm = Number.isFinite(sheetMaxY) ? Math.round(sheetMaxY + estimatedMarginMm) : 0;
+
+  return {
+    semantics,
+    toolSlots: Array.from(toolSet).sort((a, b) => a - b),
+    maxDepthMm,
+    sheetWidthMm,
+    sheetHeightMm,
+    clusters,
+  };
+}
+
+/**
+ * پارس سلسله‌مراتبی DXF خروجی ArtCAM/AutoCAD بدون لایه‌های استاندارد بلوم
+ * (تشخیص درخت حصر: پلی‌لاین بیرونی = قطعه فیزیکی، پلی‌لاین‌های محصور داخلی = قاب و شیار CNC)
+ */
+export function parseArtcamHierarchicalDxf(
+  content: string,
+  fileName: string,
+): { isBlumStandard: boolean; parts: ImportedWorkshopPart[]; warnings: string[] } {
+  // اگر فایل با فرمت استاندارد تست بلوم (OUTLINE / CUT_OUTER / DRILL_HINGE) ساخته شده باشد به پارسر اصلی می‌سپاریم
+  const upper = content.toUpperCase();
+  if (
+    upper.includes("KARDO / BLUM") ||
+    upper.includes("DRILL_HINGE") ||
+    upper.includes("CUT_OUTER") ||
+    /\r?\n8\r?\nOUTLINE\r?\n/.test(upper)
+  ) {
+    return { isBlumStandard: true, parts: [], warnings: [] };
+  }
+
+  const groups = parseDxfGroupCodes(content);
+  const polylines: Array<{
+    points: Array<[number, number]>;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    w: number;
+    h: number;
+  }> = [];
+
+  let inEntities = false;
+  let currentEntity: string | null = null;
+  let tempPoints: Array<[number, number]> = [];
+  let tempX: number | null = null;
+
+  const flushPoly = () => {
+    if ((currentEntity === "LWPOLYLINE" || currentEntity === "POLYLINE") && tempPoints.length >= 3) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [x, y] of tempPoints) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+      const w = Math.round(maxX - minX);
+      const h = Math.round(maxY - minY);
+      if (w >= 40 && h >= 40 && Math.max(w, h) <= 3100) {
+        polylines.push({ points: [...tempPoints], minX, minY, maxX, maxY, w, h });
+      }
+    }
+    tempPoints = [];
+    tempX = null;
+  };
+
+  for (let i = 0; i < groups.length; i++) {
+    const { code, value } = groups[i]!;
+    if (code === 0 && value === "SECTION") {
+      if (groups[i + 1]?.code === 2 && groups[i + 1]?.value === "ENTITIES") {
+        inEntities = true;
+      }
+      continue;
+    }
+    if (code === 0 && value === "ENDSEC") {
+      flushPoly();
+      inEntities = false;
+      continue;
+    }
+    if (!inEntities) continue;
+    if (code === 0) {
+      flushPoly();
+      currentEntity = value;
+      continue;
+    }
+    if (currentEntity === "LWPOLYLINE" || currentEntity === "POLYLINE") {
+      if (code === 10) tempX = Number(value);
+      if (code === 20 && tempX != null && Number.isFinite(tempX)) {
+        const y = Number(value);
+        if (Number.isFinite(y)) {
+          tempPoints.push([tempX, y]);
+          tempX = null;
+        }
+      }
+    }
+  }
+  flushPoly();
+
+  // ریشه‌ها: پلی‌لاین‌هایی که داخل هیچ پلی‌لاین کوچکتر از شیت نیستند (احتمال زیاد کادر قطعه یا فریم بیرونی قاب هستند)
+  const parentOf = new Array<number>(polylines.length).fill(-1);
+  for (let i = 0; i < polylines.length; i++) {
+    const child = polylines[i]!;
+    let bestParent = -1;
+    let bestArea = Infinity;
+    for (let j = 0; j < polylines.length; j++) {
+      if (i === j) continue;
+      const cand = polylines[j]!;
+      const area = cand.w * cand.h;
+      if (
+        area > child.w * child.h &&
+        cand.minX <= child.minX + 2 &&
+        cand.minY <= child.minY + 2 &&
+        cand.maxX >= child.maxX - 2 &&
+        cand.maxY >= child.maxY - 2 &&
+        area < bestArea
+      ) {
+        bestArea = area;
+        bestParent = j;
+      }
+    }
+    parentOf[i] = bestParent;
+  }
+
+  const rootIndices = parentOf
+    .map((p, idx) => (p === -1 ? idx : -1))
+    .filter((idx) => idx !== -1);
+
+  // گروه‌بندی ریشه‌ها بر اساس ابعاد مشابه
+  const grouped = new Map<
+    string,
+    {
+      w: number;
+      h: number;
+      count: number;
+      primitives: GeomPrimitive[];
+      hasChildren: boolean;
+    }
+  >();
+
+  for (const rIdx of rootIndices) {
+    const root = polylines[rIdx]!;
+    const descendantIndices: number[] = [];
+    const queue = [rIdx];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (let idx = 0; idx < parentOf.length; idx++) {
+        if (parentOf[idx] === curr) {
+          descendantIndices.push(idx);
+          queue.push(idx);
+        }
+      }
+    }
+    const childrenIndices = descendantIndices;
+    const hasChildren = childrenIndices.length > 0;
+
+    // اگر ریشه چند قاب تودرتو دارد، ممکن است کادر بیرونی‌ترین قاب ۶۵mm کوچکتر از درب باشد؛ ما همان ابعاد دقیق کادر DXF را ثبت می‌کنیم
+    const key = `${root.w}x${root.h}x${childrenIndices.length}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.count += 1;
+      continue;
+    }
+
+    const primitives: GeomPrimitive[] = [
+      {
+        id: `dxf-${rIdx}-outline`,
+        kind: "polyline",
+        layer: "OUTLINE",
+        role: "cut",
+        closed: true,
+        points: root.points.map(([px, py]) => [
+          Math.round((px - root.minX) * 10) / 10,
+          Math.round((root.maxY - py) * 10) / 10,
+        ]),
+      },
+    ];
+
+    childrenIndices.forEach((cIdx, idx) => {
+      const ch = polylines[cIdx]!;
+      primitives.push({
+        id: `dxf-${rIdx}-ch-${idx}`,
+        kind: "polyline",
+        layer: idx === 0 ? "GROOVE" : "INNER",
+        role: "groove",
+        closed: true,
+        points: ch.points.map(([px, py]) => [
+          Math.round((px - root.minX) * 10) / 10,
+          Math.round((root.maxY - py) * 10) / 10,
+        ]),
+      });
+    });
+
+    grouped.set(key, {
+      w: root.w,
+      h: root.h,
+      count: 1,
+      primitives,
+      hasChildren,
+    });
+  }
+
+  const parts: ImportedWorkshopPart[] = [];
+  let idx = 1;
+  for (const g of grouped.values()) {
+    const lengthMm = Math.max(g.w, g.h);
+    const widthMm = Math.min(g.w, g.h);
+    const isCnc = g.hasChildren;
+    const isDoor = isCnc && lengthMm >= 350 && widthMm >= 200;
+    const name = `${isDoor ? "درب / نمای طرح‌دار DXF" : "قطعه برش DXF"} (${lengthMm}×${widthMm})`;
+
+    const { route, workflowSteps } = buildProductionRouteForPart({
+      isCnc,
+      isDoor,
+      hasMiter45: false,
+      finishMode: isCnc ? "VACUUM_MEMBRANE" : "POLYURETHANE_PAINT",
+      hasGlassCutout: false,
+    });
+
+    const snapshot = snapshotFromImportedPart({
+      id: `artcam-dxf-${idx}`,
+      name,
+      lengthMm,
+      widthMm,
+      thicknessMm: isDoor ? 18 : 16,
+      material: isCnc ? "MDF خام ابزارخور ۱۸ میل" : "MDF ۱۶ میل",
+      isDoor,
+      isCnc,
+      geometry: g.primitives,
+      geometryWidthMm: g.w,
+      geometryHeightMm: g.h,
+      designSource: "DXF",
+      templateCode: "ARTCAM-DXF",
+      templateLabel: fileName.replace(/\.dxf$/i, ""),
+    });
+
+    parts.push({
+      id: `artcam-dxf-${idx}`,
+      baseId: `artcam-dxf-${idx}`,
+      barcode: `CAD-${idx}`,
+      name,
+      count: g.count,
+      quantity: g.count,
+      length: lengthMm,
+      width: widthMm,
+      height: lengthMm,
+      thickness: isDoor ? 18 : 16,
+      material: isCnc ? "MDF خام ابزارخور ۱۸ میل" : "MDF ۱۶ میل",
+      isDoor,
+      isCnc,
+      grain: "VERTICAL",
+      edges: isDoor ? undefined : { top: true, bottom: true, left: false, right: false },
+      designSnapshot: snapshot,
+      sourceFiles: [fileName],
+      roleFa: isDoor ? "درب / نمای CNC (DXF)" : "قطعه برش (DXF)",
+      toolSlots: [],
+      matchedBits: [],
+      maxCutDepthMm: isCnc ? 5.5 : 0,
+      isRevisionOrTest: false,
+      productionRoute: route,
+      customWorkflowSteps: workflowSteps,
+    });
+    idx++;
+  }
+
+  return {
+    isBlumStandard: false,
+    parts,
+    warnings: parts.length === 0 ? [`هیچ کانتور بسته‌ای در فایل ${fileName} پیدا نشد.`] : [],
+  };
+}
+
+/**
+ * تعیین دقیق مراحل تولید کارگاه کاردو برای هر قطعه واردشده بر اساس CNC، فارسی‌بری، شیشه‌خور و نوع پوشش
+ */
+export function buildProductionRouteForPart(opts: {
+  isCnc: boolean;
+  isDoor: boolean;
+  hasMiter45: boolean;
+  hasGlassCutout: boolean;
+  finishMode: WorkshopFinishMode;
+  matchedBits?: string[];
+  maxDepthMm?: number;
+}): {
+  route: WorkshopProductionStageNode[];
+  workflowSteps: WorkflowStep[];
+  materialName: string;
+  thicknessMm: number;
+} {
+  const thicknessMm = opts.isCnc ? 18 : 16;
+  const materialName =
+    opts.finishMode === "VACUUM_MEMBRANE"
+      ? opts.isCnc
+        ? "ام‌دی‌اف خام ممبران‌پذیر ۱۸ میل"
+        : "ام‌دی‌اف سفید ۱۶ میل"
+      : opts.finishMode === "WOOD_VENEER"
+        ? "ام‌دی‌اف روکش چوب طبیعی ۱۸ میل"
+        : "ام‌دی‌اف خام رنگ‌پذیر ۱۸ میل";
+
+  const route: WorkshopProductionStageNode[] = [
+    {
+      stationCode: "SAW",
+      titleFa: "۱. برش ورق خام (دورکن / پنل‌بر)",
+      reason: "خردکردن شیت خام به ابعاد قواره قطعه قبل از ابزارزنی CNC",
+    },
+  ];
+
+  if (opts.hasMiter45) {
+    route.push({
+      stationCode: "MITER",
+      titleFa: "۲. فارسی‌بر ۴۵ درجه",
+      reason: "برش زاویه‌دار لبه‌ها جهت مونتاژ نما و ستون فارسی",
+    });
+  }
+
+  if (opts.isCnc) {
+    const bitInfo = opts.matchedBits?.length ? ` (تیغ‌ها: ${opts.matchedBits.join("، ")})` : "";
+    const depthInfo = opts.maxDepthMm ? ` تا عمق ${opts.maxDepthMm}mm` : "";
+    route.push({
+      stationCode: "CNC",
+      titleFa: `ماشین‌کاری CNC و ابزارزنی${depthInfo}`,
+      reason: `اجرای فایل G-Code روی صفحه${bitInfo}`,
+    });
+  }
+
+  if (!opts.isCnc && opts.finishMode !== "WOOD_VENEER") {
+    route.push({
+      stationCode: "EDGE",
+      titleFa: "نوار لبه PVC",
+      reason: "نوارکاری لبه‌های برش‌خورده",
+    });
+  }
+
+  if (opts.isCnc || opts.finishMode === "POLYURETHANE_PAINT" || opts.finishMode === "WOOD_VENEER") {
+    route.push({
+      stationCode: "SANDING",
+      titleFa: "سنباده زبر و نرم (زیرکار سطح و شیار)",
+      reason: "پرداخت شیارهای CNC و نرم‌کاری سطح قبل از چسب‌زنی یا رنگ",
+    });
+  }
+
+  if (opts.finishMode === "VACUUM_MEMBRANE" && opts.isCnc) {
+    route.push(
+      {
+        stationCode: "GLUE",
+        titleFa: "پاشش چسب وکیوم",
+        reason: "پاشش چسب وکیوم روی قطعه و داخل ابزارهای سی‌ان‌سی",
+      },
+      {
+        stationCode: "VACUUM",
+        titleFa: "پرس وکیوم و رول ممبران PVC",
+        reason: "روکش‌کشی با رول عریض ممبران PVC تحت حرارت و خلأ + کسر متراژ رول",
+      },
+    );
+  } else if (opts.finishMode === "POLYURETHANE_PAINT" || opts.finishMode === "WOOD_VENEER") {
+    route.push({
+      stationCode: "PAINT",
+      titleFa: "سالن رنگ و پوشش (توزین بچ با ترازو)",
+      reason: "پاشش آستر، سیلر/کیلر یا پلی‌اورتان و کسر گرمی از انبار رنگ",
+    });
+  }
+
+  if (!opts.isDoor) {
+    route.push({
+      stationCode: "ASSM",
+      titleFa: "مونتاژ و یراق‌آلات",
+      reason: "مونتاژ بدنه/تاج/ستون و نصب یراق",
+    });
+  }
+
+  route.push({
+    stationCode: "QC_PACK",
+    titleFa: opts.hasGlassCutout ? "نصب شیشه، کنترل کیفیت و بسته‌بندی" : "کنترل کیفیت و بسته‌بندی نهایی",
+    reason: "بررسی نهایی، لیبل بارکد و ورود به انبار محصول آماده",
+  });
+
+  const dummyRaw: RawPartItem = {
+    name: "part",
+    count: 1,
+    width: 500,
+    height: 700,
+    isDoor: opts.isDoor,
+    isCnc: opts.isCnc,
+    material: materialName,
+    miter: opts.hasMiter45 ? "2" : undefined,
+    edges: opts.isCnc ? undefined : { top: true, bottom: true, left: false, right: false },
+  };
+  const workflowSteps = generateDefaultWorkflow(dummyRaw);
+
+  return { route, workflowSteps, materialName, thicknessMm };
+}
+
+function matchToolSlotToBits(
+  toolSlot: number,
+  maxDepthMm: number,
+  isMiterCorner3D: boolean,
+  isRasterPocket: boolean,
+  projectBits: DetectedRouterBit[],
+): DetectedRouterBit | null {
+  if (projectBits.length === 0) return null;
+  if (isMiterCorner3D) {
+    return projectBits.find((b) => b.family === "V_BIT") ?? null;
+  }
+  if (isRasterPocket) {
+    return projectBits.find((b) => b.family === "END_MILL") ?? null;
+  }
+  if (toolSlot === 5) {
+    return (
+      projectBits.find((b) => b.family === "BALL_NOSE" && (b.diameterMm ?? 0) <= 10) ??
+      projectBits.find((b) => b.family === "BALL_NOSE") ??
+      projectBits.find((b) => b.family === "V_BIT") ??
+      null
+    );
+  }
+  if (toolSlot === 10) {
+    return (
+      projectBits.find((b) => b.family === "BALL_NOSE" && (b.diameterMm ?? 0) > 10) ??
+      projectBits.find((b) => b.family === "BALL_NOSE") ??
+      projectBits.find((b) => b.family === "PROFILE_TT") ??
+      null
+    );
+  }
+  if (maxDepthMm <= 2.5) {
+    return (
+      projectBits.find((b) => b.family === "BALL_NOSE") ??
+      projectBits.find((b) => b.family === "V_BIT") ??
+      null
+    );
+  }
+  return projectBits[0] ?? null;
+}
+
+/**
+ * هماهنگ‌کننده کامل ورود یک پوشه مشتری (فایل‌های .GC، .TPL، .ART، .DXF) به کاردو
+ */
+export function importWorkshopCustomerFiles(
+  files: RawUploadFileInput[],
+  finishOverride?: WorkshopFinishMode,
+): WorkshopCustomerImportResult {
+  const warnings: string[] = [];
+  const binaryBits: DetectedRouterBit[] = [];
+  let designModelCode: string | null = null;
+
+  const firstPath = files.find((f) => f.path)?.path || "";
+  const folderGuess = firstPath.includes("/") || firstPath.includes("\\")
+    ? firstPath.split(/[/\\]/).slice(-2, -1)[0] || ""
+    : "";
+  const projectName =
+    folderGuess ||
+    files
+      .find((f) => /\.(dxf|art)$/i.test(f.name))
+      ?.name.replace(/\.(dxf|art)$/i, "") ||
+    files[0]?.name.replace(/\.[^.]+$/, "") ||
+    "پروژه کارگاهی مشتری";
+
+  // ۱. ابتدا خواندن فایل‌های باینری .TPL، .ART و .TDB برای کشف تیغ‌ها و کد طرح (مثلاً DC 2061)
+  for (const f of files) {
+    if (/\.(tpl|art|tdb)$/i.test(f.name) && f.bytes) {
+      const meta = extractArtcamBinaryMetadata(f.bytes, f.name);
+      if (meta.designModelCode && !designModelCode) {
+        designModelCode = meta.designModelCode;
+      }
+      for (const b of meta.bits) {
+        if (!binaryBits.some((x) => x.code.toUpperCase() === b.code.toUpperCase())) {
+          binaryBits.push(b);
+        }
+      }
+    }
+  }
+
+  // ۲. تشخیص نوع پوشش (اگر کاربر تغییر نداده باشد، از روی نام پوشه حدس می‌زنیم)
+  const inferredFinish: WorkshopFinishMode =
+    finishOverride ??
+    (/rukesh|rookesh/i.test(files.map((f) => f.path || f.name).join(" "))
+      ? "WOOD_VENEER"
+      : "VACUUM_MEMBRANE");
+
+  const gcFiles = files.filter((f) => /\.(gc|nc|tap|mmg)$/i.test(f.name) && typeof f.text === "string");
+  const dxfFiles = files.filter((f) => /\.dxf$/i.test(f.name) && typeof f.text === "string");
+
+  const parts: ImportedWorkshopPart[] = [];
+  const sheetFilesSummary: WorkshopCustomerImportResult["sheetFilesSummary"] = [];
+  let testOrRevisionPartsCount = 0;
+
+  if (gcFiles.length > 0) {
+    let partSeq = 1;
+    const toolSlotToBitLabel = new Map<number, string>();
+
+    for (const f of gcFiles) {
+      const parsed = parseWorkshopGCodeFile(f.text!, f.name, f.path || "");
+      sheetFilesSummary.push({
+        fileName: f.name,
+        sheetWidthMm: parsed.sheetWidthMm,
+        sheetHeightMm: parsed.sheetHeightMm,
+        islandsCount: parsed.clusters.length,
+        toolSlots: parsed.toolSlots,
+        maxDepthMm: parsed.maxDepthMm,
+        isRevisionOrTest: parsed.semantics.isRevisionOrTest,
+      });
+
+      if (parsed.clusters.length === 0) {
+        warnings.push(`فایل ${f.name} مسیر برش قابل استخراج نداشت.`);
+        continue;
+      }
+
+      // گروه‌بندی جزیره‌های هم‌اندازه داخل یک فایل (مثلاً در door1---14add چند سایز تکراری درب داریم)
+      const groupedClusters = new Map<
+        string,
+        {
+          cluster: GCodeToolpathCluster;
+          count: number;
+        }
+      >();
+
+      for (const cl of parsed.clusters) {
+        const key = `${cl.widthMm}x${cl.heightMm}x${cl.toolSlots.join(",")}`;
+        const existing = groupedClusters.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          groupedClusters.set(key, { cluster: cl, count: 1 });
+        }
+      }
+
+      // اگر یک فایل فقط ۱ جزیره دارد اما در نام فایل تعداد قید شده (مثلاً 900-495---5add.GC -> 5 عدد یا تک فایل بدون چندتایی)
+      const shouldApplyDeclaredQty =
+        groupedClusters.size === 1 &&
+        parsed.clusters.length === 1 &&
+        (parsed.semantics.declaredQuantity ?? 1) > 1;
+
+      for (const entry of groupedClusters.values()) {
+        const { cluster } = entry;
+        const count = shouldApplyDeclaredQty ? parsed.semantics.declaredQuantity! : entry.count;
+        const lengthMm = Math.max(cluster.widthMm, cluster.heightMm);
+        const widthMm = Math.min(cluster.widthMm, cluster.heightMm);
+
+        const matchedBits: string[] = [];
+        for (const slot of cluster.toolSlots) {
+          const slotInfo = cluster.toolDetails?.[slot];
+          const matched = matchToolSlotToBits(
+            slot,
+            slotInfo?.maxDepthMm ?? cluster.maxDepthMm,
+            slotInfo?.hasMiterCorner3D ?? (slot === 12),
+            slotInfo?.isRasterPocket ?? cluster.primitives.some((p) => p.layer === "POCKET"),
+            binaryBits,
+          );
+          if (matched) {
+            matchedBits.push(`T${slot}: ${matched.code}`);
+            toolSlotToBitLabel.set(slot, matched.code);
+          } else {
+            matchedBits.push(`T${slot} (عمق ${slotInfo?.maxDepthMm ?? cluster.maxDepthMm}mm)`);
+          }
+        }
+
+        const isCnc = cluster.maxDepthMm > 0 || parsed.semantics.isDoor;
+        const finishMode =
+          parsed.semantics.finishHint === "WOOD_VENEER" && !finishOverride
+            ? "WOOD_VENEER"
+            : inferredFinish;
+
+        const { route, workflowSteps, materialName, thicknessMm } = buildProductionRouteForPart({
+          isCnc,
+          isDoor: parsed.semantics.isDoor,
+          hasMiter45: parsed.semantics.hasMiter45,
+          hasGlassCutout: parsed.semantics.hasGlassCutout,
+          finishMode,
+          matchedBits,
+          maxDepthMm: cluster.maxDepthMm,
+        });
+
+        const crossSections: CrossSectionSpec[] = [];
+        if (isCnc) {
+          crossSections.push({
+            kind: "GROOVE",
+            title: `ابزار CNC (${matchedBits.join(" / ") || `T${cluster.toolSlots.join(",T")}`})`,
+            thicknessMm,
+            widthMm: 10,
+            depthMm: cluster.maxDepthMm || 5.5,
+          });
+        }
+        if (parsed.semantics.hasMiter45) {
+          crossSections.push({
+            kind: "MITER_EDGE",
+            title: "برش فارسی ۴۵ درجه",
+            thicknessMm,
+            miterAngleDeg: 45,
+            measureFrom: "LONG_TIP",
+          });
+        }
+
+        const partName = `${parsed.semantics.roleFa} (${lengthMm}×${widthMm})${parsed.semantics.isRevisionOrTest ? " [تست/اصلاحی]" : ""}`;
+        const snapshot = snapshotFromImportedPart({
+          id: `gc-part-${partSeq}`,
+          name: partName,
+          lengthMm,
+          widthMm,
+          thicknessMm,
+          material: materialName,
+          isDoor: parsed.semantics.isDoor,
+          isCnc,
+          geometry: cluster.primitives,
+          geometryWidthMm: cluster.widthMm,
+          geometryHeightMm: cluster.heightMm,
+          designSource: "DXF",
+          templateCode: designModelCode || "ARTCAM-GC",
+          templateLabel: `${projectName} · ${f.name}`,
+          notes: matchedBits.join(" | "),
+        });
+
+        if (snapshot && crossSections.length > 0) {
+          snapshot.geometry.crossSections = crossSections;
+        }
+
+        if (parsed.semantics.isRevisionOrTest) {
+          testOrRevisionPartsCount += count;
+        }
+
+        parts.push({
+          id: `gc-part-${partSeq}`,
+          baseId: `gc-part-${partSeq}`,
+          barcode: `GC-${partSeq}`,
+          name: partName,
+          count,
+          quantity: count,
+          length: lengthMm,
+          width: widthMm,
+          height: lengthMm,
+          thickness: thicknessMm,
+          material: materialName,
+          isDoor: parsed.semantics.isDoor,
+          isCnc,
+          grain: "VERTICAL",
+          designSnapshot: snapshot,
+          notes: `${f.name} • ${matchedBits.join("، ")} • عمق ${cluster.maxDepthMm}mm`,
+          sourceFiles: [f.name],
+          roleFa: parsed.semantics.roleFa,
+          toolSlots: cluster.toolSlots,
+          matchedBits,
+          maxCutDepthMm: cluster.maxDepthMm,
+          isRevisionOrTest: parsed.semantics.isRevisionOrTest,
+          productionRoute: route,
+          customWorkflowSteps: workflowSteps,
+        });
+        partSeq++;
+      }
+    }
+
+    // اضافه کردن متادیتای شماره ابزار برای تیغ‌های کشف‌شده
+    for (const bit of binaryBits) {
+      for (const [slot, code] of toolSlotToBitLabel.entries()) {
+        if (code === bit.code && bit.toolSlot == null) {
+          bit.toolSlot = slot;
+        }
+      }
+    }
+  } else if (dxfFiles.length > 0) {
+    // اگر فقط DXF آورده شده بود، اول بررسی می‌کنیم بلوم استاندارد است یا ArtCAM سلسله‌مراتبی
+    for (const df of dxfFiles) {
+      const hierarchical = parseArtcamHierarchicalDxf(df.text!, df.name);
+      if (hierarchical.isBlumStandard) {
+        const blum = parseBlumDxf(df.text!, df.name);
+        warnings.push(...blum.warnings);
+        blum.parts.forEach((bp, idx) => {
+          const isCnc = Boolean(bp.isCnc);
+          const isDoor = Boolean(bp.isDoor);
+          const { route, workflowSteps } = buildProductionRouteForPart({
+            isCnc,
+            isDoor,
+            hasMiter45: false,
+            hasGlassCutout: false,
+            finishMode: isCnc ? inferredFinish : "POLYURETHANE_PAINT",
+          });
+          parts.push({
+            ...bp,
+            sourceFiles: [df.name],
+            roleFa: isDoor ? "درب (Blum DXF)" : "قطعه یونیت (Blum DXF)",
+            toolSlots: [],
+            matchedBits: [],
+            maxCutDepthMm: isCnc ? 12 : 0,
+            isRevisionOrTest: false,
+            productionRoute: route,
+            customWorkflowSteps: workflowSteps,
+          });
+          if (idx === 0) {
+            sheetFilesSummary.push({
+              fileName: df.name,
+              islandsCount: blum.parts.length,
+              toolSlots: [],
+              maxDepthMm: 12,
+              isRevisionOrTest: false,
+            });
+          }
+        });
+      } else {
+        parts.push(...hierarchical.parts);
+        warnings.push(...hierarchical.warnings);
+        sheetFilesSummary.push({
+          fileName: df.name,
+          islandsCount: hierarchical.parts.length,
+          toolSlots: [],
+          maxDepthMm: 5.5,
+          isRevisionOrTest: false,
+        });
+      }
+    }
+  }
+
+  return {
+    projectName,
+    designModelCode,
+    finishMode: inferredFinish,
+    detectedBits: binaryBits,
+    parts,
+    testOrRevisionPartsCount,
+    totalPartsCount: parts.reduce((sum, p) => sum + (p.count || 1), 0),
+    warnings,
+    sheetFilesSummary,
+  };
+}
