@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { convertOrderPartsToFreeformParts } from "./cnc-order-parts";
+import { optimizeMultiMaterial } from "./nesting-engine";
 import {
+  buildProductionRouteForPart,
   describeRouterBitCode,
   extractArtcamBinaryMetadata,
   importWorkshopCustomerFiles,
@@ -218,5 +220,102 @@ describe("Workshop CNC Customer Folder Importer (.GC / .TPL / .ART / .DXF)", () 
     expect(res.parts[0]!.width).toBe(500);
     expect(res.parts[0]!.isCnc).toBe(true);
     expect(res.parts[0]!.designSnapshot?.geometry.primitives.length).toBe(3);
+  });
+
+  it("keeps exact customWorkflowSteps and designSnapshot.route.steps in sync for membrane vs polyurethane paint", () => {
+    const membrane = buildProductionRouteForPart({
+      isCnc: true,
+      isDoor: true,
+      hasMiter45: false,
+      hasGlassCutout: false,
+      finishMode: "VACUUM_MEMBRANE",
+      matchedBits: ["T12: T-V 150-60", "T5: TBN 6-5"],
+      maxDepthMm: 5.5,
+    });
+    expect(membrane.workflowSteps.map((s) => s.stationCode)).toEqual([
+      "SAW",
+      "CNC",
+      "SANDING",
+      "GLUE",
+      "VACUUM",
+      "QC_PACK",
+    ]);
+    expect(membrane.designRouteSteps.map((s) => s.stationCode)).toEqual([
+      "SAW",
+      "CNC",
+      "SANDING",
+      "GLUE",
+      "VACUUM",
+      "QC_PACK",
+    ]);
+    expect(membrane.workflowSteps.find((s) => s.stationCode === "CNC")?.note).toContain("T-V 150-60");
+    expect(membrane.designRouteSteps.find((s) => s.stationCode === "CNC")?.qc).toContain("TBN 6-5");
+
+    const paint = buildProductionRouteForPart({
+      isCnc: true,
+      isDoor: true,
+      hasMiter45: false,
+      hasGlassCutout: false,
+      finishMode: "POLYURETHANE_PAINT",
+      matchedBits: ["T12: T-V 150-60"],
+      maxDepthMm: 5.5,
+    });
+    expect(paint.workflowSteps.map((s) => s.stationCode)).toEqual([
+      "SAW",
+      "CNC",
+      "SANDING",
+      "PAINT",
+      "QC_PACK",
+    ]);
+    expect(paint.designRouteSteps.map((s) => s.stationCode)).toEqual([
+      "SAW",
+      "CNC",
+      "SANDING",
+      "PAINT",
+      "QC_PACK",
+    ]);
+  });
+
+  it("matches T11 non-raster toolpaths to Endmill 10 and preserves customWorkflowSteps through optimizeMultiMaterial", () => {
+    const gcT11 = ["T11", rectGCodeMoves(50, 50, 2000, 180, 3), "M30"].join("\n");
+    const tplBytes = new Uint8Array(Buffer.from("T-V 150-60\0TBN 6-5\0Endmill 10\0", "utf16le"));
+
+    const imported = importWorkshopCustomerFiles([
+      { name: "2061 toolpath.tpl", bytes: tplBytes },
+      { name: "2080-250.GC", text: gcT11 },
+    ]);
+
+    expect(imported.parts).toHaveLength(1);
+    const part = imported.parts[0]!;
+    expect(part.matchedBits).toEqual(["T11: Endmill 10"]);
+    expect(part.designSnapshot?.route?.steps.map((s) => s.stationCode)).toEqual([
+      "SAW",
+      "CNC",
+      "SANDING",
+      "GLUE",
+      "VACUUM",
+      "ASSM",
+      "QC_PACK",
+    ]);
+    expect(part.designSnapshot?.route?.steps.find((s) => s.stationCode === "CNC")?.qc).toContain(
+      "Endmill 10",
+    );
+
+    const freeform = convertOrderPartsToFreeformParts(imported.parts);
+    expect(freeform.unsupported).toHaveLength(0);
+
+    const nested = optimizeMultiMaterial(imported.parts, {
+      sheetWidth: 2440,
+      sheetHeight: 1220,
+      trim: 0,
+      kerf: 0,
+      deductPvc: false,
+      rotationMode: "smart",
+    });
+    const placed = nested.groups[0]!.sheets[0]!.parts[0]!;
+    expect(placed.workflow?.map((s) => s.stationCode)).toEqual(
+      part.customWorkflowSteps.map((s) => s.stationCode),
+    );
+    expect(placed.workflow?.find((s) => s.stationCode === "CNC")?.note).toContain("Endmill 10");
   });
 });

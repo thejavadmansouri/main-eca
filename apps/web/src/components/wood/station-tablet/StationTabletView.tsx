@@ -420,8 +420,11 @@ export function StationTabletView({
   const activeGroup = nestingResult.groups[activeMaterialIndex] || nestingResult.groups[0] || null;
 
   const stationPieces = React.useMemo(() => cuttingItems.flatMap((item, index) => {
-    const engineering = generateDefaultWorkflow(convertToRawPart(item, index))
-      .filter(step => step.active && step.stationCode === activeStationCode);
+    const rawPart = convertToRawPart(item, index);
+    const engineering = (rawPart.customWorkflowSteps?.length
+      ? rawPart.customWorkflowSteps
+      : generateDefaultWorkflow(rawPart)
+    ).filter(step => step.active && step.stationCode === activeStationCode);
     const snapshot = item.designSnapshot;
     const steps = (snapshot?.route?.steps ?? []).filter((step: RouteStep) =>
       (aliases[step.stationCode] || step.stationCode) === activeStationCode);

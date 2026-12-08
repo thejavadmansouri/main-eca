@@ -8,10 +8,10 @@
  */
 
 import { snapshotFromImportedPart } from "@/lib/design-library/imported";
-import type { CrossSectionSpec, GeomPrimitive } from "@/lib/design-library/types";
+import type { CrossSectionSpec, GeomPrimitive, RouteKind, RouteStep } from "@/lib/design-library/types";
 import { parseBlumDxf, parseDxfGroupCodes } from "./dxf-importer";
 import type { RawPartItem } from "./edge-deduction";
-import { generateDefaultWorkflow, type WorkflowStep } from "./workflow-generator";
+import type { WorkflowStep } from "./workflow-generator";
 
 export type WorkshopFinishMode = "VACUUM_MEMBRANE" | "POLYURETHANE_PAINT" | "WOOD_VENEER";
 
@@ -1068,7 +1068,7 @@ export function parseArtcamHierarchicalDxf(
     const isDoor = isCnc && lengthMm >= 350 && widthMm >= 200;
     const name = `${isDoor ? "درب / نمای طرح‌دار DXF" : "قطعه برش DXF"} (${lengthMm}×${widthMm})`;
 
-    const { route, workflowSteps } = buildProductionRouteForPart({
+    const { route, workflowSteps, designRouteSteps } = buildProductionRouteForPart({
       isCnc,
       isDoor,
       hasMiter45: false,
@@ -1092,6 +1092,9 @@ export function parseArtcamHierarchicalDxf(
       templateCode: "ARTCAM-DXF",
       templateLabel: fileName.replace(/\.dxf$/i, ""),
     });
+    if (snapshot?.route) {
+      snapshot.route.steps = designRouteSteps;
+    }
 
     parts.push({
       id: `artcam-dxf-${idx}`,
@@ -1132,6 +1135,50 @@ export function parseArtcamHierarchicalDxf(
 /**
  * تعیین دقیق مراحل تولید کارگاه کاردو برای هر قطعه واردشده بر اساس CNC، فارسی‌بری، شیشه‌خور و نوع پوشش
  */
+const STATION_META: Record<string, { workflowId: string; badge: string; kind: RouteKind }> = {
+  SAW: { workflowId: "cut", badge: "۱: برش", kind: "CUT" },
+  MITER: { workflowId: "miter", badge: "۲: ۴۵°", kind: "CNC" },
+  CNC: { workflowId: "cnc", badge: "۲: CNC", kind: "CNC" },
+  EDGE: { workflowId: "pvc", badge: "۲: PVC", kind: "EDGE" },
+  SANDING: { workflowId: "sanding_1", badge: "۳: سنباده", kind: "SAND" },
+  GLUE: { workflowId: "glue", badge: "۵: چسب وکیوم", kind: "FINISH" },
+  VACUUM: { workflowId: "vacuum", badge: "۵: پرس وکیوم", kind: "FINISH" },
+  PAINT: { workflowId: "paint", badge: "۶: رنگ‌آمیزی", kind: "FINISH" },
+  ASSM: { workflowId: "assm", badge: "۷: مونتاژ", kind: "ASSEMBLY" },
+  QC_PACK: { workflowId: "qc", badge: "۸: کنترل کیفیت", kind: "PACK" },
+};
+
+function routeNodeToWorkflowStep(node: WorkshopProductionStageNode): WorkflowStep {
+  const meta = STATION_META[node.stationCode];
+  return {
+    id: meta?.workflowId ?? node.stationCode.toLowerCase(),
+    stationCode: node.stationCode,
+    title: node.titleFa,
+    stationBadge: meta?.badge ?? node.stationCode,
+    active: true,
+    done: false,
+    note: node.reason,
+    reason: node.reason,
+  };
+}
+
+function routeNodeToDesignRouteStep(
+  node: WorkshopProductionStageNode,
+  idx: number,
+  nextCode?: string,
+): RouteStep {
+  const meta = STATION_META[node.stationCode];
+  return {
+    id: `workshop-step-${idx + 1}-${node.stationCode.toLowerCase()}`,
+    kind: meta?.kind ?? "CNC",
+    stationCode: node.stationCode,
+    title: node.titleFa,
+    required: true,
+    qc: node.reason,
+    ...(nextCode ? { next: nextCode } : {}),
+  };
+}
+
 export function buildProductionRouteForPart(opts: {
   isCnc: boolean;
   isDoor: boolean;
@@ -1143,6 +1190,7 @@ export function buildProductionRouteForPart(opts: {
 }): {
   route: WorkshopProductionStageNode[];
   workflowSteps: WorkflowStep[];
+  designRouteSteps: RouteStep[];
   materialName: string;
   thicknessMm: number;
 } {
@@ -1233,20 +1281,12 @@ export function buildProductionRouteForPart(opts: {
     reason: "بررسی نهایی، لیبل بارکد و ورود به انبار محصول آماده",
   });
 
-  const dummyRaw: RawPartItem = {
-    name: "part",
-    count: 1,
-    width: 500,
-    height: 700,
-    isDoor: opts.isDoor,
-    isCnc: opts.isCnc,
-    material: materialName,
-    miter: opts.hasMiter45 ? "2" : undefined,
-    edges: opts.isCnc ? undefined : { top: true, bottom: true, left: false, right: false },
-  };
-  const workflowSteps = generateDefaultWorkflow(dummyRaw);
+  const workflowSteps = route.map((node) => routeNodeToWorkflowStep(node));
+  const designRouteSteps = route.map((node, idx) =>
+    routeNodeToDesignRouteStep(node, idx, route[idx + 1]?.stationCode),
+  );
 
-  return { route, workflowSteps, materialName, thicknessMm };
+  return { route, workflowSteps, designRouteSteps, materialName, thicknessMm };
 }
 
 function matchToolSlotToBits(
@@ -1262,6 +1302,13 @@ function matchToolSlotToBits(
   }
   if (isRasterPocket) {
     return projectBits.find((b) => b.family === "END_MILL") ?? null;
+  }
+  if (toolSlot === 11) {
+    return (
+      projectBits.find((b) => b.family === "END_MILL") ??
+      projectBits[0] ??
+      null
+    );
   }
   if (toolSlot === 5) {
     return (
@@ -1417,7 +1464,7 @@ export function importWorkshopCustomerFiles(
             ? "WOOD_VENEER"
             : inferredFinish;
 
-        const { route, workflowSteps, materialName, thicknessMm } = buildProductionRouteForPart({
+        const { route, workflowSteps, designRouteSteps, materialName, thicknessMm } = buildProductionRouteForPart({
           isCnc,
           isDoor: parsed.semantics.isDoor,
           hasMiter45: parsed.semantics.hasMiter45,
@@ -1468,6 +1515,9 @@ export function importWorkshopCustomerFiles(
 
         if (snapshot && crossSections.length > 0) {
           snapshot.geometry.crossSections = crossSections;
+        }
+        if (snapshot?.route) {
+          snapshot.route.steps = designRouteSteps;
         }
 
         if (parsed.semantics.isRevisionOrTest) {
@@ -1522,15 +1572,24 @@ export function importWorkshopCustomerFiles(
         blum.parts.forEach((bp, idx) => {
           const isCnc = Boolean(bp.isCnc);
           const isDoor = Boolean(bp.isDoor);
-          const { route, workflowSteps } = buildProductionRouteForPart({
+          const { route, workflowSteps, designRouteSteps } = buildProductionRouteForPart({
             isCnc,
             isDoor,
             hasMiter45: false,
             hasGlassCutout: false,
             finishMode: isCnc ? inferredFinish : "POLYURETHANE_PAINT",
           });
+          const syncedSnapshot = bp.designSnapshot
+            ? {
+                ...bp.designSnapshot,
+                ...(bp.designSnapshot.route
+                  ? { route: { ...bp.designSnapshot.route, steps: designRouteSteps } }
+                  : {}),
+              }
+            : bp.designSnapshot;
           parts.push({
             ...bp,
+            designSnapshot: syncedSnapshot,
             sourceFiles: [df.name],
             roleFa: isDoor ? "درب (Blum DXF)" : "قطعه یونیت (Blum DXF)",
             toolSlots: [],

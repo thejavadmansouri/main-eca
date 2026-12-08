@@ -123,7 +123,7 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
     setImportResult((prev) => {
       if (!prev) return prev;
       const updatedParts: ImportedWorkshopPart[] = prev.parts.map((part) => {
-        const { route, workflowSteps, materialName, thicknessMm } = buildProductionRouteForPart({
+        const { route, workflowSteps, designRouteSteps, materialName, thicknessMm } = buildProductionRouteForPart({
           isCnc: Boolean(part.isCnc),
           isDoor: Boolean(part.isDoor),
           hasMiter45: part.productionRoute.some((r) => r.stationCode === "MITER"),
@@ -132,10 +132,24 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
           matchedBits: part.matchedBits,
           maxDepthMm: part.maxCutDepthMm,
         });
+        const nextSnapshot = part.designSnapshot
+          ? {
+              ...part.designSnapshot,
+              material: {
+                ...part.designSnapshot.material,
+                name: materialName,
+                thicknessMm,
+              },
+              ...(part.designSnapshot.route
+                ? { route: { ...part.designSnapshot.route, steps: designRouteSteps } }
+                : {}),
+            }
+          : part.designSnapshot;
         return {
           ...part,
           material: materialName,
           thickness: thicknessMm,
+          designSnapshot: nextSnapshot,
           productionRoute: route,
           customWorkflowSteps: workflowSteps,
         };
