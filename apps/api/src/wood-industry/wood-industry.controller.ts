@@ -316,6 +316,18 @@ export class WoodIndustryController {
     return this.woodService.reconcileOrderShortages(id);
   }
 
+  /** ارسال لیست اقلام یراق‌آلات / متریال BOM سفارش به عنوان کار جمع‌آوری (PICK) در اپ انبار */
+  @Post('orders/:id/hardware-pick-task')
+  createHardwarePickTask(
+    @Param('id') id: string,
+    @Req() req?: { user?: { userId?: string; id?: string } },
+  ) {
+    return this.woodService.createHardwarePickTask(
+      id,
+      req?.user?.userId ?? req?.user?.id,
+    );
+  }
+
   /** محاسبهٔ دوبارهٔ کسری همهٔ سفارش‌های باز — بعد از رسید خرید یا تغییر مصرف. */
   @Post('shortages/reconcile-all')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)

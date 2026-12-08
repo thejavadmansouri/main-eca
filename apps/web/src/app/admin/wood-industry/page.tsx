@@ -78,6 +78,7 @@ import {
   advanceOrderStage,
   checkOrderMaterialsFeasibility,
   reconcileWoodShortages,
+  createHardwarePickTask,
   getInboundReceipts,
   createInboundReceipt,
   verifyInboundReceipt,
@@ -3173,6 +3174,27 @@ export default function WoodIndustryPage() {
               بازگشت
             </Button>
             {canRecordPurchase && feasibilityOrderId && <Button variant="outline" disabled={reconcile.isPending} onClick={() => reconcile.mutate(feasibilityOrderId)}>تطبیق و ثبت کسری سفارش</Button>}
+            {feasibilityOrderId && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={async () => {
+                  try {
+                    const t = await createHardwarePickTask(feasibilityOrderId);
+                    toast({
+                      title: t.idempotent ? "کار جمع‌آوری قبلاً ارسال شده" : "ارسال به انبار یراق‌آلات",
+                      description: "لیست اقلام BOM سفارش در اپ انباردار (کارهای انبار) ظاهر شد.",
+                    });
+                  } catch (err: any) {
+                    toast({ title: "خطا", description: err.message, variant: "destructive" });
+                  }
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <Boxes className="size-3.5" />
+                ارسال لیست جمع‌آوری یراق به اپ انبار
+              </Button>
+            )}
             {feasibilityQ.data?.hasShortage && <div className="flex flex-wrap gap-2">
               {canRecordPurchase && <Button asChild size="sm"><Link href="/admin/purchases">ثبت فاکتور خرید</Link></Button>}
               <Button asChild size="sm" variant="outline"><Link href="/admin/inventory?tab=operations">ورود بار بدون فاکتور</Link></Button>

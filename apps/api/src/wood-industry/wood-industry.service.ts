@@ -7111,4 +7111,91 @@ export class WoodIndustryService {
       message: `سفارش ${order.code} در ایستگاه ${order.currentStage} آغاز به کار کرد.`,
     };
   }
+
+  /** ایجاد یا بازگرداندن کار جمع‌آوری یراق‌آلات و متریال BOM سفارش برای اپ انبار (WorkTask PICK با idempotencyKey) */
+  async createHardwarePickTask(orderId: string, actorUserId?: string) {
+    const idempotencyKey = `wood-hw-pick:${orderId}`;
+    const existing = await this.prisma.workTask.findUnique({
+      where: { idempotencyKey },
+      include: { items: true },
+    });
+    if (existing && existing.status !== 'CANCELLED') {
+      return { ...existing, idempotent: true };
+    }
+
+    const order = await this.prisma.productionOrder.findUnique({
+      where: { id: orderId },
+      include: {
+        bom: {
+          include: {
+            items: {
+              include: {
+                material: {
+                  include: {
+                    inventories: {
+                      where: { quantity: { gt: 0 } },
+                      orderBy: { quantity: 'desc' },
+                      take: 1,
+                      include: { location: { select: { id: true, warehouseId: true } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException('سفارش تولید پیدا نشد.');
+    }
+
+    const bomItems = order.bom?.items ?? [];
+    if (bomItems.length === 0) {
+      throw new BadRequestException('برای فرمول ساخت (BOM) این سفارش قلم یراق‌آلات یا مصرفی ثبت نشده است.');
+    }
+
+    let warehouseId: string | null = order.warehouseId || null;
+    if (!warehouseId) {
+      for (const bi of bomItems) {
+        const locWh = bi.material?.inventories?.[0]?.location?.warehouseId;
+        if (locWh) {
+          warehouseId = locWh;
+          break;
+        }
+      }
+    }
+    if (!warehouseId) {
+      const firstWh = await this.prisma.warehouse.findFirst({
+        where: { isActive: true },
+        select: { id: true },
+      });
+      warehouseId = firstWh?.id ?? null;
+    }
+    if (!warehouseId) {
+      throw new BadRequestException('انبار فعالی برای ثبت کار جمع‌آوری پیدا نشد.');
+    }
+
+    const task = await this.prisma.workTask.create({
+      data: {
+        kind: 'PICK',
+        priority: order.priority >= 2 ? 'URGENT' : 'NORMAL',
+        warehouseId,
+        requestedById: actorUserId ?? null,
+        idempotencyKey,
+        note: `جمع‌آوری یراق‌آلات و متریال سفارش ${order.code}${order.customerName ? ` (${order.customerName})` : ''}`,
+        items: {
+          create: bomItems.map((bi) => ({
+            productId: bi.materialId,
+            locationId: bi.material?.inventories?.[0]?.location?.id ?? null,
+            quantity: Math.max(1, Math.ceil((bi.quantity || 1) * (order.targetQuantity || 1))),
+          })),
+        },
+      },
+      include: { items: true },
+    });
+
+    return { ...task, idempotent: false };
+  }
 }

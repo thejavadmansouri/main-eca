@@ -444,4 +444,61 @@ describe('WoodIndustryService', () => {
     expect((duplicate as any).idempotent).toBe(true);
     expect(printCreate).toHaveBeenCalledTimes(1);
   });
+
+  it('creates an idempotent hardware PICK WorkTask from order BOM items', async () => {
+    const taskCreate = jest.fn().mockResolvedValue({
+      id: 'wt-1',
+      kind: 'PICK',
+      items: [{ id: 'wti-1', productId: 'hw-hinge', quantity: 20 }],
+    });
+    (mockPrisma as any).workTask = {
+      findUnique: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 'wt-1',
+        kind: 'PICK',
+        status: 'PENDING',
+        items: [{ id: 'wti-1', productId: 'hw-hinge', quantity: 20 }],
+      }),
+      create: taskCreate,
+    };
+    mockPrisma.productionOrder.findUnique.mockResolvedValueOnce({
+      id: 'mo-hw-1',
+      code: 'MO-1404-0099',
+      customerName: 'پروژه زعفرانیه',
+      priority: 2,
+      targetQuantity: 2,
+      warehouseId: 'wh-hw',
+      bom: {
+        items: [
+          {
+            materialId: 'hw-hinge',
+            quantity: 10,
+            material: {
+              inventories: [{ location: { id: 'loc-hw-1', warehouseId: 'wh-hw' } }],
+            },
+          },
+        ],
+      },
+    } as any);
+
+    const first = await service.createHardwarePickTask('mo-hw-1', 'u-mgr');
+    expect(first.id).toBe('wt-1');
+    expect(first.idempotent).toBe(false);
+    expect(taskCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          kind: 'PICK',
+          priority: 'URGENT',
+          warehouseId: 'wh-hw',
+          idempotencyKey: 'wood-hw-pick:mo-hw-1',
+          items: {
+            create: [{ productId: 'hw-hinge', locationId: 'loc-hw-1', quantity: 20 }],
+          },
+        }),
+      }),
+    );
+
+    const second = await service.createHardwarePickTask('mo-hw-1', 'u-mgr');
+    expect(second.idempotent).toBe(true);
+    expect(taskCreate).toHaveBeenCalledTimes(1);
+  });
 });
