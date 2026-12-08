@@ -1,10 +1,31 @@
 import { expect, it } from "vitest";
 import { optimizeMultiMaterial } from "./nesting-engine";
 import { getBlumSampleDxfContent, parseBlumDxf } from "./dxf-importer";
+import { generateDefaultWorkflow, type WorkflowStep } from "./workflow-generator";
 
 const options = { sheetWidth: 100, sheetHeight: 100, trim: 0, kerf: 0, deductPvc: false, rotationMode: "lock" } as const;
 const strip = (width: number, thickness = 16) => ({
   name: "strip", width, height: 100, count: 1, materialId: "white_16", thickness,
+});
+
+it("preserves the custom workflow and independent step state for each nested copy", () => {
+  const steps: WorkflowStep[] = [{
+    id: "inspect", stationCode: "QC_PACK", title: "بازبینی شیار", stationBadge: "کنترل",
+    active: true, done: false, note: "با نقشه تطبیق داده شود",
+  }];
+  const result = optimizeMultiMaterial([{ ...strip(40), count: 2, customWorkflowSteps: steps }], options);
+  const copies = result.groups[0].sheets[0].parts;
+  expect(copies.map(piece => piece.workflow)).toEqual([steps, steps]);
+  copies[0].workflow![0].done = true;
+  expect(copies[1].workflow![0].done).toBe(false);
+  expect(steps[0].done).toBe(false);
+});
+
+it("uses the existing default workflow for absent and empty custom steps", () => {
+  const part = strip(40);
+  const result = optimizeMultiMaterial([part, { ...part, customWorkflowSteps: [] }], options);
+  const workflow = generateDefaultWorkflow(part);
+  expect(result.groups[0].sheets[0].parts.map(piece => piece.workflow)).toEqual([workflow, workflow]);
 });
 
 it("reports only the free space after the final placement", () => {

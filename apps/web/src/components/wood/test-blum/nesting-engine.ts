@@ -995,7 +995,9 @@ export function optimizeMultiMaterial(
           pieceIndex,
           count: 1,
           allowRotation: allowRot,
-          workflow: generateDefaultWorkflow(p),
+          workflow: p.customWorkflowSteps?.length
+            ? p.customWorkflowSteps.map(step => ({ ...step }))
+            : generateDefaultWorkflow(p),
         });
       }
     });

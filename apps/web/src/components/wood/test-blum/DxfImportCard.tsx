@@ -79,10 +79,6 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
       }
 
       const res = importWorkshopCustomerFiles(inputs);
-      if (res.warnings.length > 0) {
-        res.warnings.slice(0, 4).forEach((w) => toast.warning(w));
-      }
-
       if (res.parts.length > 0) {
         setImportResult(res);
         setSelectedPartIdx(0);
@@ -90,6 +86,7 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
           `✓ ${toFa(res.totalPartsCount)} قطعه (${toFa(res.parts.length)} ردیف) و ${toFa(res.detectedBits.length)} نوع تیغ شناسایی شد.`,
         );
       } else {
+        res.warnings.slice(0, 4).forEach((warning) => toast.warning(warning));
         toast.error("هیچ قطعه معتبری در فایل‌های انتخاب‌شده یافت نشد.");
       }
     } catch {
@@ -261,6 +258,14 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
         </Card>
       ) : (
         <div className="space-y-4">
+          {importResult.warnings.length > 0 && (
+            <section aria-label="هشدارهای ورود فایل" className="rounded-xl border p-4 text-sm">
+              <h3 className="font-bold">موارد نیازمند بررسی پیش از ورود</h3>
+              <ul className="mt-2 list-inside list-disc space-y-1">
+                {importResult.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+              </ul>
+            </section>
+          )}
           <Card className="p-5 sm:p-6 rounded-3xl border border-border shadow-xs bg-card space-y-4">
             {/* هدر خلاصه فایل‌ها و تیغ‌های کشف‌شده */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-border/70">

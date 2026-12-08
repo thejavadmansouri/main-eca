@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { convertOrderPartsToFreeformParts } from "./cnc-order-parts";
 import {
   describeRouterBitCode,
   extractArtcamBinaryMetadata,
@@ -21,6 +22,74 @@ function rectGCodeMoves(minX: number, minY: number, maxX: number, maxY: number, 
 }
 
 describe("Workshop CNC Customer Folder Importer (.GC / .TPL / .ART / .DXF)", () => {
+  const parallelGrooves = ["T4", rectGCodeMoves(145, 20, 1705, 30, 3),
+    rectGCodeMoves(145, 60, 1705, 70, 3), "M30"].join("\n");
+
+  it("recovers a 1850×100 blank and keeps both actual grooves in sheet coordinates", () => {
+    const result = importWorkshopCustomerFiles([{ name: "1850-100.GC", text: parallelGrooves }]);
+    expect(result.parts).toHaveLength(1);
+    expect(result.parts[0]).toMatchObject({ length: 1850, width: 100, count: 1, toolSlots: [4], maxCutDepthMm: 3 });
+    const geometry = result.parts[0].designSnapshot!.geometry;
+    expect(geometry.primitives).toMatchObject([
+      { kind: "rect", layer: "OUTLINE", role: "cut", w: 1850, h: 100 },
+      { layer: "GROOVE", points: [[145,20],[1705,20],[1705,30],[145,30],[145,20]] },
+      { layer: "GROOVE", points: [[145,60],[1705,60],[1705,70],[145,70],[145,60]] },
+    ]);
+    expect(result.warnings.join(" ")).toContain("ابعاد، تعداد و جای شیارها را تأیید کنید");
+  });
+
+  it("takes the strip count from 2add even with several grooves", () => {
+    const result = importWorkshopCustomerFiles([{ name: "2780-150----2add.GC", text: parallelGrooves }]);
+    expect(result.parts).toHaveLength(1);
+    expect(result.parts[0]).toMatchObject({ length: 2780, width: 150, count: 2, quantity: 2 });
+  });
+
+  it("recognizes a repeated groove on the next blank without inferring another copy", () => {
+    const text = ["T4", rectGCodeMoves(145, 20, 1705, 30, 3),
+      rectGCodeMoves(145, 120, 1705, 130, 3), "M30"].join("\n");
+    const result = importWorkshopCustomerFiles([{ name: "1850-100.GC", text }]);
+    expect(result.parts[0].count).toBe(1);
+    expect(result.parts[0].designSnapshot!.geometry.primitives).toHaveLength(2);
+    expect(result.sheetFilesSummary[0]).toMatchObject({ islandsCount: 2, repeatedGrooveCount: 1, unplacedGrooves: [] });
+  });
+
+  it("keeps normal clustering if even one island measures 60 mm across", () => {
+    const text = ["T4", rectGCodeMoves(0, 0, 400, 10, 3), rectGCodeMoves(0, 200, 400, 260, 3)].join("\n");
+    const result = importWorkshopCustomerFiles([{ name: "1850-100.GC", text }]);
+    expect(result.parts).toHaveLength(2);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("keeps each named blank and translates its paths without stretching them", () => {
+    const text = ["T4", rectGCodeMoves(145, 35, 1305, 45, 3), rectGCodeMoves(1595, 35, 2017, 45, 3),
+      rectGCodeMoves(3000, 500, 3010, 501, 3), "M30"].join("\n");
+    const result = importWorkshopCustomerFiles([{ name: "1450-150----712--150.GC", text }]);
+    expect(result.parts.map(p => [p.length, p.width, p.count])).toEqual([[1450,150,1],[712,150,1]]);
+    expect(result.parts[1].designSnapshot!.geometry.primitives[1]).toMatchObject({
+      layer: "GROOVE", points: [[145,35],[567,35],[567,45],[145,45],[145,35]],
+    });
+    expect(result.sheetFilesSummary[0].unplacedGrooves).toHaveLength(1);
+  });
+
+  it("sends imported G-code blanks with grooves and through-cuts directly to freeform nesting", () => {
+    const imported = importWorkshopCustomerFiles([
+      { name: "1850-100.GC", text: parallelGrooves },
+      { name: "cut.GC", text: rectGCodeMoves(0, 0, 420, 650, 16) },
+    ]);
+    const converted = convertOrderPartsToFreeformParts(imported.parts);
+    expect(converted.unsupported).toHaveLength(0);
+    expect(converted.parts.map(p => [p.kind, p.widthMm, p.heightMm, p.geometryProvenance]))
+      .toEqual([["rect",1850,100,"order-design"],["rect",420,650,"order-design"]]);
+  });
+
+  it("keeps ambiguous paths in sheet coordinates when equally likely blank layouts disagree", () => {
+    const text = ["T4", rectGCodeMoves(320, 20, 430, 30, 3), rectGCodeMoves(20, 120, 130, 130, 3)].join("\n");
+    const result = importWorkshopCustomerFiles([{ name: "300-100----200-100.GC", text }]);
+    expect(result.parts.map(p => p.designSnapshot!.geometry.primitives.length)).toEqual([1, 1]);
+    expect(result.sheetFilesSummary[0].unplacedGrooves).toHaveLength(2);
+    expect(result.warnings.join(" ")).toContain("مختصات اصلی میز");
+  });
+
   it("recognizes workshop router bit codes from تیغ.pdf and tools.tdb", () => {
     const vbit = describeRouterBitCode("T-V 150-60");
     expect(vbit.family).toBe("V_BIT");

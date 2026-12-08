@@ -7,6 +7,7 @@
  */
 
 import type { DesignPartSnapshot } from "@/lib/design-library/types";
+import type { WorkflowStep } from "./workflow-generator";
 
 export interface PartEdgeConfig {
   top?: boolean;
@@ -16,6 +17,7 @@ export interface PartEdgeConfig {
 }
 
 export interface RawPartItem {
+  customWorkflowSteps?: WorkflowStep[];
   pieceIndices?: number[];
   id?: string;
   baseId?: string;

@@ -91,6 +91,9 @@ export interface WorkshopCustomerImportResult {
     sheetWidthMm?: number;
     sheetHeightMm?: number;
     islandsCount: number;
+    repeatedGrooveCount?: number;
+    /** مسیرهای خارج از کادرهای پیشنهادی، در مختصات اصلی میز */
+    unplacedGrooves?: GeomPrimitive[];
     toolSlots: number[];
     maxDepthMm: number;
     isRevisionOrTest: boolean;
@@ -356,6 +359,73 @@ interface RawGCodeStroke {
   maxY: number;
 }
 
+type StrokeCluster = Pick<RawGCodeStroke, "minX" | "minY" | "maxX" | "maxY"> & {
+  strokes: RawGCodeStroke[];
+};
+
+// A repeat must match the measured path (also in reverse), tool and depth after
+// translation by whole blank dimensions. It contributes no extra machining or quantity.
+function isRepeatedStripGroove(stroke: RawGCodeStroke, blank: StrokeCluster): boolean {
+  const width = blank.maxX - blank.minX;
+  const height = blank.maxY - blank.minY;
+  return blank.strokes.some(original => {
+    if (stroke.toolSlot !== original.toolSlot || stroke.maxDepthMm !== original.maxDepthMm ||
+      stroke.points.length !== original.points.length) return false;
+    const dx = Math.round((stroke.minX - original.minX) / width) * width;
+    const dy = Math.round((stroke.minY - original.minY) / height) * height;
+    if (dx === 0 && dy === 0) return false;
+    return [false, true].some(reverse => stroke.points.every(([x, y], i) => {
+      const [ox, oy] = original.points[reverse ? original.points.length - 1 - i : i];
+      return Math.abs(x - dx - ox) < 0.001 && Math.abs(y - dy - oy) < 0.001;
+    }));
+  });
+}
+
+/** Match sheet coordinates to the named blanks without stretching or clipping toolpaths. */
+function locateStripGrooves(
+  strokes: RawGCodeStroke[],
+  dimensions: WorkshopFileSemanticInfo["dimensionPairs"],
+) {
+  // ArtCAM sheets may run lengthwise on either axis. Try the named sizes in file order.
+  const layouts = [false, true].flatMap(rotated => [false, true].map(stackOnY => {
+    let offset = 0;
+    const blanks: StrokeCluster[] = dimensions.map(({ lengthMm, widthMm }) => {
+      const w = rotated ? widthMm : lengthMm;
+      const h = rotated ? lengthMm : widthMm;
+      const x = stackOnY ? 0 : offset;
+      const y = stackOnY ? offset : 0;
+      offset += stackOnY ? h : w;
+      return { minX: x, minY: y, maxX: x + w, maxY: y + h, strokes: [] };
+    });
+    const unplaced: RawGCodeStroke[] = [];
+    for (const stroke of strokes) {
+      const blank = blanks.find(b => b.minX <= stroke.minX && stroke.maxX <= b.maxX &&
+        b.minY <= stroke.minY && stroke.maxY <= b.maxY);
+      if (blank) blank.strokes.push(stroke);
+      else unplaced.push(stroke);
+    }
+    return { blanks, unplaced };
+  }));
+  const best = layouts.reduce((a, b) => a.unplaced.length <= b.unplaced.length ? a : b);
+  // Equally plausible layouts must agree on the part and its local coordinates.
+  const ties = layouts.filter(layout => layout !== best && layout.unplaced.length === best.unplaced.length)
+    .map(layout => layout.blanks.map(b => ({ x: b.minX, y: b.minY, strokes: new Set(b.strokes) })));
+  const ambiguous: RawGCodeStroke[] = [];
+  for (const [index, blank] of best.blanks.entries()) {
+    blank.strokes = blank.strokes.filter(stroke => {
+      const agreed = ties.every(layout => {
+        const other = layout[index];
+        return other.x === blank.minX && other.y === blank.minY && other.strokes.has(stroke);
+      });
+      if (!agreed) ambiguous.push(stroke);
+      return agreed;
+    });
+  }
+  const unplaced = best.unplaced.filter(stroke => !best.blanks.some(b => isRepeatedStripGroove(stroke, b)));
+  const repeatedGrooveCount = best.unplaced.length - unplaced.length;
+  return { blanks: best.blanks, unplaced: unplaced.concat(ambiguous), repeatedGrooveCount };
+}
+
 /**
  * تشخیص خودکار جهت Z برش (برخی پست‌پروسسورهای ArtCAM روی میز معکوس Z+ را عمق برش می‌گیرند و Z-17 حرکت سریع هوا است)
  */
@@ -418,6 +488,9 @@ export function parseWorkshopGCodeFile(
   sheetWidthMm: number;
   sheetHeightMm: number;
   clusters: GCodeToolpathCluster[];
+  stripBlanks?: GCodeToolpathCluster[];
+  repeatedGrooveCount?: number;
+  unplacedGrooves?: GeomPrimitive[];
 } {
   const semantics = parseWorkshopFileSemantics(fileName, folderPath);
   const lines = content.split(/\r?\n/);
@@ -545,13 +618,7 @@ export function parseWorkshopGCodeFile(
   }
 
   // خوشه‌بندی (Clustering) استروک‌های هم‌پوشان یا هم‌مرکز به جزیره‌های قطعات فیزیکی
-  const rawClusters: Array<{
-    minX: number;
-    minY: number;
-    maxX: number;
-    maxY: number;
-    strokes: RawGCodeStroke[];
-  }> = [];
+  const rawClusters: StrokeCluster[] = [];
 
   const boxesOverlapOrContain = (
     a: { minX: number; minY: number; maxX: number; maxY: number },
@@ -603,10 +670,14 @@ export function parseWorkshopGCodeFile(
 
   const maxDepthMm = strokes.reduce((m, s) => Math.max(m, s.maxDepthMm), 0);
   const isThroughCutSheet = maxDepthMm >= 14;
+  const stripLayout = semantics.dimensionPairs.length && rawClusters.length &&
+    rawClusters.every(c => Math.min(c.maxX - c.minX, c.maxY - c.minY) < 60)
+    ? locateStripGrooves(strokes, semantics.dimensionPairs)
+    : undefined;
 
   // محاسبه مارجین حاشیه بیرونی بین قاب CNC و لبه برش واقعی قطعه
-  let estimatedMarginMm = isThroughCutSheet ? 0 : 0;
-  if (!isThroughCutSheet && rawClusters.length > 0) {
+  let estimatedMarginMm = 0;
+  if (!stripLayout && !isThroughCutSheet && rawClusters.length > 0) {
     // ۱. اگر در نام فایل درب ابعاد تکی قطعه مثل 650-447 مشخص است، دقیقاً مارجین را از تفاوتش درمی‌آوریم
     const singleExplicitDim =
       semantics.dimensionPairs.length === 1 &&
@@ -651,11 +722,12 @@ export function parseWorkshopGCodeFile(
   let sheetMaxX = -Infinity;
   let sheetMaxY = -Infinity;
 
-  const clusters: GCodeToolpathCluster[] = rawClusters.map((c, index) => {
-    const outerMinX = Math.max(0, c.minX - estimatedMarginMm);
-    const outerMinY = Math.max(0, c.minY - estimatedMarginMm);
-    const outerMaxX = c.maxX + estimatedMarginMm;
-    const outerMaxY = c.maxY + estimatedMarginMm;
+  function buildCluster(c: StrokeCluster, index: number, isStripBlank = false): GCodeToolpathCluster {
+    const margin = isStripBlank ? 0 : estimatedMarginMm;
+    const outerMinX = Math.max(0, c.minX - margin);
+    const outerMinY = Math.max(0, c.minY - margin);
+    const outerMaxX = c.maxX + margin;
+    const outerMaxY = c.maxY + margin;
 
     const widthMm = Math.max(10, Math.round(outerMaxX - outerMinX));
     const heightMm = Math.max(10, Math.round(outerMaxY - outerMinY));
@@ -696,7 +768,7 @@ export function parseWorkshopGCodeFile(
         isRasterPocket: prev.isRasterPocket || stroke.isZigZagRaster,
       };
 
-      if (stroke.isZigZagRaster) {
+      if (stroke.isZigZagRaster && !isStripBlank) {
         const rx = Math.round((stroke.minX - outerMinX) * 10) / 10;
         const ry = Math.round((stroke.minY - outerMinY) * 10) / 10;
         const rw = Math.max(4, Math.round((stroke.maxX - stroke.minX) * 10) / 10);
@@ -737,14 +809,11 @@ export function parseWorkshopGCodeFile(
         return;
       }
 
-      const layer =
-        stroke.maxDepthMm >= 14
-          ? "OUTLINE"
-          : stroke.isMiterCorner3D || stroke.maxDepthMm >= 3
-            ? "GROOVE"
-            : "INNER";
-
-      const role = layer === "OUTLINE" ? "cut" : "groove";
+      // The rectangular blank is the nesting outline. Through-cuts are machining paths on it.
+      const throughCut = !isStripBlank && stroke.maxDepthMm >= 14;
+      const layer = isStripBlank || (!throughCut && (stroke.isMiterCorner3D || stroke.maxDepthMm >= 3))
+        ? "GROOVE" : "INNER";
+      const role = throughCut ? "cut" : "groove";
       const localPts: Array<[number, number]> = stroke.points.map(([px, py]) => [
         Math.round((px - outerMinX) * 100) / 100,
         Math.round((py - outerMinY) * 100) / 100,
@@ -775,10 +844,15 @@ export function parseWorkshopGCodeFile(
       maxDepthMm: cMaxDepth,
       primitives,
     };
-  });
-
+  }
+  const clusters = rawClusters.map((c, index) => buildCluster(c, index));
   const sheetWidthMm = Number.isFinite(sheetMaxX) ? Math.round(sheetMaxX + estimatedMarginMm) : 0;
   const sheetHeightMm = Number.isFinite(sheetMaxY) ? Math.round(sheetMaxY + estimatedMarginMm) : 0;
+  const stripBlanks = stripLayout?.blanks.map((c, index) => buildCluster(c, index, true));
+  const unplacedGrooves = stripLayout?.unplaced.map((stroke, index): GeomPrimitive => ({
+    id: `unplaced-groove-${index + 1}`, kind: "polyline", layer: "GROOVE", role: "groove",
+    points: stroke.points,
+  }));
 
   return {
     semantics,
@@ -787,6 +861,9 @@ export function parseWorkshopGCodeFile(
     sheetWidthMm,
     sheetHeightMm,
     clusters,
+    stripBlanks,
+    repeatedGrooveCount: stripLayout?.repeatedGrooveCount,
+    unplacedGrooves,
   };
 }
 
@@ -1212,9 +1289,21 @@ function matchToolSlotToBits(
   return projectBits[0] ?? null;
 }
 
-/**
- * هماهنگ‌کننده کامل ورود یک پوشه مشتری (فایل‌های .GC، .TPL، .ART، .DXF) به کاردو
- */
+function groupWorkshopBlanks(parsed: ReturnType<typeof parseWorkshopGCodeFile>) {
+  const declaredCount = parsed.semantics.declaredQuantity ?? 1;
+  if (parsed.stripBlanks) {
+    return parsed.stripBlanks.map(cluster => ({ cluster, count: declaredCount }));
+  }
+  const groups = new Map<string, { cluster: GCodeToolpathCluster; count: number }>();
+  for (const cluster of parsed.clusters) {
+    const key = `${cluster.widthMm}x${cluster.heightMm}x${cluster.toolSlots.join(",")}`;
+    const existing = groups.get(key);
+    if (existing) existing.count++;
+    else groups.set(key, { cluster, count: parsed.clusters.length === 1 ? Math.max(1, declaredCount) : 1 });
+  }
+  return Array.from(groups.values());
+}
+
 export function importWorkshopCustomerFiles(
   files: RawUploadFileInput[],
   finishOverride?: WorkshopFinishMode,
@@ -1275,6 +1364,8 @@ export function importWorkshopCustomerFiles(
         sheetWidthMm: parsed.sheetWidthMm,
         sheetHeightMm: parsed.sheetHeightMm,
         islandsCount: parsed.clusters.length,
+        repeatedGrooveCount: parsed.repeatedGrooveCount,
+        unplacedGrooves: parsed.unplacedGrooves,
         toolSlots: parsed.toolSlots,
         maxDepthMm: parsed.maxDepthMm,
         isRevisionOrTest: parsed.semantics.isRevisionOrTest,
@@ -1285,34 +1376,20 @@ export function importWorkshopCustomerFiles(
         continue;
       }
 
-      // گروه‌بندی جزیره‌های هم‌اندازه داخل یک فایل (مثلاً در door1---14add چند سایز تکراری درب داریم)
-      const groupedClusters = new Map<
-        string,
-        {
-          cluster: GCodeToolpathCluster;
-          count: number;
-        }
-      >();
-
-      for (const cl of parsed.clusters) {
-        const key = `${cl.widthMm}x${cl.heightMm}x${cl.toolSlots.join(",")}`;
-        const existing = groupedClusters.get(key);
-        if (existing) {
-          existing.count += 1;
-        } else {
-          groupedClusters.set(key, { cluster: cl, count: 1 });
-        }
+      if (parsed.stripBlanks) {
+        const sizes = parsed.semantics.dimensionPairs.map(d => `${d.lengthMm}×${d.widthMm}`).join("، ");
+        const qty = parsed.semantics.declaredQuantity;
+        const outside = parsed.unplacedGrooves?.length ?? 0;
+        const quantityNote = qty == null ? "تعداد در نام فایل نیامده و برای هر اندازه ۱ منظور شده است."
+          : `تعداد هر اندازه طبق نام فایل: ${qty}.`;
+        const notes = [`${f.name} — ابعاد از نام فایل: ${sizes} میلی‌متر.`, quantityNote,
+          "ابعاد، تعداد و جای شیارها را تأیید کنید."];
+        if (parsed.repeatedGrooveCount) notes.push(`${parsed.repeatedGrooveCount} مسیر تکراری روی میز شناسایی شد.`);
+        if (outside) notes.push(`محل ${outside} مسیر روی قطعه مشخص نیست؛ مختصات اصلی میز حفظ شده است.`);
+        warnings.push(notes.join(" "));
       }
 
-      // اگر یک فایل فقط ۱ جزیره دارد اما در نام فایل تعداد قید شده (مثلاً 900-495---5add.GC -> 5 عدد یا تک فایل بدون چندتایی)
-      const shouldApplyDeclaredQty =
-        groupedClusters.size === 1 &&
-        parsed.clusters.length === 1 &&
-        (parsed.semantics.declaredQuantity ?? 1) > 1;
-
-      for (const entry of groupedClusters.values()) {
-        const { cluster } = entry;
-        const count = shouldApplyDeclaredQty ? parsed.semantics.declaredQuantity! : entry.count;
+      for (const { cluster, count } of groupWorkshopBlanks(parsed)) {
         const lengthMm = Math.max(cluster.widthMm, cluster.heightMm);
         const widthMm = Math.min(cluster.widthMm, cluster.heightMm);
 
@@ -1334,7 +1411,7 @@ export function importWorkshopCustomerFiles(
           }
         }
 
-        const isCnc = cluster.maxDepthMm > 0 || parsed.semantics.isDoor;
+        const isCnc = Boolean(parsed.stripBlanks) || cluster.maxDepthMm > 0 || parsed.semantics.isDoor;
         const finishMode =
           parsed.semantics.finishHint === "WOOD_VENEER" && !finishOverride
             ? "WOOD_VENEER"
@@ -1351,13 +1428,13 @@ export function importWorkshopCustomerFiles(
         });
 
         const crossSections: CrossSectionSpec[] = [];
-        if (isCnc) {
+        if (isCnc && (!parsed.stripBlanks || cluster.toolSlots.length > 0)) {
           crossSections.push({
             kind: "GROOVE",
             title: `ابزار CNC (${matchedBits.join(" / ") || `T${cluster.toolSlots.join(",T")}`})`,
             thicknessMm,
-            widthMm: 10,
-            depthMm: cluster.maxDepthMm || 5.5,
+            widthMm: parsed.stripBlanks ? undefined : 10,
+            depthMm: parsed.stripBlanks ? cluster.maxDepthMm : cluster.maxDepthMm || 5.5,
           });
         }
         if (parsed.semantics.hasMiter45) {
