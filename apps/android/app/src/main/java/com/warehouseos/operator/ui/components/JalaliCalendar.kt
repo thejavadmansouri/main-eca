@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 data class JalaliDate(
     val year: Int,
@@ -26,7 +27,7 @@ data class JalaliDate(
 
     fun toIsoUtc(): String {
         val g = toLocalDate()
-        return String.format("%04d-%02d-%02dT00:00:00.000Z", g.year, g.monthValue, g.dayOfMonth)
+        return String.format(Locale.US, "%04d-%02d-%02dT00:00:00.000Z", g.year, g.monthValue, g.dayOfMonth)
     }
 
     fun plusDays(days: Long): JalaliDate =

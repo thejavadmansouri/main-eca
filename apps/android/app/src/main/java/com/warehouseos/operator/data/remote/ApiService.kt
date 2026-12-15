@@ -11,6 +11,9 @@ import com.warehouseos.operator.data.remote.dto.CatalogPageDto
 import com.warehouseos.operator.data.remote.dto.CreateBulletinCommentRequestDto
 import com.warehouseos.operator.data.remote.dto.CreateOfficeRequestDto
 import com.warehouseos.operator.data.remote.dto.CreateShiftHandoverRequestDto
+import com.warehouseos.operator.data.remote.dto.DecideAdvanceWorkflowResponseDto
+import com.warehouseos.operator.data.remote.dto.DecideHrWorkflowRequestDto
+import com.warehouseos.operator.data.remote.dto.DecideLeaveWorkflowResponseDto
 import com.warehouseos.operator.data.remote.dto.DecideOfficeRequestDto
 import com.warehouseos.operator.data.remote.dto.DecideOfficeResponseDto
 import com.warehouseos.operator.data.remote.dto.DefectDossierDto
@@ -737,10 +740,22 @@ interface ApiService {
         @Body body: SubmitLeaveWorkflowRequestDto,
     ): SubmitLeaveWorkflowResponseDto
 
+    @POST("hr/leaves/{id}/decide")
+    suspend fun decideLeaveWorkflow(
+        @Path("id") id: String,
+        @Body body: DecideHrWorkflowRequestDto,
+    ): DecideLeaveWorkflowResponseDto
+
     @POST("hr/advances/workflow")
     suspend fun submitAdvanceWithWorkflow(
         @Body body: SubmitAdvanceWorkflowRequestDto,
     ): SubmitAdvanceWorkflowResponseDto
+
+    @POST("hr/advances/{id}/decide")
+    suspend fun decideAdvanceWorkflow(
+        @Path("id") id: String,
+        @Body body: DecideHrWorkflowRequestDto,
+    ): DecideAdvanceWorkflowResponseDto
 
     @POST("hr/advances/{id}/pay")
     suspend fun markAdvancePaid(

@@ -140,14 +140,52 @@ class WorkshopLabelPrinter @Inject constructor(
             }
         }
 
-        /** تبدیل ارقام فارسی/عربی و ممیز اعشار (`٫`، `/`، `,`) برای ورودی‌های عددی. */
-        fun normalizeNumberInput(raw: String): String =
-            normalizeDigits(raw)
+        private val THOUSANDS_COMMA_PATTERN = Regex("""^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$""")
+
+        /**
+         * تبدیل ارقام فارسی/عربی و ممیز اعشار (`٫`، `/`) برای ورودی‌های عددی.
+         *
+         * ویرگول انگلیسی `,` در الگوی سه‌رقمی هزارگان (مثل `5,000` یا `5,000,000`) یا
+         * در حضور همزمان با نقطهٔ اعشار (مثل `1,250.5`) به‌عنوان جداکنندهٔ هزارگان حذف می‌شود
+         * و فقط زمانی که نقش ممیز اعشار اروپایی دارد (مثل `12,5`) به `.` تبدیل می‌گردد (STAB-43).
+         */
+        fun normalizeNumberInput(raw: String): String {
+            val base = normalizeDigits(raw)
                 .trim()
                 .replace("٬", "")
+                .replace("،", "")
+                .replace(" ", "")
+                .replace("_", "")
                 .replace('٫', '.')
                 .replace('/', '.')
-                .replace(',', '.')
+            if (base.isEmpty()) return ""
+            if (!base.contains(',')) return base
+            if (THOUSANDS_COMMA_PATTERN.matches(base)) {
+                return base.replace(",", "")
+            }
+            val commaCount = base.count { it == ',' }
+            return if (commaCount > 1 || base.contains('.')) {
+                base.replace(",", "")
+            } else {
+                base.replace(',', '.')
+            }
+        }
+
+        /**
+         * پارس امن مبالغ مالی صحیح (بدون رقم اعشار) با پشتیبانی از ارقام فارسی/عربی
+         * و جداکننده‌های هزارگان (`5,000,000`، `۵٬۰۰۰٬۰۰۰`، `5 000 000`).
+         */
+        fun parseMoneyAmount(raw: String): Long? {
+            val clean = normalizeDigits(raw)
+                .trim()
+                .replace(",", "")
+                .replace("٬", "")
+                .replace("،", "")
+                .replace(" ", "")
+                .replace("_", "")
+            if (clean.isEmpty()) return null
+            return clean.toLongOrNull()
+        }
 
         fun parseNormalizedDouble(raw: String): Double? =
             normalizeNumberInput(raw).toDoubleOrNull()?.takeIf { it.isFinite() }

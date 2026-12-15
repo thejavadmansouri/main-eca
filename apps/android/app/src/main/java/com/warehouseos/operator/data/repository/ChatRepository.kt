@@ -53,6 +53,10 @@ import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -446,6 +450,9 @@ class ChatRepository @Inject constructor(
     /**
      * دانلود احرازشدهٔ پیوست پیام‌رسان (`/notifications/messages/attachments/<uuid>`) در کش
      * خصوصیِ همین کاربر برای نمایش عکس یا پخش صوت بدون URL عمومی.
+     *
+     * نوشتن ابتدا در فایل موقت هم‌مسیر (`.tmp`) انجام و تنها پس از دریافت کامل، به‌صورت
+     * اتمیک به مسیر نهایی منتقل می‌شود تا قطع شبکه وسط جریان فایل خراب در کش باقی نگذارد (STAB-45).
      */
     suspend fun downloadAttachmentToCache(
         attachmentUrl: String,
@@ -461,15 +468,44 @@ class ChatRepository @Inject constructor(
         }
         return withContext(Dispatchers.IO) {
             safeApiCall {
-                val body = api.downloadChatAttachment(attachmentId)
-                body.byteStream().use { input ->
-                    FileOutputStream(target).use { output -> input.copyTo(output) }
+                target.parentFile?.mkdirs()
+                val tempFile = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
+                try {
+                    api.downloadChatAttachment(attachmentId).use { body ->
+                        val expectedLength = body.contentLength()
+                        val copied = body.byteStream().use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                val n = input.copyTo(output)
+                                output.flush()
+                                n
+                            }
+                        }
+                        if (copied <= 0L || !tempFile.exists() || tempFile.length() <= 0L) {
+                            throw IOException("فایل دریافت‌شده خالی است.")
+                        }
+                        if (expectedLength > 0L && copied != expectedLength) {
+                            throw IOException("دانلود پیوست ناتمام ماند ($copied از $expectedLength بایت).")
+                        }
+                    }
+                    try {
+                        Files.move(
+                            tempFile.toPath(),
+                            target.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.ATOMIC_MOVE,
+                        )
+                    } catch (_: AtomicMoveNotSupportedException) {
+                        Files.move(
+                            tempFile.toPath(),
+                            target.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    }
+                    target
+                } catch (t: Throwable) {
+                    runCatching { tempFile.delete() }
+                    throw t
                 }
-                if (!target.exists() || target.length() <= 0L) {
-                    target.delete()
-                    throw IllegalStateException("فایل دریافت‌شده خالی است.")
-                }
-                target
             }
         }
     }

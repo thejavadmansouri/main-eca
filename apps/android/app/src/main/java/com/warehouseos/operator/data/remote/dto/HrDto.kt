@@ -1,5 +1,7 @@
 package com.warehouseos.operator.data.remote.dto
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -106,6 +108,7 @@ data class SalaryAdvanceDto(
     val approvedBy: HrApproverRefDto? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CreateSalaryAdvanceRequestDto(
     val employeeId: String,
@@ -113,6 +116,7 @@ data class CreateSalaryAdvanceRequestDto(
     val periodYear: Int,
     val periodMonth: Int,
     val reason: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val paymentMethod: String = "CARD",
 )
 

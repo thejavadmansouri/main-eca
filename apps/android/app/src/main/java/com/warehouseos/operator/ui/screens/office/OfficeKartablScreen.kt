@@ -1,5 +1,6 @@
 package com.warehouseos.operator.ui.screens.office
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -47,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.warehouseos.operator.data.remote.dto.OfficePendingApprovalDto
@@ -68,6 +73,7 @@ fun OfficeKartablScreen(
     var newDesc by remember { mutableStateOf("") }
     var newPriority by remember { mutableStateOf("NORMAL") }
     var selectedTemplateId by remember { mutableStateOf<String?>(null) }
+    var formValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     var pendingDecision by remember { mutableStateOf<Pair<OfficePendingApprovalDto, String>?>(null) }
     var decisionComment by remember { mutableStateOf("") }
@@ -181,6 +187,19 @@ fun OfficeKartablScreen(
                                                     style = MaterialTheme.typography.titleSmall,
                                                     fontWeight = FontWeight.Bold,
                                                 )
+                                                val hrSourceLabel = when (item.request.sourceType) {
+                                                    "employee_leave" -> "متصل به مرخصی پرسنلی (همگام‌سازی خودکار)"
+                                                    "salary_advance" -> "متصل به مساعده پرسنلی (تأیید مجزا از پرداخت خزانه)"
+                                                    else -> null
+                                                }
+                                                hrSourceLabel?.let { lbl ->
+                                                    Text(
+                                                        text = lbl,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
                                                 Text(
                                                     text = "مرحله ${faNum(item.stepOrder)}: ${item.stepTitle} • ثبت‌کننده: ${item.request.requester?.fullName ?: "—"}",
                                                     style = MaterialTheme.typography.bodySmall,
@@ -350,22 +369,46 @@ fun OfficeKartablScreen(
     }
 
     if (showCreateDialog) {
+        val selectedTemplate = selectedTemplateId?.let { id ->
+            state.templates.firstOrNull { it.id == id }
+        }
+        val templateFields = selectedTemplate?.fields.orEmpty()
+        val hasMissingRequiredField = templateFields.any { field ->
+            field.required && formValues[field.key].isNullOrBlank()
+        }
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             title = { Text("ثبت درخواست اداری جدید", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (state.templates.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // نمایش کامل تمام قالب‌ها با اسکرول افقی بدون برش `.take(2)` (STAB-44)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             FilterChip(
                                 selected = selectedTemplateId == null,
-                                onClick = { selectedTemplateId = null },
+                                onClick = {
+                                    selectedTemplateId = null
+                                    formValues = emptyMap()
+                                },
                                 label = { Text("عمومی") },
                             )
-                            state.templates.take(2).forEach { tpl ->
+                            state.templates.forEach { tpl ->
                                 FilterChip(
                                     selected = selectedTemplateId == tpl.id,
-                                    onClick = { selectedTemplateId = tpl.id },
+                                    onClick = {
+                                        if (selectedTemplateId != tpl.id) {
+                                            selectedTemplateId = tpl.id
+                                            formValues = emptyMap()
+                                        }
+                                    },
                                     label = { Text(tpl.name) },
                                 )
                             }
@@ -385,6 +428,51 @@ fun OfficeKartablScreen(
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    // فیلدهای پویا از `fieldSchema` قالب انتخاب‌شده (STAB-44)
+                    templateFields.forEach { field ->
+                        val currentVal = formValues[field.key].orEmpty()
+                        val fieldLabel = if (field.required) "${field.label} *" else field.label
+                        if (field.type == "select" && field.options.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = fieldLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    field.options.forEach { option ->
+                                        FilterChip(
+                                            selected = currentVal == option,
+                                            onClick = {
+                                                formValues = formValues + (field.key to option)
+                                            },
+                                            label = { Text(option) },
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = currentVal,
+                                onValueChange = { next ->
+                                    formValues = formValues + (field.key to next)
+                                },
+                                label = { Text(fieldLabel) },
+                                singleLine = field.type != "textarea",
+                                minLines = if (field.type == "textarea") 2 else 1,
+                                keyboardOptions = when (field.type) {
+                                    "number" -> KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                                    else -> KeyboardOptions.Default
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("NORMAL" to "عادی", "HIGH" to "بالا", "URGENT" to "فوری").forEach { (k, lbl) ->
                             FilterChip(
@@ -404,13 +492,15 @@ fun OfficeKartablScreen(
                             title = newTitle,
                             description = newDesc,
                             priority = newPriority,
+                            formData = formValues,
                         ) {
                             newTitle = ""
                             newDesc = ""
+                            formValues = emptyMap()
                             showCreateDialog = false
                         }
                     },
-                    enabled = newTitle.isNotBlank() && !state.isSubmitting,
+                    enabled = newTitle.isNotBlank() && !hasMissingRequiredField && !state.isSubmitting,
                 ) {
                     Text("ثبت درخواست")
                 }

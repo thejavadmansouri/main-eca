@@ -6,6 +6,7 @@ import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.dto.ControlCenterQcItemDto
 import com.warehouseos.operator.data.remote.dto.ControlCenterSummaryDto
 import com.warehouseos.operator.data.remote.dto.EmployeeLeaveDto
+import com.warehouseos.operator.data.remote.dto.MarkAdvancePaidRequestDto
 import com.warehouseos.operator.data.remote.dto.SalaryAdvanceDto
 import com.warehouseos.operator.data.repository.HrRepository
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
@@ -111,17 +112,20 @@ class ControlCenterViewModel @Inject constructor(
     fun decideLeave(leaveId: String, approve: Boolean, managerNotes: String) {
         _uiState.update { it.copy(busyKey = "leave:$leaveId") }
         viewModelScope.launch {
-            val status = if (approve) "APPROVED" else "REJECTED"
-            when (val res = hrRepository.updateLeaveStatus(
+            val action = if (approve) "APPROVE" else "REJECT"
+            val comment = managerNotes.trim().ifBlank {
+                if (!approve) "عدم موافقت مدیریت" else null
+            }
+            when (val res = hrRepository.decideLeaveWorkflow(
                 leaveId = leaveId,
-                status = status,
-                managerNotes = managerNotes.trim().takeIf { it.isNotBlank() },
+                action = action,
+                comment = comment,
             )) {
                 is ApiResult.Success -> {
                     _uiState.update {
                         it.copy(
                             busyKey = null,
-                            successMessage = if (approve) "درخواست مرخصی تایید شد" else "عدم موافقت با مرخصی ثبت شد",
+                            successMessage = if (approve) "درخواست مرخصی تایید و با کارتابل همگام شد" else "عدم موافقت با مرخصی ثبت شد",
                         )
                     }
                     refresh()
@@ -133,22 +137,68 @@ class ControlCenterViewModel @Inject constructor(
         }
     }
 
-    fun decideAdvance(advanceId: String, newStatus: String) {
+    /**
+     * تصمیم‌گیری (موافقت/رد) روی درخواست مساعده از مسیر یکپارچهٔ کارتابل.
+     * پرداخت واقعی خزانه کاملاً تفکیک شده و فقط از طریق [markAdvancePaid] پس از تأیید مجاز است (STAB-37).
+     */
+    fun decideAdvance(advanceId: String, newStatus: String, managerNotes: String = "") {
+        val action = when (newStatus.uppercase()) {
+            "APPROVED", "APPROVE" -> "APPROVE"
+            "REJECTED", "REJECT" -> "REJECT"
+            "RETURNED", "RETURN" -> "RETURN"
+            else -> {
+                _uiState.update {
+                    it.copy(error = "ثبت پرداخت مساعده تنها پس از تأیید درخواست و از بخش پرداخت خزانه مجاز است.")
+                }
+                return
+            }
+        }
+        val comment = managerNotes.trim().ifBlank {
+            if (action != "APPROVE") "عدم موافقت با مساعده" else null
+        }
         _uiState.update { it.copy(busyKey = "adv:$advanceId") }
         viewModelScope.launch {
-            val paidDate = if (newStatus == "PAID") Instant.now().toString() else null
-            when (val res = hrRepository.updateSalaryAdvanceStatus(
+            when (val res = hrRepository.decideAdvanceWorkflow(
                 advanceId = advanceId,
-                status = newStatus,
-                paidDate = paidDate,
+                action = action,
+                comment = comment,
             )) {
                 is ApiResult.Success -> {
-                    val msg = when (newStatus) {
-                        "APPROVED" -> "با درخواست مساعده موافقت شد"
-                        "PAID" -> "پرداخت مساعده ثبت گردید"
+                    val msg = when (action) {
+                        "APPROVE" -> "با درخواست مساعده موافقت شد (آمادهٔ پرداخت خزانه)"
+                        "RETURN" -> "درخواست مساعده برای اصلاح بازگشت داده شد"
                         else -> "درخواست مساعده رد شد"
                     }
                     _uiState.update { it.copy(busyKey = null, successMessage = msg) }
+                    refresh()
+                }
+                is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
+                is ApiResult.NetworkError -> _uiState.update { it.copy(busyKey = null, error = "اتصال برقرار نشد") }
+                ApiResult.Unauthorized -> _uiState.update { it.copy(busyKey = null, error = "نشست منقضی شده است") }
+            }
+        }
+    }
+
+    /** ثبت واریز واقعی مساعده تأییدشده توسط خزانه (مجزا از مرحلهٔ تأیید HR). */
+    fun markAdvancePaid(
+        advanceId: String,
+        trackingCode: String? = null,
+        managerNotes: String? = null,
+    ) {
+        _uiState.update { it.copy(busyKey = "adv:$advanceId") }
+        viewModelScope.launch {
+            when (val res = hrRepository.markAdvancePaid(
+                advanceId = advanceId,
+                request = MarkAdvancePaidRequestDto(
+                    paidDate = Instant.now().toString(),
+                    trackingCode = trackingCode?.trim()?.ifBlank { null },
+                    managerNotes = managerNotes?.trim()?.ifBlank { null },
+                ),
+            )) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(busyKey = null, successMessage = "پرداخت خزانه مساعده با موفقیت ثبت گردید")
+                    }
                     refresh()
                 }
                 is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }

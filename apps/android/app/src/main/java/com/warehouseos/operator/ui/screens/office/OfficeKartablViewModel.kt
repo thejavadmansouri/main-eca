@@ -39,10 +39,21 @@ data class OfficeKartablUiState(
 )
 
 @HiltViewModel
-class OfficeKartablViewModel @Inject constructor(
+class OfficeKartablViewModel private constructor(
     private val repository: OfficeRepository,
-    private val eventsSocket: EventsSocket,
+    private val eventsSocket: EventsSocket?,
+    @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        repository: OfficeRepository,
+        eventsSocket: EventsSocket,
+    ) : this(repository, eventsSocket, false)
+
+    internal constructor(
+        repository: OfficeRepository,
+    ) : this(repository, null, true)
 
     private val _uiState = MutableStateFlow(OfficeKartablUiState())
     val uiState: StateFlow<OfficeKartablUiState> = _uiState.asStateFlow()
@@ -50,10 +61,12 @@ class OfficeKartablViewModel @Inject constructor(
     init {
         refresh()
         loadTemplates()
-        viewModelScope.launch {
-            eventsSocket.events.collect { event ->
-                if (event.type == "office.changed") {
-                    refresh()
+        eventsSocket?.let { socket ->
+            viewModelScope.launch {
+                socket.events.collect { event ->
+                    if (event.type == "office.changed") {
+                        refresh()
+                    }
                 }
             }
         }
@@ -109,13 +122,32 @@ class OfficeKartablViewModel @Inject constructor(
         title: String,
         description: String?,
         priority: String,
+        formData: Map<String, String> = emptyMap(),
         onSuccess: () -> Unit,
     ) {
         if (title.isBlank() || _uiState.value.isSubmitting) return
+        val selectedTemplate = templateId?.let { id -> _uiState.value.templates.firstOrNull { it.id == id } }
+        val missingRequired = selectedTemplate?.fields.orEmpty()
+            .firstOrNull { field -> field.required && formData[field.key].isNullOrBlank() }
+        if (missingRequired != null) {
+            _uiState.update {
+                it.copy(statusBanner = "تکمیل فیلد الزامی «${missingRequired.label}» برای این قالب ضروری است.")
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, statusBanner = null) }
             val key = "and_req_${UUID.randomUUID()}"
-            when (val res = repository.createRequest(templateId, title, description, priority, key)) {
+            when (
+                val res = repository.createRequest(
+                    templateId = templateId,
+                    title = title,
+                    description = description,
+                    priority = priority,
+                    idempotencyKey = key,
+                    formData = formData,
+                )
+            ) {
                 is ApiResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -145,8 +177,13 @@ class OfficeKartablViewModel @Inject constructor(
             _uiState.update { it.copy(isSubmitting = true, statusBanner = null) }
             when (val res = repository.decideRequest(requestId, action, comment, expectedVersion)) {
                 is ApiResult.Success -> {
+                    val banner = if (res.data.hrSynced) {
+                        "تصمیم ثبت و با پرونده پرسنلی همگام شد."
+                    } else {
+                        "تصمیم مرحله با موفقیت ثبت شد."
+                    }
                     _uiState.update {
-                        it.copy(isSubmitting = false, statusBanner = "تصمیم مرحله با موفقیت ثبت شد.")
+                        it.copy(isSubmitting = false, statusBanner = banner)
                     }
                     refresh()
                 }

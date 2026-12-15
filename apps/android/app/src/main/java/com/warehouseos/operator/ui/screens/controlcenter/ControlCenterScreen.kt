@@ -66,7 +66,7 @@ import com.warehouseos.operator.ui.components.ErrorState
 import com.warehouseos.operator.ui.components.JalaliCalendar
 import com.warehouseos.operator.ui.components.LoadingState
 import com.warehouseos.operator.ui.components.faNum
-import com.warehouseos.operator.ui.screens.hr.formatMoneyToman
+import com.warehouseos.operator.ui.screens.hr.formatRialAsToman
 import com.warehouseos.operator.ui.screens.hr.leaveTypeLabel
 import com.warehouseos.operator.ui.screens.hr.paymentMethodLabel
 import com.warehouseos.operator.ui.screens.workshop.WorkshopStationViewModel
@@ -257,8 +257,11 @@ fun ControlCenterScreen(
                                     ManagerAdvanceApprovalCard(
                                         advance = adv,
                                         busy = state.busyKey == "adv:${adv.id}",
-                                        onDecide = { newStatus ->
-                                            viewModel.decideAdvance(adv.id, newStatus)
+                                        onDecide = { action, note ->
+                                            viewModel.decideAdvance(adv.id, action, note)
+                                        },
+                                        onMarkPaid = { note ->
+                                            viewModel.markAdvancePaid(adv.id, managerNotes = note)
                                         },
                                     )
                                 }
@@ -560,8 +563,10 @@ private fun ManagerLeaveApprovalCard(
 private fun ManagerAdvanceApprovalCard(
     advance: SalaryAdvanceDto,
     busy: Boolean,
-    onDecide: (String) -> Unit,
+    onDecide: (String, String) -> Unit,
+    onMarkPaid: (String) -> Unit,
 ) {
+    var note by remember(advance.id) { mutableStateOf("") }
     val empName = advance.employee?.fullName?.takeIf { it.isNotBlank() } ?: "پرسنل"
 
     Card(
@@ -573,7 +578,7 @@ private fun ManagerAdvanceApprovalCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(empName, fontWeight = FontWeight.Black, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Text(
-                    formatMoneyToman(advance.amount),
+                    formatRialAsToman(advance.amount),
                     fontWeight = FontWeight.Black,
                     fontSize = 14.sp,
                     color = Color(0xFF059669),
@@ -597,32 +602,44 @@ private fun ManagerAdvanceApprovalCard(
                 Text("توضیحات: $it", fontSize = 11.sp)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = { Text("یادداشت / دلیل تصمیم (اختیاری)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            // تفکیک کامل تأیید HR از پرداخت خزانه (STAB-37): پرش مستقیم PENDING -> PAID ممنوع است
+            if (advance.status == "APPROVED") {
                 Button(
-                    onClick = { onDecide("APPROVED") },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("موافقت", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = { onDecide("PAID") },
+                    onClick = { onMarkPaid(note) },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("ثبت واریز", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("ثبت واریز خزانه", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-                OutlinedButton(
-                    onClick = { onDecide("REJECTED") },
-                    enabled = !busy,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("رد", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onDecide("APPROVE", note) },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("موافقت", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { onDecide("REJECT", note) },
+                        enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("رد درخواست", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

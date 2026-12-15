@@ -1,5 +1,7 @@
 package com.warehouseos.operator.data.remote.dto
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -19,6 +21,15 @@ data class WorkflowTemplateStepDto(
 )
 
 @Serializable
+data class WorkflowFieldSchemaDto(
+    val key: String = "",
+    val label: String = "",
+    val type: String = "text", // text | textarea | number | date | select
+    val required: Boolean = false,
+    val options: List<String> = emptyList(),
+)
+
+@Serializable
 data class WorkflowTemplateDto(
     val id: String,
     val code: String = "",
@@ -27,8 +38,12 @@ data class WorkflowTemplateDto(
     val category: String = "GENERAL",
     val confidentiality: String = "NORMAL",
     val isActive: Boolean = true,
+    val fieldSchema: List<WorkflowFieldSchemaDto>? = null,
     val steps: List<WorkflowTemplateStepDto> = emptyList(),
-)
+) {
+    val fields: List<WorkflowFieldSchemaDto>
+        get() = fieldSchema.orEmpty()
+}
 
 @Serializable
 data class WorkflowTemplatesResponseDto(
@@ -115,12 +130,16 @@ data class OfficeKartablResponseDto(
     val counts: OfficeKartablCountsDto = OfficeKartablCountsDto(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CreateOfficeRequestDto(
     val templateId: String? = null,
     val title: String,
     val description: String? = null,
+    val formData: Map<String, String>? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val priority: String = "NORMAL",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val confidentiality: String = "NORMAL",
     val idempotencyKey: String? = null,
 )
@@ -138,6 +157,7 @@ data class DecideOfficeResponseDto(
     val status: String = "",
     val version: Int = 1,
     val currentStepOrder: Int = 1,
+    val hrSynced: Boolean = false,
 )
 
 @Serializable

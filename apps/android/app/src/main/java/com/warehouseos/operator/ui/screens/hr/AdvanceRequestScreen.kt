@@ -65,13 +65,36 @@ import com.warehouseos.operator.ui.components.JalaliCalendar
 import com.warehouseos.operator.ui.components.LoadingState
 import com.warehouseos.operator.ui.components.PrimaryButton
 import com.warehouseos.operator.ui.components.faNum
+import java.util.Locale
 import kotlin.math.roundToLong
 
-fun formatMoneyToman(amount: Double): String {
-    val whole = amount.roundToLong()
-    val formatted = String.format("%,d", whole).replace(',', '٬')
+/** تبدیل صریح مبلغ ذخیره‌شدهٔ دیتابیس (ریال) به تومان برای نمایش در رابط کاربری (STAB-35). */
+fun rialToToman(amountRial: Double): Long = (amountRial / 10.0).roundToLong()
+
+/** تبدیل صریح مبلغ واردشده توسط کاربر (تومان) به ریال پیش از ارسال به سرور (STAB-35). */
+fun tomanToRial(amountToman: Long): Double = amountToman.toDouble() * 10.0
+
+/** قالب‌بندی مبلغی که هم‌اکنون بر حسب تومان است با لوکال ثابت ASCII پیش از فارسی‌سازی ارقام. */
+fun formatToman(amountToman: Long): String {
+    val formatted = String.format(Locale.US, "%,d", amountToman).replace(',', '٬')
     return "${faNum(formatted)} تومان"
 }
+
+/** قالب‌بندی مبلغ ریالی به صورت صریح (ریال). */
+fun formatRial(amountRial: Double): String {
+    val whole = amountRial.roundToLong()
+    val formatted = String.format(Locale.US, "%,d", whole).replace(',', '٬')
+    return "${faNum(formatted)} ریال"
+}
+
+/** تبدیل مبلغ ریالی دیتابیس به تومان و قالب‌بندی نمایشی (STAB-35). */
+fun formatRialAsToman(amountRial: Double): String = formatToman(rialToToman(amountRial))
+
+/**
+ * قالب‌بندی مبالغ مساعده دریافتی از API (که بر حسب ریال در دیتابیس ذخیره شده‌اند) به تومان.
+ * برای مبالغی که از پیش بر حسب تومان هستند، از [formatToman] استفاده کنید.
+ */
+fun formatMoneyToman(amountRial: Double): String = formatRialAsToman(amountRial)
 
 fun paymentMethodLabel(method: String?): String = when (method) {
     "CARD" -> "کارت به کارت شتابی"
@@ -160,16 +183,16 @@ fun AdvanceRequestScreen(
             val monthAdvances = state.advances.filter {
                 it.periodYear == state.currentYear && it.periodMonth == state.currentMonth
             }
-            // تفکیک دقیق فاز ۶: مساعدهٔ تأییدشده تا زمان پرداخت (PAID) وارد جمع دریافتی نمی‌شود
-            val totalApprovedUnpaidThisMonth = monthAdvances
+            // تفکیک دقیق فاز ۶ + تبدیل صریح هر ردیف از ریال دیتابیس به تومان پیش از جمع (STAB-35)
+            val totalApprovedUnpaidThisMonthToman = monthAdvances
                 .filter { it.status == "APPROVED" }
-                .sumOf { it.amount }
-            val totalPaidOpenThisMonth = monthAdvances
+                .sumOf { rialToToman(it.amount) }
+            val totalPaidOpenThisMonthToman = monthAdvances
                 .filter { it.status == "PAID" }
-                .sumOf { it.amount }
-            val totalDeductedThisMonth = monthAdvances
+                .sumOf { rialToToman(it.amount) }
+            val totalDeductedThisMonthToman = monthAdvances
                 .filter { it.status == "DEDUCTED" }
-                .sumOf { it.amount }
+                .sumOf { rialToToman(it.amount) }
 
             LazyColumn(
                 modifier = Modifier
@@ -205,7 +228,7 @@ fun AdvanceRequestScreen(
                                         Text("پرداخت‌شده (باز)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Spacer(Modifier.height(4.dp))
                                         Text(
-                                            formatMoneyToman(totalPaidOpenThisMonth),
+                                            formatToman(totalPaidOpenThisMonthToman),
                                             fontWeight = FontWeight.Black,
                                             fontSize = 13.sp,
                                             color = Color(0xFF059669),
@@ -221,7 +244,7 @@ fun AdvanceRequestScreen(
                                         Text("تأییدشده (در انتظار پرداخت)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Spacer(Modifier.height(4.dp))
                                         Text(
-                                            formatMoneyToman(totalApprovedUnpaidThisMonth),
+                                            formatToman(totalApprovedUnpaidThisMonthToman),
                                             fontWeight = FontWeight.Black,
                                             fontSize = 13.sp,
                                             color = Color(0xFFD97706),
@@ -239,7 +262,7 @@ fun AdvanceRequestScreen(
                                         Text("کسرشده در فیش", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Spacer(Modifier.height(4.dp))
                                         Text(
-                                            formatMoneyToman(totalDeductedThisMonth),
+                                            formatToman(totalDeductedThisMonthToman),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
                                         )
@@ -344,7 +367,7 @@ private fun AdvanceHistoryCard(adv: SalaryAdvanceDto) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    formatMoneyToman(adv.amount),
+                    formatRialAsToman(adv.amount),
                     fontWeight = FontWeight.Black,
                     fontSize = 15.sp,
                     modifier = Modifier.weight(1f),
@@ -411,7 +434,7 @@ private fun NewAdvanceRequestDialog(
     var paymentMethod by remember { mutableStateOf("CARD") }
     var reason by remember { mutableStateOf("") }
 
-    val parsedAmount = WorkshopLabelPrinter.parseNormalizedDouble(amountInput)
+    val parsedAmountToman = WorkshopLabelPrinter.parseMoneyAmount(amountInput)
     val presets = listOf(
         2_000_000L to "۲ میلیون",
         5_000_000L to "۵ میلیون",
@@ -435,9 +458,9 @@ private fun NewAdvanceRequestDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (parsedAmount != null && parsedAmount > 0) {
+                if (parsedAmountToman != null && parsedAmountToman > 0L) {
                     Text(
-                        "معادل: ${formatMoneyToman(parsedAmount)}",
+                        "معادل: ${formatToman(parsedAmountToman)} (${formatRial(tomanToRial(parsedAmountToman))})",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF059669),
@@ -450,7 +473,7 @@ private fun NewAdvanceRequestDialog(
                 ) {
                     presets.forEach { (num, label) ->
                         FilterChip(
-                            selected = parsedAmount?.toLong() == num,
+                            selected = parsedAmountToman == num,
                             onClick = { amountInput = num.toString() },
                             label = { Text("$label تومان", fontSize = 11.sp) },
                         )
@@ -502,7 +525,7 @@ private fun NewAdvanceRequestDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !state.isSubmitting && parsedAmount != null && parsedAmount > 0,
+                enabled = !state.isSubmitting && parsedAmountToman != null && parsedAmountToman > 0L,
                 onClick = { onSubmit(amountInput, periodYear, periodMonth, paymentMethod, reason) },
             ) {
                 Icon(

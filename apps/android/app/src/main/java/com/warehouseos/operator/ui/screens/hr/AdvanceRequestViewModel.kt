@@ -4,9 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
 import com.warehouseos.operator.data.remote.ApiResult
-import com.warehouseos.operator.data.remote.dto.CreateSalaryAdvanceRequestDto
 import com.warehouseos.operator.data.remote.dto.MyEmployeeProfileDto
 import com.warehouseos.operator.data.remote.dto.SalaryAdvanceDto
+import com.warehouseos.operator.data.remote.dto.SubmitAdvanceWorkflowRequestDto
 import com.warehouseos.operator.data.repository.HrRepository
 import com.warehouseos.operator.ui.components.JalaliCalendar
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 data class AdvanceRequestUiState(
@@ -98,6 +99,7 @@ class AdvanceRequestViewModel @Inject constructor(
         periodMonth: Int,
         paymentMethod: String,
         reason: String,
+        idempotencyKey: String? = null,
         onSubmitted: () -> Unit,
     ) {
         val empId = _uiState.value.employee?.id
@@ -106,28 +108,32 @@ class AdvanceRequestViewModel @Inject constructor(
             return
         }
 
-        val amount = WorkshopLabelPrinter.parseNormalizedDouble(amountRaw)
-        if (amount == null || amount <= 0.0) {
+        val amountToman = WorkshopLabelPrinter.parseMoneyAmount(amountRaw)
+        if (amountToman == null || amountToman <= 0L) {
             _uiState.update { it.copy(error = "لطفاً مبلغ معتبر مساعده را به تومان وارد کنید") }
             return
         }
+        // تبدیل صریح مبلغ ورودی تومان به ریال پیش از ثبت در سرور (STAB-35)
+        val amountRial = tomanToRial(amountToman)
+        val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() } ?: "and_adv_${UUID.randomUUID()}"
 
         _uiState.update { it.copy(isSubmitting = true, error = null) }
         viewModelScope.launch {
-            val req = CreateSalaryAdvanceRequestDto(
+            val req = SubmitAdvanceWorkflowRequestDto(
                 employeeId = empId,
-                amount = amount,
+                amount = amountRial,
                 periodYear = periodYear,
                 periodMonth = periodMonth.coerceIn(1, 12),
                 reason = reason.trim().takeIf { it.isNotBlank() },
                 paymentMethod = paymentMethod,
+                idempotencyKey = effectiveKey,
             )
-            when (val res = hrRepository.createSalaryAdvance(req)) {
+            when (val res = hrRepository.submitAdvanceWithWorkflow(req)) {
                 is ApiResult.Success -> {
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
-                            successMessage = "درخواست مساعده شما ثبت شد و برای بررسی به مدیریت ارسال گردید",
+                            successMessage = "درخواست مساعده شما در کارتابل مدیریت ثبت گردید",
                         )
                     }
                     onSubmitted()

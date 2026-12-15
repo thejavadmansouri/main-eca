@@ -34,13 +34,19 @@ class OfficeRepository @Inject constructor(
         description: String?,
         priority: String,
         idempotencyKey: String,
+        formData: Map<String, String>? = null,
     ): ApiResult<OfficeMyRequestDto> =
         safeApiCall {
+            val cleanedFormData = formData
+                ?.mapValues { (_, v) -> v.trim() }
+                ?.filterValues { it.isNotEmpty() }
+                ?.takeIf { it.isNotEmpty() }
             api.createOfficeRequest(
                 CreateOfficeRequestDto(
                     templateId = templateId,
                     title = title.trim(),
                     description = description?.trim()?.ifBlank { null },
+                    formData = cleanedFormData,
                     priority = priority,
                     idempotencyKey = idempotencyKey,
                 ),

@@ -5,10 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.warehouseos.operator.data.photo.PhotoStore
 import com.warehouseos.operator.data.remote.ApiResult
-import com.warehouseos.operator.data.remote.dto.CreateLeaveRequestDto
 import com.warehouseos.operator.data.remote.dto.EmployeeLeaveDto
 import com.warehouseos.operator.data.remote.dto.LeaveBalanceDto
 import com.warehouseos.operator.data.remote.dto.MyEmployeeProfileDto
+import com.warehouseos.operator.data.remote.dto.SubmitLeaveWorkflowRequestDto
 import com.warehouseos.operator.data.repository.HrRepository
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
 import com.warehouseos.operator.ui.components.JalaliCalendar
@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 import javax.inject.Inject
 
 data class LeaveRequestUiState(
@@ -37,11 +38,24 @@ data class LeaveRequestUiState(
 )
 
 @HiltViewModel
-class LeaveRequestViewModel @Inject constructor(
+class LeaveRequestViewModel private constructor(
     private val hrRepository: HrRepository,
     private val workshopRepository: WorkshopCollaborationRepository,
-    private val photoStore: PhotoStore,
+    private val photoStore: PhotoStore?,
+    @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        hrRepository: HrRepository,
+        workshopRepository: WorkshopCollaborationRepository,
+        photoStore: PhotoStore,
+    ) : this(hrRepository, workshopRepository, photoStore, false)
+
+    internal constructor(
+        hrRepository: HrRepository,
+        workshopRepository: WorkshopCollaborationRepository,
+    ) : this(hrRepository, workshopRepository, null, true)
 
     private val _uiState = MutableStateFlow(LeaveRequestUiState())
     val uiState: StateFlow<LeaveRequestUiState> = _uiState.asStateFlow()
@@ -97,11 +111,13 @@ class LeaveRequestViewModel @Inject constructor(
     fun openCamera() = _uiState.update { it.copy(isCapturingPhoto = true) }
     fun closeCamera() = _uiState.update { it.copy(isCapturingPhoto = false) }
 
-    fun createCaptureFile(): File = photoStore.createCaptureFile()
+    fun createCaptureFile(): File =
+        requireNotNull(photoStore) { "PhotoStore در دسترس نیست" }.createCaptureFile()
 
     fun onPhotoCaptured(rawFile: File) {
-        val compressed = photoStore.compress(rawFile.toUri())
-        photoStore.deleteCapture(rawFile)
+        val store = photoStore ?: return
+        val compressed = store.compress(rawFile.toUri())
+        store.deleteCapture(rawFile)
         _uiState.update { state ->
             state.localPhotoFile?.let { old -> runCatching { old.delete() } }
             state.copy(
@@ -123,6 +139,7 @@ class LeaveRequestViewModel @Inject constructor(
         endDate: JalaliDate,
         hours: Int,
         reason: String,
+        idempotencyKey: String? = null,
         onSubmitted: () -> Unit,
     ) {
         val empId = _uiState.value.employee?.id
@@ -142,6 +159,8 @@ class LeaveRequestViewModel @Inject constructor(
             _uiState.update { it.copy(error = "تاریخ پایان مرخصی نمی‌تواند قبل از تاریخ شروع باشد") }
             return
         }
+
+        val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() } ?: "and_lv_${UUID.randomUUID()}"
 
         _uiState.update { it.copy(isSubmitting = true, error = null) }
         viewModelScope.launch {
@@ -165,18 +184,18 @@ class LeaveRequestViewModel @Inject constructor(
                 }
             }
 
-            val req = CreateLeaveRequestDto(
+            val req = SubmitLeaveWorkflowRequestDto(
                 employeeId = empId,
                 leaveType = leaveType,
                 startDate = startDate.toIsoUtc(),
                 endDate = effectiveEnd.toIsoUtc(),
                 hours = if (leaveType == "HOURLY") hours.coerceIn(1, 8).toDouble() else null,
-                days = daysCount,
                 reason = reason.trim().takeIf { it.isNotBlank() },
                 medicalCertUrl = uploadedCertUrl,
+                idempotencyKey = effectiveKey,
             )
 
-            when (val res = hrRepository.createLeave(req)) {
+            when (val res = hrRepository.submitLeaveWithWorkflow(req)) {
                 is ApiResult.Success -> {
                     clearLocalPhoto()
                     _uiState.update {

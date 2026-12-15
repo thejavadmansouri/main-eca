@@ -9,11 +9,15 @@ import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.dto.CollaboratorShareItem
 import com.warehouseos.operator.data.remote.dto.ConsumeOffcutRequestDto
 import com.warehouseos.operator.data.remote.dto.CreateOffcutRequestDto
+import com.warehouseos.operator.data.remote.dto.CreateShiftHandoverRequestDto
+import com.warehouseos.operator.data.remote.dto.DefectDossierDto
 import com.warehouseos.operator.data.remote.dto.OffcutItemDto
 import com.warehouseos.operator.data.remote.dto.OrderOffcutSuggestionsResponseDto
+import com.warehouseos.operator.data.remote.dto.ReportDefectDossierRequestDto
 import com.warehouseos.operator.data.remote.dto.StationBatchRejectedPieceDto
 import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
 import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
+import com.warehouseos.operator.data.remote.dto.StationMemoryFeedItemDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
 import com.warehouseos.operator.data.remote.dto.StationPartDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
@@ -21,6 +25,8 @@ import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import com.warehouseos.operator.data.repository.AuthRepository
 import com.warehouseos.operator.data.repository.ChatRepository
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
+import com.warehouseos.operator.data.repository.WorkshopOperationsRepository
+import com.warehouseos.operator.ui.components.JalaliCalendar
 import com.warehouseos.operator.ui.components.faNum
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -123,6 +129,9 @@ data class WorkshopStationUiState(
     val historyError: String? = null,
     val historySearch: String = "",
     val historyStatusFilter: String = "ALL",
+    val defectDossiers: List<DefectDossierDto> = emptyList(),
+    val stationMemory: List<StationMemoryFeedItemDto> = emptyList(),
+    val isSubmittingHandover: Boolean = false,
     val error: String? = null,
     val successMessage: String? = null,
 ) {
@@ -141,6 +150,7 @@ data class WorkshopStationUiState(
 @HiltViewModel
 class WorkshopStationViewModel @Inject constructor(
     private val repository: WorkshopCollaborationRepository,
+    private val operationsRepository: WorkshopOperationsRepository,
     private val chatRepository: ChatRepository,
     authRepository: AuthRepository,
     private val labelPrinter: WorkshopLabelPrinter,
@@ -1166,6 +1176,117 @@ class WorkshopStationViewModel @Inject constructor(
                 is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
                 is ApiResult.NetworkError -> _uiState.update { it.copy(busyKey = null, error = "اتصال برقرار نشد") }
                 ApiResult.Unauthorized -> _uiState.update { it.copy(busyKey = null, error = "نشست منقضی شده است") }
+            }
+        }
+    }
+
+    fun loadStationDefectsAndMemory(stationCode: String = _uiState.value.selectedStationCode) {
+        viewModelScope.launch {
+            val defectsRes = operationsRepository.listDefectDossiers(discoveryStationCode = stationCode)
+            val memoryRes = operationsRepository.searchStationMemory(stationCode = stationCode)
+            _uiState.update { state ->
+                state.copy(
+                    defectDossiers = (defectsRes as? ApiResult.Success)?.data?.items ?: state.defectDossiers,
+                    stationMemory = (memoryRes as? ApiResult.Success)?.data?.items ?: state.stationMemory,
+                )
+            }
+        }
+    }
+
+    /** ثبت پروندهٔ مشترک خرابی (بدون انتساب اولیه به فرد) از ایستگاه فعلی (STAB-41). */
+    fun reportDefectDossier(
+        productionOrderId: String,
+        description: String,
+        symptomCode: String = "OTHER",
+        severity: String = "MEDIUM",
+        partId: String? = null,
+        pieceIndex: Int? = null,
+        pieceBarcode: String? = null,
+        originStationCode: String? = null,
+        evidencePhotos: List<String> = emptyList(),
+        onReported: (() -> Unit)? = null,
+    ) {
+        val desc = description.trim()
+        if (desc.isEmpty()) {
+            _uiState.update { it.copy(error = "شرح خرابی الزامی است.") }
+            return
+        }
+        val stationCode = _uiState.value.selectedStationCode
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyKey = "defect:$productionOrderId", error = null) }
+            when (
+                val res = operationsRepository.reportDefectDossier(
+                    ReportDefectDossierRequestDto(
+                        productionOrderId = productionOrderId,
+                        partId = partId,
+                        pieceIndex = pieceIndex,
+                        pieceBarcode = pieceBarcode,
+                        discoveryStationCode = stationCode,
+                        originStationCode = originStationCode,
+                        symptomCode = symptomCode,
+                        severity = severity,
+                        description = desc,
+                        evidencePhotos = evidencePhotos,
+                    ),
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            busyKey = null,
+                            defectDossiers = listOf(res.data) + it.defectDossiers,
+                            successMessage = "پرونده خرابی ${res.data.dossierNumber} ثبت شد",
+                        )
+                    }
+                    onReported?.invoke()
+                }
+                is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
+                is ApiResult.NetworkError -> _uiState.update { it.copy(busyKey = null, error = "ارتباط با سرور برای ثبت خرابی برقرار نشد.") }
+                ApiResult.Unauthorized -> _uiState.update { it.copy(busyKey = null, error = "نشست شما منقضی شده است.") }
+            }
+        }
+    }
+
+    /** ثبت گزارش تحویل شیفت ایستگاه با تاریخ ISO معتبر ASCII (STAB-38/41). */
+    fun submitShiftHandover(
+        shiftCode: String = "MORNING",
+        wipSummary: String? = null,
+        downtimeMinutes: Int = 0,
+        downtimeReason: String? = null,
+        issuesNote: String? = null,
+        solutionNote: String? = null,
+        onSubmitted: (() -> Unit)? = null,
+    ) {
+        val stationCode = _uiState.value.selectedStationCode
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingHandover = true, error = null) }
+            when (
+                val res = operationsRepository.createShiftHandover(
+                    CreateShiftHandoverRequestDto(
+                        stationCode = stationCode,
+                        shiftDate = JalaliCalendar.today().toIsoUtc(),
+                        shiftCode = shiftCode,
+                        wipSummary = wipSummary?.trim()?.ifBlank { null },
+                        downtimeMinutes = downtimeMinutes.coerceAtLeast(0),
+                        downtimeReason = downtimeReason?.trim()?.ifBlank { null },
+                        issuesNote = issuesNote?.trim()?.ifBlank { null },
+                        solutionNote = solutionNote?.trim()?.ifBlank { null },
+                    ),
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingHandover = false,
+                            successMessage = "تحویل شیفت ایستگاه ثبت شد",
+                        )
+                    }
+                    loadStationDefectsAndMemory(stationCode)
+                    onSubmitted?.invoke()
+                }
+                is ApiResult.ServerError -> _uiState.update { it.copy(isSubmittingHandover = false, error = res.message) }
+                is ApiResult.NetworkError -> _uiState.update { it.copy(isSubmittingHandover = false, error = "اتصال برقرار نشد.") }
+                ApiResult.Unauthorized -> _uiState.update { it.copy(isSubmittingHandover = false, error = "نشست شما منقضی شده است.") }
             }
         }
     }
