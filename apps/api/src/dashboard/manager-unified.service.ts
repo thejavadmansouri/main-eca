@@ -13,6 +13,7 @@ import {
   STRUCTURED_PERMISSIONS,
 } from '../auth/permissions.catalog';
 import { PrismaService } from '../prisma/prisma.service';
+import { CompaniesService } from '../companies/companies.service';
 import {
   KpiAvailability,
   KpiMetric,
@@ -317,10 +318,70 @@ export class ManagerUnifiedService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly qualityKpiService?: QualityKpiService,
+    @Optional() private readonly companies?: CompaniesService,
   ) {}
 
   private resolveQualityService(): QualityKpiService {
     return this.qualityKpiService ?? new QualityKpiService(this.prisma);
+  }
+
+  /**
+   * فهرست ماژول‌های فعال قرارداد در نصب لایسنس‌دار.
+   * در حالت توسعه‌دهنده (`KARDO_LICENSE_COMPANY_ID === undefined`) مقدار `null`
+   * برمی‌گرداند یعنی همهٔ ماژول‌ها فعال‌اند؛ در نصب لایسنس‌دار fail-closed عمل می‌کند.
+   */
+  private async resolveActiveLicenseModules(): Promise<Set<string> | null> {
+    const companyId = process.env.KARDO_LICENSE_COMPANY_ID;
+    if (companyId === undefined) return null;
+    const trimmed = companyId.trim();
+    if (!trimmed || !this.companies) return new Set<string>();
+    const res = await this.companies.activeModules(trimmed);
+    return new Set(Array.isArray(res?.modules) ? res.modules : []);
+  }
+
+  private hasLicensedModule(
+    activeModules: Set<string> | null,
+    moduleCode: string,
+  ): boolean {
+    return activeModules === null || activeModules.has(moduleCode);
+  }
+
+  private buildUnlicensedQualityKpis(
+    fromIso: string,
+    toIsoStr: string,
+  ): WorkshopQualityKpiResult {
+    const scope = { from: fromIso, to: toIsoStr };
+    const noDataMetric = (unit: 'PERCENT' | 'COUNT' | 'RIAL' | 'MINUTES') => ({
+      numerator: 0,
+      denominator: 0,
+      rate: null,
+      unit,
+      scope,
+      availability: 'NO_DATA' as const,
+      evidence: [],
+    });
+    return {
+      scope,
+      metrics: {
+        firstPassYield: noDataMetric('PERCENT'),
+        confirmedDefectRate: noDataMetric('PERCENT'),
+        reworkTimeMinutes: noDataMetric('MINUTES'),
+        confirmedDefectCost: noDataMetric('RIAL'),
+      },
+      byRootCause: [],
+      byStation: [],
+      operatorScorecards: [],
+      costSummary: {
+        currency: 'RIAL',
+        dossierCount: 0,
+        materialScrapCost: 0,
+        reworkLaborCost: 0,
+        overheadCost: 0,
+        totalDefectCost: 0,
+        totalReworkMinutes: 0,
+        availability: 'NO_DATA',
+      },
+    };
   }
 
   async getManagerOverview(
@@ -357,20 +418,31 @@ export class ManagerUnifiedService {
       STRUCTURED_PERMISSIONS.REPORTS_VIEW,
     );
 
+    const activeModules = await this.resolveActiveLicenseModules();
+    const hasHrLicense = this.hasLicensedModule(activeModules, 'hr');
+    const hasProductionLicense = this.hasLicensedModule(activeModules, 'production');
+    const hasAppointmentsLicense = this.hasLicensedModule(
+      activeModules,
+      'appointments',
+    );
+
     const canSeeBulletins =
       caps.canBroadcastNotifications || isManager || isAdmin;
     const canSeeKartabl =
       caps.canManageOffice || isManager || isAdmin || hasReportsView;
-    const canSeeHrLeaves = caps.canViewHr;
-    const canSeeHrAdvances = caps.canPayroll || caps.canViewTreasury;
+    const canSeeHrLeaves = caps.canViewHr && hasHrLicense;
+    const canSeeHrAdvances =
+      (caps.canPayroll || caps.canViewTreasury) && hasHrLicense;
     const canSeeWorkshop =
-      caps.canManageWorkshop ||
-      caps.canSuperviseWorkshop ||
-      isManager ||
-      isAdmin ||
-      hasReportsView;
+      hasProductionLicense &&
+      (caps.canManageWorkshop ||
+        caps.canSuperviseWorkshop ||
+        isManager ||
+        isAdmin ||
+        hasReportsView);
     const canSeeOperations =
-      caps.canManageWorkshop || isManager || isAdmin || hasReportsView;
+      (hasProductionLicense || hasAppointmentsLicense) &&
+      (caps.canManageWorkshop || isManager || isAdmin || hasReportsView);
 
     const [bulletins, kartabl, hr, workshopQuality, operations] =
       await Promise.all([
@@ -391,7 +463,13 @@ export class ManagerUnifiedService {
               availability: 'UNAUTHORIZED',
             }),
         canSeeOperations
-          ? this.computeOperationsOverview(now, fromDate, toDate)
+          ? this.computeOperationsOverview(
+              now,
+              fromDate,
+              toDate,
+              hasProductionLicense,
+              hasAppointmentsLicense,
+            )
           : Promise.resolve<OperationsOverviewSection>({
               availability: 'UNAUTHORIZED',
             }),
@@ -628,6 +706,8 @@ export class ManagerUnifiedService {
     now: Date,
     fromDate: Date,
     toDate: Date,
+    hasProductionLicense = true,
+    hasAppointmentsLicense = true,
   ): Promise<OperationsOverviewSection> {
     const upcomingEnd =
       toDate.getTime() > now.getTime()
@@ -639,24 +719,30 @@ export class ManagerUnifiedService {
       activeInstallationsScheduledCount,
       upcomingAppointmentsCount,
     ] = await Promise.all([
-      this.prisma.productionOrder.count({
-        where: {
-          status: { notIn: ['COMPLETED', 'CANCELLED'] },
-          OR: [{ isDelayed: true }, { dueDate: { lt: now } }],
-        },
-      }),
-      this.prisma.installationOrder.count({
-        where: {
-          status: { notIn: ['COMPLETED', 'CANCELLED'] },
-          scheduledDate: { gte: fromDate, lte: toDate },
-        },
-      }),
-      this.prisma.appointment.count({
-        where: {
-          status: { in: ['SCHEDULED', 'CONFIRMED', 'IN_PROGRESS'] },
-          startTime: { gte: now, lte: upcomingEnd },
-        },
-      }),
+      hasProductionLicense
+        ? this.prisma.productionOrder.count({
+            where: {
+              status: { notIn: ['COMPLETED', 'CANCELLED'] },
+              OR: [{ isDelayed: true }, { dueDate: { lt: now } }],
+            },
+          })
+        : Promise.resolve(0),
+      hasProductionLicense
+        ? this.prisma.installationOrder.count({
+            where: {
+              status: { notIn: ['COMPLETED', 'CANCELLED'] },
+              scheduledDate: { gte: fromDate, lte: toDate },
+            },
+          })
+        : Promise.resolve(0),
+      hasAppointmentsLicense
+        ? this.prisma.appointment.count({
+            where: {
+              status: { in: ['SCHEDULED', 'CONFIRMED', 'IN_PROGRESS'] },
+              startTime: { gte: now, lte: upcomingEnd },
+            },
+          })
+        : Promise.resolve(0),
     ]);
 
     return {
@@ -687,10 +773,18 @@ export class ManagerUnifiedService {
     }
 
     const { fromDate, toDate } = resolveRequiredRange(query.from, query.to);
-    const includeLeaves = query.includeLeaves ?? true;
-    const includeShifts = query.includeShifts ?? true;
-    const includeInstallations = query.includeInstallations ?? true;
-    const includeAppointments = query.includeAppointments ?? true;
+    const activeModules = await this.resolveActiveLicenseModules();
+    const includeLeaves =
+      (query.includeLeaves ?? true) && this.hasLicensedModule(activeModules, 'hr');
+    const includeShifts =
+      (query.includeShifts ?? true) &&
+      this.hasLicensedModule(activeModules, 'production');
+    const includeInstallations =
+      (query.includeInstallations ?? true) &&
+      this.hasLicensedModule(activeModules, 'production');
+    const includeAppointments =
+      (query.includeAppointments ?? true) &&
+      this.hasLicensedModule(activeModules, 'appointments');
 
     const actorUserId = getActorUserId(actor);
     const caps = resolveEffectiveCapabilities(actor);
@@ -975,15 +1069,21 @@ export class ManagerUnifiedService {
     const caps = resolveEffectiveCapabilities(actor);
     const qualityService = this.resolveQualityService();
 
+    const activeModules = await this.resolveActiveLicenseModules();
+    const hasProductionLicense = this.hasLicensedModule(activeModules, 'production');
+    const hasHrLicense = this.hasLicensedModule(activeModules, 'hr');
+
     const [quality, kartablSla, bulletinCompliance, workforceAvailability] =
       await Promise.all([
-        qualityService.getWorkshopQualityKpis(actor, {
-          from: fromIso,
-          to: toIsoStr,
-        }),
+        hasProductionLicense
+          ? qualityService.getWorkshopQualityKpis(actor, {
+              from: fromIso,
+              to: toIsoStr,
+            })
+          : Promise.resolve(this.buildUnlicensedQualityKpis(fromIso, toIsoStr)),
         this.computeKartablSlaReport(fromDate, toDate, now),
         this.computeBulletinComplianceReport(fromDate, toDate),
-        caps.canViewHr
+        caps.canViewHr && hasHrLicense
           ? this.computeWorkforceAvailabilityReport(fromDate, toDate)
           : Promise.resolve<WorkforceAvailabilityReportSection>({
               availability: 'UNAUTHORIZED',

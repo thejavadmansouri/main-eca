@@ -11,11 +11,24 @@ const pages: Record<string,string[]> = {
   sales:["invoices","pos","quotations","returns","documents","pricing"], shop:["online-orders","integrations"],
   crm:["crm","customer-club"], hr:["hr"], appointments:["appointments"],
 };
+const OPERATIONAL_MODULES = [
+  "accounting",
+  "treasury",
+  "inventory",
+  "purchase",
+  "sales",
+  "crm",
+  "hr",
+  "production",
+  "appointments",
+];
+
 export function licensedPage(path:string, modules:string[] | null | undefined) {
   if (modules === null) return true;
   const [, , page, detail] = path.split("?")[0].split("/");
   let required = Object.keys(pages).filter(code => pages[code].includes(page));
-  if (page === "reports") required = ["inventory","accounting","sales","treasury"];
+  if (page === "inbox") required = OPERATIONAL_MODULES;
+  if (page === "reports") required = ["inventory","accounting","sales","treasury","production","hr"];
   if (page === "customers") required = ["crm","accounting","sales","treasury"];
   if (page === "print") required = [detail === "statement" ? "accounting" : detail === "contract" ? "production" : "sales"];
   return !required.length || required.some(code=>modules?.includes(code));

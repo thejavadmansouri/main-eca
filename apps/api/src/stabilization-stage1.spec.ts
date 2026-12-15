@@ -497,6 +497,89 @@ describe('Stabilization Stage 1 — Security, Confidentiality, Permissions & Lic
         .set('x-test-user', userHeader(admin));
       expect(rAccCal.status).toBe(403);
     });
+
+    it('الحاقیه لایسنس تفکیک‌شده: مشتری صرفاً دارای ماژول production در تقویم و داشبورد نباید دادهٔ HR (مرخصی/مساعده) یا قرارها را دریافت کند', async () => {
+      process.env.KARDO_LICENSE_COMPANY_ID = 'comp-prod-only';
+      activeModulesList = ['production'];
+
+      prisma.employeeLeave.findMany.mockResolvedValueOnce([
+        {
+          id: 'lv-secret',
+          employeeId: UUID_EMP,
+          leaveType: 'DAILY',
+          startDate: new Date('2026-12-10T00:00:00Z'),
+          endDate: new Date('2026-12-10T00:00:00Z'),
+          startTime: null,
+          endTime: null,
+          status: 'APPROVED',
+          employee: { id: UUID_EMP, firstName: 'علی', lastName: 'رضایی', departmentId: 'dep-1' },
+        },
+      ]);
+      prisma.appointment.findMany.mockResolvedValueOnce([
+        {
+          id: 'ap-secret',
+          title: 'قرار غیرمرتبط',
+          status: 'CONFIRMED',
+          startTime: new Date('2026-12-11T08:00:00Z'),
+          endTime: new Date('2026-12-11T09:00:00Z'),
+          responsibleUserId: 'u-admin',
+        },
+      ]);
+
+      const calRes = await request(app.getHttpServer())
+        .get('/dashboard/unified-calendar?from=2026-12-01&to=2026-12-31')
+        .set('x-test-user', userHeader(admin));
+      expect(calRes.status).toBe(200);
+      expect(calRes.body.counts.leaves).toBe(0);
+      expect(calRes.body.counts.appointments).toBe(0);
+      expect(prisma.employeeLeave.findMany).not.toHaveBeenCalled();
+      expect(prisma.appointment.findMany).not.toHaveBeenCalled();
+
+      const ovRes = await request(app.getHttpServer())
+        .get('/dashboard/manager-overview')
+        .set('x-test-user', userHeader(admin));
+      expect(ovRes.status).toBe(200);
+      expect(ovRes.body.workshopQuality.availability).toBe('OK');
+      expect(ovRes.body.hr.availability).toBe('UNAUTHORIZED');
+      expect(prisma.employeeLeave.count).not.toHaveBeenCalled();
+      expect(prisma.salaryAdvance.count).not.toHaveBeenCalled();
+      expect(prisma.appointment.count).not.toHaveBeenCalled();
+
+      const repRes = await request(app.getHttpServer())
+        .get('/dashboard/unified-operational-report')
+        .set('x-test-user', userHeader(admin));
+      expect(repRes.status).toBe(200);
+      expect(repRes.body.workforceAvailability.availability).toBe('UNAUTHORIZED');
+    });
+
+    it('الحاقیه لایسنس تفکیک‌شده: مشتری صرفاً دارای ماژول hr نباید داده‌های تولید/کارگاه یا قرارها را دریافت کند', async () => {
+      process.env.KARDO_LICENSE_COMPANY_ID = 'comp-hr-only';
+      activeModulesList = ['hr'];
+
+      const calRes = await request(app.getHttpServer())
+        .get('/dashboard/unified-calendar?from=2026-12-01&to=2026-12-31')
+        .set('x-test-user', userHeader(admin));
+      expect(calRes.status).toBe(200);
+      expect(prisma.employeeLeave.findMany).toHaveBeenCalled();
+      expect(prisma.stationShiftHandover.findMany).not.toHaveBeenCalled();
+      expect(prisma.installationOrder.findMany).not.toHaveBeenCalled();
+      expect(prisma.appointment.findMany).not.toHaveBeenCalled();
+
+      const ovRes = await request(app.getHttpServer())
+        .get('/dashboard/manager-overview')
+        .set('x-test-user', userHeader(admin));
+      expect(ovRes.status).toBe(200);
+      expect(ovRes.body.hr.availability).toBe('OK');
+      expect(ovRes.body.workshopQuality.availability).toBe('UNAUTHORIZED');
+      expect(ovRes.body.operations.availability).toBe('UNAUTHORIZED');
+
+      const repRes = await request(app.getHttpServer())
+        .get('/dashboard/unified-operational-report')
+        .set('x-test-user', userHeader(admin));
+      expect(repRes.status).toBe(200);
+      expect(prisma.defectDossier.findMany).not.toHaveBeenCalled();
+      expect(prisma.stationHandoverLog.findMany).not.toHaveBeenCalled();
+    });
   });
 
   // ════════════════════════════════════════════════════════════════════════
