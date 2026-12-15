@@ -1,5 +1,6 @@
 package com.warehouseos.operator.ui.screens.hr
 
+import android.content.SharedPreferences
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,6 +12,7 @@ import com.warehouseos.operator.data.remote.dto.MyEmployeeProfileDto
 import com.warehouseos.operator.data.remote.dto.SubmitLeaveWorkflowRequestDto
 import com.warehouseos.operator.data.repository.HrRepository
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
+import com.warehouseos.operator.data.session.PendingHrIdempotencyStore
 import com.warehouseos.operator.ui.components.JalaliCalendar
 import com.warehouseos.operator.ui.components.JalaliDate
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -42,6 +44,7 @@ class LeaveRequestViewModel private constructor(
     private val hrRepository: HrRepository,
     private val workshopRepository: WorkshopCollaborationRepository,
     private val photoStore: PhotoStore?,
+    private val idempotencyStore: PendingHrIdempotencyStore?,
     @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
 
@@ -50,12 +53,19 @@ class LeaveRequestViewModel private constructor(
         hrRepository: HrRepository,
         workshopRepository: WorkshopCollaborationRepository,
         photoStore: PhotoStore,
-    ) : this(hrRepository, workshopRepository, photoStore, false)
+        idempotencyStore: PendingHrIdempotencyStore,
+    ) : this(hrRepository, workshopRepository, photoStore, idempotencyStore, false)
 
     internal constructor(
         hrRepository: HrRepository,
         workshopRepository: WorkshopCollaborationRepository,
-    ) : this(hrRepository, workshopRepository, null, true)
+    ) : this(hrRepository, workshopRepository, null, null, true)
+
+    internal constructor(
+        hrRepository: HrRepository,
+        workshopRepository: WorkshopCollaborationRepository,
+        prefs: SharedPreferences,
+    ) : this(hrRepository, workshopRepository, null, PendingHrIdempotencyStore(prefs), true)
 
     private val _uiState = MutableStateFlow(LeaveRequestUiState())
     val uiState: StateFlow<LeaveRequestUiState> = _uiState.asStateFlow()
@@ -174,6 +184,12 @@ class LeaveRequestViewModel private constructor(
         val photoPath = photoFile?.absolutePath.orEmpty()
         val fingerprint = "$empId|$leaveType|$startIso|$endIso|$effectiveHours|$trimmedReason|$photoPath"
         val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: idempotencyStore?.getOrCreateKey(
+                kind = PendingHrIdempotencyStore.KIND_LEAVE,
+                employeeId = empId,
+                fingerprint = fingerprint,
+                prefix = "and_lv",
+            )
             ?: if (pendingAttemptFingerprint == fingerprint && !pendingAttemptIdempotencyKey.isNullOrBlank()) {
                 pendingAttemptIdempotencyKey!!
             } else {
@@ -185,8 +201,9 @@ class LeaveRequestViewModel private constructor(
 
         _uiState.update { it.copy(isSubmitting = true, error = null) }
         viewModelScope.launch {
-            var uploadedCertUrl: String? = if (photoPath.isNotEmpty() && uploadedCertFilePath == photoPath) {
-                uploadedCertUrlCache
+            var uploadedCertUrl: String? = if (photoPath.isNotEmpty()) {
+                idempotencyStore?.getUploadedCertUrl(PendingHrIdempotencyStore.KIND_LEAVE, empId, photoPath)
+                    ?: if (uploadedCertFilePath == photoPath) uploadedCertUrlCache else null
             } else {
                 null
             }
@@ -196,6 +213,14 @@ class LeaveRequestViewModel private constructor(
                         uploadedCertUrl = up.data.effectiveUrl
                         uploadedCertFilePath = photoPath
                         uploadedCertUrlCache = uploadedCertUrl
+                        uploadedCertUrl?.let { url ->
+                            idempotencyStore?.saveUploadedCertUrl(
+                                kind = PendingHrIdempotencyStore.KIND_LEAVE,
+                                employeeId = empId,
+                                localPath = photoPath,
+                                url = url,
+                            )
+                        }
                     }
                     is ApiResult.ServerError -> {
                         _uiState.update { it.copy(isSubmitting = false, error = up.message) }
@@ -225,6 +250,7 @@ class LeaveRequestViewModel private constructor(
 
             when (val res = hrRepository.submitLeaveWithWorkflow(req)) {
                 is ApiResult.Success -> {
+                    idempotencyStore?.clear(PendingHrIdempotencyStore.KIND_LEAVE, empId)
                     pendingAttemptFingerprint = null
                     pendingAttemptIdempotencyKey = null
                     uploadedCertFilePath = null

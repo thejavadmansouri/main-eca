@@ -184,4 +184,116 @@ describe("STAB-28 Web Chat Outbox Operator Isolation (Red → Green)", () => {
       "msg-station-1",
     ]);
   });
+
+  it("Addendum #2: re-evaluates operator identity before EACH item during mid-drain operator switch (keeps remaining PENDING)", async () => {
+    useKioskOperatorStore.getState().setOperatorSession({
+      stationUserId,
+      operatorToken: "tok-a-mid",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      operator: OP_A,
+    });
+
+    enqueueChatOutboxItem(stationUserId, {
+      clientMessageId: "msg-a-first",
+      operatorEmployeeId: "emp-a",
+      conversationKey: "general",
+      channelId: "general",
+      content: "پیام اول علی پیش از تعویض",
+    });
+    enqueueChatOutboxItem(stationUserId, {
+      clientMessageId: "msg-a-second",
+      operatorEmployeeId: "emp-a",
+      conversationKey: "general",
+      channelId: "general",
+      content: "پیام دوم علی که نباید به نام رضا یا حین حضور رضا ارسال شود",
+    });
+
+    const sentIds: string[] = [];
+    const result = await drainChatOutboxForOperator({
+      userId: stationUserId,
+      activeOperatorEmployeeId: "emp-a",
+      isOperatorSessionExpired: false,
+      resolveOperatorContext: () => {
+        const kiosk = useKioskOperatorStore.getState();
+        return {
+          activeUserId: stationUserId,
+          activeOperatorEmployeeId: kiosk.getValidOperator(stationUserId)?.employeeId ?? null,
+          isOperatorSessionExpired: kiosk.isSessionExpired(stationUserId),
+        };
+      },
+      isOnline: true,
+      send: async (item) => {
+        sentIds.push(item.clientMessageId);
+        // درست حین ارسال پیام اول، اپراتور کیوسک به B تغییر می‌کند
+        if (item.clientMessageId === "msg-a-first") {
+          useKioskOperatorStore.getState().setOperatorSession({
+            stationUserId,
+            operatorToken: "tok-b-mid",
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            operator: OP_B,
+          });
+        }
+      },
+    });
+
+    expect(sentIds).toEqual(["msg-a-first"]);
+    expect(result.sentCount).toBe(1);
+    expect(result.skippedCount).toBe(1);
+    expect(loadChatOutbox(stationUserId).map((i) => i.clientMessageId)).toEqual([
+      "msg-a-second",
+    ]);
+  });
+
+  it("Addendum #2: aborts remaining queued items mid-drain if operator PIN expires while first item is in flight", async () => {
+    useKioskOperatorStore.getState().setOperatorSession({
+      stationUserId,
+      operatorToken: "tok-a-exp",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      operator: OP_A,
+    });
+
+    enqueueChatOutboxItem(stationUserId, {
+      clientMessageId: "msg-a-exp-1",
+      operatorEmployeeId: "emp-a",
+      conversationKey: "general",
+      channelId: "general",
+      content: "پیام ۱ پیش از انقضا",
+    });
+    enqueueChatOutboxItem(stationUserId, {
+      clientMessageId: "msg-a-exp-2",
+      operatorEmployeeId: "emp-a",
+      conversationKey: "general",
+      channelId: "general",
+      content: "پیام ۲ پس از انقضا",
+    });
+
+    const sentIds: string[] = [];
+    const result = await drainChatOutboxForOperator({
+      userId: stationUserId,
+      activeOperatorEmployeeId: "emp-a",
+      isOperatorSessionExpired: false,
+      resolveOperatorContext: () => {
+        const kiosk = useKioskOperatorStore.getState();
+        return {
+          activeUserId: stationUserId,
+          activeOperatorEmployeeId: kiosk.getValidOperator(stationUserId)?.employeeId ?? null,
+          isOperatorSessionExpired: kiosk.isSessionExpired(stationUserId),
+        };
+      },
+      isOnline: true,
+      send: async (item) => {
+        sentIds.push(item.clientMessageId);
+        if (item.clientMessageId === "msg-a-exp-1") {
+          useKioskOperatorStore.getState().markExpired(stationUserId);
+        }
+      },
+    });
+
+    expect(sentIds).toEqual(["msg-a-exp-1"]);
+    expect(result.sentCount).toBe(1);
+    expect(result.skippedCount).toBe(1);
+    expect(loadChatOutbox(stationUserId).map((i) => i.clientMessageId)).toEqual([
+      "msg-a-exp-2",
+    ]);
+  });
 });

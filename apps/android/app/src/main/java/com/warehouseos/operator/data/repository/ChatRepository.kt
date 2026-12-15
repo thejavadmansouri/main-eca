@@ -196,6 +196,17 @@ class ChatRepository @Inject constructor(
         return clientMessageId
     }
 
+    private fun canProcessOutboxItemNow(expectedUserId: String, item: ChatOutboxEntity): Boolean {
+        if (tokenProvider.currentUserId() != expectedUserId) return false
+        if (tokenProvider.isOperatorTokenExpired()) return false
+        val activeOpId = tokenProvider.currentOperatorEmployeeId()
+        return if (item.operatorEmployeeId != null) {
+            item.operatorEmployeeId == activeOpId
+        } else {
+            activeOpId == null
+        }
+    }
+
     /**
      * تخلیهٔ صف ارسال پیام‌های چت برای کاربر جاری (سریال‌شده با Mutex).
      *
@@ -208,24 +219,24 @@ class ChatRepository @Inject constructor(
         if (allPending.isEmpty()) return true
 
         // پیام آفلاین اپراتور A هرگز هنگام فعال‌بودن اپراتور B یا انقضای توکن تخلیه نمی‌شود (STAB-28 Addendum).
-        val activeOperatorId = tokenProvider.currentOperatorEmployeeId()
-        val isOperatorExpired = tokenProvider.isOperatorTokenExpired()
-        val pending = allPending.filter { item ->
-            if (item.operatorEmployeeId != null) {
-                !isOperatorExpired && item.operatorEmployeeId == activeOperatorId
-            } else {
-                activeOperatorId == null && !isOperatorExpired
-            }
-        }
+        val pending = allPending.filter { canProcessOutboxItemNow(userId, it) }
         if (pending.isEmpty()) return allPending.isEmpty()
 
         for (item in pending) {
+            // بازبینی لحظه‌ای هویت اپراتور و انقضا پیش از پردازش تک‌تک اقلام صف
+            if (!canProcessOutboxItemNow(userId, item)) {
+                return false
+            }
+
             val attachments = decodeAttachments(item.localAttachmentsJson).toMutableList()
             var abortedForNetwork = false
             var permanentError: String? = null
 
             // مرحله ۱: آپلود پیوست‌های محلی که هنوز URL سرور نگرفته‌اند
             for (i in attachments.indices) {
+                if (!canProcessOutboxItemNow(userId, item)) {
+                    return false
+                }
                 val att = attachments[i]
                 if (!att.uploadedUrl.isNullOrBlank()) continue
 
@@ -292,6 +303,11 @@ class ChatRepository @Inject constructor(
                     error = permanentError,
                 )
                 continue
+            }
+
+            // بازبینی نهایی پیش از ارسال پیام به سرور پس از اتمام آپلود پیوست‌ها
+            if (!canProcessOutboxItemNow(userId, item)) {
+                return false
             }
 
             // مرحله ۲: ثبت پیام نهایی با clientMessageId یکتا و فهرست کامل پیوست‌ها

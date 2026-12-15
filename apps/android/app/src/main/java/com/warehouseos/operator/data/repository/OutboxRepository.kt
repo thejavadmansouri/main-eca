@@ -197,6 +197,17 @@ class OutboxRepository @Inject constructor(
      * or rejected 4xx → FAILED); false when no user is signed in, the network failed,
      * auth returned 401, or the server returned a transient 5xx/408/429 error.
      */
+    private fun canProcessOutboxOpNow(expectedUserId: String, op: OutboxEntity): Boolean {
+        if (tokenProvider.currentUserId() != expectedUserId) return false
+        if (tokenProvider.isOperatorTokenExpired()) return false
+        val activeOpId = tokenProvider.currentOperatorEmployeeId()
+        return if (op.operatorEmployeeId != null) {
+            op.operatorEmployeeId == activeOpId
+        } else {
+            activeOpId == null
+        }
+    }
+
     suspend fun sync(): Boolean {
         val userId = tokenProvider.currentUserId()
         if (userId.isNullOrBlank()) return false
@@ -206,16 +217,8 @@ class OutboxRepository @Inject constructor(
 
         // ایزوله‌سازی عملیات آفلاین بر اساس اپراتور کیوسک (STAB-28 Addendum):
         // عملیات صف‌شده توسط اپراتور A هرگز هنگام فعال‌بودن اپراتور B یا انقضای توکن ارسال نمی‌شود.
-        val activeOperatorId = tokenProvider.currentOperatorEmployeeId()
-        val isOperatorExpired = tokenProvider.isOperatorTokenExpired()
-        val ops = allOps.filter { op ->
-            if (op.operatorEmployeeId != null) {
-                !isOperatorExpired && op.operatorEmployeeId == activeOperatorId
-            } else {
-                activeOperatorId == null && !isOperatorExpired
-            }
-        }
-        val heldForOtherOperator = ops.size != allOps.size
+        val ops = allOps.filter { canProcessOutboxOpNow(userId, it) }
+        var heldForOtherOperator = ops.size != allOps.size
         if (ops.isEmpty()) {
             return !heldForOtherOperator
         }
@@ -234,16 +237,32 @@ class OutboxRepository @Inject constructor(
         var allTerminal = true
 
         if (stockOps.isNotEmpty()) {
-            allTerminal = syncStockOps(userId, stockOps) && allTerminal
+            val liveStockOps = stockOps.filter { canProcessOutboxOpNow(userId, it) }
+            if (liveStockOps.size != stockOps.size) heldForOtherOperator = true
+            if (liveStockOps.isNotEmpty()) {
+                allTerminal = syncStockOps(userId, liveStockOps) && allTerminal
+            }
         }
         if (ticks.isNotEmpty()) {
-            allTerminal = syncTicks(userId, ticks) && allTerminal
+            val liveTicks = ticks.filter { canProcessOutboxOpNow(userId, it) }
+            if (liveTicks.size != ticks.size) heldForOtherOperator = true
+            if (liveTicks.isNotEmpty()) {
+                allTerminal = syncTicks(userId, liveTicks) && allTerminal
+            }
         }
 
         for (op in productRequests) {
+            if (!canProcessOutboxOpNow(userId, op)) {
+                heldForOtherOperator = true
+                continue
+            }
             allTerminal = syncProductRequest(userId, op) && allTerminal
         }
         for (op in barcodeLinks) {
+            if (!canProcessOutboxOpNow(userId, op)) {
+                heldForOtherOperator = true
+                continue
+            }
             allTerminal = syncBarcodeLink(userId, op) && allTerminal
         }
         for (op in legacyBlankQuotations) {

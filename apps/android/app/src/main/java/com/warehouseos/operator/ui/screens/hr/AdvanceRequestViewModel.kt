@@ -1,5 +1,6 @@
 package com.warehouseos.operator.ui.screens.hr
 
+import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
@@ -8,6 +9,7 @@ import com.warehouseos.operator.data.remote.dto.MyEmployeeProfileDto
 import com.warehouseos.operator.data.remote.dto.SalaryAdvanceDto
 import com.warehouseos.operator.data.remote.dto.SubmitAdvanceWorkflowRequestDto
 import com.warehouseos.operator.data.repository.HrRepository
+import com.warehouseos.operator.data.session.PendingHrIdempotencyStore
 import com.warehouseos.operator.ui.components.JalaliCalendar
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,9 +33,26 @@ data class AdvanceRequestUiState(
 )
 
 @HiltViewModel
-class AdvanceRequestViewModel @Inject constructor(
+class AdvanceRequestViewModel private constructor(
     private val hrRepository: HrRepository,
+    private val idempotencyStore: PendingHrIdempotencyStore?,
+    @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        hrRepository: HrRepository,
+        idempotencyStore: PendingHrIdempotencyStore,
+    ) : this(hrRepository, idempotencyStore, false)
+
+    internal constructor(
+        hrRepository: HrRepository,
+    ) : this(hrRepository, null, true)
+
+    internal constructor(
+        hrRepository: HrRepository,
+        prefs: SharedPreferences,
+    ) : this(hrRepository, PendingHrIdempotencyStore(prefs), true)
 
     private val _uiState = MutableStateFlow(AdvanceRequestUiState())
     val uiState: StateFlow<AdvanceRequestUiState> = _uiState.asStateFlow()
@@ -123,6 +142,12 @@ class AdvanceRequestViewModel @Inject constructor(
         val trimmedReason = reason.trim()
         val fingerprint = "$empId|${amountRial.toLong()}|$periodYear|$normalizedMonth|$paymentMethod|$trimmedReason"
         val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: idempotencyStore?.getOrCreateKey(
+                kind = PendingHrIdempotencyStore.KIND_ADVANCE,
+                employeeId = empId,
+                fingerprint = fingerprint,
+                prefix = "and_adv",
+            )
             ?: if (pendingAttemptFingerprint == fingerprint && !pendingAttemptIdempotencyKey.isNullOrBlank()) {
                 pendingAttemptIdempotencyKey!!
             } else {
@@ -145,6 +170,7 @@ class AdvanceRequestViewModel @Inject constructor(
             )
             when (val res = hrRepository.submitAdvanceWithWorkflow(req)) {
                 is ApiResult.Success -> {
+                    idempotencyStore?.clear(PendingHrIdempotencyStore.KIND_ADVANCE, empId)
                     pendingAttemptFingerprint = null
                     pendingAttemptIdempotencyKey = null
                     _uiState.update {

@@ -183,6 +183,12 @@ export async function drainChatOutboxForOperator(params: {
   userId: string;
   activeOperatorEmployeeId?: string | null;
   isOperatorSessionExpired?: boolean;
+  /** خواندن وضعیت لحظه‌ای حساب و اپراتور پیش از ارسال تک‌تک اقلام صف آفلاین (جلوگیری از نشت حین تعویض اپراتور). */
+  resolveOperatorContext?: () => {
+    activeUserId?: string | null;
+    activeOperatorEmployeeId: string | null;
+    isOperatorSessionExpired: boolean;
+  };
   isOnline?: boolean;
   send: (item: ChatOutboxItem) => Promise<unknown>;
   onItemsChange?: (items: ChatOutboxItem[]) => void;
@@ -191,6 +197,7 @@ export async function drainChatOutboxForOperator(params: {
     userId,
     activeOperatorEmployeeId = null,
     isOperatorSessionExpired = false,
+    resolveOperatorContext,
     isOnline = true,
     send,
     onItemsChange,
@@ -198,13 +205,28 @@ export async function drainChatOutboxForOperator(params: {
   if (!userId || !isOnline) {
     return { sentCount: 0, failedCount: 0, skippedCount: 0 };
   }
+  const initialCtx = resolveOperatorContext
+    ? resolveOperatorContext()
+    : {
+        activeUserId: userId,
+        activeOperatorEmployeeId,
+        isOperatorSessionExpired,
+      };
+  if (initialCtx.activeUserId && initialCtx.activeUserId !== userId) {
+    return {
+      sentCount: 0,
+      failedCount: 0,
+      skippedCount: loadChatOutbox(userId).filter((i) => i.status === "PENDING").length,
+    };
+  }
+
   const allPending = loadChatOutbox(userId).filter((i) => i.status === "PENDING");
   const eligible = filterChatOutboxForOperator(
     allPending,
-    activeOperatorEmployeeId,
-    isOperatorSessionExpired,
+    initialCtx.activeOperatorEmployeeId,
+    initialCtx.isOperatorSessionExpired,
   );
-  const skippedCount = allPending.length - eligible.length;
+  let skippedCount = allPending.length - eligible.length;
   if (!eligible.length) {
     return { sentCount: 0, failedCount: 0, skippedCount };
   }
@@ -213,6 +235,24 @@ export async function drainChatOutboxForOperator(params: {
   let failedCount = 0;
   for (const item of eligible) {
     if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+
+    // بازبینی مجدد هویت حساب و اعتبار اپراتور بلافاصله پیش از ارسال هر پیام منفرد
+    if (resolveOperatorContext) {
+      const liveCtx = resolveOperatorContext();
+      const userMismatch = Boolean(liveCtx.activeUserId !== undefined && liveCtx.activeUserId !== userId);
+      if (
+        userMismatch ||
+        !canSendOutboxItemForOperator(
+          item,
+          liveCtx.activeOperatorEmployeeId,
+          liveCtx.isOperatorSessionExpired,
+        )
+      ) {
+        skippedCount += 1;
+        continue;
+      }
+    }
+
     try {
       await send(item);
       const next = removeChatOutboxItem(userId, item.clientMessageId);

@@ -233,6 +233,7 @@ class SecureTokenStore @Inject constructor(
         cachedToken = token
         if (prevUserId != user.id) {
             clearKioskOperatorToken()
+            PendingHrIdempotencyStore(prefs).clearAll()
         }
         prefs.edit {
             putString(KEY_TOKEN, token)
@@ -268,6 +269,7 @@ class SecureTokenStore @Inject constructor(
     fun clear() {
         cachedToken = null
         clearKioskOperatorToken()
+        PendingHrIdempotencyStore(prefs).clearAll()
         prefs.edit { clear() }
         _activeUserId.value = null
     }

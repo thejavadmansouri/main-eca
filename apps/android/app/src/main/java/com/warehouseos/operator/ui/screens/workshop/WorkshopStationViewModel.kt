@@ -30,6 +30,7 @@ import com.warehouseos.operator.ui.components.JalaliCalendar
 import com.warehouseos.operator.ui.components.faNum
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -177,7 +178,26 @@ class WorkshopStationViewModel private constructor(
     ) : this(repository, operationsRepository, chatRepository, authRepository, labelPrinter, null, true)
 
     private val currentUser = authRepository.cachedUser()
+    private var stationEpoch: Long = 0L
+    private var queueLoadJob: Job? = null
     private var historyLoadJob: Job? = null
+    private var opsLoadJob: Job? = null
+    private var offcutLoadJob: Job? = null
+    private val suggestionJobs = mutableListOf<Job>()
+
+    private fun isStationCurrent(expectedEpoch: Long, stationCode: String): Boolean =
+        stationEpoch == expectedEpoch &&
+            WorkshopCollaborationRepository.normalizeCode(_uiState.value.selectedStationCode) ==
+            WorkshopCollaborationRepository.normalizeCode(stationCode)
+
+    private fun cancelStationBackgroundLoads() {
+        queueLoadJob?.cancel()
+        historyLoadJob?.cancel()
+        opsLoadJob?.cancel()
+        offcutLoadJob?.cancel()
+        suggestionJobs.forEach { it.cancel() }
+        suggestionJobs.clear()
+    }
 
     private val _uiState = MutableStateFlow(
         WorkshopStationUiState(
@@ -209,6 +229,7 @@ class WorkshopStationViewModel private constructor(
                         ?: activeStations.firstOrNull { WorkshopCollaborationRepository.normalizeCode(it.code) == "SAW" }?.code
                         ?: activeStations.first().code
 
+                    val epoch = stationEpoch
                     _uiState.update {
                         it.copy(
                             workstations = activeStations,
@@ -216,7 +237,7 @@ class WorkshopStationViewModel private constructor(
                             selectedStationCode = initialCode,
                         )
                     }
-                    loadQueue(initialCode)
+                    loadQueue(initialCode, epoch)
                 }
                 is ApiResult.NetworkError -> _uiState.update {
                     it.copy(isLoading = false, error = "اتصال به سرور کارگاه برقرار نشد")
@@ -232,23 +253,35 @@ class WorkshopStationViewModel private constructor(
     }
 
     fun selectStation(stationCode: String) {
-        if (_uiState.value.selectedStationCode == stationCode && !_uiState.value.isLoading) return
-        historyLoadJob?.cancel()
+        if (
+            WorkshopCollaborationRepository.normalizeCode(_uiState.value.selectedStationCode) ==
+            WorkshopCollaborationRepository.normalizeCode(stationCode) &&
+            !_uiState.value.isLoading
+        ) {
+            return
+        }
+        val epoch = ++stationEpoch
+        cancelStationBackgroundLoads()
         _uiState.update {
             it.copy(
+                isLoading = true,
                 selectedStationCode = stationCode,
+                orders = emptyList(),
                 stationHistory = null,
                 historyError = null,
                 defectDossiers = emptyList(),
                 stationMemory = emptyList(),
+                availableOffcuts = emptyList(),
+                offcutSuggestionsByOrder = emptyMap(),
+                error = null,
             )
         }
-        viewModelScope.launch {
-            loadQueue(stationCode)
-            if (_uiState.value.activeTab == StationViewTab.HISTORY) {
-                triggerHistoryLoad(stationCode)
-                loadStationDefectsAndMemory(stationCode)
-            }
+        queueLoadJob = viewModelScope.launch {
+            loadQueue(stationCode, epoch)
+        }
+        if (_uiState.value.activeTab == StationViewTab.HISTORY) {
+            triggerHistoryLoad(stationCode, expectedEpoch = epoch)
+            loadStationDefectsAndMemory(stationCode, expectedEpoch = epoch)
         }
     }
 
@@ -256,52 +289,62 @@ class WorkshopStationViewModel private constructor(
         _uiState.update { it.copy(activeTab = tab) }
         if (tab == StationViewTab.HISTORY) {
             val code = _uiState.value.selectedStationCode
+            val epoch = stationEpoch
             if (_uiState.value.stationHistory == null || _uiState.value.stationHistory?.stationCode != WorkshopCollaborationRepository.normalizeCode(code)) {
-                triggerHistoryLoad(code)
+                triggerHistoryLoad(code, expectedEpoch = epoch)
             }
-            loadStationDefectsAndMemory(code)
+            loadStationDefectsAndMemory(code, expectedEpoch = epoch)
         }
     }
 
     fun updateHistorySearch(query: String) {
         _uiState.update { it.copy(historySearch = query) }
-        triggerHistoryLoad(_uiState.value.selectedStationCode, debounceMs = 250L)
+        triggerHistoryLoad(_uiState.value.selectedStationCode, debounceMs = 250L, expectedEpoch = stationEpoch)
     }
 
     fun selectHistoryStatusFilter(status: String) {
         _uiState.update { it.copy(historyStatusFilter = status) }
-        triggerHistoryLoad(_uiState.value.selectedStationCode)
+        triggerHistoryLoad(_uiState.value.selectedStationCode, expectedEpoch = stationEpoch)
     }
 
     fun refresh() {
         val code = _uiState.value.selectedStationCode
-        viewModelScope.launch {
-            loadQueue(code)
-            if (_uiState.value.activeTab == StationViewTab.HISTORY) {
-                triggerHistoryLoad(code)
-                loadStationDefectsAndMemory(code)
-            }
+        val epoch = stationEpoch
+        queueLoadJob?.cancel()
+        queueLoadJob = viewModelScope.launch {
+            loadQueue(code, epoch)
+        }
+        if (_uiState.value.activeTab == StationViewTab.HISTORY) {
+            triggerHistoryLoad(code, expectedEpoch = epoch)
+            loadStationDefectsAndMemory(code, expectedEpoch = epoch)
         }
     }
 
-    private fun triggerHistoryLoad(stationCode: String, debounceMs: Long = 0L) {
+    private fun triggerHistoryLoad(
+        stationCode: String,
+        debounceMs: Long = 0L,
+        expectedEpoch: Long = stationEpoch,
+    ) {
         historyLoadJob?.cancel()
         historyLoadJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
-            loadHistory(stationCode)
+            if (!isStationCurrent(expectedEpoch, stationCode)) return@launch
+            loadHistory(stationCode, expectedEpoch)
         }
     }
 
-    private suspend fun loadHistory(stationCode: String) {
+    private suspend fun loadHistory(stationCode: String, expectedEpoch: Long = stationEpoch) {
+        if (!isStationCurrent(expectedEpoch, stationCode)) return
         val current = _uiState.value
         _uiState.update { it.copy(isHistoryLoading = true, historyError = null) }
-        when (
-            val res = repository.stationHistory(
-                stationCode = stationCode,
-                q = current.historySearch,
-                status = current.historyStatusFilter,
-            )
-        ) {
+        val res = repository.stationHistory(
+            stationCode = stationCode,
+            q = current.historySearch,
+            status = current.historyStatusFilter,
+        )
+        // جلوگیری از اعمال پاسخ دیرهنگام ایستگاه قبلی پس از تعویض سریع ایستگاه
+        if (!isStationCurrent(expectedEpoch, stationCode)) return
+        when (res) {
             is ApiResult.Success -> _uiState.update {
                 it.copy(
                     isHistoryLoading = false,
@@ -321,9 +364,13 @@ class WorkshopStationViewModel private constructor(
         }
     }
 
-    private suspend fun loadQueue(stationCode: String) {
+    private suspend fun loadQueue(stationCode: String, expectedEpoch: Long = stationEpoch) {
+        if (!isStationCurrent(expectedEpoch, stationCode)) return
         _uiState.update { it.copy(isLoading = true, error = null) }
-        when (val q = repository.stationQueue(stationCode)) {
+        val q = repository.stationQueue(stationCode)
+        // اگر کاربر در حین واکشی ایستگاه را عوض کرده باشد، پاسخ قبلی دور ریخته می‌شود
+        if (!isStationCurrent(expectedEpoch, stationCode)) return
+        when (q) {
             is ApiResult.Success -> {
                 val fallbackInfo = _uiState.value.workstations.firstOrNull {
                     WorkshopCollaborationRepository.normalizeCode(it.code) ==
@@ -338,8 +385,8 @@ class WorkshopStationViewModel private constructor(
                     )
                 }
                 if (WorkshopCollaborationRepository.normalizeCode(stationCode) == "SAW") {
-                    loadAvailableOffcuts()
-                    loadOffcutSuggestionsForOrders(q.data.orders)
+                    loadAvailableOffcuts(stationCode, expectedEpoch)
+                    loadOffcutSuggestionsForOrders(q.data.orders, stationCode, expectedEpoch)
                 }
             }
             is ApiResult.NetworkError -> _uiState.update {
@@ -365,9 +412,15 @@ class WorkshopStationViewModel private constructor(
         }
     }
 
-    private fun loadAvailableOffcuts() {
-        viewModelScope.launch {
-            when (val res = repository.availableOffcuts()) {
+    private fun loadAvailableOffcuts(
+        stationCode: String = _uiState.value.selectedStationCode,
+        expectedEpoch: Long = stationEpoch,
+    ) {
+        offcutLoadJob?.cancel()
+        offcutLoadJob = viewModelScope.launch {
+            val res = repository.availableOffcuts()
+            if (!isStationCurrent(expectedEpoch, stationCode)) return@launch
+            when (res) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(availableOffcuts = res.data) }
                 }
@@ -376,17 +429,25 @@ class WorkshopStationViewModel private constructor(
         }
     }
 
-    private fun loadOffcutSuggestionsForOrders(orders: List<StationOrderDto>) {
+    private fun loadOffcutSuggestionsForOrders(
+        orders: List<StationOrderDto>,
+        stationCode: String = _uiState.value.selectedStationCode,
+        expectedEpoch: Long = stationEpoch,
+    ) {
+        suggestionJobs.forEach { it.cancel() }
+        suggestionJobs.clear()
         if (orders.isEmpty()) return
         orders.forEach { order ->
-            viewModelScope.launch {
+            val job = viewModelScope.launch {
                 val res = repository.orderOffcutSuggestions(order.id)
+                if (!isStationCurrent(expectedEpoch, stationCode)) return@launch
                 if (res is ApiResult.Success && res.data.suggestions.isNotEmpty()) {
                     _uiState.update { cur ->
                         cur.copy(offcutSuggestionsByOrder = cur.offcutSuggestionsByOrder + (order.id to res.data))
                     }
                 }
             }
+            suggestionJobs += job
         }
     }
 
@@ -1206,10 +1267,18 @@ class WorkshopStationViewModel private constructor(
         }
     }
 
-    fun loadStationDefectsAndMemory(stationCode: String = _uiState.value.selectedStationCode) {
-        viewModelScope.launch {
-            val defectsRes = operationsRepository.listDefectDossiers(discoveryStationCode = stationCode)
-            val memoryRes = operationsRepository.searchStationMemory(stationCode = stationCode)
+    fun loadStationDefectsAndMemory(
+        stationCode: String = _uiState.value.selectedStationCode,
+        expectedEpoch: Long = stationEpoch,
+    ) {
+        opsLoadJob?.cancel()
+        opsLoadJob = viewModelScope.launch {
+            val defectsDeferred = async { operationsRepository.listDefectDossiers(discoveryStationCode = stationCode) }
+            val memoryDeferred = async { operationsRepository.searchStationMemory(stationCode = stationCode) }
+            val defectsRes = defectsDeferred.await()
+            val memoryRes = memoryDeferred.await()
+            // جلوگیری از بازنویسی وضعیت ایستگاه جدید با پاسخ دیرهنگام ایستگاه قبلی
+            if (!isStationCurrent(expectedEpoch, stationCode)) return@launch
             _uiState.update { state ->
                 state.copy(
                     defectDossiers = (defectsRes as? ApiResult.Success)?.data?.items ?: state.defectDossiers,

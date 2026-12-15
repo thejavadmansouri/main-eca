@@ -1044,10 +1044,22 @@ function ChatPageContent() {
 
     drainingOutboxRef.current = true;
     try {
+      const drainUid = currentUser.id;
       const { sentCount } = await drainChatOutboxForOperator({
-        userId: currentUser.id,
+        userId: drainUid,
         activeOperatorEmployeeId: currentOpId,
         isOperatorSessionExpired: expired,
+        resolveOperatorContext: () => {
+          const liveKiosk = useKioskOperatorStore.getState();
+          const liveExpired = liveKiosk.isSessionExpired(drainUid);
+          const liveOpId = liveKiosk.getValidOperator(drainUid)?.employeeId ?? null;
+          const liveUserId = useAuthStore.getState().user?.id ?? null;
+          return {
+            activeUserId: liveUserId,
+            activeOperatorEmployeeId: liveOpId,
+            isOperatorSessionExpired: liveExpired,
+          };
+        },
         isOnline: typeof navigator === "undefined" ? true : navigator.onLine !== false,
         onItemsChange: setOutboxItems,
         send: (item) =>
