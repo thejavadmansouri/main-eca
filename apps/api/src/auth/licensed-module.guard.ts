@@ -14,9 +14,29 @@ const domains: Record<string,string> = {
 const shared = new Set(['', '/', 'auth','companies','users','notifications','work-tasks','shop-settings','products','categories','brands',
   'admin/product-images','vehicle-models','custom-fields','uploads','sms','print-jobs','probe','login-probe']);
 
+const OPERATIONAL_MODULES = [
+  'accounting',
+  'treasury',
+  'inventory',
+  'purchase',
+  'sales',
+  'crm',
+  'hr',
+  'production',
+  'appointments',
+];
+
 export function routeModules(controller:string, route:string): string[] {
   if (route === "sitemap.xml" || route === "robots.txt") return ["shop"];
   if (shared.has(controller)) return [];
+  if (controller === 'office') return OPERATIONAL_MODULES;
+  if (controller === 'dashboard') {
+    if (route === 'unified-calendar') return ['appointments', 'hr', 'production'];
+    if (route === 'unified-operational-report') {
+      return ['production', 'hr', 'inventory', 'sales', 'accounting', 'treasury'];
+    }
+    return OPERATIONAL_MODULES;
+  }
   if (controller === 'sales') {
     if (/^(receipts|payouts|cheques|receivables|debtors|customer-balances)/.test(route) || route.endsWith('/cheques')) return ['treasury'];
     if (/\/(full-statement|statement|opening-balance|adjust)$/.test(route) && route.startsWith('customers/')) return ['accounting'];

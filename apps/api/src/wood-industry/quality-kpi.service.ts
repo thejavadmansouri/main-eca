@@ -861,8 +861,10 @@ export class QualityKpiService {
   }
 
   async getOrderDefectCostBreakdown(
+    actor: QualityKpiActor,
     productionOrderId: string,
   ): Promise<OrderDefectCostBreakdown> {
+    this.assertCanViewQualityKpis(actor);
     const orderId = productionOrderId?.trim();
     if (!orderId) {
       throw new BadRequestException('شناسه سفارش تولید الزامی است');

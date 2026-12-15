@@ -13,7 +13,7 @@ export const HR_PERMISSION_KEY = 'hr-permission';
  *
  * نقش ADMIN همیشه عبور می‌کند؛ بقیه با permissionهای `hr:view` / `hr:manage` / `hr:payroll`.
  */
-export type HrPermissionLevel = 'view' | 'manage' | 'payroll' | 'rates_read' | 'self';
+export type HrPermissionLevel = 'view' | 'approve' | 'manage' | 'payroll' | 'rates_read' | 'self';
 
 export const HrPermission = (level: HrPermissionLevel) =>
   SetMetadata(HR_PERMISSION_KEY, level);

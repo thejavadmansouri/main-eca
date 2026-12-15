@@ -1282,7 +1282,47 @@ export class HrSummaryService {
       );
     }
 
+    // جلوگیری از خودتأییدی پیش از هرگونه بررسی تداخل (STAB-08)
+    if (leave.employee?.userId && leave.employee.userId === actor.userId) {
+      throw new ForbiddenException(
+        'امکان تأیید یا رد درخواست مرخصی خودتان وجود ندارد.',
+      );
+    }
+
     const comment = dto.comment?.trim() || null;
+
+    // بررسی مجوز تصمیم‌گیری پیش از بررسی تداخل مرخصی تا وضعیت تداخل لو نرود (STAB-11)
+    if (leave.adminRequestId && this.officeAutomation) {
+      if (typeof this.officeAutomation.assertActorCanDecideRequest === 'function') {
+        await this.officeAutomation.assertActorCanDecideRequest(
+          actor,
+          leave.adminRequestId,
+        );
+      }
+    } else {
+      const caps = this.caps(actor);
+      const isSupervisor = Boolean(
+        leave.employee?.supervisorUserId &&
+          leave.employee.supervisorUserId === actor.userId,
+      );
+      const isDeptManager = Boolean(
+        leave.employee?.department?.managerUserId &&
+          leave.employee.department.managerUserId === actor.userId,
+      );
+      if (
+        !(
+          caps.isAdmin ||
+          caps.canManageHr ||
+          caps.canApproveHr ||
+          isSupervisor ||
+          isDeptManager
+        )
+      ) {
+        throw new ForbiddenException(
+          'شما مجاز به تصمیم‌گیری روی این درخواست مرخصی نیستید.',
+        );
+      }
+    }
 
     if (dto.action === 'APPROVE') {
       const policies = await this.resolveHrPolicies(
@@ -1320,28 +1360,6 @@ export class HrSummaryService {
         finalDecisionStatus = workflowResult.status;
       }
     } else {
-      const caps = this.caps(actor);
-      const isSupervisor = Boolean(
-        leave.employee?.supervisorUserId &&
-          leave.employee.supervisorUserId === actor.userId,
-      );
-      const isDeptManager = Boolean(
-        leave.employee?.department?.managerUserId &&
-          leave.employee.department.managerUserId === actor.userId,
-      );
-      if (
-        !(
-          caps.isAdmin ||
-          caps.canManageHr ||
-          caps.canApproveHr ||
-          isSupervisor ||
-          isDeptManager
-        )
-      ) {
-        throw new ForbiddenException(
-          'شما مجاز به تصمیم‌گیری روی این درخواست مرخصی نیستید.',
-        );
-      }
       if ((dto.action === 'REJECT' || dto.action === 'RETURN') && !comment) {
         throw new BadRequestException(
           'برای رد یا بازگشت درخواست، ثبت دلیل الزامی است.',
@@ -1587,6 +1605,13 @@ export class HrSummaryService {
     if (advance.status !== 'PENDING') {
       throw new ConflictException(
         'این درخواست مساعده در وضعیت انتظار بررسی نیست یا قبلاً تعیین تکلیف شده است.',
+      );
+    }
+
+    // جلوگیری از خودتأییدی درخواست مساعده (STAB-08)
+    if (advance.employee?.userId && advance.employee.userId === actor.userId) {
+      throw new ForbiddenException(
+        'امکان تأیید یا رد درخواست مساعده خودتان وجود ندارد.',
       );
     }
 

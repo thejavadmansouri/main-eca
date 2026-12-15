@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
-import { basename, extname, join } from 'path';
+import { basename, extname, join, resolve, sep } from 'path';
 
 /**
  * ذخیره‌سازی و اعتبارسنجی پیوست‌های پیام‌رسان.
@@ -170,9 +170,9 @@ export function chatAttachmentIdFromUrl(url: string): string | null {
 
 /** مسیر مطلق فایل از مسیر نسبیِ ذخیره‌شده (بدون اجازهٔ خروج از storage/chat). */
 export function absoluteChatFilePath(storagePath: string): string {
-  const root = join(process.cwd(), 'storage', 'chat');
-  const absolute = join(process.cwd(), storagePath);
-  if (!absolute.startsWith(root)) {
+  const root = resolve(process.cwd(), 'storage', 'chat');
+  const absolute = resolve(process.cwd(), storagePath);
+  if (absolute === root || !absolute.startsWith(root + sep)) {
     throw new BadRequestException('مسیر فایل پیوست معتبر نیست.');
   }
   return absolute;

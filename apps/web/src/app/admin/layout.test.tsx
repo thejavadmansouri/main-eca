@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({
   usePathname: () => mocks.pathname,
   useRouter: () => ({ replace: mocks.replace, push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 vi.mock("@/lib/auth-store", () => ({
@@ -47,7 +48,7 @@ vi.mock("@/app/admin/pos/_lib/carts-context", () => ({
 
 import AdminLayout from "./layout";
 
-describe("AdminLayout guard (BUG-06)", () => {
+describe("AdminLayout guard (BUG-06 & STAB-04)", () => {
   beforeEach(() => {
     mocks.replace.mockReset();
     mocks.pathname = "/admin/wood-industry";
@@ -78,6 +79,71 @@ describe("AdminLayout guard (BUG-06)", () => {
     expect(mocks.replace).toHaveBeenCalledWith("/worker");
     expect(screen.queryByTestId("admin-child")).toBeNull();
     expect(screen.queryByTestId("admin-sidebar")).toBeNull();
+  });
+
+  it("STAB-04 مجاز: allows regular STAFF onto /admin/inbox, /admin/notifications, /admin/chat, and /admin/profile without admin sidebar or topbar", () => {
+    mocks.user = {
+      id: "u-staff",
+      username: "worker1",
+      fullName: "کارگر",
+      role: "STAFF",
+      canManageSite: false,
+      permissions: [],
+    };
+
+    for (const allowedPath of [
+      "/admin/inbox",
+      "/admin/notifications",
+      "/admin/chat",
+      "/admin/profile",
+    ]) {
+      mocks.replace.mockReset();
+      mocks.pathname = allowedPath;
+
+      render(
+        <AdminLayout>
+          <div data-testid="self-service-child">محتوای مجاز</div>
+        </AdminLayout>,
+      );
+
+      expect(mocks.replace).not.toHaveBeenCalled();
+      expect(screen.getByTestId("self-service-child")).toBeTruthy();
+      expect(screen.queryByTestId("admin-sidebar-aside")).toBeNull();
+      expect(screen.queryByTestId("admin-topbar")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("STAB-04 غیرمجاز: still blocks regular STAFF on /admin, /admin/users, /admin/hr, /admin/treasury, and /admin/reports", () => {
+    mocks.user = {
+      id: "u-staff",
+      username: "worker1",
+      fullName: "کارگر",
+      role: "STAFF",
+      canManageSite: false,
+      permissions: [],
+    };
+
+    for (const blockedPath of [
+      "/admin",
+      "/admin/users",
+      "/admin/hr",
+      "/admin/treasury",
+      "/admin/reports",
+    ]) {
+      mocks.replace.mockReset();
+      mocks.pathname = blockedPath;
+
+      render(
+        <AdminLayout>
+          <div data-testid="secret-admin-child">محتوای مدیریتی</div>
+        </AdminLayout>,
+      );
+
+      expect(mocks.replace).toHaveBeenCalledWith("/worker");
+      expect(screen.queryByTestId("secret-admin-child")).toBeNull();
+      cleanup();
+    }
   });
 
   it("allows STAFF when canManageSite is true", () => {

@@ -155,8 +155,8 @@ export class OfficeAutomationService {
     if (actor.role === 'ADMIN') return true;
     if (step.delegatedToUserId && step.delegatedToUserId === actor.userId) return true;
     if (step.approverUserId && step.approverUserId === actor.userId) return true;
-    // اگر کاربر مشخصی برای مرحله تعیین شده، صرفِ نقش عمومی جای او تصمیم نگیرد
-    if (step.approverUserId && !step.delegatedToUserId) return false;
+    // اگر کاربر مشخص یا جانشین برای مرحله تعیین شده، صرفِ نقش عمومی جای او تصمیم نگیرد (STAB-06)
+    if (step.approverUserId || step.delegatedToUserId) return false;
     if (step.approverRole && actor.role === step.approverRole) return true;
     if (step.approverPermission && hasStructuredPermission(actor, step.approverPermission)) {
       return true;
@@ -188,7 +188,7 @@ export class OfficeAutomationService {
           s.decidedById === actor.userId ||
           s.approverUserId === actor.userId ||
           s.delegatedToUserId === actor.userId ||
-          (!s.approverUserId && this.canActOnStep(actor, s)),
+          (!s.approverUserId && !s.delegatedToUserId && this.canActOnStep(actor, s)),
       )
     ) {
       return true;
@@ -742,6 +742,31 @@ export class OfficeAutomationService {
     };
   }
 
+  /** بررسی صرفاً خواندنیِ مجازبودن عامل برای تصمیم‌گیری روی درخواست پیش از عملیات‌های جانبی (STAB-08/STAB-11). */
+  async assertActorCanDecideRequest(actor: OfficeActor, id: string): Promise<void> {
+    const request = await this.prisma.adminRequest.findUnique({
+      where: { id },
+      include: { steps: { orderBy: { stepOrder: 'asc' } } },
+    });
+    if (!request) {
+      throw new NotFoundException('درخواست اداری مورد نظر یافت نشد.');
+    }
+    if (request.requesterUserId === actor.userId) {
+      throw new ForbiddenException(
+        'امکان تصمیم‌گیری روی درخواست ثبت‌شده توسط خودتان وجود ندارد.',
+      );
+    }
+    const currentStep = request.steps.find(
+      (s: any) => s.stepOrder === request.currentStepOrder && s.status === 'PENDING',
+    );
+    if (!currentStep) {
+      throw new ConflictException('مرحلهٔ فعالی برای بررسی این درخواست وجود ندارد.');
+    }
+    if (!this.canActOnStep(actor, currentStep)) {
+      throw new ForbiddenException('شما مجاز به تصمیم‌گیری روی این مرحله از درخواست نیستید.');
+    }
+  }
+
   /**
    * تصمیم روی مرحلهٔ جاری درخواست (تأیید، رد یا بازگشت جهت اصلاح).
    * با قفل خوش‌بینانهٔ `version` و `step.status === 'PENDING'` تضمین می‌کند هر انتقال وضعیت
@@ -760,6 +785,11 @@ export class OfficeAutomationService {
       });
       if (!request) {
         throw new NotFoundException('درخواست اداری مورد نظر یافت نشد.');
+      }
+      if (request.requesterUserId === actor.userId) {
+        throw new ForbiddenException(
+          'امکان تصمیم‌گیری روی درخواست ثبت‌شده توسط خودتان وجود ندارد.',
+        );
       }
       if (!['PENDING', 'IN_REVIEW'].includes(request.status)) {
         throw new ConflictException(
@@ -961,18 +991,31 @@ export class OfficeAutomationService {
 
   /** تفویض مرحلهٔ فعلی درخواست به جانشین. */
   async delegateRequestStep(actor: OfficeActor, id: string, dto: DelegateAdminRequestStepDto) {
-    const request = await this.prisma.adminRequest.findUnique({
+    const request: any = await this.prisma.adminRequest.findUnique({
       where: { id },
-      include: { steps: { orderBy: { stepOrder: 'asc' } } },
+      include: {
+        steps: { orderBy: { stepOrder: 'asc' } },
+        template: { include: { steps: { orderBy: { stepOrder: 'asc' } } } },
+      },
     });
     if (!request) throw new NotFoundException('درخواست اداری یافت نشد.');
     const step = request.steps.find(
-      (s) => s.stepOrder === request.currentStepOrder && s.status === 'PENDING',
+      (s: any) => s.stepOrder === request.currentStepOrder && s.status === 'PENDING',
     );
     if (!step) throw new BadRequestException('مرحلهٔ فعالی برای تفویض وجود ندارد.');
 
+    const templateStep = request.template?.steps?.find(
+      (ts: any) => ts.stepOrder === step.stepOrder,
+    );
+    if (templateStep && templateStep.allowDelegate === false) {
+      throw new ForbiddenException('امکان تفویض برای این مرحله در قالب گردش کار غیرفعال است.');
+    }
+
     if (!this.canActOnStep(actor, step) && !this.caps(actor).canManageOffice) {
       throw new ForbiddenException('مجاز به تفویض این مرحله نیستید.');
+    }
+    if (dto.toUserId === request.requesterUserId) {
+      throw new ForbiddenException('امکان تفویض مرحلهٔ تأیید به خود درخواست‌کننده وجود ندارد.');
     }
 
     const delegate = await this.prisma.user.findUnique({

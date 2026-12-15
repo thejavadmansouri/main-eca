@@ -1705,7 +1705,7 @@ export class WoodIndustryController {
 
   @Get('orders/:id/defect-cost-breakdown')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
-  getOrderDefectCostBreakdown(@Param('id') id: string) {
-    return this.qualityKpis!.getOrderDefectCostBreakdown(id);
+  getOrderDefectCostBreakdown(@Req() req: any, @Param('id') id: string) {
+    return this.qualityKpis!.getOrderDefectCostBreakdown(req.user, id);
   }
 }

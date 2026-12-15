@@ -123,6 +123,17 @@ export class UploadsService {
     const src = await this.prisma.asset.findUnique({ where: { id: assetId } });
     if (!src || !src.path) throw new NotFoundException('عکس پیدا نشد');
 
+    const allowedTypes = new Set(['INVENTORY_IMAGE', 'PRODUCT_IMAGE']);
+    const normalizedSrcPath = src.path.replace(/\\/g, '/');
+    const inAllowedPublicPrefix =
+      normalizedSrcPath.startsWith('/storage/inventory-photos/') ||
+      normalizedSrcPath.startsWith('/storage/products/');
+    if (!allowedTypes.has(src.type) || !inAllowedPublicPrefix) {
+      throw new ForbiddenException(
+        'فقط تصاویر مجاز انبار یا کالا قابل کپی به تصویر عمومی محصول هستند.',
+      );
+    }
+
     const storageRoot = join(process.cwd(), 'storage');
     const srcMain = this.resolveWithinRoot(
       storageRoot,

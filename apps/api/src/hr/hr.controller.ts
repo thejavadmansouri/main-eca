@@ -596,13 +596,13 @@ export class HrController {
   }
 
   @Put('attendance')
-  @HrPermission('manage')
+  @HrPermission('approve')
   async upsertAttendance(@Body() dto: UpsertAttendanceDto, @Req() req: HrRequest) {
     return this.hrSummary!.upsertAttendance(this.summaryActor(req), dto);
   }
 
   @Post('employees/:id/records')
-  @HrPermission('manage')
+  @HrPermission('approve')
   async createEmployeeRecord(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CreateProfileRecordDto,
@@ -612,7 +612,7 @@ export class HrController {
   }
 
   @Delete('records/:recordId')
-  @HrPermission('manage')
+  @HrPermission('approve')
   async deleteEmployeeRecord(
     @Param('recordId', ParseUUIDPipe) recordId: string,
     @Req() req: HrRequest,

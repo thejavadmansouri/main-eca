@@ -25,6 +25,22 @@ function clampSidebarWidth(value: number, maxWidth = SIDEBAR_MAX_WIDTH): number 
   return Math.round(Math.min(maxWidth, Math.max(SIDEBAR_MIN_WIDTH, value)));
 }
 
+const STAFF_SELF_SERVICE_TITLES: ReadonlyArray<{ prefix: string; title: string }> = [
+  { prefix: "/admin/chat", title: "پیام‌رسان و گروه‌های پروژه" },
+  { prefix: "/admin/inbox", title: "کارتابل و دبیرخانه" },
+  { prefix: "/admin/notifications", title: "تابلو و مرکز اعلان‌ها" },
+  { prefix: "/admin/profile", title: "پروفایل و درخواست‌های من" },
+];
+
+function matchStaffSelfServiceTitle(pathname: string): string | null {
+  for (const entry of STAFF_SELF_SERVICE_TITLES) {
+    if (pathname === entry.prefix || pathname.startsWith(`${entry.prefix}/`)) {
+      return entry.title;
+    }
+  }
+  return null;
+}
+
 export default function AdminLayout({
   children,
 }: {
@@ -35,11 +51,12 @@ export default function AdminLayout({
   const pathname = usePathname();
   const isPos = pathname === "/admin/pos";
   const isChat = pathname === "/admin/chat";
+  const staffSelfServiceTitle = matchStaffSelfServiceTitle(pathname);
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
   const role = user?.role;
-  const staffBlocked = !!user && !canAccessAdmin(user) && !isChat;
-  const isStaffChatOnly = isChat && !!user && !canAccessAdmin(user);
+  const staffBlocked = !!user && !canAccessAdmin(user) && !staffSelfServiceTitle;
+  const isStaffSelfServiceOnly = !!staffSelfServiceTitle && !!user && !canAccessAdmin(user);
   const [hydrated, setHydrated] = React.useState(false);
   /**
    * برای فروشنده، پنل یک ابزار فروش است نه پنل مدیریت.
@@ -271,7 +288,7 @@ export default function AdminLayout({
         دسترسی به منو از دست نمی‌رود — دکمه‌ی «منو» در نوار بالا آن را به‌صورت
         روکش باز می‌کند.
       */}
-      {!isPos && !isStaffChatOnly && (
+      {!isPos && !isStaffSelfServiceOnly && (
         <aside
           dir="rtl"
           data-testid="admin-sidebar-aside"
@@ -330,7 +347,7 @@ export default function AdminLayout({
             که باید دیده شود. */}
         <ConnectionBanner />
 
-        {isStaffChatOnly ? (
+        {isStaffSelfServiceOnly ? (
           <header
             dir="rtl"
             className="flex h-12 shrink-0 items-center justify-between border-b border-border/80 bg-card px-4"
@@ -343,7 +360,7 @@ export default function AdminLayout({
               <span>بازگشت به پنل پرسنل</span>
             </Link>
             <span className="text-xs font-bold text-muted-foreground">
-              پیام‌رسان و گروه‌های پروژه
+              {staffSelfServiceTitle}
             </span>
           </header>
         ) : (

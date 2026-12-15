@@ -333,22 +333,36 @@ export class AppointmentsService {
       },
     });
 
-    // جلوگیری از نشت یادداشت خصوصی و صوت جلسات همکاران در تقویم مشترک (فاز ۹)
-    if (this.isUnrestricted(user)) {
-      return rows;
-    }
+    // جلوگیری از نشت یادداشت خصوصی و صوت جلسات همکاران در تقویم مشترک (فاز ۹ / STAB-03)
+    return rows.map((row: any) => this.redactConfidentialFields(row, user));
+  }
+
+  canViewPrivateAppointmentFields(
+    appointment: { responsibleUserId?: string | null },
+    user?: any,
+  ): boolean {
+    if (!user || this.isUnrestricted(user)) return true;
     const viewerId = String(user?.userId ?? user?.id ?? '').trim();
-    return rows.map((row: any) => {
-      if (row.responsibleUserId && row.responsibleUserId === viewerId) {
-        return row;
-      }
-      return {
-        ...row,
-        privateNote: null,
-        sourceTranscript: null,
-        voiceAudioPath: null,
-      };
-    });
+    return Boolean(
+      viewerId &&
+        appointment?.responsibleUserId &&
+        appointment.responsibleUserId === viewerId,
+    );
+  }
+
+  private redactConfidentialFields<T extends Record<string, any>>(
+    row: T,
+    user?: any,
+  ): T {
+    if (this.canViewPrivateAppointmentFields(row, user)) {
+      return row;
+    }
+    return {
+      ...row,
+      privateNote: null,
+      sourceTranscript: null,
+      voiceAudioPath: null,
+    };
   }
 
   async getById(id: string, user?: any) {
@@ -373,7 +387,7 @@ export class AppointmentsService {
     });
     if (!a) throw new NotFoundException('قرار یافت نشد');
     if (user) this.assertScoped(a, user);
-    return a;
+    return this.redactConfidentialFields(a, user);
   }
 
   /** کارمندِ دارای مجوزِ مشاهده فقط قرارِ خودش را می‌بیند — وگرنه ۴۰۳. */

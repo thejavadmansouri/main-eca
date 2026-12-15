@@ -564,7 +564,8 @@ describe('QualityKpiService (Phase 8)', () => {
     const prisma = makePrismaMock([], defects);
     const service = new QualityKpiService(prisma as any);
 
-    const breakdown = await service.getOrderDefectCostBreakdown('ord-55');
+    const managerActor = { userId: 'u-mgr', role: 'MANAGER', permissions: [] };
+    const breakdown = await service.getOrderDefectCostBreakdown(managerActor, 'ord-55');
 
     expect(breakdown.productionOrderId).toBe('ord-55');
     expect(breakdown.separateFromBomBaseline).toBe(true);
@@ -577,7 +578,7 @@ describe('QualityKpiService (Phase 8)', () => {
     expect(breakdown.reworkMinutes).toBe(90);
     expect(breakdown.dossiers).toHaveLength(2);
 
-    await expect(service.getOrderDefectCostBreakdown('   ')).rejects.toBeInstanceOf(
+    await expect(service.getOrderDefectCostBreakdown(managerActor, '   ')).rejects.toBeInstanceOf(
       BadRequestException,
     );
   });

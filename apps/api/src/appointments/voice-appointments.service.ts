@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AppointmentsService } from './appointments.service';
 import { SavedVoiceAudio, VoiceStorageService } from '../voice/voice-storage.service';
@@ -240,6 +245,20 @@ export class VoiceAppointmentsService {
     user?: any,
   ): Promise<{ absolute: string; mimeType: string }> {
     const appt = await this.appointments.getById(appointmentId, user);
+    const canViewPrivate =
+      typeof this.appointments.canViewPrivateAppointmentFields === 'function'
+        ? this.appointments.canViewPrivateAppointmentFields(appt, user)
+        : !user ||
+          !appt.responsibleUserId ||
+          user.role === 'ADMIN' ||
+          user.role === 'MANAGER' ||
+          (Array.isArray(user.permissions) &&
+            (user.permissions.includes('*') ||
+              user.permissions.includes('appointments:manage'))) ||
+          appt.responsibleUserId === (user.userId ?? user.id);
+    if (!canViewPrivate) {
+      throw new ForbiddenException('دسترسی به فایل صوتی این قرار مجاز نیست.');
+    }
     if (!appt.voiceAudioPath) {
       throw new NotFoundException('فایل صوتی برای این قرار ذخیره نشده است.');
     }
