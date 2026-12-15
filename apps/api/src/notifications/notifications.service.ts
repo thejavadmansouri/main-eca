@@ -325,12 +325,68 @@ export class NotificationsService {
     });
   }
 
-  /** تعداد اعلان‌های خوانده‌نشده کاربر */
-  async getUnreadCount(userId: string) {
-    const count = await this.prisma.staffNotification.count({
-      where: { recipientId: userId, isRead: false },
+  /** دریافت ابلاغ‌های منتشرشدهٔ فعال که برای کاربر خوانده‌نشده یا نیازمند تأیید مطالعه هستند (STAB-46). */
+  private async getActionableBulletinRecipients(userId: string, mutedTypes: string[] = []) {
+    if (typeof this.prisma.notificationBulletinRecipient?.findMany !== 'function') {
+      return [];
+    }
+    const rows = await this.safeQuery(
+      () =>
+        this.prisma.notificationBulletinRecipient.findMany({
+          where: {
+            userId,
+            isActive: true,
+            bulletin: {
+              status: 'PUBLISHED',
+              ...(mutedTypes.length ? { type: { notIn: mutedTypes } } : {}),
+            },
+          },
+          orderBy: { bulletin: { updatedAt: 'desc' } },
+          take: 200,
+          select: {
+            bulletinId: true,
+            readVersion: true,
+            acknowledgedVersion: true,
+            dismissedAt: true,
+            bulletin: {
+              select: {
+                id: true,
+                title: true,
+                message: true,
+                type: true,
+                currentVersion: true,
+                requiresAck: true,
+                isPinned: true,
+                updatedAt: true,
+                createdAt: true,
+              },
+            },
+          },
+        }),
+      [],
+    );
+    return (rows as any[]).filter((row) => {
+      const b = row?.bulletin;
+      if (!b) return false;
+      const isUnreadCurrent = !row.dismissedAt && (row.readVersion ?? 0) < (b.currentVersion ?? 1);
+      const needsAck = Boolean(b.requiresAck) && (row.acknowledgedVersion ?? 0) < (b.currentVersion ?? 1);
+      return isUnreadCurrent || needsAck;
     });
-    return { count };
+  }
+
+  /** تعداد اعلان‌های خوانده‌نشده کاربر (شامل ابلاغ‌های منتشرشدهٔ خوانده‌نشده یا در انتظار تأیید مطالعه) */
+  async getUnreadCount(userId: string) {
+    const [staffCount, actionableBulletins] = await Promise.all([
+      this.prisma.staffNotification.count({
+        where: { recipientId: userId, isRead: false },
+      }),
+      this.getActionableBulletinRecipients(userId),
+    ]);
+    return {
+      count: staffCount + actionableBulletins.length,
+      staffCount,
+      bulletinCount: actionableBulletins.length,
+    };
   }
 
   /**
@@ -3829,22 +3885,25 @@ export class NotificationsService {
     const mutedTypes = Array.isArray(prefs?.mutedTypes) ? prefs.mutedTypes : [];
 
     if (inAppEnabled) {
-      const staffNotifs = await this.safeQuery(
-        () =>
-          this.prisma.staffNotification.findMany({
-            where: {
-              recipientId: user.userId,
-              isRead: false,
-              ...(mutedTypes.length ? { type: { notIn: mutedTypes } } : {}),
-            },
-            orderBy: { createdAt: 'desc' },
-            take: 200,
-            include: {
-              sender: { select: { id: true, fullName: true, username: true } },
-            },
-          }),
-        [],
-      );
+      const [staffNotifs, actionableBulletins] = await Promise.all([
+        this.safeQuery(
+          () =>
+            this.prisma.staffNotification.findMany({
+              where: {
+                recipientId: user.userId,
+                isRead: false,
+                ...(mutedTypes.length ? { type: { notIn: mutedTypes } } : {}),
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 200,
+              include: {
+                sender: { select: { id: true, fullName: true, username: true } },
+              },
+            }),
+          [],
+        ),
+        this.getActionableBulletinRecipients(user.userId, mutedTypes),
+      ]);
 
       for (const n of staffNotifs) {
         if (n.linkUrl) {
@@ -3868,6 +3927,39 @@ export class NotificationsService {
           ],
           undefined,
           undefined,
+          false,
+        );
+      }
+
+      if (actionableBulletins.length > 0) {
+        const bulletinItems: SidebarNotificationItem[] = actionableBulletins
+          .slice(0, 15)
+          .map((row: any) => {
+            const b = row.bulletin;
+            const needsAck =
+              Boolean(b.requiresAck) && (row.acknowledgedVersion ?? 0) < (b.currentVersion ?? 1);
+            const ts = b.updatedAt ?? b.createdAt;
+            return {
+              id: `bulletin:${b.id}`,
+              title: b.title,
+              reason: needsAck
+                ? `نسخهٔ ${(b.currentVersion ?? 1).toLocaleString('fa-IR')} — نیازمند تأیید مطالعه`
+                : b.message,
+              severity: normalizeNotificationSeverity(b.type),
+              source: 'staff',
+              createdAt: ts ? new Date(ts).toISOString() : null,
+              linkUrl: `/admin/notifications?tab=bulletins&bulletin=${encodeURIComponent(b.id)}`,
+              sourceLabel: 'تابلو ابلاغ‌ها',
+            };
+          });
+        const urgentBulletinCount = actionableBulletins.filter(
+          (row: any) => normalizeNotificationSeverity(row.bulletin?.type) === 'URGENT',
+        ).length;
+        addRouteItems(
+          '/admin/notifications',
+          bulletinItems,
+          actionableBulletins.length,
+          urgentBulletinCount,
           false,
         );
       }
@@ -3922,6 +4014,16 @@ export class NotificationsService {
     ) {
       domainTasks.push(
         this.safeQuery(async () => {
+          const openRoleOrPerm: any[] = [];
+          if (role) {
+            openRoleOrPerm.push({ approverRole: role });
+          }
+          if (perms.includes('*')) {
+            openRoleOrPerm.push({ approverPermission: { not: null } });
+          } else if (perms.length > 0) {
+            openRoleOrPerm.push({ approverPermission: { in: perms } });
+          }
+
           const [steps, referrals] = await Promise.all([
             typeof this.prisma.adminRequestStep?.findMany === 'function'
               ? this.prisma.adminRequestStep.findMany({
@@ -3930,9 +4032,22 @@ export class NotificationsService {
                     OR: [
                       { approverUserId: user.userId },
                       { delegatedToUserId: user.userId },
-                      ...(role ? [{ approverUserId: null, approverRole: role }] : []),
+                      ...(openRoleOrPerm.length
+                        ? [
+                            {
+                              AND: [
+                                { approverUserId: null },
+                                { delegatedToUserId: null },
+                                { OR: openRoleOrPerm },
+                              ],
+                            },
+                          ]
+                        : []),
                     ],
-                    request: { status: { in: ['PENDING', 'IN_REVIEW'] } },
+                    request: {
+                      status: { in: ['PENDING', 'IN_REVIEW'] },
+                      requesterUserId: { not: user.userId },
+                    },
                     ...cutoffFilter('/admin/inbox'),
                     ...idExcludeFilter('office-step:'),
                   },
@@ -5898,7 +6013,7 @@ export class NotificationsService {
         : {}),
     };
 
-    const [rows, total, retractedRecipientRows] = await Promise.all([
+    const [rows, total, retractedRecipientRows, publishedRecipientRows] = await Promise.all([
       this.prisma.notificationBulletin.findMany({
         where,
         orderBy: [{ isPinned: 'desc' }, { updatedAt: 'desc' }],
@@ -5954,13 +6069,43 @@ export class NotificationsService {
           }),
         [],
       ),
+      // شمارش سراسری خوانده‌نشده و نیازمند تأیید مطالعه مستقل از صفحه‌بندی و بدون احتساب RETRACTED (STAB-59)
+      this.safeQuery(
+        () =>
+          this.prisma.notificationBulletinRecipient.findMany({
+            where: {
+              userId: actor.userId,
+              isActive: true,
+              bulletin: { status: 'PUBLISHED' },
+            },
+            select: {
+              bulletinId: true,
+              readVersion: true,
+              acknowledgedVersion: true,
+              dismissedAt: true,
+              bulletin: {
+                select: {
+                  status: true,
+                  currentVersion: true,
+                  requiresAck: true,
+                },
+              },
+            },
+          }),
+        [],
+      ),
     ]);
 
     const items = rows.map((row: any) => {
       const recipients: any[] = Array.isArray(row.recipients) ? row.recipients : [];
       const activeRecipients = recipients.filter((r) => r.isActive);
       const myRec = recipients.find((r) => r.userId === actor.userId);
-      const myState = this.mapBulletinRecipientState(myRec, row.currentVersion, row.requiresAck);
+      const isPublished = row.status === 'PUBLISHED';
+      const myState = this.mapBulletinRecipientState(
+        myRec,
+        row.currentVersion,
+        Boolean(row.requiresAck) && isPublished,
+      );
 
       const stats = isManager
         ? {
@@ -5984,10 +6129,19 @@ export class NotificationsService {
       };
     });
 
-    const pendingAckCount = items.filter((it: any) => it.myState?.needsAck).length;
-    const unreadCount = items.filter(
-      (it: any) => it.status === 'PUBLISHED' && it.myState?.isRecipient && !it.myState?.isReadCurrent,
-    ).length;
+    const publishedRecipientsList = Array.isArray(publishedRecipientRows)
+      ? publishedRecipientRows
+      : [];
+    const pendingAckCount = publishedRecipientsList.filter((rec: any) => {
+      const b = rec?.bulletin;
+      if (!b || b.status !== 'PUBLISHED' || !b.requiresAck) return false;
+      return (rec.acknowledgedVersion ?? 0) < (b.currentVersion ?? 1);
+    }).length;
+    const unreadCount = publishedRecipientsList.filter((rec: any) => {
+      const b = rec?.bulletin;
+      if (!b || b.status !== 'PUBLISHED') return false;
+      return !rec.dismissedAt && (rec.readVersion ?? 0) < (b.currentVersion ?? 1);
+    }).length;
 
     return {
       items,
@@ -6225,6 +6379,11 @@ export class NotificationsService {
     });
     if (!existing) {
       throw new NotFoundException('ابلاغ مورد نظر یافت نشد.');
+    }
+    if (existing.status === 'RETRACTED') {
+      throw new BadRequestException(
+        'ابلاغ پس‌گرفته‌شده قابل تغییر مخاطب نیست؛ ابتدا آن را بازیابی کنید.',
+      );
     }
 
     const audienceScope = dto.audienceScope;

@@ -40,6 +40,7 @@ import {
   getMyNotifications,
   getUnreadNotificationsCount,
   getNotificationPreferences,
+  listNotificationBulletins,
   markNotificationAsRead,
   markAllNotificationsAsRead,
   restoreSidebarAlerts,
@@ -121,6 +122,15 @@ export function NotificationBell() {
   const browserPushEnabled = prefs?.browserPushEnabled ?? false;
   const mutedTypes = React.useMemo(() => new Set(prefs?.mutedTypes ?? []), [prefs?.mutedTypes]);
 
+  // ابلاغ‌های رسمی خوانده‌نشده یا نیازمند تأیید مطالعه (STAB-46)
+  const bulletinsBellQ = useQuery({
+    queryKey: ["notification-bulletins-bell", user?.id],
+    enabled: !!user?.id && inAppEnabled,
+    queryFn: () => listNotificationBulletins({ status: "PUBLISHED", limit: 15 }),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
   const { toast } = useToast();
   const announced = React.useRef(new Map<string, string>());
   React.useEffect(() => {
@@ -173,6 +183,8 @@ export function NotificationBell() {
     queryClient.invalidateQueries({ queryKey: ["my-notifications"] });
     queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
     queryClient.invalidateQueries({ queryKey: ["notifications-center"] });
+    queryClient.invalidateQueries({ queryKey: ["notification-bulletins"] });
+    queryClient.invalidateQueries({ queryKey: ["notification-bulletins-bell"] });
     queryClient.invalidateQueries({ queryKey: ["sidebar-notifications"] });
     queryClient.invalidateQueries({ queryKey: ["chat-unread-summary"] });
   };
@@ -222,10 +234,20 @@ export function NotificationBell() {
     ? rawNotificationsList.filter((n) => !mutedTypes.has(n.type))
     : [];
   const unreadStaffNotifs = notificationsList.filter((n) => !n.isRead);
+  const actionableBulletins = React.useMemo(() => {
+    if (!inAppEnabled) return [];
+    return (bulletinsBellQ.data?.items ?? []).filter(
+      (b) =>
+        b.status === "PUBLISHED" &&
+        b.myState?.isRecipient &&
+        (!b.myState.isReadCurrent || b.myState.needsAck) &&
+        !mutedTypes.has(b.type),
+    );
+  }, [bulletinsBellQ.data?.items, inAppEnabled, mutedTypes]);
   const serverUnread = inAppEnabled
     ? mutedTypes.size > 0
-      ? unreadStaffNotifs.length
-      : unreadQ.data?.count ?? unreadStaffNotifs.length
+      ? unreadStaffNotifs.length + actionableBulletins.length
+      : unreadQ.data?.count ?? unreadStaffNotifs.length + actionableBulletins.length
     : 0;
 
   const sectionAlerts = React.useMemo(() => {
@@ -367,6 +389,41 @@ export function NotificationBell() {
               </div>
             )}
 
+            {/* ۰. ابلاغ‌های رسمی خوانده‌نشده یا نیازمند تأیید مطالعه (STAB-46) */}
+            {actionableBulletins.length > 0 && (
+              <div className="flex flex-col">
+                <div className="flex items-center justify-between bg-amber-500/10 px-3 py-1.5 text-[10.5px] font-bold text-amber-800 dark:text-amber-200">
+                  <span>ابلاغ‌های رسمی</span>
+                  <Link
+                    href="/admin/notifications?tab=bulletins"
+                    className="text-primary hover:underline"
+                  >
+                    تابلو ابلاغ‌ها
+                  </Link>
+                </div>
+                {actionableBulletins.slice(0, 6).map((b) => (
+                  <Link
+                    key={b.id}
+                    href={`/admin/notifications?tab=bulletins&bulletin=${encodeURIComponent(b.id)}`}
+                    className="p-3 flex flex-col gap-1 hover:bg-muted/40 transition-colors bg-primary/[0.03]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-xs text-primary truncate">{b.title}</span>
+                      <Badge
+                        variant={b.myState?.needsAck ? "destructive" : "secondary"}
+                        className="text-[9px] h-4 px-1.5 shrink-0 font-bold"
+                      >
+                        {b.myState?.needsAck ? "نیازمند تأیید مطالعه" : "خوانده‌نشده"}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                      {b.message}
+                    </p>
+                  </Link>
+                ))}
+              </div>
+            )}
+
             {/* ۱. اعلان‌های پرسنلی و اداری */}
             {notificationsList.length > 0 ? (
               <div className="flex flex-col">
@@ -490,7 +547,9 @@ export function NotificationBell() {
               </div>
             )}
 
-            {notificationsList.length === 0 && sectionAlerts.length === 0 && (
+            {notificationsList.length === 0 &&
+              actionableBulletins.length === 0 &&
+              sectionAlerts.length === 0 && (
               <div className="py-10 text-center text-muted-foreground flex flex-col items-center justify-center gap-1.5">
                 <Bell className="size-7 text-muted-foreground/30" />
                 <p className="text-xs">هیچ اعلان جدیدی وجود ندارد.</p>

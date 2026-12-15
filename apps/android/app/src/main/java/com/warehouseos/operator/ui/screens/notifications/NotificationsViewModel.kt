@@ -162,9 +162,15 @@ class NotificationsViewModel @Inject constructor(
         }
     }
 
-    fun openBulletin(id: String) {
+    fun openBulletin(id: String, preserveBanner: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(detailLoading = true, detailError = null, actionBanner = null) }
+            _uiState.update {
+                it.copy(
+                    detailLoading = true,
+                    detailError = null,
+                    actionBanner = if (preserveBanner) it.actionBanner else null,
+                )
+            }
             when (val res = chatRepository.bulletinDetail(id)) {
                 is ApiResult.Success -> {
                     val detail = res.data
@@ -224,7 +230,7 @@ class NotificationsViewModel @Inject constructor(
                     }
                     refreshBulletins()
                     if (_uiState.value.selectedBulletin?.id == id) {
-                        openBulletin(id)
+                        openBulletin(id, preserveBanner = true)
                     }
                 }
                 is ApiResult.NetworkError -> _uiState.update {
@@ -250,7 +256,7 @@ class NotificationsViewModel @Inject constructor(
             when (val res = chatRepository.addBulletinComment(bulletin.id, content)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(sendingComment = false, commentDraft = "") }
-                    openBulletin(bulletin.id)
+                    openBulletin(bulletin.id, preserveBanner = true)
                     refreshBulletins()
                 }
                 is ApiResult.NetworkError -> _uiState.update {

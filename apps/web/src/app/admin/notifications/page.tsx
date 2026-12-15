@@ -84,6 +84,19 @@ import { BulletinsPanel, canUserManageNotifications } from "./bulletins-panel";
 
 const PAGE_SIZE = 20;
 
+function isGloballyHideableSystemAlert(item: { id: string; source?: string }): boolean {
+  if (item.source !== "system") return false;
+  if (
+    item.id.startsWith("chat-ch:") ||
+    item.id.startsWith("chat-dm:") ||
+    item.id.startsWith("staff:") ||
+    item.id.startsWith("bulletin:")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 const TYPE_META: Record<
   string,
   { label: string; desc: string; icon: React.ComponentType<{ className?: string }>; tone: string }
@@ -587,7 +600,7 @@ function SectionAlertsPanel() {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    {canManage && item.source === "system" && (
+                    {canManage && isGloballyHideableSystemAlert(item) && (
                       <Button
                         size="sm"
                         variant="outline"

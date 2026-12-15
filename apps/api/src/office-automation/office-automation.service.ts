@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { EventsGateway } from '../realtime/events.gateway';
 import {
   type CapabilityActor,
@@ -60,7 +61,45 @@ export class OfficeAutomationService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly events?: EventsGateway,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
+
+  private emitOfficeStepChange(params: {
+    requestId: string;
+    explicitUserIds: Array<string | null | undefined>;
+    step?: {
+      approverUserId?: string | null;
+      delegatedToUserId?: string | null;
+      approverRole?: string | null;
+      approverPermission?: string | null;
+    } | null;
+    alsoNotifyCreated?: boolean;
+  }) {
+    this.notifications?.invalidateSidebarCache();
+    const { requestId, explicitUserIds, step, alsoNotifyCreated } = params;
+    const isOpenRoleOrPermStep = Boolean(
+      step &&
+        !step.approverUserId &&
+        !step.delegatedToUserId &&
+        (step.approverRole || step.approverPermission),
+    );
+    if (isOpenRoleOrPermStep) {
+      this.events?.broadcast({ type: 'office.changed', requestId });
+      if (alsoNotifyCreated) {
+        this.events?.broadcast({ type: 'notification.created', requestId });
+      }
+      return;
+    }
+    const targets = [...new Set(explicitUserIds.filter(Boolean) as string[])];
+    if (targets.length) {
+      this.events?.sendToUsers(targets, { type: 'office.changed', requestId });
+      if (alsoNotifyCreated) {
+        this.events?.sendToUsers(targets, { type: 'notification.created', requestId });
+      }
+    } else {
+      this.events?.broadcast({ type: 'office.changed', requestId });
+    }
+  }
 
   private caps(actor: OfficeActor) {
     return resolveEffectiveCapabilities(actor);
@@ -741,15 +780,12 @@ export class OfficeAutomationService {
     });
 
     const firstStep = created.steps[0];
-    const notifyUsers = [actor.userId, firstStep?.approverUserId].filter(Boolean) as string[];
-    if (notifyUsers.length) {
-      this.events?.sendToUsers(notifyUsers, {
-        type: 'office.changed',
-        requestId: created.id,
-      });
-    } else {
-      this.events?.broadcast({ type: 'office.changed', requestId: created.id });
-    }
+    this.emitOfficeStepChange({
+      requestId: created.id,
+      explicitUserIds: [actor.userId, firstStep?.approverUserId, firstStep?.delegatedToUserId],
+      step: firstStep,
+      alsoNotifyCreated: Boolean(firstStep),
+    });
 
     return { ...created, deduplicated: false };
   }
@@ -1173,13 +1209,21 @@ export class OfficeAutomationService {
       newData: { status: result.status, version: result.version, comment },
     });
 
+    this.notifications?.invalidateSidebarCache();
     const targets = [
       result.requesterUserId,
       result.nextApproverUserId,
       actor.userId,
     ].filter(Boolean) as string[];
-    this.events?.sendToUsers(targets, { type: 'office.changed', requestId: id });
-    this.events?.sendToUsers(targets, { type: 'notification.created', requestId: id });
+    if (result.nextApproverUserId === null && dto.action === 'APPROVE' && (result.status === 'IN_REVIEW' || result.status === 'PENDING')) {
+      // مرحلهٔ بعدی مبتنی بر نقش یا مجوز است (approverUserId ندارد)؛ باید broadcast شود
+      this.notifications?.invalidateSidebarCache();
+    this.events?.broadcast({ type: 'office.changed', requestId: id });
+      this.events?.broadcast({ type: 'notification.created', requestId: id });
+    } else {
+      this.events?.sendToUsers(targets, { type: 'office.changed', requestId: id });
+      this.events?.sendToUsers(targets, { type: 'notification.created', requestId: id });
+    }
 
     return result;
   }
@@ -1240,10 +1284,16 @@ export class OfficeAutomationService {
       newData: { version: updated.version },
     });
 
-    this.events?.sendToUsers(
-      [actor.userId, returnedStep?.approverUserId].filter(Boolean) as string[],
-      { type: 'office.changed', requestId: id },
-    );
+    this.emitOfficeStepChange({
+      requestId: id,
+      explicitUserIds: [
+        actor.userId,
+        returnedStep?.approverUserId,
+        returnedStep?.delegatedToUserId,
+      ],
+      step: returnedStep,
+      alsoNotifyCreated: true,
+    });
 
     return updated;
   }
@@ -1309,6 +1359,7 @@ export class OfficeAutomationService {
       }),
     ]);
 
+    this.notifications?.invalidateSidebarCache();
     this.events?.sendToUsers([delegate.id, request.requesterUserId, actor.userId], {
       type: 'office.changed',
       requestId: id,
@@ -1378,6 +1429,7 @@ export class OfficeAutomationService {
       newData: { reason: dto.reason?.trim() || null },
     });
 
+    this.notifications?.invalidateSidebarCache();
     this.events?.broadcast({ type: 'office.changed', requestId: id });
     return updated;
   }
@@ -1523,6 +1575,7 @@ export class OfficeAutomationService {
       },
     });
 
+    this.notifications?.invalidateSidebarCache();
     const notify = [...new Set([actor.userId, ...initialRecipients])];
     this.events?.sendToUsers(notify, {
       type: 'office.changed',
@@ -1728,6 +1781,7 @@ export class OfficeAutomationService {
       newData: { toUserIds: uniqueTargets, instruction: dto.instruction.trim() },
     });
 
+    this.notifications?.invalidateSidebarCache();
     this.events?.sendToUsers([...uniqueTargets, actor.userId], {
       type: 'office.changed',
       correspondenceId: id,
@@ -1772,6 +1826,7 @@ export class OfficeAutomationService {
       newData: { status: dto.status, responseNote: dto.responseNote?.trim() || null },
     });
 
+    this.notifications?.invalidateSidebarCache();
     this.events?.sendToUsers([referral.fromUserId, actor.userId], {
       type: 'office.changed',
       correspondenceId: referral.correspondenceId,
@@ -1820,6 +1875,7 @@ export class OfficeAutomationService {
       newData: { archiveCode, reason: dto.reason?.trim() || null },
     });
 
+    this.notifications?.invalidateSidebarCache();
     this.events?.broadcast({ type: 'office.changed', correspondenceId: id });
     return updated;
   }
