@@ -847,11 +847,12 @@ function ChatPageContent() {
     return () => clearTimeout(timer);
   }, [activeTrigger?.query]);
 
-  // بازنشانی حالت فیلتر موضوع و شاخص منو هنگام جابه‌جایی بین گفتگوها
+  // بازنشانی حالت فیلتر موضوع، پاسخ انتخاب‌شده و شاخص منو هنگام جابه‌جایی بین گفتگوها (STAB-56)
   React.useEffect(() => {
     setActiveTopic(null);
     setFilterByActiveTopic(false);
     setIsProjectInfoExpanded(false);
+    setReplyingTo(null);
   }, [activeTab, selectedChannel, selectedUser?.id]);
 
   React.useEffect(() => {
@@ -1027,6 +1028,8 @@ function ChatPageContent() {
   toastRef.current = toast;
   const invalidateActiveMessagesRef = React.useRef(invalidateActiveMessages);
   invalidateActiveMessagesRef.current = invalidateActiveMessages;
+  const currentUserIdRef = React.useRef<string | null>(null);
+  currentUserIdRef.current = currentUser?.id ?? null;
 
   // ارسال خودکار صف آفلاین هنگام برقراری شبکه با همان clientMessageId یکتا و جداسازی اپراتور کیوسک (STAB-28)
   const drainOutbox = React.useCallback(async () => {
@@ -1053,7 +1056,10 @@ function ChatPageContent() {
           const liveKiosk = useKioskOperatorStore.getState();
           const liveExpired = liveKiosk.isSessionExpired(drainUid);
           const liveOpId = liveKiosk.getValidOperator(drainUid)?.employeeId ?? null;
-          const liveUserId = useAuthStore.getState().user?.id ?? null;
+          const liveUserId =
+            typeof (useAuthStore as any)?.getState === "function"
+              ? ((useAuthStore as any).getState().user?.id ?? null)
+              : currentUserIdRef.current;
           return {
             activeUserId: liveUserId,
             activeOperatorEmployeeId: liveOpId,
@@ -3985,37 +3991,57 @@ function ChatPageContent() {
               </div>
 
               <div>
-                <label className="text-foreground block mb-1 font-bold">افزودن اعضای اولیه به گروه:</label>
+                <label className="text-foreground block mb-1 font-bold">
+                  {editingGroupId ? "مدیریت اعضای گروه:" : "افزودن اعضای اولیه به گروه:"}
+                </label>
                 <div className="max-h-40 overflow-y-auto space-y-1 p-2 rounded-xl border border-border/80 bg-muted/20">
-                  {otherUsers.map((u) => {
-                    const isSelected = newGroupForm.selectedUserIds.includes(u.id);
-                    return (
-                      <label
-                        key={u.id}
-                        className="flex items-center justify-between p-1.5 rounded-lg hover:bg-card cursor-pointer transition-colors"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Checkbox
-                            checked={isSelected}
-                            onCheckedChange={() => {
-                              const updated = isSelected
-                                ? newGroupForm.selectedUserIds.filter((id) => id !== u.id)
-                                : [...newGroupForm.selectedUserIds, u.id];
-                              setNewGroupForm({ ...newGroupForm, selectedUserIds: updated });
-                            }}
-                          />
-                          <ProfileAvatar
-                            assetId={u.avatarAssetId}
-                            name={u.fullName}
-                            className="size-6 shrink-0"
-                            fallbackClassName="text-[10px]"
-                          />
-                          <span className="text-xs text-foreground font-medium">{u.fullName}</span>
-                        </div>
-                        <span className="text-[10px] text-muted-foreground">{ROLE_LABELS[u.role] || u.role}</span>
-                      </label>
-                    );
-                  })}
+                  {(() => {
+                    const editingGrp = editingGroupId
+                      ? (chatGroupsQ.data || []).find((g) => g.id === editingGroupId)
+                      : null;
+                    const knownIds = new Set(otherUsers.map((u) => u.id));
+                    const extraExistingMembers = (editingGrp?.members || [])
+                      .filter((m) => m.id !== currentUser?.id && !knownIds.has(m.id))
+                      .map((m) => ({ ...m, isInactive: true }));
+                    const list = [
+                      ...otherUsers.map((u) => ({ ...u, isInactive: false })),
+                      ...extraExistingMembers,
+                    ];
+                    return list.map((u) => {
+                      const isSelected = newGroupForm.selectedUserIds.includes(u.id);
+                      return (
+                        <label
+                          key={u.id}
+                          className="flex items-center justify-between p-1.5 rounded-lg hover:bg-card cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Checkbox
+                              checked={isSelected}
+                              onCheckedChange={() => {
+                                const updated = isSelected
+                                  ? newGroupForm.selectedUserIds.filter((id) => id !== u.id)
+                                  : [...newGroupForm.selectedUserIds, u.id];
+                                setNewGroupForm({ ...newGroupForm, selectedUserIds: updated });
+                              }}
+                            />
+                            <ProfileAvatar
+                              assetId={u.avatarAssetId}
+                              name={u.fullName}
+                              className="size-6 shrink-0"
+                              fallbackClassName="text-[10px]"
+                            />
+                            <span className="text-xs text-foreground font-medium">
+                              {u.fullName}
+                              {u.isInactive && (
+                                <span className="ms-1 text-[10px] text-amber-600">(غیرفعال)</span>
+                              )}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-muted-foreground">{ROLE_LABELS[u.role] || u.role}</span>
+                        </label>
+                      );
+                    });
+                  })()}
                 </div>
               </div>
             </div>

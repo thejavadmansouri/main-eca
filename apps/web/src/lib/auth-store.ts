@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { Role, User } from "./types";
+import { clearChatLocalStateForUser } from "./chat-offline-store";
 
 interface AuthState {
   token: string | null;
@@ -20,7 +21,17 @@ export const useAuthStore = create<AuthState>()(
       setAuth: (token, user) => set({ token, user }),
       updateUser: (user) =>
         set((s) => (s.user ? { user: { ...s.user, ...user } } : s)),
-      logout: () => set({ token: null, user: null }),
+      logout: () => {
+        const prevId = get().user?.id;
+        if (prevId) {
+          try {
+            clearChatLocalStateForUser(prevId);
+          } catch {
+            /* ignore storage errors on SSR/locked mode */
+          }
+        }
+        set({ token: null, user: null });
+      },
       hasRole: (...roles) => {
         const u = get().user;
         return !!u && roles.includes(u.role);

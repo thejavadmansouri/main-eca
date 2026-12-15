@@ -2425,6 +2425,11 @@ export class NotificationsService {
       name: group.name,
       memberIds,
     });
+    this.events?.sendToUsers(memberIds, {
+      type: 'chat.message',
+      channelId: `${GROUP_CHANNEL_PREFIX}${group.id}`,
+    });
+    this.invalidateSidebarCache();
     return this.toGroupDto(group, userId);
   }
 
@@ -2451,16 +2456,17 @@ export class NotificationsService {
     let addedMemberIds: string[] = [];
     let removedMemberIds: string[] = [];
     if (dto.memberIds !== undefined) {
-      const requestedIds =
-        group.createdById !== userId
-          ? [group.createdById, ...(dto.memberIds ?? [])]
-          : dto.memberIds;
-      const memberIds = await this.validMemberIds(userId, requestedIds);
       const current = await this.prisma.chatGroupMember.findMany({
         where: { groupId },
         select: { userId: true },
       });
       const currentIds = new Set(current.map((m) => m.userId));
+      const allowedExistingIds = new Set([...currentIds, group.createdById]);
+      const requestedIds =
+        group.createdById !== userId
+          ? [group.createdById, ...(dto.memberIds ?? [])]
+          : dto.memberIds;
+      const memberIds = await this.validMemberIds(userId, requestedIds, allowedExistingIds);
       const nextIds = new Set(memberIds);
       const toAdd = memberIds.filter((id) => !currentIds.has(id));
       const toRemove = [...currentIds].filter((id) => !nextIds.has(id));
@@ -2554,6 +2560,17 @@ export class NotificationsService {
       }
     }
     const channelId = `${GROUP_CHANNEL_PREFIX}${groupId}`;
+    const existingMembers = await this.prisma.chatGroupMember.findMany({
+      where: { groupId },
+      select: { userId: true },
+    });
+    const affectedUserIds = [
+      ...new Set([
+        userId,
+        group.createdById,
+        ...existingMembers.map((m) => m.userId),
+      ]),
+    ];
     await this.prisma.$transaction([
       this.prisma.internalMessage.deleteMany({ where: { channelId } }),
       this.prisma.chatReadState.deleteMany({ where: { channelId } }),
@@ -2562,6 +2579,10 @@ export class NotificationsService {
     await this.writeChatAudit(userId, 'CHAT_GROUP_DELETED', 'ChatGroup', groupId, {
       channelId,
       productionOrderId: group.productionOrderId,
+    });
+    this.events?.sendToUsers(affectedUserIds, {
+      type: 'chat.message',
+      channelId,
     });
     this.invalidateSidebarCache();
     return { success: true };
@@ -2586,15 +2607,40 @@ export class NotificationsService {
     return { success: true };
   }
 
-  /** شناسه‌های اعضای معتبر و فعال؛ سازنده همیشه اضافه می‌شود. */
-  private async validMemberIds(userId: string, ids?: string[]) {
+  /**
+   * شناسه‌های اعضای معتبر و فعال؛ سازنده/اعضای فعلیِ غیرفعال در ویرایش گروه مسدود نمی‌شوند (STAB-55)،
+   * اما هر عضو جدید اضافه‌شده حتماً باید کاربر فعال باشد.
+   */
+  private async validMemberIds(
+    userId: string,
+    ids?: string[],
+    allowedExistingIds?: Set<string>,
+  ) {
     const unique = [...new Set([userId, ...(ids ?? []).map((s) => String(s).trim()).filter(Boolean)])];
-    const users = await this.prisma.user.findMany({
-      where: { id: { in: unique }, isActive: true },
-      select: { id: true },
-    });
-    if (users.length !== unique.length) {
-      throw new BadRequestException('یک یا چند عضو انتخاب‌شده معتبر یا فعال نیستند.');
+    const mustBeActive = allowedExistingIds
+      ? unique.filter((id) => !allowedExistingIds.has(id))
+      : unique;
+    const mayBeExistingInactive = allowedExistingIds
+      ? unique.filter((id) => allowedExistingIds.has(id))
+      : [];
+
+    if (mustBeActive.length > 0) {
+      const activeUsers = await this.prisma.user.findMany({
+        where: { id: { in: mustBeActive }, isActive: true },
+        select: { id: true },
+      });
+      if (activeUsers.length !== mustBeActive.length) {
+        throw new BadRequestException('یک یا چند عضو انتخاب‌شده معتبر یا فعال نیستند.');
+      }
+    }
+    if (mayBeExistingInactive.length > 0) {
+      const existingUsers = await this.prisma.user.findMany({
+        where: { id: { in: mayBeExistingInactive } },
+        select: { id: true },
+      });
+      if (existingUsers.length !== mayBeExistingInactive.length) {
+        throw new BadRequestException('یک یا چند عضو قبلی گروه در سیستم یافت نشدند.');
+      }
     }
     return unique;
   }

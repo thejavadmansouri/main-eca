@@ -7,11 +7,12 @@ import { useLiveEvents } from "@/lib/use-live-events";
 import { setCurrencyConfig } from "@/lib/currency";
 import { clearClientMediaCaches, getShopSettings } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
+import { clearChatLocalStateForUser } from "@/lib/chat-offline-store";
 import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
 
 /**
- * ایزوله‌سازی کامل کش React Query و کش رسانه‌های Blob به حساب کاربر جاری.
- * با هر تغییر حساب یا خروج روی مرورگر/تبلت مشترک، کل کش کاربر قبلی پاک می‌شود.
+ * ایزوله‌سازی کامل کش React Query، کش رسانه‌های Blob و پیش‌نویس/صف آفلاین چت به حساب کاربر جاری.
+ * با هر تغییر حساب یا خروج روی مرورگر/تبلت مشترک، کل دادهٔ محلی کاربر قبلی پاک می‌شود (STAB-58).
  */
 function SessionIsolationBridge({ client }: { client: QueryClient }) {
   const userId = useAuthStore((s) => s.user?.id ?? null);
@@ -21,6 +22,9 @@ function SessionIsolationBridge({ client }: { client: QueryClient }) {
     const prev = prevUserIdRef.current;
     prevUserIdRef.current = userId;
     if (prev !== undefined && prev !== userId) {
+      if (prev) {
+        clearChatLocalStateForUser(prev);
+      }
       client.clear();
       clearClientMediaCaches();
       useKioskOperatorStore.getState().clear();
