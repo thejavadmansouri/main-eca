@@ -148,14 +148,33 @@ data class WorkshopStationUiState(
 }
 
 @HiltViewModel
-class WorkshopStationViewModel @Inject constructor(
+class WorkshopStationViewModel private constructor(
     private val repository: WorkshopCollaborationRepository,
     private val operationsRepository: WorkshopOperationsRepository,
     private val chatRepository: ChatRepository,
     authRepository: AuthRepository,
     private val labelPrinter: WorkshopLabelPrinter,
-    private val photoStore: PhotoStore,
+    private val photoStore: PhotoStore?,
+    @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        repository: WorkshopCollaborationRepository,
+        operationsRepository: WorkshopOperationsRepository,
+        chatRepository: ChatRepository,
+        authRepository: AuthRepository,
+        labelPrinter: WorkshopLabelPrinter,
+        photoStore: PhotoStore,
+    ) : this(repository, operationsRepository, chatRepository, authRepository, labelPrinter, photoStore, false)
+
+    internal constructor(
+        repository: WorkshopCollaborationRepository,
+        operationsRepository: WorkshopOperationsRepository,
+        chatRepository: ChatRepository,
+        authRepository: AuthRepository,
+        labelPrinter: WorkshopLabelPrinter,
+    ) : this(repository, operationsRepository, chatRepository, authRepository, labelPrinter, null, true)
 
     private val currentUser = authRepository.cachedUser()
     private var historyLoadJob: Job? = null
@@ -220,12 +239,15 @@ class WorkshopStationViewModel @Inject constructor(
                 selectedStationCode = stationCode,
                 stationHistory = null,
                 historyError = null,
+                defectDossiers = emptyList(),
+                stationMemory = emptyList(),
             )
         }
         viewModelScope.launch {
             loadQueue(stationCode)
             if (_uiState.value.activeTab == StationViewTab.HISTORY) {
                 triggerHistoryLoad(stationCode)
+                loadStationDefectsAndMemory(stationCode)
             }
         }
     }
@@ -237,6 +259,7 @@ class WorkshopStationViewModel @Inject constructor(
             if (_uiState.value.stationHistory == null || _uiState.value.stationHistory?.stationCode != WorkshopCollaborationRepository.normalizeCode(code)) {
                 triggerHistoryLoad(code)
             }
+            loadStationDefectsAndMemory(code)
         }
     }
 
@@ -256,6 +279,7 @@ class WorkshopStationViewModel @Inject constructor(
             loadQueue(code)
             if (_uiState.value.activeTab == StationViewTab.HISTORY) {
                 triggerHistoryLoad(code)
+                loadStationDefectsAndMemory(code)
             }
         }
     }
@@ -913,11 +937,13 @@ class WorkshopStationViewModel @Inject constructor(
         _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(isCapturingCamera = false)) }
     }
 
-    fun createCaptureFile(): File = photoStore.createCaptureFile()
+    fun createCaptureFile(): File =
+        requireNotNull(photoStore) { "PhotoStore در دسترس نیست" }.createCaptureFile()
 
     fun onQcPhotoCaptured(rawFile: File) {
-        val compressed = photoStore.compress(rawFile.toUri())
-        photoStore.deleteCapture(rawFile)
+        val store = photoStore ?: return
+        val compressed = store.compress(rawFile.toUri())
+        store.deleteCapture(rawFile)
         _uiState.update { s ->
             val gate = s.qcGate ?: return@update s
             gate.localPhotoFile?.let { old -> runCatching { old.delete() } }

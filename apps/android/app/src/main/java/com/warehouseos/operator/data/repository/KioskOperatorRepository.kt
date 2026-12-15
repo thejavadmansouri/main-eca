@@ -55,6 +55,28 @@ class KioskOperatorRepository @Inject constructor(
     val sessionState: StateFlow<KioskOperatorSessionState> = _sessionState.asStateFlow()
 
     init {
+        // بازیابی فوری وضعیت اپراتور کیوسک پس از کشته‌شدن پردازش/راه‌اندازی مجدد اندروید (STAB-28 Addendum)
+        val restoredOp = tokenStore.restoredKioskOperator()
+        val validTok = tokenStore.currentOperatorToken()
+        when {
+            tokenStore.isOperatorTokenExpired() -> {
+                _activeOperator.value = null
+                _sessionState.value = KioskOperatorSessionState(
+                    activeOperator = null,
+                    expiredOperator = restoredOp,
+                    expiresAtMs = 0L,
+                )
+            }
+            validTok != null && restoredOp != null -> {
+                _activeOperator.value = restoredOp
+                _sessionState.value = KioskOperatorSessionState(
+                    activeOperator = restoredOp,
+                    expiredOperator = null,
+                    expiresAtMs = tokenStore.restoredKioskExpiresAtMs(),
+                )
+            }
+        }
+
         // همگام‌سازی فوری با خروج اجباری ۴۰۱ و تغییر کاربر (STAB-33).
         tokenStore.addKioskOperatorClearListener {
             _activeOperator.value = null
@@ -62,7 +84,7 @@ class KioskOperatorRepository @Inject constructor(
         }
         // انقضای توکن وسط شیفت: نام اپراتور منقضی برای هشدار تمدید پین نگه داشته می‌شود.
         tokenStore.addKioskOperatorExpiredListener {
-            val prev = _activeOperator.value ?: _sessionState.value.expiredOperator
+            val prev = _activeOperator.value ?: _sessionState.value.expiredOperator ?: tokenStore.restoredKioskOperator()
             _activeOperator.value = null
             _sessionState.value = KioskOperatorSessionState(
                 activeOperator = null,
@@ -88,6 +110,7 @@ class KioskOperatorRepository @Inject constructor(
                 token = res.data.operatorToken,
                 expiresAtMs = expiresAtMs,
                 employeeId = res.data.operator.employeeId,
+                operator = res.data.operator,
             )
             _activeOperator.value = res.data.operator
             _sessionState.value = KioskOperatorSessionState(

@@ -149,15 +149,97 @@ export function loadChatOutbox(userId: string | undefined | null): ChatOutboxIte
 }
 
 /**
- * فیلتر صف پیام‌های آفلاین بر اساس اپراتور کیوسک فعال:
- * پیام صف‌شده توسط اپراتور A هرگز هنگام فعال‌بودن اپراتور B تخلیه نمی‌شود (STAB-28 Addendum).
+ * فیلتر صف پیام‌های آفلاین بر اساس اپراتور کیوسک فعال و وضعیت انقضای پین:
+ * - پیام صف‌شده توسط اپراتور A هرگز هنگام فعال‌بودن اپراتور B تخلیه نمی‌شود.
+ * - در صورت انقضای نشست اپراتور روی تبلت مشترک (`isOperatorSessionExpired === true`)،
+ *   هیچ پیامی تا تأیید مجدد پین یا «پایان نوبت» تخلیه نمی‌شود (STAB-28 Addendum).
  */
 export function filterChatOutboxForOperator(
   items: ChatOutboxItem[],
   activeOperatorEmployeeId?: string | null,
+  isOperatorSessionExpired = false,
 ): ChatOutboxItem[] {
+  if (isOperatorSessionExpired) return [];
   const currentOp = activeOperatorEmployeeId ?? null;
   return items.filter((item) => (item.operatorEmployeeId ?? null) === currentOp);
+}
+
+/**
+ * بررسی مجازبودن ارسال مجدد دستی یک پیام صف آفلاین برای اپراتور فعال کنونی.
+ */
+export function canSendOutboxItemForOperator(
+  item: ChatOutboxItem,
+  activeOperatorEmployeeId?: string | null,
+  isOperatorSessionExpired = false,
+): boolean {
+  if (isOperatorSessionExpired) return false;
+  return (item.operatorEmployeeId ?? null) === (activeOperatorEmployeeId ?? null);
+}
+
+/**
+ * اجرای یک دور تخلیهٔ صف آفلاین پیام‌رسان با رعایت کامل جداسازی اپراتور کیوسک.
+ */
+export async function drainChatOutboxForOperator(params: {
+  userId: string;
+  activeOperatorEmployeeId?: string | null;
+  isOperatorSessionExpired?: boolean;
+  isOnline?: boolean;
+  send: (item: ChatOutboxItem) => Promise<unknown>;
+  onItemsChange?: (items: ChatOutboxItem[]) => void;
+}): Promise<{ sentCount: number; failedCount: number; skippedCount: number }> {
+  const {
+    userId,
+    activeOperatorEmployeeId = null,
+    isOperatorSessionExpired = false,
+    isOnline = true,
+    send,
+    onItemsChange,
+  } = params;
+  if (!userId || !isOnline) {
+    return { sentCount: 0, failedCount: 0, skippedCount: 0 };
+  }
+  const allPending = loadChatOutbox(userId).filter((i) => i.status === "PENDING");
+  const eligible = filterChatOutboxForOperator(
+    allPending,
+    activeOperatorEmployeeId,
+    isOperatorSessionExpired,
+  );
+  const skippedCount = allPending.length - eligible.length;
+  if (!eligible.length) {
+    return { sentCount: 0, failedCount: 0, skippedCount };
+  }
+
+  let sentCount = 0;
+  let failedCount = 0;
+  for (const item of eligible) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+    try {
+      await send(item);
+      const next = removeChatOutboxItem(userId, item.clientMessageId);
+      onItemsChange?.(next);
+      sentCount += 1;
+    } catch (err: any) {
+      if (isRetryableChatSendError(err)) {
+        const next = updateChatOutboxItemStatus(
+          userId,
+          item.clientMessageId,
+          "PENDING",
+          err?.message || "در انتظار اتصال مجدد",
+        );
+        onItemsChange?.(next);
+        break;
+      }
+      const next = updateChatOutboxItemStatus(
+        userId,
+        item.clientMessageId,
+        "FAILED",
+        err?.message || "ارسال پیام رد شد",
+      );
+      onItemsChange?.(next);
+      failedCount += 1;
+    }
+  }
+  return { sentCount, failedCount, skippedCount };
 }
 
 function saveChatOutbox(userId: string, items: ChatOutboxItem[]): void {

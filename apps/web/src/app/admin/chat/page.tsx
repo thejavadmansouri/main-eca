@@ -93,9 +93,12 @@ import {
 } from "@/lib/api";
 import {
   buildConversationKey,
+  canSendOutboxItemForOperator,
   clearChatDraft,
   createClientMessageId,
+  drainChatOutboxForOperator,
   enqueueChatOutboxItem,
+  filterChatOutboxForOperator,
   isRetryableChatSendError,
   loadChatDraft,
   loadChatOutbox,
@@ -104,6 +107,7 @@ import {
   updateChatOutboxItemStatus,
   type ChatOutboxItem,
 } from "@/lib/chat-offline-store";
+import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
 import { useFallbackPoll } from "@/lib/use-live-events";
 import { ProfileAvatar, ProfileAvatarDialog } from "@/components/profile-avatar";
 import {
@@ -496,6 +500,23 @@ function ChatPageContent() {
   const [outboxItems, setOutboxItems] = React.useState<ChatOutboxItem[]>([]);
   const drainingOutboxRef = React.useRef(false);
   const lastDraftKeyRef = React.useRef<string>("");
+
+  // اشتراک واکنشی به وضعیت اپراتور کیوسک جهت جداسازی صف آفلاین پیام‌رسان (STAB-28)
+  const kioskStoreOperator = useKioskOperatorStore((s) => s.operator);
+  const kioskStoreExpiredOperator = useKioskOperatorStore((s) => s.expiredOperator);
+  const kioskStoreStationUserId = useKioskOperatorStore((s) => s.stationUserId);
+  const activeKioskOperatorId = React.useMemo(() => {
+    void kioskStoreOperator;
+    void kioskStoreExpiredOperator;
+    void kioskStoreStationUserId;
+    return useKioskOperatorStore.getState().getValidOperator(currentUser?.id)?.employeeId ?? null;
+  }, [currentUser?.id, kioskStoreOperator, kioskStoreExpiredOperator, kioskStoreStationUserId]);
+  const isKioskSessionExpired = React.useMemo(() => {
+    void kioskStoreOperator;
+    void kioskStoreExpiredOperator;
+    void kioskStoreStationUserId;
+    return useKioskOperatorStore.getState().isSessionExpired(currentUser?.id);
+  }, [currentUser?.id, kioskStoreOperator, kioskStoreExpiredOperator, kioskStoreStationUserId]);
 
   // مدال ساخت / ویرایش گروه کاری
   const [newGroupModalOpen, setNewGroupModalOpen] = React.useState(false);
@@ -916,10 +937,20 @@ function ChatPageContent() {
       targetRecipientId?: string;
       targetConversationKey: string;
     }) => {
+      const kioskState = useKioskOperatorStore.getState();
+      if (kioskState.isSessionExpired(currentUser?.id)) {
+        throw new Error(
+          "اعتبار پین اپراتور به پایان رسیده است؛ برای ارسال پیام ابتدا پین خود را مجدد وارد کنید.",
+        );
+      }
+      const snapshotOperatorId =
+        kioskState.getValidOperator(currentUser?.id)?.employeeId ?? null;
+
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         if (currentUser?.id) {
           const next = enqueueChatOutboxItem(currentUser.id, {
             clientMessageId: payload.clientMessageId,
+            operatorEmployeeId: snapshotOperatorId,
             conversationKey: payload.targetConversationKey,
             channelId: payload.targetChannelId,
             recipientId: payload.targetRecipientId,
@@ -947,6 +978,7 @@ function ChatPageContent() {
         if (currentUser?.id && isRetryableChatSendError(err)) {
           const next = enqueueChatOutboxItem(currentUser.id, {
             clientMessageId: payload.clientMessageId,
+            operatorEmployeeId: snapshotOperatorId,
             conversationKey: payload.targetConversationKey,
             channelId: payload.targetChannelId,
             recipientId: payload.targetRecipientId,
@@ -996,50 +1028,38 @@ function ChatPageContent() {
   const invalidateActiveMessagesRef = React.useRef(invalidateActiveMessages);
   invalidateActiveMessagesRef.current = invalidateActiveMessages;
 
-  // ارسال خودکار صف آفلاین هنگام برقراری شبکه با همان clientMessageId یکتا
+  // ارسال خودکار صف آفلاین هنگام برقراری شبکه با همان clientMessageId یکتا و جداسازی اپراتور کیوسک (STAB-28)
   const drainOutbox = React.useCallback(async () => {
     if (!currentUser?.id || drainingOutboxRef.current) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    const queue = loadChatOutbox(currentUser.id).filter((i) => i.status === "PENDING");
-    if (!queue.length) return;
+
+    const kioskState = useKioskOperatorStore.getState();
+    const expired = kioskState.isSessionExpired(currentUser.id);
+    const currentOpId = kioskState.getValidOperator(currentUser.id)?.employeeId ?? null;
+    if (expired) return;
+
+    const pending = loadChatOutbox(currentUser.id).filter((i) => i.status === "PENDING");
+    const eligible = filterChatOutboxForOperator(pending, currentOpId, expired);
+    if (!eligible.length) return;
 
     drainingOutboxRef.current = true;
-    let sentCount = 0;
     try {
-      for (const item of queue) {
-        if (typeof navigator !== "undefined" && navigator.onLine === false) break;
-        try {
-          await sendInternalMessage({
+      const { sentCount } = await drainChatOutboxForOperator({
+        userId: currentUser.id,
+        activeOperatorEmployeeId: currentOpId,
+        isOperatorSessionExpired: expired,
+        isOnline: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+        onItemsChange: setOutboxItems,
+        send: (item) =>
+          sendInternalMessage({
             content: item.content,
             channelId: item.channelId,
             recipientId: item.recipientId,
             attachments: item.attachments,
             clientMessageId: item.clientMessageId,
             ...(item.replyToId ? { replyToId: item.replyToId } : {}),
-          });
-          const next = removeChatOutboxItem(currentUser.id, item.clientMessageId);
-          setOutboxItems(next);
-          sentCount += 1;
-        } catch (err: any) {
-          if (isRetryableChatSendError(err)) {
-            const next = updateChatOutboxItemStatus(
-              currentUser.id,
-              item.clientMessageId,
-              "PENDING",
-              err?.message || "در انتظار اتصال مجدد",
-            );
-            setOutboxItems(next);
-            break;
-          }
-          const next = updateChatOutboxItemStatus(
-            currentUser.id,
-            item.clientMessageId,
-            "FAILED",
-            err?.message || "ارسال پیام رد شد",
-          );
-          setOutboxItems(next);
-        }
-      }
+          }),
+      });
       if (sentCount > 0) {
         invalidateActiveMessagesRef.current();
         toastRef.current({
@@ -1051,16 +1071,29 @@ function ChatPageContent() {
     }
   }, [currentUser?.id]);
 
-  // تخلیه خودکار صف فقط هنگام بارگذاری اولیه یا بازگشت اتصال شبکه (نه با هر re-render)
+  // تخلیه خودکار صف هنگام بارگذاری، بازگشت شبکه، یا تغییر/بازگشت اپراتور کیوسک
   React.useEffect(() => {
-    if (isOnline && currentUser?.id) {
+    if (isOnline && currentUser?.id && !isKioskSessionExpired) {
       void drainOutbox();
     }
-  }, [isOnline, currentUser?.id, drainOutbox]);
+  }, [isOnline, currentUser?.id, activeKioskOperatorId, isKioskSessionExpired, drainOutbox]);
 
   const handleRetryOutboxItem = React.useCallback(
     async (item: ChatOutboxItem) => {
       if (!currentUser?.id) return;
+      const kioskState = useKioskOperatorStore.getState();
+      const expired = kioskState.isSessionExpired(currentUser.id);
+      const currentOpId = kioskState.getValidOperator(currentUser.id)?.employeeId ?? null;
+      if (!canSendOutboxItemForOperator(item, currentOpId, expired)) {
+        toastRef.current({
+          title: "امکان ارسال این پیام در نوبت فعلی وجود ندارد",
+          description: expired
+            ? "اعتبار پین اپراتور به پایان رسیده است؛ ابتدا پین خود را مجدد وارد کنید."
+            : "این پیام در صف اپراتور دیگری ثبت شده است و فقط با پین همان اپراتور ارسال می‌شود.",
+          variant: "destructive",
+        });
+        return;
+      }
       const marked = updateChatOutboxItemStatus(currentUser.id, item.clientMessageId, "PENDING", null);
       setOutboxItems(marked);
       await drainOutbox();
@@ -1968,8 +2001,13 @@ function ChatPageContent() {
   const serverPins = pinnedMessagesQ.data ?? [];
   const currentPinnedMsg = serverPins[0]?.message ?? null;
   const activeConversationOutbox = React.useMemo(
-    () => outboxItems.filter((item) => item.conversationKey === activeServerConversationKey),
-    [outboxItems, activeServerConversationKey],
+    () =>
+      filterChatOutboxForOperator(
+        outboxItems,
+        activeKioskOperatorId,
+        isKioskSessionExpired,
+      ).filter((item) => item.conversationKey === activeServerConversationKey),
+    [outboxItems, activeKioskOperatorId, isKioskSessionExpired, activeServerConversationKey],
   );
   const currentChannelObj = allChannels.find((c) => c.id === selectedChannel);
 

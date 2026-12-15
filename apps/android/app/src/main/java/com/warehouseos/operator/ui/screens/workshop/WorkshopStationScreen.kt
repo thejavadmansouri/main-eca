@@ -93,14 +93,17 @@ import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
 import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
 import com.warehouseos.operator.data.remote.dto.CollaboratorShareItem
+import com.warehouseos.operator.data.remote.dto.DefectDossierDto
 import com.warehouseos.operator.data.remote.dto.OffcutItemDto
 import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
 import com.warehouseos.operator.data.remote.dto.StationHistoryOrderDto
 import com.warehouseos.operator.data.remote.dto.StationHistoryPieceDto
 import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
+import com.warehouseos.operator.data.remote.dto.StationMemoryFeedItemDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
 import com.warehouseos.operator.data.remote.dto.StationPartDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
+import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
 import com.warehouseos.operator.ui.components.ErrorState
 import com.warehouseos.operator.ui.components.JalaliCalendar
@@ -129,6 +132,8 @@ fun WorkshopStationScreen(
 
     var addHelperOrder by remember { mutableStateOf<StationOrderDto?>(null) }
     var editSharesOrder by remember { mutableStateOf<StationOrderDto?>(null) }
+    var showShiftHandoverDialog by remember { mutableStateOf(false) }
+    var showReportDefectDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.successMessage, state.error) {
         state.successMessage?.let {
@@ -278,16 +283,52 @@ fun WorkshopStationScreen(
                     )
                 }
 
+                // دکمه‌های عملیات فاز ۷ روی ایستگاه: تحویل شیفت و ثبت پروندهٔ مشترک خرابی (STAB-41)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { showShiftHandoverDialog = true },
+                        enabled = !state.isSubmittingHandover,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("تحویل شیفت", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { showReportDefectDialog = true },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.ReportProblem,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("پرونده خرابی", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
                 if (state.activeTab == StationViewTab.HISTORY) {
                     StationHistorySection(
                         stationLabel = WorkshopStationViewModel.stationLabel(state.selectedStationCode),
                         history = state.stationHistory,
+                        defectDossiers = state.defectDossiers,
+                        stationMemory = state.stationMemory,
                         isLoading = state.isHistoryLoading,
                         error = state.historyError,
                         searchQuery = state.historySearch,
                         statusFilter = state.historyStatusFilter,
                         onSearchChange = viewModel::updateHistorySearch,
                         onStatusFilterChange = viewModel::selectHistoryStatusFilter,
+                        onRefreshOperations = { viewModel.loadStationDefectsAndMemory() },
                         onRetry = viewModel::refresh,
                     )
                 } else when {
@@ -490,6 +531,53 @@ fun WorkshopStationScreen(
         } else {
             editSharesOrder = null
         }
+    }
+
+    if (showShiftHandoverDialog) {
+        StationShiftHandoverDialog(
+            stationLabel = WorkshopStationViewModel.stationLabel(state.selectedStationCode),
+            isSubmitting = state.isSubmittingHandover,
+            onDismiss = { showShiftHandoverDialog = false },
+            onSubmit = { shiftCode, wipSummary, downtimeMinutes, downtimeReason, issuesNote, solutionNote ->
+                viewModel.submitShiftHandover(
+                    shiftCode = shiftCode,
+                    wipSummary = wipSummary,
+                    downtimeMinutes = downtimeMinutes,
+                    downtimeReason = downtimeReason,
+                    issuesNote = issuesNote,
+                    solutionNote = solutionNote,
+                    onSubmitted = { showShiftHandoverDialog = false },
+                )
+            },
+        )
+    }
+
+    if (showReportDefectDialog) {
+        val selectableOrders = buildList {
+            state.orders.forEach { add(it.id to "${it.code} • ${it.customerName}") }
+            state.stationHistory?.orders.orEmpty().forEach { h ->
+                if (none { it.first == h.orderId }) {
+                    add(h.orderId to "${h.orderCode} • ${h.customerName}")
+                }
+            }
+        }
+        ReportDefectDossierDialog(
+            discoveryStationCode = state.selectedStationCode,
+            workstations = state.workstations,
+            orders = selectableOrders,
+            isSubmitting = state.busyKey?.startsWith("defect:") == true,
+            onDismiss = { showReportDefectDialog = false },
+            onSubmit = { orderId, originStationCode, symptomCode, severity, description ->
+                viewModel.reportDefectDossier(
+                    productionOrderId = orderId,
+                    description = description,
+                    symptomCode = symptomCode,
+                    severity = severity,
+                    originStationCode = originStationCode,
+                    onReported = { showReportDefectDialog = false },
+                )
+            },
+        )
     }
 }
 
@@ -1592,12 +1680,15 @@ private fun CollaborationScanOverlay(
 private fun StationHistorySection(
     stationLabel: String,
     history: StationHistoryResponseDto?,
+    defectDossiers: List<DefectDossierDto>,
+    stationMemory: List<StationMemoryFeedItemDto>,
     isLoading: Boolean,
     error: String?,
     searchQuery: String,
     statusFilter: String,
     onSearchChange: (String) -> Unit,
     onStatusFilterChange: (String) -> Unit,
+    onRefreshOperations: () -> Unit,
     onRetry: () -> Unit,
 ) {
     val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
@@ -1737,10 +1828,367 @@ private fun StationHistorySection(
                             )
                         }
                     }
+
+                    // حافظه ایستگاه و تحویل شیفت‌های ثبت‌شده (فاز ۷ — STAB-41)
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        "حافظه ایستگاه و تحویل شیفت (${faNum(stationMemory.size)})",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                    )
+                                    TextButton(onClick = onRefreshOperations) {
+                                        Text("به‌روزرسانی", fontSize = 11.sp)
+                                    }
+                                }
+                                if (stationMemory.isEmpty()) {
+                                    Text(
+                                        "هنوز تحویل شیفت یا یادداشتی در حافظه این ایستگاه ثبت نشده است.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    stationMemory.take(8).forEach { mem ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        mem.title.ifBlank { mem.entryType },
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 12.sp,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    val ts = JalaliCalendar.formatIsoFa(mem.effectiveTimestamp)
+                                                    if (ts.isNotBlank()) {
+                                                        Text(
+                                                            ts,
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                                if (mem.content.isNotBlank()) {
+                                                    Text(mem.content, fontSize = 11.sp)
+                                                }
+                                                if (mem.downtimeMinutes > 0) {
+                                                    Text(
+                                                        "توقف ثبت‌شده: ${faNum(mem.downtimeMinutes)} دقیقه",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // پرونده‌های مشترک خرابی ثبت‌شده در این ایستگاه (فاز ۷ — STAB-41)
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    "پرونده‌های خرابی ثبت‌شده (${faNum(defectDossiers.size)})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                )
+                                if (defectDossiers.isEmpty()) {
+                                    Text(
+                                        "پرونده خرابی بازی برای این ایستگاه ثبت نشده است.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    defectDossiers.take(8).forEach { def ->
+                                        val attrFa = when (def.attributionStatus) {
+                                            "CONFIRMED" -> "مسئولیت تأییدشده"
+                                            "NO_INDIVIDUAL_FAULT" -> "علت غیرفردی"
+                                            else -> "در انتظار بررسی (بدون انتساب)"
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Text(
+                                                    "${def.dossierNumber.ifBlank { def.id.take(8) }} • $attrFa",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                )
+                                                Text(def.description, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun StationShiftHandoverDialog(
+    stationLabel: String,
+    isSubmitting: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (
+        shiftCode: String,
+        wipSummary: String?,
+        downtimeMinutes: Int,
+        downtimeReason: String?,
+        issuesNote: String?,
+        solutionNote: String?,
+    ) -> Unit,
+) {
+    var shiftCode by remember { mutableStateOf("MORNING") }
+    var wipSummary by remember { mutableStateOf("") }
+    var downtimeInput by remember { mutableStateOf("") }
+    var downtimeReason by remember { mutableStateOf("") }
+    var issuesNote by remember { mutableStateOf("") }
+    var solutionNote by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        title = { Text("تحویل شیفت — $stationLabel", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("MORNING" to "شیفت صبح", "EVENING" to "شیفت عصر", "NIGHT" to "شیفت شب").forEach { (code, lbl) ->
+                        FilterChip(
+                            selected = shiftCode == code,
+                            onClick = { shiftCode = code },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = wipSummary,
+                    onValueChange = { wipSummary = it },
+                    label = { Text("خلاصه کارهای در جریان (WIP)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = downtimeInput,
+                    onValueChange = { downtimeInput = it },
+                    label = { Text("مدت توقف ایستگاه (دقیقه)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = downtimeReason,
+                    onValueChange = { downtimeReason = it },
+                    label = { Text("علت توقف (در صورت وجود)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = issuesNote,
+                    onValueChange = { issuesNote = it },
+                    label = { Text("مشکلات و نکات شیفت") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = solutionNote,
+                    onValueChange = { solutionNote = it },
+                    label = { Text("راه‌حل / تجربه برای شیفت بعد") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isSubmitting,
+                onClick = {
+                    val mins = (WorkshopLabelPrinter.parseNormalizedInt(downtimeInput) ?: 0).coerceAtLeast(0)
+                    onSubmit(
+                        shiftCode,
+                        wipSummary.trim().ifBlank { null },
+                        mins,
+                        downtimeReason.trim().ifBlank { null },
+                        issuesNote.trim().ifBlank { null },
+                        solutionNote.trim().ifBlank { null },
+                    )
+                },
+            ) {
+                Text(if (isSubmitting) "در حال ثبت…" else "ثبت تحویل شیفت")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSubmitting) { Text("انصراف") }
+        },
+    )
+}
+
+@Composable
+private fun ReportDefectDossierDialog(
+    discoveryStationCode: String,
+    workstations: List<WorkstationDto>,
+    orders: List<Pair<String, String>>,
+    isSubmitting: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (
+        productionOrderId: String,
+        originStationCode: String?,
+        symptomCode: String,
+        severity: String,
+        description: String,
+    ) -> Unit,
+) {
+    var selectedOrderId by remember(orders) { mutableStateOf(orders.firstOrNull()?.first.orEmpty()) }
+    var originStationCode by remember { mutableStateOf<String?>(null) }
+    var symptomCode by remember { mutableStateOf("DIMENSION_ERROR") }
+    var severity by remember { mutableStateOf("MEDIUM") }
+    var description by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        title = { Text("گزارش پرونده مشترک خرابی", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "ایستگاه کشف: ${WorkshopStationViewModel.stationLabel(discoveryStationCode)} • گزارش اولیه بدون انتساب فردی ثبت می‌شود.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (orders.isEmpty()) {
+                    Text(
+                        "سفارش فعالی در این ایستگاه یافت نشد.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    Text("سفارش مرتبط:", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        orders.forEach { (id, label) ->
+                            FilterChip(
+                                selected = selectedOrderId == id,
+                                onClick = { selectedOrderId = id },
+                                label = { Text(label, fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                }
+                Text("احتمال ایستگاه منشأ (اختیاری):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = originStationCode == null,
+                        onClick = { originStationCode = null },
+                        label = { Text("نامشخص", fontSize = 11.sp) },
+                    )
+                    workstations.forEach { ws ->
+                        FilterChip(
+                            selected = originStationCode == ws.code,
+                            onClick = { originStationCode = ws.code },
+                            label = { Text(WorkshopStationViewModel.stationLabel(ws.code), fontSize = 11.sp) },
+                        )
+                    }
+                }
+                Text("علائم خرابی:", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WorkshopStationViewModel.QC_DEFECT_REASONS.forEach { (code, lbl) ->
+                        FilterChip(
+                            selected = symptomCode == code,
+                            onClick = { symptomCode = code },
+                            label = { Text(lbl, fontSize = 10.sp) },
+                        )
+                    }
+                }
+                Text("شدت:", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("LOW" to "کم", "MEDIUM" to "متوسط", "HIGH" to "بالا", "CRITICAL" to "بحرانی").forEach { (code, lbl) ->
+                        FilterChip(
+                            selected = severity == code,
+                            onClick = { severity = code },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("شرح مشاهده‌شده از ایراد *") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isSubmitting && selectedOrderId.isNotBlank() && description.isNotBlank(),
+                onClick = {
+                    onSubmit(selectedOrderId, originStationCode, symptomCode, severity, description)
+                },
+            ) {
+                Text(if (isSubmitting) "در حال ثبت…" else "ثبت پرونده خرابی")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSubmitting) { Text("انصراف") }
+        },
+    )
 }
 
 @Composable

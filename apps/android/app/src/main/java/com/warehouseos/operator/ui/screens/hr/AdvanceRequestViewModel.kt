@@ -38,6 +38,10 @@ class AdvanceRequestViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(AdvanceRequestUiState())
     val uiState: StateFlow<AdvanceRequestUiState> = _uiState.asStateFlow()
 
+    // حفظ کلید یکتا برای تمام تلاش‌های مجدد همان درخواست تا زمان تأیید قطعی سرور (STAB-36)
+    private var pendingAttemptFingerprint: String? = null
+    private var pendingAttemptIdempotencyKey: String? = null
+
     init {
         refresh()
     }
@@ -115,7 +119,18 @@ class AdvanceRequestViewModel @Inject constructor(
         }
         // تبدیل صریح مبلغ ورودی تومان به ریال پیش از ثبت در سرور (STAB-35)
         val amountRial = tomanToRial(amountToman)
-        val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() } ?: "and_adv_${UUID.randomUUID()}"
+        val normalizedMonth = periodMonth.coerceIn(1, 12)
+        val trimmedReason = reason.trim()
+        val fingerprint = "$empId|${amountRial.toLong()}|$periodYear|$normalizedMonth|$paymentMethod|$trimmedReason"
+        val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (pendingAttemptFingerprint == fingerprint && !pendingAttemptIdempotencyKey.isNullOrBlank()) {
+                pendingAttemptIdempotencyKey!!
+            } else {
+                "and_adv_${UUID.randomUUID()}".also {
+                    pendingAttemptFingerprint = fingerprint
+                    pendingAttemptIdempotencyKey = it
+                }
+            }
 
         _uiState.update { it.copy(isSubmitting = true, error = null) }
         viewModelScope.launch {
@@ -123,13 +138,15 @@ class AdvanceRequestViewModel @Inject constructor(
                 employeeId = empId,
                 amount = amountRial,
                 periodYear = periodYear,
-                periodMonth = periodMonth.coerceIn(1, 12),
-                reason = reason.trim().takeIf { it.isNotBlank() },
+                periodMonth = normalizedMonth,
+                reason = trimmedReason.takeIf { it.isNotBlank() },
                 paymentMethod = paymentMethod,
                 idempotencyKey = effectiveKey,
             )
             when (val res = hrRepository.submitAdvanceWithWorkflow(req)) {
                 is ApiResult.Success -> {
+                    pendingAttemptFingerprint = null
+                    pendingAttemptIdempotencyKey = null
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,

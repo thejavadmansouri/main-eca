@@ -60,6 +60,12 @@ class LeaveRequestViewModel private constructor(
     private val _uiState = MutableStateFlow(LeaveRequestUiState())
     val uiState: StateFlow<LeaveRequestUiState> = _uiState.asStateFlow()
 
+    // حفظ کلید یکتا برای تمام تلاش‌های مجدد همان درخواست مرخصی تا دریافت تأیید سرور (STAB-36)
+    private var pendingAttemptFingerprint: String? = null
+    private var pendingAttemptIdempotencyKey: String? = null
+    private var uploadedCertFilePath: String? = null
+    private var uploadedCertUrlCache: String? = null
+
     init {
         refresh()
     }
@@ -160,15 +166,37 @@ class LeaveRequestViewModel private constructor(
             return
         }
 
-        val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() } ?: "and_lv_${UUID.randomUUID()}"
+        val startIso = startDate.toIsoUtc()
+        val endIso = effectiveEnd.toIsoUtc()
+        val effectiveHours = if (leaveType == "HOURLY") hours.coerceIn(1, 8) else 0
+        val trimmedReason = reason.trim()
+        val photoFile = _uiState.value.localPhotoFile
+        val photoPath = photoFile?.absolutePath.orEmpty()
+        val fingerprint = "$empId|$leaveType|$startIso|$endIso|$effectiveHours|$trimmedReason|$photoPath"
+        val effectiveKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (pendingAttemptFingerprint == fingerprint && !pendingAttemptIdempotencyKey.isNullOrBlank()) {
+                pendingAttemptIdempotencyKey!!
+            } else {
+                "and_lv_${UUID.randomUUID()}".also {
+                    pendingAttemptFingerprint = fingerprint
+                    pendingAttemptIdempotencyKey = it
+                }
+            }
 
         _uiState.update { it.copy(isSubmitting = true, error = null) }
         viewModelScope.launch {
-            var uploadedCertUrl: String? = null
-            val photoFile = _uiState.value.localPhotoFile
-            if (leaveType == "SICK" && photoFile != null && photoFile.exists()) {
+            var uploadedCertUrl: String? = if (photoPath.isNotEmpty() && uploadedCertFilePath == photoPath) {
+                uploadedCertUrlCache
+            } else {
+                null
+            }
+            if (leaveType == "SICK" && uploadedCertUrl == null && photoFile != null && photoFile.exists()) {
                 when (val up = hrRepository.uploadLeaveCertPhoto(photoFile)) {
-                    is ApiResult.Success -> uploadedCertUrl = up.data.effectiveUrl
+                    is ApiResult.Success -> {
+                        uploadedCertUrl = up.data.effectiveUrl
+                        uploadedCertFilePath = photoPath
+                        uploadedCertUrlCache = uploadedCertUrl
+                    }
                     is ApiResult.ServerError -> {
                         _uiState.update { it.copy(isSubmitting = false, error = up.message) }
                         return@launch
@@ -187,16 +215,20 @@ class LeaveRequestViewModel private constructor(
             val req = SubmitLeaveWorkflowRequestDto(
                 employeeId = empId,
                 leaveType = leaveType,
-                startDate = startDate.toIsoUtc(),
-                endDate = effectiveEnd.toIsoUtc(),
-                hours = if (leaveType == "HOURLY") hours.coerceIn(1, 8).toDouble() else null,
-                reason = reason.trim().takeIf { it.isNotBlank() },
+                startDate = startIso,
+                endDate = endIso,
+                hours = if (leaveType == "HOURLY") effectiveHours.toDouble() else null,
+                reason = trimmedReason.takeIf { it.isNotBlank() },
                 medicalCertUrl = uploadedCertUrl,
                 idempotencyKey = effectiveKey,
             )
 
             when (val res = hrRepository.submitLeaveWithWorkflow(req)) {
                 is ApiResult.Success -> {
+                    pendingAttemptFingerprint = null
+                    pendingAttemptIdempotencyKey = null
+                    uploadedCertFilePath = null
+                    uploadedCertUrlCache = null
                     clearLocalPhoto()
                     _uiState.update {
                         it.copy(
