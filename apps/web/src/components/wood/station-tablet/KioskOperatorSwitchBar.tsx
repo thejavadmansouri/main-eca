@@ -2,10 +2,10 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { KeyRound, Loader2, LogOut, RefreshCw, Search, UserCheck } from "lucide-react";
+import { AlertTriangle, KeyRound, Loader2, LogOut, RefreshCw, Search, UserCheck } from "lucide-react";
 
 import { useAuthStore } from "@/lib/auth-store";
-import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
+import { KIOSK_EXPIRY_WARNING_MS, useKioskOperatorStore } from "@/lib/kiosk-operator-store";
 import { listKioskOperators, verifyKioskPin, type KioskOperatorOption } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
 import { Button } from "@/components/ui/button";
@@ -31,14 +31,39 @@ export function KioskOperatorSwitchBar({
 }) {
   const currentUser = useAuthStore((s) => s.user);
   const stationUserId = currentUser?.id ?? null;
-  const activeOperator = useKioskOperatorStore((s) =>
-    s.stationUserId === stationUserId &&
-    s.operatorToken &&
-    s.expiresAt &&
-    Date.parse(s.expiresAt) > Date.now()
-      ? s.operator
-      : null,
-  );
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const kioskState = useKioskOperatorStore();
+  const expiresAtMs = kioskState.expiresAt ? Date.parse(kioskState.expiresAt) : NaN;
+  const isSameStation = kioskState.stationUserId === stationUserId;
+  const activeOperator =
+    isSameStation &&
+    kioskState.operatorToken &&
+    Number.isFinite(expiresAtMs) &&
+    expiresAtMs > nowMs
+      ? kioskState.operator
+      : null;
+  const expiredOperator =
+    !activeOperator && isSameStation
+      ? kioskState.expiredOperator ??
+        (kioskState.operator && Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs
+          ? kioskState.operator
+          : null)
+      : null;
+  const remainingMinutes =
+    activeOperator && Number.isFinite(expiresAtMs)
+      ? Math.max(0, Math.ceil((expiresAtMs - nowMs) / 60_000))
+      : null;
+  const isExpiringSoon =
+    activeOperator !== null &&
+    Number.isFinite(expiresAtMs) &&
+    expiresAtMs - nowMs > 0 &&
+    expiresAtMs - nowMs <= KIOSK_EXPIRY_WARNING_MS;
+
   const setOperatorSession = useKioskOperatorStore((s) => s.setOperatorSession);
   const clearOperator = useKioskOperatorStore((s) => s.clear);
 
@@ -131,15 +156,32 @@ export function KioskOperatorSwitchBar({
         }}
         className={cn(
           "inline-flex min-h-[40px] items-center gap-2 rounded-[12px] border px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer",
-          activeOperator
-            ? "border-[#248a3d]/40 bg-[#248a3d]/10 text-[#1d7232] dark:text-[#4cd964]"
-            : "border-black/[0.08] bg-[#f5f5f7] text-[#1d1d1f] hover:border-[#007aff]/40 dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f5f5f7]",
+          expiredOperator
+            ? "border-rose-500/60 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+            : isExpiringSoon
+              ? "border-amber-500/60 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+              : activeOperator
+                ? "border-[#248a3d]/40 bg-[#248a3d]/10 text-[#1d7232] dark:text-[#4cd964]"
+                : "border-black/[0.08] bg-[#f5f5f7] text-[#1d1d1f] hover:border-[#007aff]/40 dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f5f5f7]",
         )}
         title="تغییر سریع اپراتور فعال روی تبلت مشترک"
       >
-        <UserCheck className="h-4 w-4 shrink-0 text-[#007aff]" />
-        <span className="max-w-[140px] truncate">{displayName}</span>
-        {activeOperator && (
+        {expiredOperator || isExpiringSoon ? (
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+        ) : (
+          <UserCheck className="h-4 w-4 shrink-0 text-[#007aff]" />
+        )}
+        <span className="max-w-[160px] truncate">
+          {expiredOperator
+            ? `تمدید پین: ${expiredOperator.fullName}`
+            : displayName}
+        </span>
+        {activeOperator && isExpiringSoon && remainingMinutes !== null && (
+          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium">
+            {remainingMinutes} دقیقه
+          </span>
+        )}
+        {activeOperator && !isExpiringSoon && (
           <span className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-mono text-[#1d7232] dark:bg-black/30 dark:text-[#4cd964]">
             {activeOperator.personnelCode}
           </span>
@@ -155,6 +197,28 @@ export function KioskOperatorSwitchBar({
               بدون خروج از حساب ایستگاه، با انتخاب نام و وارد کردن پین ۴ تا ۶ رقمی هویت خود را فعال کنید.
             </DialogDescription>
           </DialogHeader>
+
+          {expiredOperator && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+              <span>
+                اعتبار پین <strong>{expiredOperator.fullName}</strong> تمام شده است؛ برای ادامه ثبت عملیات، دوباره پین وارد کنید یا نوبت را پایان دهید.
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 shrink-0 gap-1 text-rose-700 hover:text-rose-800"
+                onClick={() => {
+                  clearOperator();
+                  setSelected(null);
+                  setPin("");
+                }}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>پایان نوبت</span>
+              </Button>
+            </div>
+          )}
 
           {activeOperator && (
             <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">

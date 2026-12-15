@@ -56,6 +56,8 @@ data class ChatOutboxEntity(
     val attemptCount: Int = 0,
     val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Active kiosk operator employee id at enqueue time (prevents cross-operator attribution on shared tablets). */
+    val operatorEmployeeId: String? = null,
 )
 
 /** پیش‌نویس متنی هر گفتگو — مجزا برای هر کاربر روی تبلت مشترک. */

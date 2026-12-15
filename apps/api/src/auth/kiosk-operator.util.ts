@@ -1,6 +1,10 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Role } from '@prisma/client';
+import {
+  type CapabilityActor,
+  resolveEffectiveCapabilities,
+} from './permissions.catalog';
 
 export interface VerifiedKioskOperator {
   employeeId: string;
@@ -23,8 +27,8 @@ export function normalizeKioskPinDigits(value: unknown): unknown {
 
 /**
  * راستی‌آزمایی امضا، نوع (`kiosk_operator`)، انقضا و تطابق ایستگاه در `X-Operator-Token`.
- * هرگونه خطا با کد ساختاریافته `INVALID_OPERATOR_TOKEN` برگردانده می‌شود تا کلاینت
- * فقط توکن اپراتور کیوسک را پاک کند و نشست اصلی تبلت مشترک را خارج نکند.
+ * هرگونه خطا با کد ساختاریافته `INVALID_OPERATOR_TOKEN` (یا `OPERATOR_TOKEN_EXPIRED`
+ * برای انقضای توکن) برگردانده می‌شود تا کلاینت نشست اصلی تبلت مشترک را خارج نکند.
  */
 export function verifyKioskOperatorJwt(
   jwtService: JwtService,
@@ -59,7 +63,7 @@ export function verifyKioskOperatorJwt(
       personnelCode: String(payload.personnelCode ?? ''),
       fullName: String(payload.fullName ?? ''),
     };
-  } catch (err) {
+  } catch (err: any) {
     if (err instanceof UnauthorizedException) throw err;
     throw new UnauthorizedException({
       error: 'INVALID_OPERATOR_TOKEN',
@@ -68,34 +72,28 @@ export function verifyKioskOperatorJwt(
   }
 }
 
-const ROLE_RANK: Record<string, number> = {
-  STAFF: 1,
-  SALES: 1,
-  MANAGER: 2,
-  ADMIN: 3,
-};
-
 /**
- * جلوگیری از ارتقای مجوز در هر دو جهت:
- * نقش مؤثر اپراتور کیوسک هرگز از نقش نشست ایستگاه بالاتر نمی‌رود
- * و اگر اپراتور نقش پایین‌تری دارد، به همان نقش پایین‌تر محدود می‌شود.
+ * بررسی دقیق مجازبودن هم‌زمان نقش ایستگاه و نقش اپراتور کیوسک روی `@Roles(...)`.
+ *
+ * هر دو نقش باید در مجموعهٔ مجاز مسیر حضور داشته باشند تا:
+ * - هیچ ارتقای مجوزی از پین ۴ رقمی رخ ندهد (`STAFF` روی `MANAGER` یا `MANAGER` روی `STAFF`)؛
+ * - نقش‌های ناهم‌تراز `STAFF` و `SALES` هرگز به جای هم پذیرفته نشوند (`STAFF × SALES` و `SALES × STAFF`
+ *   روی مسیرهای اختصاصی کارگاه یا اختصاصی فروش هر دو ۴۰۳ می‌گیرند و فقط روی مسیرهای مشترک مجازند).
  */
-export function narrowKioskRole(
+export function areBothRolesAllowed(
+  requiredRoles: readonly (Role | string)[],
   stationRole: Role | string | undefined,
   operatorRole: Role | string | undefined,
-): Role {
-  const sRole = (stationRole as Role) ?? Role.STAFF;
-  const oRole = (operatorRole as Role) ?? Role.STAFF;
-  const sRank = ROLE_RANK[String(sRole)] ?? 1;
-  const oRank = ROLE_RANK[String(oRole)] ?? 1;
-  if (oRank < sRank) {
-    return oRole;
-  }
-  return sRole;
+): boolean {
+  if (!stationRole || !operatorRole) return false;
+  return (
+    requiredRoles.includes(stationRole) &&
+    requiredRoles.includes(operatorRole)
+  );
 }
 
 /**
- * اشتراک مجوزهای ایستگاه و اپراتور کیوسک برای منع هرگونه ارتقای دسترسی با پین ۴ رقمی.
+ * اشتراک مجوزهای ساختاریافتهٔ ایستگاه و اپراتور کیوسک.
  */
 export function intersectKioskPermissions(
   stationRole: Role | string | undefined,
@@ -114,4 +112,42 @@ export function intersectKioskPermissions(
 
   const operatorSet = new Set(oPerms);
   return sPerms.filter((p) => operatorSet.has(p));
+}
+
+/**
+ * محاسبهٔ قابلیت‌های مؤثر کیوسک به‌صورت اشتراک (AND) کامل بین نشست ایستگاه و اپراتور تأییدشده.
+ */
+export function resolveEffectiveKioskCapabilities(
+  station: CapabilityActor,
+  operator: CapabilityActor,
+) {
+  return resolveEffectiveCapabilities({
+    role: station.role,
+    permissions: station.permissions,
+    canManageSite: station.canManageSite,
+    kioskDualActor: { station, operator },
+  });
+}
+
+/**
+ * تعیین نقش نمایشی محافظه‌کارانه صرفاً برای خوانایی لاگ/پاسخ (تصمیم مجوز همیشه با
+ * `kioskEffectiveRoles` در `RolesGuard` و `kioskDualActor` در `resolveEffectiveCapabilities` است).
+ */
+export function narrowKioskRole(
+  stationRole: Role | string | undefined,
+  operatorRole: Role | string | undefined,
+): Role {
+  const sRole = (stationRole as Role) ?? Role.STAFF;
+  const oRole = (operatorRole as Role) ?? Role.STAFF;
+  if (sRole === oRole) return sRole;
+  if (sRole === Role.SALES || oRole === Role.SALES) {
+    // برای ترکیب ناهم‌تراز STAFF/SALES یا MANAGER/SALES، نقش کارگاهی اعطا نمی‌شود
+    return Role.SALES;
+  }
+  const rank: Record<string, number> = {
+    STAFF: 1,
+    MANAGER: 2,
+    ADMIN: 3,
+  };
+  return (rank[String(oRole)] ?? 1) < (rank[String(sRole)] ?? 1) ? oRole : sRole;
 }

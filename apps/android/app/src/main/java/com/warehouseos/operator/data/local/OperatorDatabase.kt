@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChatOutboxEntity::class,
         ChatDraftEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class OperatorDatabase : RoomDatabase() {
@@ -217,6 +217,17 @@ abstract class OperatorDatabase : RoomDatabase() {
                     )
                     """.trimIndent(),
                 )
+            }
+        }
+
+        /**
+         * v8 → v9: ثبت شناسه اپراتور کیوسک در لحظه صف‌کردن عملیات آفلاین (`operatorEmployeeId`)
+         * تا روی تبلت مشترک، عملیات آفلاین اپراتور قبلی هرگز به نام اپراتور جدید ارسال نشود (STAB-28 Addendum).
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `outbox` ADD COLUMN `operatorEmployeeId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `chat_outbox` ADD COLUMN `operatorEmployeeId` TEXT DEFAULT NULL")
             }
         }
     }

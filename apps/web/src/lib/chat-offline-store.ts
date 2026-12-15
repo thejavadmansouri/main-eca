@@ -17,6 +17,8 @@ export interface ChatOutboxReplyPreview {
 export interface ChatOutboxItem {
   clientMessageId: string;
   userId: string;
+  /** شناسه اپراتور کیوسک در لحظه صف‌کردن پیام (برای جلوگیری از ارسال زیر نام اپراتور بعدی) */
+  operatorEmployeeId?: string | null;
   conversationKey: string;
   channelId?: string;
   recipientId?: string;
@@ -144,6 +146,18 @@ export function loadChatOutbox(userId: string | undefined | null): ChatOutboxIte
   } catch {
     return [];
   }
+}
+
+/**
+ * فیلتر صف پیام‌های آفلاین بر اساس اپراتور کیوسک فعال:
+ * پیام صف‌شده توسط اپراتور A هرگز هنگام فعال‌بودن اپراتور B تخلیه نمی‌شود (STAB-28 Addendum).
+ */
+export function filterChatOutboxForOperator(
+  items: ChatOutboxItem[],
+  activeOperatorEmployeeId?: string | null,
+): ChatOutboxItem[] {
+  const currentOp = activeOperatorEmployeeId ?? null;
+  return items.filter((item) => (item.operatorEmployeeId ?? null) === currentOp);
 }
 
 function saveChatOutbox(userId: string, items: ChatOutboxItem[]): void {

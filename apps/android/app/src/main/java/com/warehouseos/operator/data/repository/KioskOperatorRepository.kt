@@ -16,11 +16,32 @@ import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class KioskOperatorSessionState(
+    val activeOperator: ActiveKioskOperatorDto? = null,
+    val expiredOperator: ActiveKioskOperatorDto? = null,
+    val expiresAtMs: Long = 0L,
+) {
+    val isExpired: Boolean
+        get() = activeOperator == null && expiredOperator != null
+
+    fun isExpiringSoon(
+        nowMs: Long = System.currentTimeMillis(),
+        warningWindowMs: Long = EXPIRY_WARNING_MS,
+    ): Boolean =
+        activeOperator != null && expiresAtMs > nowMs && (expiresAtMs - nowMs) <= warningWindowMs
+
+    companion object {
+        const val EXPIRY_WARNING_MS = 30L * 60L * 1000L
+    }
+}
+
 /**
  * مدیریت اپراتور فعال روی تبلت مشترک کارگاه با PIN کوتاه (DEC-02).
  *
  * توکن کوتاه‌عمر `X-Operator-Token` فقط در حافظهٔ نشست نگه داشته می‌شود و با
- * خروج از حساب ایستگاه، خطای ۴۰۱ نشست یا تغییر کاربر، بلافاصله پاک می‌شود.
+ * خروج از حساب ایستگاه، خطای ۴۰۱ نشست یا تغییر کاربر، بلافاصله پاک می‌شود؛
+ * در صورت انقضای میانهٔ شیفت، تا تأیید مجدد پین یا «پایان نوبت»، وضعیت `isExpired`
+ * را حفظ می‌کند تا عملیات کارگاه بی‌صدا به نام ایستگاه ثبت نشوند (STAB-28 Addendum).
  */
 @Singleton
 class KioskOperatorRepository @Inject constructor(
@@ -30,10 +51,24 @@ class KioskOperatorRepository @Inject constructor(
     private val _activeOperator = MutableStateFlow<ActiveKioskOperatorDto?>(null)
     val activeOperator: StateFlow<ActiveKioskOperatorDto?> = _activeOperator.asStateFlow()
 
+    private val _sessionState = MutableStateFlow(KioskOperatorSessionState())
+    val sessionState: StateFlow<KioskOperatorSessionState> = _sessionState.asStateFlow()
+
     init {
-        // همگام‌سازی فوری با خروج اجباری ۴۰۱، تغییر کاربر و انقضای توکن اپراتور (STAB-33).
+        // همگام‌سازی فوری با خروج اجباری ۴۰۱ و تغییر کاربر (STAB-33).
         tokenStore.addKioskOperatorClearListener {
             _activeOperator.value = null
+            _sessionState.value = KioskOperatorSessionState()
+        }
+        // انقضای توکن وسط شیفت: نام اپراتور منقضی برای هشدار تمدید پین نگه داشته می‌شود.
+        tokenStore.addKioskOperatorExpiredListener {
+            val prev = _activeOperator.value ?: _sessionState.value.expiredOperator
+            _activeOperator.value = null
+            _sessionState.value = KioskOperatorSessionState(
+                activeOperator = null,
+                expiredOperator = prev,
+                expiresAtMs = 0L,
+            )
         }
     }
 
@@ -49,14 +84,24 @@ class KioskOperatorRepository @Inject constructor(
         if (res is ApiResult.Success) {
             val expiresAtMs = runCatching { Instant.parse(res.data.expiresAt).toEpochMilli() }
                 .getOrElse { System.currentTimeMillis() + DEFAULT_TTL_MS }
-            tokenStore.saveKioskOperatorToken(res.data.operatorToken, expiresAtMs)
+            tokenStore.saveKioskOperatorToken(
+                token = res.data.operatorToken,
+                expiresAtMs = expiresAtMs,
+                employeeId = res.data.operator.employeeId,
+            )
             _activeOperator.value = res.data.operator
+            _sessionState.value = KioskOperatorSessionState(
+                activeOperator = res.data.operator,
+                expiredOperator = null,
+                expiresAtMs = expiresAtMs,
+            )
         }
         return res
     }
 
     override fun clearActiveOperator() {
         _activeOperator.value = null
+        _sessionState.value = KioskOperatorSessionState()
         tokenStore.clearKioskOperatorToken()
     }
 

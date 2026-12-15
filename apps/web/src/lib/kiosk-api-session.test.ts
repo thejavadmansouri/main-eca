@@ -117,4 +117,87 @@ describe("Stabilization Stage 3 — Web Kiosk PIN & Operator Token 401 isolation
     expect(useAuthStore.getState().token).toBeNull();
     expect(useKioskOperatorStore.getState().operatorToken).toBeNull();
   });
+
+  it("STAB-28 Addendum: mid-shift token expiry blocks silent fallback on workshop writes while keeping station logged in", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    globalThis.fetch = fetchSpy as any;
+
+    // تنظیم توکن منقضی‌شده در میانهٔ شیفت
+    useKioskOperatorStore.getState().setOperatorSession({
+      stationUserId: "station-user-1",
+      operatorToken: "op-jwt-expired-midshift",
+      expiresAt: new Date(Date.now() - 5_000).toISOString(),
+      operator: {
+        employeeId: "emp-1",
+        linkedUserId: "u-op-1",
+        personnelCode: "101",
+        fullName: "علی برشکار",
+        jobTitle: "اپراتور CNC",
+        departmentId: null,
+        departmentName: null,
+        avatarAssetId: null,
+      },
+    });
+
+    // ثبت عملیات کارگاهی پس از انقضا باید بدون ارسال بی‌صدا به نام ایستگاه رد شود
+    await expect(
+      apiFetch("/wood-industry/defects", {
+        method: "POST",
+        body: { title: "تست انقضا" },
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: "OPERATOR_TOKEN_EXPIRED",
+    });
+
+    // هیچ درخواستی بدون X-Operator-Token به سرور ارسال نشده و نشست تبلت هم سالم است
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().token).toBe("station-jwt-1");
+    expect((useKioskOperatorStore.getState() as any).isSessionExpired?.("station-user-1")).toBe(true);
+
+    // اما مسیر دریافت لیست اپراتورها و تأیید مجدد پین همچنان کار می‌کند
+    await expect(apiFetch("/auth/kiosk/operators")).resolves.toEqual({ ok: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("STAB-28 Addendum: detects expiring-soon window (<30 min) for pre-expiry warning", () => {
+    useKioskOperatorStore.getState().setOperatorSession({
+      stationUserId: "station-user-1",
+      operatorToken: "op-jwt-soon",
+      expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      operator: {
+        employeeId: "emp-1",
+        linkedUserId: "u-op-1",
+        personnelCode: "101",
+        fullName: "علی برشکار",
+        jobTitle: "اپراتور CNC",
+        departmentId: null,
+        departmentName: null,
+        avatarAssetId: null,
+      },
+    });
+    expect((useKioskOperatorStore.getState() as any).isExpiringSoon?.("station-user-1")).toBe(true);
+
+    useKioskOperatorStore.getState().setOperatorSession({
+      stationUserId: "station-user-1",
+      operatorToken: "op-jwt-fresh",
+      expiresAt: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
+      operator: {
+        employeeId: "emp-1",
+        linkedUserId: "u-op-1",
+        personnelCode: "101",
+        fullName: "علی برشکار",
+        jobTitle: "اپراتور CNC",
+        departmentId: null,
+        departmentName: null,
+        avatarAssetId: null,
+      },
+    });
+    expect((useKioskOperatorStore.getState() as any).isExpiringSoon?.("station-user-1")).toBe(false);
+  });
 });

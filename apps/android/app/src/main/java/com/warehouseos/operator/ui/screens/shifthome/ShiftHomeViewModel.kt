@@ -11,6 +11,7 @@ import com.warehouseos.operator.data.remote.dto.VerifyKioskPinResponse
 import com.warehouseos.operator.data.repository.AuthRepository
 import com.warehouseos.operator.data.repository.ChatRepository
 import com.warehouseos.operator.data.repository.KioskOperatorRepository
+import com.warehouseos.operator.data.repository.KioskOperatorSessionState
 import com.warehouseos.operator.data.repository.OfficeRepository
 import com.warehouseos.operator.data.repository.OutboxRepository
 import com.warehouseos.operator.data.repository.PhotoRepository
@@ -86,6 +87,9 @@ class ShiftHomeViewModel @Inject constructor(
 
     val activeKioskOperator: StateFlow<ActiveKioskOperatorDto?> =
         kioskOperatorRepository.activeOperator
+
+    val kioskSessionState: StateFlow<KioskOperatorSessionState> =
+        kioskOperatorRepository.sessionState
 
     val chatPendingOutboxCount: StateFlow<Int> = chatRepository.pendingOutboxCount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)

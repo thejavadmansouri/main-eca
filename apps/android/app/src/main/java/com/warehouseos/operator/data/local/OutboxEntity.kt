@@ -30,6 +30,8 @@ data class OutboxEntity(
     val payload: String? = null,
     /** Account owner id — empty string only for legacy rows migrated from Room v6. */
     val userId: String = "",
+    /** Active kiosk operator employee id at enqueue time (prevents cross-operator attribution on shared tablets). */
+    val operatorEmployeeId: String? = null,
 )
 
 object OutboxStatus {

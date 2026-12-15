@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.warehouseos.operator.data.remote.dto.ActiveKioskOperatorDto
 import com.warehouseos.operator.data.remote.dto.KioskOperatorOptionDto
 import com.warehouseos.operator.data.repository.KioskOperatorRepository
+import com.warehouseos.operator.data.repository.KioskOperatorSessionState
 
 /**
  * نوار فشرده تعویض سریع اپراتور روی تبلت مشترک کارگاه (DEC-02).
@@ -64,6 +65,7 @@ fun KioskOperatorSwitchBar(
     modifier: Modifier = Modifier,
     isDialogOpen: Boolean? = null,
     onDismissDialog: (() -> Unit)? = null,
+    sessionState: KioskOperatorSessionState = KioskOperatorSessionState(activeOperator = activeOperator),
 ) {
     var localDialogOpen by remember { mutableStateOf(false) }
     var awaitVerifyResult by remember { mutableStateOf(false) }
@@ -103,12 +105,16 @@ fun KioskOperatorSwitchBar(
         }
     }
 
+    val expiredOperator = sessionState.expiredOperator
+    val isExpiringSoon = sessionState.isExpiringSoon()
+
     Surface(
         shape = RoundedCornerShape(Dimens.corner),
-        color = if (activeOperator != null) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
+        color = when {
+            expiredOperator != null -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+            isExpiringSoon -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+            activeOperator != null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.surfaceContainer
         },
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -122,27 +128,35 @@ fun KioskOperatorSwitchBar(
             Icon(
                 imageVector = Icons.Filled.Badge,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = if (expiredOperator != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (activeOperator != null) {
-                        "اپراتور فعال: ${activeOperator.fullName}"
-                    } else {
-                        "حالت تبلت مشترک • اپراتور انتخاب نشده"
+                    text = when {
+                        expiredOperator != null -> "اعتبار پین ${expiredOperator.fullName} تمام شد"
+                        activeOperator != null -> "اپراتور فعال: ${activeOperator.fullName}"
+                        else -> "حالت تبلت مشترک • اپراتور انتخاب نشده"
                     },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = activeOperator?.jobTitle?.takeIf { it.isNotBlank() }
-                        ?: "برای ثبت دقیق عامل کار روی تبلت مشترک، با PIN وارد شوید",
+                    text = when {
+                        expiredOperator != null -> "برای ادامه ثبت عملیات کارگاهی، دوباره پین وارد کنید یا نوبت را ببندید"
+                        isExpiringSoon -> "نوبت اپراتور رو به پایان است — برای جلوگیری از وقفه، پین را تمدید کنید"
+                        else -> activeOperator?.jobTitle?.takeIf { it.isNotBlank() }
+                            ?: "برای ثبت دقیق عامل کار روی تبلت مشترک، با PIN وارد شوید"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (expiredOperator != null) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
-            if (activeOperator != null) {
+            if (activeOperator != null || expiredOperator != null) {
                 IconButton(onClick = onClearOperator) {
                     Icon(Icons.Filled.Close, contentDescription = "پاک کردن اپراتور فعال")
                 }

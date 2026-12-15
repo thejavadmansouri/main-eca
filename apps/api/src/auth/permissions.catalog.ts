@@ -61,14 +61,25 @@ export const STRUCTURED_PERMISSIONS = {
 export type StructuredPermissionKey =
   (typeof STRUCTURED_PERMISSIONS)[keyof typeof STRUCTURED_PERMISSIONS];
 
-export interface CapabilityActor {
+export interface SingleCapabilityActor {
   role?: Role | string | null;
   permissions?: string[] | null;
   canManageSite?: boolean;
 }
 
-export function hasStructuredPermission(
-  actor: CapabilityActor | null | undefined,
+export interface CapabilityActor extends SingleCapabilityActor {
+  /**
+   * در حالت کیوسک مشترک (STAB-28)، هر قابلیت فقط زمانی برقرار است که
+   * هم حساب ایستگاه و هم اپراتور تأییدشده هر دو آن قابلیت را داشته باشند.
+   */
+  kioskDualActor?: {
+    station: SingleCapabilityActor;
+    operator: SingleCapabilityActor;
+  };
+}
+
+function hasSingleStructuredPermission(
+  actor: SingleCapabilityActor | null | undefined,
   required: string,
 ): boolean {
   if (!actor) return false;
@@ -77,8 +88,8 @@ export function hasStructuredPermission(
   return perms.includes('*') || perms.includes(required);
 }
 
-export function hasAnyStructuredPermission(
-  actor: CapabilityActor | null | undefined,
+function hasSingleAnyStructuredPermission(
+  actor: SingleCapabilityActor | null | undefined,
   requiredKeys: readonly string[],
 ): boolean {
   if (!actor) return false;
@@ -88,7 +99,35 @@ export function hasAnyStructuredPermission(
   return requiredKeys.some((k) => perms.includes(k));
 }
 
-export function resolveEffectiveCapabilities(actor: CapabilityActor) {
+export function hasStructuredPermission(
+  actor: CapabilityActor | null | undefined,
+  required: string,
+): boolean {
+  if (!actor) return false;
+  if (actor.kioskDualActor) {
+    return (
+      hasSingleStructuredPermission(actor.kioskDualActor.station, required) &&
+      hasSingleStructuredPermission(actor.kioskDualActor.operator, required)
+    );
+  }
+  return hasSingleStructuredPermission(actor, required);
+}
+
+export function hasAnyStructuredPermission(
+  actor: CapabilityActor | null | undefined,
+  requiredKeys: readonly string[],
+): boolean {
+  if (!actor) return false;
+  if (actor.kioskDualActor) {
+    return (
+      hasSingleAnyStructuredPermission(actor.kioskDualActor.station, requiredKeys) &&
+      hasSingleAnyStructuredPermission(actor.kioskDualActor.operator, requiredKeys)
+    );
+  }
+  return hasSingleAnyStructuredPermission(actor, requiredKeys);
+}
+
+function resolveSingleCapabilities(actor: SingleCapabilityActor) {
   const isAdmin = actor.role === Role.ADMIN || actor.role === 'ADMIN';
   const isManager = actor.role === Role.MANAGER || actor.role === 'MANAGER';
   const isStaff = actor.role === Role.STAFF || actor.role === 'STAFF';
@@ -96,28 +135,28 @@ export function resolveEffectiveCapabilities(actor: CapabilityActor) {
   return {
     isAdmin,
     canManageSite: isAdmin || actor.canManageSite === true,
-    canViewHr: hasAnyStructuredPermission(actor, [
+    canViewHr: hasSingleAnyStructuredPermission(actor, [
       STRUCTURED_PERMISSIONS.HR_VIEW,
       STRUCTURED_PERMISSIONS.HR_MANAGE,
     ]),
-    canManageHr: hasStructuredPermission(actor, STRUCTURED_PERMISSIONS.HR_MANAGE),
-    canApproveHr: hasAnyStructuredPermission(actor, [
+    canManageHr: hasSingleStructuredPermission(actor, STRUCTURED_PERMISSIONS.HR_MANAGE),
+    canApproveHr: hasSingleAnyStructuredPermission(actor, [
       STRUCTURED_PERMISSIONS.HR_APPROVE,
       STRUCTURED_PERMISSIONS.HR_MANAGE,
     ]),
-    canPayroll: hasAnyStructuredPermission(actor, [
+    canPayroll: hasSingleAnyStructuredPermission(actor, [
       STRUCTURED_PERMISSIONS.HR_PAYROLL,
       STRUCTURED_PERMISSIONS.HR_MANAGE,
     ]),
-    canPayTreasuryPayroll: hasAnyStructuredPermission(actor, [
+    canPayTreasuryPayroll: hasSingleAnyStructuredPermission(actor, [
       STRUCTURED_PERMISSIONS.TREASURY_PAYROLL_PAY,
       STRUCTURED_PERMISSIONS.TREASURY_MANAGE,
     ]),
-    canViewTreasury: hasAnyStructuredPermission(actor, [
+    canViewTreasury: hasSingleAnyStructuredPermission(actor, [
       STRUCTURED_PERMISSIONS.TREASURY_VIEW,
       STRUCTURED_PERMISSIONS.TREASURY_MANAGE,
     ]),
-    canManageTreasury: hasStructuredPermission(
+    canManageTreasury: hasSingleStructuredPermission(
       actor,
       STRUCTURED_PERMISSIONS.TREASURY_MANAGE,
     ),
@@ -125,7 +164,7 @@ export function resolveEffectiveCapabilities(actor: CapabilityActor) {
       isAdmin ||
       isManager ||
       isStaff ||
-      hasAnyStructuredPermission(actor, [
+      hasSingleAnyStructuredPermission(actor, [
         STRUCTURED_PERMISSIONS.WOOD_SHOP_FLOOR,
         STRUCTURED_PERMISSIONS.WOOD_ORDERS,
         STRUCTURED_PERMISSIONS.WORKSHOP_SUPERVISOR,
@@ -134,39 +173,81 @@ export function resolveEffectiveCapabilities(actor: CapabilityActor) {
     canSuperviseWorkshop:
       isAdmin ||
       isManager ||
-      hasAnyStructuredPermission(actor, [
+      hasSingleAnyStructuredPermission(actor, [
         STRUCTURED_PERMISSIONS.WORKSHOP_SUPERVISOR,
         STRUCTURED_PERMISSIONS.WORKSHOP_MANAGE,
       ]),
     canManageWorkshop:
       isAdmin ||
       isManager ||
-      hasStructuredPermission(actor, STRUCTURED_PERMISSIONS.WORKSHOP_MANAGE),
+      hasSingleStructuredPermission(actor, STRUCTURED_PERMISSIONS.WORKSHOP_MANAGE),
     canBroadcastNotifications:
       isAdmin ||
       isManager ||
-      hasStructuredPermission(
+      hasSingleStructuredPermission(
         actor,
         STRUCTURED_PERMISSIONS.NOTIFICATIONS_MANAGE,
       ),
     canManageOffice:
       isAdmin ||
       isManager ||
-      hasStructuredPermission(actor, STRUCTURED_PERMISSIONS.OFFICE_MANAGE),
+      hasSingleStructuredPermission(actor, STRUCTURED_PERMISSIONS.OFFICE_MANAGE),
     canRegisterCorrespondence:
       isAdmin ||
       isManager ||
-      hasAnyStructuredPermission(actor, [
+      hasSingleAnyStructuredPermission(actor, [
         STRUCTURED_PERMISSIONS.OFFICE_MANAGE,
         STRUCTURED_PERMISSIONS.CORRESPONDENCE_REGISTER,
       ]),
-    canViewAppointments: hasAnyStructuredPermission(actor, [
+    canViewAppointments: hasSingleAnyStructuredPermission(actor, [
       STRUCTURED_PERMISSIONS.APPOINTMENTS_VIEW,
       STRUCTURED_PERMISSIONS.APPOINTMENTS_MANAGE,
     ]),
-    canManageAppointments: hasStructuredPermission(
+    canManageAppointments: hasSingleStructuredPermission(
       actor,
       STRUCTURED_PERMISSIONS.APPOINTMENTS_MANAGE,
     ),
+  };
+}
+
+export type EffectiveCapabilities = ReturnType<typeof resolveSingleCapabilities>;
+
+export function resolveEffectiveCapabilities(
+  actor: CapabilityActor,
+): EffectiveCapabilities {
+  if (!actor?.kioskDualActor) {
+    return resolveSingleCapabilities(actor ?? {});
+  }
+  const stationCaps = resolveSingleCapabilities(actor.kioskDualActor.station);
+  const operatorCaps = resolveSingleCapabilities(actor.kioskDualActor.operator);
+  return {
+    isAdmin: stationCaps.isAdmin && operatorCaps.isAdmin,
+    canManageSite: stationCaps.canManageSite && operatorCaps.canManageSite,
+    canViewHr: stationCaps.canViewHr && operatorCaps.canViewHr,
+    canManageHr: stationCaps.canManageHr && operatorCaps.canManageHr,
+    canApproveHr: stationCaps.canApproveHr && operatorCaps.canApproveHr,
+    canPayroll: stationCaps.canPayroll && operatorCaps.canPayroll,
+    canPayTreasuryPayroll:
+      stationCaps.canPayTreasuryPayroll && operatorCaps.canPayTreasuryPayroll,
+    canViewTreasury: stationCaps.canViewTreasury && operatorCaps.canViewTreasury,
+    canManageTreasury:
+      stationCaps.canManageTreasury && operatorCaps.canManageTreasury,
+    canAccessWorkshop:
+      stationCaps.canAccessWorkshop && operatorCaps.canAccessWorkshop,
+    canSuperviseWorkshop:
+      stationCaps.canSuperviseWorkshop && operatorCaps.canSuperviseWorkshop,
+    canManageWorkshop:
+      stationCaps.canManageWorkshop && operatorCaps.canManageWorkshop,
+    canBroadcastNotifications:
+      stationCaps.canBroadcastNotifications &&
+      operatorCaps.canBroadcastNotifications,
+    canManageOffice: stationCaps.canManageOffice && operatorCaps.canManageOffice,
+    canRegisterCorrespondence:
+      stationCaps.canRegisterCorrespondence &&
+      operatorCaps.canRegisterCorrespondence,
+    canViewAppointments:
+      stationCaps.canViewAppointments && operatorCaps.canViewAppointments,
+    canManageAppointments:
+      stationCaps.canManageAppointments && operatorCaps.canManageAppointments,
   };
 }

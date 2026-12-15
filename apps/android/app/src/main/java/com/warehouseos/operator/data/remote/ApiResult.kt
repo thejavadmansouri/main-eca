@@ -39,7 +39,8 @@ suspend fun <T> safeApiCall(block: suspend () -> T): ApiResult<T> =
         if (
             e.code() == 401 &&
             errorCode != "INVALID_KIOSK_PIN" &&
-            errorCode != "INVALID_OPERATOR_TOKEN"
+            errorCode != "INVALID_OPERATOR_TOKEN" &&
+            errorCode != "OPERATOR_TOKEN_EXPIRED"
         ) {
             ApiResult.Unauthorized
         } else {

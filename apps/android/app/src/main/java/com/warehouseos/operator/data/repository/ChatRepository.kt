@@ -180,6 +180,7 @@ class ChatRepository @Inject constructor(
             replyPreviewContent = replyPreviewContent,
             localAttachmentsJson = json.encodeToString(attachmentListSerializer, attachments.take(5)),
             status = ChatOutboxStatus.PENDING,
+            operatorEmployeeId = tokenProvider.currentOperatorEmployeeId(),
         )
         chatDao.upsertOutbox(entity)
         chatDao.deleteDraft(userId, convKey)
@@ -199,8 +200,20 @@ class ChatRepository @Inject constructor(
      */
     suspend fun drainOutbox(): Boolean = drainMutex.withLock {
         val userId = currentUserId() ?: return true
-        val pending = chatDao.getPendingOutbox(userId)
-        if (pending.isEmpty()) return true
+        val allPending = chatDao.getPendingOutbox(userId)
+        if (allPending.isEmpty()) return true
+
+        // پیام آفلاین اپراتور A هرگز هنگام فعال‌بودن اپراتور B یا انقضای توکن تخلیه نمی‌شود (STAB-28 Addendum).
+        val activeOperatorId = tokenProvider.currentOperatorEmployeeId()
+        val isOperatorExpired = tokenProvider.isOperatorTokenExpired()
+        val pending = allPending.filter { item ->
+            if (item.operatorEmployeeId != null) {
+                !isOperatorExpired && item.operatorEmployeeId == activeOperatorId
+            } else {
+                activeOperatorId == null && !isOperatorExpired
+            }
+        }
+        if (pending.isEmpty()) return allPending.isEmpty()
 
         for (item in pending) {
             val attachments = decodeAttachments(item.localAttachmentsJson).toMutableList()

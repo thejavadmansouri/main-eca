@@ -250,21 +250,42 @@ export async function apiFetch<R>(
     path.startsWith("/auth/login") ||
     path.startsWith("/auth/logout") ||
     path.startsWith("/auth/kiosk/");
+  const method = String(init.method ?? "GET").toUpperCase();
+  const isWorkshopMutation =
+    path.startsWith("/wood-industry/") &&
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "OPTIONS";
   if (!isAuthManagementRoute) {
-    const operatorToken = useKioskOperatorStore
-      .getState()
-      .getValidToken(user?.id ?? null);
+    const kioskStore = useKioskOperatorStore.getState();
+    const operatorToken = kioskStore.getValidToken(user?.id ?? null);
     if (operatorToken && !headers["X-Operator-Token"]) {
       headers["X-Operator-Token"] = operatorToken;
+      if (isWorkshopMutation) {
+        headers["X-Kiosk-Operator-Required"] = "1";
+      }
+    } else if (
+      isWorkshopMutation &&
+      kioskStore.isSessionExpired(user?.id ?? null)
+    ) {
+      // انقضای توکن اپراتور وسط شیفت: عملیات کارگاهی هرگز نباید بی‌صدا به نام ایستگاه ارسال شود (STAB-28 Addendum).
+      throw new ApiException(401, {
+        error: "OPERATOR_TOKEN_EXPIRED",
+        message:
+          "اعتبار پین اپراتور ایستگاه به پایان رسیده است — برای ثبت عملیات دوباره پین وارد کنید.",
+      });
     }
   }
   try {
     return await rawFetch<R>(path, { ...init, headers });
   } catch (e) {
     if (e instanceof ApiException && e.status === 401) {
-      // خطای توکن اپراتور کیوسک: فقط نوبت اپراتور کیوسک پاک می‌شود و نشست اصلی تبلت مشترک خارج نمی‌شود.
-      if (e.code === "INVALID_OPERATOR_TOKEN") {
-        useKioskOperatorStore.getState().clear();
+      // خطای توکن اپراتور کیوسک: نوبت اپراتور در حالت منقضی/نیازمند تأیید مجدد قرار می‌گیرد و نشست اصلی تبلت حفظ می‌شود.
+      if (
+        e.code === "INVALID_OPERATOR_TOKEN" ||
+        e.code === "OPERATOR_TOKEN_EXPIRED"
+      ) {
+        useKioskOperatorStore.getState().markExpired(user?.id ?? null);
         throw e;
       }
       // خطای پین اشتباه کیوسک (یا 401 غیر از SESSION_REPLACED روی مسیر verify-pin):

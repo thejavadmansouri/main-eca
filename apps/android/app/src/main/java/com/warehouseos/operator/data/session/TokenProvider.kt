@@ -23,6 +23,15 @@ interface TokenProvider {
     /** Optional short-lived signed kiosk operator token (`X-Operator-Token`, DEC-02). */
     fun currentOperatorToken(): String? = null
 
+    /** Employee id of the currently verified kiosk operator, or null when no kiosk operator is active. */
+    fun currentOperatorEmployeeId(): String? = null
+
+    /** True when a kiosk operator session expired mid-shift and awaits PIN re-verification. */
+    fun isOperatorTokenExpired(): Boolean = false
+
+    /** Marks the active kiosk operator session as expired without ending the primary station session. */
+    fun markOperatorTokenExpired() {}
+
     /** Clears only the short-lived kiosk operator token without ending the station session. */
     fun clearKioskOperatorToken() {}
 

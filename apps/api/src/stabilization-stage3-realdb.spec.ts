@@ -12,6 +12,7 @@ import request from 'supertest';
 
 import { PrismaService } from './prisma/prisma.service';
 import { AppExceptionFilter } from './common/filters/app-exception.filter';
+import { AuthService } from './auth/auth.service';
 
 const PG_BIN_DIR = 'C:\\Program Files\\PostgreSQL\\17\\bin';
 const PSQL_BIN = existsSync(`${PG_BIN_DIR}\\psql.exe`) ? `${PG_BIN_DIR}\\psql.exe` : 'psql';
@@ -47,12 +48,21 @@ describe('Stabilization Stage 3 — Real AppModule + Real JWT + Real PostgreSQL 
   let stationStaffUser: any;
   let stationOtherUser: any;
   let stationManagerUser: any;
+  let stationSalesUser: any;
+  let stationAdminUser: any;
   let op1User: any;
   let op1Emp: any;
   let op2User: any;
   let op2Emp: any;
   let mgrOpUser: any;
   let mgrOpEmp: any;
+  let salesOpUser: any;
+  let salesOpEmp: any;
+  let adminOpUser: any;
+  let adminOpEmp: any;
+  let rebindOrigUser: any;
+  let rebindTargetUser: any;
+  let rebindEmp: any;
   let inactiveOpUser: any;
   let inactiveOpEmp: any;
   let noUserEmp: any;
@@ -61,6 +71,8 @@ describe('Stabilization Stage 3 — Real AppModule + Real JWT + Real PostgreSQL 
   let stationStaffJwt: string;
   let stationOtherJwt: string;
   let stationManagerJwt: string;
+  let stationSalesJwt: string;
+  let stationAdminJwt: string;
 
   function signUserToken(u: { id: string; username: string; role: string; activeSessionId: string }) {
     return jwtService.sign({
@@ -178,6 +190,28 @@ describe('Stabilization Stage 3 — Real AppModule + Real JWT + Real PostgreSQL 
         activeSessionId: 'sid-station-mgr',
       },
     });
+    stationSalesUser = await prisma.user.create({
+      data: {
+        username: 'stab3_station_sales',
+        password: passwordHash,
+        fullName: 'تبلت فروش',
+        role: Role.SALES,
+        permissions: [],
+        isActive: true,
+        activeSessionId: 'sid-station-sales',
+      },
+    });
+    stationAdminUser = await prisma.user.create({
+      data: {
+        username: 'stab3_station_admin',
+        password: passwordHash,
+        fullName: 'تبلت مدیرکل',
+        role: Role.ADMIN,
+        permissions: ['*'],
+        isActive: true,
+        activeSessionId: 'sid-station-admin',
+      },
+    });
 
     op1User = await prisma.user.create({
       data: {
@@ -221,6 +255,50 @@ describe('Stabilization Stage 3 — Real AppModule + Real JWT + Real PostgreSQL 
         permissions: [],
         isActive: true,
         activeSessionId: 'sid-op-inactive',
+      },
+    });
+    salesOpUser = await prisma.user.create({
+      data: {
+        username: 'stab3_op_sales',
+        password: passwordHash,
+        fullName: 'کارشناس فروش',
+        role: Role.SALES,
+        permissions: [],
+        isActive: true,
+        activeSessionId: 'sid-op-sales',
+      },
+    });
+    adminOpUser = await prisma.user.create({
+      data: {
+        username: 'stab3_op_admin',
+        password: passwordHash,
+        fullName: 'مدیر کل کاردو',
+        role: Role.ADMIN,
+        permissions: ['*'],
+        isActive: true,
+        activeSessionId: 'sid-op-admin',
+      },
+    });
+    rebindOrigUser = await prisma.user.create({
+      data: {
+        username: 'stab3_rebind_orig',
+        password: passwordHash,
+        fullName: 'کاربر اولیه قبل از تغییر',
+        role: Role.STAFF,
+        permissions: [],
+        isActive: true,
+        activeSessionId: 'sid-rebind-orig',
+      },
+    });
+    rebindTargetUser = await prisma.user.create({
+      data: {
+        username: 'stab3_rebind_target',
+        password: passwordHash,
+        fullName: 'کاربر جدید متصل‌شده',
+        role: Role.STAFF,
+        permissions: [],
+        isActive: true,
+        activeSessionId: 'sid-rebind-target',
       },
     });
 
@@ -298,6 +376,48 @@ describe('Stabilization Stage 3 — Real AppModule + Real JWT + Real PostgreSQL 
         kioskPinHash: pinHashNoUser,
       },
     });
+    salesOpEmp = await prisma.employee.create({
+      data: {
+        personnelCode: 'STAB3-106',
+        firstName: 'سارا',
+        lastName: 'فروشنده',
+        nationalId: '0036666666',
+        mobile: '09123000006',
+        jobTitle: 'کارشناس فروش',
+        departmentId: dept.id,
+        userId: salesOpUser.id,
+        isActive: true,
+        kioskPinHash: await argon2.hash('3333'),
+      },
+    });
+    adminOpEmp = await prisma.employee.create({
+      data: {
+        personnelCode: 'STAB3-107',
+        firstName: 'جواد',
+        lastName: 'مدیرکل',
+        nationalId: '0037777777',
+        mobile: '09123000007',
+        jobTitle: 'مدیر کل',
+        departmentId: dept.id,
+        userId: adminOpUser.id,
+        isActive: true,
+        kioskPinHash: await argon2.hash('4444'),
+      },
+    });
+    rebindEmp = await prisma.employee.create({
+      data: {
+        personnelCode: 'STAB3-108',
+        firstName: 'مهرداد',
+        lastName: 'تغییرحساب',
+        nationalId: '0038888888',
+        mobile: '09123000008',
+        jobTitle: 'اپراتور CNC',
+        departmentId: dept.id,
+        userId: rebindOrigUser.id,
+        isActive: true,
+        kioskPinHash: await argon2.hash('6666'),
+      },
+    });
 
     const prodProduct = await prisma.product.create({
       data: {
@@ -327,6 +447,8 @@ describe('Stabilization Stage 3 — Real AppModule + Real JWT + Real PostgreSQL 
     stationStaffJwt = signUserToken(stationStaffUser);
     stationOtherJwt = signUserToken(stationOtherUser);
     stationManagerJwt = signUserToken(stationManagerUser);
+    stationSalesJwt = signUserToken(stationSalesUser);
+    stationAdminJwt = signUserToken(stationAdminUser);
   });
 
   afterAll(async () => {
@@ -604,5 +726,169 @@ describe('Stabilization Stage 3 — Real AppModule + Real JWT + Real PostgreSQL 
       });
     expect(noUserMemRes.status).toBe(201);
     expect(noUserMemRes.body?.authorUserId).toBe(stationStaffUser.id);
+  });
+
+  // ════════════════════════════════════════════════════════════════════════
+  // تکمیلی STAB-28 (مورد ۱ و ۲): تفکیک واقعی STAFF و SALES در HTTP/PostgreSQL
+  // ════════════════════════════════════════════════════════════════════════
+  it('STAB-28 Addendum: SALES operator on STAFF station is denied (403) on workshop-only routes but allowed on shared routes', async () => {
+    const authService = app.get(AuthService);
+    const salesOnStaffPin = await authService.verifyKioskPin(
+      stationStaffUser.id,
+      salesOpEmp.id,
+      '3333',
+    );
+
+    // مسیر اختصاصی کارگاه (@Roles(ADMIN, MANAGER, STAFF)): SALES روی تبلت STAFF باید ۴۰۳ بگیرد
+    const deniedWorkshop = await request(app.getHttpServer())
+      .post('/wood-industry/station-memory')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Operator-Token', salesOnStaffPin.operatorToken)
+      .send({
+        stationCode: 'CUTTING',
+        entryType: 'EXPERIENCE',
+        title: 'نباید توسط SALES ثبت شود',
+        content: 'فروشنده مجوز ثبت یادداشت ایستگاه کارگاه ندارد.',
+      });
+    expect(deniedWorkshop.status).toBe(403);
+
+    // مسیر مشترک (@Roles(ADMIN, MANAGER, STAFF, SALES)): هر دو نقش مجازند -> ۲۰۰
+    const allowedShared = await request(app.getHttpServer())
+      .get('/wood-industry/order-drafts')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Operator-Token', salesOnStaffPin.operatorToken);
+    expect(allowedShared.status).toBe(200);
+
+    // ادمین روی تبلت STAFF نباید به کنترل‌سنتر مدیریتی برسد (403)، اما ادمین روی تبلت ADMIN مجاز است (200)
+    const adminOnStaffPin = await authService.verifyKioskPin(
+      stationStaffUser.id,
+      adminOpEmp.id,
+      '4444',
+    );
+    const adminOnStaffDenied = await request(app.getHttpServer())
+      .get('/wood-industry/control-center')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Operator-Token', adminOnStaffPin.operatorToken);
+    expect(adminOnStaffDenied.status).toBe(403);
+
+    const adminOnAdminPin = await authService.verifyKioskPin(
+      stationAdminUser.id,
+      adminOpEmp.id,
+      '4444',
+    );
+    const adminOnAdminAllowed = await request(app.getHttpServer())
+      .get('/wood-industry/control-center')
+      .set('Authorization', `Bearer ${stationAdminJwt}`)
+      .set('X-Operator-Token', adminOnAdminPin.operatorToken);
+    expect(adminOnAdminAllowed.status).toBe(200);
+
+    // تبلت SALES نمی‌تواند به مسیر کارگاهی دسترسی داشته باشد
+    const salesStationDenied = await request(app.getHttpServer())
+      .post('/wood-industry/station-memory')
+      .set('Authorization', `Bearer ${stationSalesJwt}`)
+      .send({
+        stationCode: 'CUTTING',
+        entryType: 'EXPERIENCE',
+        title: 'تست تبلت فروش',
+        content: 'نباید مجاز باشد',
+      });
+    expect(salesStationDenied.status).toBe(403);
+  });
+
+  // ════════════════════════════════════════════════════════════════════════
+  // تکمیلی STAB-28 (مورد ۳): انقضای توکن در میانهٔ شیفت (عدم بازگشت خاموش به ایستگاه)
+  // ════════════════════════════════════════════════════════════════════════
+  it('STAB-28 Addendum: workshop mutations with X-Kiosk-Operator-Required and missing/expired token are rejected with 401 OPERATOR_TOKEN_EXPIRED', async () => {
+    const blockedWrite = await request(app.getHttpServer())
+      .post('/wood-industry/station-memory')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Kiosk-Operator-Required', '1')
+      .send({
+        stationCode: 'CUTTING',
+        entryType: 'EXPERIENCE',
+        title: 'ثبت پس از انقضای توکن',
+        content: 'نباید بی‌صدا به نام ایستگاه ثبت شود.',
+      });
+    expect(blockedWrite.status).toBe(401);
+    expect(blockedWrite.body?.error).toBe('OPERATOR_TOKEN_EXPIRED');
+
+    // مسیرهای خواندنی/احراز پین همچنان باز می‌مانند تا اپراتور دوباره پین بزند
+    const opsList = await request(app.getHttpServer())
+      .get('/auth/kiosk/operators')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Kiosk-Operator-Required', '1');
+    expect(opsList.status).toBe(200);
+  });
+
+  // ════════════════════════════════════════════════════════════════════════
+  // تکمیلی STAB-28 (مورد ۴): تغییر حساب کاربری متصل به کارمند وسط شیفت
+  // ════════════════════════════════════════════════════════════════════════
+  it('STAB-28 Addendum: rebinding or unlinking Employee.userId mid-shift immediately invalidates previous X-Operator-Token', async () => {
+    const authService = app.get(AuthService);
+    // ۱. صدور توکن در حالت اتصال به rebindOrigUser (بدون برخورد به محدودیت ۱۰ درخواست/دقیقه IP لوکال)
+    const pinRes = await authService.verifyKioskPin(
+      stationStaffUser.id,
+      rebindEmp.id,
+      '6666',
+    );
+    const oldToken: string = pinRes.operatorToken;
+
+    // ۲. تغییر اتصال حساب کارمند وسط شیفت به rebindTargetUser
+    await prisma.employee.update({
+      where: { id: rebindEmp.id },
+      data: { userId: rebindTargetUser.id },
+    });
+
+    const afterRebind = await request(app.getHttpServer())
+      .post('/wood-industry/station-memory')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Operator-Token', oldToken)
+      .send({
+        stationCode: 'CUTTING',
+        entryType: 'EXPERIENCE',
+        title: 'ثبت با توکن قبل از تغییر حساب',
+        content: 'نباید به نام حساب جدید ثبت شود.',
+      });
+    expect(afterRebind.status).toBe(401);
+    expect(afterRebind.body?.error).toBe('INVALID_OPERATOR_TOKEN');
+
+    // ۳. تأیید مجدد پین با حساب جدید → باید موفق شود و به نام حساب جدید ثبت شود
+    const freshPinRes = await authService.verifyKioskPin(
+      stationStaffUser.id,
+      rebindEmp.id,
+      '6666',
+    );
+    const freshToken: string = freshPinRes.operatorToken;
+
+    const afterReverify = await request(app.getHttpServer())
+      .post('/wood-industry/station-memory')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Operator-Token', freshToken)
+      .send({
+        stationCode: 'CUTTING',
+        entryType: 'EXPERIENCE',
+        title: 'ثبت پس از تأیید مجدد پین',
+        content: 'باید به نام حساب جدید ثبت شود.',
+      });
+    expect(afterReverify.status).toBe(201);
+    expect(afterReverify.body?.authorUserId).toBe(rebindTargetUser.id);
+
+    // ۴. قطع اتصال حساب کارمند (userId -> null) → توکن قبلی مجدداً باید باطل شود
+    await prisma.employee.update({
+      where: { id: rebindEmp.id },
+      data: { userId: null },
+    });
+    const afterUnlink = await request(app.getHttpServer())
+      .post('/wood-industry/station-memory')
+      .set('Authorization', `Bearer ${stationStaffJwt}`)
+      .set('X-Operator-Token', freshToken)
+      .send({
+        stationCode: 'CUTTING',
+        entryType: 'EXPERIENCE',
+        title: 'ثبت پس از قطع اتصال حساب',
+        content: 'باید ۴۰۱ بگیرد.',
+      });
+    expect(afterUnlink.status).toBe(401);
+    expect(afterUnlink.body?.error).toBe('INVALID_OPERATOR_TOKEN');
   });
 });

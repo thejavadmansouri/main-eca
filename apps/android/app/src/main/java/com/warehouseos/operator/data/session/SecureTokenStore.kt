@@ -29,9 +29,16 @@ class SecureTokenStore @Inject constructor(
     private var operatorToken: String? = null
 
     @Volatile
+    private var operatorEmployeeId: String? = null
+
+    @Volatile
     private var operatorTokenExpiresAtMs: Long = 0L
 
+    @Volatile
+    private var operatorSessionExpired: Boolean = false
+
     private val kioskClearListeners = CopyOnWriteArrayList<() -> Unit>()
+    private val kioskExpiredListeners = CopyOnWriteArrayList<() -> Unit>()
 
     private val _activeUserId = MutableStateFlow(prefs.getString(KEY_USER_ID, null))
 
@@ -44,24 +51,61 @@ class SecureTokenStore @Inject constructor(
     override fun currentOperatorToken(): String? {
         val tok = operatorToken ?: return null
         if (System.currentTimeMillis() >= operatorTokenExpiresAtMs) {
-            clearKioskOperatorToken()
+            markOperatorTokenExpired()
             return null
         }
         return tok
+    }
+
+    override fun currentOperatorEmployeeId(): String? {
+        if (operatorToken != null && System.currentTimeMillis() >= operatorTokenExpiresAtMs) {
+            markOperatorTokenExpired()
+            return null
+        }
+        return if (operatorSessionExpired) null else operatorEmployeeId
+    }
+
+    override fun isOperatorTokenExpired(): Boolean {
+        if (operatorToken != null && System.currentTimeMillis() >= operatorTokenExpiresAtMs) {
+            markOperatorTokenExpired()
+        }
+        return operatorSessionExpired
     }
 
     fun addKioskOperatorClearListener(listener: () -> Unit) {
         kioskClearListeners += listener
     }
 
-    fun saveKioskOperatorToken(token: String, expiresAtMs: Long) {
+    fun addKioskOperatorExpiredListener(listener: () -> Unit) {
+        kioskExpiredListeners += listener
+    }
+
+    fun saveKioskOperatorToken(
+        token: String,
+        expiresAtMs: Long,
+        employeeId: String? = null,
+    ) {
         operatorToken = token
         operatorTokenExpiresAtMs = expiresAtMs
+        operatorEmployeeId = employeeId
+        operatorSessionExpired = false
+    }
+
+    override fun markOperatorTokenExpired() {
+        val hadSession = operatorToken != null || operatorEmployeeId != null || operatorSessionExpired
+        operatorToken = null
+        operatorTokenExpiresAtMs = 0L
+        if (hadSession) {
+            operatorSessionExpired = true
+            kioskExpiredListeners.forEach { runCatching { it() } }
+        }
     }
 
     override fun clearKioskOperatorToken() {
         operatorToken = null
+        operatorEmployeeId = null
         operatorTokenExpiresAtMs = 0L
+        operatorSessionExpired = false
         kioskClearListeners.forEach { runCatching { it() } }
     }
 

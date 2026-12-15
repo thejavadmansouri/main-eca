@@ -34,6 +34,7 @@ object DatabaseModule {
                 OperatorDatabase.MIGRATION_5_6,
                 OperatorDatabase.MIGRATION_6_7,
                 OperatorDatabase.MIGRATION_7_8,
+                OperatorDatabase.MIGRATION_8_9,
             )
             .build()
 

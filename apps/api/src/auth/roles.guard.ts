@@ -24,6 +24,9 @@ export class RolesGuard implements CanActivate {
       return true;
     }
     const { user } = context.switchToHttp().getRequest();
+    if (Array.isArray(user?.kioskEffectiveRoles) && user.kioskEffectiveRoles.length > 0) {
+      return user.kioskEffectiveRoles.every((role: Role) => requiredRoles.includes(role));
+    }
     return requiredRoles.includes(user?.role);
   }
 }

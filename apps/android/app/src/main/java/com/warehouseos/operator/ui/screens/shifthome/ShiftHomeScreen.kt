@@ -118,6 +118,7 @@ fun ShiftHomeScreen(
     val pendingWorkCount by viewModel.pendingWorkCount.collectAsState()
     val chatPendingOutbox by viewModel.chatPendingOutboxCount.collectAsState()
     val activeKioskOperator by viewModel.activeKioskOperator.collectAsState()
+    val kioskSessionState by viewModel.kioskSessionState.collectAsState()
     val failedItems by viewModel.failedItems.collectAsState()
     var showLogoutConfirm by remember { mutableStateOf(false) }
 
@@ -170,6 +171,7 @@ fun ShiftHomeScreen(
             // تعویض سریع اپراتور با PIN روی تبلت مشترک ایستگاه (DEC-02)
             KioskOperatorSwitchBar(
                 activeOperator = activeKioskOperator,
+                sessionState = kioskSessionState,
                 operators = uiState.kioskOperators,
                 isLoadingOperators = uiState.isLoadingKioskOperators,
                 isVerifying = uiState.isVerifyingKioskPin,

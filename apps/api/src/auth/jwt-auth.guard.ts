@@ -61,17 +61,38 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     const req = context.switchToHttp().getRequest();
     if (!req?.user || req.__kioskOperatorResolved) return;
 
-    const rawHeader = req.headers?.['x-operator-token'];
-    if (
-      rawHeader === undefined ||
-      rawHeader === null ||
-      (typeof rawHeader === 'string' && rawHeader.trim() === '')
-    ) {
+    const controllerName = context.getClass()?.name ?? '';
+    if (controllerName === 'AuthController') {
       return;
     }
 
-    const controllerName = context.getClass()?.name ?? '';
-    if (controllerName === 'AuthController') {
+    const rawHeader = req.headers?.['x-operator-token'];
+    const hasOperatorToken =
+      rawHeader !== undefined &&
+      rawHeader !== null &&
+      !(typeof rawHeader === 'string' && rawHeader.trim() === '');
+
+    // اگر تبلت در حالت کیوسک اپراتورمحور باشد (یا توکن اپراتور وسط شیفت منقضی شده باشد)
+    // و عملیات نوشتنی کارگاهی بدون توکن معتبر ارسال شود، هرگز نباید بی‌صدا به نام ایستگاه ثبت شود (STAB-28 Addendum).
+    const kioskRequiredHeader = String(
+      req.headers?.['x-kiosk-operator-required'] ?? '',
+    )
+      .trim()
+      .toLowerCase();
+    const isKioskRequired =
+      kioskRequiredHeader === '1' || kioskRequiredHeader === 'true';
+    const httpMethod = String(req.method ?? 'GET').toUpperCase();
+    const isMutating =
+      httpMethod !== 'GET' && httpMethod !== 'HEAD' && httpMethod !== 'OPTIONS';
+
+    if (!hasOperatorToken) {
+      if (isKioskRequired && controllerName === 'WoodIndustryController' && isMutating) {
+        throw new UnauthorizedException({
+          error: 'OPERATOR_TOKEN_EXPIRED',
+          message:
+            'اعتبار پین اپراتور ایستگاه به پایان رسیده است — برای ثبت عملیات دوباره پین وارد کنید.',
+        });
+      }
       return;
     }
 
@@ -133,6 +154,18 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       });
     }
 
+    // اگر اتصال حساب کاربری کارمند (Employee.userId) در میانهٔ شیفت تغییر کرده، وصل یا قطع شده باشد،
+    // توکن قبلی فوراً باطل می‌شود تا عملیات به حساب اشتباه منتسب نشود (STAB-28 Addendum).
+    const currentLinkedUserId = employee.userId ?? null;
+    const tokenLinkedUserId = verified.linkedUserId ?? null;
+    if (currentLinkedUserId !== tokenLinkedUserId) {
+      throw new UnauthorizedException({
+        error: 'INVALID_OPERATOR_TOKEN',
+        message:
+          'حساب کاربری متصل به این اپراتور تغییر کرده است — دوباره پین وارد کنید.',
+      });
+    }
+
     if (employee.userId && (!employee.user || employee.user.isActive === false)) {
       throw new UnauthorizedException({
         error: 'INVALID_OPERATOR_TOKEN',
@@ -157,11 +190,26 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
 
     if (controllerName === 'WoodIndustryController') {
       const linkedUser = employee.user;
+      const stationActor = {
+        role: stationUser.role,
+        permissions: stationUser.permissions,
+        canManageSite: stationUser.canManageSite,
+      };
       if (linkedUser) {
+        const operatorActor = {
+          role: linkedUser.role,
+          permissions: linkedUser.permissions,
+          canManageSite: false,
+        };
         req.user = {
           ...stationUser,
           stationUserId,
           kioskOperator,
+          kioskEffectiveRoles: [stationUser.role, linkedUser.role],
+          kioskDualActor: {
+            station: stationActor,
+            operator: operatorActor,
+          },
           userId: linkedUser.id,
           id: linkedUser.id,
           username: linkedUser.username,
@@ -175,10 +223,20 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
           ),
         };
       } else {
+        const operatorActor = {
+          role: Role.STAFF,
+          permissions: [],
+          canManageSite: false,
+        };
         req.user = {
           ...stationUser,
           stationUserId,
           kioskOperator,
+          kioskEffectiveRoles: [stationUser.role, Role.STAFF],
+          kioskDualActor: {
+            station: stationActor,
+            operator: operatorActor,
+          },
           fullName: resolvedFullName,
           role: narrowKioskRole(stationUser.role, Role.STAFF),
           permissions: intersectKioskPermissions(

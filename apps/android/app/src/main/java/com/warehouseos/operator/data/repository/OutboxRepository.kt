@@ -78,6 +78,7 @@ class OutboxRepository @Inject constructor(
                 unit = unit,
                 status = OutboxStatus.PENDING,
                 userId = userId,
+                operatorEmployeeId = tokenProvider.currentOperatorEmployeeId(),
             ),
         )
         return clientRequestId
@@ -105,6 +106,7 @@ class OutboxRepository @Inject constructor(
                 status = OutboxStatus.PENDING,
                 payload = Json.encodeToString(CreateProductRequestBody.serializer(), bodyWithId),
                 userId = userId,
+                operatorEmployeeId = tokenProvider.currentOperatorEmployeeId(),
             ),
         )
     }
@@ -138,6 +140,7 @@ class OutboxRepository @Inject constructor(
                     ),
                 ),
                 userId = userId,
+                operatorEmployeeId = tokenProvider.currentOperatorEmployeeId(),
             ),
         )
     }
@@ -167,6 +170,7 @@ class OutboxRepository @Inject constructor(
                     ),
                 ),
                 userId = userId,
+                operatorEmployeeId = tokenProvider.currentOperatorEmployeeId(),
             ),
         )
     }
@@ -197,8 +201,24 @@ class OutboxRepository @Inject constructor(
         val userId = tokenProvider.currentUserId()
         if (userId.isNullOrBlank()) return false
 
-        val ops = dao.getSyncable(userId)
-        if (ops.isEmpty()) return true
+        val allOps = dao.getSyncable(userId)
+        if (allOps.isEmpty()) return true
+
+        // ایزوله‌سازی عملیات آفلاین بر اساس اپراتور کیوسک (STAB-28 Addendum):
+        // عملیات صف‌شده توسط اپراتور A هرگز هنگام فعال‌بودن اپراتور B یا انقضای توکن ارسال نمی‌شود.
+        val activeOperatorId = tokenProvider.currentOperatorEmployeeId()
+        val isOperatorExpired = tokenProvider.isOperatorTokenExpired()
+        val ops = allOps.filter { op ->
+            if (op.operatorEmployeeId != null) {
+                !isOperatorExpired && op.operatorEmployeeId == activeOperatorId
+            } else {
+                activeOperatorId == null && !isOperatorExpired
+            }
+        }
+        val heldForOtherOperator = ops.size != allOps.size
+        if (ops.isEmpty()) {
+            return !heldForOtherOperator
+        }
 
         val ticks = ops.filter { it.type == OutboxType.WORK_TASK_TICK }
         val productRequests = ops.filter { it.type == OutboxType.NEW_PRODUCT_REQUEST }
@@ -230,7 +250,7 @@ class OutboxRepository @Inject constructor(
             dao.delete(op.clientRequestId)
         }
 
-        return allTerminal
+        return allTerminal && !heldForOtherOperator
     }
 
     /** Manual retry of a row the server rejected (FAILED → PENDING). */
