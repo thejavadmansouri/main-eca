@@ -3009,13 +3009,76 @@ export class HrService {
     });
   }
 
+  private async syncLinkedAdminRequestInTx(
+    tx: any,
+    adminRequestId: string | null | undefined,
+    nextStatus: 'APPROVED' | 'REJECTED' | 'CANCELLED',
+    actorUserId?: string,
+    reason?: string | null,
+  ) {
+    if (!adminRequestId || typeof tx.adminRequest?.findUnique !== 'function') return;
+    const req = await tx.adminRequest.findUnique({ where: { id: adminRequestId } });
+    if (!req || ['APPROVED', 'REJECTED', 'CANCELLED'].includes(req.status)) return;
+    const now = new Date();
+    if (typeof tx.adminRequestStep?.updateMany === 'function') {
+      await tx.adminRequestStep.updateMany({
+        where: { requestId: adminRequestId, status: { in: ['PENDING', 'WAITING'] } },
+        data: {
+          status: nextStatus === 'CANCELLED' ? 'SKIPPED' : nextStatus,
+          ...(actorUserId && nextStatus !== 'CANCELLED' ? { decidedById: actorUserId, decidedAt: now } : {}),
+          ...(reason ? { comment: reason } : {}),
+        },
+      });
+    }
+    await tx.adminRequest.update({
+      where: { id: adminRequestId },
+      data: {
+        status: nextStatus,
+        version: (req.version ?? 1) + 1,
+        decidedAt: now,
+      },
+    });
+    if (typeof tx.adminRequestHistory?.create === 'function' && actorUserId) {
+      await tx.adminRequestHistory.create({
+        data: {
+          requestId: adminRequestId,
+          actorUserId,
+          action: nextStatus,
+          fromStatus: req.status,
+          toStatus: nextStatus,
+          reason: reason || null,
+        },
+      });
+    }
+  }
+
+  private hasTreasuryPayAccess(actor?: HrActor): boolean {
+    if (!actor) return false;
+    if (actor.role === 'ADMIN') return true;
+    const perms = Array.isArray(actor.permissions) ? actor.permissions : [];
+    return (
+      perms.includes('*') ||
+      perms.includes('treasury:payroll_pay') ||
+      perms.includes('treasury:manage')
+    );
+  }
+
   async updateLeaveStatus(
     id: string,
     dto: UpdateLeaveStatusDto,
-    approverUserId?: string,
+    approver?: string | HrActor,
   ) {
-    const leave = await this.prisma.employeeLeave.findUnique({ where: { id } });
+    const approverUserId = typeof approver === 'string' ? approver : approver?.userId;
+    const leave: any = await this.prisma.employeeLeave.findUnique({
+      where: { id },
+      include: { employee: { select: { userId: true } } },
+    });
     if (!leave) throw new NotFoundException('درخواست مرخصی یافت نشد.');
+
+    // جلوگیری از خودتأییدی در مسیر قدیمی (STAB-14)
+    if (approverUserId && leave.employee?.userId && leave.employee.userId === approverUserId) {
+      throw new ForbiddenException('امکان تأیید یا رد درخواست مرخصی خودتان وجود ندارد.');
+    }
 
     if (dto.status === 'APPROVED') {
       const rates = await this.resolvePayrollRates(
@@ -3036,23 +3099,40 @@ export class HrService {
       );
     }
 
-    return this.prisma.employeeLeave.update({
-      where: { id },
-      data: {
-        status: dto.status,
-        managerNotes: dto.managerNotes || null,
-        approvedById: approverUserId || null,
-        approvedAt: new Date(),
-      },
-      include: {
-        employee: true,
-        approvedBy: { select: { fullName: true } },
-      },
-    });
+    const runInTx = async (tx: any) => {
+      const updated = await tx.employeeLeave.update({
+        where: { id },
+        data: {
+          status: dto.status,
+          managerNotes: dto.managerNotes || null,
+          approvedById: approverUserId || null,
+          approvedAt: new Date(),
+        },
+        include: {
+          employee: true,
+          approvedBy: { select: { fullName: true } },
+        },
+      });
+      if (dto.status === 'APPROVED' || dto.status === 'REJECTED') {
+        await this.syncLinkedAdminRequestInTx(
+          tx,
+          leave.adminRequestId,
+          dto.status,
+          approverUserId,
+          dto.managerNotes || null,
+        );
+      }
+      return updated;
+    };
+
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return this.prisma.$transaction(runInTx);
+    }
+    return runInTx(this.prisma);
   }
 
   async deleteLeave(id: string, actor?: HrActor) {
-    const leave = await this.prisma.employeeLeave.findUnique({ where: { id } });
+    const leave: any = await this.prisma.employeeLeave.findUnique({ where: { id } });
     if (!leave) throw new NotFoundException('درخواست مرخصی یافت نشد.');
     if (!this.hasWideHrAccess(actor)) {
       const own = await this.selfEmployeeId(actor);
@@ -3063,7 +3143,20 @@ export class HrService {
     if (leave.status === 'APPROVED') {
       throw new BadRequestException('امکان لغو مرخصی تأییدشده وجود ندارد.');
     }
-    return this.prisma.employeeLeave.delete({ where: { id } });
+    const runInTx = async (tx: any) => {
+      await this.syncLinkedAdminRequestInTx(
+        tx,
+        leave.adminRequestId,
+        'CANCELLED',
+        actor?.userId,
+        'حذف درخواست مرخصی',
+      );
+      return tx.employeeLeave.delete({ where: { id } });
+    };
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return this.prisma.$transaction(runInTx);
+    }
+    return runInTx(this.prisma);
   }
 
   // ───────────────────────── مدیریت مساعده و وام پرسنلی ─────────────────────────
@@ -3143,8 +3236,12 @@ export class HrService {
   async updateSalaryAdvanceStatus(
     id: string,
     dto: UpdateSalaryAdvanceStatusDto,
-    actorUserId?: string,
+    actor?: string | HrActor,
   ) {
+    const actorObj: HrActor | undefined =
+      typeof actor === 'string' ? undefined : actor;
+    const actorUserId = typeof actor === 'string' ? actor : actor?.userId;
+
     let parsedPaidDate: Date | undefined;
     if (dto.paidDate !== undefined && dto.paidDate !== null && dto.paidDate !== '') {
       parsedPaidDate = new Date(dto.paidDate);
@@ -3160,8 +3257,21 @@ export class HrService {
         `;
       }
 
-      const adv = await tx.salaryAdvance.findUnique({ where: { id } });
+      const adv: any = await tx.salaryAdvance.findUnique({
+        where: { id },
+        include: { employee: { select: { userId: true } } },
+      });
       if (!adv) throw new NotFoundException('رکورد مساعده یافت نشد.');
+
+      // جلوگیری از خودتأییدی در مسیر قدیمی (STAB-14)
+      if (
+        actorUserId &&
+        adv.employee?.userId &&
+        adv.employee.userId === actorUserId &&
+        (dto.status === 'APPROVED' || dto.status === 'REJECTED')
+      ) {
+        throw new ForbiddenException('امکان تأیید یا رد درخواست مساعده خودتان وجود ندارد.');
+      }
 
       if (adv.status === 'DEDUCTED') {
         throw new BadRequestException(
@@ -3186,6 +3296,16 @@ export class HrService {
         }
         return adv;
       }
+      if (adv.status === 'PENDING' && dto.status === 'PAID') {
+        throw new BadRequestException(
+          'امکان عبور مستقیم از انتظار تأیید به پرداخت وجود ندارد؛ مساعده ابتدا باید تأیید شود.',
+        );
+      }
+      if (dto.status === 'PAID' && actorObj && !this.hasTreasuryPayAccess(actorObj)) {
+        throw new ForbiddenException(
+          'ثبت پرداخت مساعده نیازمند مجوز پرداخت حقوق خزانه (treasury:payroll_pay یا treasury:manage) است.',
+        );
+      }
       if (adv.status === 'APPROVED') {
         if (dto.status === 'PENDING') {
           throw new BadRequestException(
@@ -3197,11 +3317,9 @@ export class HrService {
         }
       }
 
-      const isApproving =
-        dto.status === 'APPROVED' ||
-        (adv.status === 'PENDING' && dto.status === 'PAID');
+      const isApproving = dto.status === 'APPROVED';
 
-      return tx.salaryAdvance.update({
+      const updated = await tx.salaryAdvance.update({
         where: { id },
         data: {
           status: dto.status,
@@ -3212,10 +3330,25 @@ export class HrService {
               }
             : {}),
           ...(dto.status === 'PAID'
-            ? { paidDate: parsedPaidDate ?? new Date() }
+            ? {
+                paidDate: parsedPaidDate ?? new Date(),
+                ...(actorUserId ? { paidById: actorUserId } : {}),
+              }
             : {}),
         },
       });
+
+      if (dto.status === 'APPROVED' || dto.status === 'REJECTED') {
+        await this.syncLinkedAdminRequestInTx(
+          tx,
+          adv.adminRequestId,
+          dto.status,
+          actorUserId,
+          null,
+        );
+      }
+
+      return updated;
     };
 
     if (typeof (this.prisma as any).$transaction === 'function') {

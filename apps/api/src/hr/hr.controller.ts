@@ -507,7 +507,7 @@ export class HrController {
     @Body() dto: UpdateLeaveStatusDto,
     @Req() req: HrRequest,
   ) {
-    return this.hrService.updateLeaveStatus(id, dto, req.user?.userId);
+    return this.hrService.updateLeaveStatus(id, dto, req.user);
   }
 
   @Delete('leaves/:id')
@@ -556,7 +556,7 @@ export class HrController {
     @Body() dto: UpdateSalaryAdvanceStatusDto,
     @Req() req: HrRequest,
   ) {
-    return this.hrService.updateSalaryAdvanceStatus(id, dto, req.user?.userId);
+    return this.hrService.updateSalaryAdvanceStatus(id, dto, req.user);
   }
 
   // ══════════════════════════════════════════════════════════════════════════

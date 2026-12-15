@@ -238,7 +238,15 @@ export class DefectDossierService {
     }
   }
 
-  private async nextDossierNumber(db: any = this.prisma): Promise<string> {
+  private isDossierNumberUniqueViolation(err: any): boolean {
+    if (!err || err.code !== 'P2002') return false;
+    const target = err.meta?.target;
+    if (Array.isArray(target)) return target.includes('dossierNumber');
+    if (typeof target === 'string') return target.includes('dossierNumber');
+    return true;
+  }
+
+  private async nextDossierNumber(db: any = this.prisma, offset = 0): Promise<string> {
     const year = currentJalaliYear();
     const prefix = `DEF-${year}-`;
     const latest = await db.defectDossier.findFirst({
@@ -249,7 +257,7 @@ export class DefectDossierService {
     const lastSeq = latest?.dossierNumber
       ? Number.parseInt(String(latest.dossierNumber).slice(prefix.length), 10) || 0
       : 0;
-    return `${prefix}${String(lastSeq + 1).padStart(4, '0')}`;
+    return `${prefix}${String(lastSeq + 1 + offset).padStart(4, '0')}`;
   }
 
   /**
@@ -483,84 +491,100 @@ export class DefectDossierService {
         partId: resolvedPartId,
       });
 
-    const created = await this.runTx(async (tx) => {
-      const dossierNumber = await this.nextDossierNumber(tx);
+    let created: any = null;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      try {
+        created = await this.runTx(async (tx) => {
+          const dossierNumber = await this.nextDossierNumber(tx, attempt);
 
-      const dossier = await tx.defectDossier.create({
-        data: {
-          dossierNumber,
-          productionOrderId,
-          partId: resolvedPartId,
-          pieceIndex: dto.pieceIndex ?? null,
-          pieceBarcode: resolvedPieceBarcode,
-          discoveryStationCode,
-          originStationCode,
-          reworkTargetStationCode: null,
-          symptomCode: dto.symptomCode,
-          // اصل ۷: در گزارش اولیه علت و مسئولیت هرگز قطعی ثبت نمی‌شود
-          rootCause: 'UNKNOWN',
-          severity,
-          status: 'REPORTED',
-          attributionStatus: 'UNCONFIRMED',
-          reporterUserId,
-          executorUserId,
-          collaboratorUserIds,
-          reviewerUserId: null,
-          responsibleUserId: null,
-          description,
-          evidencePhotos,
-          evidenceSummary: null,
-          resolutionNote: null,
-          disposition: null,
-          reworkMinutes: 0,
-          materialScrapCost: 0,
-          reworkLaborCost: 0,
-          overheadCost: 0,
-          totalDefectCost: 0,
-          costCurrency: 'RIAL',
-          hasEvidence,
-          linkedHandoverLogId: dto.linkedHandoverLogId?.trim() || null,
-          reviewedAt: null,
-          resolvedAt: null,
-          version: 1,
-        },
-        include: DOSSIER_DETAIL_INCLUDE,
-      });
+          const dossier = await tx.defectDossier.create({
+            data: {
+              dossierNumber,
+              productionOrderId,
+              partId: resolvedPartId,
+              pieceIndex: dto.pieceIndex ?? null,
+              pieceBarcode: resolvedPieceBarcode,
+              discoveryStationCode,
+              originStationCode,
+              reworkTargetStationCode: null,
+              symptomCode: dto.symptomCode,
+              // اصل ۷: در گزارش اولیه علت و مسئولیت هرگز قطعی ثبت نمی‌شود
+              rootCause: 'UNKNOWN',
+              severity,
+              status: 'REPORTED',
+              attributionStatus: 'UNCONFIRMED',
+              reporterUserId,
+              executorUserId,
+              collaboratorUserIds,
+              reviewerUserId: null,
+              responsibleUserId: null,
+              description,
+              evidencePhotos,
+              evidenceSummary: null,
+              resolutionNote: null,
+              disposition: null,
+              reworkMinutes: 0,
+              materialScrapCost: 0,
+              reworkLaborCost: 0,
+              overheadCost: 0,
+              totalDefectCost: 0,
+              costCurrency: 'RIAL',
+              hasEvidence,
+              linkedHandoverLogId: dto.linkedHandoverLogId?.trim() || null,
+              reviewedAt: null,
+              resolvedAt: null,
+              version: 1,
+            },
+            include: DOSSIER_DETAIL_INCLUDE,
+          });
 
-      const initialEvent = await tx.defectDossierEvent.create({
-        data: {
-          dossierId: dossier.id,
-          actorUserId: reporterUserId,
-          action: 'REPORTED',
-          fromStatus: null,
-          toStatus: 'REPORTED',
-          previousResponsibleUserId: null,
-          newResponsibleUserId: null,
-          previousRootCause: null,
-          newRootCause: 'UNKNOWN',
-          note: description,
-          meta: {
-            discoveryStationCode,
-            originStationCode,
-            symptomCode: dto.symptomCode,
-            severity,
-            hasEvidence,
-            snapshotExecutorUserId: executorUserId,
-            snapshotCollaboratorUserIds: collaboratorUserIds,
-          } as Prisma.InputJsonValue,
-        },
-        include: {
-          actor: { select: USER_BRIEF_SELECT },
-        },
-      });
+          const initialEvent = await tx.defectDossierEvent.create({
+            data: {
+              dossierId: dossier.id,
+              actorUserId: reporterUserId,
+              action: 'REPORTED',
+              fromStatus: null,
+              toStatus: 'REPORTED',
+              previousResponsibleUserId: null,
+              newResponsibleUserId: null,
+              previousRootCause: null,
+              newRootCause: 'UNKNOWN',
+              note: description,
+              meta: {
+                discoveryStationCode,
+                originStationCode,
+                symptomCode: dto.symptomCode,
+                severity,
+                hasEvidence,
+                snapshotExecutorUserId: executorUserId,
+                snapshotCollaboratorUserIds: collaboratorUserIds,
+              } as Prisma.InputJsonValue,
+            },
+            include: {
+              actor: { select: USER_BRIEF_SELECT },
+            },
+          });
 
-      const events =
-        Array.isArray(dossier.events) && dossier.events.length > 0
-          ? dossier.events
-          : [initialEvent];
+          const events =
+            Array.isArray(dossier.events) && dossier.events.length > 0
+              ? dossier.events
+              : [initialEvent];
 
-      return { ...dossier, events };
-    });
+          return { ...dossier, events };
+        });
+        break;
+      } catch (err: any) {
+        if (this.isDossierNumberUniqueViolation(err) && attempt < 11) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!created) {
+      throw new ConflictException(
+        'تولید شماره پرونده خرابی به دلیل هم‌زمانی ممکن نشد؛ لطفاً دوباره تلاش کنید.',
+      );
+    }
 
     await this.safeWriteAuditLog({
       userId: reporterUserId,
@@ -637,12 +661,27 @@ export class DefectDossierService {
         ? dto.evidenceSummary?.trim() || null
         : existing.evidenceSummary ?? null;
 
+    const isDismissed =
+      dto.status === 'DISMISSED' || dto.disposition === 'DISMISSED';
+
     const requestedResponsibleUserId =
       dto.attributionStatus === 'CONFIRMED'
         ? dto.responsibleUserId?.trim() || null
         : null;
 
-    if (dto.attributionStatus === 'CONFIRMED' && requestedResponsibleUserId) {
+    if (isDismissed && dto.attributionStatus === 'CONFIRMED') {
+      throw new BadRequestException(
+        'پروندهٔ ردشده (DISMISSED) نمی‌تواند دارای انتساب مسئولیت قطعی (CONFIRMED) باشد.',
+      );
+    }
+
+    if (dto.attributionStatus === 'CONFIRMED') {
+      if (!requestedResponsibleUserId) {
+        throw new BadRequestException(
+          'برای ثبت انتساب مسئولیت قطعی (CONFIRMED)، انتخاب کاربر مسئول الزامی است.',
+        );
+      }
+
       if (
         (NON_INDIVIDUAL_DEFECT_ROOT_CAUSES as readonly string[]).includes(
           dto.rootCause,
@@ -665,9 +704,12 @@ export class DefectDossierService {
       }
     }
 
-    // اگر وضعیت انتساب CONFIRMED نباشد، responsibleUserId اجباراً null می‌شود
+    // اگر وضعیت انتساب CONFIRMED نباشد یا پرونده DISMISSED باشد، responsibleUserId اجباراً null می‌شود
+    const effectiveAttributionStatus = isDismissed
+      ? 'NO_INDIVIDUAL_FAULT'
+      : dto.attributionStatus;
     const finalResponsibleUserId =
-      dto.attributionStatus === 'CONFIRMED' ? requestedResponsibleUserId : null;
+      effectiveAttributionStatus === 'CONFIRMED' ? requestedResponsibleUserId : null;
 
     const nextOriginStationCode =
       dto.originStationCode !== undefined
@@ -758,7 +800,7 @@ export class DefectDossierService {
         data: {
           status: dto.status,
           rootCause: dto.rootCause,
-          attributionStatus: dto.attributionStatus,
+          attributionStatus: effectiveAttributionStatus,
           originStationCode: nextOriginStationCode,
           reworkTargetStationCode: nextReworkTargetStationCode,
           reviewerUserId,

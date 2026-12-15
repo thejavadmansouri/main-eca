@@ -114,10 +114,19 @@ export class OfficeAutomationService {
     return fn(this.prisma);
   }
 
-  private async nextRequestNumber(): Promise<string> {
+  private isPrismaUniqueViolation(err: any, field?: string): boolean {
+    if (!err || err.code !== 'P2002') return false;
+    if (!field) return true;
+    const target = err.meta?.target;
+    if (Array.isArray(target)) return target.includes(field);
+    if (typeof target === 'string') return target.includes(field);
+    return false;
+  }
+
+  private async nextRequestNumber(db: any = this.prisma, offset = 0): Promise<string> {
     const year = currentJalaliYear();
     const prefix = `REQ-${year}-`;
-    const latest = await this.prisma.adminRequest.findFirst({
+    const latest = await db.adminRequest.findFirst({
       where: { requestNumber: { startsWith: prefix } },
       orderBy: { requestNumber: 'desc' },
       select: { requestNumber: true },
@@ -125,13 +134,13 @@ export class OfficeAutomationService {
     const lastSeq = latest?.requestNumber
       ? Number.parseInt(latest.requestNumber.slice(prefix.length), 10) || 0
       : 0;
-    return `${prefix}${String(lastSeq + 1).padStart(4, '0')}`;
+    return `${prefix}${String(lastSeq + 1 + offset).padStart(4, '0')}`;
   }
 
-  private async nextRegistryNumber(): Promise<string> {
+  private async nextRegistryNumber(db: any = this.prisma, offset = 0): Promise<string> {
     const year = currentJalaliYear();
     const prefix = `SEC-${year}-`;
-    const latest = await this.prisma.correspondence.findFirst({
+    const latest = await db.correspondence.findFirst({
       where: { registryNumber: { startsWith: prefix } },
       orderBy: { registryNumber: 'desc' },
       select: { registryNumber: true },
@@ -139,7 +148,97 @@ export class OfficeAutomationService {
     const lastSeq = latest?.registryNumber
       ? Number.parseInt(latest.registryNumber.slice(prefix.length), 10) || 0
       : 0;
-    return `${prefix}${String(lastSeq + 1).padStart(4, '0')}`;
+    return `${prefix}${String(lastSeq + 1 + offset).padStart(4, '0')}`;
+  }
+
+  private buildRolePermStepClause(actor: OfficeActor): Prisma.AdminRequestStepWhereInput[] {
+    const clauses: Prisma.AdminRequestStepWhereInput[] = [
+      { approverUserId: actor.userId },
+      { delegatedToUserId: actor.userId },
+    ];
+    const openRoleOrPerm: Prisma.AdminRequestStepWhereInput[] = [];
+    if (actor.role) {
+      openRoleOrPerm.push({ approverRole: actor.role });
+    }
+    const perms = Array.isArray(actor.permissions) ? actor.permissions.filter(Boolean) : [];
+    if (perms.includes('*')) {
+      openRoleOrPerm.push({ approverPermission: { not: null } });
+    } else if (perms.length) {
+      openRoleOrPerm.push({ approverPermission: { in: perms } });
+    }
+    if (openRoleOrPerm.length) {
+      clauses.push({
+        AND: [
+          { approverUserId: null },
+          { delegatedToUserId: null },
+          { OR: openRoleOrPerm },
+        ],
+      });
+    }
+    return clauses;
+  }
+
+  /**
+   * بررسی تداخل مرخصی داخل همان تراکنش تصمیم‌گیری کارتابل تا در صورت تداخل،
+   * کل تراکنش (AdminRequest، AdminRequestStep و EmployeeLeave) اتمیک Rollback شود (STAB-13/STAB-17).
+   */
+  private async assertNoOverlappingLeaveInTx(tx: any, leave: any): Promise<void> {
+    if (typeof tx.employeeLeave?.findMany !== 'function') return;
+    const start = new Date(leave.startDate);
+    const end = new Date(leave.endDate);
+    const startDay = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate(), 0, 0, 0, 0));
+    const endDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate(), 23, 59, 59, 999));
+
+    const existingLeaves = await tx.employeeLeave.findMany({
+      where: {
+        employeeId: leave.employeeId,
+        status: 'APPROVED',
+        id: { not: leave.id },
+        startDate: { lte: endDay },
+        endDate: { gte: startDay },
+      },
+      select: {
+        id: true,
+        leaveType: true,
+        startDate: true,
+        endDate: true,
+        hours: true,
+      },
+    });
+    if (!existingLeaves.length) return;
+
+    const nonHourly = existingLeaves.filter((l: any) => l.leaveType !== 'HOURLY');
+    if (leave.leaveType !== 'HOURLY') {
+      throw new BadRequestException(
+        'برای این پرسنل در بازهٔ انتخابی پیش‌تر مرخصی تأییدشده ثبت شده است.',
+      );
+    }
+    if (nonHourly.length > 0) {
+      throw new BadRequestException(
+        'در این تاریخ پیش‌تر مرخصی روزانه تأییدشده ثبت شده است و امکان ثبت مرخصی ساعتی وجود ندارد.',
+      );
+    }
+
+    let maxHourly = 4;
+    if (typeof tx.payrollSetting?.findFirst === 'function') {
+      const setting = await tx.payrollSetting.findFirst({
+        orderBy: { year: 'desc' },
+        select: { maxHourlyLeaveHoursPerDay: true },
+      });
+      if (setting?.maxHourlyLeaveHoursPerDay && setting.maxHourlyLeaveHoursPerDay > 0) {
+        maxHourly = Number(setting.maxHourlyLeaveHoursPerDay);
+      }
+    }
+    const existingHours = existingLeaves.reduce(
+      (sum: number, l: any) => sum + (Number(l.hours) || 0),
+      0,
+    );
+    const totalHours = existingHours + (Number(leave.hours) || 0);
+    if (totalHours > maxHourly) {
+      throw new BadRequestException(
+        `مجموع ساعات مرخصی ساعتی این روز (${totalHours} ساعت) از سقف مجاز روزانه (${maxHourly} ساعت) بیشتر است.`,
+      );
+    }
   }
 
   /** بررسی اینکه آیا کاربر جاری می‌تواند روی این مرحله از درخواست تصمیم بگیرد. */
@@ -551,51 +650,81 @@ export class OfficeAutomationService {
         departmentId: dto.departmentId ?? null,
       });
 
-    const requestNumber = await this.nextRequestNumber();
-    const created = await this.prisma.adminRequest.create({
-      data: {
-        requestNumber,
-        templateId: template?.id ?? null,
-        category: dto.category ?? template?.category ?? 'GENERAL',
-        title: dto.title.trim(),
-        description: dto.description?.trim() || null,
-        formData: (dto.formData ?? undefined) as Prisma.InputJsonValue | undefined,
-        confidentiality: dto.confidentiality ?? template?.confidentiality ?? 'NORMAL',
-        priority: dto.priority ?? 'NORMAL',
-        status: 'PENDING',
-        currentStepOrder: 1,
-        version: 1,
-        requesterUserId: actor.userId,
-        subjectEmployeeId: resolvedEmployeeId,
-        departmentId: resolvedDepartmentId,
-        sourceType: dto.sourceType?.trim() || null,
-        sourceId: dto.sourceId?.trim() || null,
-        idempotencyKey,
-        steps: { create: concreteSteps },
-        history: {
-          create: {
-            actorUserId: actor.userId,
-            action: 'SUBMITTED',
-            stepOrder: 1,
-            fromStatus: null,
-            toStatus: 'PENDING',
-            reason: dto.description?.trim() || null,
-          },
+    const createInclude = {
+      template: { select: { id: true, code: true, name: true } },
+      requester: { select: USER_BRIEF_SELECT },
+      department: { select: { id: true, name: true, code: true } },
+      steps: {
+        orderBy: { stepOrder: 'asc' as const },
+        include: {
+          approverUser: { select: USER_BRIEF_SELECT },
+          delegatedToUser: { select: USER_BRIEF_SELECT },
         },
       },
-      include: {
-        template: { select: { id: true, code: true, name: true } },
-        requester: { select: USER_BRIEF_SELECT },
-        department: { select: { id: true, name: true, code: true } },
-        steps: {
-          orderBy: { stepOrder: 'asc' },
-          include: {
-            approverUser: { select: USER_BRIEF_SELECT },
-            delegatedToUser: { select: USER_BRIEF_SELECT },
+    };
+
+    let created: any = null;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const requestNumber = await this.nextRequestNumber(this.prisma, attempt);
+      try {
+        created = await this.prisma.adminRequest.create({
+          data: {
+            requestNumber,
+            templateId: template?.id ?? null,
+            category: dto.category ?? template?.category ?? 'GENERAL',
+            title: dto.title.trim(),
+            description: dto.description?.trim() || null,
+            formData: (dto.formData ?? undefined) as Prisma.InputJsonValue | undefined,
+            confidentiality: dto.confidentiality ?? template?.confidentiality ?? 'NORMAL',
+            priority: dto.priority ?? 'NORMAL',
+            status: 'PENDING',
+            currentStepOrder: 1,
+            version: 1,
+            requesterUserId: actor.userId,
+            subjectEmployeeId: resolvedEmployeeId,
+            departmentId: resolvedDepartmentId,
+            sourceType: dto.sourceType?.trim() || null,
+            sourceId: dto.sourceId?.trim() || null,
+            idempotencyKey,
+            steps: { create: concreteSteps },
+            history: {
+              create: {
+                actorUserId: actor.userId,
+                action: 'SUBMITTED',
+                stepOrder: 1,
+                fromStatus: null,
+                toStatus: 'PENDING',
+                reason: dto.description?.trim() || null,
+              },
+            },
           },
-        },
-      },
-    });
+          include: createInclude,
+        });
+        break;
+      } catch (err: any) {
+        if (idempotencyKey && this.isPrismaUniqueViolation(err, 'idempotencyKey')) {
+          const dup = await this.prisma.adminRequest.findUnique({
+            where: { idempotencyKey },
+            include: createInclude,
+          });
+          if (dup) {
+            if (dup.requesterUserId !== actor.userId) {
+              throw new ConflictException(
+                'کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.',
+              );
+            }
+            return { ...dup, deduplicated: true };
+          }
+        }
+        if (this.isPrismaUniqueViolation(err, 'requestNumber') && attempt < 11) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!created) {
+      throw new ConflictException('تولید شماره درخواست اداری به دلیل هم‌زمانی ممکن نشد؛ لطفاً دوباره تلاش کنید.');
+    }
 
     await this.safeWriteAuditLog({
       userId: actor.userId,
@@ -631,20 +760,61 @@ export class OfficeAutomationService {
     const search = query.search?.trim();
     const scope = query.scope ?? 'all';
 
-    const where: Prisma.AdminRequestWhereInput = {
-      ...(query.status && query.status !== 'all' ? { status: query.status } : {}),
-      ...(query.category ? { category: query.category } : {}),
-      ...(search
-        ? {
-            OR: [
-              { title: { contains: search, mode: 'insensitive' } },
-              { requestNumber: { contains: search, mode: 'insensitive' } },
-              { description: { contains: search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-      ...(scope === 'mine' ? { requesterUserId: actor.userId } : {}),
-    };
+    const andFilters: Prisma.AdminRequestWhereInput[] = [];
+    if (query.status && query.status !== 'all') andFilters.push({ status: query.status });
+    if (query.category) andFilters.push({ category: query.category });
+    if (search) {
+      andFilters.push({
+        OR: [
+          { title: { contains: search, mode: 'insensitive' } },
+          { requestNumber: { contains: search, mode: 'insensitive' } },
+          { description: { contains: search, mode: 'insensitive' } },
+        ],
+      });
+    }
+    if (scope === 'mine') {
+      andFilters.push({ requesterUserId: actor.userId });
+    } else if (actor.role !== 'ADMIN') {
+      const stepClauses: Prisma.AdminRequestStepWhereInput[] = [
+        { decidedById: actor.userId },
+        ...this.buildRolePermStepClause(actor),
+      ];
+      if (this.caps(actor).canManageOffice) {
+        andFilters.push({
+          OR: [
+            { confidentiality: { not: 'CONFIDENTIAL' } },
+            { requesterUserId: actor.userId },
+            { steps: { some: { OR: stepClauses } } },
+          ],
+        });
+      } else {
+        andFilters.push({
+          OR: [
+            { requesterUserId: actor.userId },
+            { confidentiality: 'NORMAL', department: { managerUserId: actor.userId } },
+            { steps: { some: { OR: stepClauses } } },
+          ],
+        });
+      }
+    }
+    if (scope === 'approvals') {
+      andFilters.push({
+        status: { in: ['PENDING', 'IN_REVIEW'] },
+        requesterUserId: { not: actor.userId },
+        ...(actor.role === 'ADMIN'
+          ? {}
+          : {
+              steps: {
+                some: {
+                  status: 'PENDING',
+                  OR: this.buildRolePermStepClause(actor),
+                },
+              },
+            }),
+      });
+    }
+
+    const where: Prisma.AdminRequestWhereInput = andFilters.length ? { AND: andFilters } : {};
 
     const rows = await this.prisma.adminRequest.findMany({
       where,
@@ -892,6 +1062,94 @@ export class OfficeAutomationService {
         },
       });
 
+      // همگام‌سازی اتمیک با سند تخصصی HR (مرخصی / مساعده) درون همان تراکنش (STAB-13 & STAB-17)
+      let hrSynced = false;
+      if (
+        (nextRequestStatus === 'APPROVED' || nextRequestStatus === 'REJECTED') &&
+        request.sourceType === 'employee_leave' &&
+        request.sourceId &&
+        typeof tx.employeeLeave?.findUnique === 'function'
+      ) {
+        const linkedLeave = await tx.employeeLeave.findUnique({
+          where: { id: request.sourceId },
+        });
+        if (!linkedLeave) {
+          throw new NotFoundException('درخواست مرخصی متصل به این گردش کار یافت نشد.');
+        }
+        if (linkedLeave.status !== 'PENDING') {
+          throw new ConflictException('وضعیت این درخواست مرخصی هم‌زمان تغییر کرده است.');
+        }
+        if (nextRequestStatus === 'APPROVED') {
+          await this.assertNoOverlappingLeaveInTx(tx, linkedLeave);
+        }
+        if (typeof tx.employeeLeave.updateMany === 'function') {
+          const lvUpdated = await tx.employeeLeave.updateMany({
+            where: { id: request.sourceId, status: 'PENDING' },
+            data: {
+              status: nextRequestStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? linkedLeave.managerNotes ?? null,
+            },
+          });
+          if (lvUpdated.count !== 1) {
+            throw new ConflictException('وضعیت این مرخصی هم‌زمان تغییر کرده است؛ تراکنش لغو شد.');
+          }
+        } else {
+          await tx.employeeLeave.update({
+            where: { id: request.sourceId },
+            data: {
+              status: nextRequestStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? linkedLeave.managerNotes ?? null,
+            },
+          });
+        }
+        hrSynced = true;
+      } else if (
+        (nextRequestStatus === 'APPROVED' || nextRequestStatus === 'REJECTED') &&
+        request.sourceType === 'salary_advance' &&
+        request.sourceId &&
+        typeof tx.salaryAdvance?.findUnique === 'function'
+      ) {
+        const linkedAdv = await tx.salaryAdvance.findUnique({
+          where: { id: request.sourceId },
+        });
+        if (!linkedAdv) {
+          throw new NotFoundException('درخواست مساعده متصل به این گردش کار یافت نشد.');
+        }
+        if (linkedAdv.status !== 'PENDING') {
+          throw new ConflictException('وضعیت این درخواست مساعده هم‌زمان تغییر کرده است.');
+        }
+        // هرگز در مرحلهٔ تأیید، وضعیت PAID یا paidDate تنظیم نمی‌شود!
+        if (typeof tx.salaryAdvance.updateMany === 'function') {
+          const advUpdated = await tx.salaryAdvance.updateMany({
+            where: { id: request.sourceId, status: 'PENDING' },
+            data: {
+              status: nextRequestStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? linkedAdv.managerNotes ?? null,
+            },
+          });
+          if (advUpdated.count !== 1) {
+            throw new ConflictException('وضعیت این مساعده هم‌زمان تغییر کرده است؛ تراکنش لغو شد.');
+          }
+        } else {
+          await tx.salaryAdvance.update({
+            where: { id: request.sourceId },
+            data: {
+              status: nextRequestStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? linkedAdv.managerNotes ?? null,
+            },
+          });
+        }
+        hrSynced = true;
+      }
+
       return {
         id,
         requestNumber: request.requestNumber,
@@ -902,6 +1160,7 @@ export class OfficeAutomationService {
         requesterUserId: request.requesterUserId,
         nextApproverUserId:
           dto.action === 'APPROVE' && nextStep ? nextStep.approverUserId : null,
+        hrSynced,
       };
     });
 
@@ -1088,6 +1347,26 @@ export class OfficeAutomationService {
           reason: dto.reason?.trim() || null,
         },
       });
+      const cancelNote = dto.reason?.trim() || 'لغو درخواست در کارتابل اداری';
+      if (
+        existing.sourceType === 'employee_leave' &&
+        existing.sourceId &&
+        typeof tx.employeeLeave?.updateMany === 'function'
+      ) {
+        await tx.employeeLeave.updateMany({
+          where: { id: existing.sourceId, status: 'PENDING' },
+          data: { status: 'REJECTED', managerNotes: cancelNote },
+        });
+      } else if (
+        existing.sourceType === 'salary_advance' &&
+        existing.sourceId &&
+        typeof tx.salaryAdvance?.updateMany === 'function'
+      ) {
+        await tx.salaryAdvance.updateMany({
+          where: { id: existing.sourceId, status: 'PENDING' },
+          data: { status: 'REJECTED', managerNotes: cancelNote },
+        });
+      }
       return next;
     });
 
@@ -1128,52 +1407,101 @@ export class OfficeAutomationService {
       }
     }
 
-    const registryNumber = await this.nextRegistryNumber();
-    const initialRecipients = [...new Set(dto.initialReferToUserIds ?? [])];
-
-    const created = await this.prisma.correspondence.create({
-      data: {
-        registryNumber,
-        direction,
-        subject: dto.subject.trim(),
-        body: dto.body.trim(),
-        confidentiality: dto.confidentiality ?? parent?.confidentiality ?? 'NORMAL',
-        priority: dto.priority ?? 'NORMAL',
-        status: initialRecipients.length ? 'IN_PROGRESS' : 'REGISTERED',
-        senderName: dto.senderName?.trim() || null,
-        senderUserId: direction === 'INCOMING' ? null : actor.userId,
-        recipientName: dto.recipientName?.trim() || null,
-        departmentId: dto.departmentId ?? parent?.departmentId ?? null,
-        parentId: parent?.id ?? null,
-        linkedRequestId: dto.linkedRequestId ?? null,
-        sourceType: dto.sourceType?.trim() || null,
-        sourceId: dto.sourceId?.trim() || null,
-        createdById: actor.userId,
-        ...(initialRecipients.length
-          ? {
-              referrals: {
-                create: initialRecipients.map((toUserId) => ({
-                  fromUserId: actor.userId,
-                  toUserId,
-                  instruction: dto.initialInstruction?.trim() || 'جهت بررسی و اقدام',
-                  status: 'OPEN',
-                })),
-              },
-            }
-          : {}),
-      },
-      include: {
-        createdBy: { select: USER_BRIEF_SELECT },
-        senderUser: { select: USER_BRIEF_SELECT },
-        department: { select: { id: true, name: true, code: true } },
-        referrals: {
-          include: {
-            fromUser: { select: USER_BRIEF_SELECT },
-            toUser: { select: USER_BRIEF_SELECT },
+    if (dto.linkedRequestId) {
+      const linkedReq = await this.prisma.adminRequest.findUnique({
+        where: { id: dto.linkedRequestId },
+        include: {
+          department: { select: { managerUserId: true } },
+          steps: {
+            select: {
+              approverUserId: true,
+              delegatedToUserId: true,
+              decidedById: true,
+              approverRole: true,
+              approverPermission: true,
+            },
           },
         },
+      });
+      if (!linkedReq) {
+        throw new NotFoundException('درخواست اداری متصل یافت نشد.');
+      }
+      if (!this.canReadRequest(actor, linkedReq)) {
+        throw new ForbiddenException('دسترسی به درخواست اداری متصل برای شما مجاز نیست.');
+      }
+    }
+
+    const initialRecipients = [...new Set(dto.initialReferToUserIds ?? [])];
+    if (initialRecipients.length && typeof this.prisma.user?.findMany === 'function') {
+      const activeUsers = await this.prisma.user.findMany({
+        where: { id: { in: initialRecipients }, isActive: true },
+        select: { id: true },
+      });
+      if (activeUsers.length !== initialRecipients.length) {
+        throw new BadRequestException('یک یا چند مخاطب ارجاع یافت نشد یا غیرفعال است.');
+      }
+    }
+
+    const corrInclude = {
+      createdBy: { select: USER_BRIEF_SELECT },
+      senderUser: { select: USER_BRIEF_SELECT },
+      department: { select: { id: true, name: true, code: true } },
+      referrals: {
+        include: {
+          fromUser: { select: USER_BRIEF_SELECT },
+          toUser: { select: USER_BRIEF_SELECT },
+        },
       },
-    });
+    };
+
+    let created: any = null;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const registryNumber = await this.nextRegistryNumber(this.prisma, attempt);
+      try {
+        created = await this.prisma.correspondence.create({
+          data: {
+            registryNumber,
+            direction,
+            subject: dto.subject.trim(),
+            body: dto.body.trim(),
+            confidentiality: dto.confidentiality ?? parent?.confidentiality ?? 'NORMAL',
+            priority: dto.priority ?? 'NORMAL',
+            status: initialRecipients.length ? 'IN_PROGRESS' : 'REGISTERED',
+            senderName: dto.senderName?.trim() || null,
+            senderUserId: direction === 'INCOMING' ? null : actor.userId,
+            recipientName: dto.recipientName?.trim() || null,
+            departmentId: dto.departmentId ?? parent?.departmentId ?? null,
+            parentId: parent?.id ?? null,
+            linkedRequestId: dto.linkedRequestId ?? null,
+            sourceType: dto.sourceType?.trim() || null,
+            sourceId: dto.sourceId?.trim() || null,
+            createdById: actor.userId,
+            ...(initialRecipients.length
+              ? {
+                  referrals: {
+                    create: initialRecipients.map((toUserId) => ({
+                      fromUserId: actor.userId,
+                      toUserId,
+                      instruction: dto.initialInstruction?.trim() || 'جهت بررسی و اقدام',
+                      status: 'OPEN',
+                    })),
+                  },
+                }
+              : {}),
+          },
+          include: corrInclude,
+        });
+        break;
+      } catch (err: any) {
+        if (this.isPrismaUniqueViolation(err, 'registryNumber') && attempt < 11) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!created) {
+      throw new ConflictException('تولید شماره دبیرخانه به دلیل هم‌زمانی ممکن نشد؛ لطفاً دوباره تلاش کنید.');
+    }
 
     if (parent && parent.status !== 'ARCHIVED') {
       await this.prisma.correspondence.update({
@@ -1215,27 +1543,55 @@ export class OfficeAutomationService {
     const offset = Math.max(Number(query.offset) || 0, 0);
     const search = query.search?.trim();
 
-    const where: Prisma.CorrespondenceWhereInput = {
-      ...(query.direction && query.direction !== 'all' ? { direction: query.direction } : {}),
-      ...(query.status && query.status !== 'all'
-        ? { status: query.status }
-        : query.includeArchived
-          ? {}
-          : { status: { not: 'ARCHIVED' } }),
-      ...(query.confidentiality && query.confidentiality !== 'all'
-        ? { confidentiality: query.confidentiality }
-        : {}),
-      ...(search
-        ? {
-            OR: [
-              { registryNumber: { contains: search, mode: 'insensitive' } },
-              { subject: { contains: search, mode: 'insensitive' } },
-              { senderName: { contains: search, mode: 'insensitive' } },
-              { recipientName: { contains: search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    };
+    const andFilters: Prisma.CorrespondenceWhereInput[] = [];
+    if (query.direction && query.direction !== 'all') {
+      andFilters.push({ direction: query.direction });
+    }
+    if (query.status && query.status !== 'all') {
+      andFilters.push({ status: query.status });
+    } else if (!query.includeArchived) {
+      andFilters.push({ status: { not: 'ARCHIVED' } });
+    }
+    if (query.confidentiality && query.confidentiality !== 'all') {
+      andFilters.push({ confidentiality: query.confidentiality });
+    }
+    if (search) {
+      andFilters.push({
+        OR: [
+          { registryNumber: { contains: search, mode: 'insensitive' } },
+          { subject: { contains: search, mode: 'insensitive' } },
+          { senderName: { contains: search, mode: 'insensitive' } },
+          { recipientName: { contains: search, mode: 'insensitive' } },
+        ],
+      });
+    }
+    if (actor.role !== 'ADMIN') {
+      const ownOrReferred: Prisma.CorrespondenceWhereInput[] = [
+        { createdById: actor.userId },
+        { senderUserId: actor.userId },
+        {
+          referrals: {
+            some: {
+              OR: [{ fromUserId: actor.userId }, { toUserId: actor.userId }],
+            },
+          },
+        },
+      ];
+      if (this.caps(actor).canManageOffice) {
+        andFilters.push({
+          OR: [{ confidentiality: { not: 'CONFIDENTIAL' } }, ...ownOrReferred],
+        });
+      } else {
+        andFilters.push({
+          OR: [
+            ...ownOrReferred,
+            { confidentiality: 'NORMAL', department: { managerUserId: actor.userId } },
+          ],
+        });
+      }
+    }
+
+    const where: Prisma.CorrespondenceWhereInput = andFilters.length ? { AND: andFilters } : {};
 
     const rows = await this.prisma.correspondence.findMany({
       where,
@@ -1326,6 +1682,15 @@ export class OfficeAutomationService {
     const uniqueTargets = [...new Set(dto.toUserIds)];
     if (!uniqueTargets.length) {
       throw new BadRequestException('حداقل یک مخاطب برای ارجاع انتخاب کنید.');
+    }
+    if (typeof this.prisma.user?.findMany === 'function') {
+      const activeUsers = await this.prisma.user.findMany({
+        where: { id: { in: uniqueTargets }, isActive: true },
+        select: { id: true },
+      });
+      if (activeUsers.length !== uniqueTargets.length) {
+        throw new BadRequestException('یک یا چند مخاطب ارجاع یافت نشد یا غیرفعال است.');
+      }
     }
 
     const dueAt = dto.dueAt ? new Date(dto.dueAt) : null;
@@ -1464,12 +1829,20 @@ export class OfficeAutomationService {
   // ══════════════════════════════════════════════════════════════════════════
 
   async getKartabl(actor: OfficeActor) {
+    const pendingStepWhere: Prisma.AdminRequestStepWhereInput = {
+      status: 'PENDING',
+      request: {
+        status: { in: ['PENDING', 'IN_REVIEW'] },
+        requesterUserId: { not: actor.userId },
+      },
+      ...(actor.role === 'ADMIN'
+        ? {}
+        : { OR: this.buildRolePermStepClause(actor) }),
+    };
+
     const [pendingSteps, openReferrals, myActiveRequests] = await Promise.all([
       this.prisma.adminRequestStep.findMany({
-        where: {
-          status: 'PENDING',
-          request: { status: { in: ['PENDING', 'IN_REVIEW'] } },
-        },
+        where: pendingStepWhere,
         orderBy: { createdAt: 'desc' },
         take: 100,
         include: {

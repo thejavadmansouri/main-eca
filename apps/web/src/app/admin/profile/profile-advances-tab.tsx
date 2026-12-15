@@ -15,7 +15,7 @@ import {
   Loader2,
 } from "lucide-react";
 
-import { getSalaryAdvances, createSalaryAdvance } from "@/lib/api";
+import { getSalaryAdvances, submitAdvanceWithWorkflow } from "@/lib/api";
 import { EmployeeRow, SalaryAdvanceRow } from "@/lib/types";
 import { unitLabel } from "@/lib/currency";
 import { faDate, money, toFa } from "@/lib/format";
@@ -67,6 +67,11 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
   const [periodMonth, setPeriodMonth] = React.useState<number>(8);
   const [reason, setReason] = React.useState("");
   const [paymentMethod, setPaymentMethod] = React.useState("CARD");
+  const nextIdempotencyKey = () =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `adv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const [idempotencyKey, setIdempotencyKey] = React.useState<string>(nextIdempotencyKey);
 
   const employeeId = employee?.id;
 
@@ -77,15 +82,17 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
   });
 
   const createMutation = useMutation({
-    mutationFn: createSalaryAdvance,
+    mutationFn: submitAdvanceWithWorkflow,
     onSuccess: () => {
       toast({
         title: "درخواست مساعده ثبت شد",
-        description: "تقاضای شما جهت تایید به واحد مالی ارجاع گردید.",
+        description: "تقاضای شما در کارتابل اداری ثبت و جهت تایید ارجاع گردید.",
       });
       setIsOpenModal(false);
       resetForm();
       qc.invalidateQueries({ queryKey: ["profile-advances"] });
+      qc.invalidateQueries({ queryKey: ["employee-summary"] });
+      qc.invalidateQueries({ queryKey: ["office-kartabl"] });
     },
     onError: (err: any) => {
       toast({
@@ -100,6 +107,7 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
     setAmountValue(0);
     setReason("");
     setPaymentMethod("CARD");
+    setIdempotencyKey(nextIdempotencyKey());
   }
 
   function handleSubmit() {
@@ -122,8 +130,9 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
       amount: amountValue,
       periodYear,
       periodMonth,
-      reason,
+      reason: reason || undefined,
       paymentMethod,
+      idempotencyKey,
     });
   }
 

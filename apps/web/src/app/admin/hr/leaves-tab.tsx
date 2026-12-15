@@ -24,7 +24,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 
-import { getLeaves, getLeaveBalance, updateLeaveStatus, createLeave } from "@/lib/api";
+import { getLeaves, getLeaveBalance, decideLeaveWorkflow, createLeave } from "@/lib/api";
 import { computeInclusiveLeaveDays } from "@/lib/payroll";
 import { EmployeeRow, EmployeeLeaveRow, LeaveBalance } from "@/lib/types";
 import { faDate, toFa } from "@/lib/format";
@@ -115,16 +115,23 @@ export function LeavesTab({ employees }: { employees: EmployeeRow[] }) {
 
   const updateStatusMut = useMutation({
     mutationFn: ({ id, status, managerNotes }: { id: string; status: string; managerNotes?: string }) =>
-      updateLeaveStatus(id, { status, managerNotes }),
+      decideLeaveWorkflow(id, {
+        action: status === "APPROVED" ? "APPROVE" : "REJECT",
+        comment:
+          managerNotes?.trim() ||
+          (status === "REJECTED" ? "عدم موافقت کارگزینی" : undefined),
+      }),
     onSuccess: (_, vars) => {
       toast({
         title: vars.status === "APPROVED" ? "درخواست تایید شد" : "درخواست رد شد",
-        description: "وضعیت مرخصی با موفقیت در پرونده پرسنل و کاردکس ثبت گردید.",
+        description: "وضعیت مرخصی به‌صورت همگام در کارتابل، پرونده پرسنل و کاردکس ثبت گردید.",
       });
       setReviewLeave(null);
       setManagerNote("");
       qc.invalidateQueries({ queryKey: ["admin-leaves"] });
       qc.invalidateQueries({ queryKey: ["cardex-balance"] });
+      qc.invalidateQueries({ queryKey: ["employee-summary"] });
+      qc.invalidateQueries({ queryKey: ["office-kartabl"] });
     },
     onError: (err: any) => {
       toast({

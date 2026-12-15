@@ -24,7 +24,7 @@ import {
   FileCheck,
 } from "lucide-react";
 
-import { getSalaryAdvances, createSalaryAdvance, updateSalaryAdvanceStatus } from "@/lib/api";
+import { getSalaryAdvances, createSalaryAdvance, decideAdvanceWorkflow, markAdvancePaid } from "@/lib/api";
 import { EmployeeRow, SalaryAdvanceRow } from "@/lib/types";
 import { unitLabel } from "@/lib/currency";
 import { faDate, money, toFa } from "@/lib/format";
@@ -130,22 +130,48 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
       }),
   });
 
-  const updateStatusMut = useMutation({
-    mutationFn: ({ id, status, paidDate }: { id: string; status: string; paidDate?: string }) =>
-      updateSalaryAdvanceStatus(id, { status, paidDate }),
+  const decideStatusMut = useMutation({
+    mutationFn: ({ id, action, comment }: { id: string; action: "APPROVE" | "REJECT"; comment?: string }) =>
+      decideAdvanceWorkflow(id, {
+        action,
+        comment: comment?.trim() || (action === "REJECT" ? "عدم موافقت با مساعده" : undefined),
+      }),
     onSuccess: (_, vars) => {
+      const nextStatus = vars.action === "APPROVE" ? "APPROVED" : "REJECTED";
       toast({
-        title: "وضعیت مساعده به‌روز شد",
-        description: `وضعیت به ${ADVANCE_STATUS_META[vars.status]?.label || vars.status} تغییر یافت.`,
+        title: "تصمیم مساعده ثبت شد",
+        description: `وضعیت به ${ADVANCE_STATUS_META[nextStatus]?.label || nextStatus} تغییر یافت و با کارتابل همگام شد.`,
       });
-      setTargetAdvance(null);
       qc.invalidateQueries({ queryKey: ["admin-advances"] });
+      qc.invalidateQueries({ queryKey: ["employee-summary"] });
+      qc.invalidateQueries({ queryKey: ["office-kartabl"] });
     },
     onError: (err: any) => {
       toast({
         variant: "destructive",
-        title: "خطا در تغییر وضعیت",
+        title: "خطا در ثبت تصمیم مساعده",
         description: err.message || "عملیات با خطا مواجه شد.",
+      });
+    },
+  });
+
+  const payAdvanceMut = useMutation({
+    mutationFn: ({ id, paidDate }: { id: string; paidDate?: string }) =>
+      markAdvancePaid(id, { paidDate }),
+    onSuccess: () => {
+      toast({
+        title: "پرداخت مساعده ثبت شد",
+        description: "وضعیت به پرداخت شده تغییر یافت.",
+      });
+      setTargetAdvance(null);
+      qc.invalidateQueries({ queryKey: ["admin-advances"] });
+      qc.invalidateQueries({ queryKey: ["employee-summary"] });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در ثبت پرداخت خزانه",
+        description: err.message || "عملیات پرداخت با خطا مواجه شد.",
       });
     },
   });
@@ -486,7 +512,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => updateStatusMut.mutate({ id: adv.id, status: "APPROVED" })}
+                                onClick={() => decideStatusMut.mutate({ id: adv.id, action: "APPROVE" })}
                                 className="h-7 px-2 text-[11px] font-bold text-sky-700 border-sky-300 hover:bg-sky-50 gap-1"
                               >
                                 <Check className="size-3" />
@@ -495,7 +521,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => updateStatusMut.mutate({ id: adv.id, status: "REJECTED" })}
+                                onClick={() => decideStatusMut.mutate({ id: adv.id, action: "REJECT" })}
                                 className="h-7 px-2 text-[11px] font-bold text-rose-700 border-rose-300 hover:bg-rose-50 gap-1"
                               >
                                 <X className="size-3" />
@@ -700,17 +726,16 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
             <Button
               onClick={() => {
                 if (targetAdvance) {
-                  updateStatusMut.mutate({
+                  payAdvanceMut.mutate({
                     id: targetAdvance.id,
-                    status: "PAID",
                     paidDate: new Date(payDateInput).toISOString(),
                   });
                 }
               }}
-              disabled={updateStatusMut.isPending}
+              disabled={payAdvanceMut.isPending}
               className="rounded-xl text-xs font-bold h-10 gap-1.5 shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white"
             >
-              {updateStatusMut.isPending && <Loader2 className="size-3.5 animate-spin" />}
+              {payAdvanceMut.isPending && <Loader2 className="size-3.5 animate-spin" />}
               تایید واریز وجه
             </Button>
           </DialogFooter>

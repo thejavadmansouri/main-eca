@@ -863,10 +863,14 @@ export class HrSummaryService {
             responsibleUserId: employee.userId,
             attributionStatus: 'CONFIRMED',
             hasEvidence: true,
+            status: { not: 'DISMISSED' },
+            OR: [{ disposition: null }, { disposition: { not: 'DISMISSED' } }],
             createdAt: { gte: fromDate, lte: toDate },
           },
           select: {
             id: true,
+            status: true,
+            disposition: true,
             responsibleUserId: true,
             attributionStatus: true,
             hasEvidence: true,
@@ -875,14 +879,16 @@ export class HrSummaryService {
         }),
       ]);
 
-      // فیلتر دفاعی مضاعف برای تضمین عدم انتساب پرونده‌های بی‌مدرک یا تأییدنشده
+      // فیلتر دفاعی مضاعف برای تضمین عدم انتساب پرونده‌های بی‌مدرک، تأییدنشده یا ردشده (STAB-23)
       const verifiedDefects = defectDossiers.filter(
         (d: any) =>
           (d.responsibleUserId === undefined ||
             d.responsibleUserId === employee.userId) &&
           (d.attributionStatus === undefined ||
             d.attributionStatus === 'CONFIRMED') &&
-          (d.hasEvidence === undefined || d.hasEvidence === true),
+          (d.hasEvidence === undefined || d.hasEvidence === true) &&
+          d.status !== 'DISMISSED' &&
+          d.disposition !== 'DISMISSED',
       );
 
       const durationMinutes = Math.round(
@@ -1371,35 +1377,42 @@ export class HrSummaryService {
 
     let updatedLeave = leave;
     if (finalDecisionStatus) {
-      const now = new Date();
-      if (typeof (this.prisma as any).employeeLeave?.updateMany === 'function') {
-        const res = await this.prisma.employeeLeave.updateMany({
-          where: { id: leaveId, status: 'PENDING' },
-          data: {
-            status: finalDecisionStatus,
-            approvedById: actor.userId,
-            approvedAt: now,
-            managerNotes: comment ?? leave.managerNotes ?? null,
-          },
-        });
-        if (res.count !== 1) {
-          throw new ConflictException(
-            'وضعیت این مرخصی هم‌زمان تغییر کرده است؛ عملیات تکرار نشد.',
-          );
-        }
-        updatedLeave = await this.prisma.employeeLeave.findUnique({
-          where: { id: leaveId },
-        });
+      if (workflowResult?.hrSynced) {
+        // همگام‌سازی اتمیک درون تراکنش OfficeAutomationService قبلاً انجام شده است (STAB-13/STAB-17)
+        updatedLeave =
+          (await this.prisma.employeeLeave.findUnique({ where: { id: leaveId } })) ??
+          leave;
       } else {
-        updatedLeave = await this.prisma.employeeLeave.update({
-          where: { id: leaveId },
-          data: {
-            status: finalDecisionStatus,
-            approvedById: actor.userId,
-            approvedAt: now,
-            managerNotes: comment ?? leave.managerNotes ?? null,
-          },
-        });
+        const now = new Date();
+        if (typeof (this.prisma as any).employeeLeave?.updateMany === 'function') {
+          const res = await this.prisma.employeeLeave.updateMany({
+            where: { id: leaveId, status: 'PENDING' },
+            data: {
+              status: finalDecisionStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? leave.managerNotes ?? null,
+            },
+          });
+          if (res.count !== 1) {
+            throw new ConflictException(
+              'وضعیت این مرخصی هم‌زمان تغییر کرده است؛ عملیات تکرار نشد.',
+            );
+          }
+          updatedLeave = await this.prisma.employeeLeave.findUnique({
+            where: { id: leaveId },
+          });
+        } else {
+          updatedLeave = await this.prisma.employeeLeave.update({
+            where: { id: leaveId },
+            data: {
+              status: finalDecisionStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? leave.managerNotes ?? null,
+            },
+          });
+        }
       }
 
       await this.safeWriteAuditLog({
@@ -1660,36 +1673,43 @@ export class HrSummaryService {
 
     let updatedAdvance = advance;
     if (finalDecisionStatus) {
-      const now = new Date();
-      // هرگز در مرحلهٔ تأیید، وضعیت PAID یا paidDate تنظیم نمی‌شود!
-      if (typeof (this.prisma as any).salaryAdvance?.updateMany === 'function') {
-        const res = await this.prisma.salaryAdvance.updateMany({
-          where: { id: advanceId, status: 'PENDING' },
-          data: {
-            status: finalDecisionStatus,
-            approvedById: actor.userId,
-            approvedAt: now,
-            managerNotes: comment ?? advance.managerNotes ?? null,
-          },
-        });
-        if (res.count !== 1) {
-          throw new ConflictException(
-            'وضعیت این مساعده هم‌زمان تغییر کرده است؛ عملیات تکرار نشد.',
-          );
-        }
-        updatedAdvance = await this.prisma.salaryAdvance.findUnique({
-          where: { id: advanceId },
-        });
+      if (workflowResult?.hrSynced) {
+        // همگام‌سازی اتمیک درون تراکنش OfficeAutomationService قبلاً انجام شده است (STAB-13/STAB-17)
+        updatedAdvance =
+          (await this.prisma.salaryAdvance.findUnique({ where: { id: advanceId } })) ??
+          advance;
       } else {
-        updatedAdvance = await this.prisma.salaryAdvance.update({
-          where: { id: advanceId },
-          data: {
-            status: finalDecisionStatus,
-            approvedById: actor.userId,
-            approvedAt: now,
-            managerNotes: comment ?? advance.managerNotes ?? null,
-          },
-        });
+        const now = new Date();
+        // هرگز در مرحلهٔ تأیید، وضعیت PAID یا paidDate تنظیم نمی‌شود!
+        if (typeof (this.prisma as any).salaryAdvance?.updateMany === 'function') {
+          const res = await this.prisma.salaryAdvance.updateMany({
+            where: { id: advanceId, status: 'PENDING' },
+            data: {
+              status: finalDecisionStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? advance.managerNotes ?? null,
+            },
+          });
+          if (res.count !== 1) {
+            throw new ConflictException(
+              'وضعیت این مساعده هم‌زمان تغییر کرده است؛ عملیات تکرار نشد.',
+            );
+          }
+          updatedAdvance = await this.prisma.salaryAdvance.findUnique({
+            where: { id: advanceId },
+          });
+        } else {
+          updatedAdvance = await this.prisma.salaryAdvance.update({
+            where: { id: advanceId },
+            data: {
+              status: finalDecisionStatus,
+              approvedById: actor.userId,
+              approvedAt: now,
+              managerNotes: comment ?? advance.managerNotes ?? null,
+            },
+          });
+        }
       }
 
       await this.safeWriteAuditLog({
@@ -1730,9 +1750,10 @@ export class HrSummaryService {
     dto: MarkAdvancePaidDto = {},
   ) {
     const caps = this.caps(actor);
-    if (!(caps.canPayTreasuryPayroll || caps.canManageHr || caps.isAdmin)) {
+    // جداسازی کامل مجوز تأیید HR از مجوز پرداخت واقعی خزانه (STAB-14)
+    if (!(caps.canPayTreasuryPayroll || caps.isAdmin)) {
       throw new ForbiddenException(
-        'ثبت پرداخت مساعده نیازمند مجوز پرداخت حقوق خزانه (treasury:payroll_pay / treasury:manage) یا مدیریت کارگزینی است.',
+        'ثبت پرداخت مساعده نیازمند مجوز پرداخت حقوق خزانه (treasury:payroll_pay یا treasury:manage) است.',
       );
     }
 

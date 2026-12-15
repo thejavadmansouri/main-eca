@@ -15,7 +15,7 @@ import {
   Calendar,
 } from "lucide-react";
 
-import { getLeaves, getLeaveBalance, createLeave } from "@/lib/api";
+import { getLeaves, getLeaveBalance, submitLeaveWithWorkflow, apiFetch } from "@/lib/api";
 import { computeInclusiveLeaveDays } from "@/lib/payroll";
 import { EmployeeRow, EmployeeLeaveRow } from "@/lib/types";
 import { faDate, toFa } from "@/lib/format";
@@ -65,6 +65,17 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
   const [hours, setHours] = React.useState<number>(2);
   const [reason, setReason] = React.useState("");
   const [medicalCertUrl, setMedicalCertUrl] = React.useState<string | null>(null);
+  const [certUploading, setCertUploading] = React.useState(false);
+  const [idempotencyKey, setIdempotencyKey] = React.useState<string>(() =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `lv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+
+  const nextIdempotencyKey = () =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `lv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   const leaveDuration = React.useMemo(
     () => computeInclusiveLeaveDays(startDate, endDate),
@@ -88,16 +99,18 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
   });
 
   const createMutation = useMutation({
-    mutationFn: createLeave,
+    mutationFn: submitLeaveWithWorkflow,
     onSuccess: () => {
       toast({
         title: "درخواست مرخصی ثبت شد",
-        description: "درخواست شما جهت تایید به مدیر سیستم ارجاع گردید.",
+        description: "درخواست شما در کارتابل اداری ثبت و جهت تایید ارجاع گردید.",
       });
       setIsOpenModal(false);
       resetForm();
       qc.invalidateQueries({ queryKey: ["profile-leaves"] });
       qc.invalidateQueries({ queryKey: ["profile-leave-balance"] });
+      qc.invalidateQueries({ queryKey: ["employee-summary"] });
+      qc.invalidateQueries({ queryKey: ["office-kartabl"] });
     },
     onError: (err: any) => {
       toast({
@@ -115,9 +128,10 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
     setHours(2);
     setReason("");
     setMedicalCertUrl(null);
+    setIdempotencyKey(nextIdempotencyKey());
   }
 
-  function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -130,11 +144,29 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setMedicalCertUrl(reader.result as string);
-    };
-    reader.readAsDataURL(file);
+    setCertUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const uploaded = await apiFetch<{ url?: string; id?: string }>(
+        "/uploads/hr-leave-cert/image",
+        { method: "POST", body: formData },
+      );
+      const resolvedUrl =
+        uploaded?.url || (uploaded?.id ? `/uploads/photo/${uploaded.id}` : null);
+      if (!resolvedUrl) {
+        throw new Error("پاسخ سرور برای آپلود گواهی ناقص است.");
+      }
+      setMedicalCertUrl(resolvedUrl);
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "خطا در آپلود گواهی پزشکی",
+        description: err?.message || "آپلود فایل ناموفق بود.",
+      });
+    } finally {
+      setCertUploading(false);
+    }
   }
 
   function handleSubmit() {
@@ -167,6 +199,11 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
       }
     }
 
+    if (certUploading) {
+      toast({ variant: "destructive", title: "لطفاً تا پایان آپلود گواهی صبر کنید" });
+      return;
+    }
+
     createMutation.mutate({
       employeeId,
       leaveType,
@@ -176,9 +213,9 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
           ? new Date(startDate).toISOString()
           : new Date(endDate).toISOString(),
       hours: leaveType === "HOURLY" ? Number(hours) : undefined,
-      days: leaveType === "HOURLY" ? 0 : leaveDuration.days!,
-      reason,
+      reason: reason || undefined,
       medicalCertUrl: medicalCertUrl || undefined,
+      idempotencyKey,
     });
   }
 
