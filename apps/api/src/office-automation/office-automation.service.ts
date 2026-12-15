@@ -857,7 +857,7 @@ export class OfficeAutomationService {
       orderBy: [{ updatedAt: 'desc' }],
       take: Math.min(limit + offset + 50, 200),
       include: {
-        template: { select: { id: true, code: true, name: true } },
+        template: { select: { id: true, code: true, name: true, fieldSchema: true } },
         requester: { select: USER_BRIEF_SELECT },
         department: { select: { id: true, name: true, code: true, managerUserId: true } },
         steps: {
@@ -888,7 +888,11 @@ export class OfficeAutomationService {
       );
       return {
         ...r,
-        canActCurrentStep: Boolean(currentStep && this.canActOnStep(actor, currentStep)),
+        canActCurrentStep: Boolean(
+          currentStep &&
+            r.requesterUserId !== actor.userId &&
+            this.canActOnStep(actor, currentStep),
+        ),
       };
     });
 
@@ -939,7 +943,11 @@ export class OfficeAutomationService {
     );
     return {
       ...request,
-      canActCurrentStep: Boolean(currentStep && this.canActOnStep(actor, currentStep)),
+      canActCurrentStep: Boolean(
+        currentStep &&
+          request.requesterUserId !== actor.userId &&
+          this.canActOnStep(actor, currentStep),
+      ),
       canResubmit:
         request.status === 'RETURNED' && request.requesterUserId === actor.userId,
       canCancel:
@@ -1230,9 +1238,12 @@ export class OfficeAutomationService {
 
   /** ارسال مجدد درخواست بازگشت‌داده‌شده توسط متقاضی پس از اصلاح. */
   async resubmitRequest(actor: OfficeActor, id: string, dto: ResubmitAdminRequestDto) {
-    const existing = await this.prisma.adminRequest.findUnique({
+    const existing: any = await this.prisma.adminRequest.findUnique({
       where: { id },
-      include: { steps: { orderBy: { stepOrder: 'asc' } } },
+      include: {
+        template: { select: { id: true, fieldSchema: true } },
+        steps: { orderBy: { stepOrder: 'asc' } },
+      },
     });
     if (!existing) throw new NotFoundException('درخواست اداری یافت نشد.');
     if (existing.requesterUserId !== actor.userId) {
@@ -1242,7 +1253,15 @@ export class OfficeAutomationService {
       throw new BadRequestException('فقط درخواست‌های بازگشت‌داده‌شده قابل ارسال مجدد هستند.');
     }
 
-    const returnedStep = existing.steps.find((s) => s.stepOrder === existing.currentStepOrder);
+    const mergedFormData =
+      dto.formData !== undefined
+        ? dto.formData
+        : (existing.formData as Record<string, unknown> | undefined);
+    if (existing.template?.fieldSchema) {
+      this.validateRequiredFormFields(existing.template.fieldSchema, mergedFormData);
+    }
+
+    const returnedStep = existing.steps.find((s: any) => s.stepOrder === existing.currentStepOrder);
     const updated = await this.runTx(async (tx) => {
       if (returnedStep) {
         await tx.adminRequestStep.update({

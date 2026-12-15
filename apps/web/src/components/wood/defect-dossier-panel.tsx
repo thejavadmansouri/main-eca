@@ -517,6 +517,11 @@ export function DefectDossierPanel({
     defaultDiscoveryStationCode,
   );
   const [reportOriginStation, setReportOriginStation] = React.useState("");
+  React.useEffect(() => {
+    if (defaultDiscoveryStationCode) {
+      setReportDiscoveryStation(defaultDiscoveryStationCode);
+    }
+  }, [defaultDiscoveryStationCode]);
   const [reportSymptom, setReportSymptom] =
     React.useState<DefectSymptomCode>("SAW_CHIP");
   const [reportSeverity, setReportSeverity] =
@@ -562,6 +567,33 @@ export function DefectDossierPanel({
   const [timelineError, setTimelineError] = React.useState<string | null>(null);
   const [timelineData, setTimelineData] =
     React.useState<PieceTimelineResponse | null>(null);
+
+  const stationOptions = React.useMemo(() => {
+    const list = [...WORKSHOP_STATION_REGISTRY];
+    const seen = new Set<string>(list.map((s) => s.code));
+    for (const raw of [
+      defaultDiscoveryStationCode,
+      discoveryFilter,
+      reportDiscoveryStation,
+      reportOriginStation,
+      reviewOriginStation,
+      reviewReworkStation,
+    ]) {
+      const code = raw?.trim();
+      if (code && !seen.has(code)) {
+        seen.add(code);
+        list.push({ code, nameFa: stationLabelFa(code) || code } as (typeof list)[number]);
+      }
+    }
+    return list;
+  }, [
+    defaultDiscoveryStationCode,
+    discoveryFilter,
+    reportDiscoveryStation,
+    reportOriginStation,
+    reviewOriginStation,
+    reviewReworkStation,
+  ]);
 
   const loadDefects = React.useCallback(async () => {
     setLoading(true);
@@ -657,6 +689,7 @@ export function DefectDossierPanel({
       setItems((prev) => [created, ...prev]);
       setTotal((prev) => (prev !== null ? prev + 1 : 1));
       setReportOpen(false);
+      await loadDefects();
     } catch (err) {
       setReportError(getErrorMessage(err));
     } finally {
@@ -795,6 +828,7 @@ export function DefectDossierPanel({
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
       setReviewTarget(null);
+      await loadDefects();
     } catch (err) {
       setReviewError(getErrorMessage(err));
     } finally {
@@ -928,7 +962,7 @@ export function DefectDossierPanel({
             onChange={(e) => setDiscoveryFilter(e.target.value)}
           >
             <option value="">همه ایستگاه‌های کشف</option>
-            {WORKSHOP_STATION_REGISTRY.map((st) => (
+            {stationOptions.map((st) => (
               <option key={st.code} value={st.code}>
                 {st.nameFa}
               </option>
@@ -1359,7 +1393,7 @@ export function DefectDossierPanel({
                   onChange={(e) => setReportDiscoveryStation(e.target.value)}
                   required
                 >
-                  {WORKSHOP_STATION_REGISTRY.map((st) => (
+                  {stationOptions.map((st) => (
                     <option key={st.code} value={st.code}>
                       {st.nameFa}
                     </option>
@@ -1378,7 +1412,7 @@ export function DefectDossierPanel({
                   onChange={(e) => setReportOriginStation(e.target.value)}
                 >
                   <option value="">نامشخص / بررسی شود</option>
-                  {WORKSHOP_STATION_REGISTRY.map((st) => (
+                  {stationOptions.map((st) => (
                     <option key={st.code} value={st.code}>
                       {st.nameFa}
                     </option>
@@ -1576,7 +1610,7 @@ export function DefectDossierPanel({
                     onChange={(e) => setReviewOriginStation(e.target.value)}
                   >
                     <option value="">نامشخص</option>
-                    {WORKSHOP_STATION_REGISTRY.map((st) => (
+                    {stationOptions.map((st) => (
                       <option key={st.code} value={st.code}>
                         {st.nameFa}
                       </option>
@@ -1595,7 +1629,7 @@ export function DefectDossierPanel({
                     onChange={(e) => setReviewReworkStation(e.target.value)}
                   >
                     <option value="">نیاز ندارد / نامشخص</option>
-                    {WORKSHOP_STATION_REGISTRY.map((st) => (
+                    {stationOptions.map((st) => (
                       <option key={st.code} value={st.code}>
                         {st.nameFa}
                       </option>

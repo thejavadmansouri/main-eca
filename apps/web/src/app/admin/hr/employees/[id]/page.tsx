@@ -62,7 +62,10 @@ import {
   deleteEmployeeAvatar,
   getEmployeeSummary,
   createEmployeeProfileRecord,
+  deleteEmployeeProfileRecord,
 } from "@/lib/api";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import { HrKioskAttendancePanel } from "./_components/hr-kiosk-attendance-panel";
 import { EmployeeSummaryCard } from "../../employee-summary-card";
 import { useAuthStore } from "@/lib/auth-store";
 import { ProfileAvatar, ProfileAvatarDialog } from "@/components/profile-avatar";
@@ -151,13 +154,27 @@ function formatServiceDuration(hireDateStr: string, termDateStr?: string | null)
 }
 
 export default function EmployeeProfilePage() {
+  const isProposed = useKardoDesignMode() === "proposed";
+  const authUser = useAuthStore((s) => s.user);
+  const canManageHr = React.useMemo(() => {
+    if (!authUser) return false;
+    if (authUser.role === "ADMIN") return true;
+    const p = authUser.permissions ?? [];
+    return p.includes("*") || p.includes("hr:manage");
+  }, [authUser]);
+  const canApproveHr = React.useMemo(() => {
+    if (!authUser) return false;
+    if (authUser.role === "ADMIN") return true;
+    const p = authUser.permissions ?? [];
+    return p.includes("*") || p.includes("hr:manage") || p.includes("hr:approve");
+  }, [authUser]);
   const params = useParams();
   const router = useRouter();
   const id = String(params?.id || "");
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = React.useState<"overview" | "decrees" | "payroll" | "tasks" | "workshop" | "documents">("overview");
+  const [activeTab, setActiveTab] = React.useState<"overview" | "decrees" | "payroll" | "tasks" | "workshop" | "attendance" | "documents">("overview");
   const [copiedIban, setCopiedIban] = React.useState(false);
   const [copiedCode, setCopiedCode] = React.useState(false);
   const dossierRef = React.useRef<HTMLDivElement>(null);
@@ -224,6 +241,16 @@ export default function EmployeeProfilePage() {
     },
     onError: (e: any) =>
       toast({ title: "ثبت سابقه ناموفق بود", description: e?.message, variant: "destructive" }),
+  });
+
+  const deleteRecordMut = useMutation({
+    mutationFn: (recordId: string) => deleteEmployeeProfileRecord(recordId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["employee-summary", id] });
+      toast({ title: "سابقه از پرونده حذف شد" });
+    },
+    onError: (e: any) =>
+      toast({ title: "حذف سابقه ناموفق بود", description: e?.message, variant: "destructive" }),
   });
 
   // Fetch auxiliary data
@@ -783,9 +810,13 @@ export default function EmployeeProfilePage() {
         from={summaryRange.from}
         to={summaryRange.to}
         onRangeChange={(from, to) => setSummaryRange({ from, to })}
-        canAddRecord
+        canAddRecord={Boolean(employeeSummaryQ.data?.permissions?.canManageRecords)}
         onAddRecord={async (payload) => {
           await addRecordMut.mutateAsync(payload);
+        }}
+        canDeleteRecord={isProposed && canApproveHr}
+        onDeleteRecord={async (recordId) => {
+          await deleteRecordMut.mutateAsync(recordId);
         }}
       />
 
@@ -902,6 +933,20 @@ export default function EmployeeProfilePage() {
           فعالیت‌های انبار و مأموریت‌ها
         </button>
         <button className={cn("kardo-pill-tab rounded-lg px-3 py-2 text-sm", activeTab === "workshop" && "bg-primary text-primary-foreground")} onClick={() => setActiveTab("workshop")}>عملکرد کارگاهی</button>
+        {isProposed && (
+          <button
+            className={cn(
+              "kardo-pill-tab flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
+              activeTab === "attendance"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+            onClick={() => setActiveTab("attendance")}
+          >
+            <KeyRound className="size-3.5" />
+            حضور و غیاب و کیوسک
+          </button>
+        )}
         {capabilities.data?.canViewDocuments && (
           <button
             onClick={() => setActiveTab("documents")}
@@ -918,6 +963,14 @@ export default function EmployeeProfilePage() {
           </button>
         )}
       </div>
+
+      {isProposed && activeTab === "attendance" && (
+        <HrKioskAttendancePanel
+          employee={employee}
+          canManagePin={canManageHr}
+          canApproveAttendance={canApproveHr}
+        />
+      )}
 
       {/* ═════════════════════════ تب ۱: مشخصات هویتی و بانکی ═════════════════════════ */}
       {activeTab === "workshop" && <Card className="space-y-4 p-5">

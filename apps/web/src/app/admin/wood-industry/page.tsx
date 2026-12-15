@@ -363,6 +363,32 @@ export default function WoodIndustryPage() {
   const canRecordPurchase = useAuthStore((state) => state.hasRole("ADMIN", "MANAGER"));
 
   const initialResolved = resolveDeepLink(searchParams?.get("tab") ?? null);
+
+  const staffOptionsQ = useQuery({
+    queryKey: ["wood-industry-staff-options", currentUser?.id],
+    enabled: Boolean(currentUser),
+    queryFn: async () => {
+      try {
+        const fn = (woodApi as Record<string, unknown>).getStaffOptions;
+        return typeof fn === "function"
+          ? ((await fn()) as Awaited<ReturnType<typeof woodApi.getStaffOptions>>)
+          : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 60_000,
+  });
+
+  const availableWorkshopUsers = React.useMemo(
+    () =>
+      (staffOptionsQ.data ?? []).map((u) => ({
+        id: u.id,
+        fullName: u.fullName || u.username,
+        role: u.role,
+      })),
+    [staffOptionsQ.data],
+  );
   const [primaryTab, setPrimaryTab] = React.useState<PrimaryTab>(initialResolved.primaryTab);
   const [activeTool, setActiveTool] = React.useState<SecondaryTool>(initialResolved.tool);
   const [showTreeMap, setShowTreeMap] = React.useState<boolean>(initialResolved.liveTree);
@@ -3249,8 +3275,9 @@ export default function WoodIndustryPage() {
                 customerName: o.customerName,
                 projectTitle: o.projectTitle,
               }))}
+              availableUsers={availableWorkshopUsers}
             />
-            <StationMemoryPanel />
+            <StationMemoryPanel availableUsers={availableWorkshopUsers} />
           </div>
         </ProdSection>
       )}

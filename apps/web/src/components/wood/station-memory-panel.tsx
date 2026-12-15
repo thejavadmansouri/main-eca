@@ -309,6 +309,14 @@ export function StationMemoryPanel({
   const [searchQuery, setSearchQuery] = React.useState("");
   const [entryTypeFilter, setEntryTypeFilter] = React.useState("");
 
+  React.useEffect(() => {
+    setStationFilter(defaultStationCode);
+    if (defaultStationCode) {
+      setHoStation(defaultStationCode);
+      setNoteStation(defaultStationCode);
+    }
+  }, [defaultStationCode]);
+
   // وضعیت تحویل شیفت
   const [handoversLoading, setHandoversLoading] = React.useState(true);
   const [handoversUnauthorized, setHandoversUnauthorized] =
@@ -358,6 +366,19 @@ export function StationMemoryPanel({
   const [noteTitle, setNoteTitle] = React.useState("");
   const [noteContent, setNoteContent] = React.useState("");
   const [noteDowntime, setNoteDowntime] = React.useState("0");
+
+  const stationOptions = React.useMemo(() => {
+    const list = [...WORKSHOP_STATION_REGISTRY];
+    const seen = new Set<string>(list.map((s) => s.code));
+    for (const raw of [defaultStationCode, stationFilter, hoStation, noteStation]) {
+      const code = raw?.trim();
+      if (code && !seen.has(code)) {
+        seen.add(code);
+        list.push({ code, nameFa: stationLabelFa(code) || code } as (typeof list)[number]);
+      }
+    }
+    return list;
+  }, [defaultStationCode, stationFilter, hoStation, noteStation]);
   const [noteTagsText, setNoteTagsText] = React.useState("");
   const [notePinned, setNotePinned] = React.useState(false);
   const [noteSubmitting, setNoteSubmitting] = React.useState(false);
@@ -629,7 +650,7 @@ export function StationMemoryPanel({
             onChange={(e) => setStationFilter(e.target.value)}
           >
             <option value="">همه ایستگاه‌های کارگاه</option>
-            {WORKSHOP_STATION_REGISTRY.map((st) => (
+            {stationOptions.map((st) => (
               <option key={st.code} value={st.code}>
                 {st.nameFa}
               </option>
@@ -1047,7 +1068,7 @@ export function StationMemoryPanel({
                   onChange={(e) => setHoStation(e.target.value)}
                   required
                 >
-                  {WORKSHOP_STATION_REGISTRY.map((st) => (
+                  {stationOptions.map((st) => (
                     <option key={st.code} value={st.code}>
                       {st.nameFa}
                     </option>
@@ -1221,7 +1242,7 @@ export function StationMemoryPanel({
                   onChange={(e) => setNoteStation(e.target.value)}
                   required
                 >
-                  {WORKSHOP_STATION_REGISTRY.map((st) => (
+                  {stationOptions.map((st) => (
                     <option key={st.code} value={st.code}>
                       {st.nameFa}
                     </option>

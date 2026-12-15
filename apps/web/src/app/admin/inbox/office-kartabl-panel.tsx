@@ -160,6 +160,7 @@ export function OfficeKartablPanel({
   const [resubmitTitle, setResubmitTitle] = React.useState("");
   const [resubmitDesc, setResubmitDesc] = React.useState("");
   const [resubmitComment, setResubmitComment] = React.useState("");
+  const [resubmitFormData, setResubmitFormData] = React.useState<Record<string, string>>({});
 
   // دیالوگ مدیریت قالب‌های گردش تأیید (فقط مدیران)
   const [tplOpen, setTplOpen] = React.useState(false);
@@ -270,15 +271,31 @@ export function OfficeKartablPanel({
   });
 
   const resubmitMut = useMutation({
-    mutationFn: () =>
-      resubmitAdminRequest(resubmitTarget!.id, {
+    mutationFn: () => {
+      const schemaFields: WorkflowFieldSchemaItem[] = Array.isArray(
+        resubmitTarget?.template?.fieldSchema,
+      )
+        ? (resubmitTarget?.template?.fieldSchema ?? [])
+        : [];
+      const hasFormDataPayload =
+        schemaFields.length > 0 || Object.keys(resubmitFormData).length > 0;
+      const mergedFormData: Record<string, unknown> | undefined = hasFormDataPayload
+        ? {
+            ...(resubmitTarget?.formData ?? {}),
+            ...resubmitFormData,
+          }
+        : undefined;
+      return resubmitAdminRequest(resubmitTarget!.id, {
         title: resubmitTitle.trim(),
         description: resubmitDesc.trim() || undefined,
+        ...(mergedFormData ? { formData: mergedFormData } : {}),
         comment: resubmitComment.trim() || undefined,
-      }),
+      });
+    },
     onSuccess: () => {
       invalidateOffice();
       setResubmitTarget(null);
+      setResubmitFormData({});
       toast({ title: "درخواست پس از اصلاح دوباره ارسال شد" });
     },
     onError: (e: any) =>
@@ -588,10 +605,17 @@ export function OfficeKartablPanel({
                       size="sm"
                       className="h-8 text-[11px] font-bold bg-orange-600 text-white hover:bg-orange-700"
                       onClick={() => {
+                        const initialForm: Record<string, string> = {};
+                        if (req.formData && typeof req.formData === "object") {
+                          for (const [k, v] of Object.entries(req.formData)) {
+                            initialForm[k] = v === undefined || v === null ? "" : String(v);
+                          }
+                        }
                         setResubmitTarget(req);
                         setResubmitTitle(req.title);
                         setResubmitDesc(req.description || "");
                         setResubmitComment("");
+                        setResubmitFormData(initialForm);
                       }}
                     >
                       اصلاح و ارسال مجدد
@@ -820,6 +844,24 @@ export function OfficeKartablPanel({
                 className="text-xs"
               />
             </div>
+            {(resubmitTarget?.template?.fieldSchema ?? []).map((field) => (
+              <div key={field.key} className="space-y-1">
+                <Label className="text-xs">
+                  {field.label} {field.required ? "*" : ""}
+                </Label>
+                <Input
+                  value={resubmitFormData[field.key] ?? ""}
+                  onChange={(e) =>
+                    setResubmitFormData((prev) => ({
+                      ...prev,
+                      [field.key]: e.target.value,
+                    }))
+                  }
+                  type={field.type === "number" ? "number" : "text"}
+                  className="text-xs"
+                />
+              </div>
+            ))}
           </div>
           <DialogFooter className="gap-2">
             <Button variant="outline" size="sm" onClick={() => setResubmitTarget(null)}>
@@ -868,6 +910,36 @@ export function OfficeKartablPanel({
                 <p className="rounded-lg border border-border/70 bg-muted/20 p-3 text-xs whitespace-pre-wrap">
                   {detail.description}
                 </p>
+              )}
+
+              {detail.formData && Object.keys(detail.formData).length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold">اطلاعات تکمیلی فرم</h4>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 rounded-lg border border-border/70 bg-muted/15 p-3">
+                    {Object.entries(detail.formData).map(([key, rawVal]) => {
+                      const schemaMatch = (detail.template?.fieldSchema ?? []).find(
+                        (f) => f.key === key,
+                      );
+                      const label = schemaMatch?.label || key;
+                      const displayVal =
+                        rawVal === null || rawVal === undefined || rawVal === ""
+                          ? "—"
+                          : typeof rawVal === "boolean"
+                            ? rawVal
+                              ? "بله"
+                              : "خیر"
+                            : String(rawVal);
+                      return (
+                        <div key={key} className="space-y-0.5 text-xs">
+                          <div className="text-[11px] text-muted-foreground">{label}</div>
+                          <div className="font-bold text-foreground break-words">
+                            {displayVal}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
 
               <div className="space-y-2">
@@ -922,17 +994,83 @@ export function OfficeKartablPanel({
                 </div>
               )}
 
-              {detail.canCancel && (
-                <div className="flex justify-end border-t border-border/70 pt-3">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="text-xs text-rose-600"
-                    disabled={cancelMut.isPending}
-                    onClick={() => cancelMut.mutate(detail.id)}
-                  >
-                    لغو درخواست
-                  </Button>
+              {(detail.canCancel ||
+                ((Boolean(detail.canActCurrentStep || (detail as any).canDecideCurrentStep) ||
+                  (kartabl?.pendingApprovals ?? []).some((p) => p.request.id === detail.id)) &&
+                  detail.requesterUserId !== userId &&
+                  ["PENDING", "IN_REVIEW"].includes(detail.status))) && (
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/70 pt-3">
+                  {(Boolean(detail.canActCurrentStep || (detail as any).canDecideCurrentStep) ||
+                    (kartabl?.pendingApprovals ?? []).some((p) => p.request.id === detail.id)) &&
+                    detail.requesterUserId !== userId &&
+                    ["PENDING", "IN_REVIEW"].includes(detail.status) && (
+                      <>
+                        <Button
+                          size="sm"
+                          className="h-8 gap-1 bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-bold"
+                          onClick={() => {
+                            setSelectedRequestId(null);
+                            setDecisionTarget({
+                              id: detail.id,
+                              title: detail.title,
+                              version: detail.version,
+                              action: "APPROVE",
+                            });
+                            setDecisionComment("");
+                          }}
+                        >
+                          <CheckCircle2 className="size-3.5" />
+                          تأیید
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 gap-1 text-xs text-orange-700 border-orange-500/40"
+                          onClick={() => {
+                            setSelectedRequestId(null);
+                            setDecisionTarget({
+                              id: detail.id,
+                              title: detail.title,
+                              version: detail.version,
+                              action: "RETURN",
+                            });
+                            setDecisionComment("");
+                          }}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          بازگشت
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 gap-1 text-xs text-rose-700 border-rose-500/40"
+                          onClick={() => {
+                            setSelectedRequestId(null);
+                            setDecisionTarget({
+                              id: detail.id,
+                              title: detail.title,
+                              version: detail.version,
+                              action: "REJECT",
+                            });
+                            setDecisionComment("");
+                          }}
+                        >
+                          <XCircle className="size-3.5" />
+                          رد
+                        </Button>
+                      </>
+                    )}
+                  {detail.canCancel && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-xs text-rose-600"
+                      disabled={cancelMut.isPending}
+                      onClick={() => cancelMut.mutate(detail.id)}
+                    >
+                      لغو درخواست
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -1601,6 +1739,10 @@ export function SecretariatPanel({
                         subject: detail.subject,
                       });
                       setFormDirection("INTERNAL");
+                      setFormConfidentiality(
+                        (detail.confidentiality as "NORMAL" | "RESTRICTED" | "CONFIDENTIAL") ||
+                          "NORMAL",
+                      );
                       setFormSubject(`پاسخ: ${detail.subject}`);
                       setFormBody("");
                       setSelectedId(null);

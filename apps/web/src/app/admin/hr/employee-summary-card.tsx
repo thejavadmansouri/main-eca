@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
   StickyNote,
+  Trash2,
   User,
   Wallet,
   Wrench,
@@ -187,6 +188,8 @@ export interface EmployeeSummaryCardProps {
   onRangeChange?: (from: string, to: string) => void;
   canAddRecord?: boolean;
   onAddRecord?: (payload: AddProfileRecordPayload) => Promise<void> | void;
+  canDeleteRecord?: boolean;
+  onDeleteRecord?: (recordId: string) => Promise<void> | void;
 }
 
 type RecordTabKey = "positive" | "skills" | "training" | "tools" | "notes";
@@ -299,6 +302,8 @@ export function EmployeeSummaryCard({
   onRangeChange,
   canAddRecord = false,
   onAddRecord,
+  canDeleteRecord = false,
+  onDeleteRecord,
 }: EmployeeSummaryCardProps) {
   const [activeTab, setActiveTab] = React.useState<RecordTabKey>("positive");
   const [showAddForm, setShowAddForm] = React.useState(false);
@@ -358,6 +363,11 @@ export function EmployeeSummaryCard({
     }
   };
 
+  const effectiveCanAddRecord = summary?.permissions
+    ? Boolean(summary.permissions.canManageRecords)
+    : Boolean(canAddRecord);
+  const canMarkConfidential = Boolean(summary?.permissions?.canViewConfidential);
+
   if (isLoading) {
     return (
       <section
@@ -391,22 +401,69 @@ export function EmployeeSummaryCard({
   }
 
   if (isError) {
+    const handleResetRange = () => {
+      if (!onRangeChange) return;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const fromDefault = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+      onRangeChange(fromDefault, todayIso);
+    };
     return (
       <section dir="rtl" role="alert" className="space-y-4">
         <Card className="border-rose-500/35 bg-rose-500/5">
-          <CardContent className="flex items-start gap-3 p-5">
-            <AlertTriangle
-              className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400"
-              aria-hidden="true"
-            />
-            <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-rose-700 dark:text-rose-300">
-                خطا در دریافت خلاصهٔ پروندهٔ کارمند
-              </h3>
-              <p className="text-xs text-muted-foreground">
-                {errorMessage || "امکان دریافت اطلاعات خلاصه عملکرد در این لحظه وجود ندارد."}
-              </p>
+          <CardContent className="space-y-3 p-5">
+            <div className="flex items-start gap-3">
+              <AlertTriangle
+                className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400"
+                aria-hidden="true"
+              />
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+                  خطا در دریافت خلاصهٔ پروندهٔ کارمند
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  {errorMessage || "امکان دریافت اطلاعات خلاصه عملکرد در این لحظه وجود ندارد."}
+                </p>
+              </div>
             </div>
+            {onRangeChange && (
+              <div className="flex flex-wrap items-end gap-2 border-t border-rose-500/20 pt-3">
+                <div className="space-y-1">
+                  <Label htmlFor="summary-err-from" className="text-[11px] text-muted-foreground">
+                    تاریخ شروع ({faDate(from)})
+                  </Label>
+                  <Input
+                    id="summary-err-from"
+                    type="date"
+                    dir="ltr"
+                    value={from}
+                    onChange={(e) => onRangeChange(e.target.value, to)}
+                    className="h-8 w-36 bg-background text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="summary-err-to" className="text-[11px] text-muted-foreground">
+                    تاریخ پایان ({faDate(to)})
+                  </Label>
+                  <Input
+                    id="summary-err-to"
+                    type="date"
+                    dir="ltr"
+                    value={to}
+                    onChange={(e) => onRangeChange(from, e.target.value)}
+                    className="h-8 w-36 bg-background text-xs"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleResetRange}
+                  className="h-8 text-xs font-bold"
+                >
+                  بازنشانی بازه
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
       </section>
@@ -938,7 +995,7 @@ export function EmployeeSummaryCard({
             </CardDescription>
           </div>
 
-          {canAddRecord && onAddRecord ? (
+          {effectiveCanAddRecord && onAddRecord ? (
             <Button
               type="button"
               size="sm"
@@ -965,7 +1022,7 @@ export function EmployeeSummaryCard({
         </CardHeader>
 
         <CardContent className="space-y-4">
-          {showAddForm && canAddRecord && onAddRecord ? (
+          {showAddForm && effectiveCanAddRecord && onAddRecord ? (
             <form
               onSubmit={handleSubmitRecord}
               className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-4"
@@ -1044,15 +1101,17 @@ export function EmployeeSummaryCard({
                       className="h-9 text-xs"
                     />
                   </div>
-                  <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={recordConfidential}
-                      onChange={(e) => setRecordConfidential(e.target.checked)}
-                      className="h-4 w-4 rounded border-input"
-                    />
-                    <span>محرمانه (فقط مدیر کارگزینی)</span>
-                  </label>
+                  {canMarkConfidential && (
+                    <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={recordConfidential}
+                        onChange={(e) => setRecordConfidential(e.target.checked)}
+                        className="h-4 w-4 rounded border-input"
+                      />
+                      <span>محرمانه (فقط مدیر کارگزینی)</span>
+                    </label>
+                  )}
                 </div>
               </div>
 
@@ -1211,6 +1270,21 @@ export function EmployeeSummaryCard({
                         {item.expiresAt ? (
                           <span>انقضا: {faDate(item.expiresAt)}</span>
                         ) : null}
+                        {canDeleteRecord && onDeleteRecord && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`حذف سابقه «${item.title}» از پرونده؟`)) {
+                                void onDeleteRecord(item.id);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-destructive hover:bg-destructive/10 cursor-pointer"
+                            title="حذف سابقه"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            حذف
+                          </button>
+                        )}
                       </div>
                     </div>
 

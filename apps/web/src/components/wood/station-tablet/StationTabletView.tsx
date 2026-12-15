@@ -47,6 +47,7 @@ import {
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import * as apiModule from "@/lib/api";
 import {
   finishWorkshopPacking,
   type PendingWorkshopPiece,
@@ -235,6 +236,32 @@ export function StationTabletView({
     queryFn: getWoodWorkstations,
     staleTime: 60000,
   });
+
+  const staffOptionsQuery = useQuery({
+    queryKey: ["station-tablet-staff-options", currentUser?.id],
+    enabled: Boolean(currentUser),
+    queryFn: async () => {
+      try {
+        const fn = (apiModule as Record<string, unknown>).getStaffOptions;
+        return typeof fn === "function"
+          ? ((await fn()) as Awaited<ReturnType<typeof apiModule.getStaffOptions>>)
+          : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 60_000,
+  });
+
+  const availablePanelUsers = React.useMemo(
+    () =>
+      (staffOptionsQuery.data ?? []).map((u) => ({
+        id: u.id,
+        fullName: u.fullName || u.username,
+        role: u.role,
+      })),
+    [staffOptionsQuery.data],
+  );
 
   const userStation = React.useMemo(() => {
     if (!currentUser || !workstationsQuery.data) return null;
@@ -1853,8 +1880,20 @@ export function StationTabletView({
               });
             }}
           />
-          <StationMemoryPanel defaultStationCode={activeStationCode} />
-          <DefectDossierPanel defaultDiscoveryStationCode={activeStationCode} />
+          <StationMemoryPanel
+            defaultStationCode={activeStationCode}
+            availableUsers={availablePanelUsers}
+          />
+          <DefectDossierPanel
+            defaultDiscoveryStationCode={activeStationCode}
+            availableUsers={availablePanelUsers}
+            availableOrders={ordersList.map((o: any) => ({
+              id: o.id,
+              code: o.code,
+              customerName: o.customerName,
+              projectTitle: o.projectTitle,
+            }))}
+          />
         </div>
       ) : queueMessage || !currentOrder ? (
         <div role="status">
