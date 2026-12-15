@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.warehouseos.operator.data.remote.dto.ActiveKioskOperatorDto
 import com.warehouseos.operator.data.remote.dto.KioskOperatorOptionDto
+import com.warehouseos.operator.data.repository.KioskOperatorRepository
 
 /**
  * نوار فشرده تعویض سریع اپراتور روی تبلت مشترک کارگاه (DEC-02).
@@ -60,10 +62,46 @@ fun KioskOperatorSwitchBar(
     onClearOperator: () -> Unit,
     onClearError: () -> Unit,
     modifier: Modifier = Modifier,
+    isDialogOpen: Boolean? = null,
+    onDismissDialog: (() -> Unit)? = null,
 ) {
-    var dialogOpen by remember { mutableStateOf(false) }
+    var localDialogOpen by remember { mutableStateOf(false) }
+    var awaitVerifyResult by remember { mutableStateOf(false) }
     var selectedOption by remember { mutableStateOf<KioskOperatorOptionDto?>(null) }
     var pinInput by remember { mutableStateOf("") }
+
+    val dialogOpen = isDialogOpen ?: localDialogOpen
+    val closeDialog: () -> Unit = {
+        awaitVerifyResult = false
+        selectedOption = null
+        pinInput = ""
+        if (onDismissDialog != null) {
+            onDismissDialog()
+        } else {
+            localDialogOpen = false
+        }
+    }
+
+    // در حالت غیرکنترلی، دیالوگ فقط پس از اتمام موفق بررسی پین بسته می‌شود و هنگام خطا باز می‌ماند (STAB-32).
+    LaunchedEffect(isVerifying, error, awaitVerifyResult, isDialogOpen) {
+        if (isDialogOpen == null && awaitVerifyResult && !isVerifying) {
+            awaitVerifyResult = false
+            if (error == null) {
+                localDialogOpen = false
+                selectedOption = null
+                pinInput = ""
+            }
+        }
+    }
+
+    // هنگام بسته شدن دیالوگ از سمت ViewModel (پس از موفقیت)، فیلدهای داخلی پاک شوند.
+    LaunchedEffect(dialogOpen) {
+        if (!dialogOpen) {
+            awaitVerifyResult = false
+            selectedOption = null
+            pinInput = ""
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(Dimens.corner),
@@ -113,9 +151,12 @@ fun KioskOperatorSwitchBar(
                 onClick = {
                     selectedOption = null
                     pinInput = ""
+                    awaitVerifyResult = false
                     onClearError()
                     onOpenSelector()
-                    dialogOpen = true
+                    if (isDialogOpen == null) {
+                        localDialogOpen = true
+                    }
                 },
                 modifier = Modifier.heightIn(min = 44.dp),
             ) {
@@ -128,7 +169,7 @@ fun KioskOperatorSwitchBar(
 
     if (dialogOpen) {
         AlertDialog(
-            onDismissRequest = { if (!isVerifying) dialogOpen = false },
+            onDismissRequest = { if (!isVerifying) closeDialog() },
             title = {
                 Text(
                     if (selectedOption == null) "انتخاب اپراتور ایستگاه"
@@ -215,7 +256,8 @@ fun KioskOperatorSwitchBar(
                         OutlinedTextField(
                             value = pinInput,
                             onValueChange = { next ->
-                                val clean = next.filter { it.isDigit() }.take(6)
+                                // تبدیل ارقام فارسی/عربی به ASCII و حفظ حداکثر ۶ رقم (STAB-31)
+                                val clean = KioskOperatorRepository.normalizePinDigits(next).take(6)
                                 pinInput = clean
                             },
                             label = { Text("کد PIN (۴ تا ۶ رقم)") },
@@ -237,8 +279,9 @@ fun KioskOperatorSwitchBar(
                         enabled = !isVerifying && pinInput.length >= 4,
                         onClick = {
                             val target = selectedOption ?: return@TextButton
+                            awaitVerifyResult = true
                             onVerifyPin(target.employeeId, pinInput)
-                            dialogOpen = false
+                            // دیالوگ در لحظه کلیک بسته نمی‌شود تا در صورت خطای PIN پیام خطا نمایش داده شود (STAB-32).
                         },
                     ) {
                         Text(if (isVerifying) "در حال بررسی..." else "تأیید PIN")
@@ -248,7 +291,7 @@ fun KioskOperatorSwitchBar(
             dismissButton = {
                 TextButton(
                     enabled = !isVerifying,
-                    onClick = { dialogOpen = false },
+                    onClick = { closeDialog() },
                 ) {
                     Text("بستن")
                 }

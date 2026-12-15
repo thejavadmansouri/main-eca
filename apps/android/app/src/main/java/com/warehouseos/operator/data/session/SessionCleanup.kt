@@ -2,8 +2,8 @@ package com.warehouseos.operator.data.session
 
 import com.warehouseos.operator.data.chat.ChatMediaCacheCleaner
 import com.warehouseos.operator.data.local.WorkTaskDao
-import com.warehouseos.operator.data.notifications.WorkAlertCoordinator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -18,22 +18,39 @@ interface SessionCleanup {
     suspend fun onSessionEnded(previousUserId: String?)
 }
 
+interface WorkAlertResetter {
+    fun reset()
+}
+
+interface KioskOperatorCleaner {
+    fun clearActiveOperator()
+}
+
+object NoOpKioskOperatorCleaner : KioskOperatorCleaner {
+    override fun clearActiveOperator() = Unit
+}
+
 object NoOpSessionCleanup : SessionCleanup {
     override suspend fun onSessionEnded(previousUserId: String?) = Unit
 }
 
 @Singleton
 class DefaultSessionCleanup @Inject constructor(
-    private val alertCoordinator: WorkAlertCoordinator,
+    private val alertResetter: WorkAlertResetter,
     private val workTaskDao: WorkTaskDao,
     private val chatMediaCacheCleaner: ChatMediaCacheCleaner,
+    private val kioskOperatorCleaner: KioskOperatorCleaner,
 ) : SessionCleanup {
     override suspend fun onSessionEnded(previousUserId: String?) {
-        alertCoordinator.reset()
-        withContext(Dispatchers.IO) {
-            runCatching { chatMediaCacheCleaner.clearDownloadedCache(previousUserId) }
-            if (!previousUserId.isNullOrBlank()) {
-                runCatching { workTaskDao.clearAllForUser(previousUserId) }
+        // پاک‌سازی تبلت مشترک نباید با لغو اسکوپ ناوبری/اکتیویتی نیمه‌کاره قطع شود (STAB-30, STAB-33).
+        withContext(NonCancellable) {
+            runCatching { kioskOperatorCleaner.clearActiveOperator() }
+            runCatching { alertResetter.reset() }
+            withContext(Dispatchers.IO) {
+                runCatching { chatMediaCacheCleaner.clearDownloadedCache(previousUserId) }
+                if (!previousUserId.isNullOrBlank()) {
+                    runCatching { workTaskDao.clearAllForUser(previousUserId) }
+                }
             }
         }
     }

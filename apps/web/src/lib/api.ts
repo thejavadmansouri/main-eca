@@ -246,16 +246,36 @@ export async function apiFetch<R>(
     ...((init.headers as Record<string, string>) ?? {}),
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  const operatorToken = useKioskOperatorStore
-    .getState()
-    .getValidToken(user?.id ?? null);
-  if (operatorToken && !headers["X-Operator-Token"]) {
-    headers["X-Operator-Token"] = operatorToken;
+  const isAuthManagementRoute =
+    path.startsWith("/auth/login") ||
+    path.startsWith("/auth/logout") ||
+    path.startsWith("/auth/kiosk/");
+  if (!isAuthManagementRoute) {
+    const operatorToken = useKioskOperatorStore
+      .getState()
+      .getValidToken(user?.id ?? null);
+    if (operatorToken && !headers["X-Operator-Token"]) {
+      headers["X-Operator-Token"] = operatorToken;
+    }
   }
   try {
     return await rawFetch<R>(path, { ...init, headers });
   } catch (e) {
     if (e instanceof ApiException && e.status === 401) {
+      // خطای توکن اپراتور کیوسک: فقط نوبت اپراتور کیوسک پاک می‌شود و نشست اصلی تبلت مشترک خارج نمی‌شود.
+      if (e.code === "INVALID_OPERATOR_TOKEN") {
+        useKioskOperatorStore.getState().clear();
+        throw e;
+      }
+      // خطای پین اشتباه کیوسک (یا 401 غیر از SESSION_REPLACED روی مسیر verify-pin):
+      // هرگز نباید نشست تبلت مشترک را خارج کند (STAB-26).
+      const isKioskPinFailure =
+        e.code === "INVALID_KIOSK_PIN" ||
+        (path.startsWith("/auth/kiosk/verify-pin") &&
+          e.code !== "SESSION_REPLACED");
+      if (isKioskPinFailure) {
+        throw e;
+      }
       if (
         typeof window !== "undefined" &&
         !window.location.pathname.startsWith("/login")

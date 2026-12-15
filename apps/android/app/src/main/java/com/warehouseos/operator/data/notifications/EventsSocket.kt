@@ -3,9 +3,12 @@ package com.warehouseos.operator.data.notifications
 import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.repository.ChatRepository
 import com.warehouseos.operator.data.session.SecureTokenStore
+import com.warehouseos.operator.data.session.TokenProvider
+import com.warehouseos.operator.data.settings.AppSettings
 import com.warehouseos.operator.data.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -57,14 +60,33 @@ data class LiveEventDto(
  *   متوقف می‌کند و حلقهٔ تلاش بی‌نتیجه نمی‌سازد.
  */
 @Singleton
-class EventsSocket @Inject constructor(
-    private val tokenStore: SecureTokenStore,
-    private val settings: SettingsStore,
-    private val chatRepository: ChatRepository,
-    private val notifier: WorkTaskNotificationManager,
+class EventsSocket internal constructor(
+    private val tokenStore: TokenProvider,
+    private val settings: AppSettings,
+    private val chatRepository: ChatRepository?,
+    private val notifier: WorkTaskNotificationManager?,
     private val json: Json,
     okHttpClient: OkHttpClient,
+    private val initialReconnectMs: Long = INITIAL_RECONNECT_MS,
 ) {
+    @Inject
+    constructor(
+        tokenStore: SecureTokenStore,
+        settings: SettingsStore,
+        chatRepository: ChatRepository,
+        notifier: WorkTaskNotificationManager,
+        json: Json,
+        okHttpClient: OkHttpClient,
+    ) : this(
+        tokenStore = tokenStore,
+        settings = settings,
+        chatRepository = chatRepository,
+        notifier = notifier,
+        json = json,
+        okHttpClient = okHttpClient,
+        initialReconnectMs = INITIAL_RECONNECT_MS,
+    )
+
     private val client: OkHttpClient = okHttpClient.newBuilder()
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
@@ -80,20 +102,28 @@ class EventsSocket @Inject constructor(
     @Volatile
     private var running = false
 
+    internal val isRunning: Boolean
+        get() = running
+
     @Volatile
-    private var reconnectDelayMs = INITIAL_RECONNECT_MS
+    private var reconnectDelayMs = initialReconnectMs
+
+    @Volatile
+    private var reconnectJob: Job? = null
 
     private var webSocket: WebSocket? = null
 
     fun start() {
         if (running) return
         running = true
-        reconnectDelayMs = INITIAL_RECONNECT_MS
+        reconnectDelayMs = initialReconnectMs
         connect()
     }
 
     fun stop() {
         running = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         _connected.value = false
         webSocket?.close(NORMAL_CLOSE, "stopped")
         webSocket = null
@@ -118,13 +148,15 @@ class EventsSocket @Inject constructor(
             .onFailure { scheduleReconnect() }
     }
 
-    private val listener = object : WebSocketListener() {
+    private val listener: WebSocketListener = EventsWebSocketListener()
+
+    internal inner class EventsWebSocketListener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            reconnectDelayMs = INITIAL_RECONNECT_MS
+            reconnectDelayMs = initialReconnectMs
             _connected.value = true
             // بازگشت اتصال → تخلیهٔ فوری پیام‌های صف آفلاین پیام‌رسان
             scope.launch {
-                chatRepository.drainOutbox()
+                chatRepository?.drainOutbox()
             }
         }
 
@@ -142,13 +174,32 @@ class EventsSocket @Inject constructor(
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             _connected.value = false
+            if (!running) {
+                this@EventsSocket.webSocket = null
+                return
+            }
             scheduleReconnect()
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            _connected.value = false
+            if (code == AUTH_REVOKED_CLOSE) {
+                running = false
+                reconnectJob?.cancel()
+                reconnectJob = null
+                this@EventsSocket.webSocket = null
+                webSocket.close(NORMAL_CLOSE, reason)
+                return
+            }
+            webSocket.close(code, reason)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             _connected.value = false
             if (code == AUTH_REVOKED_CLOSE) {
                 running = false
+                reconnectJob?.cancel()
+                reconnectJob = null
                 this@EventsSocket.webSocket = null
                 return
             }
@@ -157,9 +208,11 @@ class EventsSocket @Inject constructor(
     }
 
     private fun handleChatPush(event: LiveEventDto) {
+        val repo = chatRepository ?: return
+        val notif = notifier ?: return
         scope.launch {
             val me = tokenStore.currentUserId() ?: return@launch
-            val summaryRes = chatRepository.unreadSummary()
+            val summaryRes = repo.unreadSummary()
             if (summaryRes !is ApiResult.Success) return@launch
             val summary = summaryRes.data
             if (summary.totalUnread <= 0) return@launch
@@ -173,7 +226,7 @@ class EventsSocket @Inject constructor(
                 val sender = ch.lastMessage?.senderName?.takeIf { it.isNotBlank() } ?: "همکار"
                 val snippet = ch.lastMessage?.content?.takeIf { it.isNotBlank() }
                     ?: if (ch.lastMessage?.hasAttachments == true) "پیوست جدید ارسال شد" else "پیام جدید"
-                notifier.notifyChatMessage(
+                notif.notifyChatMessage(
                     title = ch.name.ifBlank { "پیام‌رسان کاردو" },
                     body = "$sender: $snippet",
                     channelId = targetChannelId,
@@ -181,9 +234,9 @@ class EventsSocket @Inject constructor(
                 )
             } else {
                 val dm = summary.direct.firstOrNull { it.unread > 0 && !it.isMuted } ?: return@launch
-                val dmKey = chatRepository.conversationKey(null, dm.userId)
+                val dmKey = repo.conversationKey(null, dm.userId)
                 if (ChatAlertGate.activeConversationKey == dmKey) return@launch
-                notifier.notifyChatMessage(
+                notif.notifyChatMessage(
                     title = dm.fullName.ifBlank { "پیام مستقیم" },
                     body = "${WorkTaskNotificationManager.faNum(dm.unread)} پیام خوانده‌نشده در گفتگوی مستقیم",
                     channelId = null,
@@ -194,12 +247,14 @@ class EventsSocket @Inject constructor(
     }
 
     private fun handleNotificationPush() {
+        val repo = chatRepository ?: return
+        val notif = notifier ?: return
         if (ChatAlertGate.notificationsScreenVisible) return
         scope.launch {
-            val res = chatRepository.notificationsPaged(limit = 1, offset = 0, status = "unread")
+            val res = repo.notificationsPaged(limit = 1, offset = 0, status = "unread")
             if (res !is ApiResult.Success) return@launch
             val latest = res.data.items.firstOrNull() ?: return@launch
-            notifier.notifyStaffAnnouncement(
+            notif.notifyStaffAnnouncement(
                 title = latest.title.ifBlank { "اعلان جدید کاردو" },
                 body = latest.message.ifBlank { "یک اعلان جدید برای شما ثبت شده است." },
             )
@@ -209,8 +264,10 @@ class EventsSocket @Inject constructor(
     private fun scheduleReconnect() {
         if (!running) return
         webSocket = null
-        scope.launch {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
             delay(reconnectDelayMs)
+            if (!running) return@launch
             reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(MAX_RECONNECT_MS)
             connect()
         }

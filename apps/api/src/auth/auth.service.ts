@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   OnModuleInit,
@@ -14,13 +15,12 @@ import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionRevocationRegistry } from '../realtime/session-revocation.service';
 
-export interface VerifiedKioskOperator {
-  employeeId: string;
-  linkedUserId: string | null;
-  stationUserId: string;
-  personnelCode: string;
-  fullName: string;
-}
+import {
+  type VerifiedKioskOperator,
+  verifyKioskOperatorJwt,
+} from './kiosk-operator.util';
+
+export type { VerifiedKioskOperator };
 
 @Injectable()
 export class AuthService implements OnModuleInit {
@@ -317,7 +317,7 @@ export class AuthService implements OnModuleInit {
     const ok = await argon2.verify(emp.kioskPinHash, pin);
     if (!ok) {
       this.recordFail(lockKey);
-      throw new UnauthorizedException({
+      throw new ForbiddenException({
         error: 'INVALID_KIOSK_PIN',
         message: 'پین اپراتور اشتباه است.',
       });
@@ -383,32 +383,6 @@ export class AuthService implements OnModuleInit {
     token: string,
     expectedStationUserId: string,
   ): VerifiedKioskOperator {
-    try {
-      const payload = this.jwtService.verify<{
-        typ?: string;
-        sub?: string;
-        linkedUserId?: string | null;
-        stationUserId?: string;
-        personnelCode?: string;
-        fullName?: string;
-      }>(token);
-      if (
-        payload?.typ !== 'kiosk_operator' ||
-        !payload.sub ||
-        payload.stationUserId !== expectedStationUserId
-      ) {
-        throw new UnauthorizedException('توکن اپراتور ایستگاه معتبر نیست.');
-      }
-      return {
-        employeeId: String(payload.sub),
-        linkedUserId: payload.linkedUserId ?? null,
-        stationUserId: String(payload.stationUserId),
-        personnelCode: String(payload.personnelCode ?? ''),
-        fullName: String(payload.fullName ?? ''),
-      };
-    } catch (err) {
-      if (err instanceof UnauthorizedException) throw err;
-      throw new UnauthorizedException('توکن اپراتور ایستگاه منقضی یا نامعتبر است.');
-    }
+    return verifyKioskOperatorJwt(this.jwtService, token, expectedStationUserId);
   }
 }

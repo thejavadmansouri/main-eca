@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -147,7 +148,7 @@ describe('AuthService Kiosk Operator PIN (DEC-02) & JwtStrategy Isolation', () =
     for (let i = 0; i < 5; i++) {
       await expect(
         authService.verifyKioskPin('station-1', 'emp-1', '9999'),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toBeInstanceOf(ForbiddenException);
     }
 
     await expect(

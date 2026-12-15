@@ -3,6 +3,7 @@ package com.warehouseos.operator.data.notifications
 import android.content.Context
 import android.content.SharedPreferences
 import com.warehouseos.operator.data.local.WorkTaskEntity
+import com.warehouseos.operator.data.session.WorkAlertResetter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -22,7 +23,7 @@ import javax.inject.Singleton
 class WorkAlertCoordinator @Inject constructor(
     @ApplicationContext context: Context,
     private val notifier: WorkTaskNotificationManager,
-) {
+) : WorkAlertResetter {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -79,7 +80,7 @@ class WorkAlertCoordinator @Inject constructor(
      * بدون این کار، `seen_ids` کاربر قبلی روی دستگاه می‌ماند و اعلان کار کاربر جدید را خفه می‌کند.
      */
     @Synchronized
-    fun reset() {
+    override fun reset() {
         seenIds.clear()
         hasSeeded = false
         prefs.edit().remove(KEY_SEEN_IDS).apply()

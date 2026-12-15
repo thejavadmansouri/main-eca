@@ -35,10 +35,15 @@ suspend fun <T> safeApiCall(block: suspend () -> T): ApiResult<T> =
     try {
         ApiResult.Success(block())
     } catch (e: HttpException) {
-        if (e.code() == 401) {
+        val (errorCode, message) = e.extractServerError()
+        if (
+            e.code() == 401 &&
+            errorCode != "INVALID_KIOSK_PIN" &&
+            errorCode != "INVALID_OPERATOR_TOKEN"
+        ) {
             ApiResult.Unauthorized
         } else {
-            ApiResult.ServerError(e.code(), e.extractServerMessage())
+            ApiResult.ServerError(e.code(), message)
         }
     } catch (e: CancellationException) {
         /*
@@ -88,9 +93,9 @@ private val errorJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
 /**
  * Best-effort extraction of the API's shared error shape ({ error, message }).
- * Falls back to the HTTP message so the UI always has something to show.
+ * Reads the errorBody stream once and returns `(errorCode, userFacingMessage)`.
  */
-private fun HttpException.extractServerMessage(): String {
+private fun HttpException.extractServerError(): Pair<String?, String> {
     val raw = try {
         response()?.errorBody()?.string()
     } catch (_: Exception) {
@@ -99,12 +104,14 @@ private fun HttpException.extractServerMessage(): String {
     if (!raw.isNullOrBlank()) {
         try {
             val obj = errorJson.parseToJsonElement(raw) as? JsonObject
+            val code = obj?.get("error")?.jsonPrimitive?.contentOrNull
             val msg = obj?.get("message")?.jsonPrimitive?.contentOrNull
-                ?: obj?.get("error")?.jsonPrimitive?.contentOrNull
-            if (!msg.isNullOrBlank()) return msg
+                ?: code
+            if (!msg.isNullOrBlank()) return code to msg
+            if (!code.isNullOrBlank()) return code to (message() ?: "خطای سرور (${code()})")
         } catch (_: Exception) {
             // ignore — fall through to the generic message
         }
     }
-    return message() ?: "خطای سرور (${code()})"
+    return null to (message() ?: "خطای سرور (${code()})")
 }

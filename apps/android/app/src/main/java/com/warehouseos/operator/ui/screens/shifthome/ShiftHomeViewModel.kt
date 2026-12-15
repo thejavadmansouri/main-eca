@@ -7,6 +7,7 @@ import com.warehouseos.operator.data.notifications.EventsSocket
 import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.dto.ActiveKioskOperatorDto
 import com.warehouseos.operator.data.remote.dto.KioskOperatorOptionDto
+import com.warehouseos.operator.data.remote.dto.VerifyKioskPinResponse
 import com.warehouseos.operator.data.repository.AuthRepository
 import com.warehouseos.operator.data.repository.ChatRepository
 import com.warehouseos.operator.data.repository.KioskOperatorRepository
@@ -19,6 +20,7 @@ import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
 import com.warehouseos.operator.data.sync.CatalogSyncScheduler
 import com.warehouseos.operator.data.sync.SyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,16 +29,19 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class ShiftHomeUiState(
     val isStarting: Boolean = false,
+    val isLoggingOut: Boolean = false,
     val error: String? = null,
     val controlCenterPendingCount: Int = 0,
     val chatUnreadCount: Int = 0,
     val notificationsUnreadCount: Int = 0,
     val officeKartablCount: Int = 0,
     val kioskOperators: List<KioskOperatorOptionDto> = emptyList(),
+    val isKioskDialogOpen: Boolean = false,
     val isLoadingKioskOperators: Boolean = false,
     val isVerifyingKioskPin: Boolean = false,
     val kioskError: String? = null,
@@ -121,6 +126,16 @@ class ShiftHomeViewModel @Inject constructor(
         }
     }
 
+    fun openKioskDialog() {
+        _uiState.update { it.copy(isKioskDialogOpen = true, kioskError = null) }
+        loadKioskOperators()
+    }
+
+    fun dismissKioskDialog() {
+        if (_uiState.value.isVerifyingKioskPin) return
+        _uiState.update { it.copy(isKioskDialogOpen = false, kioskError = null) }
+    }
+
     fun loadKioskOperators() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingKioskOperators = true, kioskError = null) }
@@ -144,20 +159,8 @@ class ShiftHomeViewModel @Inject constructor(
     fun verifyKioskPin(employeeId: String, pin: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isVerifyingKioskPin = true, kioskError = null) }
-            when (val res = kioskOperatorRepository.verifyPin(employeeId, pin)) {
-                is ApiResult.Success -> _uiState.update {
-                    it.copy(isVerifyingKioskPin = false, kioskError = null)
-                }
-                is ApiResult.ServerError -> _uiState.update {
-                    it.copy(isVerifyingKioskPin = false, kioskError = res.message)
-                }
-                is ApiResult.NetworkError -> _uiState.update {
-                    it.copy(isVerifyingKioskPin = false, kioskError = "ارتباط با سرور برای بررسی PIN برقرار نشد.")
-                }
-                ApiResult.Unauthorized -> _uiState.update {
-                    it.copy(isVerifyingKioskPin = false, kioskError = "نشست ایستگاه منقضی شده است.")
-                }
-            }
+            val res = kioskOperatorRepository.verifyPin(employeeId, pin)
+            _uiState.update { reduceKioskPinResult(it, res) }
         }
     }
 
@@ -225,11 +228,53 @@ class ShiftHomeViewModel @Inject constructor(
         }
     }
 
-    fun logout() {
+    fun logout(onComplete: () -> Unit = {}) {
+        if (_uiState.value.isLoggingOut) return
+        _uiState.update { it.copy(isLoggingOut = true) }
         viewModelScope.launch {
-            kioskOperatorRepository.clearActiveOperator()
-            sessionRepository.endShift()
-            authRepository.logout()
+            try {
+                // تا اتمام logout سرور و پاک‌سازی کش، ناوبری و لغو scope نباید اجرا را قطع کند (STAB-30).
+                withContext(NonCancellable) {
+                    kioskOperatorRepository.clearActiveOperator()
+                    sessionRepository.endShift()
+                    authRepository.logout()
+                }
+            } finally {
+                _uiState.update { it.copy(isLoggingOut = false) }
+                onComplete()
+            }
+        }
+    }
+
+    companion object {
+        /**
+         * نگاشت نتیجهٔ بررسی پین کیوسک به وضعیت دیالوگ:
+         * هنگام خطا دیالوگ باز می‌ماند تا پیام خطا دیده شود و فقط در موفقیت بسته می‌شود (STAB-32).
+         */
+        internal fun reduceKioskPinResult(
+            current: ShiftHomeUiState,
+            result: ApiResult<VerifyKioskPinResponse>,
+        ): ShiftHomeUiState = when (result) {
+            is ApiResult.Success -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = null,
+                isKioskDialogOpen = false,
+            )
+            is ApiResult.ServerError -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = result.message,
+                isKioskDialogOpen = true,
+            )
+            is ApiResult.NetworkError -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = "ارتباط با سرور برای بررسی PIN برقرار نشد.",
+                isKioskDialogOpen = true,
+            )
+            ApiResult.Unauthorized -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = "نشست ایستگاه منقضی شده است.",
+                isKioskDialogOpen = true,
+            )
         }
     }
 }

@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
@@ -30,6 +31,8 @@ class SecureTokenStore @Inject constructor(
     @Volatile
     private var operatorTokenExpiresAtMs: Long = 0L
 
+    private val kioskClearListeners = CopyOnWriteArrayList<() -> Unit>()
+
     private val _activeUserId = MutableStateFlow(prefs.getString(KEY_USER_ID, null))
 
     override val activeUserIdFlow: StateFlow<String?> = _activeUserId.asStateFlow()
@@ -47,14 +50,19 @@ class SecureTokenStore @Inject constructor(
         return tok
     }
 
+    fun addKioskOperatorClearListener(listener: () -> Unit) {
+        kioskClearListeners += listener
+    }
+
     fun saveKioskOperatorToken(token: String, expiresAtMs: Long) {
         operatorToken = token
         operatorTokenExpiresAtMs = expiresAtMs
     }
 
-    fun clearKioskOperatorToken() {
+    override fun clearKioskOperatorToken() {
         operatorToken = null
         operatorTokenExpiresAtMs = 0L
+        kioskClearListeners.forEach { runCatching { it() } }
     }
 
     fun saveSession(token: String, user: AuthUser) {

@@ -174,7 +174,9 @@ fun ShiftHomeScreen(
                 isLoadingOperators = uiState.isLoadingKioskOperators,
                 isVerifying = uiState.isVerifyingKioskPin,
                 error = uiState.kioskError,
-                onOpenSelector = viewModel::loadKioskOperators,
+                isDialogOpen = uiState.isKioskDialogOpen,
+                onOpenSelector = viewModel::openKioskDialog,
+                onDismissDialog = viewModel::dismissKioskDialog,
                 onVerifyPin = viewModel::verifyKioskPin,
                 onClearOperator = viewModel::clearKioskOperator,
                 onClearError = viewModel::clearKioskError,
@@ -367,17 +369,28 @@ fun ShiftHomeScreen(
 
     if (showLogoutConfirm) {
         AlertDialog(
-            onDismissRequest = { showLogoutConfirm = false },
+            onDismissRequest = { if (!uiState.isLoggingOut) showLogoutConfirm = false },
             title = { Text("خروج از حساب") },
             text = { Text("آیا از خروج مطمئن هستید؟ شیفت جاری بسته می‌شود.") },
             confirmButton = {
-                TextButton(onClick = {
-                    showLogoutConfirm = false
-                    viewModel.logout()
-                    onLogout()
-                }) { Text("خروج") }
+                TextButton(
+                    enabled = !uiState.isLoggingOut,
+                    onClick = {
+                        viewModel.logout(
+                            onComplete = {
+                                showLogoutConfirm = false
+                                onLogout()
+                            },
+                        )
+                    },
+                ) { Text(if (uiState.isLoggingOut) "در حال خروج..." else "خروج") }
             },
-            dismissButton = { TextButton(onClick = { showLogoutConfirm = false }) { Text("انصراف") } },
+            dismissButton = {
+                TextButton(
+                    enabled = !uiState.isLoggingOut,
+                    onClick = { showLogoutConfirm = false },
+                ) { Text("انصراف") }
+            },
         )
     }
 }

@@ -424,8 +424,10 @@ export class WoodIndustryController {
   async acceptStationWork(
     @Param('id') id: string,
     @Body() dto: { operatorName?: string },
+    @Req() req?: any,
   ) {
-    return this.woodService.acceptStationWork(id, dto?.operatorName);
+    const operatorName = req?.kioskOperator?.fullName || dto?.operatorName;
+    return this.woodService.acceptStationWork(id, operatorName);
   }
 
   @Get('orders/:id/station-batch-review')
@@ -442,8 +444,11 @@ export class WoodIndustryController {
     @Body() dto: StationBatchReviewDto,
     @Req() req: any,
   ) {
+    const effectiveDto = req?.kioskOperator?.fullName
+      ? { ...dto, operatorName: req.kioskOperator.fullName }
+      : dto;
     return this.publishWorkshopChange(
-      this.woodService.processStationBatchReview(id, dto, req?.user),
+      this.woodService.processStationBatchReview(id, effectiveDto, req?.user),
     );
   }
 
@@ -645,8 +650,11 @@ export class WoodIndustryController {
 
   // ───────────────────────── اسکن بارکد کارگاهی (Scan Monitor) ─────────────────────────
   @Post('scan')
-  async processShopFloorScan(@Body() dto: ProcessScanDto) {
-    return this.publishWorkshopChange(this.woodService.processShopFloorScan(dto));
+  async processShopFloorScan(@Body() dto: ProcessScanDto, @Req() req?: any) {
+    const effectiveDto = req?.kioskOperator?.fullName
+      ? { ...dto, operatorName: req.kioskOperator.fullName }
+      : dto;
+    return this.publishWorkshopChange(this.woodService.processShopFloorScan(effectiveDto));
   }
 
   @Get('scans/recent')

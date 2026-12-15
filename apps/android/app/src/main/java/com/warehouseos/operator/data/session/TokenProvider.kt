@@ -23,6 +23,9 @@ interface TokenProvider {
     /** Optional short-lived signed kiosk operator token (`X-Operator-Token`, DEC-02). */
     fun currentOperatorToken(): String? = null
 
+    /** Clears only the short-lived kiosk operator token without ending the station session. */
+    fun clearKioskOperatorToken() {}
+
     /**
      * Replace the stored bearer token in place, keeping the rest of the session
      * (user id, role, …) untouched.

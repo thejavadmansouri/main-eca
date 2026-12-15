@@ -9,6 +9,8 @@ import com.warehouseos.operator.data.session.AuthUser
 import com.warehouseos.operator.data.session.NoOpSessionCleanup
 import com.warehouseos.operator.data.session.SecureTokenStore
 import com.warehouseos.operator.data.session.SessionCleanup
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -46,11 +48,14 @@ class AuthRepository @Inject constructor(
      * spinner. [LOGOUT_TIMEOUT_MS] bounds that; the local session is gone either way.
      */
     suspend fun logout() {
-        val previousUserId = tokenStore.currentUserId()
-        watcher.stop()
-        runCatching { withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { api.logout() } }
-        tokenStore.clear()
-        sessionCleanup.onSessionEnded(previousUserId)
+        // خروج و پاک‌سازی نشست نباید با لغو viewModelScope هنگام ناوبری نیمه‌کاره بماند (STAB-30).
+        withContext(NonCancellable) {
+            val previousUserId = tokenStore.currentUserId()
+            watcher.stop()
+            runCatching { withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { api.logout() } }
+            tokenStore.clear()
+            sessionCleanup.onSessionEnded(previousUserId)
+        }
     }
 
     /**

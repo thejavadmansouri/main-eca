@@ -1,13 +1,16 @@
 package com.warehouseos.operator.data.notifications
 
 import com.warehouseos.operator.data.session.SecureTokenStore
+import com.warehouseos.operator.data.session.TokenProvider
 import com.warehouseos.operator.data.repository.WorkTaskRepository
+import com.warehouseos.operator.data.settings.AppSettings
 import com.warehouseos.operator.data.settings.SettingsStore
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -35,14 +38,33 @@ import okhttp3.WebSocketListener
  * backoff; the watcher's poll stays as the safety net while disconnected.
  */
 @Singleton
-class WorkTaskSocket @Inject constructor(
-    private val tokenStore: SecureTokenStore,
-    private val settings: SettingsStore,
-    private val coordinator: WorkAlertCoordinator,
-    private val repository: WorkTaskRepository,
+class WorkTaskSocket internal constructor(
+    private val tokenStore: TokenProvider,
+    private val settings: AppSettings,
+    private val coordinator: WorkAlertCoordinator?,
+    private val repository: WorkTaskRepository?,
     private val json: Json,
     okHttpClient: OkHttpClient,
+    private val initialReconnectMs: Long = INITIAL_RECONNECT_MS,
 ) {
+    @Inject
+    constructor(
+        tokenStore: SecureTokenStore,
+        settings: SettingsStore,
+        coordinator: WorkAlertCoordinator,
+        repository: WorkTaskRepository,
+        json: Json,
+        okHttpClient: OkHttpClient,
+    ) : this(
+        tokenStore = tokenStore,
+        settings = settings,
+        coordinator = coordinator,
+        repository = repository,
+        json = json,
+        okHttpClient = okHttpClient,
+        initialReconnectMs = INITIAL_RECONNECT_MS,
+    )
+
     // Ping so the server (and any NAT) notices a dead link promptly.
     private val client: OkHttpClient = okHttpClient.newBuilder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -53,8 +75,14 @@ class WorkTaskSocket @Inject constructor(
     @Volatile
     private var running = false
 
+    internal val isRunning: Boolean
+        get() = running
+
     @Volatile
-    private var reconnectDelayMs = INITIAL_RECONNECT_MS
+    private var reconnectDelayMs = initialReconnectMs
+
+    @Volatile
+    private var reconnectJob: Job? = null
 
     private var webSocket: WebSocket? = null
 
@@ -62,12 +90,14 @@ class WorkTaskSocket @Inject constructor(
     fun start() {
         if (running) return
         running = true
-        reconnectDelayMs = INITIAL_RECONNECT_MS
+        reconnectDelayMs = initialReconnectMs
         connect()
     }
 
     fun stop() {
         running = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         webSocket?.close(NORMAL_CLOSE, "stopped")
         webSocket = null
     }
@@ -100,25 +130,29 @@ class WorkTaskSocket @Inject constructor(
             .onFailure { scheduleReconnect() }
     }
 
-    private val listener = object : WebSocketListener() {
+    private val listener: WebSocketListener = WorkTaskWebSocketListener()
+
+    internal inner class WorkTaskWebSocketListener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            reconnectDelayMs = INITIAL_RECONNECT_MS
+            reconnectDelayMs = initialReconnectMs
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            val repo = repository ?: return
+            val coord = coordinator ?: return
             runCatching {
                 val push = json.decodeFromString<WorkPushDto>(text)
                 when (push.type) {
                     PUSH_TYPE_WORK_TASK_CREATED -> {
                         // شناسه‌ها آمده‌اند؛ خودِ کارها را از سرور بگیر و بعد زنگ بزن.
                         scope.launch {
-                            repository.refresh()
-                            coordinator.notifyFromPush(push.taskIds, repository.tasks.first())
+                            repo.refresh()
+                            coord.notifyFromPush(push.taskIds, repo.tasks.first())
                         }
                     }
                     PUSH_TYPE_WORK_TASK_CANCELLED -> {
                         scope.launch {
-                            repository.refresh()
+                            repo.refresh()
                         }
                     }
                 }
@@ -126,13 +160,32 @@ class WorkTaskSocket @Inject constructor(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (!running) {
+                this@WorkTaskSocket.webSocket = null
+                return
+            }
             scheduleReconnect()
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            // ۴۰۰۳ یعنی نشست جایگزین شده یا کاربر غیرفعال شده — در OkHttp 4.12 باید در onClosing متوقف شود.
+            if (code == AUTH_REVOKED_CLOSE) {
+                running = false
+                reconnectJob?.cancel()
+                reconnectJob = null
+                this@WorkTaskSocket.webSocket = null
+                webSocket.close(NORMAL_CLOSE, reason)
+                return
+            }
+            webSocket.close(code, reason)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             // ۴۰۰۳ یعنی نشست جایگزین شده یا کاربر غیرفعال شده — تلاش دوباره بی‌فایده است.
             if (code == AUTH_REVOKED_CLOSE) {
                 running = false
+                reconnectJob?.cancel()
+                reconnectJob = null
                 this@WorkTaskSocket.webSocket = null
                 return
             }
@@ -143,8 +196,10 @@ class WorkTaskSocket @Inject constructor(
     private fun scheduleReconnect() {
         if (!running) return
         webSocket = null
-        scope.launch {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
             delay(reconnectDelayMs)
+            if (!running) return@launch
             reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(MAX_RECONNECT_MS)
             connect()
         }
