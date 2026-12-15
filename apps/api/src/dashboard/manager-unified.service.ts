@@ -351,7 +351,13 @@ export class ManagerUnifiedService {
     toIsoStr: string,
   ): WorkshopQualityKpiResult {
     const scope = { from: fromIso, to: toIsoStr };
-    const noDataMetric = (unit: 'PERCENT' | 'COUNT' | 'RIAL' | 'MINUTES') => ({
+    const noDataMetric = (
+      key: string,
+      label: string,
+      unit: 'PERCENT' | 'COUNT' | 'RIAL' | 'MINUTES',
+    ) => ({
+      key,
+      label,
       numerator: 0,
       denominator: 0,
       rate: null,
@@ -363,10 +369,11 @@ export class ManagerUnifiedService {
     return {
       scope,
       metrics: {
-        firstPassYield: noDataMetric('PERCENT'),
-        confirmedDefectRate: noDataMetric('PERCENT'),
-        reworkTimeMinutes: noDataMetric('MINUTES'),
-        confirmedDefectCost: noDataMetric('RIAL'),
+        firstPassYield: noDataMetric('firstPassYield', 'تحویل سالم بار اول', 'PERCENT'),
+        confirmedDefectRate: noDataMetric('confirmedDefectRate', 'نرخ خرابی تأییدشده', 'PERCENT'),
+        reworkRate: noDataMetric('reworkRate', 'نرخ دوباره‌کاری', 'PERCENT'),
+        scrapRate: noDataMetric('scrapRate', 'نرخ ضایعات و بازساخت', 'PERCENT'),
+        totalDefectCost: noDataMetric('totalDefectCost', 'جمع هزینه خرابی', 'RIAL'),
       },
       byRootCause: [],
       byStation: [],
@@ -378,8 +385,7 @@ export class ManagerUnifiedService {
         reworkLaborCost: 0,
         overheadCost: 0,
         totalDefectCost: 0,
-        totalReworkMinutes: 0,
-        availability: 'NO_DATA',
+        reworkMinutes: 0,
       },
     };
   }
