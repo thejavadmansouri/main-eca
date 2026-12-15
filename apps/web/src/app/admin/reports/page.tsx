@@ -152,7 +152,19 @@ function isoRangeFromJalali(range: JalaliDateRange): { startDate: string; endDat
 }
 
 export default function ReportsPage() {
-  const [tab, setTab] = React.useState("overview");
+  const canManage = useAuthStore((st) => st.hasRole("ADMIN", "MANAGER"));
+  const canViewUnifiedOps = useAuthStore(
+    (st) =>
+      st.hasRole("ADMIN", "MANAGER") ||
+      Boolean(st.user?.permissions?.includes("*")) ||
+      Boolean(st.user?.permissions?.includes("reports:view")),
+  );
+  const [tab, setTab] = React.useState(() => (canManage ? "overview" : "unified_ops"));
+  React.useEffect(() => {
+    if (!canManage && canViewUnifiedOps && tab !== "unified_ops") {
+      setTab("unified_ops");
+    }
+  }, [canManage, canViewUnifiedOps, tab]);
   const [dateRange, setDateRange] = React.useState<JalaliDateRange>(() =>
     computeJalaliPresetRange("today"),
   );
@@ -225,22 +237,22 @@ export default function ReportsPage() {
   const sales = useQuery({
     queryKey: ["rep", "sales", dates, page],
     queryFn: () => getPeriodicSales({ ...dates, page, limit }),
-    enabled: tab === "sales" || tab === "overview",
+    enabled: canManage && (tab === "sales" || tab === "overview"),
   });
   const profit = useQuery({
     queryKey: ["rep", "profit", dates, profitFilters, page],
     queryFn: () => getPeriodicProfit({ ...dates, ...profitFilters, page, limit }),
-    enabled: tab === "profit" || tab === "overview",
+    enabled: canManage && (tab === "profit" || tab === "overview"),
   });
   const debtors = useQuery({
     queryKey: ["rep", "debtors", debtorFilters, page],
     queryFn: () => getDebtors({ ...debtorFilters, page, limit }),
-    enabled: tab === "debtors" || tab === "overview",
+    enabled: canManage && (tab === "debtors" || tab === "overview"),
   });
   const cheques = useQuery({
     queryKey: ["rep", "cheques", chequeStatus, page],
     queryFn: () => getChequesReport({ status: chequeStatus, page, limit }),
-    enabled: tab === "cheques" || tab === "overview",
+    enabled: canManage && (tab === "cheques" || tab === "overview"),
   });
 
   /*
@@ -251,12 +263,6 @@ export default function ReportsPage() {
    * خودِ فهرستِ چک‌ها.
    */
   const qc = useQueryClient();
-  const canManage = useAuthStore((st) => st.hasRole("ADMIN", "MANAGER"));
-  const canViewUnifiedOps = useAuthStore(
-    (st) =>
-      st.hasRole("ADMIN", "MANAGER") ||
-      Boolean(st.user?.permissions?.includes("reports:view")),
-  );
 
   const treasuryAccounts = useQuery({
     queryKey: ["treasury-accounts"],
@@ -324,27 +330,27 @@ export default function ReportsPage() {
     queryKey: ["rep", "products", perfType, dates, page],
     queryFn: () =>
       getProductPerformance({ ...dates, type: perfType, page, limit }),
-    enabled: tab === "products",
+    enabled: canManage && tab === "products",
   });
   const lowStock = useQuery({
     queryKey: ["rep", "low-stock", lowStockFilters, page],
     queryFn: () => getLowStock({ ...lowStockFilters, page, limit }),
-    enabled: tab === "low-stock" || tab === "overview",
+    enabled: canManage && (tab === "low-stock" || tab === "overview"),
   });
   const suspicious = useQuery({
     queryKey: ["rep", "suspicious-prices", suspiciousFilters, page],
     queryFn: () => getSuspiciousPrices({ ...suspiciousFilters, page, limit }),
-    enabled: tab === "suspicious-prices",
+    enabled: canManage && tab === "suspicious-prices",
   });
   const sellers = useQuery({
     queryKey: ["rep", "sellers", dates, page],
     queryFn: () => getSellerPerformance({ ...dates, page, limit }),
-    enabled: tab === "sellers",
+    enabled: canManage && tab === "sellers",
   });
   const byCategory = useQuery({
     queryKey: ["rep", "by-category", dates],
     queryFn: () => getSalesByCategory(dates),
-    enabled: tab === "categories",
+    enabled: canManage && tab === "categories",
   });
 
   const timeBased =
@@ -355,14 +361,36 @@ export default function ReportsPage() {
 
   const isProposed = useKardoDesignMode() === "proposed";
 
+  if (!canManage && !canViewUnifiedOps) {
+    return (
+      <div className="space-y-6" dir="rtl">
+        <PageHeader
+          title="گزارش‌ها"
+          description="مشاهدهٔ گزارش‌های عملیاتی و مدیریتی"
+          icon={BarChart3}
+        />
+        <Card className="border-rose-500/30 bg-rose-500/5">
+          <CardContent className="p-6 text-sm font-medium text-rose-700 dark:text-rose-300">
+            دسترسی به بخش گزارش‌ها مجاز نیست. برای مشاهدهٔ گزارش عملکرد و کیفیت، مجوز{" "}
+            <code className="font-mono text-xs">reports:view</code> یا نقش مدیریتی لازم است.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="گزارش‌ها"
-        description="فروش، سود، مطالبات، چک، موجودی و عملکرد فروشندگان"
+        description={
+          canManage
+            ? "فروش، سود، مطالبات، چک، موجودی و عملکرد فروشندگان"
+            : "عملکرد، کیفیت، SLA کارتابل و انطباق ابلاغ‌ها"
+        }
         icon={BarChart3}
         actions={
-          isProposed ? (
+          canManage && isProposed ? (
             <Button asChild variant="outline" size="sm" className="h-8 gap-1.5 text-xs font-semibold">
               <Link href="/admin/bi">
                 <TrendingUp className="size-3.5 text-primary" />
@@ -396,40 +424,42 @@ export default function ReportsPage() {
 
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
         <TabsList className="flex h-auto w-full flex-nowrap items-center justify-start gap-1 overflow-x-auto whitespace-nowrap p-1">
-          <TabsTrigger value="overview" className="shrink-0 whitespace-nowrap py-2 text-xs font-semibold">
-            یک نگاه
-          </TabsTrigger>
-          <TabsTrigger value="sales" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            فروش
-          </TabsTrigger>
-          <TabsTrigger value="profit" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            سود
-          </TabsTrigger>
-          <TabsTrigger value="categories" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            دسته مشتری
-          </TabsTrigger>
-          <TabsTrigger value="debtors" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            بدهکاران
-          </TabsTrigger>
-          <TabsTrigger value="cheques" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            چک‌ها
-          </TabsTrigger>
-          <TabsTrigger value="products" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            پرفروش/راکد
-          </TabsTrigger>
-          <TabsTrigger value="low-stock" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            موجودی زیر حد
-          </TabsTrigger>
-          <TabsTrigger value="suspicious-prices" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            قیمت‌های مشکوک
-          </TabsTrigger>
-          <TabsTrigger value="sellers" className="shrink-0 whitespace-nowrap py-2 text-xs">
-            فروشندگان
-          </TabsTrigger>
           {canManage && (
-            <TabsTrigger value="workshop" className="shrink-0 whitespace-nowrap py-2 text-xs">
-              کارگاه و CRM
-            </TabsTrigger>
+            <>
+              <TabsTrigger value="overview" className="shrink-0 whitespace-nowrap py-2 text-xs font-semibold">
+                یک نگاه
+              </TabsTrigger>
+              <TabsTrigger value="sales" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                فروش
+              </TabsTrigger>
+              <TabsTrigger value="profit" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                سود
+              </TabsTrigger>
+              <TabsTrigger value="categories" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                دسته مشتری
+              </TabsTrigger>
+              <TabsTrigger value="debtors" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                بدهکاران
+              </TabsTrigger>
+              <TabsTrigger value="cheques" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                چک‌ها
+              </TabsTrigger>
+              <TabsTrigger value="products" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                پرفروش/راکد
+              </TabsTrigger>
+              <TabsTrigger value="low-stock" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                موجودی زیر حد
+              </TabsTrigger>
+              <TabsTrigger value="suspicious-prices" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                قیمت‌های مشکوک
+              </TabsTrigger>
+              <TabsTrigger value="sellers" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                فروشندگان
+              </TabsTrigger>
+              <TabsTrigger value="workshop" className="shrink-0 whitespace-nowrap py-2 text-xs">
+                کارگاه و CRM
+              </TabsTrigger>
+            </>
           )}
           {canViewUnifiedOps && (
             <TabsTrigger value="unified_ops" className="shrink-0 whitespace-nowrap py-2 text-xs">
@@ -444,6 +474,8 @@ export default function ReportsPage() {
           </TabsContent>
         )}
 
+        {canManage && (
+          <>
         {/* ۱ — فروش دوره‌ای */}
         {/* ---------- ۰ — یک نگاه ---------- */}
         <TabsContent value="overview" className="space-y-4">
@@ -1939,6 +1971,8 @@ export default function ReportsPage() {
             </ScrollTable>
           )}
         </TabsContent>
+          </>
+        )}
       </Tabs>
 
       <Dialog

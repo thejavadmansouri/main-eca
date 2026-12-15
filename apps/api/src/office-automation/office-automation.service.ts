@@ -190,6 +190,17 @@ export class OfficeAutomationService {
     return `${prefix}${String(lastSeq + 1 + offset).padStart(4, '0')}`;
   }
 
+  private getEffectiveActorPermissions(actor: OfficeActor): string[] {
+    if (actor.kioskDualActor) {
+      const stationPerms = new Set(actor.kioskDualActor.station.permissions ?? []);
+      const opPerms = actor.kioskDualActor.operator.permissions ?? [];
+      if (stationPerms.has('*')) return opPerms.filter(Boolean);
+      if (opPerms.includes('*')) return [...stationPerms].filter(Boolean);
+      return opPerms.filter((p) => p && stationPerms.has(p));
+    }
+    return Array.isArray(actor.permissions) ? actor.permissions.filter(Boolean) : [];
+  }
+
   private buildRolePermStepClause(actor: OfficeActor): Prisma.AdminRequestStepWhereInput[] {
     const clauses: Prisma.AdminRequestStepWhereInput[] = [
       { approverUserId: actor.userId },
@@ -199,7 +210,7 @@ export class OfficeAutomationService {
     if (actor.role) {
       openRoleOrPerm.push({ approverRole: actor.role });
     }
-    const perms = Array.isArray(actor.permissions) ? actor.permissions.filter(Boolean) : [];
+    const perms = this.getEffectiveActorPermissions(actor);
     if (perms.includes('*')) {
       openRoleOrPerm.push({ approverPermission: { not: null } });
     } else if (perms.length) {
@@ -838,7 +849,13 @@ export class OfficeAutomationService {
         status: { in: ['PENDING', 'IN_REVIEW'] },
         requesterUserId: { not: actor.userId },
         ...(actor.role === 'ADMIN'
-          ? {}
+          ? {
+              steps: {
+                some: {
+                  status: 'PENDING',
+                },
+              },
+            }
           : {
               steps: {
                 some: {
@@ -851,24 +868,70 @@ export class OfficeAutomationService {
     }
 
     const where: Prisma.AdminRequestWhereInput = andFilters.length ? { AND: andFilters } : {};
+    const include = {
+      template: { select: { id: true, code: true, name: true, fieldSchema: true } },
+      requester: { select: USER_BRIEF_SELECT },
+      department: { select: { id: true, name: true, code: true, managerUserId: true } },
+      steps: {
+        orderBy: { stepOrder: 'asc' as const },
+        include: {
+          approverUser: { select: USER_BRIEF_SELECT },
+          delegatedToUser: { select: USER_BRIEF_SELECT },
+          decidedBy: { select: USER_BRIEF_SELECT },
+        },
+      },
+    };
+    const hasCount = typeof this.prisma.adminRequest.count === 'function';
+
+    const mapItem = (r: any) => {
+      const currentStep = (r.steps ?? []).find(
+        (s: any) => s.stepOrder === r.currentStepOrder && s.status === 'PENDING',
+      );
+      return {
+        ...r,
+        canActCurrentStep: Boolean(
+          currentStep &&
+            r.requesterUserId !== actor.userId &&
+            this.canActOnStep(actor, currentStep),
+        ),
+      };
+    };
+
+    if (hasCount) {
+      const [rows, dbTotal] = await Promise.all([
+        this.prisma.adminRequest.findMany({
+          where,
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+          skip: offset,
+          take: limit,
+          include,
+        }),
+        this.prisma.adminRequest.count({ where }),
+      ]);
+
+      const visible = rows.filter((r: any) => {
+        if (!this.canReadRequest(actor, r)) return false;
+        if (scope === 'approvals') {
+          const pendingStep = (r.steps ?? []).find(
+            (s: any) => s.status === 'PENDING' && s.stepOrder === r.currentStepOrder,
+          );
+          return Boolean(pendingStep && this.canActOnStep(actor, pendingStep));
+        }
+        return true;
+      });
+
+      return {
+        items: visible.map(mapItem),
+        total: dbTotal,
+        limit,
+        offset,
+      };
+    }
 
     const rows = await this.prisma.adminRequest.findMany({
       where,
-      orderBy: [{ updatedAt: 'desc' }],
-      take: Math.min(limit + offset + 50, 200),
-      include: {
-        template: { select: { id: true, code: true, name: true, fieldSchema: true } },
-        requester: { select: USER_BRIEF_SELECT },
-        department: { select: { id: true, name: true, code: true, managerUserId: true } },
-        steps: {
-          orderBy: { stepOrder: 'asc' },
-          include: {
-            approverUser: { select: USER_BRIEF_SELECT },
-            delegatedToUser: { select: USER_BRIEF_SELECT },
-            decidedBy: { select: USER_BRIEF_SELECT },
-          },
-        },
-      },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      include,
     });
 
     const filtered = rows.filter((r: any) => {
@@ -882,22 +945,8 @@ export class OfficeAutomationService {
       return true;
     });
 
-    const sliced = filtered.slice(offset, offset + limit).map((r: any) => {
-      const currentStep = (r.steps ?? []).find(
-        (s: any) => s.stepOrder === r.currentStepOrder && s.status === 'PENDING',
-      );
-      return {
-        ...r,
-        canActCurrentStep: Boolean(
-          currentStep &&
-            r.requesterUserId !== actor.userId &&
-            this.canActOnStep(actor, currentStep),
-        ),
-      };
-    });
-
     return {
-      items: sliced,
+      items: filtered.slice(offset, offset + limit).map(mapItem),
       total: filtered.length,
       limit,
       offset,
@@ -1657,6 +1706,9 @@ export class OfficeAutomationService {
         andFilters.push({
           OR: [
             ...ownOrReferred,
+            ...(this.caps(actor).canRegisterCorrespondence
+              ? [{ confidentiality: 'NORMAL' }]
+              : []),
             { confidentiality: 'NORMAL', department: { managerUserId: actor.userId } },
           ],
         });
@@ -1664,24 +1716,47 @@ export class OfficeAutomationService {
     }
 
     const where: Prisma.CorrespondenceWhereInput = andFilters.length ? { AND: andFilters } : {};
+    const include = {
+      createdBy: { select: USER_BRIEF_SELECT },
+      senderUser: { select: USER_BRIEF_SELECT },
+      department: { select: { id: true, name: true, code: true, managerUserId: true } },
+      referrals: {
+        orderBy: { createdAt: 'desc' as const },
+        include: {
+          fromUser: { select: USER_BRIEF_SELECT },
+          toUser: { select: USER_BRIEF_SELECT },
+        },
+      },
+      _count: { select: { replies: true, referrals: true } },
+    };
+    const hasCount = typeof this.prisma.correspondence.count === 'function';
+
+    if (hasCount) {
+      const [rows, dbTotal] = await Promise.all([
+        this.prisma.correspondence.findMany({
+          where,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: offset,
+          take: limit,
+          include,
+        }),
+        this.prisma.correspondence.count({ where }),
+      ]);
+
+      const visible = rows.filter((l: any) => this.canReadCorrespondence(actor, l));
+      return {
+        items: visible,
+        total: dbTotal,
+        canRegister: this.caps(actor).canRegisterCorrespondence,
+        limit,
+        offset,
+      };
+    }
 
     const rows = await this.prisma.correspondence.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
-      take: Math.min(limit + offset + 50, 200),
-      include: {
-        createdBy: { select: USER_BRIEF_SELECT },
-        senderUser: { select: USER_BRIEF_SELECT },
-        department: { select: { id: true, name: true, code: true, managerUserId: true } },
-        referrals: {
-          orderBy: { createdAt: 'desc' },
-          include: {
-            fromUser: { select: USER_BRIEF_SELECT },
-            toUser: { select: USER_BRIEF_SELECT },
-          },
-        },
-        _count: { select: { replies: true, referrals: true } },
-      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      include,
     });
 
     const visible = rows.filter((l: any) => this.canReadCorrespondence(actor, l));

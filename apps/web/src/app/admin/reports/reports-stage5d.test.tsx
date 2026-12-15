@@ -11,6 +11,35 @@ const mockGetUnifiedOperationalReport = vi.fn().mockResolvedValue({
   bulletinCompliance: { availability: "NO_DATA" },
   workforceAvailability: { availability: "UNAUTHORIZED" },
 });
+const mockGetPeriodicSales = vi.fn().mockResolvedValue({
+  summary: {
+    totalAmount: 0,
+    netAmount: 0,
+    invoiceCount: 0,
+    averageInvoiceAmount: 0,
+    returnsAmount: 0,
+    returnCount: 0,
+    financeCharge: 0,
+  },
+  chartData: [],
+  invoices: { data: [], meta: { lastPage: 1 } },
+});
+const mockGetPeriodicProfit = vi.fn().mockResolvedValue({
+  summary: { grossProfit: 0, profitMarginPercent: 0, financeCharge: 0 },
+  items: { data: [], meta: { lastPage: 1 } },
+});
+const mockGetDebtors = vi.fn().mockResolvedValue({
+  summary: { totalCreditBalance: 0, overdue: 0 },
+  debtors: { data: [], total: 0 },
+});
+const mockGetChequesReport = vi.fn().mockResolvedValue({
+  summary: { totalAmount: 0, totalCount: 0 },
+  cheques: { data: [], total: 0 },
+});
+const mockGetLowStock = vi.fn().mockResolvedValue({
+  summary: { totalLowStockItems: 0 },
+  items: { data: [], total: 0 },
+});
 
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => (
@@ -53,36 +82,12 @@ vi.mock("@/lib/api", () => ({
   bounceSayadCheque: vi.fn(),
   clearSayadCheque: vi.fn(),
   depositSayadCheque: vi.fn(),
-  getChequesReport: vi.fn().mockResolvedValue({
-    summary: { totalAmount: 0, totalCount: 0 },
-    cheques: { data: [], total: 0 },
-  }),
-  getDebtors: vi.fn().mockResolvedValue({
-    summary: { totalCreditBalance: 0, overdue: 0 },
-    debtors: { data: [], total: 0 },
-  }),
-  getLowStock: vi.fn().mockResolvedValue({
-    summary: { totalLowStockItems: 0 },
-    items: { data: [], total: 0 },
-  }),
+  getChequesReport: (...args: unknown[]) => mockGetChequesReport(...args),
+  getDebtors: (...args: unknown[]) => mockGetDebtors(...args),
+  getLowStock: (...args: unknown[]) => mockGetLowStock(...args),
   getSuspiciousPrices: vi.fn().mockResolvedValue({ items: [], total: 0 }),
-  getPeriodicProfit: vi.fn().mockResolvedValue({
-    summary: { grossProfit: 0, profitMarginPercent: 0, financeCharge: 0 },
-    items: { data: [], meta: { lastPage: 1 } },
-  }),
-  getPeriodicSales: vi.fn().mockResolvedValue({
-    summary: {
-      totalAmount: 0,
-      netAmount: 0,
-      invoiceCount: 0,
-      averageInvoiceAmount: 0,
-      returnsAmount: 0,
-      returnCount: 0,
-      financeCharge: 0,
-    },
-    chartData: [],
-    invoices: { data: [], meta: { lastPage: 1 } },
-  }),
+  getPeriodicProfit: (...args: unknown[]) => mockGetPeriodicProfit(...args),
+  getPeriodicSales: (...args: unknown[]) => mockGetPeriodicSales(...args),
   getProductPerformance: vi.fn().mockResolvedValue({ products: { data: [], total: 0 } }),
   getSalesByCategory: vi.fn().mockResolvedValue({ categories: [] }),
   getSellerPerformance: vi.fn().mockResolvedValue({ sellers: { data: [], total: 0 } }),
@@ -102,7 +107,7 @@ function renderReportsPage() {
   );
 }
 
-describe("STAB-67: ReportsPage unified_ops tab permission gating", () => {
+describe("STAB-67 (Stage 6 alignment): ReportsPage roles, reports:view permission, and zero financial leakage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -112,7 +117,7 @@ describe("STAB-67: ReportsPage unified_ops tab permission gating", () => {
     useAuthStore.setState({ token: null, user: null });
   });
 
-  it("allows STAFF with reports:view permission to see and open unified_ops tab while keeping cheque/workshop manager-only controls hidden", async () => {
+  it("lands STAFF with reports:view directly on unified_ops, renders no financial tabs, and fires zero financial queries", async () => {
     useAuthStore.setState({
       token: "tok-staff",
       user: {
@@ -126,37 +131,76 @@ describe("STAB-67: ReportsPage unified_ops tab permission gating", () => {
 
     renderReportsPage();
 
-    const unifiedTab = screen.getByRole("tab", { name: "عملکرد، کیفیت و کارتابل" });
-    expect(unifiedTab).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "عملکرد، کیفیت و کارتابل" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "یک نگاه" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "فروش" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "سود" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "چک‌ها" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "کارگاه و CRM" })).toBeNull();
-
-    fireEvent.mouseDown(unifiedTab, { button: 0 });
-    fireEvent.click(unifiedTab);
 
     await waitFor(() => {
       expect(mockGetUnifiedOperationalReport).toHaveBeenCalledTimes(1);
     });
     expect(await screen.findByTestId("unified-operations-report")).toBeTruthy();
+    expect(mockGetPeriodicSales).not.toHaveBeenCalled();
+    expect(mockGetPeriodicProfit).not.toHaveBeenCalled();
+    expect(mockGetDebtors).not.toHaveBeenCalled();
+    expect(mockGetChequesReport).not.toHaveBeenCalled();
+    expect(mockGetLowStock).not.toHaveBeenCalled();
   });
 
-  it("hides unified_ops tab for STAFF without reports:view permission", () => {
+  it("lands SALES with reports:view directly on unified_ops and keeps financial reports hidden and unqueried", async () => {
     useAuthStore.setState({
-      token: "tok-staff-no",
+      token: "tok-sales",
       user: {
-        id: "staff-2",
-        username: "worker",
-        fullName: "کارگر",
-        role: "STAFF",
-        permissions: [],
+        id: "sales-1",
+        username: "salesrep",
+        fullName: "فروشنده گزارش",
+        role: "SALES",
+        permissions: ["reports:view"],
       },
     });
 
     renderReportsPage();
 
-    expect(screen.queryByRole("tab", { name: "عملکرد، کیفیت و کارتابل" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "عملکرد، کیفیت و کارتابل" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "فروش" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "چک‌ها" })).toBeNull();
+
+    await waitFor(() => {
+      expect(mockGetUnifiedOperationalReport).toHaveBeenCalledTimes(1);
+    });
+    expect(mockGetPeriodicSales).not.toHaveBeenCalled();
+    expect(mockGetPeriodicProfit).not.toHaveBeenCalled();
+    expect(mockGetDebtors).not.toHaveBeenCalled();
+    expect(mockGetChequesReport).not.toHaveBeenCalled();
   });
 
-  it("shows unified_ops tab for MANAGER even without explicit permissions array", () => {
+  it("blocks STAFF and SALES without reports:view with explicit Persian unauthorized state and zero API calls", () => {
+    for (const role of ["STAFF", "SALES"] as const) {
+      useAuthStore.setState({
+        token: `tok-${role}`,
+        user: {
+          id: `${role.toLowerCase()}-no`,
+          username: role.toLowerCase(),
+          fullName: "بدون مجوز",
+          role,
+          permissions: [],
+        },
+      });
+
+      renderReportsPage();
+
+      expect(screen.queryByRole("tab", { name: "عملکرد، کیفیت و کارتابل" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "یک نگاه" })).toBeNull();
+      expect(screen.getByText(/دسترسی به بخش گزارش‌ها مجاز نیست/)).toBeTruthy();
+      expect(mockGetUnifiedOperationalReport).not.toHaveBeenCalled();
+      expect(mockGetPeriodicSales).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  it("keeps full tabs and overview default for MANAGER even without explicit permissions array", async () => {
     useAuthStore.setState({
       token: "tok-mgr",
       user: {
@@ -169,7 +213,14 @@ describe("STAB-67: ReportsPage unified_ops tab permission gating", () => {
 
     renderReportsPage();
 
-    expect(screen.getByRole("tab", { name: "عملکرد، کیفیت و کارتابل" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "یک نگاه" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "کارگاه و CRM" })).toBeTruthy();
+    const unifiedTab = screen.getByRole("tab", { name: "عملکرد، کیفیت و کارتابل" });
+    fireEvent.mouseDown(unifiedTab, { button: 0 });
+    fireEvent.click(unifiedTab);
+
+    await waitFor(() => {
+      expect(mockGetUnifiedOperationalReport).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -52,6 +52,11 @@ export interface NavItem {
    * ADMIN همیشه عبور می‌کند.
    */
   permissions?: string[];
+  /**
+   * مجوزهای جایگزین: اگر کاربر هر یک از این مجوزها (یا `*`) را داشته باشد،
+   * حتی اگر نقش او در `roles` نباشد این آیتم در منو نمایش داده می‌شود.
+   */
+  allowPermissions?: string[];
   /** فقط برای کاربرانی که پرچم canManageSite دارند */
   site?: boolean;
   /** زیرمجموعه‌ها برای دسته‌بندی تو در تو و خلوت‌سازی منو */
@@ -480,6 +485,7 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/admin/reports",
         icon: BarChart3,
         roles: ["ADMIN", "MANAGER"],
+        allowPermissions: ["reports:view"],
       },
     ],
   },
@@ -584,7 +590,13 @@ function itemForRole(
   }
 
   if (item.site && !canManageSite) return null;
-  if (item.roles !== "ALL" && !item.roles.includes(role)) return null;
+  const allowedByPermissionFallback =
+    Array.isArray(item.allowPermissions) &&
+    item.allowPermissions.length > 0 &&
+    (permissions.includes("*") || item.allowPermissions.some((p) => permissions.includes(p)));
+  if (item.roles !== "ALL" && !item.roles.includes(role) && !allowedByPermissionFallback) {
+    return null;
+  }
   if (item.permissions && role !== "ADMIN") {
     const granted =
       permissions.includes("*") ||
