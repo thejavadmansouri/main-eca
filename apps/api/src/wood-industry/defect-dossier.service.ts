@@ -964,7 +964,22 @@ export class DefectDossierService {
     const take = Math.min(Math.max(Number(query.limit) || 50, 1), 200);
     const skip = Math.max(Number(query.offset) || 0, 0);
 
-    const [rows, total] = await Promise.all([
+    const hasCount = typeof this.prisma.defectDossier.count === 'function';
+    const hasAggregate =
+      typeof (this.prisma.defectDossier as any).aggregate === 'function';
+
+    const nonDismissedWhere: Prisma.DefectDossierWhereInput = {
+      AND: [where, { status: { not: 'DISMISSED' } }],
+    };
+
+    const [
+      rows,
+      total,
+      costAgg,
+      aggOpenCount,
+      aggConfirmedAttributionCount,
+      aggNoIndividualFaultCount,
+    ] = await Promise.all([
       this.prisma.defectDossier.findMany({
         where,
         include: DOSSIER_DETAIL_INCLUDE,
@@ -972,8 +987,46 @@ export class DefectDossierService {
         take,
         skip,
       }),
-      typeof this.prisma.defectDossier.count === 'function'
+      hasCount
         ? this.prisma.defectDossier.count({ where })
+        : Promise.resolve(-1),
+      hasAggregate
+        ? (this.prisma.defectDossier as any).aggregate({
+            where: nonDismissedWhere,
+            _sum: { totalDefectCost: true },
+          })
+        : Promise.resolve(null),
+      hasAggregate && hasCount
+        ? this.prisma.defectDossier.count({
+            where: {
+              AND: [
+                where,
+                { status: { in: ['REPORTED', 'UNDER_REVIEW', 'CONFIRMED'] } },
+              ],
+            },
+          })
+        : Promise.resolve(-1),
+      hasAggregate && hasCount
+        ? this.prisma.defectDossier.count({
+            where: {
+              AND: [
+                where,
+                { status: { not: 'DISMISSED' } },
+                { attributionStatus: 'CONFIRMED' },
+              ],
+            },
+          })
+        : Promise.resolve(-1),
+      hasAggregate && hasCount
+        ? this.prisma.defectDossier.count({
+            where: {
+              AND: [
+                where,
+                { status: { not: 'DISMISSED' } },
+                { attributionStatus: 'NO_INDIVIDUAL_FAULT' },
+              ],
+            },
+          })
         : Promise.resolve(-1),
     ]);
 
@@ -985,20 +1038,30 @@ export class DefectDossierService {
     let confirmedAttributionCount = 0;
     let noIndividualFaultCount = 0;
 
-    for (const item of items) {
-      totalCost += Number(item.totalDefectCost ?? 0);
-      if (
-        item.status === 'REPORTED' ||
-        item.status === 'UNDER_REVIEW' ||
-        item.status === 'CONFIRMED'
-      ) {
-        openCount += 1;
-      }
-      if (item.attributionStatus === 'CONFIRMED') {
-        confirmedAttributionCount += 1;
-      }
-      if (item.attributionStatus === 'NO_INDIVIDUAL_FAULT') {
-        noIndividualFaultCount += 1;
+    if (hasAggregate && hasCount && costAgg && aggOpenCount >= 0) {
+      totalCost = Number(costAgg._sum?.totalDefectCost ?? 0);
+      openCount = aggOpenCount;
+      confirmedAttributionCount = Math.max(0, aggConfirmedAttributionCount);
+      noIndividualFaultCount = Math.max(0, aggNoIndividualFaultCount);
+    } else {
+      for (const item of items) {
+        const isDismissed = item.status === 'DISMISSED';
+        if (!isDismissed) {
+          totalCost += Number(item.totalDefectCost ?? 0);
+          if (item.attributionStatus === 'CONFIRMED') {
+            confirmedAttributionCount += 1;
+          }
+          if (item.attributionStatus === 'NO_INDIVIDUAL_FAULT') {
+            noIndividualFaultCount += 1;
+          }
+        }
+        if (
+          item.status === 'REPORTED' ||
+          item.status === 'UNDER_REVIEW' ||
+          item.status === 'CONFIRMED'
+        ) {
+          openCount += 1;
+        }
       }
     }
 

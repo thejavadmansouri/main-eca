@@ -1278,6 +1278,45 @@ export class ManagerUnifiedService {
     };
   }
 
+  private clipLeaveDaysToRange(
+    rawDays: unknown,
+    startDate: Date | string | null | undefined,
+    endDate: Date | string | null | undefined,
+    fromDate: Date,
+    toDate: Date,
+  ): number {
+    const cleanDays = Math.max(0, Number(rawDays) || 0);
+    if (!startDate || !endDate) {
+      return cleanDays;
+    }
+    const leaveStart = startDate instanceof Date ? startDate : new Date(startDate);
+    const leaveEnd = endDate instanceof Date ? endDate : new Date(endDate);
+    if (Number.isNaN(leaveStart.getTime()) || Number.isNaN(leaveEnd.getTime())) {
+      return cleanDays;
+    }
+
+    const toUtcDayMs = (d: Date) =>
+      Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    const leaveStartDay = toUtcDayMs(leaveStart);
+    const leaveEndDay = toUtcDayMs(leaveEnd);
+    const rangeStartDay = toUtcDayMs(fromDate);
+    const rangeEndDay = toUtcDayMs(toDate);
+
+    const overlapStart = Math.max(leaveStartDay, rangeStartDay);
+    const overlapEnd = Math.min(leaveEndDay, rangeEndDay);
+    if (overlapEnd < overlapStart) {
+      return 0;
+    }
+
+    // اگر کل بازهٔ مرخصی داخل محدودهٔ گزارش باشد، مقدار دقیق ثبت‌شده (مثلاً نیم‌روز) حفظ می‌شود
+    if (leaveStartDay >= rangeStartDay && leaveEndDay <= rangeEndDay) {
+      return cleanDays;
+    }
+
+    const overlapDays = Math.floor((overlapEnd - overlapStart) / 86_400_000) + 1;
+    return round2(Math.min(cleanDays, overlapDays));
+  }
+
   private async computeWorkforceAvailabilityReport(
     fromDate: Date,
     toDate: Date,
@@ -1292,6 +1331,8 @@ export class ManagerUnifiedService {
       select: {
         id: true,
         status: true,
+        startDate: true,
+        endDate: true,
         days: true,
         hours: true,
         employee: {
@@ -1326,7 +1367,13 @@ export class ManagerUnifiedService {
     for (const r of approved) {
       const deptId = r.employee?.department?.id ?? r.employee?.departmentId ?? 'UNASSIGNED';
       const deptName = r.employee?.department?.name ?? 'بدون واحد سازمانی';
-      const days = Math.max(0, Number(r.days) || 0);
+      const days = this.clipLeaveDaysToRange(
+        r.days,
+        (r as any).startDate,
+        (r as any).endDate,
+        fromDate,
+        toDate,
+      );
       const hours = Math.max(0, Number(r.hours) || 0);
       totalLeaveDays += days;
       totalLeaveHours += hours;

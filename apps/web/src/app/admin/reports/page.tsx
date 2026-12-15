@@ -14,7 +14,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Calendar, BarChart3, ExternalLink, Filter, X } from "lucide-react";
+import { Calendar, BarChart3, ExternalLink, Filter, TrendingUp, X } from "lucide-react";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
 
 import { WorkshopReport } from "./_components/workshop-report";
 import { UnifiedOperationsReport } from "./unified-operations-report";
@@ -251,6 +252,11 @@ export default function ReportsPage() {
    */
   const qc = useQueryClient();
   const canManage = useAuthStore((st) => st.hasRole("ADMIN", "MANAGER"));
+  const canViewUnifiedOps = useAuthStore(
+    (st) =>
+      st.hasRole("ADMIN", "MANAGER") ||
+      Boolean(st.user?.permissions?.includes("reports:view")),
+  );
 
   const treasuryAccounts = useQuery({
     queryKey: ["treasury-accounts"],
@@ -347,12 +353,25 @@ export default function ReportsPage() {
     tab !== "low-stock" &&
     tab !== "suspicious-prices";
 
+  const isProposed = useKardoDesignMode() === "proposed";
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="گزارش‌ها"
         description="فروش، سود، مطالبات، چک، موجودی و عملکرد فروشندگان"
         icon={BarChart3}
+        actions={
+          isProposed ? (
+            <Button asChild variant="outline" size="sm" className="h-8 gap-1.5 text-xs font-semibold">
+              <Link href="/admin/bi">
+                <TrendingUp className="size-3.5 text-primary" />
+                <span>داشبورد هوش تجاری (BI)</span>
+                <ExternalLink className="size-3" />
+              </Link>
+            </Button>
+          ) : undefined
+        }
       />
 
       {/* بازه‌ی تاریخ شمسی تعاملی */}
@@ -412,14 +431,14 @@ export default function ReportsPage() {
               کارگاه و CRM
             </TabsTrigger>
           )}
-          {canManage && (
+          {canViewUnifiedOps && (
             <TabsTrigger value="unified_ops" className="shrink-0 whitespace-nowrap py-2 text-xs">
               عملکرد، کیفیت و کارتابل
             </TabsTrigger>
           )}
         </TabsList>
         {canManage && <TabsContent value="workshop"><WorkshopReport dates={dates} /></TabsContent>}
-        {canManage && (
+        {canViewUnifiedOps && (
           <TabsContent value="unified_ops">
             <UnifiedOperationsReportTab dates={dates} />
           </TabsContent>
