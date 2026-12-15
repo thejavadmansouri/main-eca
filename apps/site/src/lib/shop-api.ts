@@ -26,6 +26,12 @@ import type {
   ShopShippingZone,
   StockNotifyResult,
   ReviewWriteResult,
+  StartPaymentResponse,
+  VerifyPaymentResponse,
+  ShopArticleSummary,
+  ShopArticleDetail,
+  CustomWoodInquiryPayload,
+  CustomWoodInquiryResult,
 } from "./shop-types";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -242,12 +248,16 @@ export function couponPreview(
 
 // ──────────────────────────── علاقه‌مندی و نظر ────────────────────────────
 
-export function getFavoriteIds(): Promise<string[]> {
-  return shopRequest<string[]>("/shop/favorites/ids");
+export async function getFavoriteIds(): Promise<string[]> {
+  const res = await shopRequest<string[] | { ids?: string[] }>("/shop/favorites/ids");
+  if (Array.isArray(res)) return res;
+  return res?.ids ?? [];
 }
 
-export function getShopFavorites(): Promise<ShopProduct[]> {
-  return shopRequest<ShopProduct[]>("/shop/favorites");
+export async function getShopFavorites(): Promise<ShopProduct[]> {
+  const res = await shopRequest<ShopProduct[] | { items?: ShopProduct[] }>("/shop/favorites");
+  if (Array.isArray(res)) return res;
+  return res?.items ?? [];
 }
 
 export function addFavorite(productId: string): Promise<unknown> {
@@ -260,10 +270,65 @@ export function removeFavorite(productId: string): Promise<unknown> {
 
 export function writeReview(
   productId: string,
-  body: { rating: number; title?: string; review: string }
+  body: { rating: number; title?: string; body: string }
 ): Promise<ReviewWriteResult> {
   return shopRequest<ReviewWriteResult>(
     `/shop/products/${encodeURIComponent(productId)}/reviews`,
     { method: "POST", body: JSON.stringify(body) }
   );
+}
+
+// ──────────────────────────── درگاه پرداخت آنلاین ────────────────────────────
+
+export function startShopPayment(
+  orderId: string,
+  callbackOrigin?: string
+): Promise<StartPaymentResponse> {
+  return shopRequest<StartPaymentResponse>(
+    `/shop/orders/${encodeURIComponent(orderId)}/pay`,
+    {
+      method: "POST",
+      body: JSON.stringify(callbackOrigin ? { callbackOrigin } : {}),
+    }
+  );
+}
+
+export function verifyShopPayment(
+  authority: string,
+  status: "OK" | "NOK" = "OK"
+): Promise<VerifyPaymentResponse> {
+  return shopRequest<VerifyPaymentResponse>("/shop/payments/verify", {
+    method: "POST",
+    body: JSON.stringify({ authority, status }),
+  });
+}
+
+// ──────────────────────────── مجله چوب و سفارش برش/درب سفارشی ────────────────────────────
+
+export function getShopArticles(): Promise<ShopArticleSummary[]> {
+  return shopRequest<ShopArticleSummary[]>("/shop/content?kind=ARTICLE", {
+    cache: "no-store",
+  });
+}
+
+export function getShopPages(): Promise<ShopArticleSummary[]> {
+  return shopRequest<ShopArticleSummary[]>("/shop/content?kind=PAGE", {
+    cache: "no-store",
+  });
+}
+
+export function getShopArticle(slug: string): Promise<ShopArticleDetail> {
+  return shopRequest<ShopArticleDetail>(
+    `/shop/content/${encodeURIComponent(slug)}`,
+    { cache: "no-store" }
+  );
+}
+
+export function submitCustomWoodInquiry(
+  payload: CustomWoodInquiryPayload
+): Promise<CustomWoodInquiryResult> {
+  return shopRequest<CustomWoodInquiryResult>("/shop/custom-inquiry", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }

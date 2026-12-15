@@ -5,12 +5,16 @@ import './load-env';
 import { NestFactory } from '@nestjs/core';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { WsAdapter } from '@nestjs/platform-ws';
+import { json, urlencoded } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AppExceptionFilter } from './common/filters/app-exception.filter';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  // سفارش‌های بزرگ کارگاهی (۴۰+ قطعه + نقشه برش قفل‌شده) و آپلود عکس تحلیل طرح بیش از سقف پیش‌فرض 100KB هستند.
+  app.use(json({ limit: '25mb' }));
+  app.use(urlencoded({ extended: true, limit: '25mb' }));
 
   // Pick-task push channel: raw `ws` sockets (lightweight, no socket.io client
   // needed on the operator phone — OkHttp speaks plain WebSocket natively).

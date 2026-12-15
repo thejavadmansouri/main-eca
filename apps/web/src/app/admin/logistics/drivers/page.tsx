@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/page-header";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getDrivers, createDriver, updateDriver, deleteDriver } from "@/lib/api";
@@ -134,31 +135,25 @@ export default function DriversManagementPage() {
   };
 
   return (
-    <div className="space-y-5 p-4 md:p-6">
-      {/* سربرگ صفحه */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight md:text-2xl flex items-center gap-2">
-            <Truck className="h-6 w-6 text-primary" />
-            پرونده رانندگان و ناوگان حمل‌ونقل
-          </h1>
-          <p className="text-xs text-muted-foreground mt-1">
-            مشخصات فردی، خودرو، پلاک انتظامی و سوابق ماموریت‌های بارگیری و اعزام کالا
-          </p>
-        </div>
-
-        <Button
-          size="sm"
-          onClick={() => {
-            resetForm();
-            setCreateModalOpen(true);
-          }}
-          className="gap-1.5 text-xs font-semibold shadow"
-        >
-          <Plus className="h-4 w-4" />
-          ثبت راننده و خودرو جدید
-        </Button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="رانندگان و ناوگان حمل‌ونقل"
+        description="مشخصات فردی، خودرو، پلاک انتظامی و سوابق ماموریت‌های بارگیری و اعزام کالا"
+        icon={Truck}
+        actions={
+          <Button
+            size="sm"
+            onClick={() => {
+              resetForm();
+              setCreateModalOpen(true);
+            }}
+            className="h-8 gap-1.5 text-xs font-bold"
+          >
+            <Plus className="size-3.5" />
+            ثبت راننده و خودرو جدید
+          </Button>
+        }
+      />
 
       {/* نوار جستجو و فیلتر */}
       <div className="flex flex-wrap items-center justify-between gap-3">

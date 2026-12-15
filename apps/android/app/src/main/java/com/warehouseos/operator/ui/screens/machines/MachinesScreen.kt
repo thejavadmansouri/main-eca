@@ -4,6 +4,8 @@ package com.warehouseos.operator.ui.screens.machines
 
 import android.Manifest
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
@@ -30,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -65,6 +70,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
+import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
 import com.warehouseos.operator.data.remote.dto.MachineDto
 import com.warehouseos.operator.data.remote.dto.MachineServicePlanDto
 import com.warehouseos.operator.data.remote.dto.MachineServiceRunDto
@@ -161,8 +167,7 @@ fun MachinesScreen(
                     onRemovePhoto = { viewModel.setRunPhoto(null) },
                     createCaptureFile = viewModel::createCaptureFile,
                     onRecordUsage = { viewModel.recordUsage(machine.id, if (machine.usageUnit == "METERS") 100.0 else 1.0) },
-                    onSubmitService = { cost, technician, note ->
-                        val planId = machine.servicePlans?.firstOrNull { it.due }?.id
+                    onSubmitService = { planId, cost, technician, note ->
                         viewModel.completeService(machine.id, planId, cost, technician, note)
                     },
                     onScanAgain = {
@@ -315,12 +320,12 @@ private fun MachineServiceDialog(
     machine: MachineDto,
     state: MachinesUiState,
     onDismiss: () -> Unit,
-    onToggleStep: (Int) -> Unit,
+    onToggleStep: (planId: String, index: Int) -> Unit,
     onPhotoTaken: (java.io.File) -> Unit,
     onRemovePhoto: () -> Unit,
     createCaptureFile: () -> java.io.File,
     onRecordUsage: () -> Unit,
-    onSubmitService: (cost: Double?, technician: String?, note: String?) -> Unit,
+    onSubmitService: (planId: String?, cost: Double?, technician: String?, note: String?) -> Unit,
     onScanAgain: () -> Unit,
 ) {
     var costText by rememberSaveable { mutableStateOf("") }
@@ -328,13 +333,15 @@ private fun MachineServiceDialog(
     var note by rememberSaveable { mutableStateOf("") }
     var showCamera by remember { mutableStateOf(false) }
     val busy = state.busyMachineId == machine.id
-    val duePlan = machine.servicePlans?.firstOrNull { it.due }
+    val duePlans = machine.servicePlans.orEmpty().filter { it.due }
+    var selectedPlanId by rememberSaveable(machine.id) { mutableStateOf(duePlans.firstOrNull()?.id) }
+    val selectedDuePlan = duePlans.firstOrNull { it.id == selectedPlanId } ?: duePlans.firstOrNull()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${machine.code} — ${machine.name}") },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 MachineCard(machine = machine, busy = busy, onRecordUsage = onRecordUsage)
 
                 Spacer(Modifier.height(12.dp))
@@ -347,14 +354,42 @@ private fun MachineServiceDialog(
                     )
                 } else {
                     machine.servicePlans.forEach { plan ->
-                        ServicePlanRow(plan = plan, checkedSteps = state.checkedSteps, onToggleStep = onToggleStep)
+                        val isSelected = selectedDuePlan?.id == plan.id
+                        ServicePlanRow(
+                            plan = plan,
+                            isSelected = isSelected,
+                            onSelectPlan = if (plan.due) ({ selectedPlanId = plan.id }) else null,
+                            checkedSteps = state.checkedStepsByPlan[plan.id].orEmpty(),
+                            onToggleStep = { stepIndex ->
+                                selectedPlanId = plan.id
+                                onToggleStep(plan.id, stepIndex)
+                            },
+                        )
                         Spacer(Modifier.height(6.dp))
                     }
                 }
 
-                if (duePlan != null) {
+                if (selectedDuePlan != null) {
                     Spacer(Modifier.height(4.dp))
-                    Text("اجرای سرویس سررسید:", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    if (duePlans.size > 1) {
+                        Text("انتخاب سرویس برای ثبت:", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            duePlans.forEach { plan ->
+                                FilterChip(
+                                    selected = plan.id == selectedDuePlan.id,
+                                    onClick = { selectedPlanId = plan.id },
+                                    label = { Text(plan.title, fontSize = 11.sp) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text("اجرای سرویس سررسید (${selectedDuePlan.title}):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     OutlinedTextField(
                         value = technician,
                         onValueChange = { technician = it },
@@ -398,7 +433,8 @@ private fun MachineServiceDialog(
                         text = if (busy) "…" else "ثبت انجام سرویس",
                         onClick = {
                             onSubmitService(
-                                costText.toDoubleOrNull()?.takeIf { it > 0 },
+                                selectedDuePlan.id,
+                                WorkshopLabelPrinter.parseNormalizedDouble(costText)?.takeIf { it > 0 },
                                 technician.ifBlank { null },
                                 note.ifBlank { null },
                             )
@@ -434,13 +470,24 @@ private fun MachineServiceDialog(
 @Composable
 private fun ServicePlanRow(
     plan: MachineServicePlanDto,
+    isSelected: Boolean,
+    onSelectPlan: (() -> Unit)?,
     checkedSteps: Set<Int>,
     onToggleStep: (Int) -> Unit,
 ) {
     val dueColor = if (plan.due) Color(0xFFF59E0B) else Color(0xFF10B981)
     Card(
+        modifier = if (onSelectPlan != null) {
+            Modifier.fillMaxWidth().clickable(onClick = onSelectPlan)
+        } else {
+            Modifier.fillMaxWidth()
+        },
         colors = CardDefaults.cardColors(
-            containerColor = if (plan.due) Color(0xFFF59E0B).copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
+            containerColor = when {
+                isSelected -> Color(0xFFF59E0B).copy(alpha = 0.16f)
+                plan.due -> Color(0xFFF59E0B).copy(alpha = 0.08f)
+                else -> MaterialTheme.colorScheme.surface
+            },
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
@@ -458,7 +505,12 @@ private fun ServicePlanRow(
                             .background(dueColor.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        Text("سررسید", fontSize = 9.sp, color = Color(0xFFB45309), fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isSelected) "انتخاب‌شده" else "سررسید",
+                            fontSize = 9.sp,
+                            color = Color(0xFFB45309),
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }

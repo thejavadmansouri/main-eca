@@ -5,7 +5,9 @@
   "identifier": "com.warehouseos.seller",
 
   "build": {
-    "devUrl": "http://localhost:3001",
+    "beforeDevCommand": "node frontend.mjs dev",
+    "beforeBuildCommand": "node frontend.mjs build",
+    "devUrl": "http://localhost:5183",
     "frontendDist": "../dist"
   },
 

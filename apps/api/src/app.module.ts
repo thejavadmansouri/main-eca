@@ -62,6 +62,7 @@ import { HrModule } from './hr/hr.module';
 import { RepairsModule } from './repairs/repairs.module';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { WoodIndustryModule } from './wood-industry/wood-industry.module';
+import { InboundReceiptsModule } from './inbound-receipts/inbound-receipts.module';
 import { TreasuryModule } from './treasury/treasury.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { DriversModule } from './drivers/drivers.module';
@@ -70,6 +71,7 @@ import { CrmModule } from './crm/crm.module';
 import { ClientPortalModule } from './client-portal/client-portal.module';
 import { DesignLibraryModule } from './design-library/design-library.module';
 import { AppointmentsModule } from './appointments/appointments.module';
+import { OfficeAutomationModule } from './office-automation/office-automation.module';
 
 /*
  * ماژول‌هایی که **فقط روی سرور انبار** لود می‌شوند.
@@ -128,6 +130,7 @@ const WAREHOUSE_ONLY = [
   RepairsModule,
   IntegrationsModule,
   WoodIndustryModule,
+  InboundReceiptsModule,
   TreasuryModule,
   NotificationsModule,
   DriversModule,
@@ -136,6 +139,7 @@ const WAREHOUSE_ONLY = [
   ClientPortalModule,
   DesignLibraryModule,
   AppointmentsModule,
+  OfficeAutomationModule,
 ];
 
 /**
@@ -145,12 +149,13 @@ const WAREHOUSE_ONLY = [
  * **دیتابیس** می‌آید نه از جدا بودنِ کد — روی VPS جدولِ `User` فقط مدیرِ سایت
  * را دارد و رمزِ هیچ کارمندِ انباری آنجا نیست.
  */
-const SHARED = [PrismaModule, AuthModule, StorefrontModule];
+const SHARED = [PrismaModule, AuthModule, StorefrontModule, SiteAdminModule];
 
 function rolePart() {
   const role = (process.env.APP_ROLE ?? 'warehouse').trim().toLowerCase();
   // پیش‌فرض «انبار» است تا نصب‌های موجود با به‌روزرسانی چیزی از دست ندهند.
-  return role === 'site' ? [SiteAdminModule] : WAREHOUSE_ONLY;
+  // در حالت APP_ROLE=site فقط ماژول‌های مشترک و SiteAdminModule لود می‌شوند و هیچ مسیر انباری مونت نمی‌شود.
+  return role === 'site' ? [] : WAREHOUSE_ONLY;
 }
 
 @Module({
@@ -190,6 +195,10 @@ function rolePart() {
     ServeStaticModule.forRoot({
       rootPath: join(process.cwd(), 'storage', 'banners'),
       serveRoot: '/storage/banners',
+    }),
+    ServeStaticModule.forRoot({
+      rootPath: join(process.cwd(), 'storage', 'content'),
+      serveRoot: '/storage/content',
     }),
   ],
   controllers: [AppController],

@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AppointmentSource,
@@ -13,6 +14,7 @@ import {
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { EventsGateway } from '../realtime/events.gateway';
 import { AppointmentsRemindersService } from './appointments-reminders.service';
 import { effectiveRange, intervalsOverlap } from './appointments-overlap';
 import {
@@ -30,12 +32,17 @@ import {
 
 type DbClient = Prisma.TransactionClient | PrismaService;
 
-const DEFAULT_TYPES: Array<{ code: string; title: string; durationMinutes: number }> = [
-  { code: 'MEASUREMENT_VISIT', title: 'بازدید اندازه‌گیری', durationMinutes: 60 },
-  { code: 'DESIGN_CONFIRMATION', title: 'تأیید طرح', durationMinutes: 45 },
-  { code: 'SHOWROOM_MEETING', title: 'جلسه شوروم', durationMinutes: 60 },
-  { code: 'INSTALLATION', title: 'نصب', durationMinutes: 180 },
-  { code: 'SERVICE', title: 'خدمات', durationMinutes: 90 },
+const DEFAULT_TYPES: Array<{
+  code: string;
+  title: string;
+  durationMinutes: number;
+  color: string;
+}> = [
+  { code: 'MEASUREMENT_VISIT', title: 'بازدید اندازه‌گیری', durationMinutes: 60, color: '#2563eb' },
+  { code: 'DESIGN_CONFIRMATION', title: 'تأیید طرح', durationMinutes: 45, color: '#7c3aed' },
+  { code: 'SHOWROOM_MEETING', title: 'جلسه شوروم', durationMinutes: 60, color: '#0d9488' },
+  { code: 'INSTALLATION', title: 'نصب', durationMinutes: 180, color: '#d97706' },
+  { code: 'SERVICE', title: 'خدمات', durationMinutes: 90, color: '#e11d48' },
 ];
 
 /**
@@ -55,7 +62,15 @@ export class AppointmentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly reminders: AppointmentsRemindersService,
+    @Optional() private readonly events?: EventsGateway,
   ) {}
+
+  private emitChanged(appointmentId?: string | null) {
+    this.events?.broadcast({
+      type: 'appointment.changed',
+      appointmentId: appointmentId ?? null,
+    });
+  }
 
   /** کاشت انواعِ پیش‌فرض و تنظیمات — در onModuleInit. */
   async ensureDefaults() {
@@ -64,6 +79,10 @@ export class AppointmentsService {
         where: { code: t.code },
         create: t,
         update: {},
+      });
+      await this.prisma.appointmentType.updateMany({
+        where: { code: t.code, color: '#64748b' },
+        data: { color: t.color },
       });
     }
     await this.prisma.appointmentSettings.findFirst().then(async (s) => {
@@ -79,17 +98,30 @@ export class AppointmentsService {
     return this.prisma.appointmentType.findMany({ orderBy: { title: 'asc' } });
   }
 
-  createType(dto: CreateAppointmentTypeDto) {
-    return this.prisma.appointmentType.create({
-      data: {
-        code: dto.code.trim().toUpperCase(),
-        title: dto.title,
-        durationMinutes: dto.durationMinutes ?? 60,
-        bufferBeforeMinutes: dto.bufferBeforeMinutes ?? 0,
-        bufferAfterMinutes: dto.bufferAfterMinutes ?? 0,
-        color: dto.color ?? '#64748b',
-      },
-    });
+  async createType(dto: CreateAppointmentTypeDto) {
+    const title = dto.title.trim();
+    const code = (dto.code?.trim() || title).toUpperCase().replace(/\s+/g, '_');
+    try {
+      return await this.prisma.appointmentType.create({
+        data: {
+          code,
+          title,
+          durationMinutes: dto.durationMinutes ?? 60,
+          bufferBeforeMinutes: dto.bufferBeforeMinutes ?? 0,
+          bufferAfterMinutes: dto.bufferAfterMinutes ?? 0,
+          color: dto.color ?? '#64748b',
+          isActive: dto.isActive ?? true,
+        },
+      });
+    } catch (e) {
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === 'P2002'
+      ) {
+        throw new ConflictException('این نوع قرار قبلاً ثبت شده است.');
+      }
+      throw e;
+    }
   }
 
   async updateType(id: string, dto: UpdateAppointmentTypeDto) {
@@ -166,6 +198,8 @@ export class AppointmentsService {
         workingDays: dto.workingDays,
         holidays: dto.holidays,
         bookingLeadMinutes: dto.bookingLeadMinutes,
+        voiceAudioStorageEnabled: dto.voiceAudioStorageEnabled,
+        voiceAudioRetentionDays: dto.voiceAudioRetentionDays,
       },
     });
   }
@@ -275,19 +309,45 @@ export class AppointmentsService {
       where.AND = restrictions;
     }
 
-    return this.prisma.appointment.findMany({
+    const rows = await this.prisma.appointment.findMany({
       where,
       orderBy: { startTime: 'asc' },
       include: {
         type: true,
         customer: { select: { id: true, firstName: true, lastName: true } },
-        crmLead: { select: { id: true, title: true, stage: true } },
+        crmLead: {
+          select: {
+            id: true,
+            title: true,
+            stage: true,
+            contactName: true,
+            contactPhone: true,
+            nextFollowUp: true,
+          },
+        },
         productionOrder: { select: { id: true, code: true, projectTitle: true } },
         responsibleUser: { select: { id: true, fullName: true } },
         guests: true,
         participants: { include: { user: { select: { fullName: true } } } },
         resourceAssignments: { include: { resource: true } },
       },
+    });
+
+    // جلوگیری از نشت یادداشت خصوصی و صوت جلسات همکاران در تقویم مشترک (فاز ۹)
+    if (this.isUnrestricted(user)) {
+      return rows;
+    }
+    const viewerId = String(user?.userId ?? user?.id ?? '').trim();
+    return rows.map((row: any) => {
+      if (row.responsibleUserId && row.responsibleUserId === viewerId) {
+        return row;
+      }
+      return {
+        ...row,
+        privateNote: null,
+        sourceTranscript: null,
+        voiceAudioPath: null,
+      };
     });
   }
 
@@ -319,9 +379,11 @@ export class AppointmentsService {
   /** کارمندِ دارای مجوزِ مشاهده فقط قرارِ خودش را می‌بیند — وگرنه ۴۰۳. */
   private assertScoped(appointment: any, user: any) {
     if (!this.scopeForUser(user)) return; // مدیر/مدیریت — بدون محدودیت
+    const userId = user?.userId ?? user?.id;
     const allowed =
-      appointment.responsibleUserId === user.id ||
-      (appointment.participants ?? []).some((p: any) => p.userId === user.id);
+      Boolean(userId) &&
+      (appointment.responsibleUserId === userId ||
+        (appointment.participants ?? []).some((p: any) => p.userId === userId));
     if (!allowed) {
       throw new ForbiddenException('دسترسی به این قرار مجاز نیست');
     }
@@ -340,6 +402,14 @@ export class AppointmentsService {
     const end = new Date(dto.endTime);
     if (end.getTime() <= start.getTime()) {
       throw new BadRequestException('پایان قرار باید بعد از شروع آن باشد');
+    }
+
+    if (
+      dto.voiceAudioPath &&
+      (!dto.voiceAudioPath.startsWith('/storage/voice-notes/') ||
+        dto.voiceAudioPath.includes('..'))
+    ) {
+      throw new BadRequestException('مسیر فایل صوتی معتبر نیست');
     }
 
     const type = await this.prisma.appointmentType.findUnique({
@@ -387,12 +457,54 @@ export class AppointmentsService {
         });
       }
 
+      let resolvedCrmLeadId = dto.crmLeadId ?? null;
+      if (!resolvedCrmLeadId && dto.createCrmLead === true) {
+        let contactName = dto.guests?.[0]?.name?.trim() || '';
+        let contactPhone = dto.guests?.[0]?.phone?.trim() || '';
+        if ((!contactName || !contactPhone) && dto.customerId) {
+          const customer = await tx.customer.findUnique({
+            where: { id: dto.customerId },
+            include: { phones: true },
+          });
+          if (customer) {
+            if (!contactName) {
+              contactName = [customer.firstName, customer.lastName]
+                .filter(Boolean)
+                .join(' ')
+                .trim();
+            }
+            if (!contactPhone) {
+              const primaryPhone =
+                customer.phones.find((p) => p.isPrimary)?.phone ??
+                customer.phones[0]?.phone ??
+                '';
+              contactPhone = primaryPhone;
+            }
+          }
+        }
+        const createdLead = await tx.crmLead.create({
+          data: {
+            title: dto.title.trim(),
+            customerId: dto.customerId ?? null,
+            contactName: contactName || 'مشتری قرار',
+            contactPhone: contactPhone || 'نامشخص',
+            stage: type.code === 'MEASUREMENT_VISIT' ? 'MEASUREMENT' : 'LEAD',
+            probability: type.code === 'MEASUREMENT_VISIT' ? 40 : 25,
+            assignedUserId: dto.responsibleUserId ?? null,
+            nextFollowUp: start,
+            source: 'OTHER',
+            notes: dto.address ? `نشانی: ${dto.address}` : null,
+          },
+        });
+        resolvedCrmLeadId = createdLead.id;
+      }
+
       const appointment = await tx.appointment.create({
         data: {
           typeId: type.id,
           title: dto.title,
           customerId: dto.customerId ?? null,
-          crmLeadId: dto.crmLeadId ?? null,
+          crmLeadId: resolvedCrmLeadId,
           productionOrderId: dto.productionOrderId ?? null,
           responsibleUserId: dto.responsibleUserId ?? null,
           address: dto.address,
@@ -403,6 +515,13 @@ export class AppointmentsService {
           status: initialStatus,
           source,
           idempotencyKey: dto.idempotencyKey ?? null,
+          sourceTranscript: dto.sourceTranscript?.trim() || null,
+          voiceAudioPath: dto.voiceAudioPath || null,
+          voiceAudioMime: dto.voiceAudioPath ? (dto.voiceAudioMime || null) : null,
+          voiceAudioExpiresAt:
+            dto.voiceAudioPath && dto.voiceAudioExpiresAt
+              ? new Date(dto.voiceAudioExpiresAt)
+              : null,
           guests: {
             create: (dto.guests ?? []).map((g) => ({
               name: g.name,
@@ -425,11 +544,11 @@ export class AppointmentsService {
             create: {
               changeType: 'CREATED',
               note: 'ثبت قرار',
-              actorUserId: actor?.id ?? null,
+              actorUserId: actor?.userId ?? actor?.id ?? null,
             },
           },
         },
-        include: { type: true, guests: true, resourceAssignments: true },
+        include: { type: true, guests: true, resourceAssignments: true, crmLead: true },
       });
 
       await this.reminders.scheduleForAppointment(
@@ -443,11 +562,26 @@ export class AppointmentsService {
         tx,
       );
 
+      if (resolvedCrmLeadId) {
+        await this.syncCrmOnAppointmentEvent(tx, {
+          crmLeadId: resolvedCrmLeadId,
+          activityType:
+            type.code === 'MEASUREMENT_VISIT' ? 'MEASUREMENT_VISIT' : 'MEETING',
+          title: `ثبت قرار: ${dto.title.trim()}`,
+          description: `${type.title} در ${this.formatJalaliDateTime(start, appointment.timezone)}`,
+          operatorName: this.actorLabel(actor),
+          suggestedFollowUp: start,
+          syncCrmFollowUp: dto.syncCrmFollowUp,
+        });
+      }
+
       return appointment;
     });
 
     try {
-      return await created;
+      const saved = await created;
+      this.emitChanged(saved.id);
+      return saved;
     } catch (e) {
       if (this.isIdempotencyRaceLost(e, dto.idempotencyKey)) {
         const existing = await this.prisma.appointment.findUnique({
@@ -470,36 +604,323 @@ export class AppointmentsService {
   }
 
   async update(id: string, dto: UpdateAppointmentDto, actor?: any) {
-    const existing = await this.prisma.appointment.findUnique({ where: { id } });
-    if (!existing) throw new NotFoundException('قرار یافت نشد');
+    const actorUserId = actor?.userId ?? actor?.id ?? null;
 
-    const data: Prisma.AppointmentUpdateInput = {};
-    if (dto.title !== undefined) data.title = dto.title;
-    if (dto.address !== undefined) data.address = dto.address;
-    if (dto.privateNote !== undefined) data.privateNote = dto.privateNote;
-    if (dto.responsibleUserId !== undefined) {
-      data.responsibleUser = dto.responsibleUserId
-        ? { connect: { id: dto.responsibleUserId } }
-        : { disconnect: true };
-    }
-    if (dto.typeId !== undefined) data.type = { connect: { id: dto.typeId } };
-
-    const updated = await this.applyVersionedUpdate(id, dto.version, data, {
-      changeType: 'UPDATED',
-      actor,
-    });
-    if (!updated) {
-      throw new ConflictException({
-        error: 'STALE_VERSION',
-        message: 'این قرار هم‌زمان توسط کاربر دیگری تغییر کرده — بازخوانی و دوباره تلاش کنید',
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.appointment.findUnique({
+        where: { id },
+        include: { type: true, resourceAssignments: true },
       });
-    }
-    return this.getById(id);
+      if (!existing) throw new NotFoundException('قرار یافت نشد');
+
+      let nextType = existing.type;
+      if (dto.typeId !== undefined && dto.typeId !== existing.typeId) {
+        const foundType = await tx.appointmentType.findUnique({
+          where: { id: dto.typeId },
+        });
+        if (!foundType || !foundType.isActive) {
+          throw new BadRequestException('نوع قرار یافت نشد یا غیرفعال است');
+        }
+        nextType = foundType;
+      }
+
+      const nextStart =
+        dto.startTime !== undefined ? new Date(dto.startTime) : existing.startTime;
+      const nextEnd =
+        dto.endTime !== undefined ? new Date(dto.endTime) : existing.endTime;
+      if (nextEnd.getTime() <= nextStart.getTime()) {
+        throw new BadRequestException('پایان قرار باید بعد از شروع آن باشد');
+      }
+      const timeChanged =
+        nextStart.getTime() !== existing.startTime.getTime() ||
+        nextEnd.getTime() !== existing.endTime.getTime();
+
+      const existingResourceIds = existing.resourceAssignments.map(
+        (r) => r.resourceId,
+      );
+      const nextResourceIds =
+        dto.resourceIds !== undefined
+          ? [...new Set(dto.resourceIds)]
+          : existingResourceIds;
+      if (dto.resourceIds !== undefined) {
+        await this.ensureResourcesActive(nextResourceIds, tx);
+      }
+      const resourcesChanged =
+        dto.resourceIds !== undefined &&
+        (nextResourceIds.length !== existingResourceIds.length ||
+          nextResourceIds.some((r) => !existingResourceIds.includes(r)));
+
+      const nextStatus =
+        (dto.status as AppointmentStatus | undefined) ?? existing.status;
+      const statusChanged =
+        dto.status !== undefined && nextStatus !== existing.status;
+      const cancelledNow =
+        statusChanged && nextStatus === AppointmentStatus.CANCELLED;
+      const typeChanged =
+        dto.typeId !== undefined && dto.typeId !== existing.typeId;
+
+      if (
+        nextStatus !== AppointmentStatus.CANCELLED &&
+        nextResourceIds.length > 0 &&
+        (timeChanged ||
+          resourcesChanged ||
+          typeChanged ||
+          existing.status === AppointmentStatus.CANCELLED)
+      ) {
+        await this.acquireResourceLocks(tx, nextResourceIds);
+        const conflicts = await this.findConflicts(tx, {
+          start: nextStart,
+          end: nextEnd,
+          resourceIds: nextResourceIds,
+          bufferBefore: nextType.bufferBeforeMinutes,
+          bufferAfter: nextType.bufferAfterMinutes,
+          excludeId: id,
+        });
+        if (conflicts.length) {
+          throw new ConflictException({
+            error: 'RESOURCE_CONFLICT',
+            message:
+              'منبع انتخابی در این بازه رزرو شده است — زمان جدیدی انتخاب کنید',
+            conflicts: conflicts.map((c) => ({
+              id: c.id,
+              title: c.title,
+              startTime: c.startTime,
+              endTime: c.endTime,
+            })),
+          });
+        }
+      }
+
+      const scalarData: Prisma.AppointmentUncheckedUpdateManyInput = {};
+      if (dto.typeId !== undefined) scalarData.typeId = dto.typeId;
+      if (dto.title !== undefined) scalarData.title = dto.title.trim();
+      if (dto.customerId !== undefined)
+        scalarData.customerId = dto.customerId || null;
+      if (dto.crmLeadId !== undefined)
+        scalarData.crmLeadId = dto.crmLeadId || null;
+      if (dto.productionOrderId !== undefined)
+        scalarData.productionOrderId = dto.productionOrderId || null;
+      if (dto.responsibleUserId !== undefined)
+        scalarData.responsibleUserId = dto.responsibleUserId || null;
+      if (dto.address !== undefined) scalarData.address = dto.address ?? null;
+      if (dto.privateNote !== undefined)
+        scalarData.privateNote = dto.privateNote ?? null;
+      if (dto.status !== undefined) scalarData.status = nextStatus;
+      if (dto.startTime !== undefined) scalarData.startTime = nextStart;
+      if (dto.endTime !== undefined) scalarData.endTime = nextEnd;
+      if (dto.timezone !== undefined) scalarData.timezone = dto.timezone;
+
+      const updated = await tx.appointment.updateMany({
+        where: { id, version: dto.version },
+        data: { ...scalarData, version: { increment: 1 } },
+      });
+      if (!updated.count) {
+        throw new ConflictException({
+          error: 'STALE_VERSION',
+          message:
+            'این قرار هم‌زمان توسط کاربر دیگری تغییر کرده — بازخوانی و دوباره تلاش کنید',
+        });
+      }
+
+      if (dto.resourceIds !== undefined) {
+        await tx.appointmentResourceAssignment.deleteMany({
+          where: { appointmentId: id },
+        });
+        if (nextResourceIds.length > 0) {
+          await tx.appointmentResourceAssignment.createMany({
+            data: nextResourceIds.map((resourceId) => ({
+              appointmentId: id,
+              resourceId,
+            })),
+          });
+        }
+      }
+
+      if (
+        dto.participants !== undefined ||
+        dto.participantUserIds !== undefined ||
+        dto.participantEmployeeIds !== undefined
+      ) {
+        const participantUserIds = new Set<string>();
+        const participantEmployeeIds = new Set<string>();
+        for (const u of dto.participantUserIds ?? []) participantUserIds.add(u);
+        for (const e of dto.participantEmployeeIds ?? [])
+          participantEmployeeIds.add(e);
+        for (const p of dto.participants ?? []) {
+          if (p.userId) participantUserIds.add(p.userId);
+          if (p.employeeId) participantEmployeeIds.add(p.employeeId);
+        }
+        await tx.appointmentParticipant.deleteMany({
+          where: { appointmentId: id },
+        });
+        const rows = [
+          ...[...participantUserIds].map((userId) => ({
+            appointmentId: id,
+            userId,
+          })),
+          ...[...participantEmployeeIds].map((employeeId) => ({
+            appointmentId: id,
+            employeeId,
+          })),
+        ];
+        if (rows.length > 0) {
+          await tx.appointmentParticipant.createMany({ data: rows });
+        }
+      }
+
+      if (dto.guests !== undefined) {
+        await tx.appointmentGuest.deleteMany({
+          where: { appointmentId: id },
+        });
+        if (dto.guests.length > 0) {
+          await tx.appointmentGuest.createMany({
+            data: dto.guests.map((g) => ({
+              appointmentId: id,
+              name: g.name,
+              phone: g.phone ?? null,
+              email: g.email ?? null,
+            })),
+          });
+        }
+      }
+
+      const historyEntries: Prisma.AppointmentHistoryCreateManyInput[] = [];
+      if (timeChanged) {
+        historyEntries.push({
+          appointmentId: id,
+          changeType: 'RESCHEDULED',
+          field: 'startTime',
+          oldValue: existing.startTime.toISOString(),
+          newValue: nextStart.toISOString(),
+          actorUserId,
+        });
+      }
+      if (statusChanged) {
+        historyEntries.push({
+          appointmentId: id,
+          changeType: cancelledNow ? 'CANCELLED' : 'STATUS_CHANGED',
+          field: 'status',
+          oldValue: existing.status,
+          newValue: nextStatus,
+          actorUserId,
+        });
+      }
+      if (dto.title !== undefined && dto.title.trim() !== existing.title) {
+        historyEntries.push({
+          appointmentId: id,
+          changeType: 'UPDATED',
+          field: 'title',
+          oldValue: existing.title,
+          newValue: dto.title.trim(),
+          actorUserId,
+        });
+      }
+      if (historyEntries.length === 0) {
+        historyEntries.push({
+          appointmentId: id,
+          changeType: 'UPDATED',
+          actorUserId,
+        });
+      }
+      await tx.appointmentHistory.createMany({ data: historyEntries });
+
+      const newVersion = dto.version + 1;
+      if (
+        nextStatus === AppointmentStatus.CANCELLED ||
+        nextStatus === AppointmentStatus.COMPLETED ||
+        nextStatus === AppointmentStatus.NO_SHOW
+      ) {
+        await this.reminders.cancelQueuedForAppointment(id, tx);
+      } else if (
+        timeChanged ||
+        dto.inviteChannels !== undefined ||
+        dto.reminderHoursBefore !== undefined ||
+        dto.sendConfirmation !== undefined ||
+        existing.status === AppointmentStatus.CANCELLED
+      ) {
+        await this.reminders.cancelQueuedForAppointment(id, tx);
+        await this.reminders.scheduleForAppointment(
+          id,
+          {
+            version: newVersion,
+            channels: dto.inviteChannels,
+            hoursBefore: dto.reminderHoursBefore ?? undefined,
+            sendConfirmation: dto.sendConfirmation,
+            purpose: timeChanged ? 'RESCHEDULED' : undefined,
+          },
+          tx,
+        );
+      }
+
+      const effectiveCrmLeadId =
+        dto.crmLeadId !== undefined ? dto.crmLeadId || null : existing.crmLeadId;
+      const crmLeadLinkedNow =
+        dto.crmLeadId !== undefined &&
+        effectiveCrmLeadId !== null &&
+        effectiveCrmLeadId !== existing.crmLeadId;
+
+      if (
+        effectiveCrmLeadId &&
+        (crmLeadLinkedNow || timeChanged || statusChanged || dto.syncCrmFollowUp)
+      ) {
+        await this.syncCrmOnAppointmentEvent(tx, {
+          crmLeadId: effectiveCrmLeadId,
+          activityType: cancelledNow
+            ? 'NOTE'
+            : nextType.code === 'MEASUREMENT_VISIT'
+              ? 'MEASUREMENT_VISIT'
+              : 'MEETING',
+          title: cancelledNow
+            ? `لغو قرار: ${dto.title?.trim() ?? existing.title}`
+            : timeChanged
+              ? `تغییر زمان قرار: ${dto.title?.trim() ?? existing.title}`
+              : `به‌روزرسانی قرار: ${dto.title?.trim() ?? existing.title}`,
+          description: `${nextType.title} — ${this.formatJalaliDateTime(nextStart, dto.timezone ?? existing.timezone)}`,
+          operatorName: this.actorLabel(actor),
+          suggestedFollowUp:
+            cancelledNow || nextStatus === AppointmentStatus.COMPLETED || nextStatus === AppointmentStatus.NO_SHOW
+              ? undefined
+              : nextStart,
+          syncCrmFollowUp: dto.syncCrmFollowUp,
+        });
+      }
+
+      return tx.appointment.findUnique({
+        where: { id },
+        include: {
+          type: true,
+          customer: true,
+          crmLead: true,
+          productionOrder: {
+            select: { id: true, code: true, projectTitle: true },
+          },
+          responsibleUser: { select: { id: true, fullName: true } },
+          guests: true,
+          participants: {
+            include: {
+              user: { select: { id: true, fullName: true } },
+              employee: { select: { id: true, firstName: true, lastName: true } },
+            },
+          },
+          resourceAssignments: { include: { resource: true } },
+          history: { orderBy: { createdAt: 'asc' } },
+        },
+      });
+    }).then((result) => {
+      this.emitChanged(id);
+      return result;
+    });
   }
 
   async reschedule(
     id: string,
-    dto: { startTime: string; endTime: string; version: number; notifyChannels?: string[] },
+    dto: {
+      startTime: string;
+      endTime: string;
+      version: number;
+      notifyChannels?: string[];
+      syncCrmFollowUp?: boolean;
+    },
     actor?: any,
   ) {
     const existing = await this.prisma.appointment.findUnique({
@@ -519,7 +940,7 @@ export class AppointmentsService {
 
     const resourceIds = existing.resourceAssignments.map((r) => r.resourceId);
 
-    return this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async (tx) => {
       await this.acquireResourceLocks(tx, resourceIds);
       const conflicts = await this.findConflicts(tx, {
         start,
@@ -559,7 +980,7 @@ export class AppointmentsService {
           field: 'startTime',
           oldValue: existing.startTime.toISOString(),
           newValue: start.toISOString(),
-          actorUserId: actor?.id ?? null,
+          actorUserId: actor?.userId ?? actor?.id ?? null,
         },
       });
 
@@ -572,8 +993,24 @@ export class AppointmentsService {
         tx,
       );
 
-      return this.getById(id);
+      if (existing.crmLeadId) {
+        await this.syncCrmOnAppointmentEvent(tx, {
+          crmLeadId: existing.crmLeadId,
+          activityType:
+            existing.type.code === 'MEASUREMENT_VISIT'
+              ? 'MEASUREMENT_VISIT'
+              : 'MEETING',
+          title: `تغییر زمان قرار: ${existing.title}`,
+          description: `زمان جدید: ${this.formatJalaliDateTime(start, existing.timezone)}`,
+          operatorName: this.actorLabel(actor),
+          suggestedFollowUp: start,
+          syncCrmFollowUp: dto.syncCrmFollowUp,
+        });
+      }
     });
+
+    this.emitChanged(id);
+    return this.getById(id);
   }
 
   async cancel(id: string, dto: { reason?: string; version: number }, actor?: any) {
@@ -596,44 +1033,105 @@ export class AppointmentsService {
           appointmentId: id,
           changeType: 'CANCELLED',
           note: dto.reason ?? 'لغو قرار',
-          actorUserId: actor?.id ?? null,
+          actorUserId: actor?.userId ?? actor?.id ?? null,
         },
       });
       await this.reminders.cancelQueuedForAppointment(id, tx);
+
+      if (existing.crmLeadId) {
+        await this.syncCrmOnAppointmentEvent(tx, {
+          crmLeadId: existing.crmLeadId,
+          activityType: 'NOTE',
+          title: `لغو قرار: ${existing.title}`,
+          description: dto.reason ? `دلیل لغو: ${dto.reason}` : 'قرار در تقویم لغو شد.',
+          operatorName: this.actorLabel(actor),
+        });
+      }
     });
 
     // لغو، ظرفیت منبع را آزاد می‌کند — هیچ قفلی روی منبع باقی نمی‌ماند.
+    this.emitChanged(id);
     return this.getById(id);
   }
 
   async setOutcome(
     id: string,
-    dto: { outcome?: string; noShow?: boolean; nextFollowUpAt?: string; nextFollowUpOwnerId?: string; version: number },
+    dto: {
+      outcome?: string;
+      noShow?: boolean;
+      nextFollowUpAt?: string | null;
+      nextFollowUpOwnerId?: string | null;
+      syncCrmFollowUp?: boolean;
+      version: number;
+    },
     actor?: any,
   ) {
-    const existing = await this.prisma.appointment.findUnique({ where: { id } });
+    const existing = await this.prisma.appointment.findUnique({
+      where: { id },
+      include: { type: true },
+    });
     if (!existing) throw new NotFoundException('قرار یافت نشد');
 
-    const updated = await this.applyVersionedUpdate(
-      id,
-      dto.version,
-      {
-        outcome: dto.outcome ?? null,
-        noShow: dto.noShow ?? false,
-        nextFollowUpAt: dto.nextFollowUpAt ? new Date(dto.nextFollowUpAt) : null,
-        nextFollowUpOwner: dto.nextFollowUpOwnerId
-          ? { connect: { id: dto.nextFollowUpOwnerId } }
-          : { disconnect: true },
-        status: dto.noShow ? AppointmentStatus.NO_SHOW : AppointmentStatus.COMPLETED,
-      },
-      { changeType: 'OUTCOME', actor },
-    );
-    if (!updated) {
-      throw new ConflictException({
-        error: 'STALE_VERSION',
-        message: 'این قرار هم‌زمان توسط کاربر دیگری تغییر کرده',
+    const nextFollowUp = dto.nextFollowUpAt ? new Date(dto.nextFollowUpAt) : null;
+    const nextStatus = dto.noShow
+      ? AppointmentStatus.NO_SHOW
+      : AppointmentStatus.COMPLETED;
+
+    await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.appointment.updateMany({
+        where: { id, version: dto.version },
+        data: {
+          outcome: dto.outcome ?? null,
+          noShow: dto.noShow ?? false,
+          nextFollowUpAt: nextFollowUp,
+          nextFollowUpOwnerId: dto.nextFollowUpOwnerId || null,
+          status: nextStatus,
+          version: { increment: 1 },
+        },
       });
-    }
+      if (!updated.count) {
+        throw new ConflictException({
+          error: 'STALE_VERSION',
+          message: 'این قرار هم‌زمان توسط کاربر دیگری تغییر کرده',
+        });
+      }
+
+      await tx.appointmentHistory.create({
+        data: {
+          appointmentId: id,
+          changeType: 'OUTCOME',
+          note: dto.outcome ?? (dto.noShow ? 'عدم حضور' : 'ثبت نتیجه'),
+          actorUserId: actor?.userId ?? actor?.id ?? null,
+        },
+      });
+
+      await this.reminders.cancelQueuedForAppointment(id, tx);
+
+      if (existing.crmLeadId) {
+        const descParts = [
+          dto.noShow ? 'وضعیت: عدم حضور مشتری/مهمان' : 'وضعیت: انجام‌شده',
+          dto.outcome ? `نتیجه: ${dto.outcome}` : null,
+          nextFollowUp
+            ? `پیگیری بعدی: ${this.formatJalaliDateTime(nextFollowUp, existing.timezone)}`
+            : null,
+        ].filter(Boolean);
+
+        await this.syncCrmOnAppointmentEvent(tx, {
+          crmLeadId: existing.crmLeadId,
+          activityType:
+            existing.type?.code === 'MEASUREMENT_VISIT'
+              ? 'MEASUREMENT_VISIT'
+              : 'MEETING',
+          title: `نتیجهٔ قرار: ${existing.title}`,
+          description: descParts.join(' · '),
+          operatorName: this.actorLabel(actor),
+          suggestedFollowUp: nextFollowUp ?? undefined,
+          syncCrmFollowUp: dto.syncCrmFollowUp,
+        });
+      }
+    });
+
+    this.emitChanged(id);
     return this.getById(id);
   }
 
@@ -935,19 +1433,30 @@ export class AppointmentsService {
   async publicAvailability(token: string, from: string, to: string) {
     const link = await this.validLink(token);
     if (!link.appointmentId) throw new BadRequestException('لینک رزرو نامعتبر است');
+    const fromDate = new Date(from);
+    const toDate = new Date(to);
+    if (
+      !Number.isFinite(fromDate.getTime()) ||
+      !Number.isFinite(toDate.getTime()) ||
+      fromDate.getTime() >= toDate.getTime()
+    ) {
+      return { free: [] };
+    }
+    const maxSpanMs = 31 * 86_400_000;
+    const boundedTo =
+      toDate.getTime() - fromDate.getTime() > maxSpanMs
+        ? new Date(fromDate.getTime() + maxSpanMs).toISOString()
+        : to;
+
     const context = await this.prisma.appointment.findUnique({
       where: { id: link.appointmentId },
       include: { type: true, resourceAssignments: true },
     });
     if (!context) throw new NotFoundException('قرار یافت نشد');
-    const settings = await this.getSettings();
-    if (!this.windowWithinWorkingHours(new Date(from), new Date(to), settings)) {
-      return { free: [] };
-    }
     const resourceIds = context.resourceAssignments.map((r) => r.resourceId);
     const { free } = await this.availability({
       from,
-      to,
+      to: boundedTo,
       resourceIds,
       durationMinutes: context.type.durationMinutes,
     });
@@ -1037,7 +1546,10 @@ export class AppointmentsService {
         tx,
       );
 
-      return this.publicView(appointment);
+      return { id: appointment.id, view: this.publicView(appointment) };
+    }).then((res) => {
+      this.emitChanged(res.id);
+      return res.view;
     });
   }
 
@@ -1046,10 +1558,12 @@ export class AppointmentsService {
     const link = await this.validLink(token);
     if (link.purpose !== 'CONFIRM') throw new BadRequestException('این لینک برای پاسخ نیست');
     const guest = await this.guestForLink(link);
-    return this.prisma.appointmentGuest.update({
+    const updated = await this.prisma.appointmentGuest.update({
       where: { id: guest.id },
       data: { response: response as any, respondedAt: new Date() },
     });
+    this.emitChanged(guest.appointmentId);
+    return updated;
   }
 
   /** لغو توسط مهمان — فقط همان قرار. */
@@ -1068,6 +1582,7 @@ export class AppointmentsService {
       });
       await this.reminders.cancelQueuedForAppointment(guest.appointmentId, tx);
     });
+    this.emitChanged(guest.appointmentId);
     return { cancelled: true };
   }
 
@@ -1136,7 +1651,13 @@ export class AppointmentsService {
       );
     });
 
-    return this.getById(existingId);
+    const updated = await this.prisma.appointment.findUnique({
+      where: { id: existingId },
+      include: { type: true, guests: true },
+    });
+    if (!updated) throw new NotFoundException('قرار یافت نشد');
+    this.emitChanged(existingId);
+    return this.publicView(updated, link.guestId);
   }
 
   // ───────────────────────── private helpers ─────────────────────────
@@ -1247,15 +1768,17 @@ export class AppointmentsService {
     }
     // دامنهٔ جزئیات/تاریخچه فقط خودِ کاربر است؛ فهرست، دامنهٔ تیم را جداگانه
     // در `list` اعمال می‌کند.
+    const userId = user?.userId ?? user?.id;
     return [
-      { responsibleUserId: user.id },
-      { participants: { some: { userId: user.id } } },
+      { responsibleUserId: userId },
+      { participants: { some: { userId } } },
     ];
   }
 
-  private async ensureResourcesActive(resourceIds: string[]) {
+  private async ensureResourcesActive(resourceIds: string[], tx?: DbClient) {
     if (!resourceIds.length) return;
-    const resources = await this.prisma.appointmentResource.findMany({
+    const db = tx ?? this.prisma;
+    const resources = await db.appointmentResource.findMany({
       where: { id: { in: resourceIds } },
     });
     if (resources.length !== resourceIds.length) {
@@ -1340,10 +1863,79 @@ export class AppointmentsService {
         data: {
           appointmentId: id,
           changeType: meta.changeType,
-          actorUserId: meta.actor?.id ?? null,
+          actorUserId: meta.actor?.userId ?? meta.actor?.id ?? null,
         },
       });
       return true;
     });
+  }
+
+  private actorLabel(actor?: any): string {
+    return actor?.fullName || actor?.username || 'تقویم قرارها';
+  }
+
+  private formatJalaliDateTime(date: Date, timezone = 'Asia/Tehran'): string {
+    try {
+      const d = new Intl.DateTimeFormat('fa-IR', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(date);
+      const t = new Intl.DateTimeFormat('fa-IR', {
+        timeZone: timezone,
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(date);
+      return `${d} ساعت ${t}`;
+    } catch {
+      return date.toISOString();
+    }
+  }
+
+  /**
+   * همگام‌سازی رویداد قرار با پروندهٔ CRM:
+   * - ثبت فعالیت در تایم‌لاین فرصت فروش
+   * - تاریخ پیگیری دستی فروشنده (`nextFollowUp`) فقط وقتی خالی است یا کاربر صریحاً
+   *   `syncCrmFollowUp: true` داده باشد به‌روزرسانی می‌شود.
+   */
+  private async syncCrmOnAppointmentEvent(
+    tx: DbClient,
+    input: {
+      crmLeadId: string;
+      activityType: string;
+      title: string;
+      description?: string;
+      operatorName: string;
+      suggestedFollowUp?: Date;
+      syncCrmFollowUp?: boolean;
+    },
+  ) {
+    if (!tx.crmLead || !tx.crmLeadActivity) return;
+    const lead = await tx.crmLead.findUnique({
+      where: { id: input.crmLeadId },
+      select: { id: true, nextFollowUp: true },
+    });
+    if (!lead) return;
+
+    await tx.crmLeadActivity.create({
+      data: {
+        leadId: lead.id,
+        activityType: input.activityType,
+        title: input.title,
+        description: input.description ?? null,
+        operatorName: input.operatorName,
+      },
+    });
+
+    if (
+      input.suggestedFollowUp &&
+      (lead.nextFollowUp === null || input.syncCrmFollowUp === true)
+    ) {
+      await tx.crmLead.update({
+        where: { id: lead.id },
+        data: { nextFollowUp: input.suggestedFollowUp },
+      });
+    }
   }
 }

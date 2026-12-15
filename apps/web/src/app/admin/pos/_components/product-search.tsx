@@ -157,8 +157,20 @@ function ResultRow({
           )}
           <span className="truncate font-medium">{r.name}</span>
         </span>
-        <span className="mt-0.5 block text-xs text-muted-foreground">
-          کد {toFa(r.sku ?? "—")}
+        <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <span>کد {toFa(r.sku ?? "—")}</span>
+          {(r as any).material && (
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-foreground/80">{(r as any).material}</span>
+          )}
+          {(r as any).color && (
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-foreground/80">{(r as any).color}</span>
+          )}
+          {(r as any).dimensions && (
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono" dir="ltr">{(r as any).dimensions}</span>
+          )}
+          {(r as any).thicknessMm != null && (
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums">{toFa((r as any).thicknessMm)} میل</span>
+          )}
         </span>
 
         {/* چهارگانه‌ی قیمت — همه در یک ردیف و هم‌تراز، هر کدام با رنگِ خودش.

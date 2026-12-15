@@ -1,21 +1,75 @@
 "use client";
 
 import * as React from "react";
-import { CheckCircle2, QrCode, RefreshCw, Scissors } from "lucide-react";
+import { CheckCircle2, Printer, RefreshCw, Scissors, Send } from "lucide-react";
+import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { printWorkshopLabelDirect } from "@/lib/api";
+import type { PieceLabelData } from "@/lib/piece-label";
+import { PieceLabel50 } from "@/components/wood/labels/PieceLabel50";
+import { PieceLabelSheet } from "@/components/wood/labels/PieceLabelSheet";
+import { print50x50LabelsElement } from "@/components/wood/labels/print-50x50";
 import type { LabelData } from "./print-label-5x5";
 import { toFa } from "@/lib/format";
+
+export interface LabelPrintTarget {
+  partId?: string;
+  cuttingItemId?: string;
+  pieceIndex?: number;
+  orderId?: string;
+}
 
 export interface Label5x5ModalProps {
   open: boolean;
   onClose?: () => void;
   onOpenChange?: (open: boolean) => void;
-  labelData: LabelData | null;
+  labelData: LabelData | PieceLabelData | null;
+  labels?: Array<LabelData | PieceLabelData>;
+  printTargets?: LabelPrintTarget[];
+  orderId?: string;
   /** ثبت صدور برچسب در سرور؛ خطا یعنی مودال باز می‌ماند تا تلاش دوباره ممکن باشد. */
   onConfirm?: () => unknown | Promise<unknown>;
   confirmBusy?: boolean;
+}
+
+function isPieceLabelData(entry: LabelData | PieceLabelData): entry is PieceLabelData {
+  return "pieceCode" in entry;
+}
+
+function toPieceLabelData(entry: LabelData | PieceLabelData): PieceLabelData {
+  if (isPieceLabelData(entry)) return entry;
+  if (entry.pieceLabel) return entry.pieceLabel;
+  return {
+    pieceCode: entry.barcode,
+    pieceIndex: entry.pieceIndex,
+    pieceSeq: entry.pieceIndex,
+    orderTotal: entry.totalPieces,
+    partName: entry.partName,
+    material: entry.material,
+    lengthMm: entry.lengthMm,
+    widthMm: entry.widthMm,
+    thicknessMm: entry.thicknessMm,
+    grain: "NONE",
+    edges: { L1: null, L2: null, W1: null, W2: null },
+    routeSteps: [],
+    nextStationCode: "",
+    nextStationBadge: entry.nextStationBadge,
+    nextStationTitle: entry.nextStationTitle,
+    isCnc: false,
+    customerName: "",
+    projectTitle: entry.orderName,
+    orderCode: entry.orderName,
+    designSnapshot: null,
+  };
+}
+
+function nextPrintRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 export function Label5x5Modal({
@@ -23,15 +77,108 @@ export function Label5x5Modal({
   onClose,
   onOpenChange,
   labelData,
+  labels,
+  printTargets,
+  orderId,
   onConfirm,
   confirmBusy,
 }: Label5x5ModalProps) {
-  if (!labelData) return null;
+  const sheetRef = React.useRef<HTMLDivElement>(null);
+  const [directPrintBusy, setDirectPrintBusy] = React.useState(false);
+
+  const resolvedLabels = React.useMemo(() => {
+    if (Array.isArray(labels) && labels.length > 0) {
+      return labels.map(toPieceLabelData);
+    }
+    return labelData ? [toPieceLabelData(labelData)] : [];
+  }, [labels, labelData]);
+
+  const resolvedPrintTargets = React.useMemo(() => {
+    const rawEntries =
+      Array.isArray(labels) && labels.length > 0
+        ? labels
+        : labelData
+          ? [labelData]
+          : [];
+    return resolvedLabels.map((resolved, idx) => {
+      const rawEntry = rawEntries[idx];
+      const explicit = printTargets?.[idx];
+      const rawObj = rawEntry as unknown as Record<string, unknown> | undefined;
+      const cuttingItemId =
+        explicit?.cuttingItemId ||
+        explicit?.partId ||
+        (rawEntry && !isPieceLabelData(rawEntry) ? rawEntry.partId : undefined) ||
+        (typeof rawObj?.cuttingItemId === "string" ? rawObj.cuttingItemId : undefined) ||
+        (typeof rawObj?.partId === "string" ? rawObj.partId : undefined) ||
+        "";
+      const pieceIndex =
+        explicit?.pieceIndex ??
+        (rawEntry && !isPieceLabelData(rawEntry) ? rawEntry.pieceIndex : undefined) ??
+        resolved.pieceIndex ??
+        1;
+      const resolvedOrderId =
+        explicit?.orderId ||
+        orderId ||
+        (typeof rawObj?.orderId === "string" ? rawObj.orderId : undefined);
+      return {
+        cuttingItemId,
+        pieceIndex: Number(pieceIndex) || 1,
+        orderId: resolvedOrderId,
+      };
+    });
+  }, [labels, labelData, printTargets, orderId, resolvedLabels]);
+
+  if (resolvedLabels.length === 0) return null;
+
+  const isBatch = resolvedLabels.length > 1;
+  const primary = resolvedLabels[0];
+  const singleMeta = labelData && !isPieceLabelData(labelData) ? labelData : null;
 
   const handleOpenChange = (v: boolean) => {
     onOpenChange?.(v);
     if (!v) {
       onClose?.();
+    }
+  };
+
+  const handleBrowserPrint = () => {
+    void print50x50LabelsElement(
+      sheetRef.current,
+      isBatch ? `برچسب-ورق-${resolvedLabels.length}` : `لیبل-${primary.pieceCode}`,
+    );
+  };
+
+  const handleDirectPrinterSend = async () => {
+    if (directPrintBusy) return;
+    const validTargets = resolvedPrintTargets.filter((t) => Boolean(t.cuttingItemId));
+    if (validTargets.length === 0) {
+      toast.error("شناسه قطعه برای ارسال به لیبل‌پرینتر مشخص نیست.");
+      return;
+    }
+    setDirectPrintBusy(true);
+    try {
+      for (const target of validTargets) {
+        await printWorkshopLabelDirect({
+          kind: "PART_PIECE",
+          partId: target.cuttingItemId,
+          cuttingItemId: target.cuttingItemId,
+          pieceIndex: target.pieceIndex,
+          ...(target.orderId ? { orderId: target.orderId } : {}),
+          qrOnly: true,
+          requestId: nextPrintRequestId(),
+        });
+      }
+      toast.success(
+        validTargets.length > 1
+          ? `${toFa(validTargets.length)} لیبل به لیبل‌پرینتر ارسال شد.`
+          : "لیبل به لیبل‌پرینتر ارسال شد.",
+      );
+    } catch (err: any) {
+      toast.error(
+        err?.message || "ارسال به لیبل‌پرینتر ناموفق بود. تنظیمات چاپگر را بررسی کنید.",
+      );
+    } finally {
+      setDirectPrintBusy(false);
     }
   };
 
@@ -47,93 +194,82 @@ export function Label5x5Modal({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-md bg-card border-border/80 p-6 text-foreground" dir="rtl">
-        <DialogHeader className="space-y-1">
-          <div className="flex items-center justify-between">
+      <DialogContent
+        className={isBatch ? "max-w-3xl max-h-[90vh] flex flex-col bg-card border-border/80 p-6 text-foreground" : "max-w-md bg-card border-border/80 p-6 text-foreground"}
+        dir="rtl"
+      >
+        <DialogHeader className="space-y-1 shrink-0">
+          <div className="flex items-center justify-between gap-2">
             <DialogTitle className="text-base font-bold flex items-center gap-2">
               <Scissors className="size-4 text-emerald-500" />
-              <span>ثبت موفقیت‌آمیز برش قطعه</span>
+              <span>{isBatch ? `پیش‌نمایش برچسب‌های ورق (${toFa(resolvedLabels.length)} قطعه)` : "ثبت موفقیت‌آمیز برش قطعه"}</span>
             </DialogTitle>
-            <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-500 font-bold text-[11px]">
-              پیش‌نمایش لیبل — دمو
+            <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-emerald-600 font-bold text-[11px]">
+              برچسب حرارتی ۵۰×۵۰
             </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
-            لیبل حرارتی ۵۰×۵۰ میلی‌متری آماده الصاق روی قطعه فیزیکی
+            {isBatch
+              ? "هر برچسب در صفحهٔ ۵۰×۵۰ میلی‌متری مجزا برای چاپ آماده است."
+              : "لیبل حرارتی ۵۰×۵۰ میلی‌متری آماده الصاق روی قطعه فیزیکی"}
           </p>
         </DialogHeader>
 
-        {/* پیش‌نمایش برچسب ۵×۵ سانتیمتر (ابعاد واقعی در کادر سفید با خط برش) */}
-        <div className="flex justify-center my-4">
-          <div
-            className="w-[200px] h-[200px] bg-white text-black p-2.5 rounded-lg border-2 border-black/80 shadow-2xl flex flex-col justify-between select-none relative font-sans text-right"
-            style={{ direction: "rtl" }}
-          >
-            {/* هدر لیبل */}
-            <div className="flex items-center justify-between border-b-2 border-black pb-1">
-              <span className="text-[10px] font-black truncate max-w-[110px]" title={labelData.orderName}>
-                {labelData.orderName}
-              </span>
-              <span className="bg-black text-white px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight">
-                {labelData.nextStationBadge}
-              </span>
-            </div>
-
-            {/* بدنه و QR */}
-            <div className="flex items-center justify-between gap-1 my-1">
-              <div className="space-y-0.5 text-[9px] leading-tight flex-1">
-                <div className="font-extrabold text-[11px] text-black truncate">
-                  {labelData.partName}
-                </div>
-                <div className="font-mono font-bold text-[10px] text-gray-800 dir-ltr text-right">
-                  {labelData.lengthMm} × {labelData.widthMm} <span className="text-[8px]">mm</span>
-                </div>
-                <div className="text-[8px] text-gray-700 truncate">
-                  {labelData.material}
-                </div>
-                <div className="text-[8px] font-bold text-gray-900">
-                  {labelData.pvcEdgesText}
-                </div>
+        {/* پیش‌نمایش برچسب‌های ۵۰×۵۰ میلی‌متری */}
+        <div className={isBatch ? "my-3 overflow-y-auto flex-1 min-h-0 rounded-xl border border-border/60 bg-muted/20 p-3" : "flex justify-center my-4"}>
+          {isBatch ? (
+            <PieceLabelSheet ref={sheetRef} labels={resolvedLabels} />
+          ) : (
+            <div ref={sheetRef} className="piece-label-50-sheet">
+              <div className="piece-label-50-page shadow-2xl">
+                <PieceLabel50 data={primary} />
               </div>
-
-              {labelData.qrDataUrl ? (
-                <img
-                  src={labelData.qrDataUrl}
-                  alt="QR"
-                  className="w-[58px] h-[58px] border border-black/20 p-0.5 bg-white shrink-0"
-                />
-              ) : (
-                <div className="w-[58px] h-[58px] bg-gray-100 flex items-center justify-center border border-black/30 shrink-0">
-                  <QrCode className="size-6 text-gray-400" />
-                </div>
-              )}
             </div>
-
-            {/* فوتر لیبل با بارکد و شناسه قطعه */}
-            <div className="border-t border-black/60 pt-1 flex items-center justify-between text-[8px] font-mono text-gray-800">
-              <span className="font-bold text-[9px] truncate max-w-[120px]">{labelData.barcode}</span>
-              <span className="bg-gray-200 px-1 py-0.2 rounded font-sans text-[8px] font-bold">
-                {labelData.pieceIndex} از {labelData.totalPieces}
-              </span>
-            </div>
-          </div>
+          )}
         </div>
 
-        <div className="bg-muted/50 rounded-xl p-3 text-xs space-y-1.5 text-muted-foreground border border-border/50">
+        <div className="bg-muted/50 rounded-xl p-3 text-xs space-y-1.5 text-muted-foreground border border-border/50 shrink-0">
           <div className="flex justify-between items-center text-foreground font-medium">
             <span>ایستگاه بعدی در مسیر تولید:</span>
-            <span className="font-bold text-primary">{labelData.nextStationTitle}</span>
+            <span className="font-bold text-primary">
+              {singleMeta?.nextStationTitle || primary.nextStationTitle || primary.nextStationCode || "—"}
+            </span>
           </div>
           <div className="flex justify-between items-center text-[11px]">
-            <span>شناسه رهگیری پایدار:</span>
-            <span className="font-mono text-foreground font-semibold">{labelData.barcode}</span>
+            <span>{isBatch ? "تعداد لیبل‌های این دسته:" : "شناسه رهگیری پایدار:"}</span>
+            <span className="font-mono text-foreground font-semibold" dir="ltr">
+              {isBatch ? `${resolvedLabels.length} pcs` : primary.pieceCode}
+            </span>
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 mt-2">
+        <div className="flex flex-wrap justify-end gap-2 mt-2 shrink-0">
           <Button
             type="button"
-            disabled={confirmBusy}
+            variant="outline"
+            onClick={handleBrowserPrint}
+            className="font-bold gap-1.5"
+          >
+            <Printer className="size-4" />
+            چاپ
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={directPrintBusy || confirmBusy}
+            onClick={() => void handleDirectPrinterSend()}
+            className="font-bold gap-1.5"
+          >
+            {directPrintBusy ? (
+              <RefreshCw className="size-4 animate-spin" />
+            ) : (
+              <Send className="size-4" />
+            )}
+            ارسال به لیبل‌پرینتر
+          </Button>
+          <Button
+            type="button"
+            disabled={confirmBusy || directPrintBusy}
             onClick={confirm}
             className="w-full sm:w-auto font-bold bg-primary text-primary-foreground"
           >

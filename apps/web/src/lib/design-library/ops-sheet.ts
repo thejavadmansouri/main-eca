@@ -207,7 +207,7 @@ export function buildOperationsSheetHtml(
 <meta charset="utf-8" />
 <title>برگهٔ عملیات — ${esc(build.nameFa)} v${esc(build.templateVersion)}</title>
 <style>
-  body{font-family:Tahoma,Arial,sans-serif;background:#fff;color:#111;margin:24px;line-height:1.7}
+  body{font-family:'Vazirmatn Variable','Vazirmatn',Tahoma,Arial,sans-serif;background:#fff;color:#111;margin:24px;line-height:1.7}
   h1{font-size:20px;margin:0 0 4px} h2{font-size:15px;margin:18px 0 6px;border-bottom:2px solid #111;padding-bottom:4px}
   .meta{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:#333;margin:8px 0 14px}
   .badge{display:inline-block;border:1px solid #111;border-radius:6px;padding:2px 7px;font-size:11px}
@@ -305,7 +305,7 @@ export function buildPartLabelHtml(
 <meta charset="utf-8" />
 <title>لیبل قطعه — ${esc(opts.partBarcode)}</title>
 <style>
-  body{font-family:Tahoma,Arial,sans-serif;margin:8px;color:#111}
+  body{font-family:'Vazirmatn Variable','Vazirmatn',Tahoma,Arial,sans-serif;margin:8px;color:#111}
   .label{border:2px solid #111;border-radius:8px;padding:10px;max-width:360px;font-size:12px;line-height:1.6}
   .hdr{display:flex;justify-content:space-between;border-bottom:1px solid #111;padding-bottom:4px;margin-bottom:6px;font-weight:bold}
   .row{display:flex;justify-content:space-between;gap:8px}

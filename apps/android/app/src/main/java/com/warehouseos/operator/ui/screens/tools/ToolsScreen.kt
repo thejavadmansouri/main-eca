@@ -63,6 +63,7 @@ import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
 import android.Manifest
+import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
 import com.warehouseos.operator.data.remote.dto.WorkshopToolDto
 import com.warehouseos.operator.ui.components.ErrorState
 import com.warehouseos.operator.ui.components.LoadingState
@@ -435,11 +436,12 @@ private fun ScannedToolDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
+                    val parsedAmount = WorkshopLabelPrinter.parseNormalizedDouble(amountText) ?: 0.0
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PrimaryButton(
                             text = "ثبت کارکرد",
-                            onClick = { onRecordUsage(amountText.replace(',', '.').toDoubleOrNull() ?: 0.0) },
-                            enabled = !busy && (amountText.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0.0,
+                            onClick = { onRecordUsage(parsedAmount) },
+                            enabled = !busy && parsedAmount > 0.0,
                             modifier = Modifier.weight(1f),
                         )
                         SecondaryButton(

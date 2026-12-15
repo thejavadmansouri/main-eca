@@ -1,29 +1,85 @@
 package com.warehouseos.operator.ui.screens.workshop
 
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.warehouseos.operator.data.photo.PhotoStore
+import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
 import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.dto.CollaboratorShareItem
+import com.warehouseos.operator.data.remote.dto.ConsumeOffcutRequestDto
+import com.warehouseos.operator.data.remote.dto.CreateOffcutRequestDto
+import com.warehouseos.operator.data.remote.dto.OffcutItemDto
+import com.warehouseos.operator.data.remote.dto.OrderOffcutSuggestionsResponseDto
+import com.warehouseos.operator.data.remote.dto.StationBatchRejectedPieceDto
 import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
+import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
 import com.warehouseos.operator.data.remote.dto.StationPartDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
 import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import com.warehouseos.operator.data.repository.AuthRepository
+import com.warehouseos.operator.data.repository.ChatRepository
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
+import com.warehouseos.operator.ui.components.faNum
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+
+data class PieceTargetRef(
+    val partId: String,
+    val partName: String,
+    val pieceIndex: Int,
+    val barcode: String,
+    val lengthMm: Double,
+    val widthMm: Double,
+) {
+    val key: String get() = "$partId:$pieceIndex"
+}
+
+enum class StationViewTab {
+    QUEUE,
+    HISTORY,
+}
+
+enum class QcDefectAction {
+    /** برگشت قطعه معیوب به مرحله قبلی */
+    RETURN_TO_PREVIOUS_STAGE,
+    /** ارجاع قطعه معیوب به مدیر (مرکز کنترل) */
+    ESCALATE_TO_MANAGER,
+}
+
+data class QcGateDialogState(
+    val order: StationOrderDto,
+    val availablePieces: List<PieceTargetRef>,
+    /** اگر کاربر روی تحویل یک قطعه خاص کلیک کرده باشد فقط همان قطعه هدف است؛ اگر روی دکمه کلی سفارش کلیک کرده باشد همه قطعات آماده هدف‌اند. */
+    val targetApprovePieces: List<PieceTargetRef>,
+    /** گام ۱: پرسش «آیا تمام قطعات مورد تایید هستند؟» | گام ۲: فرم انتخاب قطعه مشکل‌دار + عکس + دلیل + برگشت/ارجاع به مدیر */
+    val step: Int = 1,
+    val selectedDefectiveKey: String = "",
+    val defectReason: String = "SAW_CHIP",
+    val defectNotes: String = "",
+    val action: QcDefectAction = QcDefectAction.RETURN_TO_PREVIOUS_STAGE,
+    val alsoApproveHealthyPieces: Boolean = false,
+    val localPhotoFile: File? = null,
+    val isCapturingCamera: Boolean = false,
+    val isSubmitting: Boolean = false,
+)
 
 data class WorkshopStationUiState(
     val isLoading: Boolean = true,
     val workstations: List<WorkstationDto> = emptyList(),
-    val selectedStationCode: String = "PAINT",
+    val selectedStationCode: String = "SAW",
     val stationInfo: WorkstationDto? = null,
     val orders: List<StationOrderDto> = emptyList(),
     val operators: List<WorkshopOperatorDto> = emptyList(),
@@ -32,6 +88,41 @@ data class WorkshopStationUiState(
     val currentUserRole: String = "STAFF",
     val busyKey: String? = null,
     val isScanning: Boolean = false,
+    /** وضعیت قطعات علامت‌خورده روی نقشه اسمارت‌کات به تفکیک `orderId -> Set<pieceKey>` (فقط تغییر رنگ، بدون حذف از روی ورق!) */
+    val cutPiecesByOrder: Map<String, Set<String>> = emptyMap(),
+    /** قطعات انتخاب‌شده برای چاپ انتخابی لیبل به تفکیک `orderId -> Set<pieceKey>` */
+    val selectedLabelsByOrder: Map<String, Set<String>> = emptyMap(),
+    /** قطعاتی که لیبل آنها در همین نشست با موفقیت چاپ شده است (`orderId -> Set<pieceKey>`) */
+    val printedLabelsByOrder: Map<String, Set<String>> = emptyMap(),
+    val autoPrintOnCut: Boolean = false,
+    val isPrintingLabels: Boolean = false,
+    val printProgressText: String? = null,
+    /** موجودی پرتی‌های آزاد در انبار پرتی (`status = AVAILABLE`) برای نمایش گرافیکی در ایستگاه برش */
+    val availableOffcuts: List<OffcutItemDto> = emptyList(),
+    /** شناسه‌های پرتی در حال ثبت مصرف از انبار پرتی */
+    val consumingOffcutIds: Set<String> = emptySet(),
+    /** تکه‌های اضافه ثبت‌شده در انبار پرتی از روی نقشه برش (`offcutKey -> OffcutItemDto`) */
+    val savedOutgoingOffcuts: Map<String, OffcutItemDto> = emptyMap(),
+    /** کلیدهای پرتی خروجی در حال ثبت و چاپ لیبل */
+    val savingOffcutKeys: Set<String> = emptySet(),
+    /** شناسه‌های پرتی که لیبل ۵۰×۵۰ آنها چاپ شده است */
+    val printedOffcutIds: Set<String> = emptySet(),
+    /** سفارش‌هایی که اپراتور بازچینی گرافیکی مستقیم روی پرتی‌های انبار را برایشان فعال کرده است */
+    val recomputeWithOffcutsOrders: Set<String> = emptySet(),
+    /** پیشنهادهای پرتی منطبق با هر سفارش در ایستگاه برش (SAW) */
+    val offcutSuggestionsByOrder: Map<String, OrderOffcutSuggestionsResponseDto> = emptyMap(),
+    /** قطعه فعال انتخاب‌شده برای نمایش گرافیکی در ایستگاه‌های EDGE و CNC */
+    val activeVisualPartByOrder: Map<String, String> = emptyMap(),
+    /** شیت بررسی و تحویل‌گیری سفارش ورودی از ایستگاه قبل (تأیید کامل یا انتخاب چندتایی قطعات معیوب) */
+    val incomingReview: IncomingReviewSheetState? = null,
+    val qcGate: QcGateDialogState? = null,
+    /** تب فعال ایستگاه: صف کار فعال یا تاریخچهٔ سفارش‌ها و قطعات عبورکرده */
+    val activeTab: StationViewTab = StationViewTab.QUEUE,
+    val stationHistory: StationHistoryResponseDto? = null,
+    val isHistoryLoading: Boolean = false,
+    val historyError: String? = null,
+    val historySearch: String = "",
+    val historyStatusFilter: String = "ALL",
     val error: String? = null,
     val successMessage: String? = null,
 ) {
@@ -50,11 +141,14 @@ data class WorkshopStationUiState(
 @HiltViewModel
 class WorkshopStationViewModel @Inject constructor(
     private val repository: WorkshopCollaborationRepository,
+    private val chatRepository: ChatRepository,
     authRepository: AuthRepository,
-    private val labelPrinter: com.warehouseos.operator.data.printer.WorkshopLabelPrinter,
+    private val labelPrinter: WorkshopLabelPrinter,
+    private val photoStore: PhotoStore,
 ) : ViewModel() {
 
     private val currentUser = authRepository.cachedUser()
+    private var historyLoadJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         WorkshopStationUiState(
@@ -83,7 +177,7 @@ class WorkshopStationViewModel @Inject constructor(
                         !it.assignedUserId.isNullOrBlank() && it.assignedUserId == _uiState.value.currentUserId
                     }
                     val initialCode = myAssigned?.code
-                        ?: activeStations.firstOrNull { it.code == "PAINT" }?.code
+                        ?: activeStations.firstOrNull { WorkshopCollaborationRepository.normalizeCode(it.code) == "SAW" }?.code
                         ?: activeStations.first().code
 
                     _uiState.update {
@@ -110,12 +204,87 @@ class WorkshopStationViewModel @Inject constructor(
 
     fun selectStation(stationCode: String) {
         if (_uiState.value.selectedStationCode == stationCode && !_uiState.value.isLoading) return
-        _uiState.update { it.copy(selectedStationCode = stationCode) }
-        viewModelScope.launch { loadQueue(stationCode) }
+        historyLoadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedStationCode = stationCode,
+                stationHistory = null,
+                historyError = null,
+            )
+        }
+        viewModelScope.launch {
+            loadQueue(stationCode)
+            if (_uiState.value.activeTab == StationViewTab.HISTORY) {
+                triggerHistoryLoad(stationCode)
+            }
+        }
+    }
+
+    fun selectStationTab(tab: StationViewTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+        if (tab == StationViewTab.HISTORY) {
+            val code = _uiState.value.selectedStationCode
+            if (_uiState.value.stationHistory == null || _uiState.value.stationHistory?.stationCode != WorkshopCollaborationRepository.normalizeCode(code)) {
+                triggerHistoryLoad(code)
+            }
+        }
+    }
+
+    fun updateHistorySearch(query: String) {
+        _uiState.update { it.copy(historySearch = query) }
+        triggerHistoryLoad(_uiState.value.selectedStationCode, debounceMs = 250L)
+    }
+
+    fun selectHistoryStatusFilter(status: String) {
+        _uiState.update { it.copy(historyStatusFilter = status) }
+        triggerHistoryLoad(_uiState.value.selectedStationCode)
     }
 
     fun refresh() {
-        viewModelScope.launch { loadQueue(_uiState.value.selectedStationCode) }
+        val code = _uiState.value.selectedStationCode
+        viewModelScope.launch {
+            loadQueue(code)
+            if (_uiState.value.activeTab == StationViewTab.HISTORY) {
+                triggerHistoryLoad(code)
+            }
+        }
+    }
+
+    private fun triggerHistoryLoad(stationCode: String, debounceMs: Long = 0L) {
+        historyLoadJob?.cancel()
+        historyLoadJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            loadHistory(stationCode)
+        }
+    }
+
+    private suspend fun loadHistory(stationCode: String) {
+        val current = _uiState.value
+        _uiState.update { it.copy(isHistoryLoading = true, historyError = null) }
+        when (
+            val res = repository.stationHistory(
+                stationCode = stationCode,
+                q = current.historySearch,
+                status = current.historyStatusFilter,
+            )
+        ) {
+            is ApiResult.Success -> _uiState.update {
+                it.copy(
+                    isHistoryLoading = false,
+                    stationHistory = res.data,
+                    historyError = null,
+                )
+            }
+            is ApiResult.NetworkError -> _uiState.update {
+                it.copy(isHistoryLoading = false, historyError = "ارتباط با شبکه کارگاه قطع است")
+            }
+            ApiResult.Unauthorized -> _uiState.update {
+                it.copy(isHistoryLoading = false, historyError = "نشست کاربری منقضی شده است")
+            }
+            is ApiResult.ServerError -> _uiState.update {
+                it.copy(isHistoryLoading = false, historyError = res.message)
+            }
+        }
     }
 
     private suspend fun loadQueue(stationCode: String) {
@@ -133,6 +302,10 @@ class WorkshopStationViewModel @Inject constructor(
                         orders = q.data.orders,
                         error = null,
                     )
+                }
+                if (WorkshopCollaborationRepository.normalizeCode(stationCode) == "SAW") {
+                    loadAvailableOffcuts()
+                    loadOffcutSuggestionsForOrders(q.data.orders)
                 }
             }
             is ApiResult.NetworkError -> _uiState.update {
@@ -152,7 +325,756 @@ class WorkshopStationViewModel @Inject constructor(
 
     fun clearMessages() = _uiState.update { it.copy(error = null, successMessage = null) }
 
-    /** اسکن بارکد سفارش یا قطعه → پیوستن فوری کاربر به عنوان همکار در ایستگاه فعلی */
+    fun selectVisualPart(orderId: String, partId: String) {
+        _uiState.update { state ->
+            state.copy(activeVisualPartByOrder = state.activeVisualPartByOrder + (orderId to partId))
+        }
+    }
+
+    private fun loadAvailableOffcuts() {
+        viewModelScope.launch {
+            when (val res = repository.availableOffcuts()) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(availableOffcuts = res.data) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun loadOffcutSuggestionsForOrders(orders: List<StationOrderDto>) {
+        if (orders.isEmpty()) return
+        orders.forEach { order ->
+            viewModelScope.launch {
+                val res = repository.orderOffcutSuggestions(order.id)
+                if (res is ApiResult.Success && res.data.suggestions.isNotEmpty()) {
+                    _uiState.update { cur ->
+                        cur.copy(offcutSuggestionsByOrder = cur.offcutSuggestionsByOrder + (order.id to res.data))
+                    }
+                }
+            }
+        }
+    }
+
+    // ───────────────────────── بررسی و تحویل‌گیری سفارش ورودی (Incoming Batch Review) ─────────────────────────
+
+    fun openIncomingReview(order: StationOrderDto) {
+        val pieces = extractStationPieces(order)
+        _uiState.update {
+            it.copy(
+                incomingReview = IncomingReviewSheetState(
+                    order = order,
+                    pieces = pieces,
+                    isSelectingDefects = false,
+                    selectedRejectKeys = emptySet(),
+                    defectReason = "SAW_CHIP",
+                    defectNotes = "",
+                ),
+            )
+        }
+    }
+
+    fun dismissIncomingReview() {
+        _uiState.update { it.copy(incomingReview = null) }
+    }
+
+    fun enterIncomingRejectMode() {
+        _uiState.update { state ->
+            val cur = state.incomingReview ?: return@update state
+            state.copy(incomingReview = cur.copy(isSelectingDefects = true))
+        }
+    }
+
+    fun toggleIncomingRejectPiece(pieceKey: String) {
+        _uiState.update { state ->
+            val cur = state.incomingReview ?: return@update state
+            val next = if (pieceKey in cur.selectedRejectKeys) {
+                cur.selectedRejectKeys - pieceKey
+            } else {
+                cur.selectedRejectKeys + pieceKey
+            }
+            state.copy(incomingReview = cur.copy(selectedRejectKeys = next))
+        }
+    }
+
+    fun setAllIncomingRejectPieces(selectAll: Boolean) {
+        _uiState.update { state ->
+            val cur = state.incomingReview ?: return@update state
+            val next = if (selectAll) cur.pieces.map { it.key }.toSet() else emptySet()
+            state.copy(incomingReview = cur.copy(selectedRejectKeys = next))
+        }
+    }
+
+    fun updateIncomingDefectReason(reason: String) {
+        _uiState.update { state ->
+            val cur = state.incomingReview ?: return@update state
+            state.copy(incomingReview = cur.copy(defectReason = reason))
+        }
+    }
+
+    fun updateIncomingDefectNotes(notes: String) {
+        _uiState.update { state ->
+            val cur = state.incomingReview ?: return@update state
+            state.copy(incomingReview = cur.copy(defectNotes = notes))
+        }
+    }
+
+    fun submitIncomingApproveAll() {
+        val review = _uiState.value.incomingReview ?: return
+        if (review.isSubmitting) return
+        val stationCode = _uiState.value.selectedStationCode
+        _uiState.update { it.copy(incomingReview = review.copy(isSubmitting = true), error = null) }
+
+        viewModelScope.launch {
+            when (val res = repository.stationBatchReview(
+                orderId = review.order.id,
+                stationCode = stationCode,
+                action = "APPROVE_ALL",
+            )) {
+                is ApiResult.Success -> {
+                    val msg = res.data.message?.takeIf { it.isNotBlank() }
+                        ?: "سفارش ${review.order.code} در ایستگاه ${stationLabel(stationCode)} به‌طور کامل تأیید و تحویل گرفته شد"
+                    _uiState.update { it.copy(incomingReview = null, successMessage = msg) }
+                    loadQueue(stationCode)
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(incomingReview = review.copy(isSubmitting = false), error = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(incomingReview = review.copy(isSubmitting = false), error = "اتصال به سرور برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(incomingReview = review.copy(isSubmitting = false), error = "نشست منقضی شده است")
+                }
+            }
+        }
+    }
+
+    fun submitIncomingRejectSelected() {
+        val review = _uiState.value.incomingReview ?: return
+        if (review.isSubmitting) return
+        val selected = review.pieces.filter { it.key in review.selectedRejectKeys }
+        if (selected.isEmpty()) {
+            _uiState.update { it.copy(error = "حداقل یک قطعه معیوب را انتخاب کنید") }
+            return
+        }
+        val stationCode = _uiState.value.selectedStationCode
+        val prevLabel = stationLabel(WorkshopCollaborationRepository.previousStationFor(review.order, stationCode))
+        val notes = review.defectNotes.trim().ifBlank { defectReasonLabel(review.defectReason) }
+
+        _uiState.update { it.copy(incomingReview = review.copy(isSubmitting = true), error = null) }
+        viewModelScope.launch {
+            val rejectedDtos = selected.map { p ->
+                StationBatchRejectedPieceDto(
+                    partId = p.partId,
+                    pieceIndex = p.pieceIndex,
+                )
+            }
+            when (val res = repository.stationBatchReview(
+                orderId = review.order.id,
+                stationCode = stationCode,
+                action = "REJECT_SELECTED",
+                rejectedPieces = rejectedDtos,
+                defectReason = review.defectReason,
+                defectNotes = notes,
+            )) {
+                is ApiResult.Success -> {
+                    val msg = res.data.message?.takeIf { it.isNotBlank() }
+                        ?: "${faNum(selected.size)} قطعه معیوب به ایستگاه قبلی ($prevLabel) ارجاع شد"
+                    _uiState.update { it.copy(incomingReview = null, successMessage = msg) }
+                    loadQueue(stationCode)
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(incomingReview = review.copy(isSubmitting = false), error = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(incomingReview = review.copy(isSubmitting = false), error = "اتصال به سرور برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(incomingReview = review.copy(isSubmitting = false), error = "نشست منقضی شده است")
+                }
+            }
+        }
+    }
+
+    // ───────────────────────── نقشه اسمارت‌کات و چاپ لیبل (تکی / انتخابی / همه با هم) ─────────────────────────
+
+    fun setAutoPrintOnCut(enabled: Boolean) {
+        _uiState.update { it.copy(autoPrintOnCut = enabled) }
+    }
+
+    /**
+     * لمس قطعه روی نقشه اسمارت‌کات (برش یا سی‌ان‌سی):
+     * قطعه هرگز از روی ورق پاک نمی‌شود — فقط رنگ آن بین برش‌خورده (سبز) و برش‌نخورده عوض می‌شود.
+     */
+    fun togglePieceCutOnMap(orderId: String, piece: PlacedSheetPiece, shouldAutoPrint: Boolean) {
+        var becameCut = false
+        _uiState.update { state ->
+            val currentSet = state.cutPiecesByOrder[orderId].orEmpty()
+            val nextSet = if (piece.pieceKey in currentSet) {
+                currentSet - piece.pieceKey
+            } else {
+                becameCut = true
+                currentSet + piece.pieceKey
+            }
+            state.copy(
+                cutPiecesByOrder = state.cutPiecesByOrder + (orderId to nextSet),
+            )
+        }
+        if (becameCut && shouldAutoPrint) {
+            printSheetPieces(orderId, listOf(piece))
+        }
+    }
+
+    fun toggleRecomputeWithOffcuts(orderId: String) {
+        _uiState.update { state ->
+            val next = if (orderId in state.recomputeWithOffcutsOrders) {
+                state.recomputeWithOffcutsOrders - orderId
+            } else {
+                state.recomputeWithOffcutsOrders + orderId
+            }
+            state.copy(recomputeWithOffcutsOrders = next)
+        }
+    }
+
+    /**
+     * ثبت برداشت و مصرف یک تکه پرتیِ موجود در انبار پرتی برای سفارش جاری در ایستگاه برش.
+     */
+    fun consumeIncomingOffcut(order: StationOrderDto, offcut: OffcutItemDto) {
+        if (offcut.id.isBlank() || offcut.id in _uiState.value.consumingOffcutIds) return
+        _uiState.update {
+            it.copy(consumingOffcutIds = it.consumingOffcutIds + offcut.id, error = null)
+        }
+        viewModelScope.launch {
+            val req = ConsumeOffcutRequestDto(
+                barcode = offcut.barcode,
+                consumedInOrderId = order.id,
+                clearanceMm = 0.0,
+            )
+            when (val res = repository.consumeOffcut(offcut.id, req)) {
+                is ApiResult.Success -> {
+                    _uiState.update { cur ->
+                        val updatedSuggestions = cur.offcutSuggestionsByOrder[order.id]?.let { old ->
+                            old.copy(suggestions = old.suggestions.filterNot { it.offcut.id == offcut.id })
+                        }
+                        cur.copy(
+                            consumingOffcutIds = cur.consumingOffcutIds - offcut.id,
+                            availableOffcuts = cur.availableOffcuts.filterNot { it.id == offcut.id },
+                            offcutSuggestionsByOrder = if (updatedSuggestions != null) {
+                                cur.offcutSuggestionsByOrder + (order.id to updatedSuggestions)
+                            } else {
+                                cur.offcutSuggestionsByOrder
+                            },
+                            successMessage = "پرتی «${offcut.barcode}» برای سفارش ${order.code} مصرف و از انبار پرتی کسر شد",
+                        )
+                    }
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(consumingOffcutIds = it.consumingOffcutIds - offcut.id, error = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(consumingOffcutIds = it.consumingOffcutIds - offcut.id, error = "اتصال به سرور برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(consumingOffcutIds = it.consumingOffcutIds - offcut.id, error = "نشست منقضی شده است")
+                }
+            }
+        }
+    }
+
+    /**
+     * ثبت تکه اضافه قابل‌استفاده از ورق در «انبار پرتی» + چاپ خودکار لیبل بارکد ۵۰×۵۰ پرتی.
+     */
+    fun registerOutgoingOffcutToWarehouse(
+        order: StationOrderDto,
+        offcutRect: SheetOffcutRect,
+        printLabelAfterSave: Boolean = true,
+    ) {
+        if (offcutRect.offcutKey in _uiState.value.savingOffcutKeys) return
+        val existing = _uiState.value.savedOutgoingOffcuts[offcutRect.offcutKey]
+        if (existing != null) {
+            if (printLabelAfterSave) printSavedOffcutLabel(existing)
+            return
+        }
+
+        _uiState.update {
+            it.copy(savingOffcutKeys = it.savingOffcutKeys + offcutRect.offcutKey, error = null)
+        }
+        viewModelScope.launch {
+            val len = max(offcutRect.widthMm, offcutRect.heightMm).roundToInt().toDouble()
+            val wid = min(offcutRect.widthMm, offcutRect.heightMm).roundToInt().toDouble()
+            val body = CreateOffcutRequestDto(
+                materialType = offcutRect.materialName.ifBlank { "MDF ۱۶ میل" },
+                colorCode = order.colorCode,
+                lengthMm = len,
+                widthMm = wid,
+                thicknessMm = offcutRect.thicknessMm,
+                shelfLocation = "انبار پرتی - پالت P1",
+                sourceOrderId = order.id,
+                notes = "برگشتی از ایستگاه برش سفارش ${order.code}",
+            )
+            when (val res = repository.createOffcut(body)) {
+                is ApiResult.Success -> {
+                    val created = res.data
+                    var labelPrinted = false
+                    var printNote = ""
+                    if (printLabelAfterSave && created.id.isNotBlank()) {
+                        when (val pRes = labelPrinter.printOffcut(created.id)) {
+                            is ApiResult.Success -> {
+                                labelPrinted = true
+                                printNote = " و لیبل پرتی چاپ شد"
+                            }
+                            is ApiResult.ServerError -> printNote = " (ثبت شد؛ خطای پرینتر: ${pRes.message})"
+                            is ApiResult.NetworkError -> printNote = " (در انبار پرتی ثبت شد؛ پرینتر شبکه در دسترس نبود)"
+                            ApiResult.Unauthorized -> Unit
+                        }
+                    }
+                    _uiState.update { cur ->
+                        cur.copy(
+                            savingOffcutKeys = cur.savingOffcutKeys - offcutRect.offcutKey,
+                            savedOutgoingOffcuts = cur.savedOutgoingOffcuts + (offcutRect.offcutKey to created),
+                            printedOffcutIds = if (labelPrinted) cur.printedOffcutIds + created.id else cur.printedOffcutIds,
+                            availableOffcuts = listOf(created) + cur.availableOffcuts,
+                            successMessage = "پرتی ${faNum(len.roundToInt())}×${faNum(wid.roundToInt())} با کد «${created.barcode}» در انبار پرتی ثبت شد$printNote",
+                        )
+                    }
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(savingOffcutKeys = it.savingOffcutKeys - offcutRect.offcutKey, error = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(savingOffcutKeys = it.savingOffcutKeys - offcutRect.offcutKey, error = "اتصال به سرور برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(savingOffcutKeys = it.savingOffcutKeys - offcutRect.offcutKey, error = "نشست منقضی شده است")
+                }
+            }
+        }
+    }
+
+    fun printSavedOffcutLabel(offcut: OffcutItemDto) {
+        if (offcut.id.isBlank() || _uiState.value.isPrintingLabels) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPrintingLabels = true,
+                    printProgressText = "در حال چاپ لیبل پرتی ${offcut.barcode}…",
+                    error = null,
+                )
+            }
+            when (val res = labelPrinter.printOffcut(offcut.id)) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(
+                        isPrintingLabels = false,
+                        printProgressText = null,
+                        printedOffcutIds = it.printedOffcutIds + offcut.id,
+                        successMessage = "لیبل انبار پرتی «${offcut.barcode}» چاپ شد",
+                    )
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isPrintingLabels = false, printProgressText = null, error = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isPrintingLabels = false, printProgressText = null, error = "اتصال به لیبل‌پرینتر شبکه برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isPrintingLabels = false, printProgressText = null, error = "نشست منقضی شده است")
+                }
+            }
+        }
+    }
+
+    fun togglePieceLabelSelection(orderId: String, pieceKey: String) {
+        _uiState.update { state ->
+            val currentSet = state.selectedLabelsByOrder[orderId].orEmpty()
+            val nextSet = if (pieceKey in currentSet) currentSet - pieceKey else currentSet + pieceKey
+            state.copy(
+                selectedLabelsByOrder = state.selectedLabelsByOrder + (orderId to nextSet),
+            )
+        }
+    }
+
+    fun setLabelSelectionForOrder(orderId: String, keys: Set<String>) {
+        _uiState.update { state ->
+            state.copy(
+                selectedLabelsByOrder = state.selectedLabelsByOrder + (orderId to keys),
+            )
+        }
+    }
+
+    /** چاپ لیبل به هر سه حالت: یکی‌یکی (۱ قطعه)، انتخابی (چند قطعه انتخابی) یا همه با هم (کل ورق / کل سفارش) */
+    fun printSheetPieces(orderId: String, pieces: List<PlacedSheetPiece>) {
+        if (pieces.isEmpty() || _uiState.value.isPrintingLabels) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPrintingLabels = true,
+                    printProgressText = "در حال ارسال ${faNum(pieces.size)} لیبل به پرینتر کارگاه…",
+                    error = null,
+                )
+            }
+            var printed = 0
+            val newlyPrintedKeys = mutableSetOf<String>()
+            var firstError: String? = null
+            pieces.forEachIndexed { idx, p ->
+                _uiState.update {
+                    it.copy(
+                        printProgressText = "در حال چاپ لیبل ${faNum(idx + 1)} از ${faNum(pieces.size)} (${p.partName})…",
+                    )
+                }
+                when (val res = labelPrinter.printPartPiece(p.partId, p.pieceIndex)) {
+                    is ApiResult.Success -> {
+                        printed++
+                        newlyPrintedKeys += p.pieceKey
+                    }
+                    is ApiResult.ServerError -> if (firstError == null) firstError = res.message
+                    is ApiResult.NetworkError -> if (firstError == null) firstError = "اتصال به لیبل‌پرینتر شبکه برقرار نشد"
+                    ApiResult.Unauthorized -> if (firstError == null) firstError = "نشست کاربری منقضی شده است"
+                }
+            }
+            _uiState.update { state ->
+                val prevPrinted = state.printedLabelsByOrder[orderId].orEmpty()
+                state.copy(
+                    isPrintingLabels = false,
+                    printProgressText = null,
+                    printedLabelsByOrder = if (newlyPrintedKeys.isNotEmpty()) {
+                        state.printedLabelsByOrder + (orderId to (prevPrinted + newlyPrintedKeys))
+                    } else {
+                        state.printedLabelsByOrder
+                    },
+                    successMessage = if (printed > 0) {
+                        if (pieces.size == 1) {
+                            "لیبل قطعه «${pieces.first().partName} (#${faNum(pieces.first().pieceIndex)})» چاپ شد"
+                        } else {
+                            "${faNum(printed)} لیبل با موفقیت چاپ شد"
+                        }
+                    } else null,
+                    error = if (printed == 0) firstError else firstError?.let { err -> "چاپ جزئی (${faNum(printed)} موفق): $err" },
+                )
+            }
+        }
+    }
+
+    fun printPieceLabel(orderId: String, part: StationPartDto, pieceIndex: Int) {
+        val pKey = SmartCutNestingEngine.pieceKey(part.id, pieceIndex)
+        _uiState.update { it.copy(busyKey = "print:${part.id}:$pieceIndex") }
+        viewModelScope.launch {
+            when (val res = labelPrinter.printPartPiece(part.id, pieceIndex)) {
+                is ApiResult.Success -> _uiState.update { state ->
+                    val prev = state.printedLabelsByOrder[orderId].orEmpty()
+                    state.copy(
+                        busyKey = null,
+                        printedLabelsByOrder = state.printedLabelsByOrder + (orderId to (prev + pKey)),
+                        successMessage = res.data,
+                    )
+                }
+                is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(busyKey = null, error = "اتصال به لیبل‌پرینتر شبکه برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(busyKey = null, error = "نشست کاربری منقضی شده است")
+                }
+            }
+        }
+    }
+
+    // ───────────────────────── گیت تایید کیفی بین مراحل (QC Gate) ─────────────────────────
+
+    private fun extractStationPieces(order: StationOrderDto): List<PieceTargetRef> {
+        val list = mutableListOf<PieceTargetRef>()
+        for (part in order.cuttingListItems) {
+            val indices = part.pieceStatuses?.map { it.index }?.ifEmpty { listOf(1) }
+                ?: (1..part.quantity.coerceAtLeast(1)).toList()
+            for (pIdx in indices) {
+                val pBarcode = part.pieceStatuses
+                    ?.firstOrNull { it.index == pIdx }
+                    ?.pieceBarcode
+                    ?.takeIf { it.isNotBlank() }
+                    ?: if (part.quantity > 1) "${part.barcode}-$pIdx" else part.barcode
+                list += PieceTargetRef(
+                    partId = part.id,
+                    partName = part.partName,
+                    pieceIndex = pIdx,
+                    barcode = pBarcode,
+                    lengthMm = part.lengthMm,
+                    widthMm = part.widthMm,
+                )
+            }
+        }
+        return list
+    }
+
+    /**
+     * باز کردن گیت کنترل کیفیت برای یک قطعه خاص:
+     * ابتدا می‌پرسد «آیا تمام قطعات مورد تایید هستند؟»
+     */
+    fun openQcGateForPiece(order: StationOrderDto, part: StationPartDto, pieceIndex: Int) {
+        val allPieces = extractStationPieces(order)
+        val pBarcode = part.pieceStatuses
+            ?.firstOrNull { it.index == pieceIndex }
+            ?.pieceBarcode
+            ?.takeIf { it.isNotBlank() }
+            ?: if (part.quantity > 1) "${part.barcode}-$pieceIndex" else part.barcode
+        val single = PieceTargetRef(
+            partId = part.id,
+            partName = part.partName,
+            pieceIndex = pieceIndex,
+            barcode = pBarcode,
+            lengthMm = part.lengthMm,
+            widthMm = part.widthMm,
+        )
+        _uiState.update {
+            it.copy(
+                qcGate = QcGateDialogState(
+                    order = order,
+                    availablePieces = allPieces.ifEmpty { listOf(single) },
+                    targetApprovePieces = listOf(single),
+                    step = 1,
+                    selectedDefectiveKey = single.key,
+                ),
+            )
+        }
+    }
+
+    /**
+     * باز کردن گیت کنترل کیفیت برای کل قطعات آماده/برش‌خورده یک سفارش در این ایستگاه:
+     * ابتدا می‌پرسد «آیا تمام قطعات مورد تایید هستند؟»
+     */
+    fun openQcGateForOrder(order: StationOrderDto) {
+        val allPieces = extractStationPieces(order)
+        if (allPieces.isEmpty()) {
+            _uiState.update { it.copy(error = "قطعه‌ای در صف این ایستگاه برای انتقال وجود ندارد") }
+            return
+        }
+        val cutKeys = _uiState.value.cutPiecesByOrder[order.id].orEmpty()
+        val cutTargets = allPieces.filter { it.key in cutKeys }
+        val targets = cutTargets.ifEmpty { allPieces }
+        _uiState.update {
+            it.copy(
+                qcGate = QcGateDialogState(
+                    order = order,
+                    availablePieces = allPieces,
+                    targetApprovePieces = targets,
+                    step = 1,
+                    selectedDefectiveKey = targets.first().key,
+                ),
+            )
+        }
+    }
+
+    fun dismissQcGate() {
+        _uiState.value.qcGate?.localPhotoFile?.let { runCatching { it.delete() } }
+        _uiState.update { it.copy(qcGate = null) }
+    }
+
+    /** پاسخ «خیر، مورد تایید نیستند» به سوال اول گیت کیفی → رفتن به فرم انتخاب قطعه مشکل‌دار + عکس + دلیل */
+    fun onQcNotApprovedSelected() {
+        _uiState.update { state ->
+            state.copy(qcGate = state.qcGate?.copy(step = 2))
+        }
+    }
+
+    fun updateQcDefectivePiece(pieceKey: String) {
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(selectedDefectiveKey = pieceKey)) }
+    }
+
+    fun updateQcDefectReason(reason: String) {
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(defectReason = reason)) }
+    }
+
+    fun updateQcDefectNotes(notes: String) {
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(defectNotes = notes)) }
+    }
+
+    fun updateQcDefectAction(action: QcDefectAction) {
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(action = action)) }
+    }
+
+    fun updateQcAlsoApproveHealthy(approveHealthy: Boolean) {
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(alsoApproveHealthyPieces = approveHealthy)) }
+    }
+
+    fun openQcCamera() {
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(isCapturingCamera = true)) }
+    }
+
+    fun closeQcCamera() {
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(isCapturingCamera = false)) }
+    }
+
+    fun createCaptureFile(): File = photoStore.createCaptureFile()
+
+    fun onQcPhotoCaptured(rawFile: File) {
+        val compressed = photoStore.compress(rawFile.toUri())
+        photoStore.deleteCapture(rawFile)
+        _uiState.update { s ->
+            val gate = s.qcGate ?: return@update s
+            gate.localPhotoFile?.let { old -> runCatching { old.delete() } }
+            s.copy(
+                qcGate = gate.copy(
+                    localPhotoFile = compressed,
+                    isCapturingCamera = false,
+                ),
+                error = if (compressed == null) "ذخیره تصویر قطعه معیوب ناموفق بود" else null,
+            )
+        }
+    }
+
+    fun removeQcPhoto() {
+        _uiState.value.qcGate?.localPhotoFile?.let { runCatching { it.delete() } }
+        _uiState.update { s -> s.copy(qcGate = s.qcGate?.copy(localPhotoFile = null)) }
+    }
+
+    /**
+     * پاسخ «بله، تمام قطعات مورد تایید هستند» → تایید سلامت کیفی و انتقال قطعات به مرحله بعدی.
+     */
+    fun confirmAllPiecesQcApproved() {
+        val gate = _uiState.value.qcGate ?: return
+        val fromStation = _uiState.value.selectedStationCode
+        val toStation = WorkshopCollaborationRepository.nextStationFor(gate.order, fromStation)
+        _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = true), error = null) }
+
+        viewModelScope.launch {
+            var okCount = 0
+            var firstErr: String? = null
+            for (piece in gate.targetApprovePieces) {
+                when (val res = repository.handoverPiece(
+                    orderId = gate.order.id,
+                    partId = piece.partId,
+                    pieceIndex = piece.pieceIndex,
+                    fromStationCode = fromStation,
+                    toStationCode = toStation,
+                    status = "ACCEPTED",
+                    disposition = "ACCEPTED",
+                )) {
+                    is ApiResult.Success -> okCount++
+                    is ApiResult.ServerError -> if (firstErr == null) firstErr = res.message
+                    is ApiResult.NetworkError -> if (firstErr == null) firstErr = "اتصال به سرور برقرار نشد"
+                    ApiResult.Unauthorized -> if (firstErr == null) firstErr = "نشست کاربری منقضی شده است"
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    qcGate = null,
+                    successMessage = if (okCount > 0) {
+                        "تایید کیفی ثبت شد و ${faNum(okCount)} قطعه به ${stationLabel(toStation)} منتقل گردید"
+                    } else null,
+                    error = firstErr,
+                )
+            }
+            loadQueue(fromStation)
+        }
+    }
+
+    /**
+     * ثبت قطعه مشکل‌دار با عکس و دلیل → یا برگشت به مرحله قبلی یا ارجاع به مدیر (مرکز کنترل).
+     */
+    fun submitQcDefectOrEscalation() {
+        val gate = _uiState.value.qcGate ?: return
+        val defective = gate.availablePieces.firstOrNull { it.key == gate.selectedDefectiveKey }
+            ?: gate.availablePieces.firstOrNull()
+        if (defective == null) {
+            _uiState.update { it.copy(error = "قطعه مشکل‌دار را انتخاب کنید") }
+            return
+        }
+        val photoFile = gate.localPhotoFile
+        if (photoFile == null || !photoFile.exists()) {
+            _uiState.update { it.copy(error = "گرفتن عکس از قطعه معیوب برای مستندسازی الزامی است") }
+            return
+        }
+        if (gate.defectNotes.isBlank() && gate.defectReason == "OTHER") {
+            _uiState.update { it.copy(error = "لطفاً دلیل مشکل قطعه را بنویسید") }
+            return
+        }
+
+        val fromStation = _uiState.value.selectedStationCode
+        val prevStation = WorkshopCollaborationRepository.previousStationFor(gate.order, fromStation)
+        val nextStation = WorkshopCollaborationRepository.nextStationFor(gate.order, fromStation)
+
+        _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = true), error = null) }
+
+        viewModelScope.launch {
+            val uploadedPhotoUrl = when (val up = repository.uploadQcPhoto(photoFile)) {
+                is ApiResult.Success -> up.data.effectiveUrl
+                is ApiResult.ServerError -> {
+                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = up.message) }
+                    return@launch
+                }
+                is ApiResult.NetworkError -> {
+                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "آپلود عکس قطعه معیوب ناموفق بود") }
+                    return@launch
+                }
+                ApiResult.Unauthorized -> {
+                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "نشست منقضی شده است") }
+                    return@launch
+                }
+            }
+
+            val isEscalation = gate.action == QcDefectAction.ESCALATE_TO_MANAGER
+            val targetStation = if (isEscalation) fromStation else prevStation
+            val status = if (isEscalation) "MANAGER_REVIEW" else "DEFECT_REPORTED"
+            val disposition = if (isEscalation) "ESCALATED_TO_MANAGER" else "RETURNED_TO_PREVIOUS_STAGE"
+
+            when (val res = repository.handoverPiece(
+                orderId = gate.order.id,
+                partId = defective.partId,
+                pieceIndex = defective.pieceIndex,
+                fromStationCode = fromStation,
+                toStationCode = targetStation,
+                status = status,
+                disposition = disposition,
+                defectReason = gate.defectReason,
+                defectNotes = gate.defectNotes.trim().ifBlank { defectReasonLabel(gate.defectReason) },
+                photoUrl = uploadedPhotoUrl,
+            )) {
+                is ApiResult.Success -> {
+                    runCatching { photoFile.delete() }
+                    var healthyMoved = 0
+                    if (gate.alsoApproveHealthyPieces) {
+                        val healthyPieces = gate.targetApprovePieces.filter { it.key != defective.key }
+                        for (hp in healthyPieces) {
+                            val hRes = repository.handoverPiece(
+                                orderId = gate.order.id,
+                                partId = hp.partId,
+                                pieceIndex = hp.pieceIndex,
+                                fromStationCode = fromStation,
+                                toStationCode = nextStation,
+                                status = "ACCEPTED",
+                                disposition = "ACCEPTED",
+                            )
+                            if (hRes is ApiResult.Success) healthyMoved++
+                        }
+                    }
+
+                    val msg = buildString {
+                        if (isEscalation) {
+                            append("قطعه «${defective.partName} (#${faNum(defective.pieceIndex)})» با عکس و دلیل به مرکز کنترل مدیر ارجاع شد")
+                        } else {
+                            append("قطعه «${defective.partName} (#${faNum(defective.pieceIndex)})» با عکس و دلیل به مرحله قبلی (${stationLabel(prevStation)}) برگشت خورد")
+                        }
+                        if (healthyMoved > 0) {
+                            append(" و ${faNum(healthyMoved)} قطعه سالم به ${stationLabel(nextStation)} منتقل گردید")
+                        }
+                    }
+                    _uiState.update { it.copy(qcGate = null, successMessage = msg) }
+                    loadQueue(fromStation)
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(qcGate = gate.copy(isSubmitting = false), error = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(qcGate = gate.copy(isSubmitting = false), error = "اتصال برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(qcGate = gate.copy(isSubmitting = false), error = "نشست منقضی شده است")
+                }
+            }
+        }
+    }
+
+    // ───────────────────────── مشارکت همکاران (Collaborators) ─────────────────────────
+
     fun onBarcodeScanned(barcode: String) {
         val stationCode = _uiState.value.selectedStationCode
         _uiState.update { it.copy(isScanning = false, busyKey = "scan") }
@@ -175,7 +1097,6 @@ class WorkshopStationViewModel @Inject constructor(
         }
     }
 
-    /** پیوستن خودِ اپراتور به سفارش («من هم کمک می‌کنم») */
     fun joinSelf(orderId: String) {
         val stationCode = _uiState.value.selectedStationCode
         _uiState.update { it.copy(busyKey = "join:$orderId") }
@@ -194,7 +1115,6 @@ class WorkshopStationViewModel @Inject constructor(
         }
     }
 
-    /** افزودن همکار کمکی توسط مسئول ایستگاه یا مدیر */
     fun addHelper(orderId: String, helperUserId: String) {
         val stationCode = _uiState.value.selectedStationCode
         _uiState.update { it.copy(busyKey = "helper:$orderId") }
@@ -213,7 +1133,6 @@ class WorkshopStationViewModel @Inject constructor(
         }
     }
 
-    /** پایان همکاری یک نفر و ثبت دقایق کارکرد واقعی */
     fun finishCollaboration(collaborationId: String) {
         val stationCode = _uiState.value.selectedStationCode
         _uiState.update { it.copy(busyKey = "finish:$collaborationId") }
@@ -233,7 +1152,6 @@ class WorkshopStationViewModel @Inject constructor(
         }
     }
 
-    /** ذخیرهٔ درصد سهم همکاران فعال روی سفارش */
     fun saveShares(orderId: String, shares: List<CollaboratorShareItem>) {
         val stationCode = _uiState.value.selectedStationCode
         _uiState.update { it.copy(busyKey = "shares:$orderId") }
@@ -252,63 +1170,66 @@ class WorkshopStationViewModel @Inject constructor(
         }
     }
 
-    /** تحویل قطعه به ایستگاه بعدی (هم برای مسئول اصلی و هم برای همکار کمکی کار می‌کند) */
-    fun handoverPiece(order: StationOrderDto, part: StationPartDto, pieceIndex: Int) {
-        val fromStation = _uiState.value.selectedStationCode
-        val toStation = WorkshopCollaborationRepository.nextStationFor(order, fromStation)
-        _uiState.update { it.copy(busyKey = "piece:${part.id}:$pieceIndex") }
+    fun openOrderChat(
+        order: StationOrderDto,
+        onOpened: (channelId: String, title: String) -> Unit,
+    ) {
+        if (_uiState.value.busyKey != null) return
         viewModelScope.launch {
-            when (val res = repository.handoverPiece(order.id, part.id, pieceIndex, fromStation, toStation)) {
+            _uiState.update { it.copy(busyKey = "chat:${order.id}", error = null) }
+            when (val res = chatRepository.openOrderProjectGroup(order.id)) {
                 is ApiResult.Success -> {
-                    _uiState.update {
-                        it.copy(
-                            busyKey = null,
-                            successMessage = "${part.partName} (قطعه $pieceIndex) به ${stationLabel(toStation)} تحویل شد",
-                        )
-                    }
-                    loadQueue(fromStation)
+                    _uiState.update { it.copy(busyKey = null) }
+                    onOpened(res.data.channelId, res.data.name.ifBlank { "گفتگوی ${order.code}" })
                 }
-                is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
-                is ApiResult.NetworkError -> _uiState.update { it.copy(busyKey = null, error = "اتصال برقرار نشد") }
-                ApiResult.Unauthorized -> _uiState.update { it.copy(busyKey = null, error = "نشست منقضی شده است") }
-            }
-        }
-    }
-
-    /** چاپ ۱ تپ لیبل بارکد و مشخصات قطعه روی لیبل‌پرینتر شبکه کارگاه */
-    fun printPieceLabel(part: StationPartDto, pieceIndex: Int) {
-        _uiState.update { it.copy(busyKey = "print:${part.id}:$pieceIndex") }
-        viewModelScope.launch {
-            when (val res = labelPrinter.printPartPiece(part.id, pieceIndex)) {
-                is ApiResult.Success -> _uiState.update {
-                    it.copy(busyKey = null, successMessage = res.data)
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(busyKey = null, error = res.message)
                 }
-                is ApiResult.ServerError -> _uiState.update { it.copy(busyKey = null, error = res.message) }
                 is ApiResult.NetworkError -> _uiState.update {
-                    it.copy(busyKey = null, error = "اتصال به لیبل‌پرینتر شبکه برقرار نشد")
+                    it.copy(busyKey = null, error = "ارتباط با سرور برای بازکردن گفتگوی سفارش برقرار نشد.")
                 }
                 ApiResult.Unauthorized -> _uiState.update {
-                    it.copy(busyKey = null, error = "نشست کاربری منقضی شده است")
+                    it.copy(busyKey = null, error = "نشست شما منقضی شده است.")
                 }
             }
         }
     }
 
     companion object {
+        fun isIncomingReviewStation(stationCode: String?): Boolean {
+            val norm = WorkshopCollaborationRepository.normalizeCode(stationCode.orEmpty())
+            return norm.isNotBlank() && norm != "SAW"
+        }
+
+        val QC_DEFECT_REASONS = listOf(
+            "SAW_CHIP" to "لب‌پریدگی یا پریدگی دندانه در برش",
+            "DIMENSION_ERROR" to "مغایرت ابعاد با نقشه (طول/عرض/ضخامت)",
+            "PVC_DEFECT" to "ایراد چسبندگی یا سوختگی نوار لبه PVC",
+            "CNC_OFFSET" to "خطای سوراخ‌کاری، ابزار یا افست سی‌ان‌سی",
+            "SCRATCH_WARP" to "خط و خش عمیق روکش یا تابیدگی ورق",
+            "PAINT_DEFECT" to "ایراد سطح رنگ، شرگی یا گرد",
+            "OTHER" to "سایر ایرادهای کیفی",
+        )
+
+        fun defectReasonLabel(code: String?): String =
+            QC_DEFECT_REASONS.firstOrNull { it.first == code }?.second ?: (code ?: "نقص کیفی")
+
         fun stationLabel(code: String?): String = when (code?.trim()?.uppercase()) {
             "SAW", "CUTTING" -> "برش ورق"
             "EDGE", "EDGE_BANDING" -> "نوار لبه"
             "CNC", "CNC_DRILLING" -> "سی‌ان‌سی"
+            "DRILL" -> "سوراخکاری"
+            "MITER" -> "فارسی‌بر"
             "SANDING", "SAND" -> "زیرکار و سنباده"
             "PAINT", "FINISHING" -> "سالن رنگ"
             "VACUUM" -> "روکش و پرس وکیوم"
             "ASSM", "ASSEMBLY" -> "مونتاژ"
             "QC_PACK", "PACKING" -> "کنترل و بسته‌بندی"
+            "LOAD" -> "بارگیری"
             "INST", "INSTALLATION" -> "اعزام و نصب"
             else -> code ?: "ایستگاه"
         }
 
-        /** محاسبهٔ پیش‌تنظیم تقسیم درصد بین همکاران فعال (مثلاً مساوی یا ۷۰٪ مسئول و بقیه کمکی‌ها) */
         fun buildPresetShares(
             activeCollaborators: List<StationCollaboratorDto>,
             leadWeightPercent: Int?,
@@ -346,11 +1267,12 @@ class WorkshopStationViewModel @Inject constructor(
         }
 
         private fun defaultFallbackStations() = listOf(
-            WorkstationDto(code = "PAINT", name = "سالن رنگ"),
-            WorkstationDto(code = "VACUUM", name = "روکش و پرس وکیوم"),
             WorkstationDto(code = "SAW", name = "برش ورق"),
             WorkstationDto(code = "EDGE", name = "نوار لبه"),
             WorkstationDto(code = "CNC", name = "سی‌ان‌سی"),
+            WorkstationDto(code = "SANDING", name = "زیرکار و سنباده"),
+            WorkstationDto(code = "PAINT", name = "سالن رنگ"),
+            WorkstationDto(code = "VACUUM", name = "روکش و پرس وکیوم"),
             WorkstationDto(code = "ASSM", name = "مونتاژ"),
             WorkstationDto(code = "QC_PACK", name = "کنترل و بسته‌بندی"),
         )

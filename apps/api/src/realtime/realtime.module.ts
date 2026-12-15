@@ -1,15 +1,16 @@
 import { Global, Module } from '@nestjs/common';
+import { PrismaModule } from '../prisma/prisma.module';
 import { EventsGateway } from './events.gateway';
+import { SessionRevocationRegistry } from './session-revocation.service';
 
 /**
  * سراسری است تا هر سرویسی (فروش، انبار، رسید، مرجوعی و …) بتواند بدون importِ
- * جداگانه، EventsGateway را inject کند و رویداد realtime بفرستد. خودش به هیچ
- * ماژولِ feature وابسته نیست (فقط JwtService که سراسری است) — پس چرخه‌ی وابستگی
- * ایجاد نمی‌شود.
+ * جداگانه، EventsGateway و SessionRevocationRegistry را inject کند.
  */
 @Global()
 @Module({
-  providers: [EventsGateway],
-  exports: [EventsGateway],
+  imports: [PrismaModule],
+  providers: [SessionRevocationRegistry, EventsGateway],
+  exports: [SessionRevocationRegistry, EventsGateway],
 })
 export class RealtimeModule {}

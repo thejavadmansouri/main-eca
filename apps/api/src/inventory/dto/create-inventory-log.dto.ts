@@ -1,4 +1,13 @@
-import { IsString, IsNotEmpty, IsInt, Min } from 'class-validator';
+import {
+  IsString,
+  IsNotEmpty,
+  IsInt,
+  Min,
+  IsOptional,
+  IsNumber,
+  IsBoolean,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class CreateInventoryLogDto {
   @IsString()
@@ -12,4 +21,22 @@ export class CreateInventoryLogDto {
   @IsInt()
   @Min(1, { message: 'تعداد باید حداقل ۱ باشد' })
   quantity: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  unitPrice?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  withoutPrice?: boolean;
+
+  @IsOptional()
+  @IsString()
+  categoryId?: string;
+
+  @IsOptional()
+  @IsString()
+  note?: string;
 }

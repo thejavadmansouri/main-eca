@@ -8,6 +8,7 @@ import {
   Req,
   Param,
   Res,
+  BadRequestException,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { Role } from '@prisma/client';
@@ -15,6 +16,7 @@ import { Roles } from '../auth/roles.decorator';
 
 import { BackupsService } from './backups.service';
 import { RestoreDto } from './dto/restore.dto';
+import { UpdateBackupConfigDto } from './dto/update-backup-config.dto';
 
 /** بک‌آپ فقط برای مدیر. */
 @Controller('backups')
@@ -37,20 +39,10 @@ export class BackupsController {
     return this.service.getConfig();
   }
 
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN)
   @Put('config')
-  updateConfig(
-    @Body()
-    dto: {
-      enabled?: boolean;
-      destination?: string;
-      hour?: number;
-      minute?: number;
-      keepCount?: number;
-      remindAfterHours?: number;
-    },
-  ) {
-    return this.service.updateConfig(dto);
+  updateConfig(@Body() dto: UpdateBackupConfigDto, @Req() req: any) {
+    return this.service.updateConfig(dto, req.user?.userId);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
@@ -62,11 +54,20 @@ export class BackupsController {
   // trigger=ON_CLOSE یعنی مدیر هنگام بستن برنامه تأیید کرده.
   @Roles(Role.ADMIN, Role.MANAGER)
   @Post('run')
-  runNow(@Body() body: { trigger?: 'MANUAL' | 'ON_CLOSE' }, @Req() req: any) {
-    return this.service.createBackup(
-      body?.trigger ?? 'MANUAL',
-      req.user?.userId,
-    );
+  runNow(@Body() body: { trigger?: string }, @Req() req: any) {
+    const rawTrigger = body?.trigger;
+    if (
+      rawTrigger !== undefined &&
+      rawTrigger !== 'MANUAL' &&
+      rawTrigger !== 'ON_CLOSE'
+    ) {
+      throw new BadRequestException({
+        error: 'INVALID_TRIGGER',
+        message: 'نوع اجرای پشتیبان‌گیری معتبر نیست',
+      });
+    }
+    const trigger: 'MANUAL' | 'ON_CLOSE' = rawTrigger ?? 'MANUAL';
+    return this.service.createBackup(trigger, req.user?.userId);
   }
 
   // ---------- بازیابی ----------

@@ -35,7 +35,24 @@ export type FacadeStyle =
 
 export type ParamType = "number" | "select" | "boolean";
 
-export type ParamValue = number | string | boolean;
+export type CadBitType = "V_BIT" | "BALL_NOSE" | "END_MILL" | "FORM_CUTTER";
+
+export interface GrooveLineSpec {
+  /** شماره خط شیار (مبنا ۱) */
+  lineIndex: number;
+  /** نوع تیغ / فرز */
+  bitType?: CadBitType;
+  /** قطر تیغ (میلی‌متر) */
+  bitDiameterMm?: number;
+  /** عمق برش (میلی‌متر) */
+  cutDepthMm?: number | null;
+  /** فاصله / گام از خط قبلی یا حاشیه (میلی‌متر) */
+  spacingMm?: number | null;
+  /** تعداد پاس ماشین‌کاری */
+  passCount?: number | null;
+}
+
+export type ParamValue = number | string | boolean | GrooveLineSpec[];
 
 export interface ParamOption {
   value: string;
@@ -149,6 +166,11 @@ export type GeomPrimitive =
       y2: number;
       opId?: string;
       slotKey?: string;
+      lineIndex?: number;
+      bitType?: CadBitType;
+      bitDiameterMm?: number;
+      cutDepthMm?: number | null;
+      passCount?: number | null;
     }
   | {
       id: string;
@@ -208,6 +230,7 @@ export interface CrossSectionSpec {
   glassThicknessMm?: number;
   miterAngleDeg?: number;
   measureFrom?: "LONG_TIP" | "SHORT_TIP";
+  lineSummaries?: GrooveLineSpec[];
 }
 
 export interface DesignGeometry {
@@ -354,6 +377,7 @@ export interface CncOperation {
   toolProfile?: string | null;
   passes: number | null;
   passDepthMm: number | null;
+  lineOverrides?: GrooveLineSpec[];
   order: number;
   prerequisite: string[];
   requiresApproval: boolean;
@@ -432,6 +456,7 @@ export interface UnitLeafConfig {
   grooveWidth?: number;
   grooveStartMm?: number;
   grooveEndMm?: number;
+  grooveLines?: GrooveLineSpec[];
   slatCount?: number;
   slatWidth?: number;
   slatGap?: number;

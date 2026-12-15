@@ -15,20 +15,29 @@ import {
   Check,
   ListOrdered,
   Recycle,
+  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import type { SheetResult, PlacedPart } from "./nesting-engine";
 import { getPartColorByStation } from "./workflow-generator";
 import { toFa } from "@/lib/format";
+import {
+  formatDefectReasonFa,
+  getPieceWorkSvgColors,
+  type PieceDefectInfo,
+} from "../station-tablet/piece-work-state";
 
 export interface TabbedSheetsViewProps {
   sheets: SheetResult[];
   cutPartsStatus?: Record<string, { isCut: boolean }>;
+  defectivePartsStatus?: Record<string, PieceDefectInfo>;
+  workStatusColorMode?: boolean;
   materialName?: string;
   autoPrintEnabled?: boolean;
   onToggleAutoPrint?: (enabled: boolean) => void;
   onPartClick?: (part: PlacedPart, sheetIdx: number, partIdx: number, autoPrint: boolean) => void;
+  onReportPartDefect?: (part: PlacedPart) => void;
   onPrintSheetLabels?: (sheet: SheetResult) => void;
   onSaveOffcut?: (offcut: { width: number; height: number; materialName?: string }) => void;
 }
@@ -36,10 +45,13 @@ export interface TabbedSheetsViewProps {
 export function TabbedSheetsView({
   sheets = [],
   cutPartsStatus = {},
+  defectivePartsStatus = {},
+  workStatusColorMode = false,
   materialName = "",
   autoPrintEnabled = false,
   onToggleAutoPrint,
   onPartClick,
+  onReportPartDefect,
   onPrintSheetLabels,
   onSaveOffcut,
 }: TabbedSheetsViewProps) {
@@ -60,14 +72,23 @@ export function TabbedSheetsView({
     }
   };
 
+  // همگام‌سازی شاخص ورق فعال هنگام تغییر متریال به گروهی با ورق‌های کمتر
+  React.useEffect(() => {
+    if (sheets.length === 0) {
+      if (activeIndex !== 0) setActiveIndex(0);
+    } else if (activeIndex >= sheets.length) {
+      setActiveIndex(sheets.length - 1);
+    }
+  }, [sheets.length, activeIndex]);
+
   // کلیدهای پیمایش چپ و راست
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement).tagName)) return;
       if (e.key === "ArrowLeft") {
-        setActiveIndex((prev) => Math.min(sheets.length - 1, prev + 1));
+        setActiveIndex((prev) => Math.min(Math.max(0, sheets.length - 1), prev + 1));
       } else if (e.key === "ArrowRight") {
-        setActiveIndex((prev) => Math.max(0, prev - 1));
+        setActiveIndex((prev) => Math.max(0, Math.min(prev, Math.max(0, sheets.length - 1)) - 1));
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -82,19 +103,40 @@ export function TabbedSheetsView({
     );
   }
 
-  const activeSheet = sheets[activeIndex] || sheets[0];
+  const safeActiveIndex = Math.min(activeIndex, sheets.length - 1);
+  const activeSheet = sheets[safeActiveIndex] || sheets[0];
 
-  const checkIsCut = (part: PlacedPart) => {
-    return Boolean(cutPartsStatus[part.id]?.isCut);
+  const checkIsLocalDefect = (part: PlacedPart) => {
+    const info = defectivePartsStatus[part.id];
+    return Boolean(info?.isDefective && info.source !== "server");
   };
 
+  const checkIsCut = (part: PlacedPart) => {
+    return !checkIsLocalDefect(part) && Boolean(cutPartsStatus[part.id]?.isCut);
+  };
+
+  const checkIsDefective = (part: PlacedPart) => {
+    const info = defectivePartsStatus[part.id];
+    if (!info?.isDefective) return false;
+    // قطعه برگشتی/دوباره‌کاری از سرور پس از علامت‌زدن برش باید سبز شود و دیگر قرمز نماند
+    if (info.source === "server" && Boolean(cutPartsStatus[part.id]?.isCut)) {
+      return false;
+    }
+    return true;
+  };
+
+  const getOffcutKey = (sheetNumber: number | string, idx: number) =>
+    `${materialName}-${sheetNumber}-${idx}`;
+
+  const defectCount = activeSheet.parts.filter(checkIsDefective).length;
   const cutCount = activeSheet.parts.filter(checkIsCut).length;
+  const untouchedCount = Math.max(0, activeSheet.parts.length - cutCount - defectCount);
   const totalCount = activeSheet.parts.length;
-  const isSheetDone = totalCount > 0 && cutCount === totalCount;
+  const isSheetDone = totalCount > 0 && cutCount === totalCount && defectCount === 0;
 
   const handleSaveOffcutClick = (e: React.MouseEvent, idx: number, offcut: { width: number; height: number }) => {
     e.stopPropagation();
-    const key = `${activeSheet.sheetNumber}-${idx}`;
+    const key = getOffcutKey(activeSheet.sheetNumber, idx);
     if (savedOffcuts[key]) return;
 
     if (onSaveOffcut) {
@@ -112,7 +154,7 @@ export function TabbedSheetsView({
       {/* ۱. تب‌های ورق‌ها با پیشرفت و راندمان */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1.5 scrollbar-thin">
         {sheets.map((sheet, idx) => {
-          const isActive = idx === activeIndex;
+          const isActive = idx === safeActiveIndex;
           const sheetCut = sheet.parts.filter(checkIsCut).length;
           const isDone = sheet.parts.length > 0 && sheetCut === sheet.parts.length;
 
@@ -287,7 +329,7 @@ export function TabbedSheetsView({
             </div>
           </div>
 
-          {activeIndex < sheets.length - 1 ? (
+          {safeActiveIndex < sheets.length - 1 ? (
             <Button
               type="button"
               size="sm"
@@ -297,13 +339,37 @@ export function TabbedSheetsView({
               }}
               className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs"
             >
-              ورق بعدی ({toFa(sheets[activeIndex + 1].sheetNumber)}) ←
+              ورق بعدی ({toFa(sheets[safeActiveIndex + 1].sheetNumber)}) ←
             </Button>
           ) : (
             <Badge className="bg-emerald-600 text-white font-black text-xs py-1.5 px-3 rounded-xl">
               🏆 برش تمام ورق‌های این متریال تکمیل گردید
             </Badge>
           )}
+        </div>
+      )}
+
+      {/* راهنمای ۳ رنگ وضعیت قطعات در حالت خط تولید (سفید = بدون کار، سبز = انجام شد، قرمز = دارای ایراد) */}
+      {workStatusColorMode && (
+        <div
+          data-testid="saw-work-status-legend"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3 py-2 text-[11.5px] font-semibold"
+        >
+          <span className="text-muted-foreground">راهنمای رنگ قطعات این ورق:</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.15] bg-white px-2.5 py-0.5 text-[#1d1d1f]">
+              <span className="size-2.5 rounded-full border border-slate-400 bg-white" />
+              بدون کار: {toFa(untouchedCount)}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#16a34a]/50 bg-[#ecfdf3] px-2.5 py-0.5 text-[#14532d]">
+              <span className="size-2.5 rounded-full bg-[#16a34a]" />
+              انجام شد: {toFa(cutCount)}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#d70015]/50 bg-[#fff1f2] px-2.5 py-0.5 text-[#881337]">
+              <span className="size-2.5 rounded-full bg-[#dc2626]" />
+              دارای ایراد: {toFa(defectCount)}
+            </span>
+          </div>
         </div>
       )}
 
@@ -358,7 +424,7 @@ export function TabbedSheetsView({
                 const shortSide = Math.min(offcut.width, offcut.height);
                 const longSide = Math.max(offcut.width, offcut.height);
                 const isUsable = shortSide >= 200 && longSide >= 400;
-                const isSaved = Boolean(savedOffcuts[`${activeSheet.sheetNumber}-${idx}`]);
+                const isSaved = Boolean(savedOffcuts[getOffcutKey(activeSheet.sheetNumber, idx)]);
 
                 return (
                   <g key={idx}>
@@ -423,33 +489,76 @@ export function TabbedSheetsView({
 
               {/* قطعات قرارگرفته روی ورق */}
               {activeSheet.parts.map((part, pIdx) => {
+                const isDefective = checkIsDefective(part);
                 const isCut = checkIsCut(part);
                 const isHovered = hoveredPartId === part.id;
                 const stationColor = getPartColorByStation(part.workflow, isCut);
+                const workState = isDefective ? "DEFECT" : isCut ? "DONE" : "UNTOUCHED";
+                const svgColors = getPieceWorkSvgColors(workState);
+                const rectFill = workStatusColorMode
+                  ? isHovered && workState === "UNTOUCHED"
+                    ? "#e0f2fe"
+                    : svgColors.fill
+                  : isDefective
+                    ? "#dc2626"
+                    : isCut
+                      ? "#16a34a"
+                      : isHovered
+                        ? "#0284c7"
+                        : stationColor;
+                const rectStroke = workStatusColorMode
+                  ? isHovered
+                    ? "#0284c7"
+                    : svgColors.stroke
+                  : isDefective
+                    ? "#fca5a5"
+                    : isCut
+                      ? "#22c55e"
+                      : isHovered
+                        ? "#38bdf8"
+                        : "#ffffff";
+                const labelFill = workStatusColorMode ? svgColors.text : "#ffffff";
+                const subLabelFill = workStatusColorMode
+                  ? svgColors.subText
+                  : isDefective
+                    ? "#fee2e2"
+                    : isCut
+                      ? "#dcfce7"
+                      : "#f8fafc";
+                // قرارداد استاندارد: top/bottom = لبه‌های طولی (در امتداد length/height)
+                // left/right = لبه‌های عرضی (در امتداد width).
+                // وقتی قطعه چرخیده (rotated=true)، طول در محور افقی X است (top/bottom = بالا/پایین SVG)
+                // وقتی نچرخیده (rotated=false)، طول در محور عمودی Y است (top/bottom = چپ/راست SVG).
+                const drawSvgTop = part.rotated ? Boolean(part.edges?.top) : Boolean(part.edges?.left);
+                const drawSvgBottom = part.rotated ? Boolean(part.edges?.bottom) : Boolean(part.edges?.right);
+                const drawSvgLeft = part.rotated ? Boolean(part.edges?.left) : Boolean(part.edges?.top);
+                const drawSvgRight = part.rotated ? Boolean(part.edges?.right) : Boolean(part.edges?.bottom);
 
                 return (
                   <g
                     key={part.id || pIdx}
-                    onClick={() => onPartClick?.(part, activeIndex, pIdx, autoPrint)}
+                    data-piece-work-state={workState}
+                    onClick={() => onPartClick?.(part, safeActiveIndex, pIdx, autoPrint)}
                     onMouseEnter={() => setHoveredPartId(part.id)}
                     onMouseLeave={() => setHoveredPartId(null)}
                     className="cursor-pointer transition-opacity"
-                    style={{ opacity: isHovered ? 0.9 : 1 }}
+                    style={{ opacity: isHovered ? 0.92 : 1 }}
                   >
-                    {/* مستطیل اصلی قطعه: در صورت برش رنگ سبز زمردی می‌گیرد */}
+                    {/* مستطیل اصلی قطعه: سفید = بدون کار، سبز = انجام شد، قرمز = دارای ایراد */}
                     <rect
                       x={part.x}
                       y={part.y}
                       width={part.width}
                       height={part.height}
-                      fill={isCut ? "#16a34a" : isHovered ? "#0284c7" : stationColor}
-                      stroke={isCut ? "#22c55e" : isHovered ? "#38bdf8" : "#ffffff"}
-                      strokeWidth={isHovered ? "4" : isCut ? "2.5" : "1.5"}
+                      fill={rectFill}
+                      stroke={rectStroke}
+                      strokeWidth={isHovered ? "4" : isCut || isDefective ? "2.5" : "1.5"}
                     />
 
-                    {/* خطوط نوار PVC (نارنجی #f97316) روی ۴ ضلع قطعه */}
-                    {part.edges?.top && (
+                    {/* خطوط نوار PVC (نارنجی #f97316) روی ۴ ضلع قطعه با رعایت چرخش */}
+                    {drawSvgTop && (
                       <line
+                        data-pvc-edge="svg-top"
                         x1={part.x}
                         y1={part.y + 3}
                         x2={part.x + part.width}
@@ -458,8 +567,9 @@ export function TabbedSheetsView({
                         strokeWidth={Math.min(8, Math.max(3, part.height / 10))}
                       />
                     )}
-                    {part.edges?.bottom && (
+                    {drawSvgBottom && (
                       <line
+                        data-pvc-edge="svg-bottom"
                         x1={part.x}
                         y1={part.y + part.height - 3}
                         x2={part.x + part.width}
@@ -468,8 +578,9 @@ export function TabbedSheetsView({
                         strokeWidth={Math.min(8, Math.max(3, part.height / 10))}
                       />
                     )}
-                    {part.edges?.left && (
+                    {drawSvgLeft && (
                       <line
+                        data-pvc-edge="svg-left"
                         x1={part.x + 3}
                         y1={part.y}
                         x2={part.x + 3}
@@ -478,8 +589,9 @@ export function TabbedSheetsView({
                         strokeWidth={Math.min(8, Math.max(3, part.width / 10))}
                       />
                     )}
-                    {part.edges?.right && (
+                    {drawSvgRight && (
                       <line
+                        data-pvc-edge="svg-right"
                         x1={part.x + part.width - 3}
                         y1={part.y}
                         x2={part.x + part.width - 3}
@@ -495,7 +607,7 @@ export function TabbedSheetsView({
                         <text
                           x={part.x + part.width / 2}
                           y={part.y + part.height / 2 - 8}
-                          fill="#ffffff"
+                          fill={labelFill}
                           fontSize={Math.min(24, Math.max(11, Math.min(part.width, part.height) / 5))}
                           fontWeight="bold"
                           textAnchor="middle"
@@ -506,13 +618,14 @@ export function TabbedSheetsView({
                         <text
                           x={part.x + part.width / 2}
                           y={part.y + part.height / 2 + 14}
-                          fill={isCut ? "#dcfce7" : "#f8fafc"}
+                          fill={subLabelFill}
                           fontSize={Math.min(18, Math.max(10, Math.min(part.width, part.height) / 7))}
                           fontFamily="monospace"
                           textAnchor="middle"
                           dominantBaseline="middle"
                         >
-                          {part.width}×{part.height} {isCut ? "✓ بریده شد" : ""}
+                          {part.width}×{part.height}{" "}
+                          {isDefective ? "⚠ دارای ایراد" : isCut ? "✓ بریده شد" : ""}
                         </text>
                       </g>
                     )}
@@ -651,42 +764,81 @@ export function TabbedSheetsView({
           ) : (
             <div className="space-y-1.5 max-h-[520px] overflow-y-auto pr-1">
             {activeSheet.parts.map((p, pIdx) => {
+              const isDefective = checkIsDefective(p);
+              const defectMeta = defectivePartsStatus[p.id];
               const isCut = checkIsCut(p);
               const color = getPartColorByStation(p.workflow, isCut);
+              const workState = isDefective ? "DEFECT" : isCut ? "DONE" : "UNTOUCHED";
 
               return (
                 <div
                   key={p.id || pIdx}
-                  onClick={() => onPartClick?.(p, activeIndex, pIdx, autoPrint)}
-                  className={`p-2.5 rounded-2xl border text-xs cursor-pointer transition-all flex items-center justify-between ${
-                    isCut
-                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
-                      : "bg-card border-border/70 hover:bg-muted/40"
+                  data-piece-work-state={workState}
+                  onClick={() => onPartClick?.(p, safeActiveIndex, pIdx, autoPrint)}
+                  className={`p-2.5 rounded-2xl border text-xs cursor-pointer transition-all flex items-center justify-between gap-2 ${
+                    isDefective
+                      ? "bg-[#fff1f2] border-2 border-[#d70015] text-[#881337] dark:bg-rose-950/55 dark:border-rose-500 dark:text-rose-100"
+                      : isCut
+                        ? "bg-[#ecfdf3] border-2 border-[#16a34a] text-[#14532d] dark:bg-emerald-950/50 dark:border-emerald-500 dark:text-emerald-100"
+                        : workStatusColorMode
+                          ? "bg-white border-black/[0.15] text-[#1d1d1f] hover:border-[#007aff]/60 dark:bg-[#1c1c1e] dark:border-white/15 dark:text-white"
+                          : "bg-card border-border/70 hover:bg-muted/40"
                   }`}
                 >
-                  <div className="space-y-0.5">
+                  <div className="space-y-0.5 min-w-0">
                     <div className="font-bold flex items-center gap-1.5">
                       <span
-                        className="size-2 rounded-full shrink-0"
-                        style={{ backgroundColor: isCut ? "#16a34a" : color }}
+                        className="size-2.5 rounded-full shrink-0 border border-black/20"
+                        style={{
+                          backgroundColor: isDefective
+                            ? "#dc2626"
+                            : isCut
+                              ? "#16a34a"
+                              : workStatusColorMode
+                                ? "#ffffff"
+                                : color,
+                        }}
                       />
                       <span className="truncate max-w-[150px]">{p.name}</span>
                     </div>
-                    <div className="font-mono text-[10px] text-muted-foreground dir-ltr text-right">
+                    <div className="font-mono text-[10px] opacity-75 dir-ltr text-right">
                       {p.height} × {p.width} mm {p.rotated ? "⤾ چرخیده" : ""}
                     </div>
+                    {isDefective && defectMeta?.defectReason && (
+                      <div className="text-[10.5px] font-semibold text-[#d70015] dark:text-rose-300">
+                        ایراد: {formatDefectReasonFa(defectMeta.defectReason)}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onReportPartDefect && (
+                      <button
+                        type="button"
+                        title="ثبت ایراد قطعه"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onReportPartDefect(p);
+                        }}
+                        className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-[#d70015] hover:bg-rose-500/20 inline-flex items-center gap-1 dark:text-rose-300"
+                      >
+                        <AlertTriangle className="size-3" />
+                        <span>ایراد</span>
+                      </button>
+                    )}
                     <Badge
                       variant="outline"
                       className={`text-[10px] font-bold rounded-lg ${
-                        isCut
-                          ? "border-emerald-500 bg-emerald-500 text-white"
-                          : "border-primary/40 bg-primary/10 text-primary"
+                        isDefective
+                          ? "border-[#b91c1c] bg-[#dc2626] text-white"
+                          : isCut
+                            ? "border-[#15803d] bg-[#16a34a] text-white"
+                            : workStatusColorMode
+                              ? "border-black/[0.15] bg-white text-[#6e6e73] dark:bg-[#2c2c2e] dark:text-[#d1d1d6]"
+                              : "border-primary/40 bg-primary/10 text-primary"
                       }`}
                     >
-                      {isCut ? "✓ بریده شد" : "آماده برش"}
+                      {isDefective ? "⚠ دارای ایراد" : isCut ? "✓ بریده شد" : "در انتظار"}
                     </Badge>
                   </div>
                 </div>

@@ -73,6 +73,8 @@ export class OnlineOrdersService {
         status: true,
         subtotal: true,
         shippingFee: true,
+        discount: true,
+        couponCode: true,
         total: true,
         payMethod: true,
         receiverName: true,

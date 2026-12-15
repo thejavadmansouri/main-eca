@@ -1,0 +1,102 @@
+# Shared JS <-> Rust/WASM Geometry Parity Vectors (all distances in mm except EXTRUDE in m)
+# Format: OP<TAB>CASE_NAME<TAB>INPUTS<TAB>EXPECTED
+#
+# WALLS:         shape(0=straight,1=l,2=u),backSpan,leftSpan,rightSpan,thickness  ->  bx,by,bw,bh,lx,ly,lw,lh,rx,ry,rw,rh (absent = none,none,none,none)
+# COLUMN:        side(0=back,1=left,2=right),backSpan,leftSpan,rightSpan,ceiling,offset,width,depth,height  ->  off,w,d,h,x,y,rw,rh
+# OPENING:       side(0/1/2),isDoor(0/1),backSpan,leftSpan,rightSpan,ceiling,offset,width,sill,height  ->  off,w,bottom,h,x,y,rw,rh
+# TRIANGLE:      a,b,diag  ->  none | angleRad,angleDeg,skewDeg,bx,by
+# EXTRUDE:       x,y,w,h,bottomMm,heightMm  ->  cx,cy,cz,sx,sy,sz
+# SNAP:          rawX,rawY,tol;x0,y0,k0;...  ->  none | idx,x,y,kind
+# OFFSET_POLY:   closed(0/1),dist,refX,refY;x0,y0;...  ->  none | x0,y0;...
+# ARC:           ax,ay,mx,my,bx,by  ->  none | cx,cy,r,start,sweep
+# INTERSECT:     ax,ay,bx,by,cx,cy,dx,dy  ->  none | x,y
+# CURVE_SEGS:    radius,sweep,tol  ->  count
+# SUBTRACT_RECT: ax,ay,aw,ah;bx,by,bw,bh  ->  none | x0,y0,w0,h0;...
+# BEST_FIT:      partW,partH,allowRot(0/1);sw0,sh0;...  ->  none | idx,rotated(0/1)
+# SPLIT_GUILL:   x,y,w,h,pw,ph,kerf,rule(0/1/2)  ->  none | x0,y0,w0,h0;...
+# OVERLAPS:      unitCount;ux,uy,uw,uh;...;cx,cy,cw,ch;...  ->  none | uIdx,cIdx;...
+
+# --- WALLS ---
+WALLS	straight_3600	0,3600,2800,2800,40	-1800,-360,3600,40,none,none,none,none,none,none,none,none
+WALLS	l_shape_4000x2600	1,4000,2600,2800,40	-2040,-360,4040,40,-2040,-320,40,2600,none,none,none,none
+WALLS	u_shape_3200x2400x2100	2,3200,2400,2100,40	-1640,-360,3280,40,-1640,-320,40,2400,1600,-320,40,2100
+WALLS	fallback_thickness_and_min_span	1,400,500,500,0	-340,-360,640,40,-340,-320,40,600,none,none,none,none
+WALLS	negative_spans_clamp_to_600	1,-5,-5,-5,40	-340,-360,640,40,-340,-320,40,600,none,none,none,none
+
+# --- COLUMN ---
+COLUMN	back_1000_clamped_flush	0,1000,1000,1000,2700,800,350,300,0	650,350,300,2700,150,-320,350,300
+COLUMN	left_1000_clamped_flush	1,1000,1000,1000,2700,800,350,280,0	650,350,280,2700,-500,330,280,350
+COLUMN	right_1000_clamped_flush	2,1000,1000,1000,2700,800,350,280,0	650,350,280,2700,220,330,280,350
+COLUMN	min_dim_and_negative_offset	0,1000,1000,1000,2700,-50,15,20,50	0,50,50,100,-500,-320,50,50
+COLUMN	over_wide_deep_tall_back	0,1000,1000,1000,2700,0,1500,5000,4000	0,1000,1000,2700,-500,-320,1000,1000
+COLUMN	over_deep_left_clamps_to_back	1,1000,2000,1000,2800,0,200,2500,2800	0,200,1000,2800,-500,-320,1000,200
+COLUMN	negative_span_clamps_to_600	1,-5,-5,-5,2800,500,250,300,2800	350,250,300,2800,-300,30,300,250
+
+# --- OPENING ---
+OPENING	back_window_clamped	0,0,3000,2000,2000,2800,2500,1200,1100,1100	1800,1200,1100,1100,300,-360,1200,40
+OPENING	left_door_ignores_sill	1,1,3000,2000,2000,2800,500,900,500,2100	500,900,0,2100,-1540,180,40,900
+OPENING	right_window_zero_sill	2,0,3000,2000,2000,2800,400,1000,0,2200	400,1000,0,2200,1500,80,40,1000
+OPENING	door_clamped_to_ceiling	0,1,3000,2000,2000,2000,200,900,0,2400	200,900,0,2000,-1300,-360,900,40
+
+# --- TRIANGLE (3-point out-of-square corner / قناسی) ---
+TRIANGLE	right_90_3_4_5	3000,4000,5000	1.5707963267948966,90,0,0,4000
+TRIANGLE	acute_60_equilateral	1000,1000,1000	1.0471975511965976,60,-30,500,866.0254037844386
+TRIANGLE	obtuse_120	1000,1000,1732.0508075688772	2.0943951023931953,120,30,-500,866.0254037844386
+TRIANGLE	invalid_degenerate_collinear	1000,1000,2000	none
+TRIANGLE	invalid_too_long_diag	1000,1000,2500	none
+TRIANGLE	invalid_zero_side	0,1000,1000	none
+
+# --- EXTRUDE ---
+EXTRUDE	back_wall_box	-2040,-360,4040,40,0,2800	-0.02,1.4,-0.34,4.04,2.8,0.04
+EXTRUDE	window_opening_box	-400,-360,1200,40,1100,1100	0.2,1.65,-0.34,1.2,1.1,0.04
+EXTRUDE	flush_column_box	150,-320,350,300,0,2700	0.325,1.35,-0.17,0.35,2.7,0.3
+
+# --- SNAP ---
+SNAP	priority_end_beats_closer_mid	100,100,10;101,100,3;108,100,0	1,108,100,0
+SNAP	priority_inter_beats_center_and_mid	0,0,10;1,0,3;2,0,2;5,0,1	2,5,0,1
+SNAP	tie_break_keeps_first_index	50,50,10;55,50,0;45,50,0	0,55,50,0
+SNAP	outside_tolerance_none	0,0,5;10,0,0;0,6,1	none
+SNAP	rejects_unknown_kind	0,0,10;0,0,9;4,0,2	1,4,0,2
+
+# --- OFFSET_POLY ---
+OFFSET_POLY	open_L_inward	0,100,500,500;0,0;1000,0;1000,1000	0,100;900,100;900,1000
+OFFSET_POLY	open_L_outward	0,100,500,-500;0,0;1000,0;1000,1000	0,-100;1100,-100;1100,1000
+OFFSET_POLY	closed_square_outward	1,50,500,-200;0,0;1000,0;1000,1000;0,1000	-50,-50;1050,-50;1050,1050;-50,1050
+OFFSET_POLY	closed_square_inward	1,50,500,500;0,0;1000,0;1000,1000;0,1000	50,50;950,50;950,950;50,950
+OFFSET_POLY	sharp_miter_clamped	0,100,500,-200;0,0;1000,0;10,20	0,-100;1001.0098949511413,-0.01019991850677826;12.019789902282554,119.97960016298644
+OFFSET_POLY	zero_distance_none	0,0,500,500;0,0;1000,0	none
+
+# --- ARC ---
+ARC	semicircle_ccw	100,0,0,100,-100,0	0,0,100,0,3.141592653589793
+ARC	quarter_cw	0,100,70.71067811865476,70.71067811865476,100,0	0,0,100,1.5707963267948966,-1.5707963267948966
+ARC	collinear_none	0,0,50,50,100,100	none
+
+# --- INTERSECT ---
+INTERSECT	x_crossing	0,0,100,100,0,100,100,0	50,50
+INTERSECT	parallel_none	0,0,100,0,0,50,100,50	none
+INTERSECT	disjoint_none	0,0,50,0,60,-10,60,10	none
+
+# --- CURVE_SEGS ---
+CURVE_SEGS	r500_pi	500,3.141592653589793,0.1	79
+CURVE_SEGS	r100_tau	100,6.283185307179586,0.1	71
+CURVE_SEGS	invalid_zero_radius	0,3.141592653589793,0.1	0
+
+# --- SUBTRACT_RECT ---
+SUBTRACT_RECT	center_cutout	0,0,100,100;20,30,40,30	0,0,100,30;0,60,100,40;0,30,20,30;60,30,40,30
+SUBTRACT_RECT	disjoint_unchanged	0,0,100,100;200,200,50,50	0,0,100,100
+SUBTRACT_RECT	full_cover_none	10,10,50,50;0,0,100,100	none
+
+# --- BEST_FIT ---
+BEST_FIT	short_side_no_rot	300,200,0;500,500;310,400	1,0
+BEST_FIT	rotation_improves_fit	400,200,1;205,450;500,500	0,1
+BEST_FIT	grain_locked_rejects_rot	400,200,0;205,450	none
+
+# --- SPLIT_GUILL ---
+SPLIT_GUILL	rule0_shorter_axis	0,0,1000,1200,400,300,4,0	404,0,596,300;0,304,1000,896
+SPLIT_GUILL	rule1_longer_axis	0,0,1000,1200,400,300,4,1	404,0,596,1200;0,304,400,896
+SPLIT_GUILL	rule2_min_area	0,0,1000,500,400,300,4,2	404,0,596,500;0,304,400,196
+
+# --- OVERLAPS ---
+OVERLAPS	single_hit	1;0,0,600,560;500,100,350,350	0,0
+OVERLAPS	edge_touching_no_hit	1;0,0,600,560;600,0,350,350	none
+OVERLAPS	multi_hit_order	2;0,0,500,500;600,0,500,500;400,100,300,200;900,400,200,200	0,0;1,0;1,1

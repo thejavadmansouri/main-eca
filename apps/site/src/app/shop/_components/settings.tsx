@@ -18,16 +18,26 @@ const SettingsContext = React.createContext<Ctx>({
   loading: true,
 });
 
-export function ShopSettingsProvider({ children }: { children: React.ReactNode }) {
+export function ShopSettingsProvider({
+  children,
+  initialSettings = null,
+}: {
+  children: React.ReactNode;
+  initialSettings?: ShopSettings | null;
+}) {
   const query = useQuery({
     queryKey: ["shop", "settings"],
     queryFn: getShopSettings,
+    initialData: initialSettings ?? undefined,
     staleTime: 5 * 60 * 1000,
   });
 
   const value = React.useMemo<Ctx>(
-    () => ({ settings: query.data ?? null, loading: query.isLoading }),
-    [query.data, query.isLoading]
+    () => ({
+      settings: query.data ?? initialSettings ?? null,
+      loading: query.isLoading && !initialSettings,
+    }),
+    [query.data, query.isLoading, initialSettings]
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

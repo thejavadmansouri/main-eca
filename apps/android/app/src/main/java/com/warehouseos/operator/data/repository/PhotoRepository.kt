@@ -9,11 +9,15 @@ import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.ApiService
 import com.warehouseos.operator.data.sync.PhotoUploadRequester
 import com.warehouseos.operator.data.remote.safeApiCall
+import com.warehouseos.operator.data.session.TokenProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -52,17 +56,23 @@ interface PhotoQueue {
  * Uploads are Wi-Fi-only (see PhotoUploadScheduler): ~200 KB per photo across a
  * full shift is real money on a worker's SIM.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class PhotoRepository @Inject constructor(
     private val dao: PendingPhotoDao,
     private val api: ApiService,
     private val store: PhotoStore,
     private val uploads: PhotoUploadRequester,
+    private val tokenProvider: TokenProvider,
 ) : PhotoQueue {
-    /** Drives the «N عکس در انتظار ارسال» badge. */
-    val pendingCount: Flow<Int> = dao.pendingCount()
+    /** Drives the «N عکس در انتظار ارسال» badge for the active user only. */
+    val pendingCount: Flow<Int> = tokenProvider.activeUserIdFlow.flatMapLatest { uid ->
+        if (uid.isNullOrBlank()) flowOf(0) else dao.pendingCount(uid)
+    }
 
-    val failed: Flow<List<PendingPhotoEntity>> = dao.failed()
+    val failed: Flow<List<PendingPhotoEntity>> = tokenProvider.activeUserIdFlow.flatMapLatest { uid ->
+        if (uid.isNullOrBlank()) flowOf(emptyList()) else dao.failed(uid)
+    }
 
     /**
      * Compresses [source] and queues it against an already-enqueued operation.
@@ -98,6 +108,7 @@ class PhotoRepository @Inject constructor(
         "wti:$itemId:${UUID.randomUUID()}"
 
     private suspend fun queueCompressed(clientRequestId: String, compressed: File): Boolean {
+        val userId = tokenProvider.currentUserId().orEmpty()
         dao.insert(
             PendingPhotoEntity(
                 id = UUID.randomUUID().toString(),
@@ -105,6 +116,7 @@ class PhotoRepository @Inject constructor(
                 filePath = compressed.absolutePath,
                 bytes = compressed.length(),
                 status = PhotoStatus.PENDING,
+                userId = userId,
             ),
         )
 
@@ -131,7 +143,10 @@ class PhotoRepository @Inject constructor(
      * keeps the row PENDING rather than losing the worker's photo.
      */
     suspend fun sync(): Boolean = withContext(Dispatchers.IO) {
-        val rows = dao.getReadyToUpload()
+        val userId = tokenProvider.currentUserId()
+        if (userId.isNullOrBlank()) return@withContext false
+
+        val rows = dao.getReadyToUpload(userId)
         if (rows.isEmpty()) return@withContext true
 
         val gate = Semaphore(UPLOAD_CONCURRENCY)
@@ -176,7 +191,12 @@ class PhotoRepository @Inject constructor(
             ApiResult.Unauthorized -> false
 
             is ApiResult.ServerError -> {
-                if (resultIsRetryableNotFound(upload, row)) {
+                if (
+                    upload.code in 500..599 ||
+                    upload.code == 408 ||
+                    upload.code == 429 ||
+                    resultIsRetryableNotFound(upload, row)
+                ) {
                     false
                 } else {
                     dao.updateStatus(

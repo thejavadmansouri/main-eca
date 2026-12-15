@@ -3,19 +3,36 @@ package com.warehouseos.operator.data.repository
 import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.ApiService
 import com.warehouseos.operator.data.remote.dto.CollaboratorShareItem
+import com.warehouseos.operator.data.remote.dto.ConsumeOffcutRequestDto
+import com.warehouseos.operator.data.remote.dto.ControlCenterResponseDto
+import com.warehouseos.operator.data.remote.dto.CreateOffcutRequestDto
 import com.warehouseos.operator.data.remote.dto.FinishCollaborationRequest
 import com.warehouseos.operator.data.remote.dto.FinishCollaborationResponse
 import com.warehouseos.operator.data.remote.dto.JoinCollaborationRequest
 import com.warehouseos.operator.data.remote.dto.JoinCollaborationResponse
+import com.warehouseos.operator.data.remote.dto.OffcutItemDto
+import com.warehouseos.operator.data.remote.dto.OrderOffcutSuggestionsResponseDto
+import com.warehouseos.operator.data.remote.dto.ResolveControlCenterQcRequestDto
+import com.warehouseos.operator.data.remote.dto.StationBatchRejectedPieceDto
+import com.warehouseos.operator.data.remote.dto.StationBatchReviewRequest
+import com.warehouseos.operator.data.remote.dto.StationBatchReviewResponse
 import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
 import com.warehouseos.operator.data.remote.dto.StationHandoverRequest
 import com.warehouseos.operator.data.remote.dto.StationHandoverResponse
+import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
 import com.warehouseos.operator.data.remote.dto.StationQueueResponseDto
 import com.warehouseos.operator.data.remote.dto.UpdateCollaborationSharesRequest
+import com.warehouseos.operator.data.remote.dto.UploadedEvidencePhotoDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
 import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import com.warehouseos.operator.data.remote.safeApiCall
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,6 +45,58 @@ class WorkshopCollaborationRepository @Inject constructor(
 
     suspend fun stationQueue(stationCode: String): ApiResult<StationQueueResponseDto> =
         safeApiCall { api.stationQueue(stationCode) }
+
+    suspend fun stationHistory(
+        stationCode: String,
+        q: String? = null,
+        status: String? = null,
+        from: String? = null,
+        to: String? = null,
+        limit: Int? = 80,
+    ): ApiResult<StationHistoryResponseDto> =
+        safeApiCall {
+            api.stationHistory(
+                code = stationCode,
+                q = q?.trim()?.takeIf { it.isNotEmpty() },
+                status = status?.takeIf { it.isNotBlank() && it != "ALL" },
+                from = from,
+                to = to,
+                limit = limit,
+            )
+        }
+
+    suspend fun orderOffcutSuggestions(orderId: String): ApiResult<OrderOffcutSuggestionsResponseDto> =
+        safeApiCall { api.orderOffcutSuggestions(orderId) }
+
+    suspend fun availableOffcuts(): ApiResult<List<OffcutItemDto>> =
+        safeApiCall { api.availableOffcuts(status = "AVAILABLE") }
+
+    suspend fun createOffcut(body: CreateOffcutRequestDto): ApiResult<OffcutItemDto> =
+        safeApiCall { api.createOffcut(body) }
+
+    suspend fun consumeOffcut(offcutId: String, body: ConsumeOffcutRequestDto): ApiResult<OffcutItemDto> =
+        safeApiCall { api.consumeOffcut(offcutId, body) }
+
+    suspend fun stationBatchReview(
+        orderId: String,
+        stationCode: String,
+        action: String,
+        rejectedPieces: List<StationBatchRejectedPieceDto> = emptyList(),
+        defectReason: String? = null,
+        defectNotes: String? = null,
+    ): ApiResult<StationBatchReviewResponse> =
+        safeApiCall {
+            api.stationBatchReview(
+                orderId = orderId,
+                body = StationBatchReviewRequest(
+                    stationCode = stationCode,
+                    action = action,
+                    rejectedPieces = rejectedPieces,
+                    defectReason = defectReason,
+                    defectNotes = defectNotes,
+                ),
+            )
+        }
 
     suspend fun operators(): ApiResult<List<WorkshopOperatorDto>> =
         safeApiCall { api.collaborationOperators() }
@@ -97,6 +166,11 @@ class WorkshopCollaborationRepository @Inject constructor(
         pieceIndex: Int,
         fromStationCode: String,
         toStationCode: String,
+        status: String = "ACCEPTED",
+        disposition: String? = "ACCEPTED",
+        defectReason: String? = null,
+        defectNotes: String? = null,
+        photoUrl: String? = null,
     ): ApiResult<StationHandoverResponse> =
         safeApiCall {
             api.stationHandover(
@@ -106,33 +180,108 @@ class WorkshopCollaborationRepository @Inject constructor(
                     pieceIndex = pieceIndex,
                     fromStationCode = fromStationCode,
                     toStationCode = toStationCode,
-                    status = "ACCEPTED",
+                    status = status,
+                    disposition = disposition,
+                    defectReason = defectReason,
+                    defectNotes = defectNotes,
+                    photoUrl = photoUrl,
                 ),
             )
         }
 
+    suspend fun uploadQcPhoto(file: File): ApiResult<UploadedEvidencePhotoDto> =
+        safeApiCall {
+            val part = MultipartBody.Part.createFormData(
+                "file",
+                file.name,
+                file.asRequestBody("image/jpeg".toMediaType()),
+            )
+            api.uploadWorkshopQcImage(part)
+        }
+
+    suspend fun controlCenter(): ApiResult<ControlCenterResponseDto> =
+        safeApiCall { api.workshopControlCenter() }
+
+    suspend fun resolveControlCenterQc(
+        handoverLogId: String,
+        decision: String,
+        targetStationCode: String? = null,
+        managerNotes: String? = null,
+    ): ApiResult<StationHandoverResponse> =
+        safeApiCall {
+            api.resolveControlCenterQc(
+                logId = handoverLogId,
+                body = ResolveControlCenterQcRequestDto(
+                    decision = decision,
+                    targetStationCode = targetStationCode,
+                    managerNotes = managerNotes,
+                ),
+            )
+        }
+
+    suspend fun fetchPhotoBytes(photoUrlOrAssetId: String, variant: String = "thumb"): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val clean = photoUrlOrAssetId.trim()
+            if (clean.isBlank()) return@withContext null
+            if (clean.startsWith("data:image/")) {
+                val base64Part = clean.substringAfter("base64,", "")
+                if (base64Part.isBlank()) return@withContext null
+                return@withContext runCatching {
+                    java.util.Base64.getDecoder().decode(base64Part)
+                }.getOrNull()
+            }
+            val assetId = clean
+                .substringAfter("/uploads/photo/", clean)
+                .substringBefore("?")
+                .trim()
+            if (assetId.isBlank()) return@withContext null
+            when (val res = safeApiCall { api.getPhoto(assetId, variant) }) {
+                is ApiResult.Success -> runCatching { res.data.bytes() }.getOrNull()
+                else -> null
+            }
+        }
+
     companion object {
-        private val DEFAULT_PIPELINE = listOf("SAW", "EDGE", "CNC", "SANDING", "PAINT", "VACUUM", "ASSM", "QC_PACK")
+        private val DEFAULT_PIPELINE = listOf("SAW", "EDGE", "CNC", "ASSM", "QC_PACK")
 
         fun normalizeCode(code: String): String = when (code.trim().uppercase()) {
             "CUTTING" -> "SAW"
-            "EDGE_BANDING" -> "EDGE"
+            "PRESS", "VENEER", "PRESS_VENEER" -> "VENEER_PRESS"
+            "EDGE_BANDING", "PVC" -> "EDGE"
             "CNC_DRILLING" -> "CNC"
-            "FINISHING" -> "PAINT"
+            "MEMBRANE" -> "VACUUM"
+            "FINISHING", "PAINTING", "COLOR" -> "PAINT"
             "ASSEMBLY" -> "ASSM"
             "PACK", "PACKING", "QC_PACKING" -> "QC_PACK"
             else -> code.trim().uppercase()
         }
 
+        private fun effectiveRouteFor(order: StationOrderDto): List<String> {
+            val raw = order.customRoute.map(::normalizeCode).ifEmpty { DEFAULT_PIPELINE }
+            val hasVeneer = raw.contains("VENEER_PRESS") || raw.contains("VACUUM")
+            return if (hasVeneer) raw.filter { it != "PAINT" } else raw
+        }
+
         /** ایستگاه بعدی در مسیر سفارش را پیدا می‌کند تا تحویل قطعه با یک تپ انجام شود. */
         fun nextStationFor(order: StationOrderDto, currentStationCode: String): String {
             val current = normalizeCode(currentStationCode)
-            val route = order.customRoute.map(::normalizeCode).ifEmpty { DEFAULT_PIPELINE }
+            val route = effectiveRouteFor(order)
             val idx = route.indexOf(current)
             return when {
                 idx >= 0 && idx + 1 < route.size -> route[idx + 1]
                 current != "QC_PACK" -> "QC_PACK"
                 else -> "INST"
+            }
+        }
+
+        /** ایستگاه قبلی در مسیر سفارش را پیدا می‌کند تا برگشت قطعه معیوب به مرحله قبل دقیق باشد. */
+        fun previousStationFor(order: StationOrderDto, currentStationCode: String): String {
+            val current = normalizeCode(currentStationCode)
+            val route = effectiveRouteFor(order)
+            val idx = route.indexOf(current)
+            return when {
+                idx > 0 -> route[idx - 1]
+                else -> "SAW"
             }
         }
     }

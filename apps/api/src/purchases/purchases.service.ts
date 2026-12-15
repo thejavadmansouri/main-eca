@@ -21,6 +21,10 @@ import { SystemLocationsService } from '../inventory/system-locations.service';
 import { PostingService } from '../vouchers/posting.service';
 import { WorkTasksService } from '../work-tasks/work-tasks.service';
 import { EventsGateway } from '../realtime/events.gateway';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 import { INT4_MAX } from '../common/money';
 import { inLockOrder } from '../common/lock-order';
 import { checkPurchasePrice, type PriceWarning } from '../common/price-guard';
@@ -56,6 +60,7 @@ export class PurchasesService {
     private workTasks: WorkTasksService,
     private posting: PostingService,
     @Optional() private realtime?: EventsGateway,
+    @Optional() private warehouseAccess?: WarehouseAccessService,
   ) {}
 
   /** بعد از commit — موجودی، بدهی تأمین‌کننده و قیمت خرید همه‌جا تازه شوند. */
@@ -64,13 +69,18 @@ export class PurchasesService {
     this.realtime?.broadcast({ type: 'stock.changed' });
   }
 
-  async create(dto: CreatePurchaseDto, userId?: string) {
+  async create(dto: CreatePurchaseDto, userId?: string, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertWarehouseAccess(user, dto.warehouseId);
+
     // ---- بررسی‌های ارزان، پیش از باز کردن تراکنش ----
 
     const existing = await this.prisma.purchaseInvoice.findUnique({
       where: { idempotencyKey: dto.idempotencyKey },
     });
-    if (existing) return this.findOne(existing.id);
+    if (existing) {
+      await this.warehouseAccess?.assertWarehouseAccess(user, existing.warehouseId);
+      return user ? this.findOne(existing.id, user) : this.findOne(existing.id);
+    }
 
     const warehouse = await this.prisma.warehouse.findUnique({
       where: { id: dto.warehouseId },
@@ -312,14 +322,14 @@ export class PurchasesService {
         await this.queuePutaway(purchaseId, dto, userId);
       }
 
-      return this.findOne(purchaseId);
+      return user ? this.findOne(purchaseId, user) : this.findOne(purchaseId);
     } catch (err: any) {
       // برخورد همزمان روی همان کلید: سند موجود برگردانده شود.
       if (err?.code === 'P2002') {
         const dup = await this.prisma.purchaseInvoice.findUnique({
           where: { idempotencyKey: dto.idempotencyKey },
         });
-        if (dup) return this.findOne(dup.id);
+        if (dup) return user ? this.findOne(dup.id, user) : this.findOne(dup.id);
       }
       throw err;
     }
@@ -336,8 +346,25 @@ export class PurchasesService {
    * «جنسی که رفته را نمی‌شود وارد‌نشده اعلام کرد» — اصلاحش کارِ ADJUST است که
    * رد باقی می‌گذارد.
    */
-  async cancel(id: string, reason: string, userId?: string) {
+  async cancel(
+    id: string,
+    reason: string,
+    userId?: string,
+    user?: WarehouseAccessActor,
+  ) {
     await this.prisma.$transaction(async (tx) => {
+      const target = await tx.purchaseInvoice.findUnique({
+        where: { id },
+        select: { id: true, warehouseId: true },
+      });
+      if (!target) {
+        throw new NotFoundException({
+          error: 'PURCHASE_NOT_FOUND',
+          message: 'فاکتور خرید پیدا نشد',
+        });
+      }
+      await this.warehouseAccess?.assertWarehouseAccess(user, target.warehouseId);
+
       // ادعای اتمیک: فقط یک درخواست موفق می‌شود، حتی اگر دو نفر همزمان بزنند.
       const claimed = await tx.purchaseInvoice.updateMany({
         where: { id, status: PurchaseStatus.CONFIRMED },
@@ -350,13 +377,6 @@ export class PurchasesService {
       });
 
       if (claimed.count === 0) {
-        const current = await tx.purchaseInvoice.findUnique({ where: { id } });
-        if (!current) {
-          throw new NotFoundException({
-            error: 'PURCHASE_NOT_FOUND',
-            message: 'فاکتور خرید پیدا نشد',
-          });
-        }
         throw new ConflictException({
           error: 'ALREADY_CANCELLED',
           message: 'این فاکتور قبلاً باطل شده است',
@@ -449,7 +469,7 @@ export class PurchasesService {
     });
     this.announce(id);
 
-    return this.findOne(id);
+    return user ? this.findOne(id, user) : this.findOne(id);
   }
 
   /** پیش‌نمایش ورود خرید؛ کالاها فقط با شناسه‌ی قطعی یا نام پیشنهادی تطبیق می‌شوند. */
@@ -519,7 +539,7 @@ export class PurchasesService {
       {
         supplier: 'نام تأمین‌کننده',
         supplierRef: 'شماره فاکتور فروشنده',
-        invoiceDate: '2026-01-01',
+        invoiceDate: new Date().toISOString().slice(0, 10),
         warehouseCode: 'کد انبار',
         discount: 0,
         note: 'توضیحات اختیاری',
@@ -550,11 +570,23 @@ export class PurchasesService {
     return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user?: WarehouseAccessActor) {
     const purchase = await this.prisma.purchaseInvoice.findUnique({
       where: { id },
       include: {
-        supplier: { select: { id: true, name: true, phone: true } },
+        supplier: {
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            contactName: true,
+            creditDays: true,
+            preferredPayMethod: true,
+            bankName: true,
+            bankAccount: true,
+            iban: true,
+          },
+        },
         warehouse: { select: { id: true, name: true, code: true } },
         user: { select: { id: true, fullName: true, username: true } },
         // فقط ردیف‌های ورود. حرکت‌های OUTِ ابطال هم purchaseId ندارند ولی
@@ -600,9 +632,87 @@ export class PurchasesService {
       });
     }
 
+    await this.warehouseAccess?.assertWarehouseAccess(user, purchase.warehouseId);
+
+    const [vouchers, supplierAgg, supplierCheques] = await Promise.all([
+      this.prisma.voucher?.findMany
+        ? this.prisma.voucher.findMany({
+            where: {
+              sourceId: id,
+              sourceType: {
+                in: [
+                  VoucherSourceType.PURCHASE_INVOICE,
+                  VoucherSourceType.PURCHASE_CANCEL,
+                ],
+              },
+            },
+            select: {
+              id: true,
+              number: true,
+              sourceType: true,
+              note: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: 'asc' },
+          })
+        : Promise.resolve(
+            [] as Array<{
+              id: string;
+              number: number;
+              sourceType: VoucherSourceType;
+              note: string | null;
+              createdAt: Date;
+            }>,
+          ),
+      purchase.supplierId && this.prisma.purchaseInvoice?.aggregate
+        ? this.prisma.purchaseInvoice.aggregate({
+            where: {
+              supplierId: purchase.supplierId,
+              status: PurchaseStatus.CONFIRMED,
+            },
+            _sum: { total: true },
+            _count: { id: true },
+          })
+        : Promise.resolve(null),
+      purchase.supplierId && this.prisma.cheque?.findMany
+        ? this.prisma.cheque.findMany({
+            where: { supplierId: purchase.supplierId },
+            select: { id: true, amount: true, status: true },
+          })
+        : Promise.resolve([] as Array<{ id: string; amount: number; status: string }>),
+    ]);
+
+    const totalPurchases = supplierAgg?._sum?.total ?? 0;
+    const invoiceCount = supplierAgg?._count?.id ?? 0;
+    const totalChequesCleared = supplierCheques
+      .filter((c) => c.status === 'CASHED' || c.status === 'DEPOSITED')
+      .reduce((sum, c) => sum + (c.amount ?? 0), 0);
+    const totalChequesPending = supplierCheques
+      .filter((c) => c.status === 'IN_HAND' || c.status === 'ENDORSED')
+      .reduce((sum, c) => sum + (c.amount ?? 0), 0);
+
+    const paymentStatus =
+      purchase.status === PurchaseStatus.CANCELLED
+        ? 'CANCELLED'
+        : purchase.payMethod === 'CASH' || purchase.payMethod === 'CARD'
+          ? 'SETTLED'
+          : purchase.dueDate && new Date(purchase.dueDate) < new Date()
+            ? 'OVERDUE'
+            : 'OPEN';
+
     const { workTasks, ...rest } = purchase;
     return {
       ...rest,
+      paymentStatus,
+      vouchers,
+      supplierLedger: purchase.supplierId
+        ? {
+            totalPurchases,
+            invoiceCount,
+            totalChequesCleared,
+            totalChequesPending,
+          }
+        : null,
       putawayTasks: workTasks.map((t) => ({
         id: t.id,
         status: t.status,
@@ -629,6 +739,7 @@ export class PurchasesService {
     purchaseId: string,
     dto: DispatchPutawayDto,
     userId?: string,
+    user?: WarehouseAccessActor,
   ) {
     const purchase = await this.prisma.purchaseInvoice.findUnique({
       where: { id: purchaseId },
@@ -654,6 +765,7 @@ export class PurchasesService {
         message: 'فاکتور خرید پیدا نشد',
       });
     }
+    await this.warehouseAccess?.assertWarehouseAccess(user, purchase.warehouseId);
     if (purchase.status === PurchaseStatus.CANCELLED) {
       throw new ConflictException({
         error: 'PURCHASE_CANCELLED',
@@ -701,13 +813,22 @@ export class PurchasesService {
     );
   }
 
-  async findAll(q: QueryPurchasesDto) {
+  async findAll(q: QueryPurchasesDto, user?: WarehouseAccessActor) {
+    if (q.warehouseId) {
+      await this.warehouseAccess?.assertWarehouseAccess(user, q.warehouseId);
+    }
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
+
     const page = Math.max(1, Number(q.page) || 1);
     const limit = Math.min(200, Math.max(1, Number(q.limit) || 20));
 
     const where: Prisma.PurchaseInvoiceWhereInput = {};
 
-    if (q.warehouseId) where.warehouseId = q.warehouseId;
+    if (q.warehouseId) {
+      where.warehouseId = q.warehouseId;
+    } else if (allowed != null) {
+      where.warehouseId = { in: allowed };
+    }
     if (q.supplierId) where.supplierId = q.supplierId;
     if (q.status) where.status = q.status as PurchaseStatus;
 
@@ -732,6 +853,7 @@ export class PurchasesService {
         where,
         include: {
           supplier: { select: { id: true, name: true } },
+          warehouse: { select: { id: true, name: true, code: true } },
           user: { select: { id: true, fullName: true } },
           // فقط ردیف‌های ورود شمرده می‌شوند — همان درسی که شمارشِ اقلامِ
           // فاکتور فروش داد.

@@ -27,7 +27,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { Role } from "@/lib/types";
+import {
+  getIntakeStageMeta,
+  isQuoteExpired,
+  QUOTE_EXPIRED_LABEL,
+  resolveOrderIntakeStage,
+} from "@/lib/intake-stage";
+import type { OrderIntakeStage, Role } from "@/lib/types";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ۱. کارت شروع کار برای ورود اول («اولین سفارش در کاردو»)
@@ -383,6 +389,7 @@ export function ContextualNotice({
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface OrderStatusGuidance {
+  intakeStage: OrderIntakeStage;
   badgeLabel: string;
   badgeVariant: "default" | "secondary" | "destructive" | "outline";
   title: string;
@@ -390,78 +397,52 @@ export interface OrderStatusGuidance {
   nextActionLabel: string;
   nextActionHref: string;
   isQueueActive: boolean;
+  isQuoteExpired: boolean;
+  quoteExpiredLabel?: string;
   stationName?: string;
 }
 
-export function evaluateOrderPostSubmitStatus(order: {
-  customRoute?: string[];
-  status: string;
-  currentStage?: string;
-  isProforma?: boolean;
-  notes?: string;
-  id: string;
-  code: string;
-}): OrderStatusGuidance {
-  const isNeedsMeasurement = order.notes?.includes("نیاز به اندازه‌گیری") || order.currentStage === "MEASUREMENT";
-  const isProforma = order.isProforma || order.status === "DRAFT" && order.notes?.includes("پیش‌فاکتور");
-  const isAwaitingRelease = order.status === "DRAFT" || order.status === "PENDING";
-  const isInQueue = order.status === "IN_PROGRESS" || (order.currentStage && order.currentStage !== "DRAFT" && order.currentStage !== "MEASUREMENT");
-
-  if (isNeedsMeasurement) {
-    return {
-      badgeLabel: "در انتظار اندازه‌گیری",
-      badgeVariant: "outline",
-      title: "درخواست ثبت شد؛ منتظر اندازه‌گیری در محل پروژه",
-      description: "این سفارش نیازمند برداشت دقیق پلان است. پس از ثبت اندازه‌ها توسط کارشناس در میز کارگاه، محاسبه قیمت و صدور فاکتور انجام خواهد شد.",
-      nextActionLabel: "مشاهده سفارش در میز کارگاه",
-      nextActionHref: `/admin/wood-industry?order=${encodeURIComponent(order.id)}`,
-      isQueueActive: false,
-    };
-  }
-
-  if (isAwaitingRelease && order.customRoute?.length === 0) {
-    return {
-      badgeLabel: "در انتظار تعیین مسیر تولید",
-      badgeVariant: "outline",
-      title: "سفارش ثبت شد و مسیر ساخت هنوز تعیین نشده است",
-      description: "در میز کارگاه ایستگاه‌های مورد نیاز را تعریف کنید و از «بررسی مسیر ساخت» ترتیب آن‌ها را برای این سفارش مشخص کنید.",
-      nextActionLabel: "مشاهده سفارش‌های منتظر شروع",
-      nextActionHref: "/admin/wood-industry?tab=workflow",
-      isQueueActive: false,
-    };
-  }
-  if (isProforma) {
-    return {
-      badgeLabel: "پیش‌فاکتور استعلامی",
-      badgeVariant: "secondary",
-      title: "پیش‌فاکتور استعلام قیمت صادر گردید",
-      description: "سند صرفاً جهت برآورد مالی و مذاکره با کارفرما صادر شده است و متریال در انبار قفل نشده است. پس از تأیید کارفرما می‌توانید آن را قطعی کنید.",
-      nextActionLabel: "چاپ پیش‌فاکتور و ارسال به مشتری",
-      nextActionHref: `/admin/print/quotation/${encodeURIComponent(order.id)}`,
-      isQueueActive: false,
-    };
-  }
-
-  if (isAwaitingRelease) {
-    return {
-      badgeLabel: "در انتظار مجوز شروع",
-      badgeVariant: "destructive",
-      title: "فاکتور قطعی ثبت شد؛ در انتظار پرداخت بیعانه یا مجوز اعتباری مدیر",
-      description: "طبق قاعدهٔ خط تولید (ORD-02)، سفارش تا زمان ثبت رسید پرداخت بیعانه در خزانه‌داری یا تأیید مجوز اعتباری مدیر کارگاه، به صف ایستگاه‌ها فرستاده نمی‌شود.",
-      nextActionLabel: "ثبت بیعانه / مجوز اعتباری در کارگاه",
-      nextActionHref: `/admin/wood-industry?order=${encodeURIComponent(order.id)}`,
-      isQueueActive: false,
-    };
-  }
+export function evaluateOrderPostSubmitStatus(
+  order: {
+    id: string;
+    code: string;
+    status?: string | null;
+    currentStage?: string | null;
+    intakeStage?: OrderIntakeStage | string | null;
+    quoteValidUntil?: string | Date | null;
+    isProforma?: boolean | null;
+    designPending?: boolean | null;
+  },
+  now: Date = new Date(),
+): OrderStatusGuidance {
+  const stage = resolveOrderIntakeStage(order);
+  const meta = getIntakeStageMeta(stage);
+  const expired = isQuoteExpired(order, now);
+  const stationName =
+    stage === "RELEASED"
+      ? order.currentStage && order.currentStage !== "DRAFT"
+        ? order.currentStage
+        : "برش پانل"
+      : undefined;
+  const title =
+    stage === "RELEASED"
+      ? `سفارش آزادسازی شد و به صف ایستگاه «${order.currentStage || "برش اولیه"}» پیوست`
+      : meta.title;
+  const description = expired
+    ? `${meta.description} مهلت اعتبار پیش‌فاکتور به پایان رسیده است.`
+    : meta.description;
 
   return {
-    badgeLabel: "ارسال‌شده به صف تولید",
-    badgeVariant: "default",
-    title: `سفارش آزادسازی شد و به صف ایستگاه «${order.currentStage || "برش اولیه"}» پیوست`,
-    description: "اپراتورهای خط تولید می‌توانند بارکد قطعات این سفارش را اسکن کرده و پیشرفت را مرحله‌به‌مرحله ثبت نمایند.",
-    nextActionLabel: "مشاهده در مانیتور اسکن خط تولید (Kiosk)",
-    nextActionHref: "/admin/shop-floor",
-    isQueueActive: true,
-    stationName: order.currentStage || "برش پانل",
+    intakeStage: stage,
+    badgeLabel: meta.label,
+    badgeVariant: meta.badgeVariant,
+    title,
+    description,
+    nextActionLabel: meta.nextActionLabel,
+    nextActionHref: meta.getNextActionHref(order.id),
+    isQueueActive: stage === "RELEASED",
+    isQuoteExpired: expired,
+    quoteExpiredLabel: expired ? QUOTE_EXPIRED_LABEL : undefined,
+    stationName,
   };
 }

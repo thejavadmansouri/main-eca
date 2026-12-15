@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  addJalaliMonths,
   appointmentsForDay,
   computeFreeSlots,
   findConflicts,
   hasConflict,
   isSameLocalDay,
+  jalaliFullDate,
+  jalaliMonthLabel,
+  jalaliRangeLabel,
+  layoutDayAppointments,
   monthGridDays,
   overlaps,
   planReminders,
@@ -13,6 +18,7 @@ import {
   startOfWeek,
   weekDays,
 } from "./appointments-calendar";
+import { toGregorian } from "./jalali";
 import type { AppointmentRow } from "./appointments";
 
 const at = (day: string, time: string) => new Date(`${day}T${time}:00`);
@@ -135,6 +141,30 @@ describe("نمای هفته و ماه", () => {
     expect(days[0].date.getDay()).toBe(6);
   });
 
+  it("روزهای هفته و ماه بر پایهٔ تقویم جلالی (۱۴۰۵، ۱۴۰۶، ۱۴۰۷) شماره می‌خورند", () => {
+    // ۲۰ اردیبهشت ۱۴۰۵ = 2026-05-10 (در تقویم میلادی ۱۰ است، در جلالی ۲۰)
+    const ordibehesht20 = toGregorian(1405, 2, 20);
+    const wDays = weekDays(ordibehesht20, ordibehesht20);
+    const todayCell = wDays.find((d) => d.isToday);
+    expect(todayCell?.dayNumber).toBe("۲۰");
+    expect(jalaliMonthLabel(ordibehesht20)).toBe("اردیبهشت ۱۴۰۵");
+    expect(jalaliFullDate(ordibehesht20)).toBe("۲۰/۰۲/۱۴۰۵");
+
+    // شبکهٔ ماه اردیبهشت ۱۴۰۵ باید شامل ۱ اردیبهشت (2026-04-21) به‌عنوان داخل ماه باشد
+    const grid = monthGridDays(ordibehesht20, ordibehesht20);
+    const firstOfJalaliMonth = toGregorian(1405, 2, 1);
+    const firstCell = grid.find((d) => isSameLocalDay(d.date, firstOfJalaliMonth));
+    expect(firstCell).toBeDefined();
+    expect(firstCell?.dayNumber).toBe("۱");
+    expect(firstCell?.isOutsideMonth).toBe(false);
+
+    // جابه‌جایی ماه جلالی به ۱۴۰۶ و ۱۴۰۷
+    const nextYear = addJalaliMonths(toGregorian(1405, 12, 1), 1);
+    expect(jalaliMonthLabel(nextYear)).toBe("فروردین ۱۴۰۶");
+    const year1407 = addJalaliMonths(nextYear, 12);
+    expect(jalaliMonthLabel(year1407)).toBe("فروردین ۱۴۰۷");
+  });
+
   it("قرارهای یک روز به ترتیب زمان برگردانده می‌شوند", () => {
     const rows = [
       row({ id: "later", startTime: iso("2026-05-10", "15:00"), endTime: iso("2026-05-10", "16:00") }),
@@ -203,5 +233,39 @@ describe("رزرو عمومی و ساعت‌های آزاد", () => {
       holidays: ["2026-05-10"],
     });
     expect(slots).toEqual([]);
+  });
+
+  it("چیدمان ستونی قرارهای هم‌زمان (layoutDayAppointments) خوشه‌های مجزا و هم‌پوشان را تفکیک می‌کند", () => {
+    const rows = [
+      row({ id: "a", startTime: iso("2026-05-10", "09:00"), endTime: iso("2026-05-10", "10:30") }),
+      row({ id: "b", startTime: iso("2026-05-10", "09:30"), endTime: iso("2026-05-10", "11:00") }),
+      row({ id: "c", startTime: iso("2026-05-10", "10:00"), endTime: iso("2026-05-10", "10:45") }),
+      row({ id: "d", startTime: iso("2026-05-10", "14:00"), endTime: iso("2026-05-10", "15:00") }),
+    ];
+    const laid = layoutDayAppointments(rows);
+    const byId = new Map(laid.map((item) => [item.appointment.id, item]));
+
+    expect(byId.get("a")?.colCount).toBe(3);
+    expect(byId.get("b")?.colCount).toBe(3);
+    expect(byId.get("c")?.colCount).toBe(3);
+    expect(new Set([byId.get("a")?.colIndex, byId.get("b")?.colIndex, byId.get("c")?.colIndex])).toEqual(
+      new Set([0, 1, 2]),
+    );
+    expect(byId.get("d")?.colCount).toBe(1);
+    expect(byId.get("d")?.colIndex).toBe(0);
+  });
+
+  it("jalaliRangeLabel بازهٔ هم‌ماه و بین‌ماهی را خوانا قالب‌بندی می‌کند", () => {
+    const sameMonth = jalaliRangeLabel(
+      toGregorian(1405, 9, 21),
+      toGregorian(1405, 9, 27),
+    );
+    expect(sameMonth).toContain("۲۱ تا ۲۷ آذر ۱۴۰۵");
+
+    const crossMonth = jalaliRangeLabel(
+      toGregorian(1405, 9, 28),
+      toGregorian(1405, 10, 4),
+    );
+    expect(crossMonth).toContain("۲۸ آذر تا ۴ دی ۱۴۰۵");
   });
 });

@@ -1,33 +1,55 @@
 "use client";
 
-// جادان‌ساز انبار — تعریف انبار + ساختار درختی (راهرو/قفسه/طبقه)
-// با کد و بارکد خودکار طبق الگو و چاپ برچسب QR قفسه‌ها
+// قفسه‌بندی و جانمایی انبار — مدیریت انبارها، ساختار درختی (راهرو/قفسه/طبقه)،
+// تولید کد و بارکد خودکار و اتصال یکپارچه به دسترسی انبارها
 import * as React from "react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import {
   ArrowRight,
-  Warehouse,
+  Warehouse as WarehouseIcon,
   Plus,
   Loader2,
   Printer,
   CheckCircle,
   Building2,
+  ShieldCheck,
+  Pencil,
+  Trash2,
+  RotateCcw,
+  Boxes,
+  PackagePlus,
+  Layers,
 } from "lucide-react";
 
 import {
   getWarehouses,
+  getInactiveWarehouses,
   createWarehouse,
+  updateWarehouse,
+  deleteWarehouse,
+  reactivateWarehouse,
   getLocationTypes,
   createLocationType,
   generateLocationTree,
 } from "@/lib/api";
+import type { Warehouse } from "@/lib/types";
 import { toFa } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { PageHeader } from "@/components/page-header";
 import { useToast } from "@/hooks/use-toast";
 
 type LevelConfig = {
@@ -67,9 +89,20 @@ export default function WarehouseBuilderPage() {
   ]);
   const [qrMap, setQrMap] = React.useState<Record<string, string>>({});
 
+  // ویرایش / حذف انبار در همین صفحه یکپارچه
+  const [editingWh, setEditingWh] = React.useState<Warehouse | null>(null);
+  const [editName, setEditName] = React.useState("");
+  const [editCode, setEditCode] = React.useState("");
+  const [deleteTarget, setDeleteTarget] = React.useState<Warehouse | null>(null);
+
   const { data: warehouses = [] } = useQuery({
     queryKey: ["warehouses"],
     queryFn: () => getWarehouses(),
+  });
+
+  const { data: inactiveWarehouses = [] } = useQuery({
+    queryKey: ["warehouses", "inactive"],
+    queryFn: () => getInactiveWarehouses(),
   });
 
   const createWhMutation = useMutation({
@@ -79,16 +112,65 @@ export default function WarehouseBuilderPage() {
       setWhId(wh.id);
       setWhCodeResolved(wh.code);
       setStep(2);
-      toast({ title: "انبار ساخته شد", description: "حالا ساختار قفسه‌ها را تعریف کنید." });
+      toast({
+        title: "انبار ساخته شد",
+        description: "اکنون ساختار قفسه‌بندی و جانمایی این انبار را تعریف کنید.",
+      });
     },
     onError: (err: any) => {
-      toast({ title: "خطا", description: err?.message ?? "ساخته نشد", variant: "destructive" });
+      toast({ title: "خطا", description: err?.message ?? "ساخت انبار ناموفق بود.", variant: "destructive" });
+    },
+  });
+
+  const updateWhMutation = useMutation({
+    mutationFn: () =>
+      updateWarehouse(editingWh!.id, {
+        name: editName.trim(),
+        ...(editingWh?.locationCount ? {} : { code: editCode.trim().toUpperCase() }),
+      }),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["warehouses"] });
+      if (whId === updated.id) {
+        setWhName(updated.name);
+        setWhCodeResolved(updated.code);
+      }
+      setEditingWh(null);
+      toast({ title: "انبار به‌روزرسانی شد", description: `مشخصات انبار «${updated.name}» ذخیره شد.` });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا در ویرایش", description: err?.message ?? "ویرایش انجام نشد.", variant: "destructive" });
+    },
+  });
+
+  const deleteWhMutation = useMutation({
+    mutationFn: (id: string) => deleteWarehouse(id),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["warehouses"] });
+      if (whId === deleteTarget?.id) {
+        setWhId(null);
+        setStep(1);
+      }
+      setDeleteTarget(null);
+      toast({ title: "انجام شد", description: res.message });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا", description: err?.message ?? "حذف یا غیرفعال‌سازی انجام نشد.", variant: "destructive" });
+    },
+  });
+
+  const reactivateMutation = useMutation({
+    mutationFn: (id: string) => reactivateWarehouse(id),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["warehouses"] });
+      toast({ title: "انبار بازگردانده شد", description: res.message });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا", description: err?.message ?? "بازگردانی ناموفق بود.", variant: "destructive" });
     },
   });
 
   const buildMutation = useMutation({
     mutationFn: async () => {
-      // ① انواع موقعیت این انبار را (در صورت نبود) بساز
       const existingTypes = await getLocationTypes(whId!);
       const typeIdByDepth: Record<number, string> = {};
       for (const t of existingTypes) typeIdByDepth[t.depth] = t.id;
@@ -104,7 +186,6 @@ export default function WarehouseBuilderPage() {
         }
       }
 
-      // ② درخت را بساز
       return generateLocationTree({
         warehouseId: whId!,
         levels: levels.map((l, depth) => ({
@@ -117,14 +198,15 @@ export default function WarehouseBuilderPage() {
     },
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["warehouses"] });
+      queryClient.invalidateQueries({ queryKey: ["locations"] });
       setStep(3);
       toast({
-        title: "ساختار ساخته شد",
-        description: `${toFa(res.createdCount)} موقعیت جدید، ${toFa(res.skippedCount)} تکراری رد شد.`,
+        title: "قفسه‌بندی ساخته شد",
+        description: `${toFa(res.createdCount)} موقعیت جدید ثبت و ${toFa(res.skippedCount)} مورد تکراری رد شد.`,
       });
     },
     onError: (err: any) => {
-      toast({ title: "خطا", description: err?.message ?? "ساخته نشد", variant: "destructive" });
+      toast({ title: "خطا", description: err?.message ?? "ساخت ساختار ناموفق بود.", variant: "destructive" });
     },
   });
 
@@ -140,7 +222,7 @@ export default function WarehouseBuilderPage() {
         }
       }
       parents = next;
-      if (parents.length > 400) break; // محافظت از جادان‌های خیلی بزرگ در پیش‌نمایش
+      if (parents.length > 400) break;
     }
     return parents;
   }, [whCodeResolved, levels, step]);
@@ -159,7 +241,7 @@ export default function WarehouseBuilderPage() {
       }
       setQrMap(map);
     })();
-  }, [step, leafCodes.join(",")]);
+  }, [step, leafCodes]);
 
   const printLabels = () => {
     const w = window.open("", "_blank", "width=900,height=640");
@@ -177,7 +259,7 @@ export default function WarehouseBuilderPage() {
       .join("");
     w.document.write(`
       <html dir="rtl"><head><title>برچسب قفسه‌ها</title><style>
-        body { font-family: Tahoma, sans-serif; padding: 16px; }
+        body { font-family: 'Vazirmatn Variable', 'Vazirmatn', Tahoma, sans-serif; padding: 16px; }
         .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
         .card { border: 1px dashed #999; border-radius: 8px; text-align: center; padding: 10px; page-break-inside: avoid; }
         .code { font-weight: 900; font-size: 13px; letter-spacing: 1px; }
@@ -198,99 +280,234 @@ export default function WarehouseBuilderPage() {
   );
 
   return (
-    <div className="space-y-4 max-w-3xl">
-      <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
-        <div className="flex items-center gap-3">
-          <Link href="/admin/inventory">
-            <Button variant="outline" size="sm" className="gap-1.5 text-xs">
-              <ArrowRight className="size-4" /> بازگشت
-            </Button>
-          </Link>
-          <div>
-            <h1 className="text-sm font-black flex items-center gap-1.5">
-              <Building2 className="size-4" /> جادان‌ساز انبار
-            </h1>
-            <div className="text-[11px] text-muted-foreground mt-0.5">
-              کد و بارکد قفسه‌ها خودکار ساخته می‌شود (الگو: {whCodeResolved || "W1"}-A1-S01-L01)
-            </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="قفسه‌بندی و جانمایی انبار"
+        description={`تعریف و مدیریت انبارها، تولید خودکار راهرو/قفسه/طبقه و چاپ برچسب QR (الگو: ${whCodeResolved || "W1"}-A-01-01)`}
+        icon={Building2}
+        backHref="/admin/inventory"
+        backLabel="بازگشت به موجودی انبار"
+        actions={
+          <div className="flex items-center gap-1.5">
+            {[1, 2, 3].map((s) => (
+              <span
+                key={s}
+                className={`size-2.5 rounded-full ${step >= s ? "bg-primary" : "bg-muted"}`}
+                title={`مرحله ${toFa(s)}`}
+              />
+            ))}
           </div>
-        </div>
-        <div className="flex items-center gap-1">
-          {[1, 2, 3].map((s) => (
-            <span
-              key={s}
-              className={`size-2.5 rounded-full ${step >= s ? "bg-primary" : "bg-muted"}`}
-              title={`مرحله ${s}`}
-            />
-          ))}
-        </div>
+        }
+      />
+
+      {/* نوار ناوبری یکپارچه بین قفسه‌بندی، دسترسی انبارها و ثبت موجودی */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/40 p-1.5">
+        <Link
+          href="/admin/warehouses/builder"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-background px-3 py-1.5 text-xs font-bold text-foreground shadow-xs"
+        >
+          <Layers className="size-3.5 text-primary" />
+          قفسه‌بندی و جانمایی انبار
+        </Link>
+        <Link
+          href="/admin/warehouses/access"
+          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground transition-colors"
+        >
+          <ShieldCheck className="size-3.5" />
+          دسترسی انبارها و کاربران
+        </Link>
+        <Link
+          href="/admin/inventory?tab=operations"
+          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground transition-colors"
+        >
+          <PackagePlus className="size-3.5" />
+          ورودی انبار / ثبت موجودی انبار
+        </Link>
+        <Link
+          href="/admin/inventory"
+          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground transition-colors"
+        >
+          <Boxes className="size-3.5" />
+          موجودی و کاردکس
+        </Link>
       </div>
 
-      {/* ── مرحله ۱: انبار ── */}
-      <Card className="p-4 border-border">
-        <h3 className="text-xs font-bold mb-3 flex items-center gap-1.5">
-          <Warehouse className="size-3.5" /> مرحله ۱ — انبار
-        </h3>
-        <div className="space-y-3 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="text-[11px] font-bold">انبار جدید</label>
-              <Input value={whName} onChange={(e) => setWhName(e.target.value)} placeholder="مثلاً: انبار اصلی" className="mt-1 h-9" />
-            </div>
-            <div>
-              <label className="text-[11px] font-bold">کد انبار</label>
-              <Input value={whCode} onChange={(e) => setWhCode(e.target.value.toUpperCase())} placeholder="W1" className="mt-1 h-9 font-mono" />
-            </div>
+      {/* ── مرحله ۱: ایجاد و مدیریت انبارها ── */}
+      <Card className="p-4 border-border space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-bold flex items-center gap-1.5">
+            <WarehouseIcon className="size-3.5 text-primary" /> مرحله ۱ — تعریف و انتخاب انبار
+          </h3>
+          <Badge variant="secondary" className="text-[10px]">
+            {toFa(warehouses.length)} انبار فعال
+          </Badge>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
+          <div>
+            <label className="text-[11px] font-bold">نام انبار جدید</label>
+            <Input
+              value={whName}
+              onChange={(e) => setWhName(e.target.value)}
+              placeholder="مثلاً: انبار ورق MDF یا سالن مرکزی"
+              className="mt-1 h-9"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-bold">کد انبار (حروف انگلیسی و عدد)</label>
+            <Input
+              dir="ltr"
+              value={whCode}
+              onChange={(e) => setWhCode(e.target.value.toUpperCase())}
+              placeholder="W1"
+              className="mt-1 h-9 font-mono text-left"
+            />
           </div>
           <Button
             size="sm"
-            disabled={createWhMutation.isPending || !whName || !whCode}
+            disabled={createWhMutation.isPending || !whName.trim() || !whCode.trim()}
             onClick={() => createWhMutation.mutate()}
-            className="gap-1.5 text-xs"
+            className="gap-1.5 h-9 text-xs"
           >
             {createWhMutation.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-            ساخت انبار و ادامه
+            ساخت انبار و شروع قفسه‌بندی
           </Button>
+        </div>
 
-          {warehouses.length > 0 ? (
-            <div>
-              <label className="text-[11px] font-bold block mb-1.5">یا ادامه روی انبار موجود</label>
-              <div className="flex flex-wrap gap-1.5">
-                {warehouses.map((wh) => (
-                  <button
+        {warehouses.length > 0 ? (
+          <div className="pt-2 border-t space-y-2">
+            <label className="text-[11px] font-bold block">انبارهای موجود (برای قفسه‌بندی، ویرایش یا تنظیم دسترسی انتخاب کنید)</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {warehouses.map((wh) => {
+                const isSelected = whId === wh.id;
+                return (
+                  <div
                     key={wh.id}
-                    type="button"
-                    onClick={() => {
-                      setWhId(wh.id);
-                      setWhCodeResolved(wh.code);
-                      setWhName(wh.name);
-                      setStep(2);
-                    }}
-                    className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition-colors ${
-                      whId === wh.id
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border bg-card text-muted-foreground hover:border-primary/40"
+                    className={`rounded-xl border p-3 transition-all ${
+                      isSelected
+                        ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                        : "border-border bg-card hover:border-primary/40"
                     }`}
                   >
-                    {wh.name} ({wh.code})
-                  </button>
-                ))}
-              </div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-foreground">{wh.name}</div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                          <span className="font-mono bg-muted px-1.5 py-0.5 rounded">{wh.code}</span>
+                          <span>{toFa(wh.locationCount ?? 0)} موقعیت</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-0.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-7 text-muted-foreground hover:text-foreground"
+                          title="ویرایش انبار"
+                          onClick={() => {
+                            setEditingWh(wh);
+                            setEditName(wh.name);
+                            setEditCode(wh.code);
+                          }}
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-7 text-destructive hover:bg-destructive/10"
+                          title={wh.locationCount ? "غیرفعال‌سازی انبار" : "حذف انبار"}
+                          onClick={() => setDeleteTarget(wh)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="mt-2.5 flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isSelected ? "default" : "outline"}
+                        className="h-7 flex-1 text-[11px]"
+                        onClick={() => {
+                          setWhId(wh.id);
+                          setWhCodeResolved(wh.code);
+                          setWhName(wh.name);
+                          setStep(2);
+                        }}
+                      >
+                        <Layers className="size-3 ms-1" />
+                        قفسه‌بندی
+                      </Button>
+                      <Button
+                        asChild
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        <Link href={`/admin/warehouses/access?warehouseId=${encodeURIComponent(wh.id)}`}>
+                          <ShieldCheck className="size-3 ms-1" />
+                          دسترسی
+                        </Link>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
+
+        {inactiveWarehouses.length > 0 ? (
+          <div className="pt-2 border-t space-y-2">
+            <div className="text-[11px] font-bold text-muted-foreground">انبارهای غیرفعال</div>
+            <div className="flex flex-wrap gap-2">
+              {inactiveWarehouses.map((wh) => (
+                <div
+                  key={wh.id}
+                  className="flex items-center gap-2 rounded-lg border border-dashed bg-muted/30 px-2.5 py-1.5 text-xs"
+                >
+                  <span className="font-medium">{wh.name}</span>
+                  <span className="font-mono text-[10px] text-muted-foreground">({wh.code})</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[10px] gap-1"
+                    disabled={reactivateMutation.isPending}
+                    onClick={() => reactivateMutation.mutate(wh.id)}
+                  >
+                    <RotateCcw className="size-3" />
+                    بازگردانی
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </Card>
 
-      {/* ── مرحله ۲: ساختار ── */}
+      {/* ── مرحله ۲: ساختار قفسه‌بندی و جانمایی ── */}
       {step >= 2 && whId ? (
         <Card className="p-4 border-border">
-          <h3 className="text-xs font-bold mb-3">مرحله ۲ — ساختار قفسه‌ها</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="text-xs font-bold">
+              مرحله ۲ — قفسه‌بندی و جانمایی انبار «{whName || whCodeResolved}»
+            </h3>
+            <Link href={`/admin/warehouses/access?warehouseId=${encodeURIComponent(whId)}`}>
+              <Button size="sm" variant="outline" className="h-7 gap-1 text-[11px]">
+                <ShieldCheck className="size-3" /> مدیریت دسترسی کاربران به این انبار
+              </Button>
+            </Link>
+          </div>
           <div className="space-y-2.5 text-xs">
             {levels.map((level, idx) => (
               <div key={idx} className="rounded-lg border border-border bg-muted/30 p-3">
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                   <div>
-                    <label className="text-[10px] font-bold">عنوان سطح {idx + 1}</label>
+                    <label className="text-[10px] font-bold">عنوان سطح {toFa(idx + 1)}</label>
                     <Input
                       value={level.typeName}
                       onChange={(e) => setLevels((prev) => prev.map((l, i) => (i === idx ? { ...l, typeName: e.target.value } : l)))}
@@ -344,7 +561,7 @@ export default function WarehouseBuilderPage() {
               onClick={() =>
                 setLevels((prev) => [
                   ...prev,
-                  { typeName: `سطح ${prev.length + 1}`, count: 2, naming: "numeric", prefix: "" },
+                  { typeName: `سطح ${toFa(prev.length + 1)}`, count: 2, naming: "numeric", prefix: "" },
                 ])
               }
               className="text-[11px] text-primary hover:bg-primary/5 rounded px-2 py-1 font-bold"
@@ -358,13 +575,13 @@ export default function WarehouseBuilderPage() {
                 <span className="font-mono">
                   {whCodeResolved}
                   {levels
-                    .map((l, i) => `-${labelFor(i === 0 ? 0 : 0, l.naming)}`)
+                    .map((l) => `-${labelFor(0, l.naming)}`)
                     .join("")}
                 </span>{" "}
                 — بارکد: <span className="font-mono">LOC-{whCodeResolved}…</span>
               </div>
               <p className="text-[10px] text-muted-foreground mt-1">
-                هر قفسه یک بارکد یکتا می‌گیرد؛ ورود کالا با اسکن همان بارکد انجام می‌شود.
+                هر قفسه یک بارکد یکتا دریافت می‌کند؛ ورود و جابه‌جایی کالا با اسکن همان بارکد انجام می‌شود.
               </p>
             </div>
 
@@ -375,16 +592,16 @@ export default function WarehouseBuilderPage() {
               className="gap-1.5 text-xs"
             >
               {buildMutation.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCircle className="size-3.5" />}
-              ساخت ساختار
+              ساخت ساختار قفسه‌بندی
             </Button>
             {totalLocations > 20000 ? (
-              <p className="text-[10px] text-red-600">تعداد موقعیت‌ها خیلی زیاد است (بیش از ۲۰ هزار).</p>
+              <p className="text-[10px] text-red-600">تعداد موقعیت‌ها بیش از حد مجاز (۲۰ هزار) است.</p>
             ) : null}
           </div>
         </Card>
       ) : null}
 
-      {/* ── مرحله ۳: نتیجه و برچسب ── */}
+      {/* ── مرحله ۳: نتیجه و برچسب QR ── */}
       {step >= 3 ? (
         <Card className="p-4 border-border">
           <div className="flex items-center justify-between mb-3">
@@ -406,16 +623,87 @@ export default function WarehouseBuilderPage() {
           </div>
           {leafCodes.length > 100 ? (
             <p className="mt-2 text-[10px] text-muted-foreground">
-              نمایش ۱۰۰ مورد اول از {toFa(leafCodes.length)} — همه در چاپ می‌آیند.
+              نمایش ۱۰۰ مورد اول از {toFa(leafCodes.length)} — همه موارد در چاپ لحاظ می‌شوند.
             </p>
           ) : null}
-          <Link href="/admin/warehouses/access" className="inline-block mt-3">
-            <Button size="sm" variant="outline" className="gap-1.5 text-xs">
-              <Warehouse className="size-3.5" /> قدم بعد: تخصیص انباردار
-            </Button>
-          </Link>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Link href={`/admin/warehouses/access${whId ? `?warehouseId=${encodeURIComponent(whId)}` : ""}`}>
+              <Button size="sm" variant="outline" className="gap-1.5 text-xs">
+                <ShieldCheck className="size-3.5" /> گام بعد: تخصیص دسترسی انباردار
+              </Button>
+            </Link>
+            <Link href="/admin/inventory?tab=operations">
+              <Button size="sm" className="gap-1.5 text-xs">
+                <PackagePlus className="size-3.5" /> ورودی انبار / ثبت موجودی انبار
+              </Button>
+            </Link>
+          </div>
         </Card>
       ) : null}
+
+      {/* دیالوگ ویرایش انبار */}
+      <Dialog open={!!editingWh} onOpenChange={(o) => !o && setEditingWh(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>ویرایش انبار</DialogTitle>
+            <DialogDescription>
+              نام انبار همیشه قابل تغییر است؛ کد انبار تنها پیش از ایجاد قفسه قابل ویرایش خواهد بود.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2 text-xs">
+            <div>
+              <label className="font-bold">نام انبار</label>
+              <Input value={editName} onChange={(e) => setEditName(e.target.value)} className="mt-1 h-9" />
+            </div>
+            <div>
+              <label className="font-bold">کد انبار</label>
+              <Input
+                dir="ltr"
+                value={editCode}
+                onChange={(e) => setEditCode(e.target.value.toUpperCase())}
+                disabled={Boolean(editingWh?.locationCount && editingWh.locationCount > 0)}
+                className="mt-1 h-9 font-mono text-left"
+              />
+              {editingWh?.locationCount ? (
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  به دلیل وجود {toFa(editingWh.locationCount)} موقعیت قفسه، کد این انبار قفل شده است.
+                </p>
+              ) : null}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditingWh(null)} disabled={updateWhMutation.isPending}>
+              انصراف
+            </Button>
+            <Button
+              disabled={updateWhMutation.isPending || !editName.trim()}
+              onClick={() => updateWhMutation.mutate()}
+            >
+              {updateWhMutation.isPending ? <Loader2 className="size-3.5 animate-spin me-1" /> : null}
+              ذخیره تغییرات
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* تأیید حذف / غیرفعال‌سازی انبار */}
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        title={deleteTarget?.locationCount ? "غیرفعال‌سازی انبار" : "حذف انبار"}
+        description={
+          deleteTarget?.locationCount
+            ? `انبار «${deleteTarget.name}» دارای ${toFa(deleteTarget.locationCount)} موقعیت ثبت‌شده است و با تأیید این عملیات غیرفعال می‌شود تا سوابق موجودی حفظ بمانند.`
+            : `انبار «${deleteTarget?.name ?? ""}» هیچ موقعیتی ندارد و با تأیید این عملیات به صورت کامل حذف می‌شود.`
+        }
+        confirmText={deleteTarget?.locationCount ? "غیرفعال کن" : "حذف کن"}
+        cancelText="انصراف"
+        destructive
+        loading={deleteWhMutation.isPending}
+        onConfirm={() => {
+          if (deleteTarget) deleteWhMutation.mutate(deleteTarget.id);
+        }}
+      />
     </div>
   );
 }

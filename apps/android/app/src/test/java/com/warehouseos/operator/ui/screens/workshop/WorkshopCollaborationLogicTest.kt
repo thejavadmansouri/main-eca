@@ -48,5 +48,29 @@ class WorkshopCollaborationLogicTest {
         assertEquals("PAINT", WorkshopCollaborationRepository.nextStationFor(order, "CNC"))
         assertEquals("QC_PACK", WorkshopCollaborationRepository.nextStationFor(order, "PAINT"))
         assertEquals("INST", WorkshopCollaborationRepository.nextStationFor(order, "QC_PACK"))
+
+        assertEquals("SAW", WorkshopCollaborationRepository.previousStationFor(order, "CNC"))
+        assertEquals("CNC", WorkshopCollaborationRepository.previousStationFor(order, "PAINT"))
+        assertEquals("SAW", WorkshopCollaborationRepository.previousStationFor(order, "SAW"))
+    }
+
+    @Test
+    fun `nextStationFor skips PAINT when order route includes veneer or vacuum`() {
+        val veneerOrder = StationOrderDto(
+            id = "o2",
+            code = "59C001",
+            customRoute = listOf("SAW", "CNC", "VENEER_PRESS", "TRIM", "PAINT", "QC_PACK"),
+        )
+        assertEquals("VENEER_PRESS", WorkshopCollaborationRepository.nextStationFor(veneerOrder, "CNC"))
+        assertEquals("TRIM", WorkshopCollaborationRepository.nextStationFor(veneerOrder, "VENEER_PRESS"))
+        assertEquals("QC_PACK", WorkshopCollaborationRepository.nextStationFor(veneerOrder, "TRIM"))
+        assertEquals("TRIM", WorkshopCollaborationRepository.previousStationFor(veneerOrder, "QC_PACK"))
+
+        val vacuumOrder = StationOrderDto(
+            id = "o3",
+            code = "MO-3",
+            customRoute = listOf("SAW", "CNC", "VACUUM", "PAINT", "QC_PACK"),
+        )
+        assertEquals("QC_PACK", WorkshopCollaborationRepository.nextStationFor(vacuumOrder, "VACUUM"))
     }
 }

@@ -161,6 +161,9 @@ export function CheckoutFlow({
 
   const pickMethod = (m: PaymentMethod) => {
     setMethod(m);
+    if (m !== "CASH") {
+      setReceived(total);
+    }
     if (m === "CREDIT") {
       setCustomDue("");
       setCreditDays(customer?.creditDays ?? 0);
@@ -213,7 +216,7 @@ export function CheckoutFlow({
   /** حساب‌باز بدون مشتری معنا ندارد — سرور هم ردش می‌کند. */
   const creditNeedsCustomer = method === "CREDIT" && !customer;
   const change = method === "CASH" ? Math.max(0, received - total) : 0;
-  const shortPaid = method !== "CREDIT" && received < total;
+  const shortPaid = method === "CASH" && received < total;
   const canSubmit =
     !pending &&
     !creditNeedsCustomer &&
@@ -397,7 +400,7 @@ export function CheckoutFlow({
       <DialogContent
         ref={contentRef}
         tabIndex={-1}
-        className="max-w-2xl gap-0 p-0"
+        className="w-[min(96vw,52rem)] max-w-none gap-0 p-0"
         dir="rtl"
         onKeyDown={onKeyDown}
         /* Radix پیش‌فرض روی اولین عنصر فوکوس می‌گذارد؛ خودمان مدیریتش می‌کنیم. */
@@ -483,10 +486,20 @@ export function CheckoutFlow({
               )}
 
               {!hasInput && (
-                <p className="py-6 text-center text-sm text-muted-foreground">
-                  برای فروش نقدی، فقط Enter بزنید — یا مشخصات مشتری (نام، فامیل،
-                  شماره) را بنویسید
-                </p>
+                <div className="flex flex-col items-center gap-2 py-4 text-center">
+                  <p className="text-sm text-muted-foreground">
+                    مشخصات مشتری (نام، فامیل، شماره) را بنویسید یا فروش نقدی گذری بزنید
+                  </p>
+                  {!requireCustomer && (
+                    <button
+                      type="button"
+                      onClick={() => setStep("payment")}
+                      className="rounded-lg border border-primary/40 bg-primary/10 px-4 py-2 text-xs font-bold text-primary hover:bg-primary/15 transition-colors"
+                    >
+                      ادامه به‌صورت فروش نقدی گذری (Enter)
+                    </button>
+                  )}
+                </div>
               )}
 
               <div className="flex flex-col gap-1">
@@ -644,25 +657,27 @@ export function CheckoutFlow({
               </p>
             )}
 
-            <button
-              type="button"
-              disabled={!canSubmit}
-              onClick={submit}
-              className="flex h-14 items-center justify-center gap-2 rounded-lg bg-primary text-base
-                         font-semibold text-primary-foreground transition-opacity
-                         hover:opacity-90 disabled:opacity-40"
-            >
-              <Check className="size-5" />
-              {pending ? "در حال ثبت…" : `ثبت فاکتور — ${amount(total)}`}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!canSubmit}
+                onClick={submit}
+                className="flex h-12 flex-1 items-center justify-center gap-2 rounded-lg bg-primary text-base
+                           font-semibold text-primary-foreground transition-opacity
+                           hover:opacity-90 disabled:opacity-40"
+              >
+                <Check className="size-5" />
+                {pending ? "در حال ثبت…" : `ثبت فاکتور — ${amount(total)}`}
+              </button>
 
-            <button
-              type="button"
-              onClick={onOpenFullPayment}
-              className="text-xs text-muted-foreground underline-offset-2 hover:underline"
-            >
-              پرداخت ترکیبی یا چک؟ فرم کامل را باز کنید
-            </button>
+              <button
+                type="button"
+                onClick={onOpenFullPayment}
+                className="flex h-12 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 px-4 text-xs font-bold text-foreground hover:bg-muted transition-colors"
+              >
+                پرداخت ترکیبی / چک (F7)
+              </button>
+            </div>
 
             <FooterHint
               hints={[

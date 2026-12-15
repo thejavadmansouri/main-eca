@@ -1,7 +1,5 @@
 "use client";
 
-import { bomItemsErrorAction } from "@/components/wood/bom-items-error-action";
-
 import Link from "next/link";
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -29,11 +27,19 @@ import {
   Boxes,
   Truck,
   Sparkles,
-  MoreVertical,
+  MoreHorizontal,
   ShieldCheck,
+  Ruler,
+  FileSpreadsheet,
+  XCircle,
+  Wrench,
+  GitBranch,
+  Plus,
+  Users,
+  PackagePlus,
+  MessageSquare,
+  History,
 } from "lucide-react";
-import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -45,29 +51,55 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  ProdCard,
+  StationChip,
+  BigActionButton,
+  StatPill,
+  ProdEmptyState,
+} from "@/components/production";
+import {
+  WORKSHOP_STATION_REGISTRY,
+  normalizeWorkshopStationCode,
+  stationLabelFa,
+  stationShortFa,
+} from "@/lib/workshop-stations";
+import {
   getShopfloorMatrix,
   getPendingReleaseOrders,
-  authorizeProductionRelease,
-  getWoodWorkstations,
-  updateOrderCustomRoute,
-  getComprehensiveProductionMatrix,
+  confirmOrder,
+  ensureOrderProjectGroup,
 } from "@/lib/api";
-import { faDate, toFa } from "@/lib/format";
+import { faDate, money, toFa } from "@/lib/format";
+import {
+  canRoleReleaseOrder,
+  getIntakeStageActions,
+  getIntakeStageMeta,
+  isQuoteExpired,
+  PENDING_INTAKE_STAGES,
+  QUOTE_EXPIRED_LABEL,
+  resolveOrderIntakeStage,
+} from "@/lib/intake-stage";
 import { cn } from "@/lib/utils";
 import type {
   ShopfloorMatrixResponse,
   ShopfloorMatrixItem,
-  WorkstationRow,
   ProductionOrderRow,
-  ProductionMatrixRow,
+  OrderIntakeStage,
+  WoodProductionOrderSummary,
 } from "@/lib/types";
 import { WorkstationsManagementDialog } from "./workstations-management-dialog";
 import { OrderRouteCustomizerDialog } from "./order-route-customizer-dialog";
+import { OrderStageMeasurementDialog } from "./order-stage-measurement-dialog";
+import { OrderStageQuoteDialog } from "./order-stage-quote-dialog";
+import { OrderStageLostDialog } from "./order-stage-lost-dialog";
+import { OrderStageReleaseDialog } from "./order-stage-release-dialog";
+import { OrderShortageProcurementDialog } from "./order-shortage-procurement-dialog";
 import { StationHandoverDialog } from "@/components/wood/station-handover-dialog";
 import { JobCostingDialog } from "./job-costing-dialog";
 import { SheetReceiptsDialog } from "./sheet-receipts-dialog";
 import { PartBarcodeReprintDialog } from "@/components/wood/part-barcode-reprint-dialog";
 import { SmartMaterialEstimatorDialog } from "@/components/wood/smart-material-estimator-dialog";
+import { CncApprovalDialog } from "@/components/wood/cnc/CncApprovalDialog";
 import { ProjectContractModal } from "../contract-dialog";
 import { useAuthStore } from "@/lib/auth-store";
 import { useToast } from "@/hooks/use-toast";
@@ -75,71 +107,157 @@ import { useToast } from "@/hooks/use-toast";
 interface Props {
   onOpenDossier: (orderId: string) => void;
   onOpenNewOrder?: () => void;
-  /** سفارش فعال که ایستگاه جاری‌اش با هاله پالسی و بج «در حال کار» برجسته می‌شود */
+  onOpenTreeMap?: (orderId: string) => void;
+  onOpenWorkstations?: () => void;
   activeOrderId?: string | null;
   onActiveOrderChange?: (orderId: string) => void;
 }
 
-export type QuickFilterType = "ALL" | "DELAYED" | "CUTTING_EDGE" | "QC_READY" | "HIGH_PRIORITY";
+export type QuickFilterType =
+  | "ALL"
+  | "DELAYED"
+  | "CUTTING_EDGE"
+  | "QC_READY"
+  | "HIGH_PRIORITY";
 
-// ─── زبان بصری مشترک با نقشه کارگاه: پالت خنثی، خطوط نازک، آیکون تک‌رنگ ───
-const surface = "rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
-const control =
-  "inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800";
-const controlActive =
-  "inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-900 bg-slate-900 px-2.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:border-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100";
+type ExtendedMatrixItem = ShopfloorMatrixItem & {
+  stationPieceCounts?: Record<string, number>;
+  piecesTotal?: number;
+  piecesDone?: number;
+  earliestActiveStation?: string | null;
+};
+
+const controlBtn =
+  "inline-flex min-h-[38px] items-center gap-1.5 rounded-[12px] border border-black/[0.1] bg-white px-3 text-[13px] font-medium text-[#1d1d1f] transition-colors hover:bg-[#f5f5f7] dark:border-white/[0.14] dark:bg-[#2c2c2e] dark:text-white dark:hover:bg-[#3a3a3c]";
+const controlBtnActive =
+  "inline-flex min-h-[38px] items-center gap-1.5 rounded-[12px] border border-[#007aff] bg-[#007aff] px-3 text-[13px] font-semibold text-white transition-colors hover:bg-[#0066d6]";
 const selectClass =
-  "h-8 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200";
-const divider = "hidden h-4 w-px bg-slate-200 dark:bg-slate-700 sm:block";
-const chip =
-  "inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300";
+  "h-10 rounded-[12px] border border-black/[0.1] bg-white px-3 text-[13px] font-medium text-[#1d1d1f] focus:border-[#007aff] focus:outline-none dark:border-white/[0.14] dark:bg-[#2c2c2e] dark:text-white";
+
+function resolveEffectiveStage(item: ExtendedMatrixItem): string {
+  return normalizeWorkshopStationCode(item.earliestActiveStation || item.currentStage);
+}
+
+function resolveProgressPercent(item: ExtendedMatrixItem): number {
+  if (typeof item.progressPercent === "number" && Number.isFinite(item.progressPercent)) {
+    return Math.min(100, Math.max(0, item.progressPercent));
+  }
+  if (typeof item.piecesTotal === "number" && item.piecesTotal > 0) {
+    return Math.min(
+      100,
+      Math.max(0, Math.round(((item.piecesDone ?? 0) / item.piecesTotal) * 100)),
+    );
+  }
+  return 0;
+}
+
+function resolveStationPieceCount(
+  item: ExtendedMatrixItem,
+  stationCode: string,
+): number | null {
+  const counts = item.stationPieceCounts;
+  if (!counts) return null;
+  if (typeof counts[stationCode] === "number") return counts[stationCode];
+  const norm = normalizeWorkshopStationCode(stationCode);
+  for (const [k, v] of Object.entries(counts)) {
+    if (normalizeWorkshopStationCode(k) === norm && typeof v === "number") {
+      return v;
+    }
+  }
+  return null;
+}
 
 export function SimpleWorkflowBoard({
   onOpenDossier,
   onOpenNewOrder,
+  onOpenTreeMap,
+  onOpenWorkstations,
   activeOrderId = null,
   onActiveOrderChange,
 }: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const user = useAuthStore((state) => state.user);
+  const isManager = canRoleReleaseOrder(user?.role);
+
   const [paymentOrderId, setPaymentOrderId] = React.useState<string | null>(null);
   const [releaseOrderId, setReleaseOrderId] = React.useState<string | null>(null);
-  const [releaseReason, setReleaseReason] = React.useState("");
+  const [measurementOrder, setMeasurementOrder] =
+    React.useState<WoodProductionOrderSummary | null>(null);
+  const [quoteOrderTarget, setQuoteOrderTarget] =
+    React.useState<WoodProductionOrderSummary | null>(null);
+  const [lostOrder, setLostOrder] = React.useState<WoodProductionOrderSummary | null>(null);
+  const [pendingStageFilter, setPendingStageFilter] = React.useState<"ALL" | OrderIntakeStage>("ALL");
   const [sheetOrder, setSheetOrder] = React.useState<{ id: string; code: string } | null>(null);
+  const [cncApprovalOrder, setCncApprovalOrder] = React.useState<{
+    id: string;
+    code?: string | null;
+  } | null>(null);
+  const [shortageOrder, setShortageOrder] = React.useState<{
+    id: string;
+    code?: string | null;
+    customerName?: string | null;
+    status?: string | null;
+  } | null>(null);
+
   const pendingOrdersQuery = useQuery({
     queryKey: ["workshop-pending-orders"],
     queryFn: getPendingReleaseOrders,
-    refetchInterval: 10000,
+    staleTime: 15_000,
+    refetchInterval: 20_000,
   });
   const pendingOrders = pendingOrdersQuery.data ?? [];
-  const releaseMutation = useMutation({
-    mutationFn: (orderId: string) => authorizeProductionRelease(orderId, {
-      authorizedBy: user?.username || "مدیر",
-      reason: releaseReason.trim(),
-    }),
+  const releaseOrder = React.useMemo(
+    () => pendingOrders.find((o) => o.id === releaseOrderId) ?? null,
+    [pendingOrders, releaseOrderId],
+  );
+
+  const pendingStageCounts = React.useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const stage of PENDING_INTAKE_STAGES) counts[stage] = 0;
+    for (const order of pendingOrders) {
+      const stage = resolveOrderIntakeStage(order);
+      counts[stage] = (counts[stage] ?? 0) + 1;
+    }
+    return counts;
+  }, [pendingOrders]);
+
+  const filteredPendingOrders = React.useMemo(() => {
+    if (pendingStageFilter === "ALL") return pendingOrders;
+    return pendingOrders.filter(
+      (order) => resolveOrderIntakeStage(order) === pendingStageFilter,
+    );
+  }, [pendingOrders, pendingStageFilter]);
+
+  const confirmMutation = useMutation({
+    mutationFn: (orderId: string) => confirmOrder(orderId),
     onSuccess: (result) => {
-      setReleaseOrderId(null);
-      setReleaseReason("");
       queryClient.invalidateQueries({ queryKey: ["workshop-pending-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["wood-orders"] });
       queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["production-orders"] });
-      const shortage = result.shortageReport;
-      const shortageCount = shortage?.materials?.length ?? 0;
-      toast({
-        title: shortage?.hasShortage
-          ? "سفارش با کسری مواد به کارگاه آزاد شد"
-          : "سفارش وارد صف اولین ایستگاه شد",
-        description: shortage?.hasShortage
-          ? `${toFa(shortageCount)} قلم کسری در فهرست کسری‌ها ثبت شد؛ کار جزئی از ایستگاه اول شروع می‌شود.`
-          : shortage?.cutlistPending
-            ? "لیست برش هنوز ثبت نشده؛ کسری اقلام فرمول بعداً دوباره محاسبه می‌شود."
-            : undefined,
-      });
+      queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      if (result.quoteExpired || result.quoteWarning) {
+        toast({
+          title: "سفارش تأیید شد (پیش‌فاکتور منقضی بود)",
+          description:
+            result.quoteWarning ||
+            "مهلت اعتبار این پیش‌فاکتور به پایان رسیده بود؛ تأیید سفارش با موفقیت انجام شد.",
+        });
+      } else {
+        toast({
+          title: "تأیید مشتری ثبت شد",
+          description: "سفارش به مرحله «تأییدشده (منتظر آزادسازی)» منتقل گردید.",
+        });
+      }
     },
-    onError: (error: Error) => toast({ title: "آزادسازی انجام نشد", action: bomItemsErrorAction(error), description: error.message, variant: "destructive" }),
+    onError: (error: Error) =>
+      toast({
+        title: "تأیید سفارش انجام نشد",
+        description: error.message,
+        variant: "destructive",
+      }),
   });
-
 
   const [viewMode, setViewMode] = React.useState<"cards" | "columns">("cards");
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -147,7 +265,6 @@ export function SimpleWorkflowBoard({
   const [selectedStationFilter, setSelectedStationFilter] = React.useState<string>("ALL");
   const [isDenseView, setIsDenseView] = React.useState<boolean>(false);
 
-  // بازیابی تنظیمات حالت متراکم از حافظه محلی
   React.useEffect(() => {
     try {
       const saved = localStorage.getItem("kardo_workshop_dense_mode");
@@ -165,15 +282,36 @@ export function SimpleWorkflowBoard({
     });
   };
 
-  // دیالوگ‌ها
   const [isWorkstationsOpen, setIsWorkstationsOpen] = React.useState(false);
   const [isEstimatorOpen, setIsEstimatorOpen] = React.useState(false);
   const [routeOrder, setRouteOrder] = React.useState<ProductionOrderRow | null>(null);
   const [handoverOrder, setHandoverOrder] = React.useState<ProductionOrderRow | null>(null);
   const [costingOrderId, setCostingOrderId] = React.useState<string | null>(null);
   const [reprintPart, setReprintPart] = React.useState<any | null>(null);
+  const [openingGroupOrderId, setOpeningGroupOrderId] = React.useState<string | null>(null);
 
-  // واکشی داده‌های زنده ماتریس و خط تولید
+  const handleOpenProjectGroup = async (orderId: string, existingChannelId?: string | null) => {
+    if (existingChannelId) {
+      window.location.assign(`/admin/chat?channel=${encodeURIComponent(existingChannelId)}`);
+      return;
+    }
+    setOpeningGroupOrderId(orderId);
+    try {
+      const created = await ensureOrderProjectGroup(orderId);
+      queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
+      window.location.assign(`/admin/chat?channel=${encodeURIComponent(created.channelId)}`);
+    } catch (err: any) {
+      toast({
+        title: "خطا در باز کردن گروه پروژه",
+        description: err?.message || "امکان ایجاد یا باز کردن گروه وجود ندارد.",
+        variant: "destructive",
+      });
+    } finally {
+      setOpeningGroupOrderId(null);
+    }
+  };
+
   const {
     data: matrixData,
     isLoading,
@@ -182,58 +320,86 @@ export function SimpleWorkflowBoard({
   } = useQuery<ShopfloorMatrixResponse>({
     queryKey: ["shopfloor-matrix"],
     queryFn: getShopfloorMatrix,
-    refetchInterval: 10000,
+    staleTime: 15_000,
+    refetchInterval: 20_000,
   });
 
   const workstations = matrixData?.workstations || [];
-  const matrix = matrixData?.matrix || [];
+  const matrix = (matrixData?.matrix || []) as ExtendedMatrixItem[];
 
-  // سفارش فعال: ایستگاه جاری این سفارش در نمای زنده خط تولید برجسته می‌شود
+  // فهرست کامل ایستگاه‌ها (همه ۱۵ ایستگاه استاندارد + ایستگاه‌های اختصاصی دستگاه)
+  const unifiedStations = React.useMemo(() => {
+    const byNorm = new Map<string, (typeof workstations)[number]>();
+    for (const ws of workstations) {
+      byNorm.set(normalizeWorkshopStationCode(ws.code), ws);
+    }
+    const list = WORKSHOP_STATION_REGISTRY.map((meta) => {
+      const configured = byNorm.get(meta.code);
+      return {
+        id: configured?.id ?? meta.code,
+        code: meta.code,
+        name: configured?.name || meta.nameFa,
+        assignedUserName: configured?.assignedUserName ?? null,
+      };
+    });
+    const canonicalSet = new Set<string>(WORKSHOP_STATION_REGISTRY.map((m) => m.code));
+    for (const ws of workstations) {
+      const norm = normalizeWorkshopStationCode(ws.code);
+      if (!canonicalSet.has(norm)) {
+        list.push({
+          id: ws.id,
+          code: ws.code,
+          name: ws.name,
+          assignedUserName: ws.assignedUserName ?? null,
+        });
+      }
+    }
+    return list;
+  }, [workstations]);
+
   const trackedOrder = React.useMemo(
     () =>
       activeOrderId
         ? matrix.find((item) => item.orderId === activeOrderId || item.orderCode === activeOrderId) ?? null
         : null,
-    [matrix, activeOrderId]
+    [matrix, activeOrderId],
   );
   const isTrackedOrderOf = (orderId: string, orderCode?: string) =>
     !!activeOrderId && (orderId === activeOrderId || (!!orderCode && orderCode === activeOrderId));
 
-  // شمارنده‌های فیلتر سریع کارتابلی
   const allCount = matrix.length;
   const delayedCount = React.useMemo(() => matrix.filter((m) => m.isDelayed).length, [matrix]);
   const cuttingEdgeCount = React.useMemo(
     () =>
       matrix.filter((m) =>
-        ["SAW", "CUTTING", "EDGE", "EDGE_BANDING"].includes(m.currentStage || "")
+        ["SAW", "VENEER_PRESS", "EDGE", "GLUE"].includes(resolveEffectiveStage(m)),
       ).length,
-    [matrix]
+    [matrix],
   );
   const qcReadyCount = React.useMemo(
     () =>
       matrix.filter((m) =>
-        ["QC_PACK", "QC_PACKING", "INST", "INSTALLATION"].includes(m.currentStage || "")
+        ["QC_PACK", "LOAD", "INST"].includes(resolveEffectiveStage(m)),
       ).length,
-    [matrix]
+    [matrix],
   );
   const highPriorityCount = React.useMemo(
     () => matrix.filter((m) => (m.priority && m.priority >= 2) || m.isDelayed).length,
-    [matrix]
+    [matrix],
   );
 
-  // فیلتر هوشمند سفارشات
   const filteredOrders = React.useMemo(() => {
     return matrix.filter((item) => {
-      // فیلتر سریع کارتابلی
+      const effectiveStage = resolveEffectiveStage(item);
       if (quickFilter === "DELAYED" && !item.isDelayed) return false;
       if (
         quickFilter === "CUTTING_EDGE" &&
-        !["SAW", "CUTTING", "EDGE", "EDGE_BANDING"].includes(item.currentStage || "")
+        !["SAW", "VENEER_PRESS", "EDGE", "GLUE"].includes(effectiveStage)
       )
         return false;
       if (
         quickFilter === "QC_READY" &&
-        !["QC_PACK", "QC_PACKING", "INST", "INSTALLATION"].includes(item.currentStage || "")
+        !["QC_PACK", "LOAD", "INST"].includes(effectiveStage)
       )
         return false;
       if (
@@ -243,11 +409,12 @@ export function SimpleWorkflowBoard({
       )
         return false;
 
-      // فیلتر ایستگاه انتخابی
-      if (selectedStationFilter !== "ALL" && item.currentStage !== selectedStationFilter)
+      if (
+        selectedStationFilter !== "ALL" &&
+        effectiveStage !== normalizeWorkshopStationCode(selectedStationFilter)
+      )
         return false;
 
-      // جستجوی متنی
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matchCode = item.orderCode?.toLowerCase().includes(q);
@@ -260,113 +427,402 @@ export function SimpleWorkflowBoard({
   }, [matrix, quickFilter, selectedStationFilter, searchQuery]);
 
   return (
-    <div className="space-y-3 font-sans">
+    <div className="space-y-4 font-sans" dir="rtl">
+      {/* ───────── دسترسی سریع مدیر کارگاه ───────── */}
+      <section aria-label="دسترسی سریع مدیر کارگاه" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <ProdCard
+          interactive
+          padding="md"
+          onClick={() => onOpenNewOrder?.()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onOpenNewOrder?.();
+            }
+          }}
+          className={cn(!onOpenNewOrder && "pointer-events-none opacity-60")}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-[12px] bg-[#007aff] text-white">
+              <Plus className="size-5 stroke-[2.5]" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-white">
+                ثبت سفارش جدید
+              </div>
+              <p className="mt-0.5 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                ثبت سفارش ساخت، قطعات برش و شروع کار
+              </p>
+            </div>
+          </div>
+        </ProdCard>
+
+        <ProdCard
+          interactive
+          padding="md"
+          onClick={() => onOpenTreeMap?.(activeOrderId || matrix[0]?.orderId || "")}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onOpenTreeMap?.(activeOrderId || matrix[0]?.orderId || "");
+            }
+          }}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-[12px] bg-[#248a3d] text-white">
+              <GitBranch className="size-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-white">
+                نمای درختی پیشرفت سفارش
+              </div>
+              <p className="mt-0.5 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                مشاهده مسیر ورق‌ها، شاخه‌های ساخت و تیم ایستگاه‌ها
+              </p>
+            </div>
+          </div>
+        </ProdCard>
+
+        <ProdCard
+          interactive
+          padding="md"
+          onClick={() => (onOpenWorkstations ? onOpenWorkstations() : setIsWorkstationsOpen(true))}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              if (onOpenWorkstations) onOpenWorkstations();
+              else setIsWorkstationsOpen(true);
+            }
+          }}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-[12px] bg-[#7c3aed] text-white">
+              <Users className="size-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-white">
+                تیم ایستگاه‌ها و همکاری ساخت
+              </div>
+              <p className="mt-0.5 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                معرفی همکاران هر ایستگاه و تنظیم سهم همکاری
+              </p>
+            </div>
+          </div>
+        </ProdCard>
+      </section>
+
       {pendingOrdersQuery.isError && (
-        <p role="alert" className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-          <AlertTriangle className="size-3.5 text-amber-600" />
-          دریافت سفارش‌های منتظر شروع ناموفق بود.
-          <button type="button" onClick={() => pendingOrdersQuery.refetch()} className="font-semibold text-slate-900 underline dark:text-white">
+        <ProdCard padding="sm" className="flex items-center gap-2 text-[13px] text-[#9c4500] dark:text-[#ffb340]">
+          <AlertTriangle className="size-4 shrink-0" />
+          <span>دریافت سفارش‌های منتظر شروع ناموفق بود.</span>
+          <button
+            type="button"
+            onClick={() => pendingOrdersQuery.refetch()}
+            className="font-semibold text-[#007aff] underline"
+          >
             تلاش دوباره
           </button>
-        </p>
+        </ProdCard>
       )}
 
-      {/* ───────── سفارش‌های منتظر آزادسازی ───────── */}
+      {/* ───────── سفارش‌های منتظر شروع تولید ───────── */}
       {pendingOrders.length > 0 && (
-        <section className={cn(surface, "overflow-hidden")}>
-          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/60">
+        <ProdCard padding="none" className="overflow-hidden">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#f5f5f7] px-4 py-3 dark:border-white/[0.12] dark:bg-[#2c2c2e]">
             <div className="flex items-center gap-2">
-              <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-              <h2 className="text-xs font-semibold text-slate-900 dark:text-white">
+              <span className="size-2 rounded-full bg-[#b25000]" aria-hidden="true" />
+              <h2 className="text-[14px] font-semibold text-[#1d1d1f] dark:text-white">
                 سفارش‌های منتظر شروع تولید
               </h2>
-              <span className={cn(chip, "font-mono tabular-nums")}>{toFa(pendingOrders.length)}</span>
+              <StatPill label="تعداد" value={toFa(pendingOrders.length)} tone="warning" />
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              پس از تعیین مسیر ساخت و دریافت وجه یا مجوز مدیر به اولین ایستگاه فرستاده می‌شود.
+            <span className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+              پس از تعیین مسیر ساخت و تأیید مشتری یا مجوز مدیر به اولین ایستگاه فرستاده می‌شود.
             </span>
           </header>
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {pendingOrders.map((order) => (
-              <div key={order.id} className="space-y-2 px-3 py-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => onOpenDossier(order.id)}
-                      className="text-xs font-semibold text-slate-900 underline-offset-2 hover:underline dark:text-white"
-                    >
-                      {order.projectTitle || order.code}
-                    </button>
-                    <p className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                      {order.code}
-                      <span className="mx-1.5 text-slate-300 dark:text-slate-600">|</span>
-                      <span className="font-sans">{order.customerName}</span>
-                      {order.customRoute?.length ? null : (
-                        <span className="ms-2 font-sans text-amber-700 dark:text-amber-400">· در انتظار تعیین مسیر تولید</span>
-                      )}
-                      {order.designPending ? (
-                        <span className="ms-2 font-sans text-amber-700 dark:text-amber-400">· در انتظار طراحی/اندازه‌گیری</span>
-                      ) : null}
-                      {(order.openShortageCount ?? 0) > 0 ? (
-                        <span className="ms-2 font-sans text-rose-700 dark:text-rose-400">· {toFa(order.openShortageCount!)} قلم کسری</span>
-                      ) : null}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button type="button" onClick={() => setPaymentOrderId(order.id)} className={control}>
-                      قرارداد و ثبت دریافت
-                    </button>
-                    <button type="button" onClick={() => setRouteOrder(order as unknown as ProductionOrderRow)} className={control}>
-                      <Compass className="size-3.5" />
-                      بررسی مسیر ساخت
-                    </button>
-                    {(user?.role === "ADMIN" || user?.role === "MANAGER") && (
-                      <button
-                        type="button"
-                        onClick={() => setReleaseOrderId(order.id)}
-                        disabled={!!order.designPending}
-                        title={order.designPending ? "پیش از آزادسازی، طراحی و اندازه‌ها را تکمیل کنید" : "شروع کار جزئی حتی با کسری مواد مجاز است"}
-                        className={cn(controlActive, order.designPending && "pointer-events-none opacity-50")}
-                      >
-                        <UserCheck className="size-3.5" />
-                        {order.designPending ? "در انتظار طراحی" : "شروع کار / آزادسازی"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {releaseOrderId === order.id && (
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
-                    <Input
-                      aria-label="دلیل مجوز شروع تولید"
-                      placeholder="دلیل شروع بدون دریافت وجه"
-                      value={releaseReason}
-                      onChange={(event) => setReleaseReason(event.target.value)}
-                      className="h-8 min-w-48 flex-1 rounded-md border-slate-200 bg-white text-xs dark:border-slate-700 dark:bg-slate-950"
-                    />
-                    <Button
-                      size="sm"
-                      disabled={!releaseReason.trim() || releaseMutation.isPending}
-                      onClick={() => releaseMutation.mutate(order.id)}
-                      className="h-8 rounded-md bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
-                    >
-                      تأیید و ارسال به کارگاه
-                    </Button>
-                    <button type="button" onClick={() => setReleaseOrderId(null)} className={control}>
-                      انصراف
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+          {/* چیپ‌های فیلتر مرحله پذیرش سفارش */}
+          <div
+            role="group"
+            aria-label="فیلتر مرحله سفارش‌های منتظر"
+            className="flex flex-wrap items-center gap-1.5 border-b border-black/[0.06] bg-white px-4 py-2.5 dark:border-white/[0.08] dark:bg-[#1c1c1e]"
+          >
+            <button
+              type="button"
+              aria-pressed={pendingStageFilter === "ALL"}
+              onClick={() => setPendingStageFilter("ALL")}
+              className={pendingStageFilter === "ALL" ? controlBtnActive : controlBtn}
+            >
+              <span>همه</span>
+              <span className="font-mono text-[12px] tabular-nums opacity-85">
+                ({toFa(pendingOrders.length)})
+              </span>
+            </button>
+            {PENDING_INTAKE_STAGES.map((st) => {
+              const meta = getIntakeStageMeta(st);
+              const count = pendingStageCounts[st] ?? 0;
+              const isSelected = pendingStageFilter === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setPendingStageFilter(st)}
+                  className={isSelected ? controlBtnActive : controlBtn}
+                >
+                  <span>{meta.label}</span>
+                  <span className="font-mono text-[12px] tabular-nums opacity-85">
+                    ({toFa(count)})
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        </section>
+
+          <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+            {filteredPendingOrders.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-5 text-[13px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                <span>سفارشی در این مرحله منتظر نیست.</span>
+                <button
+                  type="button"
+                  onClick={() => setPendingStageFilter("ALL")}
+                  className={controlBtn}
+                >
+                  نمایش همه مراحل
+                </button>
+              </div>
+            ) : (
+              filteredPendingOrders.map((order) => {
+                const stage = resolveOrderIntakeStage(order);
+                const stageMeta = getIntakeStageMeta(stage);
+                const stageActions = getIntakeStageActions(stage);
+                const isManager = canRoleReleaseOrder(user?.role);
+                const quoteExpired = Boolean(order.quoteExpired) || isQuoteExpired(order);
+
+                return (
+                  <div key={order.id} className="space-y-2.5 px-4 py-3.5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onOpenDossier(order.id)}
+                            className="text-[14px] font-semibold text-[#1d1d1f] underline-offset-2 hover:text-[#007aff] hover:underline dark:text-white"
+                          >
+                            {order.projectTitle || order.code}
+                          </button>
+                          <span
+                            className={cn(
+                              "inline-flex items-center rounded-[12px] border px-2.5 py-0.5 text-[12px] font-medium",
+                              stageMeta.badgeClass,
+                            )}
+                          >
+                            {stageMeta.label}
+                          </span>
+                          {quoteExpired && (
+                            <span className="inline-flex items-center gap-1 rounded-[12px] border border-[#d70015]/25 bg-[#d70015]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#b80012] dark:text-[#ff6961]">
+                              <AlertTriangle className="size-3.5" />
+                              {QUOTE_EXPIRED_LABEL}
+                            </span>
+                          )}
+                          {(order.cncPendingApprovalCount ?? 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-[12px] border border-[#7c3aed]/25 bg-[#7c3aed]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#6d28d9] dark:text-[#c4b5fd]">
+                              <Wrench className="size-3.5" />
+                              تأیید فنی CNC: {toFa(order.cncPendingApprovalCount!)}
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="font-mono text-[12px] tabular-nums text-[#6e6e73] dark:text-[#a1a1a6] flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span>{order.code}</span>
+                          <span>|</span>
+                          <span className="font-sans text-[#1d1d1f] dark:text-white">
+                            {order.customerName}
+                          </span>
+                          {order.salePrice != null && order.salePrice > 0 ? (
+                            <span className="font-sans text-[#1d1d1f] dark:text-white">
+                              · مبلغ: {money(order.salePrice)}
+                            </span>
+                          ) : null}
+                          {order.depositRequired != null && order.depositRequired > 0 ? (
+                            <span className="font-sans">
+                              · بیعانه: {money(order.depositRequired)}
+                            </span>
+                          ) : null}
+                          {!order.customRoute?.length ? (
+                            <span className="font-sans text-[#9c4500] dark:text-[#ffb340]">
+                              · در انتظار تعیین مسیر ساخت
+                            </span>
+                          ) : null}
+                          {order.designPending ? (
+                            <span className="font-sans text-[#9c4500] dark:text-[#ffb340]">
+                              · در انتظار طراحی و اندازه
+                            </span>
+                          ) : null}
+                          {(order.openShortageCount ?? 0) > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShortageOrder({
+                                  id: order.id,
+                                  code: order.code,
+                                  customerName: order.customerName,
+                                  status: order.status ?? "DRAFT",
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-[12px] border border-[#d70015]/30 bg-[#d70015]/10 px-2.5 py-0.5 font-sans text-[12px] font-semibold text-[#b80012] transition-colors hover:bg-[#d70015]/15 dark:text-[#ff6961]"
+                            >
+                              <PackagePlus className="size-3.5" />
+                              {toFa(order.openShortageCount!)} قلم کسری — تأمین و ورود به انبار
+                            </button>
+                          ) : null}
+                        </p>
+                      </div>
+
+                      {/* حداکثر ۱ دکمه اصلی + ۲ دکمه فرعی در معرض دید، بقیه داخل «⋯ بیشتر» */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isManager && stageActions.canRelease && (
+                          <button
+                            type="button"
+                            onClick={() => setReleaseOrderId(order.id)}
+                            disabled={!!order.designPending}
+                            title={
+                              order.designPending
+                                ? "پیش از آزادسازی، طراحی و اندازه‌ها را تکمیل کنید"
+                                : "شروع کار حتی با کسری مواد مجاز است"
+                            }
+                            className={cn(
+                              controlBtnActive,
+                              order.designPending && "pointer-events-none opacity-50",
+                            )}
+                          >
+                            <UserCheck className="size-4" />
+                            {order.designPending ? "در انتظار طراحی" : "شروع کار / آزادسازی"}
+                          </button>
+                        )}
+
+                        {stageActions.canRecordMeasurement && (
+                          <button
+                            type="button"
+                            onClick={() => setMeasurementOrder(order)}
+                            className={controlBtn}
+                          >
+                            <Ruler className="size-4" />
+                            ثبت اندازه‌گیری
+                          </button>
+                        )}
+
+                        {stageActions.canQuote && (
+                          <button
+                            type="button"
+                            onClick={() => setQuoteOrderTarget(order)}
+                            className={controlBtn}
+                          >
+                            <FileSpreadsheet className="size-4" />
+                            {stage === "QUOTED" ? "به‌روزرسانی پیش‌فاکتور" : "صدور پیش‌فاکتور"}
+                          </button>
+                        )}
+
+                        {stageActions.canConfirm && (
+                          <button
+                            type="button"
+                            onClick={() => confirmMutation.mutate(order.id)}
+                            disabled={confirmMutation.isPending}
+                            className={controlBtn}
+                          >
+                            <CheckCircle2 className="size-4 text-[#248a3d]" />
+                            تأیید مشتری
+                          </button>
+                        )}
+
+                        {(order.cncPendingApprovalCount ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCncApprovalOrder({ id: order.id, code: order.code })}
+                            className={controlBtn}
+                          >
+                            <Wrench className="size-4 text-[#7c3aed]" />
+                            تأیید فنی CNC
+                          </button>
+                        )}
+
+                        {stageActions.canMarkLost && (
+                          <button
+                            type="button"
+                            onClick={() => setLostOrder(order)}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[12px] border border-[#d70015]/25 bg-white px-3 text-[13px] font-medium text-[#b80012] transition-colors hover:bg-[#d70015]/10 dark:border-[#d70015]/40 dark:bg-[#2c2c2e] dark:text-[#ff6961]"
+                          >
+                            <XCircle className="size-4" />
+                            از دست رفته
+                          </button>
+                        )}
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button type="button" className={controlBtn} title="اقدامات بیشتر">
+                              <MoreHorizontal className="size-4" />
+                              <span>بیشتر</span>
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="start"
+                            className="w-56 rounded-[14px] border-black/[0.08] text-[13px] dark:border-white/[0.12]"
+                          >
+                            <DropdownMenuItem
+                              onClick={() => setPaymentOrderId(order.id)}
+                              className="cursor-pointer gap-2 py-2"
+                            >
+                              <FileText className="size-4 text-[#6e6e73]" />
+                              <span>قرارداد و ثبت دریافت</span>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() =>
+                                setRouteOrder(order as unknown as ProductionOrderRow)
+                              }
+                              className="cursor-pointer gap-2 py-2"
+                            >
+                              <Compass className="size-4 text-[#6e6e73]" />
+                              <span>بررسی مسیر ساخت</span>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() =>
+                                setShortageOrder({
+                                  id: order.id,
+                                  code: order.code,
+                                  customerName: order.customerName,
+                                  status: order.status ?? "DRAFT",
+                                })
+                              }
+                              className="cursor-pointer gap-2 py-2"
+                            >
+                              <PackagePlus className="size-4 text-[#6e6e73]" />
+                              <span>
+                                {(order.openShortageCount ?? 0) > 0
+                                  ? "تأمین کسری مواد"
+                                  : "مواد اولیه و انبار"}
+                              </span>
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </ProdCard>
       )}
 
       <ProjectContractModal
         orderId={paymentOrderId}
+        order={pendingOrders.find((o) => o.id === paymentOrderId) ?? null}
         open={!!paymentOrderId}
         onOpenChange={(open) => {
           if (!open) {
@@ -377,52 +833,80 @@ export function SimpleWorkflowBoard({
         }}
       />
 
+      <OrderStageMeasurementDialog
+        open={!!measurementOrder}
+        onOpenChange={(open) => !open && setMeasurementOrder(null)}
+        order={measurementOrder}
+      />
+
+      <OrderStageQuoteDialog
+        open={!!quoteOrderTarget}
+        onOpenChange={(open) => !open && setQuoteOrderTarget(null)}
+        order={quoteOrderTarget}
+      />
+
+      <OrderStageLostDialog
+        open={!!lostOrder}
+        onOpenChange={(open) => !open && setLostOrder(null)}
+        order={lostOrder}
+      />
+
+      <OrderStageReleaseDialog
+        open={!!releaseOrder}
+        onOpenChange={(open) => !open && setReleaseOrderId(null)}
+        order={releaseOrder}
+        workstations={workstations}
+        onOpenRouteCustomizer={(ord) => setRouteOrder(ord as unknown as ProductionOrderRow)}
+      />
+
+      <OrderShortageProcurementDialog
+        open={!!shortageOrder}
+        onOpenChange={(open) => {
+          if (!open) {
+            setShortageOrder(null);
+            pendingOrdersQuery.refetch();
+            refetch();
+          }
+        }}
+        orderId={shortageOrder?.id ?? null}
+        orderCode={shortageOrder?.code}
+        customerName={shortageOrder?.customerName}
+        orderStatus={shortageOrder?.status}
+        onSuccess={() => {
+          pendingOrdersQuery.refetch();
+          refetch();
+        }}
+      />
+
       {/* ───────── نوار ابزار و آمار خط تولید ───────── */}
-      <div className={cn(surface, "p-3 space-y-3")}>
+      <ProdCard padding="md" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
-              <ClipboardList className="size-4 text-slate-500 dark:text-slate-400" />
-              سفارش‌های در جریان خط
+            <span className="flex items-center gap-1.5 text-[14px] font-semibold text-[#1d1d1f] dark:text-white">
+              <ClipboardList className="size-4 text-[#007aff]" />
+              سفارش‌های در جریان کارگاه
             </span>
-            <span className={divider} />
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              <strong className="font-mono text-[13px] font-semibold tabular-nums text-slate-900 dark:text-white">
-                {toFa(matrix.length)}
-              </strong>{" "}
-              سفارش
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              <strong className="font-mono text-[13px] font-semibold tabular-nums text-slate-900 dark:text-white">
-                {toFa(workstations.length)}
-              </strong>{" "}
-              ایستگاه
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              <strong
-                className={cn(
-                  "font-mono text-[13px] font-semibold tabular-nums",
-                  delayedCount > 0 ? "text-amber-700 dark:text-amber-400" : "text-slate-900 dark:text-white"
-                )}
-              >
-                {toFa(delayedCount)}
-              </strong>{" "}
-              تاخیر
-            </span>
+            <StatPill label="سفارش" value={toFa(matrix.length)} tone="neutral" />
+            <StatPill label="ایستگاه" value={toFa(unifiedStations.length)} tone="blue" />
+            <StatPill
+              label="تاخیر"
+              value={toFa(delayedCount)}
+              tone={delayedCount > 0 ? "warning" : "success"}
+            />
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Link href="/admin/wood-industry/station" className={control}>
-              <Tablet className="size-3.5" />
-              تبلت کارگاه
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href="/admin/wood-industry/station" className={controlBtn}>
+              <Tablet className="size-4" />
+              تبلت ایستگاه کارگاه
             </Link>
-            <button type="button" onClick={() => setIsEstimatorOpen(true)} className={control}>
-              <Sparkles className="size-3.5" />
-              محاسبه ابعاد و پرتی
+            <button type="button" onClick={() => setIsEstimatorOpen(true)} className={controlBtn}>
+              <Sparkles className="size-4" />
+              تخمین ابعاد و پرتی
             </button>
-            <button type="button" onClick={() => setIsWorkstationsOpen(true)} className={control}>
-              <Layers className="size-3.5" />
-              ایستگاه‌ها و اپراتورها
+            <button type="button" onClick={() => setIsWorkstationsOpen(true)} className={controlBtn}>
+              <Layers className="size-4" />
+              ایستگاه‌ها و همکاران
             </button>
             <button
               type="button"
@@ -430,26 +914,28 @@ export function SimpleWorkflowBoard({
               disabled={isRefetching}
               aria-label="بروزرسانی داده‌ها"
               title="بروزرسانی داده‌ها"
-              className="flex size-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              className={controlBtn}
             >
-              <RefreshCw className={cn("size-3.5", isRefetching && "animate-spin")} />
+              <RefreshCw className={cn("size-4", isRefetching && "animate-spin")} />
             </button>
           </div>
         </div>
 
         {/* فیلترها و حالت نمایش */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] pt-3 dark:border-white/[0.08]">
+          <div className="flex flex-wrap items-center gap-2">
             {onActiveOrderChange && (
-              <label className="flex items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">سفارش فعال</span>
+              <label className="flex items-center gap-2">
+                <span className="text-[12px] font-medium text-[#6e6e73] dark:text-[#a1a1a6]">
+                  سفارش فعال
+                </span>
                 <select
                   aria-label="انتخاب سفارش فعال برای ردیابی در خط تولید"
                   value={trackedOrder?.orderId ?? ""}
                   onChange={(event) => onActiveOrderChange(event.target.value)}
-                  className={cn(selectClass, "max-w-[210px]")}
+                  className={cn(selectClass, "max-w-[220px]")}
                 >
-                  <option value="">بدون ردیابی</option>
+                  <option value="">بدون انتخاب</option>
                   {matrix.map((item) => (
                     <option key={item.orderId} value={item.orderId}>
                       {item.orderCode} · {item.customerName}
@@ -460,13 +946,13 @@ export function SimpleWorkflowBoard({
             )}
 
             <div className="relative">
-              <Search className="absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
+              <Search className="absolute right-3 top-1/2 size-4 -translate-y-1/2 text-[#6e6e73]" />
               <Input
                 aria-label="جستجو در سفارش‌ها"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="جستجوی کد سفارش، کارفرما یا پروژه..."
-                className="h-8 w-56 rounded-md border-slate-200 bg-white pe-8 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                placeholder="جستجوی کد سفارش، مشتری یا پروژه..."
+                className="h-10 w-60 rounded-[12px] border-black/[0.1] bg-white pe-9 text-[13px] dark:border-white/[0.14] dark:bg-[#2c2c2e]"
               />
             </div>
 
@@ -478,8 +964,8 @@ export function SimpleWorkflowBoard({
             >
               <option value="ALL">همه سفارش‌ها ({toFa(allCount)})</option>
               <option value="DELAYED">دارای تاخیر ({toFa(delayedCount)})</option>
-              <option value="CUTTING_EDGE">برش و نوار لبه ({toFa(cuttingEdgeCount)})</option>
-              <option value="QC_READY">کنترل کیفی و اعزام ({toFa(qcReadyCount)})</option>
+              <option value="CUTTING_EDGE">برش، پرس و نوار ({toFa(cuttingEdgeCount)})</option>
+              <option value="QC_READY">کنترل کیفیت، بارگیری و نصب ({toFa(qcReadyCount)})</option>
               <option value="HIGH_PRIORITY">سفارش‌های فوری ({toFa(highPriorityCount)})</option>
             </select>
 
@@ -490,7 +976,7 @@ export function SimpleWorkflowBoard({
               className={selectClass}
             >
               <option value="ALL">همه ایستگاه‌ها</option>
-              {workstations.map((st) => (
+              {unifiedStations.map((st) => (
                 <option key={st.id} value={st.code}>
                   {st.name}
                 </option>
@@ -498,36 +984,31 @@ export function SimpleWorkflowBoard({
             </select>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={toggleDenseView}
               aria-pressed={isDenseView}
-              title={isDenseView ? "خروج از نمای متراکم" : "نمای متراکم"}
-              className={cn(
-                "flex size-8 items-center justify-center rounded-md border transition-colors",
-                isDenseView
-                  ? "border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-              )}
+              title={isDenseView ? "خروج از نمای فشرده" : "نمای فشرده"}
+              className={isDenseView ? controlBtnActive : controlBtn}
             >
-              {isDenseView ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              {isDenseView ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
             </button>
 
-            <div className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center gap-1 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7] p-1 dark:border-white/[0.12] dark:bg-[#2c2c2e]">
               <button
                 type="button"
                 onClick={() => setViewMode("cards")}
                 aria-pressed={viewMode === "cards"}
-                title="نمای کارتی گام‌به‌گام"
+                title="نمای کارتی"
                 className={cn(
-                  "flex size-7 items-center justify-center rounded transition-colors",
+                  "flex size-8 items-center justify-center rounded-[10px] transition-colors",
                   viewMode === "cards"
-                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                    : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                    ? "bg-[#007aff] text-white"
+                    : "text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#a1a1a6] dark:hover:text-white",
                 )}
               >
-                <LayoutGrid className="size-3.5" />
+                <LayoutGrid className="size-4" />
               </button>
               <button
                 type="button"
@@ -535,155 +1016,220 @@ export function SimpleWorkflowBoard({
                 aria-pressed={viewMode === "columns"}
                 title="نمای ستونی ایستگاه‌ها"
                 className={cn(
-                  "flex size-7 items-center justify-center rounded transition-colors",
+                  "flex size-8 items-center justify-center rounded-[10px] transition-colors",
                   viewMode === "columns"
-                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                    : "text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                    ? "bg-[#007aff] text-white"
+                    : "text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#a1a1a6] dark:hover:text-white",
                 )}
               >
-                <Columns className="size-3.5" />
+                <Columns className="size-4" />
               </button>
             </div>
           </div>
         </div>
-      </div>
+      </ProdCard>
 
       {/* ───────── حالت ۱: کارت‌های رهگیری گام‌به‌گام ───────── */}
       {viewMode === "cards" && (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {isLoading ? (
-            <div className={cn(surface, "p-8 text-center text-xs text-slate-500 dark:text-slate-400")}>
-              در حال دریافت وضعیت خط تولید...
-            </div>
+            <ProdCard padding="lg" className="text-center text-[13px] text-[#6e6e73] dark:text-[#a1a1a6]">
+              در حال دریافت وضعیت زنده کارگاه...
+            </ProdCard>
           ) : filteredOrders.length === 0 ? (
-            <div className={cn(surface, "border-dashed p-10 text-center")}>
-              <Factory className="mx-auto mb-2 size-8 text-slate-300 dark:text-slate-600" />
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">سفارشی مطابق این فیلتر یافت نشد</p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                فیلترها را بازنشانی کنید یا سفارش ساخت جدیدی ثبت کنید.
-              </p>
-            </div>
+            <ProdEmptyState
+              title={
+                matrix.length === 0
+                  ? "هنوز سفارشی در جریان تولید کارگاه نیست"
+                  : "سفارشی با این فیلتر یافت نشد"
+              }
+              description={
+                matrix.length === 0
+                  ? "اولین سفارش ساخت را ثبت کنید تا مراحل ساخت آن از برش تا نصب پیگیری شود."
+                  : "فیلترهای بالا را پاک کنید تا همه سفارش‌های در جریان نمایش داده شوند."
+              }
+              action={
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {matrix.length > 0 && (
+                    <BigActionButton
+                      variant="secondary"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setQuickFilter("ALL");
+                        setSelectedStationFilter("ALL");
+                      }}
+                    >
+                      پاک کردن فیلترها
+                    </BigActionButton>
+                  )}
+                  {onOpenNewOrder && (
+                    <BigActionButton variant="primary" onClick={onOpenNewOrder}>
+                      <Plus className="size-4" />
+                      ثبت سفارش جدید
+                    </BigActionButton>
+                  )}
+                </div>
+              }
+            />
           ) : (
             filteredOrders.map((ord) => {
               const isTrackedOrder = isTrackedOrderOf(ord.orderId, ord.orderCode);
-              const currentStationInfo = workstations.find((w) => w.code === ord.currentStage);
-              const currentIdx = ord.stationStatuses.findIndex((s) => s.isCurrent);
-              const nextStation = currentIdx !== -1
-                ? ord.stationStatuses.slice(currentIdx + 1).find((s) => s.inRoute && !s.isCompleted)
-                : null;
+              const effectiveStage = resolveEffectiveStage(ord);
+              const progressPct = resolveProgressPercent(ord);
+              const currentStationInfo = workstations.find(
+                (w) => normalizeWorkshopStationCode(w.code) === effectiveStage,
+              );
+              const currentIdx = ord.stationStatuses.findIndex(
+                (s) =>
+                  s.isCurrent ||
+                  normalizeWorkshopStationCode(s.stationCode) === effectiveStage,
+              );
+              const nextStation =
+                currentIdx !== -1
+                  ? ord.stationStatuses
+                      .slice(currentIdx + 1)
+                      .find((s) => s.inRoute && !s.isCompleted)
+                  : null;
+              const stageMeta = getIntakeStageMeta(
+                resolveOrderIntakeStage({
+                  intakeStage: ord.intakeStage,
+                  status: "IN_PROGRESS",
+                  isProforma: ord.isProforma,
+                }),
+              );
+              const quoteExpired = isQuoteExpired(ord);
+              const piecesLabel =
+                typeof ord.piecesTotal === "number" && ord.piecesTotal > 0
+                  ? `${toFa(ord.piecesDone ?? 0)} از ${toFa(ord.piecesTotal)} قطعه`
+                  : `${toFa(ord.totalParts)} قطعه`;
+
+              const hasCncApproval = (ord.cncPendingApprovalCount ?? 0) > 0;
+              // حداکثر ۲ دکمه فرعی کنار ۱ دکمه اصلی: اگر CNC لازم است + نقشه درختی، هر دو (۲ دکمه فرعی) نمایش داده می‌شوند؛ در غیر این صورت نقشه درختی + پرونده
+              const showTreeBtn = Boolean(onOpenTreeMap);
+              const showDossierBtn = !hasCncApproval && !showTreeBtn;
 
               return (
-                <Card
+                <ProdCard
                   key={ord.orderId}
+                  padding="none"
                   className={cn(
-                    "overflow-hidden rounded-xl border bg-white shadow-none transition-colors dark:bg-slate-900",
-                    isTrackedOrder && "ring-2 ring-blue-900/25 dark:ring-blue-400/30",
-                    ord.isDelayed
-                      ? "border-amber-300 dark:border-amber-700/70"
-                      : "border-slate-200 dark:border-slate-700"
+                    "overflow-hidden",
+                    isTrackedOrder && "ring-2 ring-[#007aff]/35",
+                    ord.isDelayed && "border-[#b25000]/45",
                   )}
                 >
                   {/* نوار وضعیت جاری */}
                   <div
                     className={cn(
-                      "flex flex-wrap items-center justify-between gap-2 border-b px-3",
-                      isDenseView ? "py-1.5 text-[11px]" : "py-2 text-xs",
+                      "flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-[13px]",
                       ord.isDelayed
-                        ? "border-amber-200 bg-amber-50/70 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
-                        : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300"
+                        ? "border-[#b25000]/20 bg-[#b25000]/10 text-[#9c4500] dark:text-[#ffb340]"
+                        : "border-black/[0.06] bg-[#f5f5f7] text-[#1d1d1f] dark:border-white/[0.08] dark:bg-[#2c2c2e] dark:text-white",
                     )}
                   >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={cn("inline-flex size-2 rounded-full", ord.isDelayed ? "bg-amber-500" : "bg-blue-900 dark:bg-blue-400")}
-                        aria-hidden="true"
-                      />
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        ایستگاه کنونی: {currentStationInfo?.name || "در صف تولید"}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                        ایستگاه کنونی:
                       </span>
-                      <ChevronLeft className="size-3.5 text-slate-400" />
-                      <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                      <StationChip code={effectiveStage || "SAW"} size="sm" />
+                      <ChevronLeft className="size-4 text-[#6e6e73]" />
+                      <span className="flex items-center gap-1.5 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
                         مرحله بعد:
-                        <strong className="flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
-                          {nextStation ? (
-                            nextStation.stationName
-                          ) : (
-                            <>
-                              <Truck className="size-3.5" />
-                              بارگیری و تحویل نهایی
-                            </>
-                          )}
+                        <strong className="font-semibold text-[#1d1d1f] dark:text-white">
+                          {nextStation
+                            ? stationLabelFa(nextStation.stationCode)
+                            : stationLabelFa("LOAD")}
                         </strong>
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {isTrackedOrder && (
-                        <span className="inline-flex items-center gap-1 rounded border border-blue-900 bg-blue-900 px-1.5 py-0.5 text-[10px] font-semibold text-white dark:border-blue-400 dark:bg-blue-400 dark:text-slate-900">
-                          <span
-                            aria-hidden="true"
-                            className="size-1 animate-pulse rounded-full bg-white motion-reduce:animate-none dark:bg-slate-900"
-                          />
+                        <span className="inline-flex items-center gap-1.5 rounded-[12px] bg-[#007aff] px-2.5 py-0.5 text-[12px] font-semibold text-white">
                           در حال کار
                         </span>
                       )}
                       {currentStationInfo?.assignedUserName && (
-                        <span className="hidden items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 sm:inline-flex">
-                          <Compass className="size-3" />
-                          اپراتور: {currentStationInfo.assignedUserName}
+                        <span className="hidden items-center gap-1 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6] sm:inline-flex">
+                          <Compass className="size-3.5" />
+                          همکار: {currentStationInfo.assignedUserName}
                         </span>
                       )}
                       {ord.isDelayed ? (
-                        <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-300">
-                          <AlertTriangle className="size-3" />
+                        <span className="inline-flex items-center gap-1 rounded-[12px] border border-[#b25000]/30 bg-white px-2.5 py-0.5 text-[12px] font-medium text-[#9c4500] dark:bg-[#1c1c1e] dark:text-[#ffb340]">
+                          <AlertTriangle className="size-3.5" />
                           تاخیر خط
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                          <CheckCircle2 className="size-3" />
-                          طبق زمان‌بندی
+                        <span className="inline-flex items-center gap-1 rounded-[12px] border border-[#248a3d]/25 bg-white px-2.5 py-0.5 text-[12px] font-medium text-[#1d7232] dark:bg-[#1c1c1e] dark:text-[#4cd964]">
+                          <CheckCircle2 className="size-3.5" />
+                          طبق برنامه
                         </span>
                       )}
-                      <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-900 dark:text-white">
-                        {toFa(ord.progressPercent)}٪
+                      <span className="font-mono text-[13px] font-bold tabular-nums text-[#1d1d1f] dark:text-white">
+                        {toFa(progressPct)}٪
                       </span>
                     </div>
                   </div>
 
-                  <div className={cn("space-y-3", isDenseView ? "p-2.5" : "p-3")}>
+                  <div className={cn("space-y-3", isDenseView ? "p-3" : "p-4")}>
                     {/* هویت سفارش */}
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-start gap-2">
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-slate-200 font-mono text-[11px] font-semibold tabular-nums text-slate-600 dark:border-slate-700 dark:text-slate-300">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <span className="flex h-9 min-w-[44px] shrink-0 items-center justify-center rounded-[10px] border border-black/[0.08] bg-[#f5f5f7] px-2 font-mono text-[12px] font-semibold tabular-nums text-[#1d1d1f] dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-white">
                           {ord.orderCode.split("-").slice(-1)[0]}
                         </span>
                         <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               onClick={() => onOpenDossier(ord.orderId)}
-                              className="font-mono text-xs font-semibold tabular-nums text-blue-900 underline-offset-2 hover:underline dark:text-blue-300"
+                              className="font-mono text-[13px] font-semibold tabular-nums text-[#007aff] underline-offset-2 hover:underline"
                             >
                               {ord.orderCode}
                             </button>
-                            <span className={cn("truncate text-slate-900 dark:text-white", isDenseView ? "text-xs" : "text-[13px]")}>
+                            <span className="truncate text-[14px] font-semibold text-[#1d1d1f] dark:text-white">
                               {ord.customerName}
                             </span>
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded-[12px] border px-2 py-0.5 text-[12px] font-medium",
+                                stageMeta.badgeClass,
+                              )}
+                            >
+                              {stageMeta.label}
+                            </span>
+                            {quoteExpired && (
+                              <span className="inline-flex items-center gap-1 rounded-[12px] border border-[#d70015]/25 bg-[#d70015]/10 px-2 py-0.5 text-[12px] font-medium text-[#b80012] dark:text-[#ff6961]">
+                                <AlertTriangle className="size-3.5" />
+                                {QUOTE_EXPIRED_LABEL}
+                              </span>
+                            )}
                             {ord.priority && ord.priority >= 2 && (
-                              <span className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-600 dark:text-slate-300">
+                              <span className="rounded-[12px] border border-[#d70015]/30 bg-[#d70015]/10 px-2 py-0.5 text-[12px] font-semibold text-[#b80012] dark:text-[#ff6961]">
                                 فوری
                               </span>
                             )}
+                            {hasCncApproval && (
+                              <span className="inline-flex items-center gap-1 rounded-[12px] border border-[#7c3aed]/25 bg-[#7c3aed]/10 px-2 py-0.5 text-[12px] font-medium text-[#6d28d9] dark:text-[#c4b5fd]">
+                                <Wrench className="size-3.5" />
+                                تأیید فنی CNC: {toFa(ord.cncPendingApprovalCount!)}
+                              </span>
+                            )}
                           </div>
-                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="text-slate-900 dark:text-slate-200">{ord.projectTitle}</span>
-                            <span className="mx-1.5 text-slate-300 dark:text-slate-600">|</span>
-                            <span className="font-mono tabular-nums">{toFa(ord.totalParts)}</span> قطعه
+                          <p className="mt-1 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                            <span className="font-medium text-[#1d1d1f] dark:text-white">
+                              {ord.projectTitle}
+                            </span>
+                            <span className="mx-1.5 opacity-50">|</span>
+                            <span className="font-mono tabular-nums">{piecesLabel}</span>
                             {ord.dueDate && (
                               <>
-                                <span className="mx-1.5 text-slate-300 dark:text-slate-600">|</span>
-                                موعد تحویل:{" "}
-                                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">{faDate(ord.dueDate)}</span>
+                                <span className="mx-1.5 opacity-50">|</span>
+                                تحویل:{" "}
+                                <span className="font-mono tabular-nums text-[#1d1d1f] dark:text-white">
+                                  {faDate(ord.dueDate)}
+                                </span>
                               </>
                             )}
                           </p>
@@ -691,82 +1237,86 @@ export function SimpleWorkflowBoard({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
-                          {toFa(ord.progressPercent)}٪
+                        <span className="font-mono text-[13px] font-semibold tabular-nums text-[#1d1d1f] dark:text-white">
+                          {toFa(progressPct)}٪
                         </span>
                         <Progress
-                          value={ord.progressPercent}
-                          className={cn("h-1 bg-slate-200 dark:bg-slate-700", isDenseView ? "w-14" : "w-20")}
+                          value={progressPct}
+                          className={cn(
+                            "h-2 bg-black/[0.08] dark:bg-white/[0.12]",
+                            isDenseView ? "w-20" : "w-24",
+                          )}
                         />
                       </div>
                     </div>
 
                     {/* مسیر عبور قطعات */}
-                    <div className="rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/40">
-                      <div className={cn("mb-1.5 flex items-center justify-between gap-2 px-0.5 text-slate-500 dark:text-slate-400", isDenseView ? "text-[10px]" : "text-[11px]")}>
-                        <span>مسیر عبور قطعات در خط تولید</span>
-                        {currentStationInfo && (
-                          <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
-                            <Play className="size-3 fill-current" />
-                            {currentStationInfo.name} · {currentStationInfo.assignedUserName || "عمومی"}
-                          </span>
-                        )}
+                    <div className="rounded-[12px] border border-black/[0.06] bg-[#f5f5f7] px-3 py-2.5 dark:border-white/[0.08] dark:bg-[#2c2c2e]">
+                      <div className="mb-2 flex items-center justify-between gap-2 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                        <span>مسیر ساخت در کارگاه</span>
+                        <span>
+                          {stationLabelFa(effectiveStage)} ·{" "}
+                          {currentStationInfo?.assignedUserName || "همکار ایستگاه"}
+                        </span>
                       </div>
 
                       <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
                         {ord.stationStatuses.map((st, idx) => {
                           const isLast = idx === ord.stationStatuses.length - 1;
-                          const circleSize = isDenseView ? "size-6 text-[9px]" : "size-7 text-[10px]";
-                          const label = st.stationName.split(" ")[0];
+                          const normCode = normalizeWorkshopStationCode(st.stationCode);
+                          const isCurrentStep =
+                            st.isCurrent || normCode === effectiveStage;
+                          const pieceCount = resolveStationPieceCount(ord, normCode);
+                          const shortLabel = stationShortFa(normCode);
 
                           return (
-                            <div key={st.stationCode} className="flex shrink-0 items-center gap-1.5">
-                              <div className="flex flex-col items-center gap-0.5">
+                            <div
+                              key={`${st.stationCode}-${idx}`}
+                              className="flex shrink-0 items-center gap-1.5"
+                            >
+                              <div className="flex flex-col items-center gap-1">
                                 {!st.inRoute ? (
-                                  <div className={cn("flex items-center justify-center rounded-full border border-dashed border-slate-300 font-mono text-slate-400 dark:border-slate-700 dark:text-slate-600", circleSize)}>
+                                  <div className="flex size-8 items-center justify-center rounded-full border border-dashed border-black/[0.14] font-mono text-[12px] text-[#6e6e73] dark:border-white/[0.2]">
                                     —
                                   </div>
                                 ) : st.isCompleted ? (
-                                  <div className={cn("flex items-center justify-center rounded-full bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900", circleSize)}>
-                                    <Check className={isDenseView ? "size-3" : "size-3.5"} />
+                                  <div className="flex size-8 items-center justify-center rounded-full bg-[#248a3d] text-white">
+                                    <Check className="size-4" />
                                   </div>
-                                ) : st.isCurrent ? (
-                                  <div
-                                    className={cn(
-                                      "flex items-center justify-center rounded-full bg-blue-900 text-white ring-2 ring-blue-900/15 dark:bg-blue-400 dark:text-slate-900 dark:ring-blue-400/25",
-                                      circleSize,
-                                      isTrackedOrder && "animate-pulse ring-4 ring-blue-900/25 motion-reduce:animate-none dark:ring-blue-400/30"
-                                    )}
-                                  >
-                                    <Play className={cn("ms-0.5 fill-current", isDenseView ? "size-2.5" : "size-3")} />
+                                ) : isCurrentStep ? (
+                                  <div className="flex size-8 items-center justify-center rounded-full bg-[#007aff] text-white ring-2 ring-[#007aff]/25">
+                                    <Play className="ms-0.5 size-3.5 fill-current" />
                                   </div>
                                 ) : (
-                                  <div className={cn("flex items-center justify-center rounded-full border border-slate-200 bg-white font-mono tabular-nums text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400", circleSize)}>
+                                  <div className="flex size-8 items-center justify-center rounded-full border border-black/[0.12] bg-white font-mono text-[12px] tabular-nums text-[#6e6e73] dark:border-white/[0.16] dark:bg-[#1c1c1e] dark:text-[#a1a1a6]">
                                     {toFa(idx + 1)}
                                   </div>
                                 )}
                                 <span
                                   className={cn(
-                                    "max-w-14 truncate text-center",
-                                    isDenseView ? "text-[9px]" : "text-[10px]",
+                                    "max-w-20 truncate text-center text-[12px]",
                                     !st.inRoute
-                                      ? "text-slate-300 line-through dark:text-slate-600"
+                                      ? "text-[#6e6e73]/50 line-through"
                                       : st.isCompleted
-                                      ? "font-medium text-slate-500 dark:text-slate-400"
-                                      : st.isCurrent
-                                      ? "font-semibold text-slate-900 dark:text-white"
-                                      : "text-slate-500 dark:text-slate-400"
+                                        ? "font-medium text-[#248a3d] dark:text-[#4cd964]"
+                                        : isCurrentStep
+                                          ? "font-semibold text-[#007aff]"
+                                          : "text-[#6e6e73] dark:text-[#a1a1a6]",
                                   )}
                                 >
-                                  {label}
+                                  {shortLabel}
+                                  {pieceCount !== null && pieceCount > 0
+                                    ? ` (${toFa(pieceCount)})`
+                                    : ""}
                                 </span>
                               </div>
                               {!isLast && (
                                 <span
                                   className={cn(
-                                    "h-px",
-                                    isDenseView ? "w-4" : "w-6",
-                                    st.isCompleted ? "bg-slate-400 dark:bg-slate-500" : "bg-slate-200 dark:bg-slate-700"
+                                    "h-px w-5",
+                                    st.isCompleted
+                                      ? "bg-[#248a3d]/50"
+                                      : "bg-black/[0.1] dark:bg-white/[0.12]",
                                   )}
                                 />
                               )}
@@ -776,48 +1326,80 @@ export function SimpleWorkflowBoard({
                       </div>
                     </div>
 
-                    {/* اقدام‌های سفارش */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="sm"
+                    {/* اقدام‌های سفارش: حداکثر ۱ دکمه اصلی + ۲ دکمه فرعی + «⋯ بیشتر» */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] pt-3 dark:border-white/[0.08]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <BigActionButton
+                          variant="primary"
                           onClick={() =>
                             setHandoverOrder({
                               id: ord.orderId,
                               code: ord.orderCode,
                               customerName: ord.customerName,
                               projectTitle: ord.projectTitle,
-                              currentStage: ord.currentStage,
+                              currentStage: effectiveStage,
+                              customRoute: ord.customRoute,
                             } as any)
                           }
-                          className={cn(
-                            "gap-1.5 rounded-md bg-slate-900 font-semibold text-white shadow-none hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100",
-                            isDenseView ? "h-7 px-2.5 text-[11px]" : "h-8 px-3 text-xs"
-                          )}
                         >
-                          <ShieldCheck className={isDenseView ? "size-3.5" : "size-4"} />
+                          <ShieldCheck className="size-4" />
                           تأیید مرحله و تحویل به ایستگاه بعد
-                        </Button>
+                        </BigActionButton>
+
+                        {showTreeBtn && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTreeMap?.(ord.orderId)}
+                            className={controlBtn}
+                          >
+                            <GitBranch className="size-4 text-[#248a3d]" />
+                            نقشه درختی
+                          </button>
+                        )}
+
+                        {hasCncApproval && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCncApprovalOrder({ id: ord.orderId, code: ord.orderCode })
+                            }
+                            className={controlBtn}
+                          >
+                            <Wrench className="size-4 text-[#7c3aed]" />
+                            تأیید فنی CNC
+                          </button>
+                        )}
+
+                        {showDossierBtn && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenDossier(ord.orderId)}
+                            className={controlBtn}
+                          >
+                            <FileText className="size-4 text-[#007aff]" />
+                            پرونده سفارش
+                          </button>
+                        )}
 
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="outline"
-                              size="icon"
-                              className={cn(
-                                "shrink-0 rounded-md border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white",
-                                isDenseView ? "size-7" : "size-8"
-                              )}
+                            <button
+                              type="button"
+                              className={controlBtn}
                               title="سایر اقدامات سفارش"
                             >
-                              <MoreVertical className="size-4" />
-                            </Button>
+                              <MoreHorizontal className="size-4" />
+                              <span>بیشتر</span>
+                            </button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="start" className="w-52 rounded-lg border-slate-200 text-xs shadow-md dark:border-slate-700">
-                            <DropdownMenuLabel className="font-mono text-[11px] font-medium tabular-nums text-slate-500 dark:text-slate-400">
+                          <DropdownMenuContent
+                            align="start"
+                            className="w-56 rounded-[14px] border-black/[0.08] text-[13px] dark:border-white/[0.12]"
+                          >
+                            <DropdownMenuLabel className="font-mono text-[12px] font-medium tabular-nums text-[#6e6e73]">
                               {ord.orderCode}
                             </DropdownMenuLabel>
-                            <DropdownMenuSeparator className="bg-slate-100 dark:bg-slate-800" />
+                            <DropdownMenuSeparator />
 
                             <DropdownMenuItem
                               onClick={() =>
@@ -827,12 +1409,12 @@ export function SimpleWorkflowBoard({
                                   code: ord.orderCode,
                                   customerName: ord.customerName,
                                   projectTitle: ord.projectTitle,
-                                  currentStage: ord.currentStage,
+                                  currentStage: effectiveStage,
                                 } as any)
                               }
-                              className="cursor-pointer gap-2 rounded font-medium"
+                              className="cursor-pointer gap-2 py-2"
                             >
-                              <Compass className="size-3.5 text-slate-500 dark:text-slate-400" />
+                              <Compass className="size-4 text-[#6e6e73]" />
                               <span>تنظیم مسیر تولید</span>
                             </DropdownMenuItem>
 
@@ -858,183 +1440,261 @@ export function SimpleWorkflowBoard({
                                   createdAt: new Date().toISOString(),
                                 });
                               }}
-                              className="cursor-pointer gap-2 rounded font-medium"
+                              className="cursor-pointer gap-2 py-2"
                             >
-                              <Printer className="size-3.5 text-slate-500 dark:text-slate-400" />
+                              <Printer className="size-4 text-[#6e6e73]" />
                               <span>چاپ مجدد بارکد</span>
                             </DropdownMenuItem>
 
                             <DropdownMenuItem
                               onClick={() => setCostingOrderId(ord.orderId)}
-                              className="cursor-pointer gap-2 rounded font-medium"
+                              className="cursor-pointer gap-2 py-2"
                             >
-                              <DollarSign className="size-3.5 text-slate-500 dark:text-slate-400" />
+                              <DollarSign className="size-4 text-[#6e6e73]" />
                               <span>بهای تمام‌شده و سود</span>
                             </DropdownMenuItem>
 
                             <DropdownMenuItem
-                              onClick={() => setSheetOrder({ id: ord.orderId, code: ord.orderCode })}
-                              className="cursor-pointer gap-2 rounded font-medium"
+                              onClick={() =>
+                                setSheetOrder({ id: ord.orderId, code: ord.orderCode })
+                              }
+                              className="cursor-pointer gap-2 py-2"
                             >
-                              <Boxes className="size-3.5 text-slate-500 dark:text-slate-400" />
+                              <Boxes className="size-4 text-[#6e6e73]" />
                               <span>حواله و مصرف ورق</span>
                             </DropdownMenuItem>
 
-                            <DropdownMenuSeparator className="bg-slate-100 dark:bg-slate-800" />
+                            <DropdownMenuSeparator />
+                            {(ord.chatGroup?.channelId || isManager) && (
+                              <DropdownMenuItem
+                                disabled={openingGroupOrderId === ord.orderId}
+                                onClick={() =>
+                                  handleOpenProjectGroup(ord.orderId, ord.chatGroup?.channelId)
+                                }
+                                className="cursor-pointer gap-2 py-2"
+                              >
+                                <MessageSquare className="size-4 text-[#007aff]" />
+                                <span>
+                                  {ord.chatGroup?.channelId ? "گروه چت پروژه" : "ایجاد و ورود به گروه پروژه"}
+                                </span>
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuItem
                               onClick={() => onOpenDossier(ord.orderId)}
-                              className="cursor-pointer gap-2 rounded font-medium"
+                              className="cursor-pointer gap-2 py-2"
                             >
-                              <FileText className="size-3.5 text-slate-500 dark:text-slate-400" />
+                              <FileText className="size-4 text-[#6e6e73]" />
                               <span>پرونده کامل سفارش</span>
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
 
-                      <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      <span className="font-mono text-[12px] tabular-nums text-[#6e6e73] dark:text-[#a1a1a6]">
                         {toFa(ord.stationStatuses.filter((s) => s.isCompleted).length)}/
-                        {toFa(ord.stationStatuses.filter((s) => s.inRoute).length)} ایستگاه تکمیل‌شده
+                        {toFa(ord.stationStatuses.filter((s) => s.inRoute).length)} ایستگاه
+                        تکمیل‌شده
                       </span>
                     </div>
                   </div>
-                </Card>
+                </ProdCard>
               );
             })
           )}
         </div>
       )}
 
-      {/* ───────── حالت ۲: ستون‌های ایستگاه ───────── */}
+      {/* ───────── حالت ۲: ستون‌های ایستگاه (همه ۱۵ ایستگاه + دستگاه‌ها) ───────── */}
       {viewMode === "columns" && (
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-4">
-          {workstations.map((st) => {
-            const stationOrders = matrix.filter((o) => o.currentStage === st.code);
-            const isActiveStation = !!trackedOrder && trackedOrder.currentStage === st.code;
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {unifiedStations.map((st) => {
+            const normColCode = normalizeWorkshopStationCode(st.code);
+            const stationOrders = filteredOrders.filter(
+              (o) => resolveEffectiveStage(o) === normColCode,
+            );
+            const isActiveStation =
+              !!trackedOrder && resolveEffectiveStage(trackedOrder) === normColCode;
 
             return (
-              <div
+              <ProdCard
                 key={st.id}
+                padding="sm"
                 className={cn(
-                  surface,
-                  "flex flex-col gap-2 p-2.5",
-                  isActiveStation &&
-                    "border-blue-900/50 ring-1 ring-blue-900/25 dark:border-blue-400/50 dark:ring-blue-400/30"
+                  "flex flex-col gap-2.5",
+                  isActiveStation && "border-[#007aff] ring-2 ring-[#007aff]/20",
                 )}
               >
-                <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Layers className="size-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                    <div className="min-w-0">
-                      <h4 className="truncate text-xs font-semibold text-slate-900 dark:text-white">{st.name}</h4>
-                      <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                        مسئول: {st.assignedUserName || "عمومی"}
-                      </p>
-                    </div>
+                <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] pb-2.5 dark:border-white/[0.08]">
+                  <div className="min-w-0 space-y-1">
+                    <StationChip code={st.code} size="sm" />
+                    <p className="truncate text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                      همکار: {st.assignedUserName || "عمومی"}
+                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {isActiveStation && (
-                      <span className="inline-flex items-center gap-1 rounded border border-blue-900 bg-blue-900 px-1.5 py-0.5 text-[10px] font-semibold text-white dark:border-blue-400 dark:bg-blue-400 dark:text-slate-900">
-                        <span
-                          aria-hidden="true"
-                          className="size-1 animate-pulse rounded-full bg-white motion-reduce:animate-none dark:bg-slate-900"
-                        />
-                        در حال کار
-                      </span>
-                    )}
-                    <span className={cn(chip, "font-mono tabular-nums")}>{toFa(stationOrders.length)} کار</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Link
+                      href={`/admin/wood-industry/station?station=${encodeURIComponent(normColCode)}&tab=history`}
+                      title={`تاریخچه عبور از ${st.name}`}
+                      className="inline-flex h-8 items-center gap-1 rounded-[10px] border border-black/[0.08] bg-[#f5f5f7] px-2 text-[11.5px] font-semibold text-[#1d1d1f] transition-colors hover:border-[#007aff]/40 hover:text-[#007aff] dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-white"
+                    >
+                      <History className="size-3.5" />
+                      <span>تاریخچه</span>
+                    </Link>
+                    <StatPill
+                      label="کار"
+                      value={toFa(stationOrders.length)}
+                      tone={stationOrders.length > 0 ? "primary" : "neutral"}
+                    />
                   </div>
                 </div>
 
-                <div className="max-h-[480px] flex-1 space-y-1.5 overflow-y-auto">
+                <div className="max-h-[480px] flex-1 space-y-2 overflow-y-auto">
                   {stationOrders.length === 0 ? (
-                    <div className="py-8 text-center text-[11px] text-slate-400 dark:text-slate-500">
+                    <div className="py-8 text-center text-[13px] text-[#6e6e73] dark:text-[#a1a1a6]">
                       سفارشی در صف این ایستگاه نیست
                     </div>
                   ) : (
                     stationOrders.map((ord) => {
                       const isTrackedOrder = isTrackedOrderOf(ord.orderId, ord.orderCode);
-                      const currentIdx = ord.stationStatuses.findIndex((s) => s.isCurrent);
-                      const nextStation = currentIdx !== -1
-                        ? ord.stationStatuses.slice(currentIdx + 1).find((s) => s.inRoute && !s.isCompleted)
-                        : null;
+                      const progressPct = resolveProgressPercent(ord);
+                      const currentIdx = ord.stationStatuses.findIndex(
+                        (s) =>
+                          s.isCurrent ||
+                          normalizeWorkshopStationCode(s.stationCode) === normColCode,
+                      );
+                      const nextStation =
+                        currentIdx !== -1
+                          ? ord.stationStatuses
+                              .slice(currentIdx + 1)
+                              .find((s) => s.inRoute && !s.isCompleted)
+                          : null;
 
                       return (
                         <div
                           key={ord.orderId}
                           className={cn(
-                            "space-y-1.5 rounded-lg border bg-white p-2 dark:bg-slate-950/40",
-                            isTrackedOrder && "border-blue-900/60 ring-1 ring-blue-900/20 dark:border-blue-400/60 dark:ring-blue-400/25",
+                            "space-y-2 rounded-[12px] border bg-[#f5f5f7] p-3 dark:bg-[#2c2c2e]",
+                            isTrackedOrder && "border-[#007aff] ring-1 ring-[#007aff]/25",
                             ord.isDelayed
-                              ? "border-amber-300 dark:border-amber-700/70"
-                              : "border-slate-200 dark:border-slate-800"
+                              ? "border-[#b25000]/45"
+                              : "border-black/[0.08] dark:border-white/[0.12]",
                           )}
                         >
-                          <div className="flex items-center justify-between gap-1 border-b border-slate-100 pb-1 text-[10px] dark:border-slate-800">
+                          <div className="flex items-center justify-between gap-1 border-b border-black/[0.06] pb-1.5 text-[12px] dark:border-white/[0.08]">
                             <button
                               type="button"
                               onClick={() => onOpenDossier(ord.orderId)}
-                              className="font-mono font-semibold tabular-nums text-blue-900 underline-offset-2 hover:underline dark:text-blue-300"
+                              className="font-mono font-semibold tabular-nums text-[#007aff] underline-offset-2 hover:underline"
                             >
                               {ord.orderCode}
                             </button>
                             {ord.isDelayed ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
-                                <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                              <span className="inline-flex items-center gap-1 font-medium text-[#9c4500] dark:text-[#ffb340]">
+                                <AlertTriangle className="size-3.5" />
                                 تاخیر
                               </span>
                             ) : (
-                              <span className="text-slate-500 dark:text-slate-400">
-                                بعد: {nextStation ? nextStation.stationName.split(" ")[0] : "بارگیری"}
+                              <span className="text-[#6e6e73] dark:text-[#a1a1a6]">
+                                بعد:{" "}
+                                {nextStation
+                                  ? stationShortFa(nextStation.stationCode)
+                                  : stationShortFa("LOAD")}
                               </span>
                             )}
                           </div>
 
                           <div className="min-w-0">
-                            <div className={cn("truncate font-semibold text-slate-900 dark:text-white", isDenseView ? "text-[11px]" : "text-xs")}>
+                            <div className="truncate text-[13px] font-semibold text-[#1d1d1f] dark:text-white">
                               {ord.customerName}
                             </div>
-                            <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">{ord.projectTitle}</div>
+                            <div className="truncate text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                              {ord.projectTitle}
+                            </div>
+                            {(ord.cncPendingApprovalCount ?? 0) > 0 && (
+                              <span className="mt-1 inline-flex items-center gap-1 rounded-[10px] border border-[#7c3aed]/25 bg-[#7c3aed]/10 px-2 py-0.5 text-[12px] font-medium text-[#6d28d9] dark:text-[#c4b5fd]">
+                                <Wrench className="size-3.5" />
+                                تأیید فنی CNC: {toFa(ord.cncPendingApprovalCount!)}
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex items-center justify-between gap-1 border-t border-slate-100 pt-1 dark:border-slate-800">
-                            <div className="flex items-center gap-1 font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-                              <span>{toFa(ord.progressPercent)}٪</span>
-                              <Progress value={ord.progressPercent} className="h-1 w-8 bg-slate-200 dark:bg-slate-700" />
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => setSheetOrder({ id: ord.orderId, code: ord.orderCode })}
-                                className={cn(
-                                  "gap-0.5 rounded border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800",
-                                  isDenseView ? "h-5 px-1 text-[9px]" : "h-6 px-1.5 text-[10px]"
-                                )}
-                                title="حواله و مصرف ورق"
-                              >
-                                <Boxes className="size-3" />
-                                ورق
-                              </Button>
-                              <Button
-                                size="sm"
+                          <div className="flex items-center justify-between gap-2 border-t border-black/[0.06] pt-2 dark:border-white/[0.08]">
+                            <span className="font-mono text-[12px] font-semibold tabular-nums text-[#1d1d1f] dark:text-white">
+                              {toFa(progressPct)}٪
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
                                 onClick={() =>
                                   setHandoverOrder({
                                     id: ord.orderId,
                                     code: ord.orderCode,
                                     customerName: ord.customerName,
                                     projectTitle: ord.projectTitle,
-                                    currentStage: ord.currentStage,
+                                    currentStage: normColCode,
+                                    customRoute: ord.customRoute,
                                   } as any)
                                 }
-                                className={cn(
-                                  "gap-1 rounded bg-slate-900 font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100",
-                                  isDenseView ? "h-5 px-1.5 text-[9px]" : "h-6 px-2 text-[10px]"
-                                )}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-[10px] bg-[#007aff] px-2.5 text-[12px] font-semibold text-white hover:bg-[#0066d6]"
                               >
-                                <ShieldCheck className="size-3" />
+                                <ShieldCheck className="size-3.5" />
                                 تحویل
-                              </Button>
+                              </button>
+
+                              {onOpenTreeMap && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTreeMap(ord.orderId)}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-[10px] border border-black/[0.1] bg-white px-2.5 text-[12px] font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] dark:border-white/[0.14] dark:bg-[#1c1c1e] dark:text-white"
+                                >
+                                  <GitBranch className="size-3.5 text-[#248a3d]" />
+                                  درختی
+                                </button>
+                              )}
+
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className="inline-flex min-h-[34px] items-center justify-center rounded-[10px] border border-black/[0.1] bg-white px-2 text-[12px] text-[#6e6e73] hover:text-[#1d1d1f] dark:border-white/[0.14] dark:bg-[#1c1c1e] dark:text-[#a1a1a6]"
+                                    title="بیشتر"
+                                  >
+                                    <MoreHorizontal className="size-4" />
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="start" className="w-48 rounded-[14px] text-[13px]">
+                                  {(ord.cncPendingApprovalCount ?? 0) > 0 && (
+                                    <DropdownMenuItem
+                                      onClick={() =>
+                                        setCncApprovalOrder({
+                                          id: ord.orderId,
+                                          code: ord.orderCode,
+                                        })
+                                      }
+                                      className="cursor-pointer gap-2 py-2"
+                                    >
+                                      <Wrench className="size-4 text-[#7c3aed]" />
+                                      <span>تأیید فنی CNC</span>
+                                    </DropdownMenuItem>
+                                  )}
+                                  <DropdownMenuItem
+                                    onClick={() =>
+                                      setSheetOrder({ id: ord.orderId, code: ord.orderCode })
+                                    }
+                                    className="cursor-pointer gap-2 py-2"
+                                  >
+                                    <Boxes className="size-4 text-[#6e6e73]" />
+                                    <span>حواله و مصرف ورق</span>
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    onClick={() => onOpenDossier(ord.orderId)}
+                                    className="cursor-pointer gap-2 py-2"
+                                  >
+                                    <FileText className="size-4 text-[#6e6e73]" />
+                                    <span>پرونده سفارش</span>
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </div>
                           </div>
                         </div>
@@ -1042,7 +1702,7 @@ export function SimpleWorkflowBoard({
                     })
                   )}
                 </div>
-              </div>
+              </ProdCard>
             );
           })}
         </div>
@@ -1052,6 +1712,7 @@ export function SimpleWorkflowBoard({
       <WorkstationsManagementDialog
         open={isWorkstationsOpen}
         onOpenChange={setIsWorkstationsOpen}
+        initialOrderId={activeOrderId || matrix[0]?.orderId || null}
       />
 
       <SmartMaterialEstimatorDialog
@@ -1093,6 +1754,14 @@ export function SimpleWorkflowBoard({
         onOpenChange={(op) => !op && setReprintPart(null)}
         part={reprintPart}
         onSuccess={() => refetch()}
+      />
+
+      <CncApprovalDialog
+        open={!!cncApprovalOrder}
+        onOpenChange={(op) => !op && setCncApprovalOrder(null)}
+        orderId={cncApprovalOrder?.id ?? null}
+        orderCode={cncApprovalOrder?.code}
+        onApproved={() => refetch()}
       />
     </div>
   );

@@ -1,0 +1,32 @@
+{
+  "boardCodes": [
+    2,
+    3,
+    1
+  ],
+  "includeKeywords": [],
+  "excludeKeywords": [
+    "اسقاط",
+    "پلاک ثبتی",
+    "حراج ملک"
+  ],
+  "provinces": [
+    "کرمان"
+  ],
+  "categoryIds": [],
+  "minPrice": 0,
+  "maxPrice": 0,
+  "maxPages": 5,
+  "sort": "newerInsertDate",
+  "didar": {
+    "pipelineId": "278c880a-881a-4e89-8ad5-5fa86caad589",
+    "pipelineStageId": "4ceb8f7a-b43e-4508-9491-5b2e475da82b",
+    "ownerId": "7d7daa6e-fc42-49d2-a74d-6cf4b3e4b8f5",
+    "createCompany": true,
+    "titlePrefix": true
+  },
+  "scheduler": {
+    "enabled": true,
+    "intervalMinutes": 30
+  }
+}

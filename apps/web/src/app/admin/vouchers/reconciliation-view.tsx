@@ -6,11 +6,33 @@ import { faDateTime, toFa } from "@/lib/format";
 import { currencyConfig, unitLabel } from "@/lib/currency";
 import { Button } from "@/components/ui/button";
 
+type TreasuryAccountReconRow = {
+  id: string;
+  name: string;
+  type: string;
+  fromVouchers: number;
+  fromOperations: number;
+  difference: number;
+};
+
+type ReconciliationData = Awaited<ReturnType<typeof getVoucherReconciliation>> & {
+  treasuryAccounts?: TreasuryAccountReconRow[];
+};
+
+const ACCOUNT_TYPE_LABELS: Record<string, string> = {
+  BANK: "حساب بانکی",
+  CASH_DESK: "صندوق نقدی",
+  PETTY_CASH: "تنخواه‌گردان",
+};
+
 export function ReconciliationView({ openLedger }: { openLedger: (account: string) => void }) {
   const report = useQuery({ queryKey: ["voucher-reconciliation"], queryFn: getVoucherReconciliation });
-  const data = report.data;
+  const data = report.data as ReconciliationData | undefined;
   const unit = unitLabel(currencyConfig().stored);
   const customerDifferences = data?.customers.filter(row => Math.abs(row.difference) > 0.5) ?? [];
+  const treasuryAccounts = data?.treasuryAccounts ?? [];
+  const treasuryDifferences = treasuryAccounts.filter(row => Math.abs(row.difference) > 0.5);
+
   return <section className="space-y-4 rounded-lg border p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="font-bold">تطبیق دفاتر مالی با عملیات ثبت‌شده</h2>
@@ -30,6 +52,53 @@ export function ReconciliationView({ openLedger }: { openLedger: (account: strin
           {[row.fromVouchers, row.fromOperations, row.difference].map((n, i) => <td key={i}><bdi>{n?.toLocaleString("fa-IR")}</bdi></td>)}
         </tr>)}</tbody>
       </table></div>
+
+      <h3 className="font-semibold">تطبیق موجودی حساب‌های خزانه ({unit})</h3>
+      {treasuryAccounts.length ? (
+        <div className="overflow-x-auto">
+          {treasuryDifferences.length > 0 && (
+            <p className="mb-2 text-xs font-semibold text-destructive">
+              {toFa(treasuryDifferences.length)} حساب خزانه دارای مغایرت با اسناد مالی است.
+            </p>
+          )}
+          <table className="w-full text-start text-sm [&_th]:p-2 [&_td]:p-2">
+            <thead>
+              <tr>
+                {["حساب خزانه", "نوع", "ماندهٔ سند", "موجودی خزانه", "اختلاف"].map((title) => (
+                  <th key={title}>{title}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {treasuryAccounts.map((row) => {
+                const hasDiff = Math.abs(row.difference) > 0.5;
+                return (
+                  <tr
+                    key={row.id}
+                    className={`border-t text-center ${hasDiff ? "bg-destructive/10 text-destructive font-semibold" : ""}`}
+                  >
+                    <td>
+                      <button
+                        className="text-primary underline"
+                        onClick={() => openLedger(row.type === "BANK" ? "BANK" : "CASH")}
+                      >
+                        {row.name}
+                      </button>
+                    </td>
+                    <td>{ACCOUNT_TYPE_LABELS[row.type] ?? row.type}</td>
+                    <td><bdi>{row.fromVouchers.toLocaleString("fa-IR")}</bdi></td>
+                    <td><bdi>{row.fromOperations.toLocaleString("fa-IR")}</bdi></td>
+                    <td><bdi>{row.difference.toLocaleString("fa-IR")}</bdi></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">حساب خزانه‌ای برای تطبیق ثبت نشده است.</p>
+      )}
+
       <h3 className="font-semibold">مغایرت ماندهٔ مشتریان</h3>
       {customerDifferences.length ? <ul>{customerDifferences.map(row => <li key={row.customerId}>
         <Link className="text-primary underline" href={`/admin/customers/${encodeURIComponent(row.customerId)}`}>پروندهٔ مشتری <bdi>{row.customerId}</bdi></Link>

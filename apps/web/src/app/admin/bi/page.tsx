@@ -3,246 +3,533 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Activity,
   ArrowUpRight,
   BarChart3,
   Boxes,
-  CheckCircle2,
   Factory,
   Layers,
-  LineChart,
-  Percent,
   RefreshCw,
-  Scale,
-  ShieldCheck,
+  ShieldAlert,
   TrendingUp,
   Users,
   Wallet,
   Wrench,
 } from "lucide-react";
 
-import { getBiExecutiveMetrics } from "@/lib/api";
-import { money, toFa } from "@/lib/format";
+import {
+  getBiExecutiveMetrics,
+  getInventoryValuationSummary,
+  getPeriodicProfit,
+  getPeriodicSales,
+  getSalesByCategory,
+} from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
+import { unitLabel } from "@/lib/currency";
+import { money, qty, toFa } from "@/lib/format";
+import { toGregorian, toJalali } from "@/lib/jalali";
 import { cn } from "@/lib/utils";
-import type { BiExecutiveMetrics } from "@/lib/types";
 
 import { PageHeader } from "@/components/page-header";
+import { ErrorState, LoadingState } from "@/components/states";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
+type BiRange = "this_year" | "this_month" | "this_week";
+
+function rangeDates(range: BiRange): { startDate: string; endDate: string } {
+  const now = new Date();
+  const end = new Date(now);
+  end.setHours(23, 59, 59, 999);
+
+  if (range === "this_week") {
+    const back = (now.getDay() + 1) % 7;
+    const start = new Date(now);
+    start.setDate(now.getDate() - back);
+    start.setHours(0, 0, 0, 0);
+    return { startDate: start.toISOString(), endDate: end.toISOString() };
+  }
+
+  const { jy, jm } = toJalali(now);
+  if (range === "this_month") {
+    return {
+      startDate: toGregorian(jy, jm, 1).toISOString(),
+      endDate: end.toISOString(),
+    };
+  }
+
+  return {
+    startDate: toGregorian(jy, 1, 1).toISOString(),
+    endDate: end.toISOString(),
+  };
+}
+
 export default function BiDashboardPage() {
-  const { data: metrics, isLoading, refetch } = useQuery({
-    queryKey: ["bi-metrics"],
-    queryFn: getBiExecutiveMetrics,
+  const canView = useAuthStore((s) => s.hasRole("ADMIN", "MANAGER"));
+  const [range, setRange] = React.useState<BiRange>("this_year");
+  const dates = React.useMemo(() => rangeDates(range), [range]);
+
+  const metricsQ = useQuery({
+    queryKey: ["bi-metrics", dates],
+    queryFn: () => getBiExecutiveMetrics(dates),
+    enabled: canView,
   });
 
+  const salesQ = useQuery({
+    queryKey: ["bi-sales", dates],
+    queryFn: () => getPeriodicSales({ ...dates, page: 1, limit: 1 }),
+    enabled: canView,
+  });
+
+  const profitQ = useQuery({
+    queryKey: ["bi-profit", dates],
+    queryFn: () => getPeriodicProfit({ ...dates, page: 1, limit: 1 }),
+    enabled: canView,
+  });
+
+  const byCategoryQ = useQuery({
+    queryKey: ["bi-by-category", dates],
+    queryFn: () => getSalesByCategory(dates),
+    enabled: canView,
+  });
+
+  const inventoryQ = useQuery({
+    queryKey: ["bi-inventory"],
+    queryFn: getInventoryValuationSummary,
+    enabled: canView,
+  });
+
+  if (!canView) {
+    return (
+      <div className="flex flex-col gap-6 p-6" dir="rtl">
+        <PageHeader
+          title="هوش تجاری و داشبورد تصمیم‌گیری مدیران (Executive BI)"
+          description="شاخص‌های کلیدی عملکرد (KPIs)، تحلیل حاشیه سود، بازدهی تولید، گردش انبار و هوش مالی کاردو ERP"
+          icon={BarChart3}
+        />
+        <Card className="flex items-center gap-3 p-6 text-sm text-muted-foreground">
+          <ShieldAlert className="size-5 shrink-0 text-amber-600" />
+          <span>
+            دسترسی به داشبورد هوش تجاری تنها برای مدیران ارشد (ADMIN / MANAGER) مجاز است.
+          </span>
+        </Card>
+      </div>
+    );
+  }
+
+  const isLoading =
+    metricsQ.isLoading ||
+    salesQ.isLoading ||
+    profitQ.isLoading ||
+    byCategoryQ.isLoading ||
+    inventoryQ.isLoading;
+
+  const isFetching =
+    metricsQ.isFetching ||
+    salesQ.isFetching ||
+    profitQ.isFetching ||
+    byCategoryQ.isFetching ||
+    inventoryQ.isFetching;
+
+  const allFailed =
+    metricsQ.isError &&
+    salesQ.isError &&
+    profitQ.isError &&
+    byCategoryQ.isError &&
+    inventoryQ.isError;
+
+  const refetchAll = () => {
+    metricsQ.refetch();
+    salesQ.refetch();
+    profitQ.refetch();
+    byCategoryQ.refetch();
+    inventoryQ.refetch();
+  };
+
+  const metrics = metricsQ.data;
+  const sales = salesQ.data;
+  const profit = profitQ.data;
+  const categories = byCategoryQ.data?.categories ?? [];
+  const inventory = inventoryQ.data;
+
+  const periodRevenue = sales?.summary.netAmount ?? 0;
+  const hasPayrollData = metrics
+    ? (metrics.payrollMeta ? metrics.payrollMeta.hasData : metrics.payrollExpense > 0)
+    : false;
+  const payrollRatio =
+    metrics && hasPayrollData && periodRevenue > 0
+      ? Number(((metrics.payrollExpense / periodRevenue) * 100).toFixed(1))
+      : null;
+
+  const unit = unitLabel();
+
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <div className="flex flex-col gap-6 p-6" dir="rtl">
       <PageHeader
         title="هوش تجاری و داشبورد تصمیم‌گیری مدیران (Executive BI)"
         description="شاخص‌های کلیدی عملکرد (KPIs)، تحلیل حاشیه سود، بازدهی تولید، گردش انبار و هوش مالی کاردو ERP"
         actions={
-          <Button variant="outline" onClick={() => refetch()} className="gap-2">
-            <RefreshCw className={cn("size-4", isLoading && "animate-spin")} />
-            به‌روزرسانی آنی شاخص‌ها
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-lg border bg-muted/40 p-0.5 text-xs">
+              {(
+                [
+                  { id: "this_week", label: "این هفته" },
+                  { id: "this_month", label: "این ماه" },
+                  { id: "this_year", label: "امسال" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setRange(opt.id)}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 font-semibold transition-colors",
+                    range === opt.id
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <Button variant="outline" onClick={refetchAll} className="gap-2">
+              <RefreshCw className={cn("size-4", isFetching && "animate-spin")} />
+              به‌روزرسانی آنی شاخص‌ها
+            </Button>
+          </div>
         }
       />
 
-      {/* ردیف ۱: کارت‌های کلیدی عملکرد مالی و سودآوری */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-blue-500/5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted-foreground">کل فروش و درآمد محقق‌شده</span>
-            <div className="rounded-xl bg-blue-500/10 p-2 text-blue-600">
-              <TrendingUp className="size-5" />
+      {isLoading ? (
+        <LoadingState label="در حال دریافت شاخص‌های واقعی هوش تجاری..." />
+      ) : allFailed ? (
+        <ErrorState onRetry={refetchAll} />
+      ) : (
+        <>
+          {(metricsQ.isError ||
+            salesQ.isError ||
+            profitQ.isError ||
+            byCategoryQ.isError ||
+            inventoryQ.isError) && (
+            <div className="flex items-center justify-between rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive">
+              <span>دریافت بخشی از داده‌های تحلیلی با خطا مواجه شد.</span>
+              <Button variant="outline" size="sm" onClick={refetchAll} className="h-7 text-xs">
+                تلاش مجدد
+              </Button>
             </div>
-          </div>
-          <div className="mt-4">
-            <div className="text-2xl font-bold">{metrics ? money(metrics.totalRevenue) : "—"}</div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs text-emerald-600 font-semibold">
-              <ArrowUpRight className="size-3.5" />
-              <span>{metrics ? toFa(metrics.invoiceCount) : "۰"} فقره فاکتور نهایی</span>
-            </div>
-          </div>
-        </Card>
+          )}
 
-        <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-emerald-500/5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted-foreground">سود ناخالص عملیاتی (Gross Profit)</span>
-            <div className="rounded-xl bg-emerald-500/10 p-2 text-emerald-600">
-              <Wallet className="size-5" />
-            </div>
-          </div>
-          <div className="mt-4">
-            <div className="text-2xl font-bold text-emerald-600">{metrics ? money(metrics.grossProfit) : "—"}</div>
-            <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-              <span>مارجین سود ناخالص: </span>
-              <strong className="text-emerald-700 font-mono">٪{metrics ? toFa(metrics.grossProfitMargin) : "۰"}</strong>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-indigo-500/5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted-foreground">ارزش میانگین هر سبد خرید (AOV)</span>
-            <div className="rounded-xl bg-indigo-500/10 p-2 text-indigo-600">
-              <BarChart3 className="size-5" />
-            </div>
-          </div>
-          <div className="mt-4">
-            <div className="text-2xl font-bold">{metrics ? money(metrics.averageOrderValue) : "—"}</div>
-            <div className="mt-1 text-xs text-muted-foreground">
-              شاخص توان خرید مشتریان
-            </div>
-          </div>
-        </Card>
-
-        <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-amber-500/5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted-foreground">نرخ گردش سالانه انبار (Turnover)</span>
-            <div className="rounded-xl bg-amber-500/10 p-2 text-amber-600">
-              <Boxes className="size-5" />
-            </div>
-          </div>
-          <div className="mt-4">
-            <div className="text-2xl font-bold">{metrics ? toFa(metrics.inventoryTurnoverRatio) : "—"} <span className="text-xs font-normal">مرتبه در سال</span></div>
-            <div className="mt-1 text-xs text-emerald-600 font-semibold">
-              سرعت مطلوب تبدیل کالا به نقدینگی
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* ردیف ۲: عملکرد زنجیره تولید، خدمات پس از فروش و منابع انسانی */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* کارت بهره‌وری خطوط تولید */}
-        <Card className="p-5">
-          <div className="flex items-center justify-between border-b pb-3">
-            <h3 className="text-sm font-bold flex items-center gap-2">
-              <Factory className="size-4 text-primary" />
-              بهره‌وری و تحقق برنامه ساخت (MRP)
-            </h3>
-            <Badge className="bg-primary/10 text-primary font-mono text-xs">
-              ٪{metrics ? toFa(metrics.productionFulfillmentRate) : "۱۰۰"}
-            </Badge>
-          </div>
-
-          <div className="mt-4 flex flex-col gap-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">کل دستورات کار تولید:</span>
-              <span className="font-bold">{metrics ? toFa(metrics.prodOrdersCount) : "۰"} سفارش</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">انطباق کنترل کیفیت (QC Pass):</span>
-              <span className="font-bold text-emerald-600">۱۰۰٪ بدون مرجوعی</span>
-            </div>
-
-            {/* نوار پیشرفت */}
-            <div className="mt-2 flex flex-col gap-1.5">
-              <div className="flex justify-between text-[11px] text-muted-foreground">
-                <span>پیشرفت فیزیکی تولید</span>
-                <span className="font-mono">٪{metrics ? toFa(metrics.productionFulfillmentRate) : "۱۰۰"}</span>
+          {/* ردیف ۱: کارت‌های کلیدی عملکرد مالی و سودآوری */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-blue-500/5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  فروش خالص دوره ({unit})
+                </span>
+                <div className="rounded-xl bg-blue-500/10 p-2 text-blue-600">
+                  <TrendingUp className="size-5" />
+                </div>
               </div>
-              <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-                <div
-                  className="h-full bg-primary rounded-full transition-all duration-500"
-                  style={{ width: `${metrics?.productionFulfillmentRate || 100}%` }}
-                />
+              <div className="mt-4">
+                <div className="text-2xl font-bold tabular-nums">
+                  {sales ? money(sales.summary.netAmount) : "—"}
+                </div>
+                <div className="mt-1 flex items-center gap-1.5 text-xs text-emerald-600 font-semibold">
+                  <ArrowUpRight className="size-3.5" />
+                  <span>
+                    {sales
+                      ? `${toFa(sales.summary.invoiceCount)} فاکتور · ${toFa(sales.summary.returnCount)} مرجوعی`
+                      : "—"}
+                  </span>
+                </div>
               </div>
+            </Card>
+
+            <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-emerald-500/5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  سود ناخالص واقعی کالا ({unit})
+                </span>
+                <div className="rounded-xl bg-emerald-500/10 p-2 text-emerald-600">
+                  <Wallet className="size-5" />
+                </div>
+              </div>
+              <div className="mt-4">
+                <div className="text-2xl font-bold text-emerald-600 tabular-nums">
+                  {profit ? money(profit.summary.grossProfit) : "—"}
+                </div>
+                <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+                  <span>حاشیه سود واقعی: </span>
+                  <strong className="text-emerald-700 font-mono">
+                    {profit ? `٪${toFa(profit.summary.profitMarginPercent)}` : "—"}
+                  </strong>
+                </div>
+              </div>
+            </Card>
+
+            <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-indigo-500/5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  میانگین هر فاکتور ({unit})
+                </span>
+                <div className="rounded-xl bg-indigo-500/10 p-2 text-indigo-600">
+                  <BarChart3 className="size-5" />
+                </div>
+              </div>
+              <div className="mt-4">
+                <div className="text-2xl font-bold tabular-nums">
+                  {sales ? money(sales.summary.averageInvoiceAmount) : "—"}
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  برگشت از فروش دوره:{" "}
+                  <span className="font-mono font-semibold text-foreground">
+                    {sales ? `${money(sales.summary.returnsAmount)} ${unit}` : "—"}
+                  </span>
+                </div>
+              </div>
+            </Card>
+
+            <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-amber-500/5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  وضعیت موجودی انبار
+                </span>
+                <div className="rounded-xl bg-amber-500/10 p-2 text-amber-600">
+                  <Boxes className="size-5" />
+                </div>
+              </div>
+              <div className="mt-4">
+                <div className="text-2xl font-bold tabular-nums">
+                  {inventory ? qty(inventory.totalQuantity) : "—"}{" "}
+                  <span className="text-xs font-normal text-muted-foreground">واحد</span>
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {inventory
+                    ? `${toFa(inventory.uniqueProductCount)} کالای موجود · ${toFa(inventory.lowStockCount)} قلم زیر حد سفارش`
+                    : "—"}
+                </div>
+              </div>
+            </Card>
+          </div>
+
+          {/* ردیف ۲: عملکرد زنجیره تولید، خدمات پس از فروش و منابع انسانی */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            {/* کارت بهره‌وری خطوط تولید */}
+            <Card className="p-5">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Factory className="size-4 text-primary" />
+                  بهره‌وری و تحقق برنامه ساخت (MRP)
+                </h3>
+                <Badge className="bg-primary/10 text-primary font-mono text-xs">
+                  {metrics ? `٪${toFa(metrics.productionFulfillmentRate)}` : "—"}
+                </Badge>
+              </div>
+
+              <div className="mt-4 flex flex-col gap-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">کل دستورات کار تولید:</span>
+                  <span className="font-bold">
+                    {metrics ? `${toFa(metrics.prodOrdersCount)} سفارش` : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">کالاهای فعال کاتالوگ:</span>
+                  <span className="font-bold">
+                    {metrics
+                      ? `${toFa(metrics.productsCount)} کالا در ${toFa(metrics.categoriesCount)} دسته`
+                      : "—"}
+                  </span>
+                </div>
+
+                {/* نوار پیشرفت */}
+                <div className="mt-2 flex flex-col gap-1.5">
+                  <div className="flex justify-between text-[11px] text-muted-foreground">
+                    <span>نرخ تکمیل سفارشات تولید</span>
+                    <span className="font-mono">
+                      {metrics ? `٪${toFa(metrics.productionFulfillmentRate)}` : "—"}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                    <div
+                      className="h-full bg-primary rounded-full transition-all duration-500"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, metrics?.productionFulfillmentRate ?? 0))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="pt-2 border-t border-border/60 flex items-center justify-between">
+                  <span className="text-muted-foreground">گردش سالانه موجودی (واقعی):</span>
+                  <span className="font-bold font-mono">
+                    {metrics?.inventoryTurnoverRatio !== null &&
+                    metrics?.inventoryTurnoverRatio !== undefined
+                      ? `${toFa(metrics.inventoryTurnoverRatio)}×`
+                      : "اطلاعات کافی نیست"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">نرخ بازگشت مشتریان دوره:</span>
+                  <span className="font-bold font-mono">
+                    {metrics?.customerRetentionRate !== null &&
+                    metrics?.customerRetentionRate !== undefined
+                      ? `٪${toFa(metrics.customerRetentionRate)}`
+                      : "اطلاعات کافی نیست"}
+                  </span>
+                </div>
+              </div>
+            </Card>
+
+            {/* کارت خدمات، تعمیرگاه و درآمد پشتیبانی */}
+            <Card className="p-5">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Wrench className="size-4 text-amber-600" />
+                  خدمات پس از فروش و تعمیرگاه
+                </h3>
+                <Badge variant="outline" className="text-xs">
+                  {metrics ? `${toFa(metrics.repairOrdersCount)} پذیرش فعال/تحویلی` : "—"}
+                </Badge>
+              </div>
+
+              <div className="mt-4 flex flex-col gap-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">درآمد تحقق‌یافته (تحویل‌شده) ({unit}):</span>
+                  <span className="font-bold text-amber-600 font-mono">
+                    {metrics ? money(metrics.repairRevenue) : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">برآورد پرونده‌های در جریان / آماده ({unit}):</span>
+                  <span className="font-bold font-mono">
+                    {metrics ? money(metrics.repairEstimatedRevenue ?? 0) : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">میانگین پرونده تحویل‌شده:</span>
+                  <span className="font-bold font-mono">
+                    {metrics && (metrics.repairCompletedCount ?? 0) > 0
+                      ? `${money(Math.round(metrics.repairRevenue / (metrics.repairCompletedCount ?? 1)))} ${unit}`
+                      : "اطلاعات کافی نیست"}
+                  </span>
+                </div>
+                <div className="mt-1 rounded-lg bg-muted/40 p-2.5 text-[11px] text-muted-foreground">
+                  پرونده‌های لغوشده از درآمد و تعداد پذیرش تعمیرگاه حذف شده‌اند.
+                </div>
+              </div>
+            </Card>
+
+            {/* کارت حقوق و دستمزد و کل فروش تجمعی */}
+            <Card className="p-5">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Users className="size-4 text-indigo-600" />
+                  هزینه منابع انسانی و فروش دوره
+                </h3>
+                <Badge variant="outline" className="text-xs font-mono">
+                  {payrollRatio !== null ? `٪${toFa(payrollRatio)}` : "اطلاعات کافی نیست"}
+                </Badge>
+              </div>
+
+              <div className="mt-4 flex flex-col gap-3 text-xs">
+                {metrics?.payrollMeta?.isProrated ? (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">هزینه حقوق ماهانه ثبت‌شده ({unit}):</span>
+                      <span className="font-bold font-mono">
+                        {money(metrics.payrollMeta.registeredExpense)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">
+                        هزینه حقوق برآوردی بازه ({toFa(metrics.payrollMeta.calculatedDays)} روز):
+                      </span>
+                      <span className="font-bold text-indigo-600 font-mono">
+                        {money(metrics.payrollMeta.periodExpense)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">هزینه حقوق بازه انتخابی ({unit}):</span>
+                    <span className="font-bold font-mono">
+                      {metrics ? (hasPayrollData ? money(metrics.payrollExpense) : "اطلاعات کافی نیست") : "—"}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">نسبت حقوق به فروش خالص بازه:</span>
+                  <span className="font-bold text-indigo-600 font-mono">
+                    {payrollRatio !== null ? `٪${toFa(payrollRatio)}` : "اطلاعات کافی نیست"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">فروش خالص همین بازه ({unit}):</span>
+                  <span className="font-bold font-mono">
+                    {metrics
+                      ? `${money(metrics.totalRevenue)} (${toFa(metrics.invoiceCount)} فاکتور)`
+                      : "—"}
+                  </span>
+                </div>
+              </div>
+            </Card>
+          </div>
+
+          {/* ردیف ۳: سهم واقعی فروش به تفکیک دسته‌بندی مشتریان */}
+          <Card className="p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Layers className="size-4 text-primary" />
+                سهم واقعی فروش به تفکیک دسته‌بندی مشتریان
+              </h3>
+              {byCategoryQ.data && (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  جمع فروش دوره: {money(byCategoryQ.data.summary.totalSales)} {unit}
+                </span>
+              )}
             </div>
-          </div>
-        </Card>
 
-        {/* کارت خدمات، تعمیرگاه و درآمد پشتیبانی */}
-        <Card className="p-5">
-          <div className="flex items-center justify-between border-b pb-3">
-            <h3 className="text-sm font-bold flex items-center gap-2">
-              <Wrench className="size-4 text-amber-600" />
-              خدمات پس از فروش و تعمیرگاه
-            </h3>
-            <Badge variant="outline" className="text-xs">
-              {metrics ? toFa(metrics.repairOrdersCount) : "۰"} پذیرش
-            </Badge>
-          </div>
-
-          <div className="mt-4 flex flex-col gap-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">درآمد کل حاصل از خدمات:</span>
-              <span className="font-bold text-amber-600 font-mono">
-                {metrics ? money(metrics.repairRevenue) : "—"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">رضایت مشتریان و تسویه:</span>
-              <span className="font-bold text-emerald-600">۹۸.۵٪ رضایت کامل</span>
-            </div>
-            <div className="mt-2 rounded-lg bg-muted/40 p-2.5 text-[11px] text-muted-foreground">
-              تعمیرات و تعویض قطعات به عنوان یک جریان درآمدی پایدار (Revenue Stream) در کنار فروش کالا فعال است.
-            </div>
-          </div>
-        </Card>
-
-        {/* کارت مشتریان و منابع انسانی */}
-        <Card className="p-5">
-          <div className="flex items-center justify-between border-b pb-3">
-            <h3 className="text-sm font-bold flex items-center gap-2">
-              <Users className="size-4 text-indigo-600" />
-              وفاداری مشتریان و هزینه منابع انسانی
-            </h3>
-            <Badge className="bg-emerald-500/10 text-emerald-600 text-xs font-mono">
-              ٪{metrics ? toFa(metrics.customerRetentionRate) : "۸۴.۵"}
-            </Badge>
-          </div>
-
-          <div className="mt-4 flex flex-col gap-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">نرخ بازگشت مشتریان وفادار:</span>
-              <span className="font-bold text-indigo-600 font-mono">
-                ٪{metrics ? toFa(metrics.customerRetentionRate) : "۸۴.۵"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">مجموع بهای حقوق و دستمزد:</span>
-              <span className="font-bold font-mono">
-                {metrics ? money(metrics.payrollExpense) : "—"}
-              </span>
-            </div>
-            <div className="mt-2 rounded-lg bg-muted/40 p-2.5 text-[11px] text-muted-foreground">
-              نسبت هزینه پرسنلی به درآمد در محدوده بهینه استاندارد صنعتی (کمتر از ۱۸٪) قرار دارد.
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* ردیف ۳: داشبورد تحلیلی کاتالوگ و توزیع کالایی */}
-      <Card className="p-5">
-        <h3 className="text-sm font-bold flex items-center gap-2 mb-4">
-          <Layers className="size-4 text-primary" />
-          توزیع اقلام کاتالوگ و دسته‌بندی‌های فعال صنعتی
-        </h3>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
-          <div className="rounded-xl border p-4 bg-muted/20">
-            <div className="font-semibold text-muted-foreground">محصولات نهایی و ساخته‌شده</div>
-            <div className="mt-2 text-xl font-bold text-primary">کابینت و میزهای اداری</div>
-            <div className="mt-1 text-muted-foreground">سهم درآمدی: ۵۸٪ از کل فروش</div>
-          </div>
-
-          <div className="rounded-xl border p-4 bg-muted/20">
-            <div className="font-semibold text-muted-foreground">مواد اولیه و ورق‌های پایه</div>
-            <div className="mt-2 text-xl font-bold text-primary">ورق MDF و نوار لبه PVC</div>
-            <div className="mt-1 text-muted-foreground">سهم درآمدی: ۲۸٪ از کل فروش</div>
-          </div>
-
-          <div className="rounded-xl border p-4 bg-muted/20">
-            <div className="font-semibold text-muted-foreground">یراق‌آلات و ملزومات مونتاژ</div>
-            <div className="mt-2 text-xl font-bold text-primary">لولا آرام‌بند و دستگیره استیل</div>
-            <div className="mt-1 text-muted-foreground">سهم درآمدی: ۱۴٪ از کل فروش</div>
-          </div>
-        </div>
-      </Card>
+            {byCategoryQ.isError ? (
+              <ErrorState onRetry={() => byCategoryQ.refetch()} />
+            ) : categories.length === 0 ? (
+              <div className="rounded-xl border border-dashed p-8 text-center text-xs text-muted-foreground">
+                در این بازه زمانی، فروشی برای محاسبه سهم دسته‌بندی‌ها ثبت نشده است.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                {categories.map((cat) => (
+                  <div
+                    key={cat.categoryId ?? "uncategorized"}
+                    className="rounded-xl border p-4 bg-muted/20 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sm flex items-center gap-2">
+                        <span
+                          className="size-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: cat.color }}
+                        />
+                        {cat.categoryName}
+                      </span>
+                      <Badge variant="outline" className="font-mono">
+                        ٪{toFa(cat.sharePercent)}
+                      </Badge>
+                    </div>
+                    <div className="text-lg font-bold text-primary tabular-nums">
+                      {money(cat.totalAmount)}{" "}
+                      <span className="text-xs font-normal text-muted-foreground">{unit}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-muted-foreground">
+                      <span>{toFa(cat.invoiceCount)} فاکتور</span>
+                      <span>سود: {money(cat.totalProfit)} {unit}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </>
+      )}
     </div>
   );
 }

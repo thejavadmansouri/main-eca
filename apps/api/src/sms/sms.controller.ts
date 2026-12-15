@@ -67,7 +67,7 @@ export class SmsController {
    * ویرایش قالب — عنوان، متن یا وضعیت. `key` هرگز قابل تغییر نیست.
    */
   @Roles(Role.ADMIN, Role.MANAGER)
-  @Patch(':id')
+  @Patch('templates/:id')
   updateTemplate(
     @Param('id') id: string,
     @Body() dto: { title?: string; body?: string; isActive?: boolean },

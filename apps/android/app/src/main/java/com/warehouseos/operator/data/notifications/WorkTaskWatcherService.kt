@@ -45,6 +45,9 @@ class WorkTaskWatcherService : Service() {
     lateinit var socket: WorkTaskSocket
 
     @Inject
+    lateinit var eventsSocket: EventsSocket
+
+    @Inject
     lateinit var notifier: WorkTaskNotificationManager
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -65,8 +68,9 @@ class WorkTaskWatcherService : Service() {
             notifier.buildOngoingNotification(),
         )
 
-        // Instant channel first.
+        // Instant channels first: warehouse work-tasks + Kardo realtime events (chat & notifications).
         socket.start()
+        eventsSocket.start()
 
         if (scope.isActive && !pollingStarted) {
             pollingStarted = true
@@ -110,6 +114,7 @@ class WorkTaskWatcherService : Service() {
 
     override fun onDestroy() {
         socket.stop()
+        eventsSocket.stop()
         scope.cancel()
         super.onDestroy()
     }

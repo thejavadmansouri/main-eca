@@ -24,6 +24,7 @@ import type { CustomerDetailItem, TrialBalanceItem, TrialBalanceReport } from "@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { JalaliDateInput } from "@/components/jalali-date-input";
 import {
   Select,
@@ -84,6 +85,51 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
       }
       return data.moeins;
     }, [data, levelFilter]);
+
+  const footerTotals = React.useMemo(() => {
+    if (levelFilter !== "CUSTOMER") {
+      return {
+        debitTurn: data?.totals.totalDebitTurn ?? 0,
+        creditTurn: data?.totals.totalCreditTurn ?? 0,
+        closingDebitBalance: data?.totals.totalClosingDebitBalance ?? 0,
+        closingCreditBalance: data?.totals.totalClosingCreditBalance ?? 0,
+        openingDebitBalance: data?.totals.totalOpeningDebitBalance ?? 0,
+        openingCreditBalance: data?.totals.totalOpeningCreditBalance ?? 0,
+        periodDebit: data?.totals.totalPeriodDebit ?? 0,
+        periodCredit: data?.totals.totalPeriodCredit ?? 0,
+        cumulativeDebit: data?.totals.totalCumulativeDebit ?? 0,
+        cumulativeCredit: data?.totals.totalCumulativeCredit ?? 0,
+      };
+    }
+    return items.reduce(
+      (acc, it) => ({
+        debitTurn: acc.debitTurn + (it.debitTurn ?? 0),
+        creditTurn: acc.creditTurn + (it.creditTurn ?? 0),
+        closingDebitBalance: acc.closingDebitBalance + (it.closingDebitBalance ?? it.debitBalance ?? 0),
+        closingCreditBalance: acc.closingCreditBalance + (it.closingCreditBalance ?? it.creditBalance ?? 0),
+        openingDebitBalance: acc.openingDebitBalance + (it.openingDebitBalance ?? 0),
+        openingCreditBalance: acc.openingCreditBalance + (it.openingCreditBalance ?? 0),
+        periodDebit: acc.periodDebit + (it.periodDebit ?? 0),
+        periodCredit: acc.periodCredit + (it.periodCredit ?? 0),
+        cumulativeDebit:
+          acc.cumulativeDebit + ("cumulativeDebit" in it ? it.cumulativeDebit : it.debitTurn ?? 0),
+        cumulativeCredit:
+          acc.cumulativeCredit + ("cumulativeCredit" in it ? it.cumulativeCredit : it.creditTurn ?? 0),
+      }),
+      {
+        debitTurn: 0,
+        creditTurn: 0,
+        closingDebitBalance: 0,
+        closingCreditBalance: 0,
+        openingDebitBalance: 0,
+        openingCreditBalance: 0,
+        periodDebit: 0,
+        periodCredit: 0,
+        cumulativeDebit: 0,
+        cumulativeCredit: 0,
+      },
+    );
+  }, [levelFilter, data, items]);
 
   const exportCsv = () => {
     if (!data) return;
@@ -191,11 +237,9 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
           </Button>
 
           <label className="flex items-center gap-1.5 text-xs cursor-pointer select-none px-2 text-muted-foreground hover:text-foreground">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={includeZero}
-              onChange={(e) => setIncludeZero(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-input"
+              onCheckedChange={(checked) => setIncludeZero(Boolean(checked))}
             />
             <span>نمایش بدون گردش</span>
           </label>
@@ -357,19 +401,21 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
                 <TableFooter className="bg-muted/80 font-bold text-xs">
                   <TableRow>
                     <TableCell colSpan={3} className="text-start">
-                      جمع کل تراز آزمایشی:
+                      {levelFilter === "CUSTOMER"
+                        ? "جمع تفصیلی مشتریان:"
+                        : "جمع کل تراز آزمایشی:"}
                     </TableCell>
                     <TableCell className="text-end tabular-nums font-mono">
-                      {money(data?.totals.totalDebitTurn ?? 0)}
+                      {money(footerTotals.debitTurn)}
                     </TableCell>
                     <TableCell className="text-end tabular-nums font-mono">
-                      {money(data?.totals.totalCreditTurn ?? 0)}
+                      {money(footerTotals.creditTurn)}
                     </TableCell>
                     <TableCell className="text-end tabular-nums font-mono text-emerald-700 dark:text-emerald-400">
-                      {money(data?.totals.totalClosingDebitBalance ?? 0)}
+                      {money(footerTotals.closingDebitBalance)}
                     </TableCell>
                     <TableCell className="text-end tabular-nums font-mono text-amber-700 dark:text-amber-400">
-                      {money(data?.totals.totalClosingCreditBalance ?? 0)}
+                      {money(footerTotals.closingCreditBalance)}
                     </TableCell>
                     <TableCell />
                   </TableRow>
@@ -459,31 +505,33 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
                 <TableFooter className="bg-muted/80 font-bold font-mono">
                   <TableRow>
                     <TableCell colSpan={2} className="text-start font-sans">
-                      جمع کل تراز:
+                      {levelFilter === "CUSTOMER"
+                        ? "جمع تفصیلی مشتریان:"
+                        : "جمع کل تراز:"}
                     </TableCell>
                     <TableCell className="text-end border-s">
-                      {money(data?.totals.totalOpeningDebitBalance ?? 0)}
+                      {money(footerTotals.openingDebitBalance)}
                     </TableCell>
                     <TableCell className="text-end">
-                      {money(data?.totals.totalOpeningCreditBalance ?? 0)}
+                      {money(footerTotals.openingCreditBalance)}
                     </TableCell>
                     <TableCell className="text-end border-s">
-                      {money(data?.totals.totalPeriodDebit ?? 0)}
+                      {money(footerTotals.periodDebit)}
                     </TableCell>
                     <TableCell className="text-end">
-                      {money(data?.totals.totalPeriodCredit ?? 0)}
+                      {money(footerTotals.periodCredit)}
                     </TableCell>
                     <TableCell className="text-end border-s">
-                      {money(data?.totals.totalCumulativeDebit ?? 0)}
+                      {money(footerTotals.cumulativeDebit)}
                     </TableCell>
                     <TableCell className="text-end">
-                      {money(data?.totals.totalCumulativeCredit ?? 0)}
+                      {money(footerTotals.cumulativeCredit)}
                     </TableCell>
                     <TableCell className="text-end border-s text-emerald-700 dark:text-emerald-400">
-                      {money(data?.totals.totalClosingDebitBalance ?? 0)}
+                      {money(footerTotals.closingDebitBalance)}
                     </TableCell>
                     <TableCell className="text-end border-e text-amber-700 dark:text-amber-400">
-                      {money(data?.totals.totalClosingCreditBalance ?? 0)}
+                      {money(footerTotals.closingCreditBalance)}
                     </TableCell>
                   </TableRow>
                 </TableFooter>

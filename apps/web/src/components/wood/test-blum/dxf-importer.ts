@@ -5,8 +5,26 @@
 
 import { getMaterialById } from "./materials";
 import type { RawPartItem } from "./edge-deduction";
-import { snapshotFromImportedPart } from "@/lib/design-library/imported";
+import {
+  snapshotFromImportedPart,
+  workflowStepsToRouteSteps,
+  type ImportedCncOpSpec,
+} from "@/lib/design-library/imported";
 import type { GeomPrimitive } from "@/lib/design-library/types";
+import type { WorkflowStep } from "./workflow-generator";
+import {
+  analyzePieceCncRequirement,
+  getStationShortLabelFa,
+  isPolylineNonRectangular,
+  resolvePieceRoute,
+} from "@/lib/piece-routing";
+
+let dxfBatchCounter = 0;
+
+function nextDxfBatchId(): string {
+  dxfBatchCounter += 1;
+  return `${Date.now().toString(36)}-${dxfBatchCounter}`;
+}
 
 export interface DxfEntity {
   type: string;
@@ -37,9 +55,9 @@ SECTION
 2
 HEADER
 999
-KARDO / BLUM TEST CABINET PROJECT
+KARDO CABINET PROJECT
 999
-PROJECT: کابینت زمینی دو درب تست بلوم
+PROJECT: کابینت زمینی دو درب کاردو
 0
 ENDSEC
 0
@@ -400,11 +418,86 @@ interface RawPartBounds {
   material?: string;
   thickness?: number;
   circles: Array<{ x: number; y: number; r: number; layer: string }>;
+  arcs: Array<{
+    cx: number;
+    cy: number;
+    r: number;
+    startAngle: number;
+    endAngle: number;
+    layer: string;
+  }>;
   lines: Array<{ x1: number; y1: number; x2: number; y2: number; layer: string }>;
+  innerPolylines: Array<{
+    points: Array<{ x: number; y: number }>;
+    layer: string;
+    hasBulge?: boolean;
+  }>;
+  openGrooves: Array<{
+    points: Array<{ x: number; y: number }>;
+    layer: string;
+  }>;
   /** کانتور واقعی قطعه به ترتیب اتصال اضلاع (نه پیمایش DFS نامرتب). */
   contour?: Array<{ x: number; y: number }>;
   contourClosed?: boolean;
+  hasBulge?: boolean;
   isDoor?: boolean;
+}
+
+const DXF_WORKFLOW_META: Record<string, { id: string; badge: string; title: string; note: string }> = {
+  SAW: { id: "cut", badge: "۱: برش", title: "برش ورق (دورکن / پنل‌بر)", note: "برش دقیق ابعاد قطعه" },
+  EDGE: { id: "pvc", badge: "۲: نوار", title: "نوار لبه PVC", note: "نوارکاری لبه‌های نما" },
+  CNC: { id: "cnc", badge: "۳: CNC", title: "ماشین‌کاری CNC", note: "عملیات CNC تشخیص‌داده‌شده از نقشه DXF" },
+  ASSM: { id: "assm", badge: "۴: مونتاژ", title: "مونتاژ یونیت و یراق", note: "مونتاژ و نصب یراق‌آلات" },
+  QC_PACK: { id: "qc", badge: "۵: کنترل کیفیت", title: "کنترل کیفیت و بسته‌بندی", note: "بازرسی ابعادی و بسته‌بندی" },
+};
+
+function buildWorkflowStepsFromRouteCodes(
+  routeCodes: string[],
+  cncReasons: string[],
+): WorkflowStep[] {
+  return routeCodes.map((code) => {
+    const meta = DXF_WORKFLOW_META[code];
+    const reasonText =
+      code === "CNC" && cncReasons.length > 0
+        ? cncReasons.join(" • ")
+        : meta?.note ?? getStationShortLabelFa(code);
+    return {
+      id: meta?.id ?? code.toLowerCase(),
+      stationCode: code,
+      title: meta?.title ?? getStationShortLabelFa(code),
+      stationBadge: meta?.badge ?? getStationShortLabelFa(code),
+      active: true,
+      done: false,
+      note: reasonText,
+      reason: reasonText,
+    };
+  });
+}
+
+function isPointOnOuterBoundary(
+  x: number,
+  y: number,
+  pb: { minX: number; minY: number; maxX: number; maxY: number },
+  tol = 0.5,
+): boolean {
+  return (
+    Math.abs(x - pb.minX) <= tol ||
+    Math.abs(x - pb.maxX) <= tol ||
+    Math.abs(y - pb.minY) <= tol ||
+    Math.abs(y - pb.maxY) <= tol
+  );
+}
+
+function isLineSegmentOnOuterBorder(
+  line: { x1: number; y1: number; x2: number; y2: number },
+  pb: { minX: number; minY: number; maxX: number; maxY: number },
+  tol = 0.5,
+): boolean {
+  const onLeft = Math.abs(line.x1 - pb.minX) <= tol && Math.abs(line.x2 - pb.minX) <= tol;
+  const onRight = Math.abs(line.x1 - pb.maxX) <= tol && Math.abs(line.x2 - pb.maxX) <= tol;
+  const onBottom = Math.abs(line.y1 - pb.minY) <= tol && Math.abs(line.y2 - pb.minY) <= tol;
+  const onTop = Math.abs(line.y1 - pb.maxY) <= tol && Math.abs(line.y2 - pb.maxY) <= tol;
+  return onLeft || onRight || onBottom || onTop;
 }
 
 const CONTOUR_TOLERANCE_MM = 0.01;
@@ -507,9 +600,18 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
     layer: string;
     points: Array<{ x: number; y: number }>;
     closed?: boolean;
+    hasBulge?: boolean;
   }> = [];
 
   const circles: Array<{ x: number; y: number; r: number; layer: string }> = [];
+  const arcs: Array<{
+    cx: number;
+    cy: number;
+    r: number;
+    startAngle: number;
+    endAngle: number;
+    layer: string;
+  }> = [];
   const texts: Array<{ x: number; y: number; text: string; layer: string }> = [];
   const lines: Array<{ x1: number; y1: number; x2: number; y2: number; layer: string }> = [];
 
@@ -523,19 +625,77 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
   let tempX2: number | null = null;
   let tempY2: number | null = null;
   let tempRadius: number | null = null;
+  let tempStartAngle: number | null = null;
+  let tempEndAngle: number | null = null;
   let tempText: string | null = null;
   let tempClosed: boolean | undefined;
+  let tempHasBulge = false;
+
+  let activePolyline: {
+    layer: string;
+    closed?: boolean;
+    hasBulge: boolean;
+    headerPoints: Array<{ x: number; y: number }>;
+    vertices: Array<{ x: number; y: number }>;
+    hasVertices: boolean;
+    inVertex: boolean;
+  } | null = null;
+
+  function flushActivePolyline() {
+    if (!activePolyline) return;
+    if (activePolyline.inVertex && tempX != null && tempY != null && !isNaN(tempX) && !isNaN(tempY)) {
+      activePolyline.vertices.push({ x: tempX, y: tempY });
+    }
+    const rawPts = activePolyline.hasVertices ? activePolyline.vertices : activePolyline.headerPoints;
+    const pts = [...rawPts];
+    const closedByLoop = pts.length >= 4 && sameContourPoint(pts[0], pts[pts.length - 1]);
+    if (closedByLoop) {
+      pts.pop();
+    }
+    if (pts.length >= 2) {
+      polylines.push({
+        layer: activePolyline.layer,
+        points: pts,
+        closed: activePolyline.closed === true || closedByLoop ? true : activePolyline.closed,
+        hasBulge: activePolyline.hasBulge,
+      });
+    }
+    activePolyline = null;
+    tempX = null;
+    tempY = null;
+  }
 
   function commitEntity() {
     if (!currentEntity) return;
 
-    if (currentEntity === "LWPOLYLINE" || currentEntity === "POLYLINE") {
+    if (currentEntity === "LWPOLYLINE") {
       if (tempPoints.length >= 2) {
-        polylines.push({ layer: currentLayer, points: [...tempPoints], closed: tempClosed });
+        const pts = [...tempPoints];
+        const closedByLoop = pts.length >= 4 && sameContourPoint(pts[0], pts[pts.length - 1]);
+        if (closedByLoop) {
+          pts.pop();
+        }
+        polylines.push({
+          layer: currentLayer,
+          points: pts,
+          closed: tempClosed === true || closedByLoop ? true : tempClosed,
+          hasBulge: tempHasBulge,
+        });
       }
     } else if (currentEntity === "CIRCLE") {
       if (tempX != null && tempY != null && tempRadius != null && tempRadius > 0) {
         circles.push({ x: tempX, y: tempY, r: tempRadius, layer: currentLayer });
+      }
+    } else if (currentEntity === "ARC") {
+      if (tempX != null && tempY != null && tempRadius != null && tempRadius > 0) {
+        arcs.push({
+          cx: tempX,
+          cy: tempY,
+          r: tempRadius,
+          startAngle: tempStartAngle ?? 0,
+          endAngle: tempEndAngle ?? 180,
+          layer: currentLayer,
+        });
       }
     } else if (currentEntity === "TEXT" || currentEntity === "MTEXT") {
       if (tempText && tempX != null && tempY != null) {
@@ -553,8 +713,11 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
     tempX2 = null;
     tempY2 = null;
     tempRadius = null;
+    tempStartAngle = null;
+    tempEndAngle = null;
     tempText = null;
     tempClosed = undefined;
+    tempHasBulge = false;
   }
 
   for (let i = 0; i < groups.length; i++) {
@@ -568,17 +731,76 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
     }
 
     if (code === 0 && value === "ENDSEC") {
+      flushActivePolyline();
       commitEntity();
       inEntities = false;
+      currentEntity = null;
       continue;
     }
 
     if (!inEntities) continue;
 
     if (code === 0) {
+      if (activePolyline) {
+        if (value === "VERTEX") {
+          if (activePolyline.inVertex && tempX != null && tempY != null && !isNaN(tempX) && !isNaN(tempY)) {
+            activePolyline.vertices.push({ x: tempX, y: tempY });
+          } else if (currentEntity === "POLYLINE" && tempX != null && tempY != null && !isNaN(tempX) && !isNaN(tempY)) {
+            activePolyline.headerPoints.push({ x: tempX, y: tempY });
+          }
+          tempX = null;
+          tempY = null;
+          currentEntity = "VERTEX";
+          activePolyline.inVertex = true;
+          activePolyline.hasVertices = true;
+          continue;
+        }
+        if (value === "SEQEND") {
+          flushActivePolyline();
+          currentEntity = null;
+          currentLayer = "0";
+          continue;
+        }
+        flushActivePolyline();
+      }
+
       commitEntity();
       currentEntity = value;
       currentLayer = "0";
+      if (value === "POLYLINE") {
+        activePolyline = {
+          layer: "0",
+          closed: undefined,
+          hasBulge: false,
+          headerPoints: [],
+          vertices: [],
+          hasVertices: false,
+          inVertex: false,
+        };
+      }
+      continue;
+    }
+
+    if (activePolyline && activePolyline.inVertex) {
+      if (code === 8 && activePolyline.layer === "0") activePolyline.layer = value;
+      if (code === 10) tempX = parseFloat(value);
+      if (code === 20) tempY = parseFloat(value);
+      if (code === 42 && Math.abs(parseFloat(value)) > 0.001) activePolyline.hasBulge = true;
+      continue;
+    }
+
+    if (activePolyline && currentEntity === "POLYLINE") {
+      if (code === 8) activePolyline.layer = value;
+      if (code === 70) activePolyline.closed = (parseInt(value, 10) & 1) === 1;
+      if (code === 10) tempX = parseFloat(value);
+      if (code === 20) {
+        tempY = parseFloat(value);
+        if (tempX != null && !isNaN(tempX) && !isNaN(tempY)) {
+          activePolyline.headerPoints.push({ x: tempX, y: tempY });
+          tempX = null;
+          tempY = null;
+        }
+      }
       continue;
     }
 
@@ -587,7 +809,7 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
       continue;
     }
 
-    if (currentEntity === "LWPOLYLINE" || currentEntity === "POLYLINE") {
+    if (currentEntity === "LWPOLYLINE") {
       if (code === 10) tempX = parseFloat(value);
       if (code === 20) {
         tempY = parseFloat(value);
@@ -597,11 +819,18 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
           tempY = null;
         }
       }
+      if (code === 42 && Math.abs(parseFloat(value)) > 0.001) tempHasBulge = true;
       if (code === 70) tempClosed = (parseInt(value, 10) & 1) === 1;
     } else if (currentEntity === "CIRCLE") {
       if (code === 10) tempX = parseFloat(value);
       if (code === 20) tempY = parseFloat(value);
       if (code === 40) tempRadius = parseFloat(value);
+    } else if (currentEntity === "ARC") {
+      if (code === 10) tempX = parseFloat(value);
+      if (code === 20) tempY = parseFloat(value);
+      if (code === 40) tempRadius = parseFloat(value);
+      if (code === 50) tempStartAngle = parseFloat(value);
+      if (code === 51) tempEndAngle = parseFloat(value);
     } else if (currentEntity === "TEXT" || currentEntity === "MTEXT") {
       if (code === 1) tempText = value;
       if (code === 10) tempX = parseFloat(value);
@@ -613,12 +842,13 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
       if (code === 21) tempY2 = parseFloat(value);
     }
   }
+  flushActivePolyline();
   commitEntity();
 
-  // تفکیک و گروه‌بندی قطعات بر اساس محدوده‌های بستهٔ پلی‌لاین‌ها
+  // تفکیک و گروه‌بندی قطعات بر اساس محدوده‌های بستهٔ پلی‌لاین‌ها (با تشخیص خودکار پاکت داخلی و شیار باز)
   const partBounds: RawPartBounds[] = [];
 
-  const outlines = lines.filter(line => line.layer.toUpperCase() === "CUT_OUTER");
+  const outlines = lines.filter((line) => line.layer.toUpperCase() === "CUT_OUTER");
   const nested = outlines.length > 0;
   if (nested) {
     // Trace closed cutting contours by following the real connected order of
@@ -630,9 +860,29 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
     if (traced.hasInvalid) warnings.push("مسیر برش باز یا دارای انشعاب است.");
   }
 
+  const openPolylines: Array<{ layer: string; points: Array<{ x: number; y: number }> }> = [];
+  const closedCandidates: Array<{
+    layer: string;
+    points: Array<{ x: number; y: number }>;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    w: number;
+    h: number;
+    area: number;
+    closed: boolean;
+    hasBulge?: boolean;
+  }> = [];
+
   for (const pl of polylines) {
-    if (nested && pl.layer.toUpperCase() !== "CUT_OUTER") continue;
-    if (pl.points.length < 3) continue;
+    const isExplicitlyOpen = pl.closed === false || pl.points.length < 3;
+    if (isExplicitlyOpen) {
+      if (pl.points.length >= 2) {
+        openPolylines.push({ layer: pl.layer, points: pl.points });
+      }
+      continue;
+    }
 
     let minX = Infinity;
     let minY = Infinity;
@@ -648,20 +898,135 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
 
     const w = Math.round(maxX - minX);
     const h = Math.round(maxY - minY);
+    if (w <= 0 || h <= 0) continue;
 
-    // حداقل ابعاد یک قطعه واقعی کابینت (بزرگتر از ۵۰ میلی‌متر)
-    if (nested ? w <= 0 || h <= 0 : w < 50 || h < 50) continue;
-
-    partBounds.push({
+    closedCandidates.push({
+      layer: pl.layer,
+      points: pl.points,
       minX,
       minY,
       maxX,
       maxY,
-      circles: [],
-      lines: [],
-      contour: pl.points,
-      contourClosed: pl.closed !== false,
+      w,
+      h,
+      area: w * h,
+      closed: true,
+      hasBulge: pl.hasBulge,
     });
+  }
+
+  const innerCandidatePolylines: typeof closedCandidates = [];
+
+  if (nested) {
+    for (const cand of closedCandidates) {
+      if (cand.layer.toUpperCase() === "CUT_OUTER") {
+        partBounds.push({
+          minX: cand.minX,
+          minY: cand.minY,
+          maxX: cand.maxX,
+          maxY: cand.maxY,
+          circles: [],
+          arcs: [],
+          lines: [],
+          innerPolylines: [],
+          openGrooves: [],
+          contour: cand.points,
+          contourClosed: true,
+          hasBulge: cand.hasBulge,
+        });
+      } else if (cand.layer.toUpperCase() !== "SHEET_BORDER") {
+        innerCandidatePolylines.push(cand);
+      }
+    }
+  } else {
+    // تشخیص درخت حصر: هر پلی‌لاین بسته که کاملاً داخل پلی‌لاین بزرگ‌تری قرار گیرد، پاکت / برش داخلی آن قطعه است
+    const parentOf = new Array<number>(closedCandidates.length).fill(-1);
+    for (let i = 0; i < closedCandidates.length; i++) {
+      const child = closedCandidates[i]!;
+      let bestParent = -1;
+      let bestArea = Infinity;
+      for (let j = 0; j < closedCandidates.length; j++) {
+        if (i === j) continue;
+        const cand = closedCandidates[j]!;
+        if (cand.layer.toUpperCase() === "SHEET_BORDER") continue;
+        if (
+          cand.area > child.area * 1.02 &&
+          cand.minX <= child.minX + 1 &&
+          cand.minY <= child.minY + 1 &&
+          cand.maxX >= child.maxX - 1 &&
+          cand.maxY >= child.maxY - 1 &&
+          cand.area < bestArea
+        ) {
+          bestArea = cand.area;
+          bestParent = j;
+        }
+      }
+      parentOf[i] = bestParent;
+    }
+
+    const indexToPart = new Map<number, RawPartBounds>();
+    for (let i = 0; i < closedCandidates.length; i++) {
+      const cand = closedCandidates[i]!;
+      if (parentOf[i] !== -1) continue;
+      if (cand.layer.toUpperCase() === "SHEET_BORDER") continue;
+      if (cand.w < 50 || cand.h < 50) continue;
+
+      const pb: RawPartBounds = {
+        minX: cand.minX,
+        minY: cand.minY,
+        maxX: cand.maxX,
+        maxY: cand.maxY,
+        circles: [],
+        arcs: [],
+        lines: [],
+        innerPolylines: [],
+        openGrooves: [],
+        contour: cand.points,
+        contourClosed: true,
+        hasBulge: cand.hasBulge,
+      };
+      partBounds.push(pb);
+      indexToPart.set(i, pb);
+    }
+
+    // انتساب پلی‌لاین‌های داخلی بسته به قطعهٔ والد ریشه
+    for (let i = 0; i < closedCandidates.length; i++) {
+      if (parentOf[i] === -1) continue;
+      let root = parentOf[i]!;
+      let guard = 0;
+      while (parentOf[root] !== -1 && guard < 20) {
+        root = parentOf[root]!;
+        guard++;
+      }
+      const parentPb = indexToPart.get(root);
+      const child = closedCandidates[i]!;
+      if (parentPb) {
+        parentPb.innerPolylines.push({
+          points: child.points,
+          layer: child.layer,
+          hasBulge: child.hasBulge,
+        });
+      }
+    }
+  }
+
+  // در حالت CUT_OUTER، پلی‌لاین‌های غیرمرزی داخل هر قطعه را به عنوان پاکت/برش داخلی الصاق کن
+  for (const cand of innerCandidatePolylines) {
+    for (const pb of partBounds) {
+      if (
+        cand.minX >= pb.minX - 1 &&
+        cand.maxX <= pb.maxX + 1 &&
+        cand.minY >= pb.minY - 1 &&
+        cand.maxY <= pb.maxY + 1
+      ) {
+        pb.innerPolylines.push({
+          points: cand.points,
+          layer: cand.layer,
+          hasBulge: cand.hasBulge,
+        });
+        break;
+      }
+    }
   }
 
   // اگر هیچ پلی‌لاینی پیدا نشد (مثلاً فایل تک‌قطعه که فقط با خطوط LINE رسم شده)
@@ -692,7 +1057,10 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
         maxX,
         maxY,
         circles: [],
+        arcs: [],
         lines: [...lines],
+        innerPolylines: [],
+        openGrooves: [],
         ...(singleContour ? { contour: singleContour.points, contourClosed: true } : {}),
       });
     }
@@ -706,6 +1074,74 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
         pb.circles.push(c);
         break;
       }
+    }
+  }
+
+  // انتساب قوس‌ها (ARC) به هر قطعه
+  for (const arc of arcs) {
+    for (const pb of partBounds) {
+      if (
+        arc.cx >= pb.minX - arc.r - 5 &&
+        arc.cx <= pb.maxX + arc.r + 5 &&
+        arc.cy >= pb.minY - arc.r - 5 &&
+        arc.cy <= pb.maxY + arc.r + 5
+      ) {
+        pb.arcs.push(arc);
+        break;
+      }
+    }
+  }
+
+  // انتساب پلی‌لاین‌های باز داخلی (شیار / Dado / شیار فیبر) به هر قطعه
+  for (const openPl of openPolylines) {
+    if (openPl.layer.toUpperCase() === "SHEET_BORDER") continue;
+    for (const pb of partBounds) {
+      const inside = openPl.points.every(
+        (pt) =>
+          pt.x >= pb.minX - 2 &&
+          pt.x <= pb.maxX + 2 &&
+          pt.y >= pb.minY - 2 &&
+          pt.y <= pb.maxY + 2,
+      );
+      if (inside) {
+        pb.openGrooves.push({ points: openPl.points, layer: openPl.layer });
+        break;
+      }
+    }
+  }
+
+  // انتساب خطوط داخلی (LINE) غیرمرزی به عنوان شیار CNC
+  for (const line of lines) {
+    const upperLayer = line.layer.toUpperCase();
+    if (upperLayer === "CUT_OUTER" || upperLayer === "SHEET_BORDER") continue;
+    for (const pb of partBounds) {
+      if (pb.lines.length > 0) continue; // فایل صرفاً خطی تک‌قطعه که خطوطش تشکیل‌دهنده محیط هستند
+      const inside =
+        line.x1 >= pb.minX - 2 &&
+        line.x1 <= pb.maxX + 2 &&
+        line.y1 >= pb.minY - 2 &&
+        line.y1 <= pb.maxY + 2 &&
+        line.x2 >= pb.minX - 2 &&
+        line.x2 <= pb.maxX + 2 &&
+        line.y2 >= pb.minY - 2 &&
+        line.y2 <= pb.maxY + 2;
+      if (!inside) continue;
+      if (isLineSegmentOnOuterBorder(line, pb)) continue;
+      if (
+        isPointOnOuterBoundary(line.x1, line.y1, pb) &&
+        isPointOnOuterBoundary(line.x2, line.y2, pb) &&
+        upperLayer === "OUTLINE"
+      ) {
+        continue;
+      }
+      pb.openGrooves.push({
+        points: [
+          { x: line.x1, y: line.y1 },
+          { x: line.x2, y: line.y2 },
+        ],
+        layer: line.layer,
+      });
+      break;
     }
   }
 
@@ -725,6 +1161,7 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
     }
   }
 
+  const batchId = nextDxfBatchId();
   const parts: RawPartItem[] = [];
   let partIndex = 1;
 
@@ -748,44 +1185,49 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
         name.includes("نما") ||
         name.toLowerCase().includes("front"));
 
-    // تشخیص وجود عملیات CNC: سوراخ لولا (شعاع ۱۶ تا ۱۹ میل)، سوراخ الیت، یا لایه‌های DRILL/CNC
-    const hasHingeBore = pb.circles.some((c) => c.r >= 15 && c.r <= 20);
-    const isCnc = isDoor || hasHingeBore || pb.circles.length > 0;
-
-    // تشخیص متریال از نام
+    // تشخیص متریال از نام (منطبق با شناسه کاتالوگ materials.ts)
+    const lowerName = name.toLowerCase();
     let material = "MDF سفید ۱۶ میل";
     let materialId = "white_16";
 
-    if (name.includes("هایگلاس") || name.toLowerCase().includes("high_gloss")) {
-      material = "هایگلاس سفید ۱۶ میل";
-      materialId = "high_gloss_16";
-    } else if (name.includes("گردو") || name.toLowerCase().includes("walnut")) {
-      material = "ام‌دی‌اف گردویی ۱۶ میل";
-      materialId = "walnut_16";
-    } else if (name.includes("خام") || name.toLowerCase().includes("raw")) {
+    if (
+      name.includes("هایگلاس") ||
+      lowerName.includes("highgloss") ||
+      lowerName.includes("high_gloss") ||
+      lowerName.includes("high gloss")
+    ) {
+      material = "هایگلاس براق سفید (۱۶ میل)";
+      materialId = "highgloss_16";
+    } else if (name.includes("گردو") || lowerName.includes("walnut")) {
+      material = "گردو طبیعی / روکش چوب (۱۸ میل)";
+      materialId = "walnut_18";
+    } else if (name.includes("بلوط") || lowerName.includes("oak")) {
+      material = "بلوط طبیعی / روکش چوب (۱۸ میل)";
+      materialId = "oak_18";
+    } else if (name.includes("خام") || lowerName.includes("raw")) {
       material = "ام‌دی‌اف خام ممبران ۱۶ میل";
       materialId = "raw_mdf_16";
-    } else if (name.includes("فیبر") || width <= 4 || length <= 4) {
-      material = "فیبر پشت‌بند ۳ میل";
-      materialId = "fiber_3";
+    } else if (name.includes("فیبر") || lowerName.includes("fiber") || width <= 4 || length <= 4) {
+      const isFourMm = name.includes("۴") || name.includes("4");
+      material = isFourMm ? "فیبر پشت ۴ میل" : "فیبر پشت‌بند ۳ میل";
+      materialId = isFourMm ? "fiber_4" : "fiber_3";
     }
 
-    // استخراج نوار لبه PVC: برای درب‌ها هر ۴ لبه، برای طبقه و بدنه لبه‌های نما
-    const edges = isDoor
-      ? { top: true, bottom: true, left: true, right: true }
-      : name.includes("طبقه")
-      ? { top: true, bottom: false, left: false, right: false }
-      : { top: true, bottom: true, left: false, right: false };
+    const isBackFiber = materialId === "fiber_3" || materialId === "fiber_4";
+
+    // استخراج نوار لبه PVC: فیبر پشت بدون نوار، درب‌ها ۴ لبه، طبقه ۱ لبه، بدنه ۲ لبه
+    const edges = isBackFiber
+      ? { top: false, bottom: false, left: false, right: false }
+      : isDoor
+        ? { top: true, bottom: true, left: true, right: true }
+        : name.includes("طبقه")
+          ? { top: true, bottom: false, left: false, right: false }
+          : { top: true, bottom: true, left: false, right: false };
 
     const thickness = getMaterialById(materialId).thickness;
-    const notes = hasHingeBore
-      ? `دارای ${pb.circles.length} سوراخ‌کاری CNC (شامل کاسه لولا ۳۵mm)`
-      : isCnc
-      ? "نیازمند ابزارزنی CNC"
-      : undefined;
+    const partId = `dxf-${batchId}-${partIndex}`;
 
-    // هندسهٔ واقعی فایل: کانتور بسته را به مختصات محلی قطعه منتقل می‌کنیم و
-    // ترتیب رأس‌ها را همان‌طور که از مسیر برش خوانده شده نگه می‌داریم.
+    // هندسهٔ واقعی فایل: کانتور بسته، دایره‌ها، قوس‌ها، پاکت‌های داخلی و شیارهای داخلی
     const contourPoints: Array<[number, number]> | undefined =
       pb.contour && pb.contour.length >= 3 && pb.contourClosed !== false
         ? pb.contour.map(
@@ -796,22 +1238,230 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
               ] as [number, number],
           )
         : undefined;
-    const geometry: GeomPrimitive[] | undefined = contourPoints
-      ? [
-          {
-            id: `dxf-${partIndex}-outline`,
-            kind: "polyline",
-            layer: "OUTLINE",
-            role: "cut",
-            points: contourPoints,
-            closed: true,
-          },
-        ]
-      : undefined;
+
+    const circlePrimitives: GeomPrimitive[] = [];
+    const hingeCircleIds: string[] = [];
+    const boringCircleIds: string[] = [];
+
+    pb.circles.forEach((c, cIdx) => {
+      const cid = `${partId}-drill-${cIdx + 1}`;
+      circlePrimitives.push({
+        id: cid,
+        kind: "circle",
+        layer: "HOLE",
+        role: "hole",
+        cx: Math.round((c.x - pb.minX) * 100) / 100,
+        cy: Math.round((c.y - pb.minY) * 100) / 100,
+        r: Math.round(c.r * 100) / 100,
+      });
+      if (c.r >= 16.5 && c.r <= 18.5) {
+        hingeCircleIds.push(cid);
+      } else if (c.r >= 2 && c.r <= 8) {
+        boringCircleIds.push(cid);
+      } else if (c.r > 0) {
+        boringCircleIds.push(cid);
+      }
+    });
+
+    const arcPrimitives: GeomPrimitive[] = pb.arcs.map((arc, aIdx) => ({
+      id: `${partId}-arc-${aIdx + 1}`,
+      kind: "arc",
+      layer: "OUTLINE",
+      role: "cut",
+      cx: Math.round((arc.cx - pb.minX) * 100) / 100,
+      cy: Math.round((arc.cy - pb.minY) * 100) / 100,
+      r: Math.round(arc.r * 100) / 100,
+      startDeg: Math.round(arc.startAngle * 100) / 100,
+      endDeg: Math.round(arc.endAngle * 100) / 100,
+    }));
+
+    const innerPocketPrimitives: GeomPrimitive[] = pb.innerPolylines.map((inner, pIdx) => ({
+      id: `${partId}-pocket-${pIdx + 1}`,
+      kind: "polyline",
+      layer: "POCKET",
+      role: "pocket",
+      closed: true,
+      points: inner.points.map(
+        (pt) =>
+          [
+            Math.round((pt.x - pb.minX) * 100) / 100,
+            Math.round((pt.y - pb.minY) * 100) / 100,
+          ] as [number, number],
+      ),
+    }));
+
+    const groovePrimitives: GeomPrimitive[] = pb.openGrooves.map((groove, gIdx) => {
+      const localPts = groove.points.map(
+        (pt) =>
+          [
+            Math.round((pt.x - pb.minX) * 100) / 100,
+            Math.round((pt.y - pb.minY) * 100) / 100,
+          ] as [number, number],
+      );
+      if (localPts.length === 2) {
+        return {
+          id: `${partId}-groove-${gIdx + 1}`,
+          kind: "line",
+          layer: "GROOVE",
+          role: "groove",
+          x1: localPts[0]![0],
+          y1: localPts[0]![1],
+          x2: localPts[1]![0],
+          y2: localPts[1]![1],
+        };
+      }
+      return {
+        id: `${partId}-groove-${gIdx + 1}`,
+        kind: "polyline",
+        layer: "GROOVE",
+        role: "groove",
+        closed: false,
+        points: localPts,
+      };
+    });
+
+    const isNonRectOrCurved = Boolean(
+      pb.hasBulge ||
+        arcPrimitives.length > 0 ||
+        (contourPoints && isPolylineNonRectangular(contourPoints)),
+    );
+
+    const detectedCncOps: ImportedCncOpSpec[] = [];
+    const cncReasons: string[] = [];
+
+    if (hingeCircleIds.length > 0) {
+      detectedCncOps.push({
+        id: `${partId}-cnc-hinge`,
+        type: "DRILL",
+        label: "جای لولا ۳۵ میلی‌متر (Ø35mm)",
+        geometryIds: hingeCircleIds,
+        depthMm: 0,
+        depthSource: "UNSET",
+        toolFamily: "",
+      });
+      cncReasons.push("جای لولا ۳۵ میلی‌متر");
+    }
+
+    if (boringCircleIds.length > 0) {
+      detectedCncOps.push({
+        id: `${partId}-cnc-drill`,
+        type: "DRILL",
+        label: "سوراخ‌کاری CNC (پین طبقه / الیت / رولپلاک)",
+        geometryIds: boringCircleIds,
+        depthMm: 0,
+        depthSource: "UNSET",
+        toolFamily: "",
+      });
+      cncReasons.push("سوراخ‌کاری CNC");
+    }
+
+    if (isNonRectOrCurved) {
+      detectedCncOps.push({
+        id: `${partId}-cnc-contour`,
+        type: "PROFILE",
+        label: "کانتور غیرمستطیلی / قوس‌دار",
+        geometryIds: [
+          ...(contourPoints ? [`${partId}-outline`] : []),
+          ...arcPrimitives.map((a) => a.id),
+        ],
+        depthMm: 0,
+        depthSource: "UNSET",
+        toolFamily: "",
+      });
+      cncReasons.push("کانتور غیرمستطیلی / قوس‌دار");
+    }
+
+    if (innerPocketPrimitives.length > 0) {
+      detectedCncOps.push({
+        id: `${partId}-cnc-pocket`,
+        type: "POCKET",
+        label: "برش داخلی / پاکت CNC",
+        geometryIds: innerPocketPrimitives.map((p) => p.id),
+        depthMm: 0,
+        depthSource: "UNSET",
+        toolFamily: "",
+      });
+      cncReasons.push("برش داخلی / پاکت CNC");
+    }
+
+    if (groovePrimitives.length > 0) {
+      detectedCncOps.push({
+        id: `${partId}-cnc-groove`,
+        type: "GROOVE",
+        label: "شیار CNC",
+        geometryIds: groovePrimitives.map((g) => g.id),
+        depthMm: 0,
+        depthSource: "UNSET",
+        toolFamily: "",
+      });
+      cncReasons.push("شیار CNC");
+    }
+
+    const geometry: GeomPrimitive[] | undefined =
+      contourPoints ||
+      circlePrimitives.length > 0 ||
+      arcPrimitives.length > 0 ||
+      innerPocketPrimitives.length > 0 ||
+      groovePrimitives.length > 0
+        ? [
+            ...(contourPoints
+              ? [
+                  {
+                    id: `${partId}-outline`,
+                    kind: "polyline" as const,
+                    layer: "OUTLINE" as const,
+                    role: "cut" as const,
+                    points: contourPoints,
+                    closed: true,
+                  },
+                ]
+              : []),
+            ...arcPrimitives,
+            ...circlePrimitives,
+            ...innerPocketPrimitives,
+            ...groovePrimitives,
+          ]
+        : undefined;
+
+    // تحلیل قطعی نیاز CNC و تولید مسیر تولید دقیق با resolvePieceRoute
+    const cncAnalysis = analyzePieceCncRequirement({
+      cncOps: detectedCncOps,
+      isCurved: isNonRectOrCurved,
+      designSnapshot: {
+        geometry: { primitives: (geometry ?? []) as unknown as Array<Record<string, unknown>> },
+        cncOps: detectedCncOps,
+      },
+    });
+    const isCnc = cncAnalysis.requiresCnc;
+    const resolvedCncReasons = cncReasons.length > 0 ? cncReasons : cncAnalysis.reasons;
+
+    const baseRoute = ["SAW", "EDGE", "CNC", "ASSM", "QC_PACK"];
+    const resolvedRouteCodes = resolvePieceRoute(baseRoute, {
+      edges,
+      cncOps: detectedCncOps,
+      isCnc,
+      isCurved: isNonRectOrCurved,
+      designSnapshot: {
+        geometry: { primitives: (geometry ?? []) as unknown as Array<Record<string, unknown>> },
+        cncOps: detectedCncOps,
+      },
+    });
+    const customWorkflowSteps = buildWorkflowStepsFromRouteCodes(
+      resolvedRouteCodes,
+      resolvedCncReasons,
+    );
+    const designRouteSteps = workflowStepsToRouteSteps(customWorkflowSteps);
+
+    const hasHingeBore = hingeCircleIds.length > 0;
+    const notes = hasHingeBore
+      ? `دارای ${pb.circles.length} سوراخ‌کاری CNC (شامل جای لولا ۳۵mm)`
+      : resolvedCncReasons.length > 0
+        ? resolvedCncReasons.join(" • ")
+        : undefined;
 
     const designSnapshot =
       snapshotFromImportedPart({
-        id: `dxf-${partIndex}`,
+        id: partId,
         name,
         lengthMm: length,
         widthMm: width,
@@ -826,12 +1476,14 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
         geometryHeightMm: contourPoints ? rawH : undefined,
         designSource: "DXF",
         allowOutlineFallback: false,
+        routeSteps: designRouteSteps,
+        cncOps: detectedCncOps,
         notes,
       }) ?? undefined;
 
     parts.push({
-      id: `dxf-${partIndex}`,
-      baseId: `dxf-${partIndex}`,
+      id: partId,
+      baseId: partId,
       name,
       count: 1,
       quantity: 1,
@@ -843,9 +1495,17 @@ export function parseBlumDxf(content: string, fileName = "blum-export.dxf"): Par
       materialId,
       isDoor,
       isCnc,
-      allowRotation: !name.includes("گردو") && !name.includes("طرح‌دار"),
+      cncReasons: resolvedCncReasons,
+      customWorkflowSteps,
+      allowRotation:
+        materialId !== "walnut_18" &&
+        materialId !== "oak_18" &&
+        !name.includes("گردو") &&
+        !name.includes("بلوط") &&
+        !name.includes("روکش") &&
+        !name.includes("طرح‌دار"),
       edges,
-      barcode: `DXF-${partIndex}`,
+      barcode: `DXF-${batchId}-${partIndex}`,
       notes,
       designSnapshot,
     });

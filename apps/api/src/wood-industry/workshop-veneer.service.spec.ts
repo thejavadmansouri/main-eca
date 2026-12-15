@@ -275,4 +275,85 @@ describe('WorkshopVeneerService (Phase 4 Membrane & Veneer Warehouse)', () => {
       totalConsumedMeters: 8,
     });
   });
+
+  it('auto-prints meters-only VENEER_ROLL label on consumeVeneer and stays non-fatal on printer error', async () => {
+    const labelsService = {
+      printWorkshopLabelDirect: jest.fn().mockResolvedValue({ printed: true }),
+    };
+    const prisma: any = {
+      veneerStockItem: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'roll-1',
+          barcode: 'VNR-2612-2001',
+          name: 'ممبران سفید',
+          widthMm: 1400,
+          remainingLengthMm: 50000,
+          lowStockThresholdMm: 5000,
+          unitPricePerSqM: 300000,
+          remainingLeaves: null,
+        }),
+        update: jest.fn().mockResolvedValue({
+          id: 'roll-1',
+          barcode: 'VNR-2612-2001',
+          name: 'ممبران سفید',
+          widthMm: 1400,
+          remainingLengthMm: 46600,
+          status: 'AVAILABLE',
+        }),
+      },
+      veneerConsumptionLog: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({
+          id: 'vlog-auto-1',
+          usedLengthMm: 3400,
+          remainingAfterMm: 46600,
+        }),
+      },
+      productionStageUpdate: { create: jest.fn().mockResolvedValue({}) },
+      productionOrder: { update: jest.fn().mockResolvedValue({}) },
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+    };
+
+    const service = new WorkshopVeneerService(prisma, labelsService as any);
+    const res = await service.consumeVeneer(
+      {
+        veneerStockId: 'roll-1',
+        usedLengthMm: 3400,
+      },
+      { userId: 'u-1', fullName: 'اپراتور وکیوم' },
+    );
+
+    expect(res.autoLabelPrinted).toBe(true);
+    expect(res.labelPrintError).toBeNull();
+    expect(labelsService.printWorkshopLabelDirect).toHaveBeenCalledWith(
+      {
+        kind: 'VENEER_ROLL',
+        veneerRollId: 'roll-1',
+        subtitle: 'عرض 1400mm • مصرف: 3.4م • مانده: 46.6 متر',
+      },
+      { userId: 'u-1', fullName: 'اپراتور وکیوم' },
+    );
+
+    // Non-fatal if printer offline
+    labelsService.printWorkshopLabelDirect.mockRejectedValueOnce(
+      new Error('PRINTER_OFFLINE'),
+    );
+    const offlineRes = await service.consumeVeneer({
+      veneerStockId: 'roll-1',
+      usedLengthMm: 3400,
+    });
+    expect(offlineRes.autoLabelPrinted).toBe(false);
+    expect(offlineRes.labelPrintError).toBe('PRINTER_OFFLINE');
+
+    // Skips label print when autoPrintLabel is false
+    labelsService.printWorkshopLabelDirect.mockClear();
+    const skippedRes = await service.consumeVeneer({
+      veneerStockId: 'roll-1',
+      usedLengthMm: 3400,
+      autoPrintLabel: false,
+    });
+    expect(skippedRes.autoLabelPrinted).toBe(false);
+    expect(skippedRes.labelPrintError).toBeNull();
+    expect(labelsService.printWorkshopLabelDirect).not.toHaveBeenCalled();
+  });
 });

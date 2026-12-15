@@ -14,10 +14,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
+import com.warehouseos.operator.data.notifications.WorkTaskWatcher
+import com.warehouseos.operator.data.repository.SessionRepository
+import com.warehouseos.operator.data.session.AuthEventBus
+import com.warehouseos.operator.data.session.SecureTokenStore
+import com.warehouseos.operator.data.session.SessionCleanup
 import com.warehouseos.operator.ui.navigation.OperatorNavGraph
 import com.warehouseos.operator.ui.theme.WarehouseOperatorTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import javax.inject.Inject
 
 /**
  * Single-activity host. All screens are Compose destinations under [OperatorNavGraph].
@@ -30,8 +38,29 @@ import kotlinx.coroutines.flow.MutableStateFlow
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @Inject
+    lateinit var authEventBus: AuthEventBus
+
+    @Inject
+    lateinit var tokenStore: SecureTokenStore
+
+    @Inject
+    lateinit var sessionRepository: SessionRepository
+
+    @Inject
+    lateinit var watcher: WorkTaskWatcher
+
+    @Inject
+    lateinit var sessionCleanup: SessionCleanup
+
     /** Set by a notification tap; consumed by [OperatorNavGraph] to open PickTasks. */
     private val openPickTasks = MutableStateFlow(false)
+
+    /** Set by a chat notification tap (`channel:<id>` or `direct:<userId>`). */
+    private val openChatTarget = MutableStateFlow<String?>(null)
+
+    /** Set by a staff-notification tap to open NotificationsScreen. */
+    private val openNotifications = MutableStateFlow(false)
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -51,6 +80,20 @@ class MainActivity : ComponentActivity() {
                     OperatorNavGraph(
                         openPickTasks = openPickTasks,
                         onPickTasksHandled = { openPickTasks.value = false },
+                        openChatTarget = openChatTarget,
+                        onChatTargetHandled = { openChatTarget.value = null },
+                        openNotifications = openNotifications,
+                        onNotificationsHandled = { openNotifications.value = false },
+                        authEvents = authEventBus.events,
+                        onUnauthorized = {
+                            val previousUserId = tokenStore.currentUserId()
+                            watcher.stop()
+                            sessionRepository.endShift()
+                            tokenStore.clear()
+                            lifecycleScope.launch {
+                                sessionCleanup.onSessionEnded(previousUserId)
+                            }
+                        },
                     )
                 }
                 // Heads-up pick alerts need the notification permission on 13+.
@@ -73,9 +116,22 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_PICK_TASKS, false) == true) {
             openPickTasks.value = true
         }
+        val chatChannel = intent?.getStringExtra(EXTRA_OPEN_CHAT_CHANNEL)
+        val chatDirect = intent?.getStringExtra(EXTRA_OPEN_CHAT_DIRECT)
+        if (!chatChannel.isNullOrBlank()) {
+            openChatTarget.value = "channel:$chatChannel"
+        } else if (!chatDirect.isNullOrBlank()) {
+            openChatTarget.value = "direct:$chatDirect"
+        }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_NOTIFICATIONS, false) == true) {
+            openNotifications.value = true
+        }
     }
 
     companion object {
         const val EXTRA_OPEN_PICK_TASKS = "extra_open_pick_tasks"
+        const val EXTRA_OPEN_CHAT_CHANNEL = "extra_open_chat_channel"
+        const val EXTRA_OPEN_CHAT_DIRECT = "extra_open_chat_direct"
+        const val EXTRA_OPEN_NOTIFICATIONS = "extra_open_notifications"
     }
 }

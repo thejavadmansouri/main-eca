@@ -1,0 +1,1159 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+ * پیش‌نمایش مقایسه ۵ بازطراحی استودیو کاردو دیزاین (A, B, C, D, E) + طرح فعلی
+ * هر نسخه تمام منطق سفارش، اعتبارسنجی و وضعیت واردشده کاربر را یکسان حفظ می‌کند.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── نوار انتخابگر کوچک پیش‌نمایش در بالای استودیو ── */
+.studio-design-switcher {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--t-bg-deep);
+  border-bottom: 1px solid var(--t-border);
+  color: var(--t-text-soft);
+  font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 11px;
+  user-select: none;
+  flex-shrink: 0;
+  z-index: 60;
+}
+
+.studio-design-switcher__group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.studio-design-switcher__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--t-text-mute);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.studio-design-switcher__pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--t-bg-panel);
+  border: 1px solid var(--t-border);
+}
+
+.studio-design-switcher__btn {
+  height: 22px;
+  min-width: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t-text-mute);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.studio-design-switcher__btn:hover {
+  color: var(--t-text);
+  background: var(--t-chip);
+}
+
+.studio-design-switcher__btn[aria-checked='true'] {
+  background: var(--t-accent);
+  color: #ffffff;
+}
+
+.studio-design-switcher__btn:focus-visible {
+  outline: 2px solid var(--t-accent-light);
+  outline-offset: 1px;
+}
+
+.studio-design-switcher__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.studio-design-switcher__badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t-accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--t-accent) 42%, transparent);
+  color: var(--t-accent-light);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.studio-design-switcher__skill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--t-text-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── نوار پایین مشترک برای نسخه‌هایی که اکشن‌های ثبت سفارش را پایین می‌آورند (A و B) ── */
+.studio-variant-bottom-dock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 12px;
+  background: var(--t-bg-panel);
+  border-top: 1px solid var(--t-border);
+  flex-shrink: 0;
+  z-index: 30;
+}
+
+.studio-variant-bottom-dock__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--t-text-soft);
+}
+
+.studio-variant-bottom-dock__unit-title {
+  font-weight: 700;
+  color: var(--t-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-variant-bottom-dock__dims {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--t-bg-deep);
+  border: 1px solid var(--t-border);
+  color: var(--t-accent-light);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.studio-variant-bottom-dock__count {
+  font-size: 11px;
+  color: var(--t-text-mute);
+}
+
+.studio-variant-bottom-dock__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.studio-variant-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--t-border-strong);
+  background: var(--t-bg-deep);
+  color: var(--t-text-soft);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.studio-variant-dock-btn:hover {
+  color: var(--t-text);
+  border-color: var(--t-accent);
+}
+
+.studio-variant-dock-btn b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t-warning) 22%, transparent);
+  color: var(--t-warning-light);
+  font-size: 10.5px;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * VARIANT A — Interface Design (Dammyjay93)
+ * Craft-first Warm Charcoal-Umber Joinery Workbench
+ * • ریختار یکپارچه با بوم تاریک گرم (#131210) و اکسنت برنجی (#d4943a)
+ * • ریل ابزار عمودی ۴۸px در سمت چپ (grid-template-columns: 1fr 48px)
+ * • داک متراژ و ثبت سفارش در پایین؛ سلسله‌مراتب Borders-only و شعاع هم‌مرکز
+ * ═══════════════════════════════════════════════════════════════════════════ */
+html[data-design-variant='A'],
+html[data-design-variant='A'] body,
+.studio-app[data-design-variant='A'] {
+  font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.5;
+  scrollbar-color: #3f3932 #0e0d0b;
+}
+
+.studio-app[data-design-variant='A'] *::selection {
+  background: rgba(212, 148, 58, 0.28);
+  color: #f3efe8;
+}
+
+.studio-app[data-design-variant='A'] .studio-topbar {
+  height: auto;
+  min-height: 44px;
+  padding: 5px 12px;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: #131210;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid rgba(243, 239, 232, 0.08);
+}
+
+.studio-app[data-design-variant='A'] .studio-topbar-nav {
+  background: #0e0d0b;
+  border: 1px solid rgba(243, 239, 232, 0.08);
+  border-radius: 9px;
+  padding: 2px;
+}
+
+.studio-app[data-design-variant='A'] .studio-topbar-tab {
+  height: 26px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: #9e968a;
+  transition: background-color 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.studio-app[data-design-variant='A'] .studio-topbar-tab[aria-pressed='true'] {
+  background: #23201c;
+  color: #e6b05e;
+  box-shadow: 0 0 0 1px rgba(212, 148, 58, 0.42);
+}
+
+.studio-app[data-design-variant='A'] .studio-topbar-btn,
+.studio-app[data-design-variant='A'] .studio-topbar-icon-btn,
+.studio-app[data-design-variant='A'] .studio-topbar-pill {
+  background: #191715;
+  border: 1px solid rgba(243, 239, 232, 0.09);
+  color: #ded8ce;
+  border-radius: 8px;
+}
+
+.studio-app[data-design-variant='A'] .studio-topbar-commit {
+  background: #d4943a;
+  color: #131210;
+  border-radius: 8px;
+  font-weight: 800;
+}
+
+/* تبدیل نوار ابزار افقی به ریل ابزار عمودی ۴۸px در سمت چپ (RTL grid column 2) */
+.studio-app[data-design-variant='A'] .studio-wall-shell {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'workarea rail'
+    'dock dock';
+}
+
+.studio-app[data-design-variant='A'] .studio-workarea {
+  grid-area: workarea;
+  background: #131210;
+}
+
+.studio-app[data-design-variant='A'] .studio-mode-bar {
+  grid-area: rail;
+  flex-direction: column;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  justify-content: flex-start;
+  width: 48px;
+  min-height: 0 !important;
+  height: 100%;
+  padding: 8px 4px;
+  gap: 6px;
+  background: #131210;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: none;
+  border-right: 1px solid rgba(243, 239, 232, 0.08);
+  overflow-y: auto;
+  overflow-x: visible;
+}
+
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-segment {
+  flex-direction: column;
+  width: 38px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  background: #0e0d0b;
+  border: 1px solid rgba(243, 239, 232, 0.08);
+}
+
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-segment > button,
+.studio-app[data-design-variant='A'] .studio-mode-bar > button,
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-mode-btn {
+  width: 34px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 7px;
+  background: #191715;
+  border: 1px solid rgba(243, 239, 232, 0.07);
+}
+
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-segment > button > span,
+.studio-app[data-design-variant='A'] .studio-mode-bar > button > span,
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-mode-btn > span,
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-spacer,
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-toolbar-validation,
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-toolbar-cart,
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-toolbar-commit {
+  display: none !important;
+}
+
+.studio-app[data-design-variant='A'] .studio-mode-bar .studio-segment > button[aria-pressed='true'],
+.studio-app[data-design-variant='A'] .studio-mode-bar > button[aria-pressed='true'] {
+  background: rgba(212, 148, 58, 0.16);
+  border-color: rgba(212, 148, 58, 0.55);
+  color: #e6b05e;
+  box-shadow: none;
+}
+
+/* یکدستی سطح سایدبار با بوم + ورودی‌های فرورفته تیره‌تر */
+.studio-app[data-design-variant='A'] .studio-inspector {
+  background: #131210;
+  border-left: 1px solid rgba(243, 239, 232, 0.08);
+}
+
+.studio-app[data-design-variant='A'] .studio-inspector-heading {
+  background: #131210;
+  backdrop-filter: none;
+  border-bottom: 1px solid rgba(243, 239, 232, 0.08);
+}
+
+.studio-app[data-design-variant='A'] .studio-inspector-tabs {
+  background: #0e0d0b;
+  border: 1px solid rgba(243, 239, 232, 0.08);
+  border-radius: 10px;
+}
+
+.studio-app[data-design-variant='A'] .studio-inspector-tabs > button[aria-selected='true'] {
+  background: #d4943a;
+  color: #131210;
+  border-radius: 7px;
+}
+
+.studio-app[data-design-variant='A'] .studio-sidebar,
+.studio-app[data-design-variant='A'] .studio-sidebar-header,
+.studio-app[data-design-variant='A'] .studio-sidebar-footer {
+  background: #131210 !important;
+  border-color: rgba(243, 239, 232, 0.08) !important;
+}
+
+.studio-app[data-design-variant='A'] .studio-sidebar-card,
+.studio-app[data-design-variant='A'] .studio-sidebar-section,
+.studio-app[data-design-variant='A'] .hig-card {
+  background: #191715 !important;
+  border: 1px solid rgba(243, 239, 232, 0.08) !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+}
+
+.studio-app[data-design-variant='A'] .studio-sidebar-add-btn {
+  background: #23201c !important;
+  border: 1px solid rgba(212, 148, 58, 0.5) !important;
+  color: #e6b05e !important;
+  border-radius: 8px !important;
+}
+
+.studio-app[data-design-variant='A'] input,
+.studio-app[data-design-variant='A'] select,
+.studio-app[data-design-variant='A'] textarea {
+  background: #0e0d0b !important;
+  border: 1px solid rgba(243, 239, 232, 0.1) !important;
+  color: #f3efe8 !important;
+  border-radius: 6px !important;
+}
+
+.studio-app[data-design-variant='A'] input:focus-visible,
+.studio-app[data-design-variant='A'] select:focus-visible,
+.studio-app[data-design-variant='A'] button:focus-visible {
+  outline: 2px solid #d4943a !important;
+  outline-offset: 1px;
+}
+
+.studio-app[data-design-variant='A'] button:active {
+  transform: scale(0.97);
+}
+
+.studio-app[data-design-variant='A'] .studio-variant-bottom-dock {
+  grid-area: dock;
+  background: #191715;
+  border-top: 1px solid rgba(243, 239, 232, 0.09);
+}
+
+.studio-app[data-design-variant='A'] .studio-variant-dock-btn--sync {
+  background: rgba(212, 148, 58, 0.16);
+  border-color: rgba(212, 148, 58, 0.55);
+  color: #e6b05e;
+}
+
+.studio-app[data-design-variant='A'] .studio-variant-dock-btn--commit {
+  background: #d4943a;
+  border-color: #d4943a;
+  color: #131210;
+  font-weight: 800;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * VARIANT B — UI UX Pro Max (NextLevelBuilder)
+ * Interactive 3D Configurator + Pure Flat Design (Light Slate #F8FAFC)
+ * • بدون blur، بدون سایه و بدون گرادیانت تزئینی
+ * • فوکوس صریح 2px آبی، فاصله‌گذاری ۸px+، CTA نارنجی تخت (#EA580C) در نوار پایین
+ * ═══════════════════════════════════════════════════════════════════════════ */
+html[data-design-variant='B'],
+html[data-design-variant='B'] body,
+.studio-app[data-design-variant='B'] {
+  font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.5;
+  background: #f8fafc;
+}
+
+.studio-app[data-design-variant='B'] .studio-topbar {
+  height: auto;
+  min-height: 48px;
+  padding: 5px 14px;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid #cbd5e1;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='B'] .studio-topbar-nav {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 3px;
+  gap: 4px;
+}
+
+.studio-app[data-design-variant='B'] .studio-topbar-tab {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: #334155;
+  transition: background-color 180ms ease-out, color 180ms ease-out;
+}
+
+.studio-app[data-design-variant='B'] .studio-topbar-tab[aria-pressed='true'] {
+  background: #2563eb;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='B'] .studio-topbar-btn,
+.studio-app[data-design-variant='B'] .studio-topbar-icon-btn,
+.studio-app[data-design-variant='B'] .studio-topbar-pill {
+  height: 34px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='B'] .studio-topbar-commit {
+  height: 34px;
+  background: #ea580c;
+  color: #ffffff;
+  border-radius: 8px;
+}
+
+.studio-app[data-design-variant='B'] .studio-mode-bar {
+  min-height: 48px;
+  padding: 6px 16px;
+  gap: 8px;
+  background: #f1f5f9;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.studio-app[data-design-variant='B'] .studio-mode-bar > button,
+.studio-app[data-design-variant='B'] .studio-mode-bar .studio-mode-btn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+  transition: background-color 180ms ease-out, border-color 180ms ease-out;
+}
+
+.studio-app[data-design-variant='B'] .studio-mode-bar > button[aria-pressed='true'] {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.studio-app[data-design-variant='B'] .studio-mode-bar .studio-segment {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  padding: 3px;
+  gap: 4px;
+}
+
+.studio-app[data-design-variant='B'] .studio-mode-bar .studio-segment > button {
+  height: 30px;
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='B'] .studio-mode-bar .studio-toolbar-validation,
+.studio-app[data-design-variant='B'] .studio-mode-bar .studio-toolbar-cart,
+.studio-app[data-design-variant='B'] .studio-mode-bar .studio-toolbar-commit {
+  display: none !important;
+}
+
+.studio-app[data-design-variant='B'] .studio-inspector {
+  background: #ffffff;
+  border-left: 1px solid #cbd5e1;
+}
+
+.studio-app[data-design-variant='B'] .studio-inspector-heading {
+  background: #ffffff;
+  backdrop-filter: none;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.studio-app[data-design-variant='B'] .studio-inspector-tabs {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  padding: 3px;
+  gap: 4px;
+}
+
+.studio-app[data-design-variant='B'] .studio-inspector-tabs > button {
+  height: 32px;
+  color: #334155;
+}
+
+.studio-app[data-design-variant='B'] .studio-sidebar-section,
+.studio-app[data-design-variant='B'] .studio-sidebar-card,
+.studio-app[data-design-variant='B'] .hig-card {
+  background: #ffffff !important;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+
+.studio-app[data-design-variant='B'] button:focus-visible,
+.studio-app[data-design-variant='B'] input:focus-visible,
+.studio-app[data-design-variant='B'] select:focus-visible {
+  outline: 2px solid #2563eb !important;
+  outline-offset: 2px;
+}
+
+.studio-app[data-design-variant='B'] .studio-variant-bottom-dock {
+  min-height: 42px;
+  padding: 4px 14px;
+  background: #ffffff;
+  border-top: 2px solid #cbd5e1;
+}
+
+.studio-app[data-design-variant='B'] .studio-variant-dock-btn {
+  height: 32px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+}
+
+.studio-app[data-design-variant='B'] .studio-variant-dock-btn--sync {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.studio-app[data-design-variant='B'] .studio-variant-dock-btn--commit {
+  background: #ea580c;
+  border-color: #ea580c;
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.studio-app[data-design-variant='B'] .studio-variant-dock-btn--commit:hover {
+  background: #c2410c;
+  border-color: #c2410c;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * VARIANT C — Frontend Design (Anthropic)
+ * Atelier Architectural Studio: کاغذ معدنی + جوهر پروس (#16324F) + زنگار مس (#1F6E5C)
+ * • چیدمان معکوس بوم‌محور در RTL: بوم طراحی در سمت راست (نقطه فرود چشم فارسی) و پنل در چپ
+ * • جفت تایپوگرافی فارسی متمایز: تیترها با B Nazanin و کنترل‌های عددی با Vazirmatn
+ * ═══════════════════════════════════════════════════════════════════════════ */
+html[data-design-variant='C'],
+html[data-design-variant='C'] body,
+.studio-app[data-design-variant='C'] {
+  font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.55;
+  background: #eceee9;
+}
+
+.studio-app[data-design-variant='C'] h1,
+.studio-app[data-design-variant='C'] h2,
+.studio-app[data-design-variant='C'] h3,
+.studio-app[data-design-variant='C'] h4,
+.studio-app[data-design-variant='C'] .studio-inspector-heading strong,
+.studio-app[data-design-variant='C'] .studio-topbar-brand strong {
+  font-family: 'B Nazanin', 'Vazirmatn', serif;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar {
+  height: auto;
+  min-height: 48px;
+  padding: 6px 14px;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: #16324f;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid #0f2338;
+  color: #f7f8f5;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-brand strong {
+  color: #f7f8f5;
+  font-size: 17px;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-nav {
+  background: rgba(15, 35, 56, 0.55);
+  border: 1px solid rgba(247, 248, 245, 0.18);
+  border-radius: 5px;
+  padding: 3px;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-tab {
+  color: #cbd7e2;
+  border-radius: 3px;
+  font-size: 12px;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-tab:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-tab[aria-pressed='true'] {
+  background: #f7f8f5;
+  color: #16324f;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-btn,
+.studio-app[data-design-variant='C'] .studio-topbar-icon-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(247, 248, 245, 0.2);
+  color: #f7f8f5;
+  border-radius: 4px;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-pill {
+  background: rgba(31, 110, 92, 0.25);
+  border: 1px solid rgba(110, 231, 183, 0.45);
+  color: #d1fae5;
+  border-radius: 4px;
+}
+
+.studio-app[data-design-variant='C'] .studio-topbar-commit {
+  background: #1f6e5c;
+  color: #ffffff;
+  border-radius: 4px;
+}
+
+.studio-app[data-design-variant='C'] .studio-mode-bar {
+  min-height: 44px;
+  padding: 5px 16px;
+  background: #f7f8f5;
+  backdrop-filter: none;
+  border-bottom: 1px solid #cdd3ca;
+}
+
+.studio-app[data-design-variant='C'] .studio-mode-bar > button,
+.studio-app[data-design-variant='C'] .studio-mode-bar .studio-mode-btn,
+.studio-app[data-design-variant='C'] .studio-mode-bar .studio-segment {
+  border-radius: 4px;
+  background: #eceee9;
+  border: 1px solid #cdd3ca;
+  color: #182026;
+}
+
+.studio-app[data-design-variant='C'] .studio-mode-bar .studio-segment > button {
+  border-radius: 3px;
+}
+
+.studio-app[data-design-variant='C'] .studio-mode-bar .studio-segment > button[aria-pressed='true'],
+.studio-app[data-design-variant='C'] .studio-mode-bar > button[aria-pressed='true'] {
+  background: #16324f;
+  border-color: #16324f;
+  color: #f7f8f5;
+}
+
+.studio-app[data-design-variant='C'] .studio-mode-bar > button.studio-primary {
+  background: #1f6e5c;
+  border-color: #1f6e5c;
+  color: #ffffff;
+}
+
+/* بوم طراحی در سمت راست، پنل مشخصات در سمت چپ (جریان چشم فارسی) */
+.studio-app[data-design-variant='C'] .studio-workarea {
+  flex-direction: row-reverse;
+  background: #eceee9;
+}
+
+.studio-app[data-design-variant='C'] .studio-inspector {
+  background: #f7f8f5;
+  border-left: none;
+  border-right: 1px solid #cdd3ca;
+}
+
+.studio-app[data-design-variant='C'] .studio-inspector-heading {
+  background: #f7f8f5;
+  backdrop-filter: none;
+  border-bottom: 1px solid #cdd3ca;
+}
+
+.studio-app[data-design-variant='C'] .studio-inspector-tabs {
+  background: #eceee9;
+  border: 1px solid #cdd3ca;
+  border-radius: 5px;
+}
+
+.studio-app[data-design-variant='C'] .studio-inspector-tabs > button {
+  border-radius: 3px;
+}
+
+.studio-app[data-design-variant='C'] .studio-inspector-tabs > button[aria-selected='true'] {
+  background: #16324f;
+  color: #f7f8f5;
+}
+
+.studio-app[data-design-variant='C'] .studio-sidebar-card,
+.studio-app[data-design-variant='C'] .studio-sidebar-section,
+.studio-app[data-design-variant='C'] .hig-card {
+  background: #ffffff !important;
+  border: 1px solid #cdd3ca !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+.studio-app[data-design-variant='C'] .studio-sidebar-add-btn {
+  background: #1f6e5c !important;
+  border: 1px solid #175446 !important;
+  color: #ffffff !important;
+  border-radius: 4px !important;
+}
+
+.studio-app[data-design-variant='C'] button:focus-visible,
+.studio-app[data-design-variant='C'] input:focus-visible,
+.studio-app[data-design-variant='C'] select:focus-visible {
+  outline: 2px solid #16324f !important;
+  outline-offset: 2px;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * VARIANT D — Impeccable Gemini (pbakaus)
+ * Operate Mode: Matte Anodized Graphite (#111317 / #171A21) + Machined Teal (#0EA5A4)
+ * • بدون blur، بدون کارت‌های تو در تو (تقسیم‌بندی خطی تمیز در سایدبار)
+ * • فقط دو لایه خنثی، اکسنت اختصاصی برای وضعیت فعال و اقدام اصلی
+ * ═══════════════════════════════════════════════════════════════════════════ */
+html[data-design-variant='D'],
+html[data-design-variant='D'] body,
+.studio-app[data-design-variant='D'] {
+  font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.5;
+  scrollbar-color: #3b4456 #111317;
+}
+
+.studio-app[data-design-variant='D'] * {
+  caret-color: #0ea5a4;
+}
+
+.studio-app[data-design-variant='D'] *::selection {
+  background: rgba(14, 165, 164, 0.28);
+  color: #f1f3f7;
+}
+
+.studio-app[data-design-variant='D'] .studio-topbar {
+  height: auto;
+  min-height: 44px;
+  padding: 5px 12px;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: #171a21;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid #2b313e;
+}
+
+.studio-app[data-design-variant='D'] .studio-topbar-nav {
+  background: #111317;
+  border: 1px solid #2b313e;
+  border-radius: 7px;
+}
+
+.studio-app[data-design-variant='D'] .studio-topbar-tab {
+  border-radius: 5px;
+  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.studio-app[data-design-variant='D'] .studio-topbar-tab[aria-pressed='true'] {
+  background: #0ea5a4;
+  color: #081214;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='D'] .studio-topbar-btn,
+.studio-app[data-design-variant='D'] .studio-topbar-icon-btn,
+.studio-app[data-design-variant='D'] .studio-topbar-pill {
+  background: #111317;
+  border: 1px solid #2b313e;
+  color: #d9dfe9;
+  border-radius: 6px;
+}
+
+.studio-app[data-design-variant='D'] .studio-topbar-commit {
+  background: #0ea5a4;
+  color: #081214;
+  border-radius: 6px;
+  font-weight: 800;
+}
+
+.studio-app[data-design-variant='D'] .studio-mode-bar {
+  min-height: 42px;
+  background: #171a21;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid #2b313e;
+}
+
+.studio-app[data-design-variant='D'] .studio-mode-bar > button,
+.studio-app[data-design-variant='D'] .studio-mode-bar .studio-mode-btn,
+.studio-app[data-design-variant='D'] .studio-mode-bar .studio-segment {
+  background: #111317;
+  border: 1px solid #2b313e;
+  border-radius: 6px;
+}
+
+.studio-app[data-design-variant='D'] .studio-mode-bar .studio-segment > button[aria-pressed='true'],
+.studio-app[data-design-variant='D'] .studio-mode-bar > button[aria-pressed='true'] {
+  background: #0ea5a4;
+  border-color: #0ea5a4;
+  color: #081214;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='D'] .studio-mode-bar > button.studio-primary {
+  background: #0ea5a4;
+  border-color: #0ea5a4;
+  color: #081214;
+}
+
+.studio-app[data-design-variant='D'] .studio-inspector {
+  background: #171a21;
+  border-left: 1px solid #2b313e;
+}
+
+.studio-app[data-design-variant='D'] .studio-inspector-heading {
+  background: #171a21;
+  backdrop-filter: none;
+  border-bottom: 1px solid #2b313e;
+}
+
+.studio-app[data-design-variant='D'] .studio-inspector-tabs {
+  background: #111317;
+  border: 1px solid #2b313e;
+  border-radius: 7px;
+}
+
+.studio-app[data-design-variant='D'] .studio-inspector-tabs > button[aria-selected='true'] {
+  background: #0ea5a4;
+  color: #081214;
+  border-radius: 5px;
+}
+
+/* حذف کادرهای تودرتو: تبدیل بخش‌ها به تقسیم خطی بالا با تنفس تایپوگرافیک */
+.studio-app[data-design-variant='D'] .studio-sidebar-section,
+.studio-app[data-design-variant='D'] .hig-card {
+  background: transparent !important;
+  border: none !important;
+  border-top: 1px solid #2b313e !important;
+  border-radius: 0 !important;
+  padding: 14px 4px 10px !important;
+  box-shadow: none !important;
+}
+
+.studio-app[data-design-variant='D'] .studio-sidebar-card {
+  background: #111317 !important;
+  border: 1px solid #2b313e !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+}
+
+.studio-app[data-design-variant='D'] .studio-sidebar-add-btn {
+  background: #111317 !important;
+  border: 1px solid #0ea5a4 !important;
+  color: #2dd4bf !important;
+  border-radius: 6px !important;
+}
+
+.studio-app[data-design-variant='D'] .studio-view-rail,
+.studio-app[data-design-variant='D'] .studio-view-footer,
+.studio-app[data-design-variant='D'] .studio-plan-footer {
+  background: #171a21;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='D'] button:focus-visible,
+.studio-app[data-design-variant='D'] input:focus-visible,
+.studio-app[data-design-variant='D'] select:focus-visible {
+  outline: 2px solid #2dd4bf !important;
+  outline-offset: 1px;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * VARIANT E — Frontend Design (Junaid-PK)
+ * Calm Near-White Trust Surface (#F9FAFB) + Single Deep Emerald Accent (#0F766E)
+ * • کاهش شلوغی بصری: دکمه‌های فرعی آرام و بی‌رنگ؛ فقط CTA اصلی زمردی پررنگ
+ * • تب‌های خطی زیرخط‌دار (underline tabs) و تراکم اسکن‌پذیر سایدبار
+ * ═══════════════════════════════════════════════════════════════════════════ */
+html[data-design-variant='E'],
+html[data-design-variant='E'] body,
+.studio-app[data-design-variant='E'] {
+  font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.5;
+  background: #f9fafb;
+}
+
+.studio-app[data-design-variant='E'] .studio-topbar {
+  height: auto;
+  min-height: 46px;
+  padding: 4px 14px;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+/* تب‌های زیرخط‌دار آرام برای مسیر سه‌مرحله‌ای استودیو */
+.studio-app[data-design-variant='E'] .studio-topbar-nav {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  gap: 8px;
+}
+
+.studio-app[data-design-variant='E'] .studio-topbar-tab {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 600;
+  transition: color 150ms ease-out, border-color 150ms ease-out;
+}
+
+.studio-app[data-design-variant='E'] .studio-topbar-tab:hover {
+  background: transparent;
+  color: #111827;
+}
+
+.studio-app[data-design-variant='E'] .studio-topbar-tab[aria-pressed='true'] {
+  background: transparent;
+  color: #0f766e;
+  border-bottom-color: #0f766e;
+  box-shadow: none;
+  font-weight: 700;
+}
+
+/* آرام‌سازی دکمه‌های ثانویه تا صرفاً اقدام اصلی زمردی بدرخشد */
+.studio-app[data-design-variant='E'] .studio-topbar-btn,
+.studio-app[data-design-variant='E'] .studio-topbar-icon-btn,
+.studio-app[data-design-variant='E'] .studio-topbar-pill {
+  height: 32px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  color: #374151;
+  border-radius: 8px;
+}
+
+.studio-app[data-design-variant='E'] .studio-topbar-btn:hover,
+.studio-app[data-design-variant='E'] .studio-topbar-icon-btn:hover,
+.studio-app[data-design-variant='E'] .studio-topbar-pill:hover {
+  background: #f3f4f6;
+  border-color: #d1d5db;
+  color: #111827;
+}
+
+.studio-app[data-design-variant='E'] .studio-topbar-commit {
+  height: 34px;
+  padding: 0 14px;
+  background: #0f766e;
+  color: #ffffff;
+  border-radius: 8px;
+}
+
+.studio-app[data-design-variant='E'] .studio-topbar-commit:hover {
+  background: #115e59;
+}
+
+.studio-app[data-design-variant='E'] .studio-mode-bar {
+  min-height: 44px;
+  padding: 6px 16px;
+  gap: 6px;
+  background: #f9fafb;
+  backdrop-filter: none;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.studio-app[data-design-variant='E'] .studio-mode-bar > button,
+.studio-app[data-design-variant='E'] .studio-mode-bar .studio-mode-btn {
+  height: 32px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  color: #374151;
+  border-radius: 8px;
+}
+
+.studio-app[data-design-variant='E'] .studio-mode-bar > button[aria-pressed='true'] {
+  background: #f0fdfa;
+  border-color: #0f766e;
+  color: #0f766e;
+}
+
+.studio-app[data-design-variant='E'] .studio-mode-bar .studio-segment {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+}
+
+.studio-app[data-design-variant='E'] .studio-mode-bar .studio-segment > button[aria-pressed='true'] {
+  background: #0f766e;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.studio-app[data-design-variant='E'] .studio-mode-bar > button.studio-primary {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+
+.studio-app[data-design-variant='E'] .studio-inspector {
+  background: #ffffff;
+  border-left: 1px solid #e5e7eb;
+}
+
+.studio-app[data-design-variant='E'] .studio-inspector-heading {
+  background: #ffffff;
+  backdrop-filter: none;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.studio-app[data-design-variant='E'] .studio-inspector-tabs {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #e5e7eb;
+  border-radius: 0;
+  margin: 0 10px;
+  padding: 4px 0 0;
+  gap: 4px;
+}
+
+.studio-app[data-design-variant='E'] .studio-inspector-tabs > button {
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  padding: 7px 4px;
+  color: #6b7280;
+}
+
+.studio-app[data-design-variant='E'] .studio-inspector-tabs > button[aria-selected='true'] {
+  background: transparent;
+  color: #0f766e;
+  border-bottom-color: #0f766e;
+}
+
+.studio-app[data-design-variant='E'] .studio-sidebar-section,
+.studio-app[data-design-variant='E'] .studio-sidebar-card,
+.studio-app[data-design-variant='E'] .hig-card {
+  background: #ffffff !important;
+  border: 1px solid #e5e7eb !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+
+.studio-app[data-design-variant='E'] .studio-sidebar-add-btn,
+.studio-app[data-design-variant='E'] .studio-sidebar-primary-btn {
+  background: #0f766e !important;
+  color: #ffffff !important;
+  border-radius: 8px !important;
+}
+
+.studio-app[data-design-variant='E'] button:focus-visible,
+.studio-app[data-design-variant='E'] input:focus-visible,
+.studio-app[data-design-variant='E'] select:focus-visible {
+  outline: 2px solid #0f766e !important;
+  outline-offset: 2px;
+}
+
+/* ── احترام به تنظیمات کاهش حرکت کاربر ── */
+@media (prefers-reduced-motion: reduce) {
+  .studio-app[data-design-variant] *,
+  .studio-design-switcher * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    transform: none !important;
+  }
+}
+
+@media print {
+  .studio-design-switcher,
+  .studio-variant-bottom-dock {
+    display: none !important;
+  }
+}

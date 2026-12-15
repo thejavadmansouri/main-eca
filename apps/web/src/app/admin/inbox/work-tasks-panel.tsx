@@ -12,6 +12,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  FileSpreadsheet,
   Filter,
   Flame,
   HardHat,
@@ -20,6 +21,7 @@ import {
   MoreHorizontal,
   Package,
   PackageCheck,
+  Pencil,
   Plus,
   Printer,
   QrCode,
@@ -32,14 +34,19 @@ import {
   Users,
   X,
   XCircle,
+  LayoutGrid,
+  List,
 } from "lucide-react";
 
+import { exportStructuredExcel, printElementAsPdf } from "@/lib/document-export";
 import {
+  apiFetch,
   getWorkTasks,
   getWorkTask,
   createWorkTask,
+  updateWorkTask,
+  deleteWorkTask,
   cancelWorkTask,
-  completeWorkTask,
   reassignWorkTask,
   updateWorkTaskPriority,
   syncWorkTaskMutations,
@@ -84,6 +91,7 @@ interface CreateTaskLineDraft {
 export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const printTaskRef = React.useRef<HTMLDivElement>(null);
 
   // فیلترها
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
@@ -92,15 +100,25 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
   const [warehouseFilter, setWarehouseFilter] = React.useState<string>("ALL");
   const [workerFilter, setWorkerFilter] = React.useState<string>("ALL");
   const [searchQuery, setSearchQuery] = React.useState<string>("");
+  const [viewMode, setViewMode] = React.useState<"cards" | "table">("cards");
 
   // دیالوگ‌ها
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
+  const [editTask, setEditTask] = React.useState<WorkTask | null>(null);
+  const [editNote, setEditNote] = React.useState<string>("");
+  const [editPriority, setEditPriority] = React.useState<"NORMAL" | "URGENT">("NORMAL");
+  const [editWarehouseId, setEditWarehouseId] = React.useState<string>("");
+  const [editAssigneeId, setEditAssigneeId] = React.useState<string>("");
+  const [editLines, setEditLines] = React.useState<CreateTaskLineDraft[]>([]);
   const [detailTaskId, setDetailTaskId] = React.useState<string | null>(null);
   const [reassignTaskId, setReassignTaskId] = React.useState<string | null>(null);
   const [selectedWorkerId, setSelectedWorkerId] = React.useState<string>("");
   const [cancelTaskId, setCancelTaskId] = React.useState<string | null>(null);
   const [cancelReason, setCancelReason] = React.useState<string>("");
   const [printTask, setPrintTask] = React.useState<WorkTask | null>(null);
+  const [itemDestBarcodes, setItemDestBarcodes] = React.useState<Record<string, string>>({});
+  const [completePutawayTask, setCompletePutawayTask] = React.useState<WorkTask | null>(null);
+  const [completePutawayDest, setCompletePutawayDest] = React.useState<string>("");
 
   // فرم ایجاد تسک جدید
   const [newKind, setNewKind] = React.useState<"PICK" | "PUTAWAY">("PICK");
@@ -164,11 +182,41 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
   });
 
   const completeMutation = useMutation({
-    mutationFn: (id: string) => completeWorkTask(id),
+    mutationFn: (body: {
+      id: string;
+      toLocationId?: string;
+      toLocationBarcode?: string;
+      destinations?: Record<string, string>;
+    }) => {
+      const payload =
+        body.toLocationId || body.toLocationBarcode || body.destinations
+          ? {
+              ...(body.toLocationId ? { toLocationId: body.toLocationId } : {}),
+              ...(body.toLocationBarcode
+                ? { toLocationBarcode: body.toLocationBarcode }
+                : {}),
+              ...(body.destinations ? { destinations: body.destinations } : {}),
+            }
+          : undefined;
+      return apiFetch<WorkTask>(
+        `/work-tasks/${encodeURIComponent(body.id)}/complete`,
+        { method: "POST", body: payload },
+      );
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["work-tasks"] });
       queryClient.invalidateQueries({ queryKey: ["work-task-detail"] });
+      setCompletePutawayTask(null);
+      setCompletePutawayDest("");
+      setDetailTaskId(null);
       toast({ title: "وظیفه تکمیل شد", description: "تمام اقلام وظیفه با موفقیت تیک خوردند." });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در تکمیل وظیفه",
+        description: err?.message || "امکان تکمیل وظیفه وجود ندارد.",
+        variant: "destructive",
+      });
     },
   });
 
@@ -180,6 +228,13 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
       setReassignTaskId(null);
       toast({ title: "تخصیص بروز شد", description: "کارگر جدید برای وظیفه تعیین شد." });
     },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در تغییر تخصیص",
+        description: err?.message || "امکان تغییر کارگر وجود ندارد.",
+        variant: "destructive",
+      });
+    },
   });
 
   const priorityMutation = useMutation({
@@ -188,6 +243,13 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["work-tasks"] });
       toast({ title: "اولویت وظیفه تغییر کرد" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در تغییر اولویت",
+        description: err?.message || "امکان تغییر اولویت وجود ندارد.",
+        variant: "destructive",
+      });
     },
   });
 
@@ -200,23 +262,158 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
       setCancelReason("");
       toast({ title: "وظیفه لغو شد" });
     },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در لغو وظیفه",
+        description: err?.message || "امکان لغو وظیفه وجود ندارد.",
+        variant: "destructive",
+      });
+    },
   });
 
+  const updateMutation = useMutation({
+    mutationFn: (body: {
+      id: string;
+      dto: Parameters<typeof updateWorkTask>[1];
+    }) => updateWorkTask(body.id, body.dto),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["work-tasks"] });
+      queryClient.invalidateQueries({ queryKey: ["work-tasks-count"] });
+      queryClient.invalidateQueries({ queryKey: ["work-task-detail"] });
+      setEditTask(null);
+      toast({ title: "وظیفه با موفقیت ویرایش شد" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در ویرایش وظیفه",
+        description: err?.message || "امکان ویرایش وظیفه وجود ندارد.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteWorkTask(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["work-tasks"] });
+      queryClient.invalidateQueries({ queryKey: ["work-tasks-count"] });
+      toast({ title: "وظیفه حذف شد" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در حذف وظیفه",
+        description: err?.message || "امکان حذف وظیفه وجود ندارد.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const openEditModal = async (task: WorkTask) => {
+    setEditTask(task);
+    setEditNote(task.note || "");
+    setEditPriority((task.priority as "NORMAL" | "URGENT") || "NORMAL");
+    setEditWarehouseId(task.warehouseId);
+    setEditAssigneeId(task.assignedToId || task.assignees?.[0]?.id || "");
+    try {
+      const detail = await getWorkTask(task.id);
+      setEditLines(
+        (detail.items ?? []).map((it) => ({
+          productId: it.productId,
+          productName: it.product?.name || "کالا",
+          productSku: it.product?.sku ?? undefined,
+          locationId: it.locationId ?? undefined,
+          quantity: it.quantity,
+        })),
+      );
+    } catch {
+      setEditLines([]);
+    }
+  };
+
+  const TICK_ERROR_MESSAGES: Record<string, string> = {
+    MISSING_DESTINATION: "برای چیدن این قلم، تعیین قفسه یا بارکد مقصد الزامی است.",
+    DESTINATION_NOT_FOUND: "قفسه مقصد با این بارکد در انبار این وظیفه پیدا نشد.",
+    TRANSFER_FAILED: "انتقال موجودی به قفسه مقصد ناموفق بود (موجودی مبدأ کافی نیست یا قفسه نامعتبر است).",
+    TASK_CANCELLED: "این وظیفه لغو شده است.",
+    TASK_NOT_VISIBLE: "دسترسی به این وظیفه امکان‌پذیر نیست.",
+    ITEM_NOT_FOUND: "قلم مورد نظر در وظیفه یافت نشد.",
+  };
+
   const tickItemMutation = useMutation({
-    mutationFn: (body: { taskId: string; itemId: string }) =>
+    mutationFn: (body: { taskId: string; itemId: string; toLocationBarcode?: string }) =>
       syncWorkTaskMutations([
         {
           clientMutationId: `mgr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           taskId: body.taskId,
           itemId: body.itemId,
+          ...(body.toLocationBarcode?.trim()
+            ? { toLocationBarcode: body.toLocationBarcode.trim() }
+            : {}),
         },
       ]),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["work-tasks"] });
-      queryClient.invalidateQueries({ queryKey: ["work-task-detail"] });
-      toast({ title: "قلم تیک خورد" });
+    onSuccess: (res, vars) => {
+      const result = res?.results?.[0];
+      const status = result?.status;
+      if (status === "OK" || status === "ALREADY_DONE") {
+        queryClient.invalidateQueries({ queryKey: ["work-tasks"] });
+        queryClient.invalidateQueries({ queryKey: ["work-task-detail"] });
+        setItemDestBarcodes((prev) => {
+          const next = { ...prev };
+          delete next[vars.itemId];
+          return next;
+        });
+        toast({
+          title: status === "ALREADY_DONE" ? "این قلم قبلاً تیک خورده بود" : "قلم تیک خورد",
+        });
+        return;
+      }
+      toast({
+        title: "ثبت تیک انجام نشد",
+        description:
+          (status && TICK_ERROR_MESSAGES[status]) ||
+          result?.message ||
+          "سرور اجازه ثبت تیک را نداد.",
+        variant: "destructive",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در ثبت تیک",
+        description: err?.message || "ارتباط با سرور برقرار نشد.",
+        variant: "destructive",
+      });
     },
   });
+
+  const handleRequestComplete = (task: WorkTask) => {
+    const hasPending =
+      task.items && task.items.length > 0
+        ? task.items.some((i) => i.status === "PENDING")
+        : task.doneItems < task.totalItems;
+    if ((task.kind || "PICK") === "PUTAWAY" && hasPending) {
+      if (task.items && task.items.length > 0) {
+        const pending = task.items.filter((i) => i.status === "PENDING");
+        const destinations: Record<string, string> = {};
+        let allFilled = true;
+        for (const it of pending) {
+          const val = itemDestBarcodes[it.id]?.trim();
+          if (!val) {
+            allFilled = false;
+            break;
+          }
+          destinations[it.id] = val;
+        }
+        if (allFilled) {
+          completeMutation.mutate({ id: task.id, destinations });
+          return;
+        }
+      }
+      setCompletePutawayDest("");
+      setCompletePutawayTask(task);
+      return;
+    }
+    completeMutation.mutate({ id: task.id });
+  };
 
   // فیلتر کردن وظایف
   const filteredTasks = tasks.filter((t) => {
@@ -258,12 +455,12 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border/80 bg-card p-3 shadow-2xs">
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[300px]">
           <div className="relative min-w-[200px] flex-1 max-w-sm">
-            <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
+            <Search className="size-3.5 absolute start-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60 pointer-events-none" />
             <Input
               placeholder="جستجو در کد، یادداشت، کارگر یا شماره سند..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-8.5 pe-8 text-xs bg-background"
+              className="h-8.5 ps-8 text-xs bg-background"
             />
           </div>
 
@@ -315,6 +512,31 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
             </Badge>
           )}
 
+          <div className="flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("cards")}
+              className={cn(
+                "p-1.5 rounded-md transition-colors",
+                viewMode === "cards" ? "bg-card text-primary shadow-2xs" : "text-muted-foreground hover:text-foreground",
+              )}
+              title="نمای کارتی"
+            >
+              <LayoutGrid className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={cn(
+                "p-1.5 rounded-md transition-colors",
+                viewMode === "table" ? "bg-card text-primary shadow-2xs" : "text-muted-foreground hover:text-foreground",
+              )}
+              title="نمای جدولی"
+            >
+              <List className="size-3.5" />
+            </button>
+          </div>
+
           <Button
             variant="outline"
             size="sm"
@@ -335,14 +557,11 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
         </div>
       </div>
 
-      {/* ۲. شبکه کارت‌های وظیفه کارگاهی */}
+      {/* ۲. شبکه کارت‌ها یا جدول وظایف کارگاهی */}
       {filteredTasks.length === 0 ? (
         <Card className="flex flex-col items-center justify-center p-12 text-center border-dashed">
           <PackageCheck className="size-12 text-muted-foreground/40 mb-3" />
           <div className="text-sm font-bold text-foreground">هیچ وظیفه‌ای در این فیلتر یافت نشد</div>
-          <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-            تمام وظایف متناسب با فیلترهای انتخابی انجام شده یا هنوز کار جدیدی ثبت نشده است.
-          </p>
           <Button
             size="sm"
             onClick={() => setIsCreateOpen(true)}
@@ -351,6 +570,112 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
             <Plus className="size-3.5" />
             ثبت اولین وظیفه
           </Button>
+        </Card>
+      ) : viewMode === "table" ? (
+        <Card className="p-0 overflow-hidden border shadow-2xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead className="bg-muted/60 text-muted-foreground font-semibold border-b border-border">
+                <tr>
+                  <th className="py-2.5 px-3">نوع / اولویت</th>
+                  <th className="py-2.5 px-3">شرح و سند مرجع</th>
+                  <th className="py-2.5 px-3">کارگر</th>
+                  <th className="py-2.5 px-3 text-center">پیشرفت</th>
+                  <th className="py-2.5 px-3 text-center">وضعیت</th>
+                  <th className="py-2.5 px-3 text-center">عملیات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border font-medium">
+                {filteredTasks.map((task) => {
+                  const isUrgent = task.priority === "URGENT";
+                  const isPick = (task.kind || "PICK") === "PICK";
+                  const progressPct =
+                    task.totalItems > 0 ? Math.round((task.doneItems / task.totalItems) * 100) : 0;
+                  return (
+                    <tr key={task.id} className="hover:bg-primary/[0.03] transition-colors">
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="outline" className="text-[10px]">
+                            {isPick ? "PICK" : "PUTAWAY"}
+                          </Badge>
+                          {isUrgent && (
+                            <Badge variant="destructive" className="text-[10px]">فوری</Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-bold text-foreground">
+                          {task.invoice?.number
+                            ? `فاکتور #${toFa(task.invoice.number)}`
+                            : task.purchase?.number
+                              ? `خرید #${toFa(task.purchase.number)}`
+                              : task.note || "دستور کار انبار"}
+                        </div>
+                        {task.note && task.invoice?.number && (
+                          <span className="text-[11px] text-muted-foreground">{task.note}</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {task.assignedTo?.fullName ||
+                          task.assignees?.map((a) => a.fullName).join("، ") ||
+                          "استخر عمومی"}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono">
+                        {toFa(task.doneItems)}/{toFa(task.totalItems)} ({toFa(progressPct)}٪)
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <Badge variant="outline" className="text-[10px]">
+                          {task.status === "COMPLETED"
+                            ? "تکمیل"
+                            : task.status === "IN_PROGRESS"
+                              ? "در جریان"
+                              : task.status === "CANCELLED"
+                                ? "لغو"
+                                : "در انتظار"}
+                        </Badge>
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <div className="flex items-center justify-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px] px-2"
+                            onClick={() => setDetailTaskId(task.id)}
+                          >
+                            اقلام
+                          </Button>
+                          {task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px] px-2"
+                              onClick={() => openEditModal(task)}
+                            >
+                              <Pencil className="size-3" />
+                            </Button>
+                          )}
+                          {task.status !== "COMPLETED" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px] px-2 text-rose-600 border-rose-500/30 hover:bg-rose-500/10"
+                              onClick={() => {
+                                if (window.confirm("این وظیفه حذف شود؟")) {
+                                  deleteMutation.mutate(task.id);
+                                }
+                              }}
+                            >
+                              <Trash2 className="size-3" />
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
@@ -499,7 +824,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                     {task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
                       <Button
                         size="sm"
-                        onClick={() => completeMutation.mutate(task.id)}
+                        onClick={() => handleRequestComplete(task)}
                         disabled={completeMutation.isPending}
                         className="h-8 text-xs px-3 bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 font-bold shadow-2xs"
                         title="تکمیل تمام اقلام این وظیفه"
@@ -540,6 +865,15 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                           <Printer className="size-3.5 text-muted-foreground" />
                           چاپ دستور کار انبار
                         </DropdownMenuItem>
+                        {task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
+                          <DropdownMenuItem
+                            onClick={() => openEditModal(task)}
+                            className="gap-2 text-xs cursor-pointer"
+                          >
+                            <Pencil className="size-3.5 text-primary" />
+                            ویرایش وظیفه و اقلام
+                          </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem
                           onClick={() => {
                             setReassignTaskId(task.id);
@@ -567,12 +901,25 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                             <DropdownMenuSeparator />
                             <DropdownMenuItem
                               onClick={() => setCancelTaskId(task.id)}
-                              className="gap-2 text-xs text-rose-600 hover:text-rose-700 cursor-pointer"
+                              className="gap-2 text-xs text-amber-600 hover:text-amber-700 cursor-pointer"
                             >
                               <XCircle className="size-3.5" />
                               لغو وظیفه
                             </DropdownMenuItem>
                           </>
+                        )}
+                        {task.status !== "COMPLETED" && (
+                          <DropdownMenuItem
+                            onClick={() => {
+                              if (window.confirm("آیا از حذف کامل این وظیفه مطمئن هستید؟")) {
+                                deleteMutation.mutate(task.id);
+                              }
+                            }}
+                            className="gap-2 text-xs text-rose-600 hover:text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="size-3.5" />
+                            حذف وظیفه
+                          </DropdownMenuItem>
                         )}
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -586,7 +933,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۳. مودال تعریف وظیفه کاری جدید */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="w-[96vw] max-w-5xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+        <DialogContent className="w-[96vw] max-w-4xl p-6 space-y-4 border border-border shadow-2xl">
           <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
             <div>
               <DialogTitle className="flex items-center gap-2 text-base font-bold">
@@ -867,7 +1214,7 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۴. مودال جزئیات و چک‌لیست اقلام تسک */}
       <Dialog open={!!detailTaskId} onOpenChange={() => setDetailTaskId(null)}>
-        <DialogContent className="w-[96vw] max-w-5xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+        <DialogContent className="w-[96vw] max-w-4xl p-6 space-y-4 border border-border shadow-2xl">
           <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
             <div>
               <DialogTitle className="flex items-center gap-2 text-base font-bold">
@@ -908,10 +1255,24 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
                 <div className="text-left font-mono">
                   <Badge
-                    variant={taskDetail.status === "COMPLETED" ? "default" : "secondary"}
+                    variant={
+                      taskDetail.status === "COMPLETED"
+                        ? "default"
+                        : taskDetail.status === "IN_PROGRESS"
+                          ? "secondary"
+                          : taskDetail.status === "CANCELLED"
+                            ? "destructive"
+                            : "outline"
+                    }
                     className="text-xs"
                   >
-                    {taskDetail.status === "COMPLETED" ? "تکمیل شده" : "در حال انجام"}
+                    {taskDetail.status === "COMPLETED"
+                      ? "تکمیل شده"
+                      : taskDetail.status === "IN_PROGRESS"
+                        ? "در حال انجام"
+                        : taskDetail.status === "CANCELLED"
+                          ? "لغو شده"
+                          : "در انتظار"}
                   </Badge>
                   <div className="text-[11px] text-muted-foreground mt-1">
                     {toFa(taskDetail.doneItems)} / {toFa(taskDetail.totalItems)} قلم
@@ -925,7 +1286,9 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                   <thead className="bg-muted/70 text-muted-foreground font-semibold border-b">
                     <tr>
                       <th className="p-2.5">نام کالا و بارکد</th>
-                      <th className="p-2.5">آدرس قفسه</th>
+                      <th className="p-2.5">
+                        {taskDetail.kind === "PUTAWAY" ? "مبدأ / قفسه مقصد" : "آدرس قفسه"}
+                      </th>
                       <th className="p-2.5 text-center">تعداد</th>
                       <th className="p-2.5 text-center">وضعیت تیک</th>
                       <th className="p-2.5 text-center">عملیات</th>
@@ -934,6 +1297,17 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                   <tbody className="divide-y font-medium">
                     {taskDetail.items?.map((item) => {
                       const isDone = item.status === "DONE";
+                      const isPutaway = (taskDetail.kind || "PICK") === "PUTAWAY";
+                      const canTick =
+                        !isDone &&
+                        taskDetail.status !== "CANCELLED" &&
+                        taskDetail.status !== "COMPLETED";
+                      const warehouseLocs = locations.filter(
+                        (l) =>
+                          (!taskDetail.warehouseId || l.warehouseId === taskDetail.warehouseId) &&
+                          l.isActive !== false &&
+                          Boolean(l.barcode),
+                      );
                       return (
                         <tr
                           key={item.id}
@@ -953,6 +1327,39 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                               </div>
                             ) : (
                               <span className="text-muted-foreground text-[10px]">بدون قفسه مشخص</span>
+                            )}
+                            {isPutaway && canTick && (
+                              <div className="mt-1.5 flex flex-col gap-1">
+                                <select
+                                  value={itemDestBarcodes[item.id] ?? ""}
+                                  onChange={(e) =>
+                                    setItemDestBarcodes((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="h-7 w-full min-w-[150px] rounded border border-input bg-background px-1.5 text-[11px]"
+                                >
+                                  <option value="">انتخاب قفسه مقصد...</option>
+                                  {warehouseLocs.map((loc) => (
+                                    <option key={loc.id} value={loc.barcode!}>
+                                      {loc.path || loc.name} ({loc.code || loc.barcode})
+                                    </option>
+                                  ))}
+                                </select>
+                                <Input
+                                  value={itemDestBarcodes[item.id] ?? ""}
+                                  onChange={(e) =>
+                                    setItemDestBarcodes((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="یا بارکد قفسه مقصد..."
+                                  className="h-7 font-mono text-[11px]"
+                                  dir="ltr"
+                                />
+                              </div>
                             )}
                           </td>
                           <td className="p-2.5 text-center font-mono font-bold text-sm">
@@ -978,15 +1385,25 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
                             )}
                           </td>
                           <td className="p-2.5 text-center">
-                            {!isDone && (
+                            {canTick && (
                               <Button
                                 size="sm"
-                                onClick={() =>
+                                onClick={() => {
+                                  const destBarcode = itemDestBarcodes[item.id]?.trim();
+                                  if (isPutaway && !destBarcode) {
+                                    toast({
+                                      title: "قفسه مقصد مشخص نشده",
+                                      description: "برای چیدن کالا، ابتدا قفسه یا بارکد مقصد را انتخاب کنید.",
+                                      variant: "destructive",
+                                    });
+                                    return;
+                                  }
                                   tickItemMutation.mutate({
                                     taskId: taskDetail.id,
                                     itemId: item.id,
-                                  })
-                                }
+                                    toLocationBarcode: isPutaway ? destBarcode : undefined,
+                                  });
+                                }}
                                 disabled={tickItemMutation.isPending}
                                 className="h-6 text-[10px] px-2 bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
                               >
@@ -1014,13 +1431,11 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
               <ArrowRight className="size-4" />
               بازگشت
             </Button>
-            {taskDetail && taskDetail.status !== "COMPLETED" && (
+            {taskDetail && taskDetail.status !== "COMPLETED" && taskDetail.status !== "CANCELLED" && (
               <Button
                 size="sm"
-                onClick={() => {
-                  completeMutation.mutate(taskDetail.id);
-                  setDetailTaskId(null);
-                }}
+                onClick={() => handleRequestComplete(taskDetail)}
+                disabled={completeMutation.isPending}
                 className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-bold"
               >
                 <CheckCircle2 className="size-3.5" />
@@ -1166,12 +1581,12 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
 
       {/* ۷. پیش‌نمایش چاپ برگه کار و جمع‌آوری اقلام انبار */}
       <Dialog open={!!printTask} onOpenChange={() => setPrintTask(null)}>
-        <DialogContent className="w-[96vw] max-w-4xl max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
-          <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
+        <DialogContent className="w-[96vw] max-w-4xl max-h-[90dvh] flex flex-col p-0 overflow-hidden border border-border shadow-2xl">
+          <DialogHeader className="shrink-0 flex flex-row flex-wrap items-center justify-between gap-2 border-b px-6 py-4 pe-12">
             <div>
               <DialogTitle className="flex items-center gap-2 text-base font-bold">
                 <Printer className="size-5 text-primary" />
-                برگه کار انبارداری (Pick & Pack Sheet)
+                برگه کار انبارداری (Pick &amp; Pack Sheet)
               </DialogTitle>
               <DialogDescription className="text-xs pt-1">
                 نسخه آماده چاپ جهت تحویل فیزیکی به انباردار یا کارگر شیفت
@@ -1188,8 +1603,9 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
             </Button>
           </DialogHeader>
 
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
           {printTask && (
-            <div className="p-4 border rounded-xl bg-card flex flex-col gap-3 font-sans text-xs">
+            <div ref={printTaskRef} className="printable-doc p-4 border rounded-xl bg-card flex flex-col gap-3 font-sans text-xs">
               <div className="flex items-center justify-between border-b pb-2">
                 <span className="font-bold text-sm text-primary">کاردو ERP — دستور کار انبارداری</span>
                 <span className="font-mono text-muted-foreground">{toFa(new Date().toLocaleDateString("fa-IR"))}</span>
@@ -1226,8 +1642,9 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
               </div>
             </div>
           )}
+          </div>
 
-          <DialogFooter className="gap-2 border-t pt-4">
+          <DialogFooter className="shrink-0 flex-wrap gap-2 border-t px-6 py-4 bg-card">
             <Button
               variant="outline"
               size="sm"
@@ -1237,9 +1654,316 @@ export function WorkTasksPanel({ embedded = false }: { embedded?: boolean }) {
               <ArrowRight className="size-4" />
               بازگشت
             </Button>
-            <Button size="sm" onClick={() => window.print()} className="gap-1.5 text-xs font-bold">
+            {printTask && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  void exportStructuredExcel({
+                    filename: `برگه-کار-${printTask.id.slice(0, 8)}`,
+                    sheetName: "دستور کار انبار",
+                    title: "برگه کار انبارداری کاردو ERP",
+                    meta: [
+                      ["شناسه کار", printTask.id],
+                      ["نوع عملیات", printTask.kind === "PUTAWAY" ? "چیدن در قفسه (PUTAWAY)" : "برداشت از قفسه (PICK)"],
+                      ["کارگر مسئول", printTask.assignedTo?.fullName || "استخر عمومی"],
+                      ["اولویت", printTask.priority === "URGENT" ? "فوری" : "عادی"],
+                      ["تعداد کل اقلام", printTask.totalItems],
+                    ],
+                    columns: [
+                      { header: "فیلد", key: "field", width: 24 },
+                      { header: "مقدار", key: "value", width: 42 },
+                    ],
+                    rows: [
+                      { field: "یادداشت", value: printTask.note || "—" },
+                      { field: "تاریخ چاپ", value: new Date().toLocaleDateString("fa-IR") },
+                    ],
+                  })
+                }
+                className="gap-1.5 text-xs font-bold border-emerald-600/30 text-emerald-700 hover:bg-emerald-500/10"
+              >
+                <FileSpreadsheet className="size-3.5" />
+                خروجی اکسل
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              onClick={() =>
+                void printElementAsPdf(printTaskRef.current, {
+                  title: `برگه-کار-${printTask?.id.slice(0, 8) || "task"}`,
+                  pageSize: "A4",
+                })
+              }
+              className="gap-1.5 text-xs font-bold"
+            >
               <Printer className="size-3.5" />
-              ارسال به چاپگر
+              چاپ / PDF برگه کار
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* ۸. مودال انتخاب قفسه مقصد برای تکمیل وظیفه چیدن (PUTAWAY) */}
+      <Dialog
+        open={!!completePutawayTask}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCompletePutawayTask(null);
+            setCompletePutawayDest("");
+          }
+        }}
+      >
+        <DialogContent className="w-[92vw] max-w-lg p-6 space-y-4 border border-border shadow-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <MapPin className="size-5 text-primary" />
+              تعیین قفسه مقصد برای تکمیل چیدمان (PUTAWAY)
+            </DialogTitle>
+            <DialogDescription className="text-xs pt-1">
+              اقلام باقی‌مانده این وظیفه از انبار موقت به قفسه مقصد انتخاب‌شده منتقل می‌شوند.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-3 text-xs">
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">
+                انتخاب قفسه مقصد:
+              </label>
+              <select
+                value={completePutawayDest}
+                onChange={(e) => setCompletePutawayDest(e.target.value)}
+                className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                <option value="">انتخاب قفسه...</option>
+                {locations
+                  .filter(
+                    (l) =>
+                      (!completePutawayTask?.warehouseId ||
+                        l.warehouseId === completePutawayTask.warehouseId) &&
+                      l.isActive !== false &&
+                      Boolean(l.barcode),
+                  )
+                  .map((loc) => (
+                    <option key={loc.id} value={loc.barcode!}>
+                      {loc.path || loc.name} ({loc.code || loc.barcode})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">
+                یا وارد کردن / اسکن بارکد قفسه مقصد:
+              </label>
+              <Input
+                value={completePutawayDest}
+                onChange={(e) => setCompletePutawayDest(e.target.value)}
+                placeholder="بارکد یا شناسه قفسه مقصد..."
+                className="mt-1.5 h-9 font-mono text-xs"
+                dir="ltr"
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setCompletePutawayTask(null);
+                setCompletePutawayDest("");
+              }}
+            >
+              انصراف
+            </Button>
+            <Button
+              size="sm"
+              disabled={!completePutawayDest.trim() || completeMutation.isPending}
+              onClick={() => {
+                if (completePutawayTask && completePutawayDest.trim()) {
+                  completeMutation.mutate({
+                    id: completePutawayTask.id,
+                    toLocationBarcode: completePutawayDest.trim(),
+                  });
+                }
+              }}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-bold"
+            >
+              <CheckCircle2 className="size-3.5" />
+              {completeMutation.isPending ? "در حال انتقال و تکمیل..." : "انتقال و تکمیل وظیفه"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ۹. مودال ویرایش وظیفه کاری */}
+      <Dialog open={!!editTask} onOpenChange={(o) => !o && setEditTask(null)}>
+        <DialogContent className="w-[96vw] max-w-4xl p-6 space-y-4 border border-border shadow-2xl">
+          <DialogHeader className="border-b pb-3">
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <Pencil className="size-4 text-primary" />
+              ویرایش وظیفه کاری
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              تغییر اولویت، انبار، کارگر مسئول، یادداشت و اقلام وظیفه
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">اولویت</label>
+              <select
+                value={editPriority}
+                onChange={(e) => setEditPriority(e.target.value as "NORMAL" | "URGENT")}
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                <option value="NORMAL">عادی (NORMAL)</option>
+                <option value="URGENT">فوری (URGENT)</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">انبار</label>
+              <select
+                value={editWarehouseId}
+                onChange={(e) => setEditWarehouseId(e.target.value)}
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                {warehouses.map((wh) => (
+                  <option key={wh.id} value={wh.id}>
+                    {wh.name} ({wh.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">کارگر مسئول</label>
+              <select
+                value={editAssigneeId}
+                onChange={(e) => setEditAssigneeId(e.target.value)}
+                className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+              >
+                <option value="">استخر عمومی</option>
+                {workers.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.fullName} ({w.username})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="text-xs">
+            <label className="text-[11px] font-semibold text-muted-foreground">یادداشت دستور کار</label>
+            <Textarea
+              rows={2}
+              value={editNote}
+              onChange={(e) => setEditNote(e.target.value)}
+              className="mt-1 text-xs resize-none"
+            />
+          </div>
+
+          {editTask?.status === "PENDING" && (
+            <div className="space-y-2 border-t pt-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold">اقلام وظیفه ({toFa(editLines.length)} قلم)</span>
+              </div>
+              <ProductSearchSelect
+                onChange={(p) => {
+                  if (p) {
+                    setEditLines((prev) => [
+                      ...prev,
+                      {
+                        productId: p.id,
+                        productName: p.name,
+                        productSku: p.sku || undefined,
+                        quantity: 1,
+                      },
+                    ]);
+                  }
+                }}
+                placeholder="افزودن کالا به وظیفه..."
+              />
+              {editLines.length > 0 && (
+                <div className="max-h-44 overflow-y-auto rounded-lg border">
+                  <table className="w-full text-right text-xs">
+                    <thead className="bg-muted/60 border-b">
+                      <tr>
+                        <th className="p-2">کالا</th>
+                        <th className="p-2 text-center w-24">تعداد</th>
+                        <th className="p-2 text-center w-12">حذف</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {editLines.map((line, idx) => (
+                        <tr key={`${line.productId}-${idx}`}>
+                          <td className="p-2 font-bold">{line.productName}</td>
+                          <td className="p-2 text-center">
+                            <Input
+                              type="number"
+                              min={1}
+                              value={line.quantity}
+                              onChange={(e) => {
+                                const q = Math.max(1, Number(e.target.value) || 1);
+                                setEditLines((prev) =>
+                                  prev.map((l, i) => (i === idx ? { ...l, quantity: q } : l)),
+                                );
+                              }}
+                              className="h-7 w-20 mx-auto text-center font-mono text-xs"
+                            />
+                          </td>
+                          <td className="p-2 text-center">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() =>
+                                setEditLines((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="size-6 text-rose-600"
+                            >
+                              <Trash2 className="size-3" />
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 border-t pt-3">
+            <Button variant="outline" size="sm" onClick={() => setEditTask(null)}>
+              انصراف
+            </Button>
+            <Button
+              size="sm"
+              disabled={updateMutation.isPending || (editTask?.status === "PENDING" && editLines.length === 0)}
+              onClick={() => {
+                if (!editTask) return;
+                updateMutation.mutate({
+                  id: editTask.id,
+                  dto: {
+                    note: editNote,
+                    priority: editPriority,
+                    warehouseId: editWarehouseId,
+                    assignedToIds: editAssigneeId ? [editAssigneeId] : [],
+                    ...(editTask.status === "PENDING"
+                      ? {
+                          items: editLines.map((l) => ({
+                            productId: l.productId,
+                            locationId: l.locationId ?? null,
+                            quantity: l.quantity,
+                          })),
+                        }
+                      : {}),
+                  },
+                });
+              }}
+              className="gap-1.5 text-xs font-bold"
+            >
+              <CheckCircle2 className="size-3.5" />
+              {updateMutation.isPending ? "در حال ذخیره..." : "ذخیره تغییرات"}
             </Button>
           </DialogFooter>
         </DialogContent>

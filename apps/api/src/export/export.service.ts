@@ -1,6 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import * as XLSX from 'xlsx';
 import { PrismaService } from '../prisma/prisma.service';
+
+export const KARDEX_EXPORT_LIMIT = 50_000;
 
 /** خروجی اکسل گزارش‌ها — نگهداری، موجودی، کاردکس */
 @Injectable()
@@ -10,7 +12,9 @@ export class ExportService {
   private toXlsx(rows: Array<Record<string, unknown>>, sheetName: string): Buffer {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    const safeSheet =
+      sheetName.replace(/[:\\/?*\[\]]/g, '_').trim().slice(0, 31) || 'Sheet1';
+    XLSX.utils.book_append_sheet(wb, ws, safeSheet);
     return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
   }
 
@@ -51,7 +55,7 @@ export class ExportService {
     const stockMap = new Map(groups.map((g) => [g.productId, g._sum.quantity ?? 0]));
 
     const products = await this.prisma.product.findMany({
-      where: { isActive: true, id: { in: [...stockMap.keys()] } },
+      where: { isActive: true, deletedAt: null },
       select: {
         id: true,
         name: true,
@@ -79,8 +83,13 @@ export class ExportService {
     return this.toXlsx(rows, 'موجودی انبار');
   }
 
-  /** کاردکس یک کالا — همه‌ی لاگ‌های انبار */
-  async kardexXlsx(productId: string): Promise<Buffer> {
+  /** کاردکس یک کالا — تا ۵۰٬۰۰۰ گردش اخیر به‌همراه هشدار در صورت برش */
+  async kardexXlsxWithMeta(
+    productId: string,
+  ): Promise<{ buffer: Buffer; truncated: boolean; limit: number }> {
+    if (!productId?.trim()) {
+      throw new BadRequestException('شناسه کالا الزامی است.');
+    }
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
       select: { name: true, sku: true },
@@ -89,14 +98,17 @@ export class ExportService {
     const logs = await this.prisma.inventoryLog.findMany({
       where: { productId },
       orderBy: { createdAt: 'desc' },
-      take: 5000,
+      take: KARDEX_EXPORT_LIMIT + 1,
       include: {
         location: { select: { name: true } },
         user: { select: { fullName: true } },
       },
     });
 
-    const rows = logs.map((log) => ({
+    const truncated = logs.length > KARDEX_EXPORT_LIMIT;
+    const slice = truncated ? logs.slice(0, KARDEX_EXPORT_LIMIT) : logs;
+
+    const rows: Array<Record<string, unknown>> = slice.map((log) => ({
       'تاریخ': log.createdAt.toISOString().slice(0, 16).replace('T', ' '),
       'عملیات': log.action,
       'قفسه': log.location?.name ?? '',
@@ -105,6 +117,28 @@ export class ExportService {
       'توضیح': log.note ?? '',
     }));
 
-    return this.toXlsx(rows, `کاردکس ${product?.name ?? productId}`);
+    if (truncated) {
+      rows.unshift({
+        'تاریخ': '⚠️ هشدار',
+        'عملیات': 'TRUNCATED',
+        'قفسه': '',
+        'تعداد': KARDEX_EXPORT_LIMIT,
+        'کاربر': '',
+        'توضیح':
+          'تعداد گردش‌های این کالا بیش از ۵۰٬۰۰۰ ردیف است؛ فقط ۵۰٬۰۰۰ گردش اخیر در این فایل درج شده است.',
+      });
+    }
+
+    return {
+      buffer: this.toXlsx(rows, `کاردکس ${product?.name ?? productId}`),
+      truncated,
+      limit: KARDEX_EXPORT_LIMIT,
+    };
+  }
+
+  /** کاردکس یک کالا — همه‌ی لاگ‌های انبار */
+  async kardexXlsx(productId: string): Promise<Buffer> {
+    const { buffer } = await this.kardexXlsxWithMeta(productId);
+    return buffer;
   }
 }

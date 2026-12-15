@@ -1,23 +1,16 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Loader2 } from "lucide-react";
+import { ArrowRight, Layers, Loader2, ShieldCheck } from "lucide-react";
 import { login } from "@/lib/api";
 import { useSiteAuthStore } from "@/lib/auth-store";
 import { ApiException } from "@/lib/api-error-messages";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 const schema = z.object({
@@ -43,7 +36,6 @@ export default function SiteAdminLoginPage() {
     defaultValues: { username: "", password: "" },
   });
 
-  // هیدریشنِ استورِ persist — تأخیرِ صفر (setStateِ همزمان در effect ممنوع است).
   React.useEffect(() => {
     const t = setTimeout(() => setHydrated(true), 0);
     return () => clearTimeout(t);
@@ -71,94 +63,91 @@ export default function SiteAdminLoginPage() {
   if (!hydrated) return null;
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-primary/5 via-background to-accent/5 p-4">
-      <div className="w-full max-w-sm">
-        <div className="mb-6 flex flex-col items-center gap-3 text-center">
-          <img
-            src="/logo.png"
-            alt="فروشگاه اینترنتی"
-            className="h-14 w-14 rounded-2xl shadow-lg shadow-primary/20"
-          />
-          <div>
-            <h1 className="text-xl font-bold">پنل مدیریت فروشگاه اینترنتی</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              ورود برای مدیر سایت
-            </p>
-          </div>
+    <div className="pc-hero-stage flex min-h-screen items-center justify-center p-4">
+      <div className="w-full max-w-md space-y-5">
+        <div className="flex flex-col items-center gap-2.5 text-center text-white">
+          <span className="flex size-13 items-center justify-center rounded-2xl border border-white/15 bg-[#071F24]/80 text-[#EBAA84]">
+            <Layers className="size-6" aria-hidden />
+          </span>
+          <h1 className="text-2xl font-black text-white">
+            ورود به پنل مدیریت سایت
+          </h1>
+          <p className="text-xs text-[#CBE2E3]">
+            مدیریت محتوا و مقالات، سفارش‌های آنلاین، بنرها و تنظیمات فروشگاه
+          </p>
         </div>
 
-        <Card className="shadow-sm">
-          <CardHeader>
-            <CardTitle className="text-lg">ورود به حساب</CardTitle>
-            <CardDescription>
-              نام کاربری و رمز عبور مدیر سایت را وارد کنید
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
-              {error ? (
-                <Alert variant="destructive">
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
-              ) : null}
+        <div className="kardo-card border-[#D88C63]/50 p-6 shadow-2xl sm:p-7">
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            {error && (
+              <Alert variant="destructive">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
 
-              <div className="flex flex-col gap-2">
-                <label htmlFor="username" className="text-sm font-medium">
-                  نام کاربری
-                </label>
-                <Input
-                  id="username"
-                  autoComplete="username"
-                  placeholder="نام کاربری"
-                  {...register("username")}
-                />
-                {errors.username ? (
-                  <p className="text-xs text-destructive">
-                    {errors.username.message}
-                  </p>
-                ) : null}
-              </div>
+            <div className="space-y-1.5">
+              <label htmlFor="username" className="text-xs font-extrabold text-[#0C333A]">
+                نام کاربری مدیر سایت
+              </label>
+              <Input
+                id="username"
+                autoComplete="username"
+                placeholder="admin"
+                className="rounded-xl"
+                {...register("username")}
+              />
+              {errors.username && (
+                <p className="text-xs text-destructive">{errors.username.message}</p>
+              )}
+            </div>
 
-              <div className="flex flex-col gap-2">
-                <label htmlFor="password" className="text-sm font-medium">
-                  رمز عبور
-                </label>
-                <Input
-                  id="password"
-                  type="password"
-                  autoComplete="current-password"
-                  placeholder="••••••••"
-                  {...register("password")}
-                />
-                {errors.password ? (
-                  <p className="text-xs text-destructive">
-                    {errors.password.message}
-                  </p>
-                ) : null}
-              </div>
+            <div className="space-y-1.5">
+              <label htmlFor="password" className="text-xs font-extrabold text-[#0C333A]">
+                رمز عبور
+              </label>
+              <Input
+                id="password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="••••••••"
+                className="rounded-xl"
+                {...register("password")}
+              />
+              {errors.password && (
+                <p className="text-xs text-destructive">{errors.password.message}</p>
+              )}
+            </div>
 
-              <Button
-                type="submit"
-                disabled={isSubmitting}
-                className="mt-2 w-full"
-              >
-                {isSubmitting ? (
-                  <>
-                    <Loader2 className="ms-2 h-4 w-4 animate-spin" />
-                    در حال ورود...
-                  </>
-                ) : (
-                  "ورود"
-                )}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="pc-btn pc-btn-copper mt-2 w-full py-3"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden />
+                  در حال ورود به پنل…
+                </>
+              ) : (
+                "ورود به پنل مدیریت سایت"
+              )}
+            </button>
+          </form>
 
-        <p className="mt-4 text-center text-xs text-muted-foreground">
-          این پنل فقط برای مدیریت محتوای فروشگاه اینترنتی است و به سیستم فروش
-          مغازه دسترسی ندارد.
-        </p>
+          <div className="mt-5 flex items-center justify-between border-t pt-3.5 text-xs text-muted-foreground">
+            <Link
+              href="/shop"
+              className="inline-flex items-center gap-1 font-bold text-[#0C333A] hover:text-[#B8643B]"
+            >
+              <ArrowRight className="size-3.5" aria-hidden />
+              بازگشت به فروشگاه
+            </Link>
+            <span className="inline-flex items-center gap-1">
+              <ShieldCheck className="size-3.5 text-[#1D7A5F]" aria-hidden />
+              دسترسی مدیر سایت
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   );

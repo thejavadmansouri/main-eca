@@ -19,6 +19,9 @@ import {
 } from "lucide-react";
 
 import { getOffcuts, createOffcut, getComprehensiveProductionMatrix } from "@/lib/api";
+import { buildOffcutLabelData } from "@/lib/piece-label";
+import { OffcutLabel50 } from "@/components/wood/labels/OffcutLabel50";
+import { print50x50LabelsElement } from "@/components/wood/labels/print-50x50";
 import { money, toFa } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -52,6 +55,7 @@ export function OffcutsTab() {
   const [isAddOpen, setIsAddOpen] = React.useState(false);
   const [consumeTarget, setConsumeTarget] = React.useState<WoodOffcutRow | null>(null);
   const [printLabelTarget, setPrintLabelTarget] = React.useState<WoodOffcutRow | null>(null);
+  const offcutLabelRef = React.useRef<HTMLDivElement>(null);
 
   // Form State
   const [materialType, setMaterialType] = React.useState("ام‌دی‌اف سفید صابونی ۱۶ میل");
@@ -492,26 +496,11 @@ export function OffcutsTab() {
           </DialogHeader>
 
           {printLabelTarget && (
-            <div className="p-4 border-2 border-dashed border-amber-500 rounded-xl bg-amber-500/10 flex flex-col gap-3 font-mono text-xs my-2">
-              <div className="flex justify-between border-b border-amber-500/30 pb-2 font-sans font-bold text-amber-800 dark:text-amber-300">
-                <span>کاردو — پرتی مفید چوب</span>
-                <span>{toFa(new Date().toLocaleDateString("fa-IR"))}</span>
-              </div>
-              <div className="text-center py-2">
-                <div className="text-xl font-black tracking-widest text-foreground font-mono">
-                  {printLabelTarget.barcode}
+            <div className="flex justify-center my-3">
+              <div ref={offcutLabelRef} className="printable-doc piece-label-50-sheet">
+                <div className="piece-label-50-page shadow-md">
+                  <OffcutLabel50 data={buildOffcutLabelData(printLabelTarget)} />
                 </div>
-                <div className="text-xs text-muted-foreground font-sans mt-1">
-                  {printLabelTarget.materialType}
-                </div>
-              </div>
-              <div className="bg-background/80 p-2.5 rounded-lg border border-amber-500/20 flex justify-between font-sans">
-                <span>ابعاد قطعه:</span>
-                <strong className="font-mono text-sm">{printLabelTarget.lengthMm} × {printLabelTarget.widthMm} mm</strong>
-              </div>
-              <div className="bg-background/80 p-2.5 rounded-lg border border-amber-500/20 flex justify-between font-sans">
-                <span>محل قفسه:</span>
-                <strong className="text-sm">{printLabelTarget.shelfLocation || "انبار پرتی"}</strong>
               </div>
             </div>
           )}
@@ -521,7 +510,17 @@ export function OffcutsTab() {
               <ArrowRight className="size-4" />
               بازگشت
             </Button>
-            <Button size="sm" onClick={() => window.print()} className="gap-1.5 text-xs font-bold">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() =>
+                void print50x50LabelsElement(
+                  offcutLabelRef.current,
+                  `لیبل-پرتی-${printLabelTarget?.barcode || "offcut"}`,
+                )
+              }
+              className="gap-1.5 text-xs font-bold"
+            >
               <Printer className="size-3.5" />
               چاپ لیبل حرارتی
             </Button>

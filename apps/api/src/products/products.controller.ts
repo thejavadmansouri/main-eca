@@ -88,6 +88,7 @@ export class ProductsController {
     @Query('limit') limit?: string,
     @Query('search') search?: string,
     @Query('brandId') brandId?: string,
+    @Query('categoryId') categoryId?: string,
   ) {
     const pageNum = Math.max(1, parseInt(page ?? '1', 10) || 1);
     const limitNum = Math.min(
@@ -99,6 +100,7 @@ export class ProductsController {
       limitNum,
       search?.trim() || undefined,
       brandId?.trim() || undefined,
+      categoryId?.trim() || undefined,
     );
   }
 

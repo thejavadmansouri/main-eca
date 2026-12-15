@@ -1,4 +1,5 @@
 import {
+  jalaliMonthOf,
   jalaliYearOf,
   nextTicketNumber,
   parseTicketSequence,
@@ -13,6 +14,12 @@ describe('ticket-number', () => {
   it('سال شمسی را در بازهٔ معقول برمی‌گرداند', () => {
     const year = jalaliYearOf(new Date('2026-12-02T10:00:00+03:30'));
     expect(year).toBe(1405);
+  });
+
+  it('ماه شمسی را به‌صورت عددی از ۱ تا ۱۲ برمی‌گرداند', () => {
+    expect(jalaliMonthOf(new Date('2026-03-21T12:00:00+03:30'))).toBe(1);
+    expect(jalaliMonthOf(new Date('2026-12-02T10:00:00+03:30'))).toBe(9);
+    expect(jalaliMonthOf(new Date('2027-03-10T12:00:00+03:30'))).toBe(12);
   });
 
   it('عدد ترتیبی را از قالب استاندارد می‌خواند', () => {

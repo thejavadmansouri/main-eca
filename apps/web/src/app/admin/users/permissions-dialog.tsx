@@ -37,6 +37,7 @@ import { useToast } from "@/hooks/use-toast";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
   Dialog,
@@ -157,7 +158,7 @@ export function UserPermissionsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col p-6 font-sans">
+      <DialogContent className="sm:max-w-3xl flex flex-col p-6 font-sans">
         <DialogHeader className="border-b pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -191,17 +192,17 @@ export function UserPermissionsDialog({
         <div className="space-y-2.5 pt-2">
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="absolute right-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+              <Search className="absolute start-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground pointer-events-none" />
               <Input
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 placeholder="جستجو در نام یا شرح مجوزها..."
-                className="h-8.5 pr-8.5 text-xs rounded-xl bg-muted/30 border-border/80"
+                className="h-8.5 ps-9 pe-7 text-xs rounded-xl bg-muted/30 border-border/80"
               />
               {searchFilter && (
                 <button
                   onClick={() => setSearchFilter("")}
-                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  className="absolute end-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                 >
                   <X className="size-3" />
                 </button>
@@ -313,11 +314,10 @@ export function UserPermissionsDialog({
                             : "bg-background border-border/60 hover:bg-muted/40"
                         )}
                       >
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={isChecked}
-                          onChange={() => togglePerm(perm.key)}
-                          className="mt-0.5 size-4 rounded text-primary focus:ring-primary shrink-0"
+                          onCheckedChange={() => togglePerm(perm.key)}
+                          className="mt-0.5 shrink-0"
                         />
                         <div className="space-y-0.5 min-w-0">
                           <span

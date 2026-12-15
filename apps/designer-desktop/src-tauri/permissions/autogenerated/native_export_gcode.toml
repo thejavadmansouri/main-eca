@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-export-gcode"
+description = "Enables the native_export_gcode command without any pre-configured scope."
+commands.allow = ["native_export_gcode"]
+
+[[permission]]
+identifier = "deny-native-export-gcode"
+description = "Denies the native_export_gcode command without any pre-configured scope."
+commands.deny = ["native_export_gcode"]

@@ -19,7 +19,9 @@ export class ImportsController {
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Post('upload')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }),
+  )
   async uploadFile(@UploadedFile() file: Express.Multer.File) {
     return this.importsService.parseAndPreview(file);
   }

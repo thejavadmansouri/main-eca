@@ -99,7 +99,18 @@ export class MaintenanceReminderService {
       const title = `سرویس سررسید: ${plan.title} — ${plan.machine.name}`;
       if (await this.alreadyNotifiedToday(title)) continue;
 
-      const message = `«${plan.title}» روی دستگاه ${plan.machine.name} (${plan.machine.code}) سررسید شده است. لطفاً از پروندهٔ دستگاه اجرا کنید.`;
+      const partsArr = Array.isArray(plan.partsToReplace)
+        ? (plan.partsToReplace as Array<{ name?: string; quantity?: number }>)
+        : [];
+      const details: string[] = [];
+      if (plan.oilSpec) details.push(`روغن: ${plan.oilSpec}`);
+      if (partsArr.length) {
+        details.push(
+          `قطعات: ${partsArr.map((p) => `${p.name ?? 'قطعه'}×${p.quantity ?? 1}`).join('، ')}`,
+        );
+      }
+      const detailSuffix = details.length ? ` (${details.join(' | ')})` : '';
+      const message = `«${plan.title}» روی دستگاه ${plan.machine.name} (${plan.machine.code}) سررسید شده است${detailSuffix}. لطفاً از پروندهٔ دستگاه اجرا کنید.`;
 
       const recipients = new Set<string>(managers.map((u) => u.id));
       if (plan.responsible?.user?.id) recipients.add(plan.responsible.user.id);

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -13,15 +14,25 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Calendar, BarChart3 } from "lucide-react";
+import { Calendar, BarChart3, ExternalLink, Filter, X } from "lucide-react";
 
 import { WorkshopReport } from "./_components/workshop-report";
+import { UnifiedOperationsReport } from "./unified-operations-report";
+import { getUnifiedOperationalReport } from "@/lib/api";
 import { PageHeader } from "@/components/page-header";
 import { LoadingState, ErrorState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  JalaliDateRangePicker,
+  computeJalaliPresetRange,
+  type JalaliDateRange,
+} from "@/components/jalali-date-range-picker";
+import { toIsoLocalDate } from "@/lib/jalali";
 import {
   Table,
   TableBody,
@@ -39,9 +50,18 @@ import {
 } from "@/components/ui/select";
 
 import {
-  bounceCheque,
-  cashCheque,
-  depositCheque,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+
+import {
+  bounceSayadCheque,
+  clearSayadCheque,
+  depositSayadCheque,
   getChequesReport,
   getDebtors,
   getLowStock,
@@ -51,8 +71,9 @@ import {
   getProductPerformance,
   getSalesByCategory,
   getSellerPerformance,
+  getTreasuryAccounts,
 } from "@/lib/api";
-import { faDate, money, qty, toFa } from "@/lib/format";
+import { faDate, faToEn, money, qty, toFa } from "@/lib/format";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 
@@ -61,15 +82,12 @@ import {
   ExportButton,
   NoData,
   Pagination,
-  PRESETS,
-  presetDates,
   StickyTotal,
   DrillCard,
   SummaryCard,
   faDayLabel,
   sum,
   t,
-  type PresetRange,
 } from "./_components/shared";
 
 /**
@@ -114,32 +132,93 @@ function ScrollTable({
   );
 }
 
+function parseOptionalInputNum(raw: string): number | undefined {
+  const cleaned = faToEn(raw).trim();
+  if (!cleaned) return undefined;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function isoRangeFromJalali(range: JalaliDateRange): { startDate: string; endDate: string } {
+  const todayIso = toIsoLocalDate(new Date());
+  const fromStr = range.from || todayIso;
+  const toStr = range.to || fromStr;
+  const [fy, fm, fd] = fromStr.split("-").map(Number);
+  const [ty, tm, td] = toStr.split("-").map(Number);
+  const start = new Date(fy, (fm || 1) - 1, fd || 1, 0, 0, 0, 0);
+  const end = new Date(ty, (tm || 1) - 1, td || 1, 23, 59, 59, 999);
+  return { startDate: start.toISOString(), endDate: end.toISOString() };
+}
+
 export default function ReportsPage() {
   const [tab, setTab] = React.useState("overview");
-  const [preset, setPreset] = React.useState<PresetRange>("today");
+  const [dateRange, setDateRange] = React.useState<JalaliDateRange>(() =>
+    computeJalaliPresetRange("today"),
+  );
   const [page, setPage] = React.useState(1);
   const [chequeStatus, setChequeStatus] = React.useState("UPCOMING");
   const [perfType, setPerfType] = React.useState("TOP_SELLING");
 
+  // فیلترهای عددی/آستانه‌ای گزارش‌ها
+  const [minProfitInput, setMinProfitInput] = React.useState("");
+  const [maxProfitInput, setMaxProfitInput] = React.useState("");
+  const [minMarginInput, setMinMarginInput] = React.useState("");
+  const [maxMarginInput, setMaxMarginInput] = React.useState("");
+  const [minDebtInput, setMinDebtInput] = React.useState("");
+  const [overdueOnly, setOverdueOnly] = React.useState(false);
+  const [minShortageInput, setMinShortageInput] = React.useState("");
+  const [minRatioInput, setMinRatioInput] = React.useState("");
+  const [maxRatioInput, setMaxRatioInput] = React.useState("");
+
+  const profitFilters = React.useMemo(
+    () => ({
+      minProfit: parseOptionalInputNum(minProfitInput),
+      maxProfit: parseOptionalInputNum(maxProfitInput),
+      minMargin: parseOptionalInputNum(minMarginInput),
+      maxMargin: parseOptionalInputNum(maxMarginInput),
+    }),
+    [minProfitInput, maxProfitInput, minMarginInput, maxMarginInput],
+  );
+  const debtorFilters = React.useMemo(
+    () => ({
+      minDebt: parseOptionalInputNum(minDebtInput),
+      overdueOnly: overdueOnly || undefined,
+    }),
+    [minDebtInput, overdueOnly],
+  );
+  const lowStockFilters = React.useMemo(
+    () => ({
+      minShortage: parseOptionalInputNum(minShortageInput),
+    }),
+    [minShortageInput],
+  );
+  const suspiciousFilters = React.useMemo(
+    () => ({
+      minRatio: parseOptionalInputNum(minRatioInput),
+      maxRatio: parseOptionalInputNum(maxRatioInput),
+    }),
+    [minRatioInput, maxRatioInput],
+  );
+
   // فیلترها عوض شد → صفحه به ۱ برمی‌گردد؛ با reset-in-render، نه effect.
-  const [filters, setFilters] = React.useState({
+  const filterKey = JSON.stringify({
     tab,
-    preset,
+    dateRange,
     chequeStatus,
     perfType,
+    profitFilters,
+    debtorFilters,
+    lowStockFilters,
+    suspiciousFilters,
   });
-  if (
-    filters.tab !== tab ||
-    filters.preset !== preset ||
-    filters.chequeStatus !== chequeStatus ||
-    filters.perfType !== perfType
-  ) {
-    setFilters({ tab, preset, chequeStatus, perfType });
+  const [prevFilterKey, setPrevFilterKey] = React.useState(filterKey);
+  if (prevFilterKey !== filterKey) {
+    setPrevFilterKey(filterKey);
     setPage(1);
   }
 
-  const dates = React.useMemo(() => presetDates(preset), [preset]);
-  const widen = () => setPreset("this_month");
+  const dates = React.useMemo(() => isoRangeFromJalali(dateRange), [dateRange]);
+  const widen = () => setDateRange(computeJalaliPresetRange("this_month"));
   const limit = 15;
 
   const sales = useQuery({
@@ -148,13 +227,13 @@ export default function ReportsPage() {
     enabled: tab === "sales" || tab === "overview",
   });
   const profit = useQuery({
-    queryKey: ["rep", "profit", dates, page],
-    queryFn: () => getPeriodicProfit({ ...dates, page, limit }),
+    queryKey: ["rep", "profit", dates, profitFilters, page],
+    queryFn: () => getPeriodicProfit({ ...dates, ...profitFilters, page, limit }),
     enabled: tab === "profit" || tab === "overview",
   });
   const debtors = useQuery({
-    queryKey: ["rep", "debtors", page],
-    queryFn: () => getDebtors({ page, limit }),
+    queryKey: ["rep", "debtors", debtorFilters, page],
+    queryFn: () => getDebtors({ ...debtorFilters, page, limit }),
     enabled: tab === "debtors" || tab === "overview",
   });
   const cheques = useQuery({
@@ -173,11 +252,33 @@ export default function ReportsPage() {
   const qc = useQueryClient();
   const canManage = useAuthStore((st) => st.hasRole("ADMIN", "MANAGER"));
 
+  const treasuryAccounts = useQuery({
+    queryKey: ["treasury-accounts"],
+    queryFn: getTreasuryAccounts,
+    enabled: tab === "cheques" && canManage,
+  });
+
+  const [chequeAccountModal, setChequeAccountModal] = React.useState<{
+    mode: "deposit" | "clear";
+    cheque: {
+      id: string;
+      number: string;
+      amount: number;
+      status: string;
+      source?: string;
+      chequeType?: string;
+    };
+    targetAccountId: string;
+  } | null>(null);
+
   const afterChequeAction = (msg: string) => {
     toast.success(msg);
     qc.invalidateQueries({ queryKey: ["rep"] });
     qc.invalidateQueries({ queryKey: ["customer"] });
     qc.invalidateQueries({ queryKey: ["statement"] });
+    qc.invalidateQueries({ queryKey: ["sayad-cheques"] });
+    qc.invalidateQueries({ queryKey: ["cheque-analytics"] });
+    qc.invalidateQueries({ queryKey: ["treasury-accounts"] });
   };
 
   const onError = (e: unknown) =>
@@ -186,20 +287,28 @@ export default function ReportsPage() {
     );
 
   const deposit = useMutation({
-    mutationFn: (id: string) => depositCheque(id),
-    onSuccess: () => afterChequeAction("چک به بانک سپرده شد"),
+    mutationFn: (v: { id: string; targetAccountId: string }) =>
+      depositSayadCheque(v.id, { targetAccountId: v.targetAccountId }),
+    onSuccess: () => {
+      setChequeAccountModal(null);
+      afterChequeAction("چک به بانک سپرده شد");
+    },
     onError,
   });
 
   const cash = useMutation({
-    mutationFn: (id: string) => cashCheque(id),
-    onSuccess: () => afterChequeAction("چک وصول شد"),
+    mutationFn: (v: { id: string; targetAccountId?: string }) =>
+      clearSayadCheque(v.id, { targetAccountId: v.targetAccountId }),
+    onSuccess: () => {
+      setChequeAccountModal(null);
+      afterChequeAction("چک وصول شد و موجودی حساب به‌روزرسانی شد");
+    },
     onError,
   });
 
   const bounce = useMutation({
-    mutationFn: (v: { id: string; reason?: string }) =>
-      bounceCheque(v.id, v.reason),
+    mutationFn: (v: { id: string; bounceReason: string }) =>
+      bounceSayadCheque(v.id, { bounceReason: v.bounceReason }),
     onSuccess: () => afterChequeAction("چک برگشتی ثبت شد — بدهی مشتری برگشت"),
     onError,
   });
@@ -212,13 +321,13 @@ export default function ReportsPage() {
     enabled: tab === "products",
   });
   const lowStock = useQuery({
-    queryKey: ["rep", "low-stock", page],
-    queryFn: () => getLowStock({ page, limit }),
+    queryKey: ["rep", "low-stock", lowStockFilters, page],
+    queryFn: () => getLowStock({ ...lowStockFilters, page, limit }),
     enabled: tab === "low-stock" || tab === "overview",
   });
   const suspicious = useQuery({
-    queryKey: ["rep", "suspicious-prices", page],
-    queryFn: () => getSuspiciousPrices({ page, limit }),
+    queryKey: ["rep", "suspicious-prices", suspiciousFilters, page],
+    queryFn: () => getSuspiciousPrices({ ...suspiciousFilters, page, limit }),
     enabled: tab === "suspicious-prices",
   });
   const sellers = useQuery({
@@ -246,65 +355,75 @@ export default function ReportsPage() {
         icon={BarChart3}
       />
 
-      {/* بازه‌ی یک‌کلیکی — کاربر برای گزارش روزانه نباید تاریخ انتخاب کند */}
+      {/* بازه‌ی تاریخ شمسی تعاملی */}
       {timeBased && (
         <Card>
           <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
             <span className="flex items-center gap-2 text-sm font-medium">
               <Calendar className="size-4 text-muted-foreground" />
-              بازه‌ی گزارش
+              بازه‌ی گزارش (شمسی)
             </span>
-            <div className="flex flex-wrap gap-1.5">
-              {PRESETS.map((p) => (
-                <Button
-                  key={p.id}
-                  size="sm"
-                  variant={preset === p.id ? "default" : "outline"}
-                  onClick={() => setPreset(p.id)}
-                >
-                  {p.label}
-                </Button>
-              ))}
-            </div>
+            <JalaliDateRangePicker
+              from={dateRange.from}
+              to={dateRange.to}
+              onChange={(next) =>
+                setDateRange(next.from || next.to ? next : computeJalaliPresetRange("today"))
+              }
+              className="min-w-[260px]"
+            />
           </CardContent>
         </Card>
       )}
 
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
-        <TabsList className="grid h-auto grid-cols-2 gap-1 p-1 md:grid-cols-5 lg:grid-cols-9">
-          <TabsTrigger value="overview" className="py-2 text-xs font-semibold">
+        <TabsList className="flex h-auto w-full flex-nowrap items-center justify-start gap-1 overflow-x-auto whitespace-nowrap p-1">
+          <TabsTrigger value="overview" className="shrink-0 whitespace-nowrap py-2 text-xs font-semibold">
             یک نگاه
           </TabsTrigger>
-          <TabsTrigger value="sales" className="py-2 text-xs">
+          <TabsTrigger value="sales" className="shrink-0 whitespace-nowrap py-2 text-xs">
             فروش
           </TabsTrigger>
-          <TabsTrigger value="profit" className="py-2 text-xs">
+          <TabsTrigger value="profit" className="shrink-0 whitespace-nowrap py-2 text-xs">
             سود
           </TabsTrigger>
-          <TabsTrigger value="categories" className="py-2 text-xs">
+          <TabsTrigger value="categories" className="shrink-0 whitespace-nowrap py-2 text-xs">
             دسته مشتری
           </TabsTrigger>
-          <TabsTrigger value="debtors" className="py-2 text-xs">
+          <TabsTrigger value="debtors" className="shrink-0 whitespace-nowrap py-2 text-xs">
             بدهکاران
           </TabsTrigger>
-          <TabsTrigger value="cheques" className="py-2 text-xs">
+          <TabsTrigger value="cheques" className="shrink-0 whitespace-nowrap py-2 text-xs">
             چک‌ها
           </TabsTrigger>
-          <TabsTrigger value="products" className="py-2 text-xs">
+          <TabsTrigger value="products" className="shrink-0 whitespace-nowrap py-2 text-xs">
             پرفروش/راکد
           </TabsTrigger>
-          <TabsTrigger value="low-stock" className="py-2 text-xs">
+          <TabsTrigger value="low-stock" className="shrink-0 whitespace-nowrap py-2 text-xs">
             موجودی زیر حد
           </TabsTrigger>
-          <TabsTrigger value="suspicious-prices" className="py-2 text-xs">
+          <TabsTrigger value="suspicious-prices" className="shrink-0 whitespace-nowrap py-2 text-xs">
             قیمت‌های مشکوک
           </TabsTrigger>
-          <TabsTrigger value="sellers" className="py-2 text-xs">
+          <TabsTrigger value="sellers" className="shrink-0 whitespace-nowrap py-2 text-xs">
             فروشندگان
           </TabsTrigger>
-          {canManage && <TabsTrigger value="workshop">کارگاه و CRM</TabsTrigger>}
+          {canManage && (
+            <TabsTrigger value="workshop" className="shrink-0 whitespace-nowrap py-2 text-xs">
+              کارگاه و CRM
+            </TabsTrigger>
+          )}
+          {canManage && (
+            <TabsTrigger value="unified_ops" className="shrink-0 whitespace-nowrap py-2 text-xs">
+              عملکرد، کیفیت و کارتابل
+            </TabsTrigger>
+          )}
         </TabsList>
         {canManage && <TabsContent value="workshop"><WorkshopReport dates={dates} /></TabsContent>}
+        {canManage && (
+          <TabsContent value="unified_ops">
+            <UnifiedOperationsReportTab dates={dates} />
+          </TabsContent>
+        )}
 
         {/* ۱ — فروش دوره‌ای */}
         {/* ---------- ۰ — یک نگاه ---------- */}
@@ -547,7 +666,13 @@ export default function ReportsPage() {
                     {sales.data.invoices.data.map((i) => (
                       <TableRow key={i.id}>
                         <TableCell className="font-medium tabular-nums">
-                          {toFa(i.number)}
+                          <Link
+                            href={`/admin/invoices/${i.id}`}
+                            className="inline-flex items-center gap-1 text-primary hover:underline"
+                          >
+                            {toFa(i.number)}
+                            <ExternalLink className="size-3 opacity-60" />
+                          </Link>
                         </TableCell>
                         <TableCell>{i.customerName ?? "نقدی گذری"}</TableCell>
                         <TableCell>{i.sellerName ?? "—"}</TableCell>
@@ -574,6 +699,120 @@ export default function ReportsPage() {
 
         {/* ۲ — سود */}
         <TabsContent value="profit" className="space-y-4">
+          <Card className="p-3">
+            <div className="flex flex-wrap items-end gap-2.5 text-xs">
+              <div className="flex items-center gap-1.5 font-semibold text-muted-foreground self-center me-1">
+                <Filter className="size-3.5" />
+                فیلتر سود و حاشیه:
+              </div>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-muted-foreground">حداقل سود (بالای)</span>
+                <Input
+                  dir="ltr"
+                  inputMode="numeric"
+                  placeholder="مثلاً 0"
+                  value={minProfitInput}
+                  onChange={(e) => setMinProfitInput(e.target.value)}
+                  className="h-8 w-28 text-xs font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-muted-foreground">حداکثر سود (زیر)</span>
+                <Input
+                  dir="ltr"
+                  inputMode="numeric"
+                  placeholder="مثلاً 1000000"
+                  value={maxProfitInput}
+                  onChange={(e) => setMaxProfitInput(e.target.value)}
+                  className="h-8 w-28 text-xs font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-muted-foreground">حداقل حاشیه ٪</span>
+                <Input
+                  dir="ltr"
+                  inputMode="decimal"
+                  placeholder="مثلاً 15"
+                  value={minMarginInput}
+                  onChange={(e) => setMinMarginInput(e.target.value)}
+                  className="h-8 w-24 text-xs font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-muted-foreground">حداکثر حاشیه ٪</span>
+                <Input
+                  dir="ltr"
+                  inputMode="decimal"
+                  placeholder="مثلاً 10"
+                  value={maxMarginInput}
+                  onChange={(e) => setMaxMarginInput(e.target.value)}
+                  className="h-8 w-24 text-xs font-mono"
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5 ms-auto">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-[11px]"
+                  onClick={() => {
+                    setMinProfitInput("");
+                    setMaxProfitInput("0");
+                    setMinMarginInput("");
+                    setMaxMarginInput("");
+                  }}
+                >
+                  سود منفی / زیان‌ده
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-[11px]"
+                  onClick={() => {
+                    setMinProfitInput("");
+                    setMaxProfitInput("");
+                    setMinMarginInput("");
+                    setMaxMarginInput("10");
+                  }}
+                >
+                  حاشیه زیر ۱۰٪
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-[11px]"
+                  onClick={() => {
+                    setMinProfitInput("");
+                    setMaxProfitInput("");
+                    setMinMarginInput("25");
+                    setMaxMarginInput("");
+                  }}
+                >
+                  حاشیه بالای ۲۵٪
+                </Button>
+                {(minProfitInput || maxProfitInput || minMarginInput || maxMarginInput) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 px-2 text-[11px] text-muted-foreground"
+                    onClick={() => {
+                      setMinProfitInput("");
+                      setMaxProfitInput("");
+                      setMinMarginInput("");
+                      setMaxMarginInput("");
+                    }}
+                  >
+                    <X className="size-3.5 me-1" />
+                    پاک کردن
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+
           {profit.isLoading ? (
             <LoadingState />
           ) : profit.isError ? (
@@ -585,7 +824,7 @@ export default function ReportsPage() {
               <div className="flex justify-end">
                 <ExportButton
                   endpoint="/reports/periodic-profit"
-                  params={dates}
+                  params={{ ...dates, ...profitFilters }}
                   fileName="سود"
                 />
               </div>
@@ -658,15 +897,19 @@ export default function ReportsPage() {
                       <TableHead className="text-start">بهای خرید</TableHead>
                       <TableHead className="text-start">سود</TableHead>
                       <TableHead className="text-center">حاشیه</TableHead>
+                      <TableHead className="text-center">مسیر سریع</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {profit.data.items.data.map((i) => (
                       <TableRow key={i.productId}>
                         <TableCell className="font-medium">
-                          <div className="max-w-[22rem] truncate">
+                          <Link
+                            href={`/admin/products?q=${encodeURIComponent(i.sku || i.productName)}`}
+                            className="block max-w-[22rem] truncate text-primary hover:underline font-semibold"
+                          >
                             {i.productName}
-                          </div>
+                          </Link>
                           <div className="text-xs tabular-nums text-muted-foreground">
                             {toFa(i.sku)}
                           </div>
@@ -687,6 +930,15 @@ export default function ReportsPage() {
                         </TableCell>
                         <TableCell className="text-center tabular-nums">
                           ٪{toFa(i.marginPercent)}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Link
+                            href={`/admin/inventory?q=${encodeURIComponent(i.sku || i.productName)}`}
+                            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                          >
+                            موجودی
+                            <ExternalLink className="size-3" />
+                          </Link>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -860,6 +1112,48 @@ export default function ReportsPage() {
 
         {/* ۴ — بدهکاران */}
         <TabsContent value="debtors" className="space-y-4">
+          <Card className="p-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex items-center gap-1.5 font-semibold text-muted-foreground">
+                <Filter className="size-3.5" />
+                فیلتر بدهکاران:
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-muted-foreground">حداقل بدهی:</span>
+                <Input
+                  dir="ltr"
+                  inputMode="numeric"
+                  placeholder="مثلاً 10000000"
+                  value={minDebtInput}
+                  onChange={(e) => setMinDebtInput(e.target.value)}
+                  className="h-8 w-36 text-xs font-mono"
+                />
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <Checkbox
+                  checked={overdueOnly}
+                  onCheckedChange={(checked) => setOverdueOnly(Boolean(checked))}
+                />
+                <span>فقط دارای بدهی معوق</span>
+              </label>
+              {(minDebtInput || overdueOnly) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2 text-[11px] text-muted-foreground ms-auto"
+                  onClick={() => {
+                    setMinDebtInput("");
+                    setOverdueOnly(false);
+                  }}
+                >
+                  <X className="size-3.5 me-1" />
+                  پاک کردن
+                </Button>
+              )}
+            </div>
+          </Card>
+
           {debtors.isLoading ? (
             <LoadingState />
           ) : debtors.isError ? (
@@ -886,7 +1180,7 @@ export default function ReportsPage() {
                 </div>
                 <ExportButton
                   endpoint="/reports/debtors"
-                  params={{}}
+                  params={debtorFilters}
                   fileName="بدهکاران"
                 />
               </div>
@@ -936,13 +1230,20 @@ export default function ReportsPage() {
                       <TableHead>نزدیک‌ترین سررسید</TableHead>
                       <TableHead className="text-start">معوق</TableHead>
                       <TableHead className="text-start">مانده‌ی بدهی</TableHead>
+                      <TableHead className="text-center">اقدام سریع</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {debtors.data.debtors.data.map((d) => (
                       <TableRow key={d.customerId}>
                         <TableCell className="font-bold">
-                          {d.customerName}
+                          <Link
+                            href={`/admin/customers/${d.customerId}`}
+                            className="inline-flex items-center gap-1 text-primary hover:underline"
+                          >
+                            {d.customerName}
+                            <ExternalLink className="size-3 opacity-60" />
+                          </Link>
                         </TableCell>
                         <TableCell className="tabular-nums" dir="ltr">
                           {d.phone ? toFa(d.phone) : "—"}
@@ -963,6 +1264,15 @@ export default function ReportsPage() {
                         </TableCell>
                         <TableCell className="font-bold tabular-nums text-amber-600">
                           {money(d.creditBalance)}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Link
+                            href={`/admin/receipts?customerId=${d.customerId}`}
+                            className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400"
+                          >
+                            ثبت دریافت
+                            <ExternalLink className="size-3" />
+                          </Link>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1028,7 +1338,19 @@ export default function ReportsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {cheques.data.cheques.data.map((c) => (
+                    {cheques.data.cheques.data.map((c) => {
+                      const cExt = c as typeof c & {
+                        targetAccountId?: string | null;
+                        chequeType?: string;
+                        source?: string;
+                      };
+                      const isPayable = cExt.chequeType === "PAYABLE";
+                      const isTreasury = cExt.source === "TREASURY";
+                      const canClear =
+                        c.status === "DEPOSITED" ||
+                        (c.status === "BOUNCED" && !isPayable) ||
+                        (c.status === "IN_HAND" && (isTreasury || isPayable));
+                      return (
                       <TableRow key={c.id}>
                         <TableCell className="font-bold tabular-nums">
                           {toFa(c.number)}
@@ -1060,36 +1382,76 @@ export default function ReportsPage() {
                               بررسی می‌کند.
                             */}
                             <div className="flex items-center gap-1">
-                              {c.status === "IN_HAND" && (
+                              {c.status === "IN_HAND" && !isPayable && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
                                   className="h-7 px-2 text-xs"
                                   disabled={chequeBusy}
-                                  onClick={() => deposit.mutate(c.id)}
+                                  onClick={() => {
+                                    const firstBank = (treasuryAccounts.data ?? []).find(
+                                      (a) => a.isActive && a.type === "BANK",
+                                    );
+                                    setChequeAccountModal({
+                                      mode: "deposit",
+                                      cheque: {
+                                        id: c.id,
+                                        number: c.number,
+                                        amount: c.amount,
+                                        status: c.status,
+                                        source: cExt.source,
+                                        chequeType: cExt.chequeType,
+                                      },
+                                      targetAccountId: firstBank?.id ?? "",
+                                    });
+                                  }}
                                 >
                                   به بانک
                                 </Button>
                               )}
 
-                              {c.status !== "CASHED" && (
+                              {canClear && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
                                   className="h-7 px-2 text-xs text-emerald-600 hover:text-emerald-700"
                                   disabled={chequeBusy}
                                   onClick={() => {
-                                    const extra =
-                                      c.status === "BOUNCED"
-                                        ? " این چک برگشتی است؛ با وصول، بدهی دوباره کم می‌شود."
-                                        : "";
-                                    if (
-                                      !window.confirm(
-                                        `چک ${toFa(c.number)} به مبلغ ${money(c.amount)} وصول شد؟${extra}`,
+                                    if (cExt.targetAccountId) {
+                                      const extra =
+                                        c.status === "BOUNCED"
+                                          ? " این چک برگشتی است؛ با وصول، بدهی دوباره کم می‌شود."
+                                          : "";
+                                      if (
+                                        !window.confirm(
+                                          `چک ${toFa(c.number)} به مبلغ ${money(c.amount)} وصول شد؟${extra}`,
+                                        )
                                       )
-                                    )
+                                        return;
+                                      cash.mutate({
+                                        id: c.id,
+                                        targetAccountId: cExt.targetAccountId,
+                                      });
                                       return;
-                                    cash.mutate(c.id);
+                                    }
+                                    const activeAccounts = (treasuryAccounts.data ?? []).filter(
+                                      (a) =>
+                                        a.isActive &&
+                                        (!(!isTreasury && c.status === "DEPOSITED") ||
+                                          a.type === "BANK"),
+                                    );
+                                    setChequeAccountModal({
+                                      mode: "clear",
+                                      cheque: {
+                                        id: c.id,
+                                        number: c.number,
+                                        amount: c.amount,
+                                        status: c.status,
+                                        source: cExt.source,
+                                        chequeType: cExt.chequeType,
+                                      },
+                                      targetAccountId: activeAccounts[0]?.id ?? "",
+                                    });
                                   }}
                                 >
                                   وصول شد
@@ -1108,11 +1470,11 @@ export default function ReportsPage() {
                                       `چک ${toFa(c.number)} برگشت خورد. بدهی ${money(c.amount)} به حساب مشتری برمی‌گردد.\n\nدلیل (اختیاری):`,
                                       "کسر موجودی",
                                     );
-                                    // لغوِ پنجره یعنی «نه» — رشته‌ی خالی یعنی «بدون دلیل».
+                                    // لغوِ پنجره یعنی «نه» — رشته‌ی خالی یعنی «کسر موجودی».
                                     if (reason === null) return;
                                     bounce.mutate({
                                       id: c.id,
-                                      reason: reason || undefined,
+                                      bounceReason: reason.trim() || "کسر موجودی",
                                     });
                                   }}
                                 >
@@ -1123,7 +1485,8 @@ export default function ReportsPage() {
                           </TableCell>
                         )}
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </ScrollTable>
@@ -1181,9 +1544,12 @@ export default function ReportsPage() {
                     {products.data.products.data.map((p) => (
                       <TableRow key={p.productId}>
                         <TableCell className="font-medium">
-                          <div className="max-w-[22rem] truncate">
+                          <Link
+                            href={`/admin/products?q=${encodeURIComponent(p.sku || p.productName)}`}
+                            className="block max-w-[22rem] truncate text-primary hover:underline font-semibold"
+                          >
                             {p.productName}
-                          </div>
+                          </Link>
                           <div className="text-xs tabular-nums text-muted-foreground">
                             {toFa(p.sku)}
                           </div>
@@ -1217,10 +1583,35 @@ export default function ReportsPage() {
 
         {/* ۶ — موجودی زیر حد */}
         <TabsContent value="low-stock" className="space-y-4">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="flex items-center gap-1 font-semibold text-muted-foreground">
+                <Filter className="size-3.5" />
+                حداقل کسری:
+              </span>
+              <Input
+                dir="ltr"
+                inputMode="numeric"
+                placeholder="مثلاً 5"
+                value={minShortageInput}
+                onChange={(e) => setMinShortageInput(e.target.value)}
+                className="h-8 w-28 text-xs font-mono"
+              />
+              {minShortageInput && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2 text-[11px] text-muted-foreground"
+                  onClick={() => setMinShortageInput("")}
+                >
+                  پاک کردن
+                </Button>
+              )}
+            </div>
             <ExportButton
               endpoint="/reports/low-stock"
-              params={{}}
+              params={lowStockFilters}
               fileName="موجودی-زیر-حد"
             />
           </div>
@@ -1235,7 +1626,7 @@ export default function ReportsPage() {
                 وضعیت موجودی مطلوب است
               </h3>
               <p className="mt-1 text-sm text-muted-foreground">
-                هیچ کالایی زیر حد سفارش نیست.
+                هیچ کالایی با این شرط زیر حد سفارش نیست.
               </p>
             </div>
           ) : (
@@ -1248,15 +1639,19 @@ export default function ReportsPage() {
                       <TableHead className="text-center">موجودی فعلی</TableHead>
                       <TableHead className="text-center">حد سفارش</TableHead>
                       <TableHead className="text-center">کسری</TableHead>
+                      <TableHead className="text-center">اقدام سریع</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {lowStock.data.items.data.map((i) => (
                       <TableRow key={i.productId}>
                         <TableCell className="font-medium">
-                          <div className="max-w-[24rem] truncate">
+                          <Link
+                            href={`/admin/inventory?q=${encodeURIComponent(i.sku || i.productName)}`}
+                            className="block max-w-[24rem] truncate text-primary hover:underline font-semibold"
+                          >
                             {i.productName}
-                          </div>
+                          </Link>
                           <div className="text-xs tabular-nums text-muted-foreground">
                             {toFa(i.sku)}
                           </div>
@@ -1271,6 +1666,15 @@ export default function ReportsPage() {
                           <Badge variant="outline" className="tabular-nums">
                             {qty(i.shortage)}
                           </Badge>
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Link
+                            href="/admin/inventory?tab=operations"
+                            className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium text-primary hover:bg-primary/5"
+                          >
+                            ورودی انبار
+                            <ExternalLink className="size-3" />
+                          </Link>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1292,10 +1696,58 @@ export default function ReportsPage() {
             خرابیِ موجود است. ترتیب بر اساس نسبت است نه مبلغ، چون نسبتِ ~۱۰
             امضای واردکردنِ تومان به‌جای ریال است. */}
         <TabsContent value="suspicious-prices" className="space-y-4">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="flex items-center gap-1 font-semibold text-muted-foreground">
+                <Filter className="size-3.5" />
+                نسبت خرید به فروش:
+              </span>
+              <Input
+                dir="ltr"
+                inputMode="decimal"
+                placeholder="حداقل (مثلاً 1.5)"
+                value={minRatioInput}
+                onChange={(e) => setMinRatioInput(e.target.value)}
+                className="h-8 w-28 text-xs font-mono"
+              />
+              <Input
+                dir="ltr"
+                inputMode="decimal"
+                placeholder="حداکثر (مثلاً 12)"
+                value={maxRatioInput}
+                onChange={(e) => setMaxRatioInput(e.target.value)}
+                className="h-8 w-28 text-xs font-mono"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 text-[11px]"
+                onClick={() => {
+                  setMinRatioInput("8");
+                  setMaxRatioInput("12");
+                }}
+              >
+                نسبت ~۱۰× (تومان/ریال)
+              </Button>
+              {(minRatioInput || maxRatioInput) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2 text-[11px] text-muted-foreground"
+                  onClick={() => {
+                    setMinRatioInput("");
+                    setMaxRatioInput("");
+                  }}
+                >
+                  پاک کردن
+                </Button>
+              )}
+            </div>
             <ExportButton
               endpoint="/reports/suspicious-prices"
-              params={{}}
+              params={suspiciousFilters}
               fileName="قیمت-های-مشکوک"
             />
           </div>
@@ -1310,7 +1762,7 @@ export default function ReportsPage() {
                 قیمت مشکوکی پیدا نشد
               </h3>
               <p className="mt-1 text-sm text-muted-foreground">
-                هیچ کالایی قیمت خریدش از قیمت فروشش بیشتر نیست.
+                هیچ کالایی با این شرط قیمت خریدش از قیمت فروشش بیشتر نیست.
               </p>
             </div>
           ) : (
@@ -1323,15 +1775,19 @@ export default function ReportsPage() {
                       <TableHead className="text-center">قیمت خرید</TableHead>
                       <TableHead className="text-center">قیمت فروش</TableHead>
                       <TableHead className="text-center">نسبت</TableHead>
+                      <TableHead className="text-center">اصلاح / بررسی</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {suspicious.data.items.data.map((i) => (
                       <TableRow key={i.productId}>
                         <TableCell className="font-medium">
-                          <div className="max-w-[24rem] truncate">
+                          <Link
+                            href={`/admin/pricing?q=${encodeURIComponent(i.sku || i.productName)}`}
+                            className="block max-w-[24rem] truncate text-primary hover:underline font-semibold"
+                          >
                             {i.productName}
-                          </div>
+                          </Link>
                           <div className="text-xs tabular-nums text-muted-foreground">
                             {toFa(i.sku)}
                           </div>
@@ -1355,6 +1811,23 @@ export default function ReportsPage() {
                           >
                             {toFa(i.ratio)}×
                           </Badge>
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <div className="flex items-center justify-center gap-2 text-xs">
+                            <Link
+                              href={`/admin/pricing?q=${encodeURIComponent(i.sku || i.productName)}`}
+                              className="inline-flex items-center gap-1 text-primary hover:underline"
+                            >
+                              قیمت‌گذاری
+                              <ExternalLink className="size-3" />
+                            </Link>
+                            <Link
+                              href="/admin/purchases"
+                              className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
+                            >
+                              خریدها
+                            </Link>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1448,6 +1921,108 @@ export default function ReportsPage() {
           )}
         </TabsContent>
       </Tabs>
+
+      <Dialog
+        open={!!chequeAccountModal}
+        onOpenChange={(open) => !open && setChequeAccountModal(null)}
+      >
+        <DialogContent className="max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">
+              {chequeAccountModal?.mode === "deposit"
+                ? "واگذاری چک به حساب بانکی"
+                : "انتخاب حساب خزانه برای وصول چک"}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              چک شماره {chequeAccountModal ? toFa(chequeAccountModal.cheque.number) : ""} به مبلغ{" "}
+              {chequeAccountModal ? money(chequeAccountModal.cheque.amount) : ""}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-2 py-2 text-xs">
+            <label className="font-bold block">حساب خزانه</label>
+            <select
+              value={chequeAccountModal?.targetAccountId ?? ""}
+              onChange={(e) =>
+                setChequeAccountModal((prev) =>
+                  prev ? { ...prev, targetAccountId: e.target.value } : null,
+                )
+              }
+              className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+            >
+              <option value="">-- انتخاب حساب --</option>
+              {(treasuryAccounts.data ?? [])
+                .filter((a) => {
+                  if (!a.isActive) return false;
+                  if (chequeAccountModal?.mode === "deposit") return a.type === "BANK";
+                  const isSalesDeposited =
+                    chequeAccountModal?.cheque.source !== "TREASURY" &&
+                    chequeAccountModal?.cheque.status === "DEPOSITED";
+                  return !isSalesDeposited || a.type === "BANK";
+                })
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({money(a.balance)})
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setChequeAccountModal(null)}
+              disabled={chequeBusy}
+            >
+              انصراف
+            </Button>
+            <Button
+              size="sm"
+              disabled={chequeBusy || !chequeAccountModal?.targetAccountId}
+              onClick={() => {
+                if (!chequeAccountModal?.targetAccountId) return;
+                if (chequeAccountModal.mode === "deposit") {
+                  deposit.mutate({
+                    id: chequeAccountModal.cheque.id,
+                    targetAccountId: chequeAccountModal.targetAccountId,
+                  });
+                } else {
+                  cash.mutate({
+                    id: chequeAccountModal.cheque.id,
+                    targetAccountId: chequeAccountModal.targetAccountId,
+                  });
+                }
+              }}
+            >
+              {chequeAccountModal?.mode === "deposit" ? "ثبت واگذاری" : "ثبت وصول"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
+  );
+}
+
+function UnifiedOperationsReportTab({
+  dates,
+}: {
+  dates: { startDate?: string; endDate?: string };
+}) {
+  const q = useQuery({
+    queryKey: ["unified-operational-report", dates.startDate, dates.endDate],
+    queryFn: () =>
+      getUnifiedOperationalReport({ from: dates.startDate, to: dates.endDate }),
+    retry: false,
+  });
+
+  return (
+    <UnifiedOperationsReport
+      report={q.data}
+      isLoading={q.isLoading}
+      isError={q.isError}
+      errorMessage={(q.error as any)?.message}
+      onRetry={() => q.refetch()}
+    />
   );
 }

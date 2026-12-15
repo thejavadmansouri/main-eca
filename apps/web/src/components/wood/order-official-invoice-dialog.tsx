@@ -3,26 +3,22 @@
 import * as React from "react";
 import {
   Printer,
-  Download,
-  Share2,
   X,
   Building2,
-  Phone,
-  MapPin,
-  Calendar,
-  CheckCircle2,
-  Clock,
   ShieldCheck,
   QrCode,
-  FileText,
-  FileCheck2,
   ArrowRight,
   User,
   Sparkles,
+  ExternalLink,
+  FileSpreadsheet,
 } from "lucide-react";
+import { exportStructuredExcel, printElementAsPdf } from "@/lib/document-export";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { money, toFa, numberToWordsFa, faDate } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
+import type { ShopSettings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export interface InvoiceItem {
@@ -39,8 +35,9 @@ export interface InvoiceItem {
 export interface OfficialInvoiceData {
   orderCode: string;
   documentMode: "PROFORMA" | "FINAL_INVOICE";
-  issueDate: string; // تاریخ صدور ۱۴۰۵/۰۲/۰۱
-  dueDate: string; // تاریخ سررسید ۱۴۰۵/۰۲/۱۵
+  issueDate: string;
+  dueDate: string;
+  validityDays?: number;
   trackingToken?: string;
   customerName: string;
   customerPhone: string;
@@ -66,13 +63,19 @@ interface OrderOfficialInvoiceDialogProps {
   open: boolean;
   onClose: () => void;
   data: OfficialInvoiceData | null;
+  shopSettings?: ShopSettings | null;
+  pendingPrintHref?: string;
 }
 
 export function OrderOfficialInvoiceDialog({
   open,
   onClose,
   data,
+  shopSettings,
+  pendingPrintHref,
 }: OrderOfficialInvoiceDialogProps) {
+  const invoicePrintRef = React.useRef<HTMLDivElement>(null);
+
   // بستن دیالوگ با کلید Escape
   React.useEffect(() => {
     if (!open) return;
@@ -98,13 +101,76 @@ export function OrderOfficialInvoiceDialog({
   if (!open || !data) return null;
 
   function handlePrint() {
-    window.print();
+    if (!data) return;
+    void printElementAsPdf(invoicePrintRef.current, {
+      title: `${data.documentMode === "PROFORMA" ? "پیش-فاکتور" : "فاکتور"}-${data.orderCode}`,
+      pageSize: "A4",
+    });
+  }
+
+  function handleExportExcel() {
+    if (!data) return;
+    const isPro = data.documentMode === "PROFORMA";
+    void exportStructuredExcel({
+      filename: `${isPro ? "پیش-فاکتور" : "فاکتور"}-${data.orderCode}`,
+      sheetName: isPro ? "پیش‌فاکتور" : "فاکتور رسمی",
+      title: `${isPro ? "پیش‌فاکتور" : "فاکتور رسمی"} ${data.orderCode}`,
+      meta: [
+        ["مشتری", data.customerName || "—"],
+        ["تلفن", data.customerPhone || "—"],
+        ["تاریخ صدور", data.issueDate || faDate(new Date().toISOString())],
+        ["تاریخ سررسید / تحویل", data.dueDate || "تعیین نشده"],
+      ],
+      columns: [
+        { header: "ردیف", key: "row", width: 8 },
+        { header: "شرح کالا / خدمات", key: "name", width: 32 },
+        { header: "جنس", key: "material", width: 20 },
+        { header: "ابعاد", key: "dimensions", width: 16 },
+        { header: "تعداد", key: "quantity", width: 10 },
+        { header: "واحد", key: "unit", width: 10 },
+        { header: `فی (${unitLabel()})`, key: "unitPrice", width: 16 },
+        { header: `مبلغ کل (${unitLabel()})`, key: "totalPrice", width: 18 },
+      ],
+      rows: data.items.map((item, idx) => ({
+        row: idx + 1,
+        name: item.name,
+        material: item.material,
+        dimensions: item.dimensions || "—",
+        quantity: item.quantity,
+        unit: item.unit,
+        unitPrice: item.unitPrice,
+        totalPrice: item.totalPrice,
+      })),
+      summaryRows: [
+        [`جمع کل (${unitLabel()})`, data.subTotal],
+        [`تخفیف (${unitLabel()})`, data.discountAmount || 0],
+        ...(data.scrapSavingsAmount
+          ? [[`صرفه‌جویی پرتی (${unitLabel()})`, data.scrapSavingsAmount] as [string, number]]
+          : []),
+        [`مبلغ قابل پرداخت (${unitLabel()})`, data.finalTotal],
+        [`پیش‌پرداخت (${unitLabel()})`, data.depositAmount],
+        [`مانده (${unitLabel()})`, data.balanceAmount],
+      ],
+    });
   }
 
   const isProforma = data.documentMode === "PROFORMA";
+  const unit = unitLabel();
+  const shopName = shopSettings?.name?.trim() || "صنایع چوب کاردو";
+  const shopPhone = shopSettings?.phone?.trim() || "";
+  const shopAddress = shopSettings?.address?.trim() || "";
+  const validityDays = data.validityDays ?? 7;
+  const issueDateDisplay = data.issueDate?.trim()
+    ? toFa(data.issueDate)
+    : faDate(new Date().toISOString());
+  const dueDateDisplay = data.dueDate?.trim()
+    ? /^[۱-۹1][۳۴۰-۹0-9]{3}[\/-]/.test(data.dueDate.trim()) || /^۱۴/.test(data.dueDate.trim())
+      ? toFa(data.dueDate)
+      : faDate(data.dueDate)
+    : "تعیین نشده";
   const trackingUrl = data.trackingToken
     ? `https://kardo.ir/track/${data.trackingToken}`
-    : `https://kardo.ir/track/${data.orderCode}`;
+    : null;
 
   const finalInWords = numberToWordsFa(data.finalTotal);
 
@@ -147,6 +213,30 @@ export function OrderOfficialInvoiceDialog({
         </div>
 
         <div className="flex items-center gap-2">
+          {pendingPrintHref && (
+            <Button
+              asChild
+              type="button"
+              size="sm"
+              variant="outline"
+              className="border-white/20 bg-white/10 text-white hover:bg-white/20 font-bold text-xs gap-1.5 h-9 px-3"
+            >
+              <a href={pendingPrintHref} target="_blank" rel="noreferrer">
+                <ExternalLink className="size-3.5" />
+                <span>نسخه چاپی سفارش در انتظار (A4)</span>
+              </a>
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleExportExcel}
+            className="border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 font-bold text-xs gap-1.5 h-9 px-3"
+          >
+            <FileSpreadsheet className="size-3.5" />
+            <span>اکسل (.xlsx)</span>
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -171,11 +261,14 @@ export function OrderOfficialInvoiceDialog({
       </header>
 
       {/* ───────────────────────── برگه A4 چاپی رسمی کاردو ───────────────────────── */}
-      <div className="relative w-full max-w-4xl bg-white text-stone-900 rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden border border-stone-300 print:m-0 print:border-none print:shadow-none print:w-full print:max-w-none print:rounded-none">
+      <div
+        ref={invoicePrintRef}
+        className="printable-doc relative w-full max-w-4xl bg-white text-stone-900 rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden border border-stone-300 print:m-0 print:border-none print:shadow-none print:w-full print:max-w-none print:rounded-none"
+      >
         <div className="p-6 sm:p-10 space-y-6 bg-white print:p-0 text-stone-900 text-xs leading-normal">
           {/* هدر رسمی کارخانه با مشخصات ثبتی و قانونی */}
           <div className="border-b-2 border-stone-800 pb-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            {/* لوگو و نام رسمی کارخانه */}
+            {/* لوگو و نام رسمی کارگاه */}
             <div className="flex items-center gap-3.5">
               <div className="size-16 rounded-2xl bg-stone-900 text-white flex flex-col items-center justify-center font-black p-2 shadow-md shrink-0">
                 <span className="text-base tracking-tighter text-amber-400">کاردو</span>
@@ -183,18 +276,18 @@ export function OrderOfficialInvoiceDialog({
               </div>
               <div>
                 <h1 className="text-base sm:text-lg font-black text-stone-900 tracking-tight">
-                  کارخانه صنایع چوب، MDF و دکوراسیون کاردو
+                  {shopName}
                 </h1>
                 <p className="text-[10px] text-stone-600 mt-0.5">
-                  طراحی و ساخت تخصصی انواع کابینت، کمد دیواری، درب‌های ساختمانی و صفحات کورین/HPL
+                  سند خلاصه سفارش، مشخصات ساخت و برآورد مالی
                 </p>
-                <div className="flex flex-wrap items-center gap-3 text-[10px] text-stone-500 font-mono mt-1">
-                  <span>شماره ثبت: ۵۸۴۲۱</span>
-                  <span>•</span>
-                  <span>شناسه ملی: ۱۰۱۰۳۴۹۸۲۱</span>
-                  <span>•</span>
-                  <span>کد اقتصادی: ۴۱۱۵۸۹۳۲۱</span>
-                </div>
+                {(shopPhone || shopAddress) && (
+                  <div className="flex flex-wrap items-center gap-3 text-[10px] text-stone-500 mt-1">
+                    {shopPhone && <span className="font-mono">تلفن: {toFa(shopPhone)}</span>}
+                    {shopPhone && shopAddress && <span>•</span>}
+                    {shopAddress && <span>{shopAddress}</span>}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -209,12 +302,11 @@ export function OrderOfficialInvoiceDialog({
                       : "bg-emerald-100 text-emerald-900 border-emerald-300"
                   )}
                 >
-                  {isProforma ? "پیش‌فاکتور رسمی استعلام قیمت" : "فاکتور قطعی و دستور ساخت"}
+                  {isProforma ? "سند خلاصه سفارش در انتظار / پیش‌فاکتور" : "فاکتور قطعی و دستور ساخت"}
                 </Badge>
-                <div>شماره سفارش: <strong className="text-stone-900 font-bold">{data.orderCode}</strong></div>
-                <div>تاریخ صدور: <span className="text-stone-700">{data.issueDate}</span></div>
-                <div>موعد تحویل: <span className="text-stone-800 font-bold">{data.dueDate}</span></div>
-                <div>سال مالی: <span className="text-stone-700">۱۴۰۵</span></div>
+                <div>شماره سفارش: <strong className="text-stone-900 font-bold">{toFa(data.orderCode)}</strong></div>
+                <div>تاریخ صدور: <span className="text-stone-700">{issueDateDisplay}</span></div>
+                <div>موعد تحویل: <span className="text-stone-800 font-bold">{dueDateDisplay}</span></div>
               </div>
 
               {/* QR کد استعلام آنلاین و لینک رهگیری پیامکی */}
@@ -233,10 +325,10 @@ export function OrderOfficialInvoiceDialog({
                 <Building2 className="size-3 text-stone-700" />
                 مشخصات فروشنده (تولیدکننده):
               </span>
-              <strong className="text-xs text-stone-900 font-black block">شرکت صنایع چوب و دکوراسیون کاردو</strong>
+              <strong className="text-xs text-stone-900 font-black block">{shopName}</strong>
               <div className="text-[10px] text-stone-600 space-y-0.5">
-                <div>نشانی کارخانه: تهران، شهرک صنعتی چوب خاوران، بلوار صنوبر، پلاک ۱۴</div>
-                <div>تلفن دفتر مرکزی و پشتیبانی: ۰۲۱-۲۲۰۰۳۳۴۴ | کد پستی: ۱۸۳۵۱۴۹۸</div>
+                {shopAddress && <div>نشانی: {shopAddress}</div>}
+                {shopPhone && <div>تلفن: <span className="font-mono">{toFa(shopPhone)}</span></div>}
               </div>
             </div>
 
@@ -271,8 +363,8 @@ export function OrderOfficialInvoiceDialog({
                   <th className="p-2 text-start">شرح قلم کالا / متریال / خدمات کارگاهی</th>
                   <th className="p-2 text-center w-36">مشخصات فنی و ابعاد</th>
                   <th className="p-2 text-center w-24">تعداد / مقدار</th>
-                  <th className="p-2 text-end w-32">بهای واحد (ریال)</th>
-                  <th className="p-2 text-end w-36">مجموع سطر (ریال)</th>
+                  <th className="p-2 text-end w-32">بهای واحد ({unit})</th>
+                  <th className="p-2 text-end w-36">مجموع سطر ({unit})</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-200">
@@ -329,42 +421,48 @@ export function OrderOfficialInvoiceDialog({
                 <li>مدت زمان برآوردی تولید در کارگاه: {toFa(data.leadTimeHours || 24)} ساعت کاری بر مبنای شیفت روزانه.</li>
                 <li>یراق‌آلات و لولاهای آرام‌بند شامل ۵ سال گارانتی تعویض بی قید و شرط کاردو می‌باشند.</li>
                 <li>نوار لبه PVC با چسب گرانول ضدآب و حرارت صنعتی اجرا شده است.</li>
-                <li>{isProforma ? "این پیش‌فاکتور به مدت ۷ روز کاری معتبر بوده و پس از پرداخت بیعانه قطعی می‌گردد." : "با صدور فاکتور قطعی، رزرو متریال در انبار انجام و نقشه برش صادر گردید."}</li>
+                <li>{isProforma ? `این پیش‌فاکتور به مدت ${toFa(validityDays)} روز کاری معتبر بوده و پس از پرداخت بیعانه قطعی می‌گردد.` : "با صدور فاکتور قطعی، رزرو متریال در انبار انجام و نقشه برش صادر گردید."}</li>
               </ul>
+              {data.routingStations && data.routingStations.length > 0 && (
+                <div className="pt-1 border-t border-stone-200 text-[10px]">
+                  <span className="font-bold text-stone-800">مسیر تولید: </span>
+                  <span>{data.routingStations.join(" ← ")}</span>
+                </div>
+              )}
             </div>
 
             {/* جدول محاسبات مالی دقیق */}
             <div className="rounded-xl border border-stone-300 bg-stone-50/70 p-3.5 space-y-2 font-mono text-[11px]">
               <div className="flex justify-between text-stone-600">
                 <span>جمع کل اقلام و خدمات:</span>
-                <span>{money(data.subTotal)} ریال</span>
+                <span>{money(data.subTotal)} {unit}</span>
               </div>
               {data.discountAmount > 0 && (
                 <div className="flex justify-between text-rose-600 font-bold">
-                  <span>تخفیف همکاری:</span>
-                  <span>-{money(data.discountAmount)} ریال</span>
+                  <span>تخفیف:</span>
+                  <span>-{money(data.discountAmount)} {unit}</span>
                 </div>
               )}
               {data.scrapSavingsAmount && data.scrapSavingsAmount > 0 ? (
                 <div className="flex justify-between text-emerald-700 font-bold">
                   <span>صرفه‌جویی انبار پرتی:</span>
-                  <span>-{money(data.scrapSavingsAmount)} ریال</span>
+                  <span>-{money(data.scrapSavingsAmount)} {unit}</span>
                 </div>
               ) : null}
               <div className="border-t border-stone-300 pt-1.5 flex justify-between font-black text-xs text-stone-900">
                 <span>مبلغ نهایی قابل پرداخت:</span>
-                <span className="text-primary text-sm font-black">{money(data.finalTotal)} ریال</span>
+                <span className="text-primary text-sm font-black">{money(data.finalTotal)} {unit}</span>
               </div>
               <div className="text-[10px] font-sans text-stone-600 font-bold bg-stone-100 p-1.5 rounded-lg">
-                مبلغ به حروف: <span className="text-stone-900">{finalInWords} ریال</span>
+                مبلغ به حروف: <span className="text-stone-900">{finalInWords} {unit}</span>
               </div>
               <div className="flex justify-between bg-white border border-stone-200 rounded-lg p-2 font-bold text-stone-800 text-[10px]">
                 <span>بیعانه مقرر جهت شروع ساخت ({toFa(data.depositPercent)}٪):</span>
-                <span className="text-emerald-700 font-black">{money(data.depositAmount)} ریال</span>
+                <span className="text-emerald-700 font-black">{money(data.depositAmount)} {unit}</span>
               </div>
               <div className="flex justify-between text-stone-500 text-[10px]">
                 <span>مانده تسویه نهایی هنگام تحویل/نصب:</span>
-                <span className="font-bold">{money(data.balanceAmount)} ریال</span>
+                <span className="font-bold">{money(data.balanceAmount)} {unit}</span>
               </div>
             </div>
           </div>
@@ -398,7 +496,14 @@ export function OrderOfficialInvoiceDialog({
 
           {/* پانویس صفحه */}
           <div className="pt-3 text-center text-[9px] text-stone-400 border-t border-stone-200">
-            نشانی کارخانه: شهرک صنعتی چوب خاوران، بلوار صنوبر، پلاک ۱۴ | تلفن: ۰۲۱-۲۲۰۰۳۳۴۴ | پورتال رهگیری کارفرما: {trackingUrl}
+            {[
+              shopName,
+              shopAddress,
+              shopPhone ? `تلفن: ${toFa(shopPhone)}` : null,
+              trackingUrl ? `پورتال رهگیری: ${trackingUrl}` : "لینک رهگیری پس از ثبت صادر می‌شود",
+            ]
+              .filter(Boolean)
+              .join(" | ")}
           </div>
         </div>
       </div>

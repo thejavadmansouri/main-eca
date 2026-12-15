@@ -1,29 +1,52 @@
 "use client";
 
-// نوار اعتماد بالای پاورقی — چهار قولی که مشتریِ تازه‌وارد باید بی‌درنگ ببیند
-// (استاندارد همه‌ی فروشگاه‌های بزرگ: دیجیکالا، ترب، آمازون). متن‌ها ثابت‌اند
-// چون قولِ کسب‌وکارند نه تنظیماتِ قابل‌تغییرِ روزانه.
-import { BadgeCheck, Headset, Truck, Wallet } from "lucide-react";
+import { BadgeCheck, CreditCard, Ruler, Truck } from "lucide-react";
 
 const ITEMS = [
-  { icon: BadgeCheck, title: "ضمانت اصالت کالا", desc: "قطعه‌ی اصلی و شرکتی" },
-  { icon: Truck, title: "ارسال سریع", desc: "به سراسر کشور" },
-  { icon: Wallet, title: "پرداخت در محل", desc: "نقدی یا کارت‌به‌کارت" },
-  { icon: Headset, title: "مشاوره‌ی خرید", desc: "راهنمایی انتخاب قطعه" },
+  {
+    icon: BadgeCheck,
+    title: "ضمانت اصالت ورق و یراق",
+    desc: "مغزی پرتراکم و یراق‌آلات استاندارد شرکتی",
+  },
+  {
+    icon: Ruler,
+    title: "تولید درب CNC به ابعاد سفارشی",
+    desc: "۳۴ کد طرح ممبران و پلی‌اورتان با برش میلی‌متری",
+  },
+  {
+    icon: Truck,
+    title: "بسته‌بندی ایمن و ارسال سراسری",
+    desc: "محافظت گوشه درب‌ها و پالت ورق تا مقصد",
+  },
+  {
+    icon: CreditCard,
+    title: "تسویه آنلاین شتاب یا در محل",
+    desc: "درگاه اینترنتی، کارت‌به‌کارت و پرداخت تحویل",
+  },
 ];
 
 export function TrustStrip() {
   return (
-    <section aria-label="چرا از ما بخرید" className="border-y bg-muted/50">
-      <div className="mx-auto grid max-w-7xl grid-cols-2 gap-4 px-4 py-6 lg:grid-cols-4">
+    <section
+      aria-label="مزایای خرید از فروشگاه"
+      className="border-t border-[#0C333A]/10 bg-[#E3F2F3]/55 dark:bg-[#0C333A]/40"
+    >
+      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-4 px-4 py-7 sm:grid-cols-2 lg:grid-cols-4">
         {ITEMS.map(({ icon: Icon, title, desc }) => (
-          <div key={title} className="flex items-center gap-3">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+          <div
+            key={title}
+            className="kardo-card flex items-center gap-3.5 p-3.5"
+          >
+            <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl border border-[#D88C63]/40 bg-[#0C333A] text-[#EBAA84]">
               <Icon className="size-5" aria-hidden />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-sm font-bold">{title}</span>
-              <span className="block truncate text-xs text-muted-foreground">{desc}</span>
+              <span className="block truncate text-sm font-extrabold text-[#0C333A] dark:text-white">
+                {title}
+              </span>
+              <span className="block truncate text-xs text-muted-foreground">
+                {desc}
+              </span>
             </span>
           </div>
         ))}

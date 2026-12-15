@@ -63,9 +63,16 @@ export class SyncProductDto {
   vehicles!: string[];
 
   /** قیمت فروش به واحدِ **دیتابیس** (همان چیزی که در انبار ذخیره است). */
+  @IsOptional()
   @IsInt()
   @Min(0)
-  salePrice!: number;
+  salePrice?: number | null;
+
+  /** قیمت پیش از تخفیف به واحدِ **دیتابیس**. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  compareAtPrice?: number | null;
 
   /**
    * عددِ موجودی. سایت خودش آن را به باند تبدیل می‌کند و هرگز عدد را بیرون
@@ -147,6 +154,10 @@ export class SyncSettingsDto {
   @IsOptional()
   @IsBoolean()
   onlineEnabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  showUnpriced?: boolean;
 
   @IsOptional()
   @IsInt()

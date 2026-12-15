@@ -308,7 +308,7 @@ export function CategoryManagerDialog({ open, onOpenChange, onSelectCategory }: 
                               onClick={() => {
                                 if (
                                   confirm(
-                                    `آیا از حذف دسته‌بندی «${cat.name}» اطمینان دارید؟`
+                                    `با تأیید، دسته‌بندی «${cat.name}» حذف می‌شود.`
                                   )
                                 ) {
                                   deleteMutation.mutate(cat.id);

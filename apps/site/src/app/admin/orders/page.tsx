@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { listSiteOrders } from "@/lib/api";
+import { unitLabel } from "@/lib/currency";
 import { faDateTime, toFa } from "@/lib/format";
 import type { OnlineOrderStatus } from "@/lib/types";
 
@@ -76,10 +77,12 @@ export default function SiteOrdersPage() {
             }}
           >
             <SelectTrigger className="w-44">
-              <SelectValue />
+              <SelectValue>
+                {status === "ALL" ? "همه وضعیت‌ها" : STATUS_LABELS[status]}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="ALL">همه</SelectItem>
+              <SelectItem value="ALL">همه وضعیت‌ها</SelectItem>
               <SelectItem value="PLACED">ثبت سفارش</SelectItem>
               <SelectItem value="PREPARING">در حال آماده‌سازی</SelectItem>
               <SelectItem value="SHIPPED">ارسال شد</SelectItem>
@@ -137,16 +140,17 @@ export default function SiteOrdersPage() {
                     <th className="px-4 py-3 text-start font-medium">شماره</th>
                     <th className="px-4 py-3 text-start font-medium">وضعیت</th>
                     <th className="px-4 py-3 text-start font-medium">گیرنده</th>
+                    <th className="px-4 py-3 text-start font-medium">مبلغ کل</th>
                     <th className="px-4 py-3 text-start font-medium">پرداخت</th>
                     <th className="px-4 py-3 text-start font-medium">تاریخ</th>
-                    <th className="px-4 py-3 text-start font-medium">داخل مغازه</th>
+                    <th className="px-4 py-3 text-start font-medium">تحویل به انبار</th>
                   </tr>
                 </thead>
                 <tbody>
                   {orders.data!.items.map((o) => (
                     <tr key={o.id} className="border-b last:border-0">
                       <td className="px-4 py-3 font-semibold tabular-nums">
-                        {toFa(o.number)}
+                        #{toFa(o.number)}
                       </td>
                       <td className="px-4 py-3">
                         <Badge className={STATUS_CLASS[o.status]}>
@@ -154,10 +158,13 @@ export default function SiteOrdersPage() {
                         </Badge>
                       </td>
                       <td className="px-4 py-3">
-                        <div>{o.receiverName}</div>
-                        <div className="text-xs text-muted-foreground" dir="ltr">
-                          {toFa(o.receiverPhone)}
+                        <div className="font-medium">{o.receiverName}</div>
+                        <div className="font-mono text-xs text-muted-foreground" dir="ltr">
+                          {o.receiverPhone}
                         </div>
+                      </td>
+                      <td className="px-4 py-3 font-bold tabular-nums">
+                        {toFa(o.total.toLocaleString("en-US"))} {unitLabel()}
                       </td>
                       <td className="px-4 py-3 text-xs">
                         {PAY_LABELS[o.payMethod] ?? o.payMethod}
@@ -166,7 +173,7 @@ export default function SiteOrdersPage() {
                         {faDateTime(o.createdAt)}
                       </td>
                       <td className="px-4 py-3 text-xs">
-                        {o.deliveredToShop ? "بله" : "خیر"}
+                        {o.deliveredToShop ? "همگام شد" : "در صف دریافت"}
                       </td>
                     </tr>
                   ))}

@@ -19,6 +19,38 @@ export interface RangeQuery {
   limit?: number;
 }
 
+export interface ProfitFilterQuery extends RangeQuery {
+  minProfit?: number | string;
+  maxProfit?: number | string;
+  minMargin?: number | string;
+  maxMargin?: number | string;
+}
+
+export interface DebtorsFilterQuery extends RangeQuery {
+  minDebt?: number | string;
+  overdueOnly?: boolean | string;
+}
+
+export interface LowStockFilterQuery extends RangeQuery {
+  minShortage?: number | string;
+  search?: string;
+}
+
+export interface SuspiciousPricesFilterQuery extends RangeQuery {
+  minRatio?: number | string;
+  maxRatio?: number | string;
+}
+
+function parseOptionalNum(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function parseOptionalBool(v: unknown): boolean {
+  return v === true || v === 'true' || v === '1';
+}
+
 function range(q: RangeQuery) {
   // پیش‌فرض «امروز» — کاربر برای گزارش روزانه نباید تاریخ انتخاب کند.
   const end = q.endDate ? new Date(q.endDate) : new Date();
@@ -28,9 +60,12 @@ function range(q: RangeQuery) {
   return { start, end };
 }
 
-function paging(q: RangeQuery) {
+const EXPORT_LIMIT = 10_000;
+
+function paging(q: RangeQuery, isExport = false) {
   const page = Math.max(1, Number(q.page) || 1);
-  const limit = Math.min(200, Math.max(1, Number(q.limit) || 20));
+  const maxLimit = isExport ? EXPORT_LIMIT : 200;
+  const limit = Math.min(maxLimit, Math.max(1, Number(q.limit) || 20));
   return { page, limit, skip: (page - 1) * limit };
 }
 
@@ -51,9 +86,9 @@ export class ReportsService {
   ) {}
 
   /** فروش دوره‌ای — خلاصه + نمودار روزانه + فاکتورها. */
-  async periodicSales(q: RangeQuery) {
+  async periodicSales(q: RangeQuery, isExport = false) {
     const { start, end } = range(q);
-    const { page, limit, skip } = paging(q);
+    const { page, limit, skip } = paging(q, isExport);
 
     /*
      * «فروش» یعنی هر فاکتورِ باطل‌نشده — چه نهایی، چه فاکتورِ جاریِ یک حساب باز.
@@ -72,7 +107,9 @@ export class ReportsService {
         // financeCharge جدا جمع می‌شود تا معلوم باشد چه سهمی از فروش، بهای کالا
         // بوده و چه سهمی تفاوتِ فروشِ مدت‌دار. بدون این تفکیک، حاشیه‌ی قطعه با
         // درآمدِ مدت قاطی می‌شود و «سود» عددی می‌شود که نمی‌شود ازش تصمیم گرفت.
-        _sum: { total: true, financeCharge: true },
+        // فروشِ ناخالص از روی subtotal - discount + financeCharge محاسبه می‌شود تا
+        // مرجوعی اعتباری (که فقط ستون total را کم می‌کند) دوبار از فروش کم نشود.
+        _sum: { subtotal: true, discount: true, financeCharge: true, total: true },
         _avg: { total: true },
         _count: true,
       }),
@@ -105,8 +142,8 @@ export class ReportsService {
       this.prisma.$queryRaw<{ day: Date; amount: bigint; count: bigint }[]>`
         SELECT date_trunc('day', "createdAt" AT TIME ZONE 'UTC' AT TIME ZONE ${REPORT_TZ})
                  AS day,
-               SUM("total")::bigint AS amount,
-               COUNT(*)::bigint     AS count
+               SUM("subtotal" - "discount" + "financeCharge")::bigint AS amount,
+               COUNT(*)::bigint                                       AS count
         FROM "SaleInvoice"
         -- همان قاعده‌ی summary: باطل‌نشده = فروش. با CONFIRMED تنها، ستون‌های
         -- نمودار از جمعِ بالای صفحه کم‌تر می‌شدند و معلوم نبود چرا.
@@ -117,12 +154,25 @@ export class ReportsService {
       `,
     ]);
 
-    const totalAmount = agg._sum.total ?? 0;
+    const hasGrossFields =
+      (agg._sum as { subtotal?: number | null; discount?: number | null })
+        ?.subtotal !== undefined ||
+      (agg._sum as { subtotal?: number | null; discount?: number | null })
+        ?.discount !== undefined;
+    const totalAmount = hasGrossFields
+      ? (((agg._sum as { subtotal?: number | null }).subtotal ?? 0) -
+          ((agg._sum as { discount?: number | null }).discount ?? 0) +
+          (agg._sum.financeCharge ?? 0))
+      : (agg._sum.total ?? 0);
     const returnsAmount = retAgg._sum.refundAmount ?? 0;
+    const averageInvoiceAmount =
+      hasGrossFields && agg._count > 0
+        ? Math.round(totalAmount / agg._count)
+        : Math.round(agg._avg.total ?? 0);
 
     return {
       summary: {
-        // فروشِ ناخالص (پیش از کسرِ مرجوعی) — همان عددِ قبلی، بی‌تغییر.
+        // فروشِ ناخالص (پیش از کسرِ مرجوعی اعتباری و نقدی).
         totalAmount,
         // برگشت از فروش در همین بازه.
         returnsAmount,
@@ -130,7 +180,7 @@ export class ReportsService {
         // فروشِ خالص = ناخالص − مرجوعی.
         netAmount: totalAmount - returnsAmount,
         invoiceCount: agg._count,
-        averageInvoiceAmount: Math.round(agg._avg.total ?? 0),
+        averageInvoiceAmount,
         /** سهمِ تفاوتِ فروشِ مدت‌دار (سودِ چک) از همین فروش. */
         financeCharge: agg._sum.financeCharge ?? 0,
         /** فروشِ خودِ کالا — بدونِ سودِ مدت. */
@@ -153,7 +203,12 @@ export class ReportsService {
                 .join(' ')
             : null,
           sellerName: i.user?.fullName ?? null,
-          amount: i.total,
+          amount:
+            (i as any).subtotal !== undefined && (i as any).discount !== undefined
+              ? Number((i as any).subtotal) -
+                Number((i as any).discount) +
+                Number((i as any).financeCharge ?? 0)
+              : i.total,
           itemCount: i._count.lines,
         })),
         meta: meta(total, page, limit),
@@ -171,9 +226,32 @@ export class ReportsService {
    * لحظه‌ی فروش را به‌ازای ردیف نگه نمی‌دارد)، پس تقریبی است. `costIsApproximate`
    * این را صریح اعلام می‌کند تا کسی عدد را قطعی نگیرد.
    */
-  async periodicProfit(q: RangeQuery) {
+  async periodicProfit(q: ProfitFilterQuery, isExport = false) {
     const { start, end } = range(q);
-    const { page, limit, skip } = paging(q);
+    const { page, limit, skip } = paging(q, isExport);
+    const minProfit = parseOptionalNum(q.minProfit);
+    const maxProfit = parseOptionalNum(q.maxProfit);
+    const minMargin = parseOptionalNum(q.minMargin);
+    const maxMargin = parseOptionalNum(q.maxMargin);
+    const hasFilter =
+      minProfit !== undefined ||
+      maxProfit !== undefined ||
+      minMargin !== undefined ||
+      maxMargin !== undefined;
+
+    const profitExpr = Prisma.sql`(SUM(l."quantity" * COALESCE(l."unitPrice",0)) - SUM(l."quantity" * COALESCE(pp."purchasePrice",0)))`;
+    const revenueExpr = Prisma.sql`SUM(l."quantity" * COALESCE(l."unitPrice",0))`;
+    const marginExpr = Prisma.sql`(CASE WHEN ${revenueExpr} > 0 THEN ((${profitExpr})::numeric / ${revenueExpr}) * 100 ELSE 0 END)`;
+
+    const havingParts: Prisma.Sql[] = [];
+    if (minProfit !== undefined) havingParts.push(Prisma.sql`${profitExpr} >= ${minProfit}`);
+    if (maxProfit !== undefined) havingParts.push(Prisma.sql`${profitExpr} <= ${maxProfit}`);
+    if (minMargin !== undefined) havingParts.push(Prisma.sql`${marginExpr} >= ${minMargin}`);
+    if (maxMargin !== undefined) havingParts.push(Prisma.sql`${marginExpr} <= ${maxMargin}`);
+
+    const havingClause = havingParts.length
+      ? Prisma.sql`HAVING ${Prisma.join(havingParts, ' AND ')}`
+      : Prisma.empty;
 
     const agg = await this.prisma.saleInvoice.aggregate({
       // همان قاعده‌ی periodicSales: باطل‌نشده = فروش.
@@ -201,7 +279,7 @@ export class ReportsService {
              SUM(l."quantity" * COALESCE(l."unitPrice",0))::bigint AS "revenue",
              SUM(l."quantity" * COALESCE(pp."purchasePrice",0))::bigint AS "cost"
       FROM "InventoryLog" l
-      JOIN "SaleInvoice" si ON si."id" = l."invoiceId" AND si."status" = 'CONFIRMED'
+      JOIN "SaleInvoice" si ON si."id" = l."invoiceId" AND si."status" <> 'CANCELLED'
       JOIN "Product" p ON p."id" = l."productId"
       LEFT JOIN LATERAL (
         SELECT "purchasePrice" FROM "ProductPrice"
@@ -211,17 +289,36 @@ export class ReportsService {
       WHERE l."action" = 'SALE'
         AND l."createdAt" BETWEEN ${start} AND ${end}
       GROUP BY p."id", p."name", p."sku"
+      ${havingClause}
       ORDER BY (SUM(l."quantity" * COALESCE(l."unitPrice",0))
                 - SUM(l."quantity" * COALESCE(pp."purchasePrice",0))) DESC
       OFFSET ${skip} LIMIT ${limit}
     `;
 
-    const [{ count }] = await this.prisma.$queryRaw<{ count: bigint }[]>`
-      SELECT COUNT(DISTINCT l."productId")::bigint AS count
-      FROM "InventoryLog" l
-      JOIN "SaleInvoice" si ON si."id" = l."invoiceId" AND si."status" = 'CONFIRMED'
-      WHERE l."action" = 'SALE' AND l."createdAt" BETWEEN ${start} AND ${end}
-    `;
+    const [{ count }] = hasFilter
+      ? await this.prisma.$queryRaw<{ count: bigint }[]>`
+          SELECT COUNT(*)::bigint AS count FROM (
+            SELECT p."id"
+            FROM "InventoryLog" l
+            JOIN "SaleInvoice" si ON si."id" = l."invoiceId" AND si."status" <> 'CANCELLED'
+            JOIN "Product" p ON p."id" = l."productId"
+            LEFT JOIN LATERAL (
+              SELECT "purchasePrice" FROM "ProductPrice"
+              WHERE "productId" = p."id" AND "purchasePrice" IS NOT NULL
+              ORDER BY "createdAt" DESC LIMIT 1
+            ) pp ON TRUE
+            WHERE l."action" = 'SALE'
+              AND l."createdAt" BETWEEN ${start} AND ${end}
+            GROUP BY p."id"
+            ${havingClause}
+          ) t
+        `
+      : await this.prisma.$queryRaw<{ count: bigint }[]>`
+          SELECT COUNT(DISTINCT l."productId")::bigint AS count
+          FROM "InventoryLog" l
+          JOIN "SaleInvoice" si ON si."id" = l."invoiceId" AND si."status" <> 'CANCELLED'
+          WHERE l."action" = 'SALE' AND l."createdAt" BETWEEN ${start} AND ${end}
+        `;
 
     const totalRevenue = agg._sum.total ?? 0;
     const financeCharge = agg._sum.financeCharge ?? 0;
@@ -290,13 +387,60 @@ export class ReportsService {
    * دوره، برگشت از فروش و چک برگشتی را نمی‌دید، پس این گزارش از امروز با
    * صفحه‌ی مشتری اختلاف پیدا می‌کرد. حالا هر دو از یک فرمولِ دفتر می‌خورند.
    */
-  async debtors(q: RangeQuery) {
-    const { page, limit } = paging(q);
+  async debtors(q: DebtorsFilterQuery, isExport = false) {
+    const { page, limit, skip } = paging(q, isExport);
+    const minDebt = parseOptionalNum(q.minDebt);
+    const overdueOnly = parseOptionalBool(q.overdueOnly);
+    const hasFilter = minDebt !== undefined || overdueOnly;
 
-    const [rows, summary] = await Promise.all([
-      this.ledger.debtors({ page, limit }),
-      this.ledger.receivablesSummary(),
-    ]);
+    const summaryPromise = this.ledger.receivablesSummary();
+    let debtorRowsData: Awaited<ReturnType<LedgerService['debtors']>>['data'] =
+      [];
+    let totalDebtors = 0;
+
+    if (hasFilter) {
+      const allFiltered: typeof debtorRowsData = [];
+      for (let p = 1; ; p++) {
+        const chunk = await this.ledger.debtors({ page: p, limit: 200 });
+        if (!chunk.data.length) break;
+        for (const r of chunk.data) {
+          if (minDebt !== undefined && r.totalDue < minDebt) continue;
+          if (overdueOnly && !(r.overdue > 0)) continue;
+          allFiltered.push(r);
+        }
+        if (p * 200 >= chunk.meta.total || allFiltered.length >= EXPORT_LIMIT) {
+          break;
+        }
+      }
+      totalDebtors = allFiltered.length;
+      debtorRowsData = allFiltered.slice(skip, skip + limit);
+    } else if (limit <= 200) {
+      const rows = await this.ledger.debtors({ page, limit });
+      debtorRowsData = rows.data;
+      totalDebtors = rows.meta.total;
+    } else {
+      const targetEnd = Math.min(skip + limit, EXPORT_LIMIT);
+      const startChunkPage = Math.floor(skip / 200) + 1;
+      const offsetInFirst = skip % 200;
+      for (let p = startChunkPage; ; p++) {
+        const chunk = await this.ledger.debtors({ page: p, limit: 200 });
+        totalDebtors = chunk.meta.total;
+        if (!chunk.data.length) break;
+        const slice =
+          p === startChunkPage ? chunk.data.slice(offsetInFirst) : chunk.data;
+        debtorRowsData.push(...slice);
+        if (
+          debtorRowsData.length >= limit ||
+          p * 200 >= totalDebtors ||
+          p * 200 >= targetEnd
+        ) {
+          break;
+        }
+      }
+      debtorRowsData = debtorRowsData.slice(0, limit);
+    }
+
+    const summary = await summaryPromise;
 
     return {
       summary: {
@@ -307,7 +451,7 @@ export class ReportsService {
         overdue: summary.overdue,
       },
       debtors: {
-        data: rows.data.map((r) => ({
+        data: debtorRowsData.map((r) => ({
           customerId: r.id,
           customerName: r.fullName,
           phone: r.phone,
@@ -318,14 +462,14 @@ export class ReportsService {
           nextDueDate: r.nextDueDate,
           creditLimit: r.creditLimit,
         })),
-        meta: meta(rows.meta.total, page, limit),
+        meta: meta(totalDebtors, page, limit),
       },
     };
   }
 
   /** چک‌ها. فیلتر UI به وضعیت‌های واقعی مدل نگاشت می‌شود. */
-  async cheques(q: RangeQuery & { status?: string }) {
-    const { page, limit, skip } = paging(q);
+  async cheques(q: RangeQuery & { status?: string }, isExport = false) {
+    const { page, limit, skip } = paging(q, isExport);
 
     const where: Prisma.ChequeWhereInput =
       q.status === 'CASHED'
@@ -334,10 +478,18 @@ export class ReportsService {
           ? { status: 'BOUNCED' }
           : { status: { in: ['IN_HAND', 'DEPOSITED'] } }; // سررسید پیش‌رو
 
-    const [rows, total, fromPayments, fromReceiptPayments] = await Promise.all([
+    const [
+      rows,
+      total,
+      fromPayments,
+      fromReceiptPayments,
+      fromManualCheques,
+    ] = await Promise.all([
       this.prisma.cheque.findMany({
         where,
         include: {
+          counterpartyCustomer: { select: { firstName: true, lastName: true } },
+          counterpartySupplier: { select: { name: true } },
           // چک یا بابت فاکتور است یا بابت تسویه‌ی بدهی قبلی — هر دو باید
           // در این گزارش دیده شوند، وگرنه چک‌های تسویه نامرئی می‌مانند.
           payment: {
@@ -376,6 +528,12 @@ export class ReportsService {
         where: { cheque: { is: where } },
         _sum: { amount: true },
       }),
+      this.prisma.cheque.aggregate({
+        where: {
+          AND: [where, { paymentId: null, receiptPaymentId: null }],
+        },
+        _sum: { amount: true },
+      }),
     ]);
 
     const fullName = (
@@ -387,7 +545,8 @@ export class ReportsService {
         totalCount: total,
         totalAmount:
           (fromPayments._sum.amount ?? 0) +
-          (fromReceiptPayments._sum.amount ?? 0),
+          (fromReceiptPayments._sum.amount ?? 0) +
+          (fromManualCheques._sum.amount ?? 0),
       },
       cheques: {
         data: rows.map((c) => ({
@@ -397,12 +556,21 @@ export class ReportsService {
           holderName:
             c.holderName ??
             fullName(c.payment?.invoice.customer) ??
-            fullName(c.receiptPayment?.receipt.customer),
-          amount: c.payment?.amount ?? c.receiptPayment?.amount ?? 0,
+            fullName(c.receiptPayment?.receipt.customer) ??
+            fullName(c.counterpartyCustomer) ??
+            c.counterpartySupplier?.name ??
+            null,
+          amount: c.payment?.amount ?? c.receiptPayment?.amount ?? c.amount ?? 0,
           dueDate: c.dueDate,
           status: c.status,
-          /** منبع چک: فروش یا تسویه‌ی بدهی. */
-          source: c.payment ? 'INVOICE' : 'RECEIPT',
+          chequeType: c.chequeType,
+          targetAccountId: c.targetAccountId,
+          /** منبع چک: فروش، تسویه‌ی بدهی یا ثبت دستی در خزانه. */
+          source: c.payment
+            ? 'INVOICE'
+            : c.receiptPayment
+              ? 'RECEIPT'
+              : 'TREASURY',
           invoiceNumber: c.payment?.invoice.number ?? null,
           receiptNumber: c.receiptPayment?.receipt.number ?? null,
         })),
@@ -412,12 +580,15 @@ export class ReportsService {
   }
 
   /** پرفروش‌ها و راکدها. */
-  async productPerformance(q: RangeQuery & { type?: string }) {
+  async productPerformance(
+    q: RangeQuery & { type?: string },
+    isExport = false,
+  ) {
     const { start, end } = range(q);
-    const { page, limit, skip } = paging(q);
+    const { page, limit, skip } = paging(q, isExport);
 
     if (q.type === 'STAGNANT') {
-      // کالاهایی که موجودی دارند ولی در این بازه هیچ فروشی نداشته‌اند.
+      // کالاهایی که موجودی دارند ولی در این بازه هیچ فروشِ غیرباطل‌شده‌ای نداشته‌اند.
       const rows = await this.prisma.$queryRaw<
         {
           productId: string;
@@ -429,17 +600,26 @@ export class ReportsService {
       >`
         SELECT p."id" AS "productId", p."name" AS "productName", p."sku",
                SUM(i."quantity")::bigint AS "stock",
-               (SELECT MAX(l2."createdAt") FROM "InventoryLog" l2
-                 WHERE l2."productId" = p."id" AND l2."action" = 'SALE') AS "lastSoldAt"
+               (SELECT MAX(l2."createdAt")
+                  FROM "InventoryLog" l2
+                  LEFT JOIN "SaleInvoice" si2 ON si2."id" = l2."invoiceId"
+                 WHERE l2."productId" = p."id"
+                   AND l2."action" = 'SALE'
+                   AND (l2."invoiceId" IS NULL OR si2."status" <> 'CANCELLED')
+               ) AS "lastSoldAt"
         FROM "Product" p
         JOIN "Inventory" i ON i."productId" = p."id"
         WHERE p."deletedAt" IS NULL
         GROUP BY p."id", p."name", p."sku"
         HAVING SUM(i."quantity") > 0
            AND NOT EXISTS (
-             SELECT 1 FROM "InventoryLog" l
-             WHERE l."productId" = p."id" AND l."action" = 'SALE'
-               AND l."createdAt" BETWEEN ${start} AND ${end}
+             SELECT 1
+               FROM "InventoryLog" l
+               LEFT JOIN "SaleInvoice" si ON si."id" = l."invoiceId"
+              WHERE l."productId" = p."id"
+                AND l."action" = 'SALE'
+                AND (l."invoiceId" IS NULL OR si."status" <> 'CANCELLED')
+                AND l."createdAt" BETWEEN ${start} AND ${end}
            )
         ORDER BY SUM(i."quantity") DESC
         OFFSET ${skip} LIMIT ${limit}
@@ -456,9 +636,13 @@ export class ReportsService {
           GROUP BY p."id"
           HAVING SUM(i."quantity") > 0
              AND NOT EXISTS (
-               SELECT 1 FROM "InventoryLog" l
-               WHERE l."productId" = p."id" AND l."action" = 'SALE'
-                 AND l."createdAt" BETWEEN ${start} AND ${end}
+               SELECT 1
+                 FROM "InventoryLog" l
+                 LEFT JOIN "SaleInvoice" si ON si."id" = l."invoiceId"
+                WHERE l."productId" = p."id"
+                  AND l."action" = 'SALE'
+                  AND (l."invoiceId" IS NULL OR si."status" <> 'CANCELLED')
+                  AND l."createdAt" BETWEEN ${start} AND ${end}
              )
         ) t
       `;
@@ -498,15 +682,22 @@ export class ReportsService {
              MAX(l."createdAt") AS "lastSoldAt"
       FROM "InventoryLog" l
       JOIN "Product" p ON p."id" = l."productId"
-      WHERE l."action" = 'SALE' AND l."createdAt" BETWEEN ${start} AND ${end}
+      LEFT JOIN "SaleInvoice" si ON si."id" = l."invoiceId"
+      WHERE l."action" = 'SALE'
+        AND (l."invoiceId" IS NULL OR si."status" <> 'CANCELLED')
+        AND l."createdAt" BETWEEN ${start} AND ${end}
       GROUP BY p."id", p."name", p."sku"
       ORDER BY SUM(l."quantity") DESC
       OFFSET ${skip} LIMIT ${limit}
     `;
 
     const [{ count }] = await this.prisma.$queryRaw<{ count: bigint }[]>`
-      SELECT COUNT(DISTINCT "productId")::bigint AS count FROM "InventoryLog"
-      WHERE "action" = 'SALE' AND "createdAt" BETWEEN ${start} AND ${end}
+      SELECT COUNT(DISTINCT l."productId")::bigint AS count
+      FROM "InventoryLog" l
+      LEFT JOIN "SaleInvoice" si ON si."id" = l."invoiceId"
+      WHERE l."action" = 'SALE'
+        AND (l."invoiceId" IS NULL OR si."status" <> 'CANCELLED')
+        AND l."createdAt" BETWEEN ${start} AND ${end}
     `;
 
     return {
@@ -526,8 +717,17 @@ export class ReportsService {
   }
 
   /** موجودی زیر حد — بر اساس Product.minStock (فیلد واقعی مدل). */
-  async lowStock(q: RangeQuery) {
-    const { page, limit, skip } = paging(q);
+  async lowStock(q: LowStockFilterQuery, isExport = false) {
+    const { page, limit, skip } = paging(q, isExport);
+    const minShortage = parseOptionalNum(q.minShortage);
+    const searchTrimmed = q.search?.trim();
+    const searchFilter = searchTrimmed
+      ? Prisma.sql`AND (p."name" ILIKE ${`%${searchTrimmed}%`} OR p."sku" ILIKE ${`%${searchTrimmed}%`})`
+      : Prisma.empty;
+    const shortageFilter =
+      minShortage !== undefined
+        ? Prisma.sql`AND (p."minStock" - COALESCE(SUM(i."quantity"),0)) >= ${minShortage}`
+        : Prisma.empty;
 
     const rows = await this.prisma.$queryRaw<
       {
@@ -544,8 +744,10 @@ export class ReportsService {
       FROM "Product" p
       LEFT JOIN "Inventory" i ON i."productId" = p."id"
       WHERE p."deletedAt" IS NULL AND p."minStock" > 0
+        ${searchFilter}
       GROUP BY p."id", p."name", p."sku", p."minStock"
       HAVING COALESCE(SUM(i."quantity"),0) < p."minStock"
+        ${shortageFilter}
       ORDER BY (COALESCE(SUM(i."quantity"),0) - p."minStock") ASC
       OFFSET ${skip} LIMIT ${limit}
     `;
@@ -555,8 +757,10 @@ export class ReportsService {
         SELECT p."id" FROM "Product" p
         LEFT JOIN "Inventory" i ON i."productId" = p."id"
         WHERE p."deletedAt" IS NULL AND p."minStock" > 0
+          ${searchFilter}
         GROUP BY p."id", p."minStock"
         HAVING COALESCE(SUM(i."quantity"),0) < p."minStock"
+          ${shortageFilter}
       ) t
     `;
 
@@ -587,8 +791,14 @@ export class ReportsService {
    * ترتیب بر اساس نسبت است نه مبلغ: نسبتِ ~۱۰ امضای اشتباهِ واحد پول است و
    * باید اولِ فهرست باشد، حتی اگر کالای ارزانی باشد.
    */
-  async suspiciousPrices(q: RangeQuery) {
-    const { page, limit, skip } = paging(q);
+  async suspiciousPrices(q: SuspiciousPricesFilterQuery, isExport = false) {
+    const { page, limit, skip } = paging(q, isExport);
+    const minRatio = parseOptionalNum(q.minRatio);
+    const maxRatio = parseOptionalNum(q.maxRatio);
+    const ratioFilter = Prisma.sql`
+      ${minRatio !== undefined ? Prisma.sql`AND (l."purchasePrice"::numeric / l."salePrice") >= ${minRatio}` : Prisma.empty}
+      ${maxRatio !== undefined ? Prisma.sql`AND (l."purchasePrice"::numeric / l."salePrice") <= ${maxRatio}` : Prisma.empty}
+    `;
 
     // آخرین ردیفِ قیمتِ هر کالا؛ `ProductPrice` تاریخچه‌ای است و ردیف‌های
     // قدیمی نباید کالا را مشکوک نشان دهند.
@@ -615,6 +825,7 @@ export class ReportsService {
         AND l."purchasePrice" > 0
         AND l."salePrice" > 0
         AND l."purchasePrice" > l."salePrice"
+        ${ratioFilter}
       ORDER BY (l."purchasePrice"::numeric / l."salePrice") DESC
       OFFSET ${skip} LIMIT ${limit}
     `;
@@ -633,6 +844,7 @@ export class ReportsService {
         AND l."purchasePrice" > 0
         AND l."salePrice" > 0
         AND l."purchasePrice" > l."salePrice"
+        ${ratioFilter}
     `;
 
     return {
@@ -658,9 +870,9 @@ export class ReportsService {
    * مرجوعی به فروشنده‌ی **فاکتور اصلی** نسبت داده می‌شود، نه به کسی که سندِ
    * مرجوعی را زده — چون معیارِ عملکرد این است که فروشِ خودِ او چقدر برگشت خورده.
    */
-  async sellerPerformance(q: RangeQuery) {
+  async sellerPerformance(q: RangeQuery, isExport = false) {
     const { start, end } = range(q);
-    const { page, limit, skip } = paging(q);
+    const { page, limit, skip } = paging(q, isExport);
 
     const rows = await this.prisma.$queryRaw<
       {
@@ -674,36 +886,69 @@ export class ReportsService {
         returnsCount: bigint;
       }[]
     >`
-      SELECT u."id" AS "sellerId", u."fullName" AS "sellerName",
-             COUNT(*) FILTER (WHERE si."status" = 'CONFIRMED')::bigint AS "invoices",
-             COALESCE(SUM(si."total")  FILTER (WHERE si."status" = 'CONFIRMED'),0)::bigint AS "amount",
-             COALESCE(SUM(si."profit") FILTER (WHERE si."status" = 'CONFIRMED'),0)::bigint AS "profit",
-             COUNT(*) FILTER (WHERE si."status" = 'CANCELLED')::bigint AS "cancelled",
-             COALESCE((
-               SELECT SUM(sr."refundAmount") FROM "SaleReturn" sr
-               JOIN "SaleInvoice" si2 ON si2."id" = sr."invoiceId"
-               WHERE si2."userId" = u."id" AND sr."createdAt" BETWEEN ${start} AND ${end}
-             ),0)::bigint AS "returnsAmount",
-             COALESCE((
-               SELECT COUNT(*) FROM "SaleReturn" sr
-               JOIN "SaleInvoice" si2 ON si2."id" = sr."invoiceId"
-               WHERE si2."userId" = u."id" AND sr."createdAt" BETWEEN ${start} AND ${end}
-             ),0)::bigint AS "returnsCount"
-      FROM "SaleInvoice" si
-      JOIN "User" u ON u."id" = si."userId"
-      WHERE si."createdAt" BETWEEN ${start} AND ${end}
-      GROUP BY u."id", u."fullName"
-      ORDER BY 4 DESC
+      WITH sales_agg AS (
+        SELECT si."userId",
+               COUNT(*) FILTER (WHERE si."status" <> 'CANCELLED')::bigint AS "invoices",
+               COALESCE(SUM(si."subtotal" - si."discount" + si."financeCharge") FILTER (WHERE si."status" <> 'CANCELLED'), 0)::bigint AS "amount",
+               COALESCE(SUM(si."profit") FILTER (WHERE si."status" <> 'CANCELLED'), 0)::bigint AS "profit",
+               COUNT(*) FILTER (WHERE si."status" = 'CANCELLED')::bigint AS "cancelled"
+        FROM "SaleInvoice" si
+        WHERE si."userId" IS NOT NULL
+          AND si."createdAt" BETWEEN ${start} AND ${end}
+        GROUP BY si."userId"
+      ),
+      returns_agg AS (
+        SELECT si2."userId",
+               COALESCE(SUM(sr."refundAmount"), 0)::bigint AS "returnsAmount",
+               COUNT(*)::bigint AS "returnsCount"
+        FROM "SaleReturn" sr
+        JOIN "SaleInvoice" si2 ON si2."id" = sr."invoiceId"
+        WHERE si2."userId" IS NOT NULL
+          AND sr."createdAt" BETWEEN ${start} AND ${end}
+        GROUP BY si2."userId"
+      ),
+      active_sellers AS (
+        SELECT "userId" FROM sales_agg
+        UNION
+        SELECT "userId" FROM returns_agg
+      )
+      SELECT u."id" AS "sellerId",
+             u."fullName" AS "sellerName",
+             COALESCE(s."invoices", 0)::bigint AS "invoices",
+             COALESCE(s."amount", 0)::bigint AS "amount",
+             COALESCE(s."profit", 0)::bigint AS "profit",
+             COALESCE(s."cancelled", 0)::bigint AS "cancelled",
+             COALESCE(r."returnsAmount", 0)::bigint AS "returnsAmount",
+             COALESCE(r."returnsCount", 0)::bigint AS "returnsCount"
+      FROM active_sellers a
+      JOIN "User" u ON u."id" = a."userId"
+      LEFT JOIN sales_agg s ON s."userId" = a."userId"
+      LEFT JOIN returns_agg r ON r."userId" = a."userId"
+      ORDER BY (COALESCE(s."amount", 0) - COALESCE(r."returnsAmount", 0)) DESC,
+               COALESCE(s."amount", 0) DESC
       OFFSET ${skip} LIMIT ${limit}
     `;
 
-    // تعدادِ کلِ فروشنده‌های این بازه — قبلاً `rows.length` بود، یعنی تعدادِ
-    // همین صفحه، و صفحه‌ی دوم هیچ‌وقت در دسترس نبود.
+    // شمارشِ کلِ فروشنده‌های این بازه (هم دارای فروش و هم دارای مرجوعی).
     const [{ count }] = await this.prisma.$queryRaw<{ count: bigint }[]>`
-      SELECT COUNT(DISTINCT si."userId")::bigint AS count
-      FROM "SaleInvoice" si
-      WHERE si."userId" IS NOT NULL
-        AND si."createdAt" BETWEEN ${start} AND ${end}
+      WITH sales_agg AS (
+        SELECT DISTINCT si."userId"
+        FROM "SaleInvoice" si
+        WHERE si."userId" IS NOT NULL
+          AND si."createdAt" BETWEEN ${start} AND ${end}
+      ),
+      returns_agg AS (
+        SELECT DISTINCT si2."userId"
+        FROM "SaleReturn" sr
+        JOIN "SaleInvoice" si2 ON si2."id" = sr."invoiceId"
+        WHERE si2."userId" IS NOT NULL
+          AND sr."createdAt" BETWEEN ${start} AND ${end}
+      )
+      SELECT COUNT(*)::bigint AS count FROM (
+        SELECT "userId" FROM sales_agg
+        UNION
+        SELECT "userId" FROM returns_agg
+      ) u
     `;
 
     return {
@@ -711,16 +956,18 @@ export class ReportsService {
         data: rows.map((r) => {
           const invoices = Number(r.invoices);
           const amount = Number(r.amount);
+          const returnsAmount = Number(r.returnsAmount);
           return {
             sellerId: r.sellerId,
             sellerName: r.sellerName,
             totalInvoices: invoices,
             totalSalesAmount: amount,
+            netSalesAmount: amount - returnsAmount,
             totalProfit: Number(r.profit),
             averageInvoiceAmount:
               invoices > 0 ? Math.round(amount / invoices) : 0,
             cancelledInvoicesCount: Number(r.cancelled),
-            returnsAmount: Number(r.returnsAmount),
+            returnsAmount,
             returnsCount: Number(r.returnsCount),
           };
         }),
@@ -751,13 +998,13 @@ export class ReportsService {
       SELECT cc."id"   AS "categoryId",
              cc."name" AS "categoryName",
              cc."color" AS "color",
-             COALESCE(SUM(si."total"), 0)::bigint  AS "amount",
+             COALESCE(SUM(si."subtotal" - si."discount" + si."financeCharge"), 0)::bigint AS "amount",
              COALESCE(SUM(si."profit"), 0)::bigint AS "profit",
              COUNT(*)::bigint                        AS "invoiceCount"
       FROM "SaleInvoice" si
       LEFT JOIN "Customer" c ON c."id" = si."customerId"
       LEFT JOIN "CustomerCategory" cc ON cc."id" = c."categoryId"
-      WHERE si."status" = 'CONFIRMED'
+      WHERE si."status" <> 'CANCELLED'
         AND si."createdAt" BETWEEN ${start} AND ${end}
       GROUP BY cc."id", cc."name", cc."color"
       ORDER BY 4 DESC

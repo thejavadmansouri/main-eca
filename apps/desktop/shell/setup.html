@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>تنظیمات اتصال</title>
+<style>
+  :root{
+    --fg:#0f172a; --muted:#64748b; --border:#e2e8f0; --bg:#f8fafc; --card:#fff;
+    --primary:#2563eb; --primary-soft:#eff6ff; --ok:#16a34a; --ok-bg:#dcfce7;
+    --err:#dc2626; --err-bg:#fee2e2;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px;background:var(--bg);color:var(--fg);
+    font-family:"Vazirmatn","Segoe UI",Tahoma,sans-serif;font-size:13.5px}
+  h1{font-size:16px;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:12.5px;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;
+    padding:14px;margin-bottom:12px}
+  label{display:block;font-weight:600;margin-bottom:6px}
+  .hint{color:var(--muted);font-size:11.5px;margin-top:4px}
+  input,select{width:100%;height:34px;border:1px solid var(--border);border-radius:8px;
+    padding:0 10px;font:inherit;background:#fff}
+  input:focus,select:focus{outline:2px solid rgba(37,99,235,.35);border-color:var(--primary)}
+  .row{display:flex;gap:8px;align-items:center}
+  .row .grow{flex:1}
+  button{border:1px solid var(--border);border-radius:8px;background:#fff;padding:7px 14px;
+    font:inherit;cursor:pointer}
+  button.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:700}
+  button:disabled{opacity:.5;cursor:default}
+  .msg{border-radius:8px;padding:8px 12px;margin-top:10px;font-size:12.5px;display:none}
+  .msg.ok{display:block;background:var(--ok-bg);color:var(--ok)}
+  .msg.err{display:block;background:var(--err-bg);color:var(--err)}
+  .msg.busy{display:block;background:var(--primary-soft);color:var(--primary)}
+  .foot{color:var(--muted);font-size:11.5px;margin-top:8px}
+</style>
+</head>
+<body>
+  <h1>تنظیمات اتصال و پرینتر</h1>
+  <p class="sub">این پنجره فقط بار اول یا برای تغییرِ تنظیمات باز می‌شود.</p>
+
+  <div class="card">
+    <label for="url">آدرس سرور</label>
+    <div class="row">
+      <input id="url" class="grow" dir="ltr" placeholder="192.168.1.50:3001">
+      <button id="btn-test" type="button">تست اتصال</button>
+    </div>
+    <p class="hint">این آدرسِ <b>پنل</b> است (پورت ۳۰۰۱). اگر برنامه روی همین کامپیوتر است: <b>localhost:3001</b> — سرورِ API خودش روی ۳۰۰۰ دنبال می‌شود و در تست چک می‌شود.</p>
+    <div id="conn-msg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <label for="printer">پرینتر فیش</label>
+    <div class="row">
+      <select id="printer" class="grow"><option value="">— در حال خواندن…</option></select>
+      <button id="btn-refresh" type="button" title="فهرست دوباره">⟳</button>
+      <button id="btn-testprint" type="button">چاپ آزمایشی</button>
+    </div>
+    <p class="hint">خالی = پرینتر پیش‌فرضِ ویندوز. چاپ آزمایشی یک خط روی کاغذ می‌زند و برش می‌زند.</p>
+    <div id="printer-msg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <label for="label-printer">پرینتر لیبل (حرارتی)</label>
+    <div class="row">
+      <select id="label-printer" class="grow"><option value="">— در حال خواندن…</option></select>
+      <button id="btn-label-refresh" type="button" title="فهرست دوباره">⟳</button>
+      <button id="btn-label-test" type="button">تست لیبل</button>
+    </div>
+    <p class="hint">خالی = پرینتر پیش‌فرضِ ویندوز. «تست لیبل» یک لیبل ۵۰×۳۰ با بارکد آزمایشی روی رول چاپ می‌کند.</p>
+    <div id="label-printer-msg" class="msg"></div>
+  </div>
+
+  <button id="btn-save" class="primary" style="width:100%;padding:11px">ذخیره و ورود</button>
+  <div id="save-msg" class="msg"></div>
+  <p class="foot">بعداً از منوی «برنامه ← تنظیمات اتصال و پرینتر» قابل تغییر است.</p>
+
+<script>
+(function () {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const tauri = () => window.__TAURI__ && window.__TAURI__.core;
+  const msg = (id, kind, text) => {
+    const el = $(id);
+    el.className = "msg" + (kind ? " " + kind : "");
+    el.textContent = text || "";
+  };
+  const busy = (btn, on) => { btn.disabled = on; };
+
+  function normalizeUrl(input) {
+    let t = String(input || "").trim().replace(/\/+$/, "");
+    if (!t) return "";
+    if (!/^https?:\/\//i.test(t)) t = "http://" + t;
+    // پنل همیشه روی ۳۰۰۱ است — پورتِ نوشته‌نشده به همین پیش‌فرض می‌رود.
+    const m = t.match(/^https?:\/\/[^\/]+/);
+    if (m && !/:\d+$/.test(m[0])) t = m[0] + ":3001" + t.slice(m[0].length);
+    return t;
+  }
+
+  /** آدرس API از آدرس پنل: همان میزبان، پورت ۳۰۰۰ (قرارداد ثابتِ محصول). */
+  function apiUrlOf(panelUrl) {
+    const m = panelUrl.match(/^(https?:\/\/[^\/:]+)/);
+    return m ? m[1] + ":3000" : "";
+  }
+
+  async function loadConfig() {
+    try {
+      const cfg = await tauri().invoke("get_config");
+      $("url").value = (cfg.server_url || "").replace(/^https?:\/\//, "");
+      $("printer").value = cfg.printer_name || "";
+      $("label-printer").value = cfg.label_printer_name || "";
+    } catch (e) {
+      msg("save-msg", "err", "خواندن تنظیمات ناموفق بود: " + e);
+    }
+  }
+
+  async function refreshPrinters() {
+    const sel = $("printer");
+    const current = sel.value;
+    sel.innerHTML = '<option value="">پرینتر پیش‌فرض ویندوز</option>';
+    try {
+      const list = await tauri().invoke("list_printers");
+      for (const p of list) {
+        const opt = document.createElement("option");
+        opt.value = p.name;
+        opt.textContent = p.name + (p.is_default ? "  (پیش‌فرض)" : "");
+        sel.appendChild(opt);
+      }
+      sel.value = current;
+      if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+      msg("printer-msg", "ok", list.length ? list.length + " پرینتر پیدا شد" : "");
+    } catch (e) {
+      msg("printer-msg", "err", String(e));
+    }
+  }
+
+  $("btn-test").addEventListener("click", async () => {
+    const url = normalizeUrl($("url").value);
+    if (!url) { msg("conn-msg", "err", "آدرس سرور را بنویسید"); return; }
+    $("url").value = url.replace(/^https?:\/\//, "");
+    const btn = $("btn-test");
+    busy(btn, true);
+    msg("conn-msg", "busy", "در حال تست اتصال…");
+
+    /*
+      دو چیز جدا سنجیده می‌شوند:
+        • پنل (۳۰۰۱): fetch با mode:"no-cors" — پاسخِ opaque خواندنی نیست،
+          ولی «حل‌شدنِ fetch» یعنی سرورِ پنل زنده و پاسخ‌گوست. CORSِ Next هم
+          مانعِ دروغ نمی‌شود.
+        • API (۳۰۰۰): /health با CORSِ بازِ خودِ Nest خواندنی است — وضعیت
+          دیتابیس و نسخه واقعاً خوانده می‌شود.
+    */
+    try {
+      const results = await Promise.allSettled([
+        fetch(url + "/?_probe=" + Date.now(), { mode: "no-cors", cache: "no-store" }),
+        (async () => {
+          const api = apiUrlOf(url);
+          const res = await fetch(api + "/health", { cache: "no-store" });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body || !body.status) throw new Error("api-" + res.status);
+          return body;
+        })(),
+      ]);
+
+      const panelOk = results[0].status === "fulfilled";
+      const health = results[1].status === "fulfilled" ? results[1].value : null;
+
+      if (panelOk && health) {
+        msg("conn-msg", "ok",
+          "پنل ✅ — API ✅ (" +
+          (health.db === "up" ? "دیتابیس سالم ✅" : "دیتابیس قطع ⚠️") +
+          " — نسخه " + (health.version || "?") + ")");
+      } else if (panelOk && !health) {
+        msg("conn-msg", "err",
+          "پنل ✅ ولی API (پورت ۳۰۰۰) در دسترس نیست — سرویسِ API را روشن کنید");
+      } else if (!panelOk && health) {
+        msg("conn-msg", "err",
+          "API ✅ ولی پنل (پورت ۳۰۰۱) در دسترس نیست — سرویسِ وب را روشن کنید");
+      } else {
+        msg("conn-msg", "err", "اتصال نشد — آدرس و فایروال را چک کنید");
+      }
+    } catch (e) {
+      msg("conn-msg", "err", "اتصال نشد — آدرس و فایروال را چک کنید");
+    }
+    busy(btn, false);
+  });
+
+  $("btn-refresh").addEventListener("click", refreshPrinters);
+
+  async function refreshLabelPrinters() {
+    const sel = $("label-printer");
+    const current = sel.value;
+    sel.innerHTML = '<option value="">پرینتر پیش‌فرض ویندوز</option>';
+    try {
+      const list = await tauri().invoke("list_printers");
+      for (const p of list) {
+        const opt = document.createElement("option");
+        opt.value = p.name;
+        opt.textContent = p.name + (p.is_default ? "  (پیش‌فرض)" : "");
+        sel.appendChild(opt);
+      }
+      sel.value = current;
+      if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+      msg("label-printer-msg", "ok", list.length ? list.length + " پرینتر پیدا شد" : "");
+    } catch (e) {
+      msg("label-printer-msg", "err", String(e));
+    }
+  }
+  $("btn-label-refresh").addEventListener("click", refreshLabelPrinters);
+
+  /** لیبل آزمایشی ۵۰×۳۰ — همان شکل لیبل کالا: بارکد + عدد زیرش. */
+  function tsplTestPayload() {
+    return new TextEncoder().encode(
+      "SIZE 50 mm,30 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\n" +
+        'BARCODE 4,6,"128",70,2,0,2,2,2,"900200-TEST"\r\n' +
+        "PRINT 1,1\r\n"
+    );
+  }
+
+  $("btn-label-test").addEventListener("click", async () => {
+    const btn = $("btn-label-test");
+    busy(btn, true);
+    msg("label-printer-msg", "busy", "در حال چاپ آزمایشی لیبل…");
+    try {
+      // اول پرینترِ انتخابی ذخیره می‌شود تا تست روی همان برود.
+      await tauri().invoke("set_label_printer_name", { name: $("label-printer").value });
+      await tauri().invoke("print_tsp_label", { bytes: Array.from(tsplTestPayload()) });
+      msg("label-printer-msg", "ok", "لیبل آزمایشی چاپ شد — اگر نیامد، پرینتر و رول را چک کنید");
+    } catch (e) {
+      msg("label-printer-msg", "err", String(e));
+    }
+    busy(btn, false);
+  });
+
+  $("btn-testprint").addEventListener("click", async () => {
+    const btn = $("btn-testprint");
+    busy(btn, true);
+    msg("printer-msg", "busy", "در حال چاپ آزمایشی…");
+    try {
+      await tauri().invoke("test_print");
+      msg("printer-msg", "ok", "فرمان چاپ رفت — اگر کاغذ نیامد، پرینتر را چک کنید");
+    } catch (e) {
+      msg("printer-msg", "err", String(e));
+    }
+    busy(btn, false);
+  });
+
+  $("btn-save").addEventListener("click", async () => {
+    const url = normalizeUrl($("url").value);
+    if (!url) { msg("save-msg", "err", "آدرس سرور را بنویسید"); return; }
+    const btn = $("btn-save");
+    busy(btn, true);
+    msg("save-msg", "busy", "در حال ذخیره…");
+    try {
+      // اول پرینترها (سندهای مستقل)، بعد آدرس — چون update_server_url همین پنجره
+      // را می‌بندد و به پنجره‌ی اصلی می‌رود.
+      await tauri().invoke("set_printer_name", { name: $("printer").value });
+      await tauri().invoke("set_label_printer_name", { name: $("label-printer").value });
+      await tauri().invoke("update_server_url", { url });
+      // اگر تا اینجا برگشتیم یعنی پنجره بسته نشد — خطا را نشان بده.
+      msg("save-msg", "err", "ذخیره شد ولی پنجره‌ی اصلی باز نشد — برنامه را دوباره باز کنید");
+    } catch (e) {
+      msg("save-msg", "err", String(e));
+      busy(btn, false);
+    }
+  });
+
+  loadConfig().then(() => {
+    refreshPrinters();
+    refreshLabelPrinters();
+  });
+})();
+</script>
+</body>
+</html>

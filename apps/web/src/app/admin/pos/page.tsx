@@ -19,9 +19,8 @@ import {
   X,
   Volume2,
   VolumeX,
-  Lock,
-  Factory,
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   isScanSoundMuted,
   playScanSound,
@@ -154,6 +153,10 @@ type PickableProduct = {
   name: string;
   unit?: string | null;
   salePrice?: number | null;
+  dimensions?: string | null;
+  material?: string | null;
+  color?: string | null;
+  thicknessMm?: number | null;
 };
 
 /** ردیف سبد — تعریف و ریاضی‌اش کنار خود جدول است تا یک منبع حقیقت باشد. */
@@ -817,6 +820,10 @@ export default function PosPage() {
           unitPrice: p.salePrice ?? 0,
           discount: NO_DISCOUNT,
           included: true,
+          dimensions: p.dimensions ?? null,
+          material: p.material ?? null,
+          color: p.color ?? null,
+          thicknessMm: p.thicknessMm ?? null,
         };
         setActiveRow(prev.length);
         return {
@@ -907,7 +914,16 @@ export default function PosPage() {
        */
       if (r.totalStock <= 0 || r.locations.length === 0) {
         addLine(
-          { id: r.id, name: r.name, unit: r.unit, salePrice: r.salePrice },
+          {
+            id: r.id,
+            name: r.name,
+            unit: r.unit,
+            salePrice: r.salePrice,
+            dimensions: (r as any).dimensions ?? null,
+            material: (r as any).material ?? null,
+            color: (r as any).color ?? null,
+            thicknessMm: (r as any).thicknessMm ?? null,
+          },
           {
             locationId: "",
             locationName: "",
@@ -927,6 +943,10 @@ export default function PosPage() {
         name: r.name,
         unit: r.unit,
         salePrice: r.salePrice,
+        dimensions: (r as any).dimensions ?? null,
+        material: (r as any).material ?? null,
+        color: (r as any).color ?? null,
+        thicknessMm: (r as any).thicknessMm ?? null,
       };
       const stock: StockLocation[] = r.locations.map((l) => ({
         locationId: l.locationId,
@@ -1021,9 +1041,8 @@ export default function PosPage() {
    * باشد که فروشنده زده.
    */
   const handleQtyOverflow = useCallback(
-    (viewIdx: number, overflow: number) => {
+    (i: number, overflow: number) => {
       if (overflow <= 0) return;
-      const i = realIndexOf(viewIdx);
       const l = lines[i];
       if (!l || l.sold === undefined) return;
       setLines((prev) => {
@@ -1049,7 +1068,7 @@ export default function PosPage() {
       patchCart({ lastAdd: null });
       invalidateIdem();
     },
-    [lines, realIndexOf, setLines, patchCart, invalidateIdem],
+    [lines, setLines, patchCart, invalidateIdem],
   );
 
   /**
@@ -1151,7 +1170,10 @@ export default function PosPage() {
             customer,
             customerLocked: false,
             openAccountId: null,
-            discount: NO_DISCOUNT,
+            discount:
+              q.discount > 0
+                ? ({ value: q.discount, mode: "amount" } as DiscountValue)
+                : NO_DISCOUNT,
             note: "",
             activeRow: 0,
             errorLine: null,
@@ -1464,15 +1486,18 @@ export default function PosPage() {
       customer: Customer | null;
       memory?: boolean;
     }) => {
-      const data = await getAdjustableLines(v.invoiceId);
+      const [data, invoice] = await Promise.all([
+        getAdjustableLines(v.invoiceId),
+        getInvoice(v.invoiceId).catch(() => null),
+      ]);
       const customer =
         v.customer ??
         (data.invoice.customer
           ? await getCustomer(data.invoice.customer.id)
           : null);
-      return { data, customer };
+      return { data, invoice, customer };
     },
-    onSuccess: ({ data, customer: c }, v) => {
+    onSuccess: ({ data, invoice, customer: c }, v) => {
       if (!data.adjustable) {
         toast.error("این فاکتور قابل ویرایش نیست — باطل شده است");
         return;
@@ -1494,7 +1519,7 @@ export default function PosPage() {
         errorLine: null,
         memory: !!v.memory,
         lastAdd: null,
-        doc: adjustingStateOf(data),
+        doc: adjustingStateOf(data, invoice),
       };
 
       setAdjustReason("");
@@ -2838,50 +2863,6 @@ export default function PosPage() {
 
   // ---------- نما ----------
 
-  // صندوق فروشگاهی سریع موقتاً به درخواست مدیریت غیرفعال شده تا کلیه سفارشات از مسیر میز کار صنایع چوب ثبت گردند
-  const isPosTemporarilyDisabled = true;
-  if (isPosTemporarilyDisabled) {
-    return (
-      <div className="relative flex h-[calc(100vh-2.5rem)] flex-col items-center justify-center p-6 bg-background text-foreground font-sans dir-rtl select-none">
-        <div className="max-w-md w-full p-8 rounded-3xl border border-border bg-card shadow-xl text-center space-y-5">
-          <div className="size-16 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center mx-auto">
-            <Lock className="size-8" />
-          </div>
-
-          <div className="space-y-2">
-            <h2 className="text-lg font-black text-foreground">
-              صندوق فروشگاهی موقتاً غیرفعال است
-            </h2>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              به دستور مدیریت، تمامی سفارشات، پیش‌فاکتورها، استعلام موجودی انبار و صدور فاکتور رسمی از طریق <strong>میز کار صنایع چوب و کابینت</strong> انجام می‌شود.
-            </p>
-          </div>
-
-          <div className="pt-2 flex flex-col gap-2.5">
-            <Button
-              asChild
-              className="w-full gap-2 font-bold text-xs h-10 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
-            >
-              <Link href="/admin/wood-industry?newOrder=1">
-                <Factory className="size-4" />
-                ورود به میز کار ثبت سفارش و پیش‌فاکتور
-              </Link>
-            </Button>
-            <Button
-              asChild
-              variant="outline"
-              className="w-full text-xs h-9"
-            >
-              <Link href="/admin/wood-industry">
-                بازگشت به کارگاه و خط تولید
-              </Link>
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     /* ۲.۵rem = ارتفاعِ نوار بالا (h-10). با ۴rem قبلی، صفحه از پایین سرریز می‌کرد. */
     <div className="relative flex h-[calc(100vh-2.5rem)] flex-col">
@@ -3255,7 +3236,9 @@ export default function PosPage() {
               onActivate={(vi) => setActiveRow(realIndexOf(vi))}
               onPatch={(vi, p) => patchLine(realIndexOf(vi), p)}
               onRemove={(vi) => removeLine(realIndexOf(vi))}
-              onQtyOverflow={handleQtyOverflow}
+              onQtyOverflow={(vi, overflow) =>
+                handleQtyOverflow(realIndexOf(vi), overflow)
+              }
             />
           </div>
 
@@ -3290,14 +3273,12 @@ export default function PosPage() {
               <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2">
                 {adjusting && (
                   <label
-                    className="flex shrink-0 cursor-pointer select-none items-center gap-1 pb-0.5 text-[10px] text-muted-foreground"
+                    className="flex shrink-0 cursor-pointer select-none items-center gap-1.5 pb-0.5 text-[10px] text-muted-foreground"
                     title="حافظه خاموش: فاکتور مثل عادی ویرایش می‌شود · حافظه روشن: برگشتی‌ها و اقلام اضافه‌شده دیده می‌شود (Alt+H)"
                   >
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={memory}
-                      onChange={toggleMemory}
-                      className="size-3 cursor-pointer accent-primary"
+                      onCheckedChange={() => toggleMemory()}
                     />
                     <span
                       className={
@@ -3542,14 +3523,41 @@ export default function PosPage() {
                   </div>
                 )}
 
-                <Button
-                  className="h-8 shrink-0 gap-1.5 px-4 text-sm font-bold"
-                  disabled={commitOff}
-                  onClick={() => commitRun?.()}
-                >
-                  {commitBusy ? "در حال ثبت…" : commitLabel}
-                  <Key>F2</Key>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  {!lockedToInvoice && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 text-xs"
+                        onClick={() => setCustomerPanel("pick")}
+                      >
+                        مشتری <kbd className="ms-1 rounded border px-1 text-[10px]">F4</kbd>
+                      </Button>
+                      {!quoting && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs"
+                          disabled={!canCheckout || submit.isPending}
+                          onClick={() => setShowPayment(true)}
+                        >
+                          پرداخت ترکیبی / چک <kbd className="ms-1 rounded border px-1 text-[10px]">F7</kbd>
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  <Button
+                    className="h-8 shrink-0 gap-1.5 px-4 text-sm font-bold"
+                    disabled={commitOff}
+                    onClick={() => commitRun?.()}
+                  >
+                    {commitBusy ? "در حال ثبت…" : commitLabel}
+                    <Key>F2</Key>
+                  </Button>
+                </div>
               </div>
             </section>
           </div>

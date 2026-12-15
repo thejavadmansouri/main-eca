@@ -22,6 +22,67 @@ import {
   type WorkflowStep,
 } from '@/components/wood/test-blum/workflow-generator';
 import type { RawPartItem } from '@/components/wood/test-blum/edge-deduction';
+import { edgeBandValue, routeStepsToWorkflowSteps } from '@/lib/design-library/imported';
+import { normalizeGrainDirection } from '@/lib/piece-label';
+import {
+  analyzePieceCncRequirement,
+  getStationShortLabelFa,
+  normalizeRoutingStationCode,
+} from '@/lib/piece-routing';
+
+function normalizeWorkflowStepEntry(step: unknown, idx: number): WorkflowStep | null {
+  if (typeof step === 'string') {
+    const normalizedCode = normalizeRoutingStationCode(step) || step.trim().toUpperCase();
+    if (!normalizedCode) return null;
+    const mappedId = Object.entries(STATION_CODE_MAP).find(([, code]) => code === normalizedCode)?.[0];
+    const title = getStationShortLabelFa(normalizedCode) || normalizedCode;
+    return {
+      id: mappedId || `${normalizedCode.toLowerCase()}-${idx + 1}`,
+      stationCode: normalizedCode,
+      title,
+      stationBadge: (mappedId && NEXT_STATION_BADGE[mappedId]) || title,
+      active: true,
+      done: false,
+      note: '',
+    };
+  }
+  if (step && typeof step === 'object') {
+    const obj = step as Partial<WorkflowStep>;
+    const normalizedCode =
+      normalizeRoutingStationCode(obj.stationCode) ||
+      (obj.id ? STATION_CODE_MAP[obj.id] : '') ||
+      String(obj.stationCode ?? '').trim().toUpperCase();
+    const mappedId = Object.entries(STATION_CODE_MAP).find(([, code]) => code === normalizedCode)?.[0];
+    const title = obj.title || (normalizedCode ? getStationShortLabelFa(normalizedCode) : '') || normalizedCode || '';
+    return {
+      ...(obj as WorkflowStep),
+      id: obj.id || mappedId || `${(normalizedCode || 'step').toLowerCase()}-${idx + 1}`,
+      stationCode: normalizedCode || obj.stationCode || '',
+      title,
+      stationBadge: obj.stationBadge || (mappedId && NEXT_STATION_BADGE[mappedId]) || title,
+      active: obj.active !== false,
+      done: Boolean(obj.done),
+      note: obj.note ?? '',
+    };
+  }
+  return null;
+}
+
+export function normalizeCustomWorkflowSteps(
+  steps: ReadonlyArray<unknown> | null | undefined,
+): WorkflowStep[] | undefined {
+  if (!Array.isArray(steps) || steps.length === 0) return undefined;
+  const normalized = steps
+    .map((step, idx) => normalizeWorkflowStepEntry(step, idx))
+    .filter((step): step is WorkflowStep => Boolean(step));
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+declare module '@/components/wood/test-blum/edge-deduction' {
+  interface RawPartItem {
+    grainDirection?: string | null;
+  }
+}
 
 export interface KardoAiHardwareItem {
   id: string;
@@ -141,6 +202,21 @@ export const WORKSTATION_DEFINITIONS: Record<
   },
 };
 
+function parseEdgeBandThicknessMm(raw: unknown, fallbackMm: number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  const text = String(raw ?? '')
+    .trim()
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/٫/g, '.');
+  const m = text.match(/(\d+(?:\.\d+)?)/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0 && val <= 10) return val;
+  }
+  return fallbackMm;
+}
+
 /**
  * تبدیل هر آیتم دیتابیس کاردو به فرمت قطعه مهندسی Kardo AI
  */
@@ -153,29 +229,124 @@ export function convertToRawPart(item: any, index: number): RawPartItem {
   const material = String(item.materialType || item.material || 'ام‌دی‌اف سفید صابونی').trim();
 
   let matId = 'white_16';
-  if (material.includes('خام') || material.includes('raw')) {
+  if (/\bpvc\b|پی[\s‌]*وی[\s‌]*سی|فومیزه/i.test(material)) {
+    matId = 'pvc_16';
+  } else if (material.includes('خام') || material.includes('raw')) {
     matId = 'raw_mdf_16';
   } else if (material.includes('گردو') || material.includes('walnut')) {
     matId = 'walnut_16';
-  } else if (material.includes('هایگلاس') || material.includes('high_gloss')) {
-    matId = 'high_gloss_16';
+  } else if (material.includes('هایگلاس') || material.includes('های گلاس') || material.includes('high_gloss') || material.includes('highgloss')) {
+    matId = 'highgloss_16';
   } else if (material.includes('فیبر') || thickness <= 4) {
-    matId = 'fiber_4';
+    matId = thickness <= 3 ? 'fiber_3' : 'fiber_4';
   }
 
-  // ارزیابی لبه‌های پی‌وی‌سی
-  const hasEdgeTop = Boolean(item.edgeTop || item.pvcTop || item.edgeL1 || item.edges?.top);
-  const hasEdgeBottom = Boolean(item.edgeBottom || item.pvcBottom || item.edgeL2 || item.edges?.bottom);
-  const hasEdgeLeft = Boolean(item.edgeLeft || item.pvcLeft || item.edgeW1 || item.edges?.left);
-  const hasEdgeRight = Boolean(item.edgeRight || item.pvcRight || item.edgeW2 || item.edges?.right);
+  // ارزیابی لبه‌های پی‌وی‌سی (رشته‌های خالی، «-»، «0» و «بدون نوار» نواردار محسوب نمی‌شوند)
+  const rawTop = item.edgeTop ?? item.pvcTop ?? item.edgeL1 ?? item.edges?.top;
+  const rawBottom = item.edgeBottom ?? item.pvcBottom ?? item.edgeL2 ?? item.edges?.bottom;
+  const rawLeft = item.edgeLeft ?? item.pvcLeft ?? item.edgeW1 ?? item.edges?.left;
+  const rawRight = item.edgeRight ?? item.pvcRight ?? item.edgeW2 ?? item.edges?.right;
 
-  const isCnc = Boolean(
-    item.isCnc ||
-    item.isCncDone ||
-    item.notes?.includes('CNC') ||
-    item.notes?.includes('طرح') ||
+  const hasEdgeTop = Boolean(edgeBandValue(rawTop));
+  const hasEdgeBottom = Boolean(edgeBandValue(rawBottom));
+  const hasEdgeLeft = Boolean(edgeBandValue(rawLeft));
+  const hasEdgeRight = Boolean(edgeBandValue(rawRight));
+
+  const isFrontLike =
     partName.includes('درب') ||
-    partName.includes('نما')
+    Boolean(item.isDoor) ||
+    item.designSnapshot?.category === 'FRONT';
+  const defaultEdgeMm = isFrontLike ? 2 : 1;
+  const edgeDetails = item.designSnapshot?.material?.edgeDetails;
+
+  const edgeThicknessBySide: Partial<Record<'top' | 'bottom' | 'left' | 'right', number>> = {};
+  if (hasEdgeTop) {
+    edgeThicknessBySide.top =
+      edgeDetails?.L1?.thicknessMm && edgeDetails.L1.thicknessMm > 0
+        ? edgeDetails.L1.thicknessMm
+        : parseEdgeBandThicknessMm(rawTop, defaultEdgeMm);
+  }
+  if (hasEdgeBottom) {
+    edgeThicknessBySide.bottom =
+      edgeDetails?.L2?.thicknessMm && edgeDetails.L2.thicknessMm > 0
+        ? edgeDetails.L2.thicknessMm
+        : parseEdgeBandThicknessMm(rawBottom, defaultEdgeMm);
+  }
+  if (hasEdgeLeft) {
+    edgeThicknessBySide.left =
+      edgeDetails?.W1?.thicknessMm && edgeDetails.W1.thicknessMm > 0
+        ? edgeDetails.W1.thicknessMm
+        : parseEdgeBandThicknessMm(rawLeft, defaultEdgeMm);
+  }
+  if (hasEdgeRight) {
+    edgeThicknessBySide.right =
+      edgeDetails?.W2?.thicknessMm && edgeDetails.W2.thicknessMm > 0
+        ? edgeDetails.W2.thicknessMm
+        : parseEdgeBandThicknessMm(rawRight, defaultEdgeMm);
+  }
+
+  let computedPvc1mm = 0;
+  let computedPvc2mm = 0;
+  const addBandLength = (lenMm: number, bandMm?: number) => {
+    if (!bandMm || bandMm <= 0) return;
+    if (bandMm < 1.5) computedPvc1mm += lenMm;
+    else computedPvc2mm += lenMm;
+  };
+  addBandLength(length, edgeThicknessBySide.top);
+  addBandLength(length, edgeThicknessBySide.bottom);
+  addBandLength(width, edgeThicknessBySide.left);
+  addBandLength(width, edgeThicknessBySide.right);
+
+  const customWorkflowSteps: WorkflowStep[] | undefined =
+    normalizeCustomWorkflowSteps(item.customWorkflowSteps) ??
+    (Array.isArray(item.designSnapshot?.route?.steps) && item.designSnapshot.route.steps.length > 0
+      ? routeStepsToWorkflowSteps(item.designSnapshot.route.steps)
+      : undefined);
+
+  const resolvedGrainSource = item.grainDirection ?? item.grain ?? item.designSnapshot?.material?.grain;
+  const grain = resolvedGrainSource ? normalizeGrainDirection(resolvedGrainSource) : undefined;
+  const grainDirection =
+    item.grainDirection !== undefined && item.grainDirection !== null
+      ? item.grainDirection
+      : grain === 'VERTICAL'
+        ? 'LENGTHWISE'
+        : grain === 'HORIZONTAL'
+          ? 'WIDTHWISE'
+          : grain === 'NONE'
+            ? 'NONE'
+            : undefined;
+  const allowRotation =
+    typeof item.allowRotation === 'boolean'
+      ? item.allowRotation
+      : grain === 'VERTICAL' || grain === 'HORIZONTAL'
+        ? false
+        : !material.includes('چوب');
+
+  const cncAnalysis = analyzePieceCncRequirement({
+    ...item,
+    customWorkflowSteps,
+  });
+  const isCnc = Boolean(
+    cncAnalysis.requiresCnc ||
+    item.isCncDone ||
+    customWorkflowSteps?.some((step) => step.stationCode === 'CNC')
+  );
+
+  const resolvedUnitName =
+    String(
+      item.unitName ||
+        item.designSnapshot?.installMeta?.unitName ||
+        '',
+    ).trim() || undefined;
+  const hasBackGroove = Boolean(
+    item.hasBackGroove ||
+      item.designSnapshot?.cncOps?.some((op: any) => op?.type === 'GROOVE') ||
+      /(?:^|\s)ش(?:\s|$)|شیار/.test(String(item.notes || '')),
+  );
+  const hasMiter45 = Boolean(
+    item.hasMiter45 ||
+      (item.miter && item.miter !== 'none') ||
+      /(?:^|\s)ف(?:\s|$)|فارسی/.test(String(item.notes || '')),
   );
 
   return {
@@ -196,17 +367,25 @@ export function convertToRawPart(item: any, index: number): RawPartItem {
       left: hasEdgeLeft,
       right: hasEdgeRight,
     },
-    pvc2mm: item.pvc2mm || (hasEdgeTop || hasEdgeBottom || hasEdgeLeft || hasEdgeRight ? length + width : 0),
-    pvc1mm: item.pvc1mm || 0,
+    ...(Object.keys(edgeThicknessBySide).length > 0 ? { edgeThicknessBySide } : {}),
+    pvc2mm: item.pvc2mm ?? computedPvc2mm,
+    pvc1mm: item.pvc1mm ?? computedPvc1mm,
     isCnc,
-    isDoor: partName.includes('درب') || Boolean(item.isDoor),
+    isDoor: isFrontLike,
     style: item.style || (isCnc ? 'shaker' : 'flat'),
-    allowRotation: item.allowRotation !== false && !material.includes('چوب'),
-    miter: item.miter || 'none',
+    ...(grain ? { grain } : {}),
+    ...(grainDirection !== undefined ? { grainDirection } : {}),
+    allowRotation,
+    hasBackGroove,
+    hasMiter45,
+    miter: item.miter || (hasMiter45 ? '45' : 'none'),
     liner: item.liner || 'none',
     steelStrip: item.steelStrip || 'none',
     notes: item.notes || '',
     barcode: item.barcode || `ORD-${index + 1}`,
+    ...(resolvedUnitName ? { unitName: resolvedUnitName } : {}),
+    ...(item.designSnapshot !== undefined ? { designSnapshot: item.designSnapshot } : {}),
+    ...(customWorkflowSteps ? { customWorkflowSteps } : {}),
   };
 }
 
@@ -343,14 +522,17 @@ export function calculateHardwarePackage(parts: RawPartItem[]): KardoAiHardwareI
 export function kardoAiProcessOrder(
   order: { id: string; code?: string; customerName?: string; projectTitle?: string; productName?: string },
   rawItems: any[],
-  nestingOptions: NestingOptions = {}
+  nestingOptions: NestingOptions = {},
+  precomputedNestingResult?: MultiMaterialNestingResult | null,
 ): KardoAiOrderAnalysis {
   // ۱. تبدیل قطعات
   const rawParts = (rawItems || []).map((it, idx) => convertToRawPart(it, idx));
 
   // ۲. تحلیل مهندسی و الصاق مسیر تولید و ایستگاه‌ها برای هر قطعه
   const partsWithWorkflow = rawParts.map((part) => {
-    const workflow = generateDefaultWorkflow(part);
+    const workflow =
+      normalizeCustomWorkflowSteps(part.customWorkflowSteps) ??
+      generateDefaultWorkflow(part);
     const nextStation = getNextStation(workflow);
     return {
       ...part,
@@ -359,16 +541,19 @@ export function kardoAiProcessOrder(
     };
   });
 
-  // ۳. اجرای چیدمان و نستینگ چند متریالی و چندالگوریتمی Test Blum
-  const nestingResult: MultiMaterialNestingResult = optimizeMultiMaterial(rawParts, {
-    kerf: 4,
-    trim: 10,
-    rotationMode: 'smart',
-    searchMode: 'balanced',
-    sawMode: 'panel_saw',
-    useOffcutsFirst: true,
-    ...nestingOptions,
-  });
+  // ۳. اجرای چیدمان و نستینگ چند متریالی و چندالگوریتمی Test Blum (یا استفاده مستقیم از نقشه قفل‌شده)
+  const nestingResult: MultiMaterialNestingResult =
+    precomputedNestingResult && precomputedNestingResult.groups.length > 0
+      ? precomputedNestingResult
+      : optimizeMultiMaterial(rawParts, {
+          kerf: 4,
+          trim: 10,
+          rotationMode: 'smart',
+          searchMode: 'balanced',
+          sawMode: 'panel_saw',
+          useOffcutsFirst: true,
+          ...nestingOptions,
+        });
 
   // ۴. جمع‌آوری ایستگاه‌های فعال
   const activeStationCodesSet = new Set<string>();

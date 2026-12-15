@@ -6,8 +6,9 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { QueryProvider } from "@/lib/query-provider";
 
 export const metadata: Metadata = {
-  title: "فروشگاه اینترنتی",
-  description: "فروشگاه اینترنتی — سفارش آنلاین",
+  title: "فروشگاه تخصصی ورق ام‌دی‌اف، درب کابینت و یراق‌آلات | کاردو",
+  description:
+    "مرجع خرید آنلاین ورق MDF و هایگلاس، درب کابینت ممبران و پلی‌اورتان، نوارلبه PVC، صفحه کابینت و یراق‌آلات تخصصی با امکان ثبت سفارش برش و ساخت سفارشی.",
   icons: {
     icon: "/logo.png",
     apple: "/logo.png",

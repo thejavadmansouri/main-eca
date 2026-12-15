@@ -1,9 +1,14 @@
 package com.warehouseos.operator.di
 
+import com.warehouseos.operator.data.chat.ChatAttachmentFileAccess
+import com.warehouseos.operator.data.chat.ChatMediaCacheCleaner
+import com.warehouseos.operator.data.chat.ChatMediaStore
 import com.warehouseos.operator.data.notifications.WorkTaskWatcher
 import com.warehouseos.operator.data.notifications.WorkTaskWatcherController
 import com.warehouseos.operator.data.repository.PhotoQueue
 import com.warehouseos.operator.data.repository.PhotoRepository
+import com.warehouseos.operator.data.session.DefaultSessionCleanup
+import com.warehouseos.operator.data.session.SessionCleanup
 import com.warehouseos.operator.data.settings.AppSettings
 import com.warehouseos.operator.data.settings.CatalogReadyFlag
 import com.warehouseos.operator.data.settings.SettingsStore
@@ -54,4 +59,16 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindWorkTaskWatcher(impl: WorkTaskWatcherController): WorkTaskWatcher
+
+    @Binds
+    @Singleton
+    abstract fun bindSessionCleanup(impl: DefaultSessionCleanup): SessionCleanup
+
+    @Binds
+    @Singleton
+    abstract fun bindChatMediaCacheCleaner(impl: ChatMediaStore): ChatMediaCacheCleaner
+
+    @Binds
+    @Singleton
+    abstract fun bindChatAttachmentFileAccess(impl: ChatMediaStore): ChatAttachmentFileAccess
 }

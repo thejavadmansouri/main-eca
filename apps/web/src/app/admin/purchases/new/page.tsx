@@ -27,6 +27,7 @@ import { faToEn, money, toFa } from "@/lib/format";
 import { uuid } from "@/lib/uuid";
 import { useAuthStore } from "@/lib/auth-store";
 import { JalaliDateInput } from "@/components/jalali-date-input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import {
@@ -564,15 +565,15 @@ export default function NewPurchasePage() {
             </select>
 
             <label
-              className="flex h-9 items-center gap-1.5 rounded-md border bg-background px-2 text-xs"
+              className="flex h-9 items-center gap-2 rounded-md border bg-background px-2.5 text-xs cursor-pointer"
               title="ورق مستقیم به موجودی کارگاه می‌رود؛ کار چیدمان ساخته نمی‌شود"
             >
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={workshopDirect}
-                onChange={(e) => {
-                  setWorkshopDirect(e.target.checked);
-                  if (e.target.checked) setPutaway(null);
+                onCheckedChange={(checked) => {
+                  const next = Boolean(checked);
+                  setWorkshopDirect(next);
+                  if (next) setPutaway(null);
                 }}
               />
               دریافت مستقیم به کارگاه

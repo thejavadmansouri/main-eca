@@ -48,11 +48,45 @@ export class ProductsService {
     return result;
   }
 
+  /**
+   * دسته‌بندی محصول را برمی‌گرداند؛ اگر در فراخوانی‌های قدیمی خالی باشد،
+   * دسته‌ی پیش‌فرض «عمومی» را پیدا یا ایجاد می‌کند.
+   */
+  private async resolveCategoryId(
+    categoryId?: string | null,
+  ): Promise<string | undefined> {
+    const trimmed = categoryId?.trim();
+    if (trimmed) return trimmed;
+    if (!this.prisma.category?.findFirst) return undefined;
+
+    const existing = await this.prisma.category.findFirst({
+      where: { OR: [{ name: 'عمومی' }, { code: 'GENERAL' }] },
+      select: { id: true },
+    });
+    if (existing) return existing.id;
+
+    if (!this.prisma.category?.create) return undefined;
+    try {
+      const created = await this.prisma.category.create({
+        data: { name: 'عمومی', code: 'GENERAL' },
+        select: { id: true },
+      });
+      return created.id;
+    } catch {
+      const retry = await this.prisma.category.findFirst({
+        where: { OR: [{ name: 'عمومی' }, { code: 'GENERAL' }] },
+        select: { id: true },
+      });
+      return retry?.id;
+    }
+  }
+
   async findAll(
     page: number = 1,
     limit: number = 50,
     search?: string,
     brandId?: string,
+    categoryId?: string,
   ) {
     const skip = (page - 1) * limit;
 
@@ -63,6 +97,10 @@ export class ProductsService {
     // فیلتر برند برای صفحه‌ی قیمت‌گذاری: «همه‌ی کالاهای این برند».
     if (brandId) {
       where.brandId = brandId;
+    }
+
+    if (categoryId) {
+      where.categoryId = categoryId;
     }
 
     if (search) {
@@ -265,6 +303,8 @@ export class ProductsService {
       });
     }
 
+    const resolvedCategoryId = await this.resolveCategoryId(dto.categoryId);
+
     const created = await this.prisma.product.create({
       data: {
         internalBarcode: internalBarcode,
@@ -285,15 +325,30 @@ export class ProductsService {
 
         weight: dto.weight,
 
+        dimensions: dto.dimensions?.trim() || null,
+
+        material: dto.material?.trim() || null,
+
+        color: dto.color?.trim() || null,
+
+        thicknessMm:
+          dto.thicknessMm != null && Number.isFinite(Number(dto.thicknessMm))
+            ? Number(dto.thicknessMm)
+            : null,
+
+        ...(dto.attributes !== undefined ? { attributes: dto.attributes } : {}),
+
         brandId: dto.brandId,
 
-        categoryId: dto.categoryId,
+        categoryId: resolvedCategoryId,
 
         vehicleModelId: dto.vehicleModelId,
 
         supplierId: dto.supplierId,
 
         minStock: dto.minStock || 0,
+
+        showOnline: dto.showOnline ?? false,
 
         barcodes: {
           create: barcodesToCreate,
@@ -302,6 +357,7 @@ export class ProductsService {
         // فقط اگه قیمتی داده شده یه رکورد قیمت هم می‌سازیم
         ...(dto.purchasePrice != null ||
         dto.salePrice != null ||
+        dto.wholesalePrice != null ||
         dto.compareAtPrice != null ||
         dto.managerPrice != null
           ? {
@@ -371,13 +427,24 @@ export class ProductsService {
       description,
       unit,
       weight,
+      dimensions,
+      material,
+      color,
+      thicknessMm,
+      attributes,
       minStock,
       categoryId,
       brandId,
       vehicleModelId,
       supplierId,
       isActive,
+      showOnline,
     } = dto;
+
+    const resolvedCategoryId =
+      categoryId !== undefined
+        ? await this.resolveCategoryId(categoryId)
+        : undefined;
 
     // اگر نام/کد عوض شده، توکن‌های جستجو باید با مقادیرِ نهایی بازساخته شوند،
     // وگرنه کالا با نام جدیدش پیدا نمی‌شود.
@@ -423,12 +490,29 @@ export class ProductsService {
         description,
         unit,
         weight,
+        ...(dimensions !== undefined
+          ? { dimensions: dimensions?.trim() || null }
+          : {}),
+        ...(material !== undefined
+          ? { material: material?.trim() || null }
+          : {}),
+        ...(color !== undefined ? { color: color?.trim() || null } : {}),
+        ...(thicknessMm !== undefined
+          ? {
+              thicknessMm:
+                thicknessMm === null || thicknessMm === ''
+                  ? null
+                  : Number(thicknessMm),
+            }
+          : {}),
+        ...(attributes !== undefined ? { attributes } : {}),
         minStock,
-        categoryId,
+        ...(categoryId !== undefined ? { categoryId: resolvedCategoryId } : {}),
         brandId,
         vehicleModelId,
         supplierId,
         isActive,
+        showOnline,
         ...(searchTokens ? { searchTokens } : {}),
         ...(nameChanged ? { labelPrintedAt: null } : {}),
       },
@@ -998,6 +1082,7 @@ export class ProductsService {
     if (!q) {
       // وقتی کوئری خالی است (مثلاً کاربر روی نوار جستجوی کالا کلیک کرده)، کالاهای موجود انبار به همراه قیمت بارگذاری می‌شوند
       return this.prisma.product.findMany({
+        where: { deletedAt: null },
         take: 100,
         orderBy: { updatedAt: 'desc' },
         include: {
@@ -1281,6 +1366,10 @@ export class ProductsService {
       sku: string;
       unit: string | null;
       partNumber: string | null;
+      dimensions?: string | null;
+      material?: string | null;
+      color?: string | null;
+      thicknessMm?: number | null;
       salePrice: number | null;
       brand?: { name: string } | null;
       vehicleModel?: { name: string } | null;
@@ -1316,6 +1405,10 @@ export class ProductsService {
         sku: p.sku,
         unit: p.unit,
         partNumber: p.partNumber,
+        dimensions: p.dimensions ?? null,
+        material: p.material ?? null,
+        color: p.color ?? null,
+        thicknessMm: p.thicknessMm ?? null,
         // قیمت فروش تا صندوق بتواند مستقیم به سبد اضافه کند، بدون رفت‌وبرگشتِ جدا.
         salePrice: p.salePrice ?? p.prices?.[0]?.salePrice ?? null,
         // فقط برای مدیر: بهای خرید + قیمتِ پیشنهادیِ ۱۵٪ سود روی همان بهای خرید
@@ -1354,6 +1447,10 @@ export class ProductsService {
       sku: string;
       unit: string | null;
       partNumber: string | null;
+      dimensions?: string | null;
+      material?: string | null;
+      color?: string | null;
+      thicknessMm?: number | null;
       salePrice: number | null;
       brand?: { name: string } | null;
       vehicleModel?: { name: string } | null;
@@ -1398,6 +1495,10 @@ export class ProductsService {
         sku: true,
         unit: true,
         partNumber: true,
+        dimensions: true,
+        material: true,
+        color: true,
+        thicknessMm: true,
         brand: { select: { name: true } },
         vehicleModel: { select: { name: true } },
         prices: {
@@ -1427,6 +1528,10 @@ export class ProductsService {
         sku: true,
         unit: true,
         partNumber: true,
+        dimensions: true,
+        material: true,
+        color: true,
+        thicknessMm: true,
         brand: { select: { name: true } },
         vehicleModel: { select: { name: true } },
         prices: {

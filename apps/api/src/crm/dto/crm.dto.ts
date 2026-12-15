@@ -26,6 +26,7 @@ export const CRM_PRIORITIES = ['LOW', 'NORMAL', 'HIGH', 'URGENT'] as const;
 export const CRM_SOURCES = [
   'SITE',
   'PHONE',
+  'VOICE',
   'REFERRAL',
   'SOCIAL',
   'CAMPAIGN',
@@ -102,6 +103,10 @@ export class CreateCrmLeadDto {
   @IsOptional()
   @IsString()
   expectedCloseDate?: string;
+
+  @IsOptional()
+  @IsString()
+  sourceTranscript?: string;
 }
 
 /**
@@ -168,6 +173,10 @@ export class UpdateCrmLeadDto {
   @IsOptional()
   @IsString()
   lostReason?: string | null;
+
+  @IsOptional()
+  @IsString()
+  sourceTranscript?: string | null;
 }
 
 export class UpdateLeadStageDto {
@@ -283,4 +292,17 @@ export class UpdateTicketDto {
   @IsOptional()
   @IsString()
   assignedUserId?: string | null;
+}
+
+export class VoiceCrmIntakeDto {
+  @IsOptional()
+  @IsString()
+  transcript?: string;
+
+  @IsOptional()
+  autoCreate?: boolean | string;
+
+  @IsOptional()
+  @IsString()
+  assignedUserId?: string;
 }

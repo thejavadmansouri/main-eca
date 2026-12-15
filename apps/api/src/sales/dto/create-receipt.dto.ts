@@ -1,11 +1,13 @@
 import {
   IsBoolean,
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
   IsArray,
   Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -16,12 +18,7 @@ import { ChequeDto, PaymentDto } from './create-invoice.dto';
 import { INT4_MAX } from '../../common/money';
 
 /**
- * دریافت وجه از مشتری بابت بدهی قبلی.
- *
- * قبلاً بدنه‌ی این اندپوینت یک interface بود، نه کلاس. `ValidationPipe` برای
- * تایپی که در زمان اجرا وجود ندارد اصلاً اجرا نمی‌شود، پس هر چیزی — مبلغِ رشته‌ای،
- * روشِ نامعتبر، عددِ خارج از برد Int — مستقیم به سرویس و از آنجا به Prisma
- * می‌رسید. این کلاس همان مرز را برمی‌گرداند.
+ * دریافت یا پرداخت وجه — از مشتری بابت بدهی، یا دریافت/پرداخت پرسنلی.
  */
 export class CreateReceiptDto {
   /** کلید یکتای کلاینت؛ ارسال دوباره رسید تکراری نمی‌سازد. */
@@ -29,8 +26,30 @@ export class CreateReceiptDto {
   @IsString()
   idempotencyKey?: string;
 
+  @IsOptional()
   @IsString()
-  customerId: string;
+  customerId?: string;
+
+  @IsOptional()
+  @IsString()
+  employeeId?: string;
+
+  @IsOptional()
+  @IsIn(['CUSTOMER', 'EMPLOYEE'], {
+    message: 'نوع رسید باید CUSTOMER یا EMPLOYEE باشد.',
+  })
+  receiptKind?: 'CUSTOMER' | 'EMPLOYEE';
+
+  @IsOptional()
+  @IsIn(['IN', 'OUT'], {
+    message: 'جهت تراکنش باید IN (دریافت) یا OUT (پرداخت) باشد.',
+  })
+  direction?: 'IN' | 'OUT';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
 
   @IsOptional()
   @IsString()

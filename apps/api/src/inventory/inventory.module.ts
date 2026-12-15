@@ -11,9 +11,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 
 import { ParsingEngineModule } from '../engine/parsing-engine.module';
+import { WarehousesModule } from '../warehouses/warehouses.module';
 
 @Module({
-  imports: [ParsingEngineModule],
+  imports: [ParsingEngineModule, WarehousesModule],
 
   controllers: [InventoryController],
 

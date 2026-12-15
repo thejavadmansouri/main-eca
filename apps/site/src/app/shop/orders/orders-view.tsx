@@ -52,7 +52,7 @@ export function OrdersView() {
       ) : ordersQuery.data && ordersQuery.data.length > 0 ? (
         <div className="space-y-3">
           {ordersQuery.data.map((o) => (
-            <Link key={o.id} href={`/shop/orders/${o.id}`}>
+            <Link key={o.id} href={`/shop/orders/${o.id}`} className="block">
               <Card className="hover:border-primary/40 hover:shadow-sm">
                 <CardContent className="flex flex-wrap items-center gap-3 p-4">
                   <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">

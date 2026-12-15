@@ -3,21 +3,26 @@ package com.warehouseos.operator.ui.screens.shifthome
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.warehouseos.operator.data.local.OutboxEntity
+import com.warehouseos.operator.data.notifications.EventsSocket
 import com.warehouseos.operator.data.remote.ApiResult
+import com.warehouseos.operator.data.remote.dto.ActiveKioskOperatorDto
+import com.warehouseos.operator.data.remote.dto.KioskOperatorOptionDto
 import com.warehouseos.operator.data.repository.AuthRepository
+import com.warehouseos.operator.data.repository.ChatRepository
+import com.warehouseos.operator.data.repository.KioskOperatorRepository
+import com.warehouseos.operator.data.repository.OfficeRepository
 import com.warehouseos.operator.data.repository.OutboxRepository
 import com.warehouseos.operator.data.repository.PhotoRepository
 import com.warehouseos.operator.data.repository.SessionRepository
 import com.warehouseos.operator.data.repository.WorkTaskRepository
+import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
 import com.warehouseos.operator.data.sync.CatalogSyncScheduler
 import com.warehouseos.operator.data.sync.SyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -27,77 +32,172 @@ import javax.inject.Inject
 data class ShiftHomeUiState(
     val isStarting: Boolean = false,
     val error: String? = null,
+    val controlCenterPendingCount: Int = 0,
+    val chatUnreadCount: Int = 0,
+    val notificationsUnreadCount: Int = 0,
+    val officeKartablCount: Int = 0,
+    val kioskOperators: List<KioskOperatorOptionDto> = emptyList(),
+    val isLoadingKioskOperators: Boolean = false,
+    val isVerifyingKioskPin: Boolean = false,
+    val kioskError: String? = null,
 )
 
-/**
- * ShiftHome logic (Epic 4): start a shift, expose the active session, log out.
- */
 @HiltViewModel
 class ShiftHomeViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val sessionRepository: SessionRepository,
     private val outboxRepository: OutboxRepository,
+    private val workshopRepository: WorkshopCollaborationRepository,
+    private val chatRepository: ChatRepository,
+    private val officeRepository: OfficeRepository,
+    private val kioskOperatorRepository: KioskOperatorRepository,
+    private val eventsSocket: EventsSocket,
     photoRepository: PhotoRepository,
     workTaskRepository: WorkTaskRepository,
     private val syncScheduler: SyncScheduler,
     private val catalogSyncScheduler: CatalogSyncScheduler,
 ) : ViewModel() {
 
-    init {
-        // Nudge a sync whenever the operator is on the home screen (back near server).
-        syncScheduler.requestSync()
-        // کاتالوگ آفلاین: اگر وای‌فای باشد خودکار دانلود می‌شود (UNMETERED constraint).
-        catalogSyncScheduler.requestSync()
-        catalogSyncScheduler.schedulePeriodic()
-    }
+    private val _uiState = MutableStateFlow(ShiftHomeUiState())
+    val uiState: StateFlow<ShiftHomeUiState> = _uiState.asStateFlow()
 
     val fullName: String
         get() = authRepository.cachedUser()?.fullName.orEmpty()
 
-    /** Authenticated user's role, mapped to a Persian label (empty if unknown). */
+    val isManager: Boolean
+        get() {
+            val role = authRepository.cachedUser()?.role
+            return role == "ADMIN" || role == "MANAGER"
+        }
+
     val roleLabel: String
         get() = when (authRepository.cachedUser()?.role) {
             "ADMIN" -> "مدیر کل"
-            "MANAGER" -> "مدیر انبار"
-            "STAFF" -> "اپراتور انبار"
-            "SALES" -> "فروشنده"
+            "MANAGER" -> "مدیر کارگاه / انبار"
+            "STAFF" -> "اپراتور کارگاه و انبار"
+            "SALES" -> "کارشناس فروش"
             else -> ""
         }
 
+    val activeKioskOperator: StateFlow<ActiveKioskOperatorDto?> =
+        kioskOperatorRepository.activeOperator
 
-    /** Active shift session id, or null when no shift is running. */
+    val chatPendingOutboxCount: StateFlow<Int> = chatRepository.pendingOutboxCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    init {
+        syncScheduler.requestSync()
+        catalogSyncScheduler.requestSync()
+        catalogSyncScheduler.schedulePeriodic()
+        refreshControlCenterCount()
+        refreshCommunicationBadges()
+        viewModelScope.launch {
+            eventsSocket.events.collect { event ->
+                if (
+                    event.type == "chat.message" ||
+                    event.type == "notification.created" ||
+                    event.type == "office.changed"
+                ) {
+                    refreshCommunicationBadges()
+                }
+            }
+        }
+    }
+
+    fun refreshCommunicationBadges() {
+        viewModelScope.launch {
+            val chatRes = chatRepository.unreadSummary()
+            if (chatRes is ApiResult.Success) {
+                _uiState.update { it.copy(chatUnreadCount = chatRes.data.totalUnread) }
+            }
+            val notifRes = chatRepository.unreadNotificationsCount()
+            if (notifRes is ApiResult.Success) {
+                _uiState.update { it.copy(notificationsUnreadCount = notifRes.data.count) }
+            }
+            val officeRes = officeRepository.kartabl()
+            if (officeRes is ApiResult.Success) {
+                _uiState.update { it.copy(officeKartablCount = officeRes.data.counts.totalActionRequired) }
+            }
+        }
+    }
+
+    fun loadKioskOperators() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingKioskOperators = true, kioskError = null) }
+            when (val res = kioskOperatorRepository.listOperators()) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskOperators = res.data)
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskError = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskError = "اتصال به سرور برقرار نشد.")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskError = "نشست منقضی شده است.")
+                }
+            }
+        }
+    }
+
+    fun verifyKioskPin(employeeId: String, pin: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isVerifyingKioskPin = true, kioskError = null) }
+            when (val res = kioskOperatorRepository.verifyPin(employeeId, pin)) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(isVerifyingKioskPin = false, kioskError = null)
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isVerifyingKioskPin = false, kioskError = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isVerifyingKioskPin = false, kioskError = "ارتباط با سرور برای بررسی PIN برقرار نشد.")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isVerifyingKioskPin = false, kioskError = "نشست ایستگاه منقضی شده است.")
+                }
+            }
+        }
+    }
+
+    fun clearKioskOperator() {
+        kioskOperatorRepository.clearActiveOperator()
+    }
+
+    fun clearKioskError() {
+        _uiState.update { it.copy(kioskError = null) }
+    }
+
+    fun refreshControlCenterCount() {
+        if (!isManager) return
+        viewModelScope.launch {
+            val res = workshopRepository.controlCenter()
+            if (res is ApiResult.Success) {
+                _uiState.update {
+                    it.copy(controlCenterPendingCount = res.data.summary.totalActionableCount)
+                }
+            }
+        }
+    }
+
     val sessionId: StateFlow<String?> = sessionRepository.sessionId
 
-    /** Operations captured locally but not yet synced — the "N pending" badge. */
     val pendingCount: StateFlow<Int> = outboxRepository.unsyncedCount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    /**
-     * Photos still queued. Separate from [pendingCount] on purpose: operations
-     * sync over any connection, photos only over Wi-Fi, so telling the worker
-     * "N pending" for both would make the photo count look stuck on mobile data.
-     */
     val pendingPhotoCount: StateFlow<Int> = photoRepository.pendingCount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    /**
-     * ردیف‌هایی که سرور آن‌ها را رد کرده (FAILED) — باید به کارگر نشان داده شوند،
-     * وگرنه همان عملیات بی‌صدا هرگز ثبت نمی‌شود.
-     */
     val failedItems: StateFlow<List<OutboxEntity>> = outboxRepository.failed
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /**
-     * کارهای انباری که هنوز تمام نشده‌اند — از کش محلی، بدون هیچ درخواست شبکه‌ای.
-     * صفر تا وقتی کارگر حداقل یک بار صفحه‌ی «کارهای انبار» را باز کرده باشد.
-     */
     val pendingWorkCount: StateFlow<Int> = workTaskRepository.tasks
         .map { list -> list.count { it.status != "COMPLETED" && it.status != "CANCELLED" } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     fun syncNow() = syncScheduler.requestSync()
 
-    /** ارسال دوباره‌ی یک ردیف ردشده (FAILED → PENDING → sync). */
     fun retryFailed(item: OutboxEntity) {
         viewModelScope.launch {
             outboxRepository.retry(item.clientRequestId)
@@ -105,15 +205,11 @@ class ShiftHomeViewModel @Inject constructor(
         }
     }
 
-    /** حذف یک ردیف ردشده — مثلاً اسکن اشتباه قفسه که دیگر معنی ندارد. */
     fun discardFailed(item: OutboxEntity) {
         viewModelScope.launch {
             outboxRepository.discard(item.clientRequestId)
         }
     }
-
-    private val _uiState = MutableStateFlow(ShiftHomeUiState())
-    val uiState: StateFlow<ShiftHomeUiState> = _uiState.asStateFlow()
 
     fun startShift() {
         if (_uiState.value.isStarting) return
@@ -130,14 +226,10 @@ class ShiftHomeViewModel @Inject constructor(
     }
 
     fun logout() {
-        // logout حالا سرور را هم خبر می‌کند، پس باید در کوروتین اجرا شود.
         viewModelScope.launch {
+            kioskOperatorRepository.clearActiveOperator()
             sessionRepository.endShift()
             authRepository.logout()
         }
-    }
-
-    companion object {
-        private const val PICK_POLL_MS = 20_000L
     }
 }

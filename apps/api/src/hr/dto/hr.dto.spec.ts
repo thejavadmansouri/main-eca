@@ -5,6 +5,7 @@ import {
   CreateContractDto,
   CreateDepartmentDto,
   CreateEmployeeDto,
+  CreateHrRulingTypeDto,
   CreateLeaveDto,
   CreatePayrollPeriodDto,
   CreateSalaryAdvanceDto,
@@ -141,12 +142,14 @@ describe('HR DTO validation (global ValidationPipe)', () => {
 
     it('UpdateContractDto', async () => {
       const out = await validate(UpdateContractDto, {
+        contractNumber: 'DEC-1405-999',
         contractType: 'PERMANENT',
         decreeType: 'ANNUAL_INCREASE',
         baseMonthlySalary: 120000000,
         isActive: true,
       });
       expect(out.baseMonthlySalary).toBe(120000000);
+      expect(out.contractNumber).toBe('DEC-1405-999');
     });
 
     it('CreateLeaveDto — روزانه', async () => {
@@ -295,9 +298,25 @@ describe('HR DTO validation (global ValidationPipe)', () => {
       await expectRejected(UpdateEmployeeDto, { gender: 'X' });
     });
 
-    it('نرخ‌های حقوق: سال و پله‌های معتبر پذیرفته می‌شوند', async () => {
+    it('نرخ‌های حقوق: سال، درصدهای بیمه (۲۳٪/۷٪)، ضرایب و پله‌های معتبر پذیرفته می‌شوند', async () => {
       const out = await validate(UpdatePayrollSettingDto, {
         minimumDailyWage: 3850000,
+        housingAllowanceDefault: 12000000,
+        groceryAllowanceDefault: 18000000,
+        childAllowancePerChildDefault: 11550000,
+        maritalAllowanceDefault: 6500000,
+        seniorityAllowanceDefault: 3000000,
+        workerInsuranceRate: 0.07,
+        employerInsuranceRate: 0.2,
+        insuranceCeilingMultiplier: 7,
+        childAllowanceExemptFromInsurance: true,
+        standardWorkingDaysPerMonth: 30,
+        monthlyWorkHours: 220,
+        dailyWorkHours: 8,
+        overtimeMultiplier: 1.4,
+        holidayMultiplier: 1.4,
+        nightShiftMultiplier: 0.35,
+        annualLeaveEntitlementDays: 30,
         taxExemptionMonthly: 180000000,
         taxBrackets: [
           { upTo: 25000000, rate: 0.1 },
@@ -305,6 +324,7 @@ describe('HR DTO validation (global ValidationPipe)', () => {
           { upTo: null, rate: 0.2 },
         ],
       });
+      expect(out.employerInsuranceRate).toBe(0.2);
       expect(out.taxBrackets).toHaveLength(3);
       expect(out.taxBrackets[2].upTo).toBeNull();
     });
@@ -325,6 +345,78 @@ describe('HR DTO validation (global ValidationPipe)', () => {
         taxExemptionMonthly: 180000000,
         taxBrackets: [],
       });
+    });
+
+    it('CreateContractDto و CreateHrRulingTypeDto انواع سفارشی احکام و قراردادها را می‌پذیرند', async () => {
+      const rulingOut = await validate(CreateHrRulingTypeDto, {
+        code: 'PROJECT_BONUS',
+        label: 'حکم پاداش پروژه‌ای',
+        category: 'DECREE',
+      });
+      expect(rulingOut.code).toBe('PROJECT_BONUS');
+
+      const contractOut = await validate(CreateContractDto, {
+        contractNumber: 'DEC-1405-CUSTOM',
+        employeeId: 'emp-1',
+        contractType: 'SEASONAL_CUSTOM',
+        decreeType: 'PROJECT_BONUS',
+        customDecreeLabel: 'حکم پاداش پروژه‌ای',
+        customContractLabel: 'قرارداد فصلی',
+        startDate: '2026-04-01',
+        baseDailySalary: 3850000,
+        baseMonthlySalary: 115500000,
+      });
+      expect(contractOut.customDecreeLabel).toBe('حکم پاداش پروژه‌ای');
+    });
+
+    it('رد مقادیر منفی یا خارج از بازه در محاسبه و ویرایش فیش حقوقی (#16)', async () => {
+      await expectRejected(CalculateSlipDto, {
+        periodId: 'p-1',
+        employeeId: 'e-1',
+        workingDays: -1,
+      });
+      await expectRejected(CalculateSlipDto, {
+        periodId: 'p-1',
+        employeeId: 'e-1',
+        workingDays: 32,
+      });
+      await expectRejected(CalculateSlipDto, {
+        periodId: 'p-1',
+        employeeId: 'e-1',
+        overtimeHours: -5,
+      });
+      await expectRejected(UpdatePayrollSlipDto, {
+        absenceDays: -2,
+      });
+      await expectRejected(UpdatePayrollSlipDto, {
+        delayHours: -1,
+      });
+      await expectRejected(UpdatePayrollSlipDto, {
+        loanDeductions: -100,
+      });
+      await expectRejected(UpdatePayrollSlipDto, {
+        otherDeductions: -100,
+      });
+      await expectRejected(BatchCalculateSlipsDto, {
+        periodId: 'p-1',
+        defaultWorkingDays: 0,
+      });
+      await expectRejected(CreatePayrollPeriodDto, {
+        year: 1405,
+        month: 13,
+      });
+    });
+
+    it('UpdatePayrollSettingDto کد و نام کارگاه تأمین اجتماعی را می‌پذیرد (#8)', async () => {
+      const out = await validate(UpdatePayrollSettingDto, {
+        minimumDailyWage: 3850000,
+        taxExemptionMonthly: 180000000,
+        taxBrackets: [{ upTo: null, rate: 0.1 }],
+        taminWorkshopCode: '1234567890',
+        taminWorkshopName: 'کارگاه صنایع چوب کاردو',
+      });
+      expect(out.taminWorkshopCode).toBe('1234567890');
+      expect(out.taminWorkshopName).toBe('کارگاه صنایع چوب کاردو');
     });
   });
 });

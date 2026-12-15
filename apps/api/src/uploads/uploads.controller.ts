@@ -5,6 +5,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
   Res,
   StreamableFile,
   UploadedFile,
@@ -31,7 +32,7 @@ export class UploadsController {
     FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
   )
   async uploadProductImage(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @UploadedFile() file: Express.Multer.File,
   ) {
     return this.uploadsService.uploadProductImage(id, file);
@@ -44,7 +45,7 @@ export class UploadsController {
   @Roles(Role.ADMIN, Role.MANAGER)
   @Post('product/:productId/from-asset/:assetId')
   async setProductImageFromAsset(
-    @Param('productId') productId: string,
+    @Param('productId', new ParseUUIDPipe()) productId: string,
     @Param('assetId', new ParseUUIDPipe()) assetId: string,
   ) {
     return this.uploadsService.setProductImageFromAsset(productId, assetId);
@@ -82,13 +83,37 @@ export class UploadsController {
     return this.uploadsService.uploadToolImage(id, file);
   }
 
+  @Roles(Role.STAFF, Role.MANAGER, Role.ADMIN)
+  @Post('workshop-qc/image')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  async uploadWorkshopQcImage(
+    @UploadedFile() file: Express.Multer.File,
+    @Req() req: any,
+  ) {
+    return this.uploadsService.uploadWorkshopQcImage(file, req.user?.userId);
+  }
+
+  @Roles(Role.STAFF, Role.MANAGER, Role.ADMIN, Role.SALES)
+  @Post('hr-leave-cert/image')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  async uploadHrLeaveCertImage(
+    @UploadedFile() file: Express.Multer.File,
+    @Req() req: any,
+  ) {
+    return this.uploadsService.uploadHrLeaveCertImage(file, req.user?.userId);
+  }
+
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post('inventory-log/:id/image')
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
   )
   async uploadInventoryLogImage(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @UploadedFile() file: Express.Multer.File,
   ) {
     return this.uploadsService.uploadInventoryLogImage(id, file);
@@ -131,20 +156,23 @@ export class UploadsController {
    * Role-gated (unlike the public /storage static mount); pass ?variant=thumb
    * for the list thumbnail. STAFF needs this to see photos they captured.
    */
-  @Roles(Role.STAFF, Role.MANAGER, Role.ADMIN)
+  @Roles(Role.STAFF, Role.MANAGER, Role.ADMIN, Role.SALES)
   @Get('photo/:assetId')
   async getPhoto(
     @Param('assetId', new ParseUUIDPipe()) assetId: string,
     @Query('variant') variant: string | undefined,
+    @Req() req: any,
     @Res({ passthrough: true }) res: Response,
   ): Promise<StreamableFile> {
     const v = variant === 'thumb' ? 'thumb' : 'full';
-    const { absolute, mimeType } = await this.uploadsService.getAssetFile(
-      assetId,
-      v,
-    );
+    const { absolute, mimeType, isSensitive } =
+      await this.uploadsService.getAssetFile(assetId, v, req.user);
     res.setHeader('Content-Type', mimeType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Cache-Control',
+      isSensitive ? 'private, no-store' : 'private, max-age=3600',
+    );
     return new StreamableFile(createReadStream(absolute));
   }
 }

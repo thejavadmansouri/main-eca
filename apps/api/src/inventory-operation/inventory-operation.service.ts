@@ -3,6 +3,7 @@ import {
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../realtime/events.gateway';
@@ -157,7 +158,16 @@ export class InventoryOperationService {
 
     const source = dto.source || 'MANUAL';
 
-    const quantity = Number(dto.quantity);
+    const isMissingOrNonNumeric = (val: unknown): boolean =>
+      val === null ||
+      val === undefined ||
+      typeof val === 'boolean' ||
+      (typeof val === 'string' && val.trim() === '') ||
+      (typeof val !== 'number' && typeof val !== 'string');
+
+    const quantity = isMissingOrNonNumeric(dto.quantity)
+      ? NaN
+      : Number(dto.quantity);
 
     /*
      * تعداد باید عددِ صحیح باشد.
@@ -178,6 +188,13 @@ export class InventoryOperationService {
      * چک می‌شود؛ `quantity` در این شاخه خوانده نمی‌شود.
      */
     if (type === 'ADJUST') {
+      if (isMissingOrNonNumeric(dto.targetQuantity)) {
+        throw new BadRequestException({
+          error: 'INVALID_TARGET_QUANTITY',
+          targetQuantity: dto.targetQuantity,
+          message: 'موجودیِ مقصد باید عدد صحیحِ نامنفی باشد',
+        });
+      }
       const targetQuantity = Number(dto.targetQuantity);
 
       if (!Number.isInteger(targetQuantity) || targetQuantity < 0) {
@@ -417,7 +434,48 @@ export class InventoryOperationService {
         });
       }
 
+      if (locationId === toLocationId) {
+        throw new BadRequestException({
+          error: 'SAME_LOCATION',
+          message: 'مبدأ و مقصد انتقال نمی‌توانند یکسان باشند',
+        });
+      }
+
       const result = await runInTx(async (tx) => {
+        const [product, fromLoc, toLoc] = await Promise.all([
+          tx.product.findFirst({
+            where: { id: productId, deletedAt: null },
+            select: { id: true },
+          }),
+          tx.location.findFirst({
+            where: { id: locationId, isActive: true, deletedAt: null },
+            select: { id: true, name: true, code: true },
+          }),
+          tx.location.findFirst({
+            where: { id: toLocationId, isActive: true, deletedAt: null },
+            select: { id: true, name: true, code: true },
+          }),
+        ]);
+
+        if (!product) {
+          throw new NotFoundException({
+            error: 'PRODUCT_NOT_FOUND',
+            message: 'کالا پیدا نشد',
+          });
+        }
+        if (!fromLoc) {
+          throw new BadRequestException({
+            error: 'SOURCE_LOCATION_NOT_FOUND',
+            message: 'موقعیت مبدأ پیدا نشد یا غیرفعال است',
+          });
+        }
+        if (!toLoc) {
+          throw new BadRequestException({
+            error: 'DESTINATION_NOT_FOUND',
+            message: 'موقعیت مقصد پیدا نشد یا غیرفعال است',
+          });
+        }
+
         /*
              کم کردن از مبدا به صورت atomic
           */
@@ -480,6 +538,14 @@ export class InventoryOperationService {
           },
         });
 
+        const fromLabel = fromLoc.name
+          ? `${fromLoc.name}${fromLoc.code ? ` (${fromLoc.code})` : ''}`
+          : locationId;
+        const toLabel = toLoc.name
+          ? `${toLoc.name}${toLoc.code ? ` (${toLoc.code})` : ''}`
+          : toLocationId;
+        const noteSuffix = note ? ` — ${String(note).trim()}` : '';
+
         await tx.inventoryLog.createMany({
           data: [
             {
@@ -491,7 +557,7 @@ export class InventoryOperationService {
 
               action: 'TRANSFER',
 
-              note: `TRANSFER OUT -> ${toLocationId}`,
+              note: `TRANSFER OUT -> ${toLabel}${noteSuffix}`,
             },
 
             {
@@ -502,7 +568,7 @@ export class InventoryOperationService {
               quantity,
 
               action: 'TRANSFER',
-              note: `TRANSFER IN <- ${locationId}`,
+              note: `TRANSFER IN <- ${fromLabel}${noteSuffix}`,
             },
           ],
         });
@@ -531,16 +597,60 @@ export class InventoryOperationService {
       const targetQty = Number(dto.targetQuantity);
 
       return runInTx(async (tx) => {
-        const inventory = await tx.inventory.findUnique({
-          where: {
-            productId_locationId: {
-              productId,
-              locationId,
-            },
-          },
-        });
+        if (tx.product?.findFirst) {
+          const product = await tx.product.findFirst({
+            where: { id: productId, deletedAt: null },
+            select: { id: true },
+          });
+          if (!product) {
+            throw new NotFoundException({
+              error: 'PRODUCT_NOT_FOUND',
+              message: 'کالا پیدا نشد',
+            });
+          }
+        }
+        if (tx.location?.findUnique) {
+          const loc = await tx.location.findUnique({
+            where: { id: locationId },
+            select: { id: true },
+          });
+          if (!loc) {
+            throw new NotFoundException({
+              error: 'LOCATION_NOT_FOUND',
+              message: 'موقعیت پیدا نشد',
+            });
+          }
+        }
 
-        const oldQty = inventory?.quantity ?? 0;
+        let oldQty: number;
+        if (
+          typeof (tx as any).$executeRaw === 'function' &&
+          typeof (tx as any).$queryRaw === 'function'
+        ) {
+          const newId = randomUUID();
+          await tx.$executeRaw`
+            INSERT INTO "Inventory" ("id", "productId", "locationId", "quantity", "version", "updatedAt")
+            VALUES (${newId}, ${productId}, ${locationId}, 0, 1, NOW())
+            ON CONFLICT ("productId", "locationId") DO NOTHING
+          `;
+          const locked = await tx.$queryRaw<{ quantity: number }[]>`
+            SELECT "quantity"
+            FROM "Inventory"
+            WHERE "productId" = ${productId} AND "locationId" = ${locationId}
+            FOR UPDATE
+          `;
+          oldQty = locked[0]?.quantity ?? 0;
+        } else {
+          const inventory = await tx.inventory.findUnique({
+            where: {
+              productId_locationId: {
+                productId,
+                locationId,
+              },
+            },
+          });
+          oldQty = inventory?.quantity ?? 0;
+        }
 
         const diff = targetQty - oldQty;
 

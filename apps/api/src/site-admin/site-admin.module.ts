@@ -15,6 +15,8 @@ import { ShippingZonesAdminController } from '../storefront/shipping-zones-admin
 import { ShippingZonesAdminService } from '../storefront/shipping-zones-admin.service';
 import { StockNotifyAdminController } from '../storefront/stock-notify-admin.controller';
 import { StockNotifyAdminService } from '../storefront/stock-notify-admin.service';
+import { ShopContentAdminController } from '../storefront/shop-content-admin.controller';
+import { ShopContentAdminService } from '../storefront/shop-content-admin.service';
 
 /**
  * پنلِ مدیرِ سایت — فقط با `APP_ROLE=site` لود می‌شود.
@@ -38,6 +40,7 @@ import { StockNotifyAdminService } from '../storefront/stock-notify-admin.servic
     BannersAdminController,
     ShippingZonesAdminController,
     StockNotifyAdminController,
+    ShopContentAdminController,
   ],
   providers: [
     SiteAdminService,
@@ -46,6 +49,7 @@ import { StockNotifyAdminService } from '../storefront/stock-notify-admin.servic
     BannersAdminService,
     ShippingZonesAdminService,
     StockNotifyAdminService,
+    ShopContentAdminService,
     ImagePipeline,
     SmsSender,
   ],

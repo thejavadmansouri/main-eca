@@ -13,7 +13,8 @@ import {
   Link as LinkIcon,
 } from "lucide-react";
 
-import { sendStaffNotification, getUsers } from "@/lib/api";
+import { sendStaffNotification, getStaffOptions } from "@/lib/api";
+import { getSidebarTargetOptions } from "@/lib/nav";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,12 +41,16 @@ interface SendNotificationDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultRecipientId?: string;
+  defaultLinkUrl?: string;
+  defaultTitle?: string;
 }
 
 export function SendNotificationDialog({
   open,
   onOpenChange,
   defaultRecipientId = "ALL",
+  defaultLinkUrl,
+  defaultTitle,
 }: SendNotificationDialogProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -57,15 +62,22 @@ export function SendNotificationDialog({
   const [linkUrl, setLinkUrl] = React.useState("");
 
   React.useEffect(() => {
+    if (!open) return;
     if (defaultRecipientId) {
       setRecipientId(defaultRecipientId);
     }
-  }, [defaultRecipientId, open]);
+    if (defaultLinkUrl !== undefined) {
+      setLinkUrl(defaultLinkUrl);
+    }
+    if (defaultTitle !== undefined) {
+      setTitle(defaultTitle);
+    }
+  }, [defaultRecipientId, defaultLinkUrl, defaultTitle, open]);
 
-  // فهرست کاربران برای انتخاب گیرنده
+  // فهرست کاربران برای انتخاب گیرنده — endpoint سبکِ مجاز برای مدیر و سرپرست
   const usersQ = useQuery({
-    queryKey: ["users"],
-    queryFn: getUsers,
+    queryKey: ["staff-options"],
+    queryFn: getStaffOptions,
     enabled: open,
   });
 
@@ -88,6 +100,7 @@ export function SendNotificationDialog({
       });
       queryClient.invalidateQueries({ queryKey: ["my-notifications"] });
       queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
+      queryClient.invalidateQueries({ queryKey: ["sidebar-notifications"] });
       setTitle("");
       setMessage("");
       setLinkUrl("");
@@ -103,6 +116,11 @@ export function SendNotificationDialog({
   });
 
   const users = usersQ.data || [];
+  const sectionOptions = React.useMemo(() => getSidebarTargetOptions(), []);
+  const matchedTargetHref = React.useMemo(() => {
+    const trimmed = linkUrl.trim();
+    return sectionOptions.some((opt) => opt.href === trimmed) ? trimmed : "__custom__";
+  }, [linkUrl, sectionOptions]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -184,6 +202,32 @@ export function SendNotificationDialog({
             />
           </div>
 
+          {/* بخش مرتبط در منوی سایدبار */}
+          <div className="flex flex-col gap-1.5">
+            <Label className="text-xs">بخش مقصد در منوی سمت راست (اختیاری)</Label>
+            <Select
+              value={matchedTargetHref}
+              onValueChange={(val) => {
+                if (val === "__custom__") return;
+                setLinkUrl(val);
+              }}
+            >
+              <SelectTrigger className="w-full text-xs">
+                <SelectValue placeholder="انتخاب بخش برای نمایش نشانگر اعلان..." />
+              </SelectTrigger>
+              <SelectContent className="max-h-64">
+                <SelectItem value="__custom__">
+                  مسیر دلخواه یا پیش‌فرض کارتابل
+                </SelectItem>
+                {sectionOptions.map((opt) => (
+                  <SelectItem key={opt.href} value={opt.href}>
+                    {opt.sectionTitle} — {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
           {/* لینک اختیاری */}
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="notif-link" className="text-xs">
@@ -193,7 +237,7 @@ export function SendNotificationDialog({
               id="notif-link"
               value={linkUrl}
               onChange={(e) => setLinkUrl(e.target.value)}
-              placeholder="/admin/inbox یا /admin/wood"
+              placeholder="/admin/inbox یا /admin/wood-industry"
               className="text-xs font-mono"
               dir="ltr"
             />

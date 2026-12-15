@@ -62,7 +62,7 @@ async function main() {
         role: 'STAFF',
       },
     });
-    const events = new EventsGateway(new JwtService());
+    const events = new EventsGateway(new JwtService(), db);
     const stock = new InventoryOperationService(db, events);
     const service = new SheetReceiptsService(
       db,

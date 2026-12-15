@@ -19,6 +19,7 @@ import {
   makeSource,
   numberParam,
   paramSpec,
+  parseGrooveLines,
   resolveColorSlot,
   routesForParts,
   stringParam,
@@ -210,6 +211,7 @@ function buildDoor(options: DoorBuildOptions) {
         grooveWidth: numberParam(params, "grooveWidth", 6),
         grooveStartMm: numberParam(params, "grooveStartMm", 0),
         grooveEndMm: numberParam(params, "grooveEndMm", 0),
+        grooveLines: parseGrooveLines(params.grooveLines),
         grooveProfile: (stringParam(params, "grooveProfile", "RECT") as "V" | "RECT" | "ROUND"),
         cornerRadius: numberParam(params, "cornerRadius", 0),
         surfaceCurved: params.surfaceCurved === true,
@@ -766,6 +768,14 @@ function buildCabinetUnit(
       const slotColor = existingCfg?.colorSlot ?? defaultColorSlot;
       const slotPalette = resolveColorSlot(slotColor, displayColor);
       const slotStyle = existingCfg?.style ?? "DRAWER";
+      const useExplicitDisplayColor = Boolean(
+        params.ralCode ||
+          (typeof params.colorAssignMode === "string" && params.colorAssignMode !== "UNASSIGNED") ||
+          (typeof params.displayColor === "string" &&
+            params.displayColor.trim() &&
+            slotColor === 1 &&
+            params.displayColor !== DEFAULT_COLOR_PALETTE["1"]?.color),
+      );
       const dW = existingCfg?.manualWidthMm && existingCfg.manualWidthMm > 0 ? existingCfg.manualWidthMm : autoDrawerW;
       const dH = existingCfg?.manualHeightMm && existingCfg.manualHeightMm > 0 ? existingCfg.manualHeightMm : autoDrawerH;
 
@@ -777,7 +787,7 @@ function buildCabinetUnit(
         leafSide: "SINGLE",
         style: slotStyle,
         colorSlot: slotColor,
-        displayColor: existingCfg?.displayColor ?? slotPalette.color,
+        displayColor: existingCfg?.displayColor ?? (useExplicitDisplayColor ? displayColor : slotPalette.color),
         grooveCount: existingCfg?.grooveCount ?? numberParam(params, "grooveCount", 0),
         grooveDirection: existingCfg?.grooveDirection ?? "H",
         continuousGrain: existingCfg?.continuousGrain ?? continuousGrain,
@@ -808,6 +818,7 @@ function buildCabinetUnit(
         groovePitch: cfg.groovePitch ?? 0,
         grooveMargin: cfg.grooveMargin ?? 25,
         grooveWidth: cfg.grooveWidth ?? 6,
+        grooveLines: cfg.grooveLines,
         crownRise: 0,
         crownMode: "INTERNAL",
         glass: false,
@@ -937,6 +948,14 @@ function buildCabinetUnit(
         existingCfg?.grooveCount ??
         numberParam(params, `${prefix}GrooveCount`, numberParam(params, "grooveCount", 0));
 
+      const useExplicitFrontColor = Boolean(
+        params.ralCode ||
+          (typeof params.colorAssignMode === "string" && params.colorAssignMode !== "UNASSIGNED") ||
+          (typeof params.displayColor === "string" &&
+            params.displayColor.trim() &&
+            slotColor === 1 &&
+            params.displayColor !== DEFAULT_COLOR_PALETTE["1"]?.color),
+      );
       const cfg: UnitLeafConfig = {
         ...existingCfg,
         slotKey,
@@ -946,7 +965,7 @@ function buildCabinetUnit(
         pairedWithKey,
         style: slotStyle,
         colorSlot: slotColor,
-        displayColor: existingCfg?.displayColor ?? slotPalette.color,
+        displayColor: existingCfg?.displayColor ?? (useExplicitFrontColor ? displayColor : slotPalette.color),
         borderLeft: bLeft,
         borderRight: bRight,
         borderTop: bTop,
@@ -994,6 +1013,7 @@ function buildCabinetUnit(
         grooveWidth: cfg.grooveWidth ?? 6,
         grooveStartMm: cfg.grooveStartMm,
         grooveEndMm: cfg.grooveEndMm,
+        grooveLines: cfg.grooveLines,
         slatCount: cfg.slatCount,
         slatWidth: cfg.slatWidth,
         slatGap: cfg.slatGap,
@@ -2022,6 +2042,7 @@ export const DESIGN_TEMPLATES = [
           groovePitch: numberParam(params, "groovePitch", 0),
           grooveMargin: numberParam(params, "grooveMargin", 30),
           grooveWidth: numberParam(params, "grooveWidth", 6),
+          grooveLines: parseGrooveLines(params.grooveLines),
           crownRise: 0,
           crownMode: "INTERNAL",
           glass: false,

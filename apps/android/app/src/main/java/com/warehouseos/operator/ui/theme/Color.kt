@@ -3,12 +3,18 @@ package com.warehouseos.operator.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /*
- * Apple Human Interface–inspired palette for the operator app.
- * System Blue accents on iOS grouped-background grays; large soft cards,
- * hairline separators, and clear semantic greens/reds.
+ * Kardo (Warehouse OS) light turquoise brand palette for the Android operator app.
+ * Apple HIG–inspired soft surfaces, hairline separators, and clear semantic greens/reds.
+ *
+ * Central Kardo turquoise brand seed — swap KardoTurquoiseLight / KardoTurquoiseDark
+ * below (1-line edit) to adjust the entire app's primary brand color.
  */
 
-// ---- Brand seeds (iOS system) ----
+// ---- Central Kardo Turquoise Brand Seed (1-line swap) ----
+val KardoTurquoiseLight = Color(0xFF28A9B0)
+val KardoTurquoiseDark = Color(0xFF67D6D9)
+
+// ---- Semantic accents ----
 val SuccessGreen = Color(0xFF34C759)
 val ErrorRed = Color(0xFFFF3B30)
 
@@ -16,10 +22,10 @@ val SurfaceLight = Color(0xFFF2F2F7)
 val SurfaceDark = Color(0xFF000000)
 
 // ---- Light scheme ----
-val LightPrimary = Color(0xFF15566A)
+val LightPrimary = KardoTurquoiseLight
 val LightOnPrimary = Color(0xFFFFFFFF)
-val LightPrimaryContainer = Color(0xFFD6E8FF)
-val LightOnPrimaryContainer = Color(0xFF003A75)
+val LightPrimaryContainer = Color(0xFFD2F4F6)
+val LightOnPrimaryContainer = Color(0xFF063B3F)
 val LightSecondary = Color(0xFF8E8E93)
 val LightOnSecondary = Color(0xFFFFFFFF)
 val LightSecondaryContainer = Color(0xFFE5E5EA)
@@ -42,11 +48,11 @@ val LightOnError = Color(0xFFFFFFFF)
 val LightErrorContainer = Color(0xFFFFDAD6)
 val LightOnErrorContainer = Color(0xFF5C0010)
 
-// ---- Dark scheme (iOS dark) ----
-val DarkPrimary = Color(0xFF87CDDD)
-val DarkOnPrimary = Color(0xFF102D38)
-val DarkPrimaryContainer = Color(0xFF004A99)
-val DarkOnPrimaryContainer = Color(0xFFD6E8FF)
+// ---- Dark scheme (Kardo turquoise dark) ----
+val DarkPrimary = KardoTurquoiseDark
+val DarkOnPrimary = Color(0xFF05282B)
+val DarkPrimaryContainer = Color(0xFF0A4F54)
+val DarkOnPrimaryContainer = Color(0xFFD2F4F6)
 val DarkSecondary = Color(0xFF98989D)
 val DarkOnSecondary = Color(0xFF1C1C1E)
 val DarkSecondaryContainer = Color(0xFF2C2C2E)

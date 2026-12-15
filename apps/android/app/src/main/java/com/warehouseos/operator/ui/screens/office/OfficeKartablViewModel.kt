@@ -1,0 +1,188 @@
+package com.warehouseos.operator.ui.screens.office
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.warehouseos.operator.data.notifications.EventsSocket
+import com.warehouseos.operator.data.remote.ApiResult
+import com.warehouseos.operator.data.remote.dto.OfficeKartablCountsDto
+import com.warehouseos.operator.data.remote.dto.OfficeMyRequestDto
+import com.warehouseos.operator.data.remote.dto.OfficePendingApprovalDto
+import com.warehouseos.operator.data.remote.dto.OfficeReferralDto
+import com.warehouseos.operator.data.remote.dto.WorkflowTemplateDto
+import com.warehouseos.operator.data.repository.OfficeRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+import javax.inject.Inject
+
+enum class OfficeKartablTab {
+    APPROVALS,
+    REFERRALS,
+    MY_REQUESTS,
+}
+
+data class OfficeKartablUiState(
+    val activeTab: OfficeKartablTab = OfficeKartablTab.APPROVALS,
+    val isLoading: Boolean = true,
+    val error: String? = null,
+    val isSubmitting: Boolean = false,
+    val statusBanner: String? = null,
+    val pendingApprovals: List<OfficePendingApprovalDto> = emptyList(),
+    val openReferrals: List<OfficeReferralDto> = emptyList(),
+    val myRequests: List<OfficeMyRequestDto> = emptyList(),
+    val counts: OfficeKartablCountsDto = OfficeKartablCountsDto(),
+    val templates: List<WorkflowTemplateDto> = emptyList(),
+)
+
+@HiltViewModel
+class OfficeKartablViewModel @Inject constructor(
+    private val repository: OfficeRepository,
+    private val eventsSocket: EventsSocket,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(OfficeKartablUiState())
+    val uiState: StateFlow<OfficeKartablUiState> = _uiState.asStateFlow()
+
+    init {
+        refresh()
+        loadTemplates()
+        viewModelScope.launch {
+            eventsSocket.events.collect { event ->
+                if (event.type == "office.changed") {
+                    refresh()
+                }
+            }
+        }
+    }
+
+    fun selectTab(tab: OfficeKartablTab) {
+        _uiState.update { it.copy(activeTab = tab, statusBanner = null) }
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = it.pendingApprovals.isEmpty() && it.openReferrals.isEmpty() && it.myRequests.isEmpty(),
+                    error = null,
+                )
+            }
+            when (val res = repository.kartabl()) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = null,
+                        pendingApprovals = res.data.pendingApprovals,
+                        openReferrals = res.data.openReferrals,
+                        myRequests = res.data.myActiveRequests,
+                        counts = res.data.counts,
+                    )
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isLoading = false, error = "ارتباط با سرور کارتابل اداری برقرار نشد.")
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isLoading = false, error = res.message)
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isLoading = false, error = "نشست شما منقضی شده است.")
+                }
+            }
+        }
+    }
+
+    private fun loadTemplates() {
+        viewModelScope.launch {
+            val res = repository.templates()
+            if (res is ApiResult.Success) {
+                _uiState.update { it.copy(templates = res.data.items) }
+            }
+        }
+    }
+
+    fun submitNewRequest(
+        templateId: String?,
+        title: String,
+        description: String?,
+        priority: String,
+        onSuccess: () -> Unit,
+    ) {
+        if (title.isBlank() || _uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, statusBanner = null) }
+            val key = "and_req_${UUID.randomUUID()}"
+            when (val res = repository.createRequest(templateId, title, description, priority, key)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            statusBanner = "درخواست ${res.data.requestNumber} ثبت و به کارتابل ارسال شد.",
+                            activeTab = OfficeKartablTab.MY_REQUESTS,
+                        )
+                    }
+                    onSuccess()
+                    refresh()
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = "عدم اتصال؛ درخواست ثبت نشد.")
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = res.message)
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = "نشست شما منقضی شده است.")
+                }
+            }
+        }
+    }
+
+    fun decide(requestId: String, action: String, comment: String?, expectedVersion: Int) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, statusBanner = null) }
+            when (val res = repository.decideRequest(requestId, action, comment, expectedVersion)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(isSubmitting = false, statusBanner = "تصمیم مرحله با موفقیت ثبت شد.")
+                    }
+                    refresh()
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = "عدم اتصال به سرور.")
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = res.message)
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = "نشست شما منقضی شده است.")
+                }
+            }
+        }
+    }
+
+    fun respondReferral(referralId: String, status: String, note: String?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, statusBanner = null) }
+            when (val res = repository.respondReferral(referralId, status, note)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(isSubmitting = false, statusBanner = "وضعیت ارجاع ثبت شد.")
+                    }
+                    refresh()
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = "عدم اتصال به سرور.")
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = res.message)
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isSubmitting = false, statusBanner = "نشست شما منقضی شده است.")
+                }
+            }
+        }
+    }
+}

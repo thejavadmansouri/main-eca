@@ -60,7 +60,13 @@ export class IntegrationsController {
 
   // ───────────────────────── داشبورد هوش تجاری (BI) ─────────────────────────
   @Get('bi/metrics')
-  async getBiExecutiveMetrics() {
-    return this.integrationsService.getBiExecutiveMetrics();
+  async getBiExecutiveMetrics(
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+  ) {
+    return this.integrationsService.getBiExecutiveMetrics({
+      startDate,
+      endDate,
+    });
   }
 }

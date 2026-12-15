@@ -42,7 +42,7 @@ export default function StockNotifyPage() {
       ) : !list.data || list.data.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-sm text-muted-foreground">
-            کسی منتظر موجودیشدن کالایی نیست.
+            در حال حاضر هیچ درخواست اطلاع‌رسانی موجودی ثبت نشده است.
           </CardContent>
         </Card>
       ) : (

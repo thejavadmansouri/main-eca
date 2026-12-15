@@ -2,10 +2,11 @@
 
 // جزئیاتِ یک سفارش: اقلام، جمع‌ها، آدرس گیرنده و لغو (فقط تا پیش از تصمیمِ فروشنده).
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRight, Loader2, MapPin, Phone, XCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, Clock, CreditCard, Loader2, MapPin, Phone, XCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +15,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { useShopSettings } from "../../_components/settings";
-import { cancelShopOrder, getShopOrder } from "@/lib/shop-api";
+import { cancelShopOrder, getShopOrder, startShopPayment } from "@/lib/shop-api";
 import { useShopAuth } from "@/lib/shop-auth";
 import {
   SHOP_PAY_LABELS,
@@ -25,6 +26,7 @@ import {
 import { faDateTime, toFa } from "@/lib/format";
 
 export function OrderDetailView({ id }: { id: string }) {
+  const router = useRouter();
   const { settings } = useShopSettings();
   const unit = settings?.unit ?? "TOMAN";
   const token = useShopAuth((s) => s.token);
@@ -49,7 +51,25 @@ export function OrderDetailView({ id }: { id: string }) {
     onError: () => toast.error("لغو سفارش ناموفق بود"),
   });
 
+  const payOnline = useMutation({
+    mutationFn: () =>
+      startShopPayment(
+        id,
+        typeof window !== "undefined" ? window.location.origin : undefined
+      ),
+    onSuccess: (res) => {
+      if (res.paymentUrl.startsWith("http")) {
+        window.location.href = res.paymentUrl;
+      } else {
+        router.push(res.paymentUrl);
+      }
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : "خطا در اتصال به درگاه"),
+  });
+
   const o = orderQuery.data;
+  const paidAttempt = o?.payments?.find((p) => p.status === "SUCCEEDED");
   const status = (o?.status ?? "") as keyof typeof SHOP_STATUS_LABELS;
 
   return (
@@ -105,11 +125,70 @@ export function OrderDetailView({ id }: { id: string }) {
               <SummaryRow label="ارسال" value={o.shippingFee > 0 ? shopMoney(o.shippingFee, unit) : "رایگان"} />
               <Separator />
               <SummaryRow label="قابل پرداخت" value={shopMoney(o.total, unit)} bold />
-              <p className="pt-1 text-xs text-muted-foreground">
-                روش پرداخت: {SHOP_PAY_LABELS[o.payMethod] ?? o.payMethod}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <p className="text-xs text-muted-foreground">
+                  روش پرداخت: {SHOP_PAY_LABELS[o.payMethod] ?? o.payMethod}
+                </p>
+                {paidAttempt ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-700">
+                    <CheckCircle2 className="size-3.5" aria-hidden />
+                    پرداخت موفق — کد پیگیری:{" "}
+                    <span dir="ltr" className="font-mono">
+                      {paidAttempt.refId}
+                    </span>
+                  </span>
+                ) : (
+                  o.status !== "CANCELLED" &&
+                  o.total > 0 && (
+                    <Button
+                      size="sm"
+                      onClick={() => payOnline.mutate()}
+                      disabled={payOnline.isPending}
+                      className="rounded-xl font-bold"
+                    >
+                      {payOnline.isPending ? (
+                        <Loader2 className="size-4 animate-spin" aria-hidden />
+                      ) : (
+                        <>
+                          <CreditCard className="size-4" aria-hidden />
+                          پرداخت آنلاین اینترنتی
+                        </>
+                      )}
+                    </Button>
+                  )
+                )}
+              </div>
             </CardContent>
           </Card>
+
+          {o.events && o.events.length > 0 && (
+            <Card>
+              <CardContent className="space-y-3 p-5 text-sm">
+                <p className="flex items-center gap-1.5 font-bold">
+                  <Clock className="size-4 text-primary" aria-hidden />
+                  تاریخچه و مراحل سفارش
+                </p>
+                <ol className="space-y-2.5 border-r-2 border-primary/25 pr-3">
+                  {o.events.map((ev) => (
+                    <li key={ev.id} className="space-y-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold">
+                          {SHOP_STATUS_LABELS[ev.status as keyof typeof SHOP_STATUS_LABELS] ??
+                            ev.status}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {faDateTime(ev.createdAt)}
+                        </span>
+                      </div>
+                      {ev.note && (
+                        <p className="text-xs text-muted-foreground">{ev.note}</p>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </CardContent>
+            </Card>
+          )}
 
           <Card>
             <CardContent className="space-y-2 p-5 text-sm">

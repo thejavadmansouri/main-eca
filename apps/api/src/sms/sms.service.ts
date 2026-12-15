@@ -267,7 +267,16 @@ export class SmsService {
    * باشد.
    */
   private async assertUnderDailyCap() {
-    const cap = Number(process.env.SMS_DAILY_CAP ?? 200);
+    const dbConfig = await this.prisma.smsConfig
+      ?.findFirst?.({
+        orderBy: { updatedAt: 'desc' },
+        select: { dailyCap: true },
+      })
+      .catch(() => null);
+    const cap =
+      typeof dbConfig?.dailyCap === 'number'
+        ? dbConfig.dailyCap
+        : Number(process.env.SMS_DAILY_CAP ?? 200);
     if (!Number.isFinite(cap) || cap <= 0) return;
 
     const since = new Date();

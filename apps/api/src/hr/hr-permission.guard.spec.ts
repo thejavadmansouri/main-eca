@@ -116,4 +116,27 @@ describe('HrPermissionGuard', () => {
   it('کلید متادیتا با دکوراتور یکسان است', () => {
     expect(HR_PERMISSION_KEY).toBe('hr-permission');
   });
+
+  it('سطح payroll با hr:payroll یا hr:manage یا * عبور می‌کند و با hr:view رد می‌شود', () => {
+    expect(
+      guardFor('payroll').canActivate(
+        contextFor({ role: 'MANAGER', permissions: ['hr:payroll'] }),
+      ),
+    ).toBe(true);
+    expect(
+      guardFor('payroll').canActivate(
+        contextFor({ role: 'STAFF', permissions: ['hr:manage'] }),
+      ),
+    ).toBe(true);
+    expect(
+      guardFor('payroll').canActivate(
+        contextFor({ role: 'MANAGER', permissions: ['*'] }),
+      ),
+    ).toBe(true);
+    expect(() =>
+      guardFor('payroll').canActivate(
+        contextFor({ role: 'MANAGER', permissions: ['hr:view'] }),
+      ),
+    ).toThrow(ForbiddenException);
+  });
 });

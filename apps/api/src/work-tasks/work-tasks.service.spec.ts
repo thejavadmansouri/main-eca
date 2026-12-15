@@ -1,12 +1,17 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { Role } from '@prisma/client';
+import { Reflector } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 
+import { ROLES_KEY } from '../auth/roles.decorator';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../realtime/events.gateway';
+import { WorkTasksController } from './work-tasks.controller';
 import { WorkTasksService } from './work-tasks.service';
 import { WorkTasksGateway } from './work-tasks.gateway';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
@@ -64,11 +69,19 @@ describe('WorkTasksService', () => {
       findUnique: jest.fn(),
       findMany: jest.fn(),
       create: jest.fn(),
+      update: jest.fn(),
       updateMany: jest.fn(),
+      delete: jest.fn(),
+    },
+    workTaskAssignee: {
+      deleteMany: jest.fn(),
+      createMany: jest.fn(),
     },
     workTaskItem: {
       findUnique: jest.fn(),
       updateMany: jest.fn(),
+      deleteMany: jest.fn(),
+      createMany: jest.fn(),
       groupBy: jest.fn(),
     },
     location: { findFirst: jest.fn() },
@@ -501,6 +514,203 @@ describe('WorkTasksService', () => {
       await expect(service.cancel('nope')).rejects.toBeInstanceOf(
         NotFoundException,
       );
+    });
+  });
+
+  describe('complete, reassign, updatePriority', () => {
+    it('rejects completing a PUTAWAY task with pending items when no destination is given', async () => {
+      prisma.workTask.findUnique.mockResolvedValueOnce(
+        makeTask({
+          id: 't-put',
+          kind: 'PUTAWAY',
+          items: [makeItem({ id: 'i-put-1', status: 'PENDING', locationId: 'loc-stg' })],
+        }),
+      );
+
+      await expect(service.complete('t-put', 'mgr1')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(operation.execute).not.toHaveBeenCalled();
+    });
+
+    it('transfers PUTAWAY pending items when destination barcode is provided in complete()', async () => {
+      prisma.workTask.findUnique
+        .mockResolvedValueOnce(
+          makeTask({
+            id: 't-put',
+            kind: 'PUTAWAY',
+            items: [
+              makeItem({
+                id: 'i-put-1',
+                status: 'PENDING',
+                productId: 'p1',
+                locationId: 'loc-stg',
+                quantity: 5,
+              }),
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(
+          makeTask({
+            id: 't-put',
+            kind: 'PUTAWAY',
+            status: 'COMPLETED',
+            _count: { items: 1 },
+            items: [makeItem({ id: 'i-put-1', status: 'DONE' })],
+          }),
+        );
+      prisma.location.findFirst.mockResolvedValueOnce({ id: 'loc-rack-1' });
+      prisma.workTaskItem.updateMany.mockResolvedValueOnce({ count: 1 });
+      prisma.workTaskItem.groupBy.mockResolvedValueOnce([
+        { status: 'DONE', _count: { _all: 1 } },
+      ]);
+
+      const res = await service.complete('t-put', 'mgr1', {
+        toLocationBarcode: 'RACK-01',
+      });
+
+      expect(operation.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'TRANSFER',
+          productId: 'p1',
+          locationId: 'loc-stg',
+          toLocationId: 'loc-rack-1',
+          quantity: 5,
+        }),
+        expect.anything(),
+      );
+      expect(res.status).toBe('COMPLETED');
+    });
+
+    it('reassign deduplicates assigneeIds and pushes WS event', async () => {
+      prisma.workTask.findUnique
+        .mockResolvedValueOnce(makeTask({ id: 't1' }))
+        .mockResolvedValueOnce(makeTask({ id: 't1', assignedToId: null }));
+
+      await service.reassign('t1', ['w1', 'w2', 'w1']);
+
+      expect(models.workTaskAssignee.createMany).toHaveBeenCalledWith({
+        data: [
+          { taskId: 't1', userId: 'w1' },
+          { taskId: 't1', userId: 'w2' },
+        ],
+      });
+      expect(gateway.emitCreated).toHaveBeenCalledWith(['t1'], ['w1', 'w2']);
+    });
+
+    it('updatePriority validates enum and task existence', async () => {
+      await expect(
+        service.updatePriority('t1', 'BOGUS' as any),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      prisma.workTask.findUnique.mockResolvedValueOnce(null);
+      await expect(
+        service.updatePriority('missing', 'URGENT'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      prisma.workTask.findUnique
+        .mockResolvedValueOnce({ id: 't1' })
+        .mockResolvedValueOnce(makeTask({ id: 't1', priority: 'URGENT' }));
+      const updated = await service.updatePriority('t1', 'URGENT');
+      expect(models.workTask.update).toHaveBeenCalledWith({
+        where: { id: 't1' },
+        data: { priority: 'URGENT' },
+      });
+      expect(updated.priority).toBe('URGENT');
+    });
+
+    it('update enforces creator/MANAGER/ADMIN permissions and updates note, priority, assignees & items', async () => {
+      prisma.workTask.findUnique.mockResolvedValueOnce(
+        makeTask({ id: 't1', requestedById: 'creator-1', status: 'PENDING', items: [] }),
+      );
+      await expect(
+        service.update('t1', { note: 'تغییر' }, { userId: 'other-sales', role: Role.SALES }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      prisma.workTask.findUnique
+        .mockResolvedValueOnce(
+          makeTask({ id: 't1', requestedById: 'creator-1', status: 'PENDING', items: [] }),
+        )
+        .mockResolvedValueOnce(
+          makeTask({ id: 't1', requestedById: 'creator-1', note: 'ویرایش‌شده', priority: 'URGENT' }),
+        );
+
+      const res = await service.update(
+        't1',
+        {
+          note: 'ویرایش‌شده',
+          priority: 'URGENT' as any,
+          assignedToIds: ['w1'],
+          items: [{ productId: 'p2', quantity: 3 }],
+        },
+        { userId: 'creator-1', role: Role.SALES },
+      );
+
+      expect(models.workTaskItem.deleteMany).toHaveBeenCalledWith({ where: { taskId: 't1' } });
+      expect(models.workTaskItem.createMany).toHaveBeenCalledWith({
+        data: [{ taskId: 't1', productId: 'p2', locationId: null, quantity: 3 }],
+      });
+      expect(models.workTask.update).toHaveBeenCalledWith({
+        where: { id: 't1' },
+        data: {
+          note: 'ویرایش‌شده',
+          priority: 'URGENT',
+          assignedToId: 'w1',
+        },
+      });
+      expect(res.priority).toBe('URGENT');
+    });
+
+    it('remove enforces creator/MANAGER/ADMIN permissions and blocks COMPLETED tasks', async () => {
+      prisma.workTask.findUnique.mockResolvedValueOnce(
+        makeTask({ id: 't1', requestedById: 'creator-1', status: 'PENDING' }),
+      );
+      await expect(
+        service.remove('t1', { userId: 'other-sales', role: Role.SALES }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      prisma.workTask.findUnique.mockResolvedValueOnce(
+        makeTask({ id: 't1', requestedById: 'creator-1', status: 'COMPLETED' }),
+      );
+      await expect(
+        service.remove('t1', { userId: 'mgr-1', role: Role.MANAGER }),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      prisma.workTask.findUnique.mockResolvedValueOnce(
+        makeTask({ id: 't1', requestedById: 'creator-1', status: 'PENDING', assignedToId: 'w1' }),
+      );
+      const removed = await service.remove('t1', { userId: 'admin-1', role: Role.ADMIN });
+      expect(models.workTask.delete).toHaveBeenCalledWith({ where: { id: 't1' } });
+      expect(gateway.emitCancelled).toHaveBeenCalledWith(['t1'], ['w1']);
+      expect(removed).toEqual({ deleted: true, id: 't1' });
+    });
+
+    it('blocks non-creator STAFF on update/remove at both controller @Roles and service level', async () => {
+      const reflector = new Reflector();
+      const patchRoles = reflector.getAllAndOverride<Role[]>(ROLES_KEY, [
+        WorkTasksController.prototype.update,
+        WorkTasksController,
+      ]);
+      const deleteRoles = reflector.getAllAndOverride<Role[]>(ROLES_KEY, [
+        WorkTasksController.prototype.remove,
+        WorkTasksController,
+      ]);
+      expect(patchRoles).not.toContain(Role.STAFF);
+      expect(deleteRoles).not.toContain(Role.STAFF);
+
+      prisma.workTask.findUnique.mockResolvedValueOnce(
+        makeTask({ id: 't1', requestedById: 'creator-1', status: 'PENDING', items: [] }),
+      );
+      await expect(
+        service.update('t1', { note: 'تغییر غیرمجاز' }, { userId: 'staff-other', role: Role.STAFF }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      prisma.workTask.findUnique.mockResolvedValueOnce(
+        makeTask({ id: 't1', requestedById: 'creator-1', status: 'PENDING' }),
+      );
+      await expect(
+        service.remove('t1', { userId: 'staff-other', role: Role.STAFF }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 });

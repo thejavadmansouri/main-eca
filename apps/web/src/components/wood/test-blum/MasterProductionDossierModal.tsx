@@ -21,7 +21,10 @@ import {
   CornerUpRight,
   Truck,
   ArrowRight,
+  FileSpreadsheet,
 } from "lucide-react";
+import { toast } from "sonner";
+import { exportStructuredExcel, printElementAsPdf } from "@/lib/document-export";
 import {
   Dialog,
   DialogContent,
@@ -32,6 +35,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { toFa } from "@/lib/format";
+import { edgeBandValue } from "@/lib/design-library/imported";
+import { buildDoorSpecDisplay, extractDoorPartMetadata } from "@/lib/door-spec-metadata";
+import { OrderWorkshopPdfButtons } from "@/components/wood/order-workshop-pdf-buttons";
 
 interface MasterProductionDossierModalProps {
   open: boolean;
@@ -61,6 +67,8 @@ export function MasterProductionDossierModal({
     const rawCluster: any[] = []; // قطعات ساده بدون نوار
 
     cuttingItems.forEach((part: any, idx: number) => {
+      const doorMeta = extractDoorPartMetadata(part, part?.designSnapshot);
+      const doorSpec = buildDoorSpecDisplay(doorMeta);
       const p = {
         id: part.id || `p-${idx + 1}`,
         name: part.partName || `قطعه ${idx + 1}`,
@@ -70,10 +78,17 @@ export function MasterProductionDossierModal({
         quantity: part.quantity || 1,
         material: part.materialType || "MDF",
         barcode: part.barcode || `P-${idx + 1}`,
-        hasPvc: Boolean(part.edgeL1 || part.edgeL2 || part.edgeW1 || part.edgeW2),
+        doorMeta,
+        doorSpec,
+        hasPvc: Boolean(
+          edgeBandValue(part.edgeL1) ||
+          edgeBandValue(part.edgeL2) ||
+          edgeBandValue(part.edgeW1) ||
+          edgeBandValue(part.edgeW2)
+        ),
         isCnc: Boolean(part.isCnc || part.partName?.includes("درب") || part.partName?.includes("CNC")),
         isBack: Boolean(part.partName?.includes("فیبر") || part.thicknessMm <= 4),
-        isMiter: Boolean(part.miter && part.miter !== "none"),
+        isMiter: Boolean((doorMeta.miter && doorMeta.miter !== "none") || part.hasMiter45),
       };
 
       if (p.isBack) {
@@ -109,18 +124,24 @@ export function MasterProductionDossierModal({
   const hardwareList = React.useMemo(() => {
     const list: Array<{ name: string; type: string; qty: number; unit: string; notes: string }> = [];
 
-    // استخراج لولا بر اساس درب‌ها
-    const doorCount = cuttingItems
+    // استخراج لولا بر اساس درب‌ها و تعداد واقعی گازور
+    const totalHinges = cuttingItems
       .filter((p) => p.partName?.includes("درب") || p.isDoor)
-      .reduce((sum, p) => sum + (Number(p.quantity) || 1), 0);
+      .reduce((sum, p) => {
+        const qty = Number(p.quantity) || 1;
+        const meta = extractDoorPartMetadata(p, p?.designSnapshot);
+        if (meta.hingeSide === "none") return sum;
+        const perDoor = Number(meta.hingeCount) > 0 ? Number(meta.hingeCount) : 2;
+        return sum + perDoor * qty;
+      }, 0);
 
-    if (doorCount > 0) {
+    if (totalHinges > 0) {
       list.push({
         name: "لولای گازور آرام‌بند کلیپسی",
         type: "HINGE",
-        qty: doorCount * 2,
+        qty: totalHinges,
         unit: "عدد",
-        notes: "نصب با پیچ ام‌دی‌اف ۱۶ میلی‌متر (۲ عدد برای هر لنگه)",
+        notes: "محاسبه‌شده بر اساس تعداد و مشخصات گازور درب‌ها",
       });
     }
 
@@ -187,10 +208,65 @@ export function MasterProductionDossierModal({
     return list;
   }, [cuttingItems, clusters, order]);
 
+  const dossierPrintRef = React.useRef<HTMLDivElement>(null);
+
+  const handleExportDossierExcel = async () => {
+    try {
+      await exportStructuredExcel({
+        filename: `شناسنامه-ساخت-${order?.code || "order"}`,
+        sheetName: "شناسنامه ساخت",
+        title: `شناسنامه ساخت و روتینگ ${order?.code || ""}`,
+        subtitle: `پروژه: ${order?.projectTitle || order?.code || "—"} | مشتری: ${order?.customerName || "عمومی"}`,
+        columns: [
+          { header: "ردیف", key: "row", width: 8 },
+          { header: "نام قطعه / متریال", key: "name", width: 30 },
+          { header: "متریال / جنس", key: "material", width: 22 },
+          { header: "مدل درب", key: "doorModel", width: 14 },
+          { header: "رنگ RAL", key: "ral", width: 18 },
+          { header: "پوشش", key: "finish", width: 16 },
+          { header: "گازور", key: "hinge", width: 16 },
+          { header: "آپشن‌ها و توضیحات", key: "options", width: 28 },
+          { header: "طول (mm)", key: "lengthMm", width: 12 },
+          { header: "عرض (mm)", key: "widthMm", width: 12 },
+          { header: "ضخامت (mm)", key: "thicknessMm", width: 12 },
+          { header: "تعداد", key: "quantity", width: 10 },
+          { header: "بارکد", key: "barcode", width: 18 },
+        ],
+        rows: (cuttingItems || []).map((item: any, idx: number) => {
+          const doorMeta = extractDoorPartMetadata(item, item?.designSnapshot);
+          const doorSpec = buildDoorSpecDisplay(doorMeta);
+          return {
+            row: idx + 1,
+            name: item.partName || item.name || "قطعه",
+            material: item.materialType || item.material || "—",
+            doorModel: doorSpec.modelBadge || "—",
+            ral: doorSpec.ralBadge || "—",
+            finish: doorSpec.finishBadge || "—",
+            hinge: doorSpec.hingeBadge || "—",
+            options:
+              [...doorSpec.optionBadges, item.notes].filter(Boolean).join(" · ") || "—",
+            lengthMm: item.lengthMm || "—",
+            widthMm: item.widthMm || "—",
+            thicknessMm: item.thicknessMm || "—",
+            quantity: item.quantity || 1,
+            barcode: item.barcode || "—",
+          };
+        }),
+        summaryRows: [
+          ["تعداد کل قطعات فیزیکی", clusters.totalQty],
+          ["تعداد یراق‌آلات", hardwareList.length],
+        ],
+      });
+      toast.success("فایل اکسل شناسنامه ساخت دانلود شد");
+    } catch {
+      toast.error("خطا در ساخت فایل اکسل شناسنامه");
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto bg-card border-border/80 p-6 text-foreground font-sans select-none" dir="rtl">
-        <DialogHeader className="space-y-1.5 pb-3 border-b border-border/60">
+      <DialogContent className="w-[96vw] max-w-4xl max-h-[92dvh] flex flex-col bg-card border-border/80 p-0 overflow-hidden text-foreground font-sans select-none" dir="rtl">
+        <DialogHeader className="shrink-0 space-y-1.5 px-6 py-4 pe-12 border-b border-border/60 no-print">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <div className="size-10 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
@@ -212,20 +288,45 @@ export function MasterProductionDossierModal({
               </div>
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => window.print()}
-              className="text-xs font-bold rounded-xl gap-1.5"
-            >
-              <Printer className="size-3.5" />
-              <span>چاپ شناسنامه ساخت</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {order?.id && (
+                <OrderWorkshopPdfButtons
+                  orderId={order.id}
+                  orderCode={order.code}
+                  variant="light"
+                  size="sm"
+                />
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleExportDossierExcel()}
+                className="text-xs font-bold rounded-xl gap-1.5 border-emerald-600/30 text-emerald-700 hover:bg-emerald-500/10"
+              >
+                <FileSpreadsheet className="size-3.5" />
+                <span>خروجی اکسل</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() =>
+                  void printElementAsPdf(dossierPrintRef.current, {
+                    title: `شناسنامه-ساخت-${order.code}`,
+                    pageSize: "A4",
+                  })
+                }
+                className="text-xs font-bold rounded-xl gap-1.5"
+              >
+                <Printer className="size-3.5" />
+                <span>چاپ / PDF شناسنامه ساخت</span>
+              </Button>
+            </div>
           </div>
         </DialogHeader>
 
-        <div className="space-y-6 pt-3">
+        <div className="flex-1 min-h-0 overflow-y-auto p-6">
+        <div ref={dossierPrintRef} className="printable-doc space-y-6">
           {/* ۱. کارت خلاصه متریال و ورق‌ها (انبار و برش) */}
           <Card className="p-4 rounded-2xl border border-border/70 bg-muted/20 space-y-3">
             <div className="flex items-center justify-between text-xs font-bold text-muted-foreground">
@@ -282,9 +383,14 @@ export function MasterProductionDossierModal({
                 </div>
                 <div className="max-h-28 overflow-y-auto space-y-1 text-xs pr-1">
                   {clusters.edgeCluster.map((p) => (
-                    <div key={p.id} className="flex items-center justify-between text-[11px] py-0.5 border-b border-border/40">
-                      <span className="truncate max-w-[180px]">{p.name} ({toFa(p.quantity)}×)</span>
-                      <span className="font-mono text-muted-foreground dir-ltr">{p.widthMm}×{p.lengthMm}</span>
+                    <div key={p.id} className="flex items-center justify-between gap-2 text-[11px] py-0.5 border-b border-border/40">
+                      <div className="min-w-0">
+                        <div className="truncate max-w-[180px]">{p.name} ({toFa(p.quantity)}×)</div>
+                        {p.doorSpec?.summaryLine && (
+                          <div className="truncate text-[10px] text-muted-foreground">{p.doorSpec.summaryLine}</div>
+                        )}
+                      </div>
+                      <span className="font-mono text-muted-foreground dir-ltr shrink-0">{p.widthMm}×{p.lengthMm}</span>
                     </div>
                   ))}
                 </div>
@@ -306,9 +412,14 @@ export function MasterProductionDossierModal({
                 </div>
                 <div className="max-h-28 overflow-y-auto space-y-1 text-xs pr-1">
                   {clusters.cncCluster.map((p) => (
-                    <div key={p.id} className="flex items-center justify-between text-[11px] py-0.5 border-b border-border/40">
-                      <span className="truncate max-w-[180px]">{p.name} ({toFa(p.quantity)}×)</span>
-                      <span className="font-mono text-muted-foreground dir-ltr">{p.widthMm}×{p.lengthMm}</span>
+                    <div key={p.id} className="flex items-center justify-between gap-2 text-[11px] py-0.5 border-b border-border/40">
+                      <div className="min-w-0">
+                        <div className="truncate max-w-[180px]">{p.name} ({toFa(p.quantity)}×)</div>
+                        {p.doorSpec?.summaryLine && (
+                          <div className="truncate text-[10px] text-muted-foreground">{p.doorSpec.summaryLine}</div>
+                        )}
+                      </div>
+                      <span className="font-mono text-muted-foreground dir-ltr shrink-0">{p.widthMm}×{p.lengthMm}</span>
                     </div>
                   ))}
                 </div>
@@ -388,6 +499,7 @@ export function MasterProductionDossierModal({
               </table>
             </div>
           </div>
+        </div>
         </div>
       </DialogContent>
     </Dialog>

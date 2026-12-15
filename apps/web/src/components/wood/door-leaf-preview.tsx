@@ -95,9 +95,9 @@ export function DoorLeafPreview({
   const drawY = fit?.y ?? 0;
 
   const dim = mode === "DIMENSIONED";
-  const padX = dim ? Math.max(70, frameW * 0.14) : 8;
-  const padY = dim ? Math.max(70, frameH * 0.12) : 8;
-  const fs = Math.max(13, frameW / 34);
+  const padX = dim ? Math.max(92, frameW * 0.19) : 8;
+  const padY = dim ? Math.max(88, frameH * 0.17) : 8;
+  const fs = Math.max(20, Math.min(34, frameW / 20));
 
   const inner = framed
     ? { x: b.left, y: b.top, w: Math.max(1, W - b.left - b.right), h: Math.max(1, H - b.top - b.bottom) }
@@ -248,13 +248,37 @@ export function DoorLeafPreview({
               return (
                 <>
                   {cups.map((y, i) => (
-                    <circle key={`h-${i}`} cx={hingeX} cy={y} r={17.5} fill="none" stroke="#dc2626" strokeWidth={1.2} strokeDasharray="4 3" />
+                    <g key={`h-${i}`}>
+                      <circle cx={hingeX} cy={y} r={17.5} fill="#dc262614" stroke="#dc2626" strokeWidth={1.6} strokeDasharray="4 3" />
+                      <circle cx={hingeX} cy={y} r={2.5} fill="#dc2626" />
+                      {dim && i === 0 ? (
+                        <text
+                          x={hw.swing === "LEFT" ? hingeX + 26 : hingeX - 26}
+                          y={y + 4}
+                          direction="ltr"
+                          textAnchor={hw.swing === "LEFT" ? "start" : "end"}
+                          fontSize={fs * 0.58}
+                          fontWeight="700"
+                          fill="#b91c1c"
+                        >
+                          Ø35
+                        </text>
+                      ) : null}
+                    </g>
                   ))}
                   {hw.handleType === "TWO_HOLE" ? (
-                    <>
-                      <circle cx={hw.swing === "LEFT" ? W - (hw.handleEdgeOffsetMm ?? 35) : hw.handleEdgeOffsetMm ?? 35} cy={H / 2 - (hw.handleCCMm ?? 128) / 2} r={4} fill="#dc2626" />
-                      <circle cx={hw.swing === "LEFT" ? W - (hw.handleEdgeOffsetMm ?? 35) : hw.handleEdgeOffsetMm ?? 35} cy={H / 2 + (hw.handleCCMm ?? 128) / 2} r={4} fill="#dc2626" />
-                    </>
+                    (() => {
+                      const handleX = hw.swing === "LEFT" ? W - (hw.handleEdgeOffsetMm ?? 35) : hw.handleEdgeOffsetMm ?? 35;
+                      const y1 = H / 2 - (hw.handleCCMm ?? 128) / 2;
+                      const y2 = H / 2 + (hw.handleCCMm ?? 128) / 2;
+                      return (
+                        <>
+                          <line x1={handleX} y1={y1} x2={handleX} y2={y2} stroke="#1e293b" strokeWidth={Math.max(4, W * 0.01)} strokeLinecap="round" />
+                          <circle cx={handleX} cy={y1} r={4} fill="#0f172a" />
+                          <circle cx={handleX} cy={y2} r={4} fill="#0f172a" />
+                        </>
+                      );
+                    })()
                   ) : null}
                 </>
               );
@@ -268,23 +292,23 @@ export function DoorLeafPreview({
           {dim ? (
             <g pointerEvents="none" fontFamily="inherit">
               {/* عرض کل */}
-              <line x1={0} y1={H + 22} x2={W} y2={H + 22} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-              <line x1={0} y1={H + 14} x2={0} y2={H + 30} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-              <line x1={W} y1={H + 14} x2={W} y2={H + 30} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-              <text x={W / 2} y={H + 42} textAnchor="middle" fontSize={fs} fill="#334155">عرض {Math.round(W)} mm</text>
+              <line x1={0} y1={H + 24} x2={W} y2={H + 24} stroke="#475569" strokeWidth={1.3} vectorEffect="non-scaling-stroke" />
+              <line x1={0} y1={H + 14} x2={0} y2={H + 34} stroke="#475569" strokeWidth={1.3} vectorEffect="non-scaling-stroke" />
+              <line x1={W} y1={H + 14} x2={W} y2={H + 34} stroke="#475569" strokeWidth={1.3} vectorEffect="non-scaling-stroke" />
+              <text x={W / 2} y={H + 52} textAnchor="middle" fontSize={fs} fontWeight="700" fill="#0f172a">عرض {Math.round(W)} mm</text>
               {/* ارتفاع کل */}
-              <line x1={-22} y1={0} x2={-22} y2={H} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-              <line x1={-30} y1={0} x2={-14} y2={0} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-              <line x1={-30} y1={H} x2={-14} y2={H} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-              <text x={-34} y={H / 2} textAnchor="middle" fontSize={fs} fill="#334155" transform={`rotate(-90 ${-34} ${H / 2})`}>ارتفاع (طول لنگه) {Math.round(H)} mm</text>
+              <line x1={-24} y1={0} x2={-24} y2={H} stroke="#475569" strokeWidth={1.3} vectorEffect="non-scaling-stroke" />
+              <line x1={-34} y1={0} x2={-14} y2={0} stroke="#475569" strokeWidth={1.3} vectorEffect="non-scaling-stroke" />
+              <line x1={-34} y1={H} x2={-14} y2={H} stroke="#475569" strokeWidth={1.3} vectorEffect="non-scaling-stroke" />
+              <text x={-42} y={H / 2} textAnchor="middle" fontSize={fs} fontWeight="700" fill="#0f172a" transform={`rotate(-90 ${-42} ${H / 2})`}>ارتفاع {Math.round(H)} mm</text>
 
               {/* پهنای قاب چپ و راست */}
               {framed ? (
                 <>
-                  <line x1={0} y1={-14} x2={b.left} y2={-14} stroke="#7c3aed" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-                  <text x={b.left / 2} y={-22} textAnchor="middle" fontSize={fs * 0.85} fill="#7c3aed">قاب چپ {Math.round(b.left)}</text>
-                  <line x1={W - b.right} y1={-14} x2={W} y2={-14} stroke="#7c3aed" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-                  <text x={W - b.right / 2} y={-22} textAnchor="middle" fontSize={fs * 0.85} fill="#7c3aed">قاب راست {Math.round(b.right)}</text>
+                  <line x1={0} y1={-16} x2={b.left} y2={-16} stroke="#6d28d9" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+                  <text x={b.left / 2} y={-25} textAnchor="middle" fontSize={fs * 0.78} fontWeight="700" fill="#6d28d9">قاب چپ {Math.round(b.left)}</text>
+                  <line x1={W - b.right} y1={-16} x2={W} y2={-16} stroke="#6d28d9" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+                  <text x={W - b.right / 2} y={-25} textAnchor="middle" fontSize={fs * 0.78} fontWeight="700" fill="#6d28d9">قاب راست {Math.round(b.right)}</text>
                 </>
               ) : null}
 

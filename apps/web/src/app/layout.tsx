@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { QueryProvider } from "@/components/query-provider";
 import { ServiceWorkerRegister } from "@/components/sw-register";
 import { UiScaleProvider, uiScaleBootScript } from "@/components/ui-scale-provider";
+import { BackupCloseGuard } from "@/components/backup-close-guard";
 
 export const metadata: Metadata = {
   title: "کاردو — پنل مدیریت فروشگاه",
@@ -57,9 +58,11 @@ export default function RootLayout({
             <Toaster />
             {/* toast های سونر (POS، فاکتورها، مشتری‌ها و…) — بدون mount شدنِ
                 این Toaster، همه‌ی پیام‌های موفقیت/خطای آن‌ها بی‌صدا ناپدید می‌شدند. */}
-            <SonnerToaster position="bottom-left" richColors closeButton />
+            <SonnerToaster position="bottom-left" offset={{ bottom: 84 }} richColors closeButton />
             <ServiceWorkerRegister />
             <UiScaleProvider />
+            {/* در مرورگر بی‌اثر است؛ فقط داخل قاب دسکتاپ فعال می‌شود. */}
+            <BackupCloseGuard />
           </QueryProvider>
         </ThemeProvider>
       </body>

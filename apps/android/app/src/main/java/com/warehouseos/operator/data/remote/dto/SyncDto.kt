@@ -25,6 +25,8 @@ data class SyncResultItem(
     val clientRequestId: String,
     val id: String? = null,
     val status: String? = null,
+    val error: String? = null,
+    val message: String? = null,
 )
 
 @Serializable

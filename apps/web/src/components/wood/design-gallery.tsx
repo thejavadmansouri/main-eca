@@ -25,6 +25,7 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { faToEn, toFa } from "@/lib/format";
@@ -32,6 +33,9 @@ import { getDesignTemplates, saveDesignTemplate } from "@/lib/api";
 import type { DesignTemplateRow } from "@/lib/types";
 
 import { DesignPreview, STANDARD_CABINET_DOOR_REF } from "./design-preview";
+import { PlusChoobDoorGallery } from "./door-catalog-photo";
+import { RalColorSection, type ColorAssignmentMode } from "./ral-color-section";
+import { filterPlusChoobDoors, type PlusChoobDoorEntry } from "@/lib/plus-choob-catalog";
 import { ARSHAM_CATALOG } from "@/lib/arsham-catalog";
 import {
   applyTechnicalProfile,
@@ -39,9 +43,11 @@ import {
   DEFAULT_COLOR_PALETTE,
   downloadDesignDxf,
   downloadOperationsSheet,
+  evaluateReadiness,
   familyLabel,
   getTemplate,
   listTemplates,
+  parseGrooveLines,
   printOperationsSheet,
   resolveColorSlot,
   styleLabel,
@@ -49,18 +55,28 @@ import {
 } from "@/lib/design-library";
 import type { AppliedDesignPart } from "@/lib/design-library/apply";
 import type {
+  CadBitType,
   ColorSlotId,
   DesignBuild,
   DesignParamSpec,
   FacadeStyle,
+  GrooveLineSpec,
   ParamValue,
   ProductFamily,
+  ReadinessIssue,
   TechnicalApproval,
   TemplateSource,
   UnitLeafConfig,
 } from "@/lib/design-library/types";
 
-export type DesignLibraryPart = AppliedDesignPart;
+export type DesignLibraryPart = AppliedDesignPart & {
+  doorModelCode?: string;
+  ralCode?: string;
+  ralNameFa?: string;
+  colorAssignMode?: ColorAssignmentMode;
+  isCnc?: boolean;
+  notes?: string;
+};
 
 interface GalleryItem {
   key: string;
@@ -256,7 +272,7 @@ function isParamRelevant(
 }
 
 export function DesignGallery({
-  productType,
+  productType = "",
   defaultWidth,
   defaultHeight,
   defaultThickness,
@@ -271,7 +287,7 @@ export function DesignGallery({
   onApply,
   onClose,
 }: {
-  productType: ProductFamily | "";
+  productType?: ProductFamily | "";
   defaultWidth: number;
   defaultHeight: number;
   defaultThickness: number;
@@ -316,6 +332,7 @@ export function DesignGallery({
     () => initialLeafConfigs ?? {},
   );
   const [selectedSlotKey, setSelectedSlotKey] = React.useState<string | null>(null);
+  const [selectedLineIndex, setSelectedLineIndex] = React.useState<number | null>(null);
   const [unitRun, setUnitRun] = React.useState<number>(Math.max(1, initialUnitRun));
   const [customUnitName, setCustomUnitName] = React.useState<string>(
     initialUnitName || startItem?.nameFa || "",
@@ -337,6 +354,7 @@ export function DesignGallery({
   const [workshopName, setWorkshopName] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [showFilters, setShowFilters] = React.useState(true);
+  const [showPlusChoobSection, setShowPlusChoobSection] = React.useState(true);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -389,6 +407,12 @@ export function DesignGallery({
       });
   }, [allItems, familyFilter, styleFilter, q, readyFilter]);
 
+  const showPlusChoobSectionEligible =
+    (familyFilter === "ALL" || familyFilter === "DOOR") &&
+    styleFilter === "ALL" &&
+    readyFilter === "ALL" &&
+    (!q.trim() || filterPlusChoobDoors({ query: faToEn(q).trim() }).length > 0);
+
   const activeItem =
     allItems.find((i) => i.key === selectedKey) ?? cards[0]?.item ?? allItems[0] ?? null;
   const activeParams = React.useMemo(() => {
@@ -405,7 +429,27 @@ export function DesignGallery({
 
   const approvedBuild = React.useMemo(() => {
     if (!baseBuild) return null;
-    return applyTechnicalProfile(baseBuild, { approvals, machineProfileConfirmed });
+    if (Object.keys(approvals).length === 0 && !machineProfileConfirmed) {
+      return baseBuild;
+    }
+    const applied = applyTechnicalProfile(baseBuild, { approvals, machineProfileConfirmed });
+    const geometricIssues =
+      (baseBuild as DesignBuild & { validationIssues?: ReadinessIssue[] }).validationIssues ??
+      baseBuild.readiness.issues.filter((issue) =>
+        [
+          "FRAME_EXCEEDS_OPENING",
+          "GROOVE_OUT_OF_BOUNDS",
+          "HINGE_DEPTH_EXCEEDS_THICKNESS",
+          "HARDWARE_COLLISION",
+          "CORNER_RADIUS_INVALID",
+          "SURFACE_CURVATURE_REVIEW",
+        ].includes(issue.code),
+      );
+    if (!geometricIssues.length) return applied;
+    return {
+      ...applied,
+      readiness: evaluateReadiness(applied, { approvals, machineProfileConfirmed }, geometricIssues),
+    };
   }, [baseBuild, approvals, machineProfileConfirmed]);
 
   const build = approvedBuild ?? baseBuild;
@@ -453,6 +497,47 @@ export function DesignGallery({
     setWorkshopName(`${item.nameFa} — کارگاه`);
   }
 
+  function selectPlusChoobDoor(door: PlusChoobDoorEntry) {
+    const mappedItem =
+      allItems.find((i) => i.code === door.kardoTemplateCode) ??
+      allItems.find((i) => i.baseCode === door.kardoTemplateCode);
+    if (!mappedItem) return;
+
+    const currentRalCode = typeof activeParams.ralCode === "string" ? activeParams.ralCode.trim() : "";
+    const currentRalNameFa = typeof activeParams.ralNameFa === "string" ? activeParams.ralNameFa.trim() : "";
+    const currentMode = typeof activeParams.colorAssignMode === "string" ? activeParams.colorAssignMode : "UNASSIGNED";
+    const currentHex = typeof activeParams.displayColor === "string" ? activeParams.displayColor : "";
+    const hasAssignedRal = currentMode !== "UNASSIGNED" && Boolean(currentRalCode);
+
+    setSelectedKey(mappedItem.key);
+    setParams({
+      ...mappedItem.params,
+      width: defaultWidth > 0 ? defaultWidth : 400,
+      height: defaultHeight > 0 ? defaultHeight : 716,
+      ...door.kardoTemplateParams,
+      doorModelCode: door.code,
+      thickness: door.thicknessesMm[0] ?? 18,
+      displayColor: hasAssignedRal && currentHex ? currentHex : door.defaultColorHex,
+      ...(hasAssignedRal
+        ? {
+            ralCode: currentRalCode,
+            ralNameFa: currentRalNameFa,
+            colorAssignMode: currentMode,
+          }
+        : currentMode === "UNASSIGNED" && activeParams.colorAssignMode === "UNASSIGNED"
+          ? { colorAssignMode: "UNASSIGNED" }
+          : {}),
+      leaves: 1,
+    });
+    setLeafConfigs({});
+    setSelectedSlotKey(null);
+    setCustomUnitName(`درب پلاس چوب ${door.code}`);
+    setApprovals({});
+    setMachineProfileConfirmed(false);
+    setProfileDraft({});
+    setWorkshopName(`درب پلاس چوب ${door.code} — کارگاه`);
+  }
+
   function updateParam(key: string, value: ParamValue) {
     setParams((prev) => {
       const next = { ...prev, [key]: value };
@@ -462,6 +547,28 @@ export function DesignGallery({
       }
       return next;
     });
+  }
+
+  function updateGrooveLine(lineIndex: number, patch: Partial<GrooveLineSpec>, slotKey?: string | null) {
+    if (slotKey && build?.leafConfigs?.[slotKey]) {
+      const currentList = build.leafConfigs[slotKey].grooveLines ?? leafConfigs[slotKey]?.grooveLines ?? [];
+      const existing = currentList.find((g) => g.lineIndex === lineIndex) ?? { lineIndex };
+      const updated = { ...existing, ...patch, lineIndex };
+      const nextList = [
+        ...currentList.filter((g) => g.lineIndex !== lineIndex),
+        updated,
+      ].sort((a, b) => a.lineIndex - b.lineIndex);
+      updateLeafConfig(slotKey, { grooveLines: nextList });
+      return;
+    }
+    const currentList = parseGrooveLines(activeParams.grooveLines);
+    const existing = currentList.find((g) => g.lineIndex === lineIndex) ?? { lineIndex };
+    const updated = { ...existing, ...patch, lineIndex };
+    const nextList = [
+      ...currentList.filter((g) => g.lineIndex !== lineIndex),
+      updated,
+    ].sort((a, b) => a.lineIndex - b.lineIndex);
+    updateParam("grooveLines", nextList);
   }
 
   function updateLeafConfig(slotKey: string, patch: Partial<UnitLeafConfig>) {
@@ -519,16 +626,53 @@ export function DesignGallery({
 
   function applyToOrder() {
     if (!build) return;
+    if (build.readiness.design === "BLOCKED") {
+      const blockerMsg = build.readiness.issues.find((i) => i.severity === "blocker")?.label;
+      toast.error(
+        blockerMsg
+          ? `طراحی این مدل مسدود است: ${blockerMsg}`
+          : "طراحی این مدل دارای خطای هندسی یا تداخل است و تا رفع خطا قابل ثبت در سفارش نیست.",
+      );
+      return;
+    }
     const finalUnitName = customUnitName.trim() || build.nameFa;
-    const parts = toAppliedParts(build, {
+    const rawParts = toAppliedParts(build, {
       instanceId: editingInstanceId,
       unitRun,
       unitName: finalUnitName,
     });
-    if (!parts.length) {
+    if (!rawParts.length) {
       toast.error("این مدل قطعهٔ قابل برش ندارد.");
       return;
     }
+    const doorModelCode = typeof activeParams.doorModelCode === "string" ? activeParams.doorModelCode.trim() : "";
+    const ralCode = typeof activeParams.ralCode === "string" ? activeParams.ralCode.trim() : "";
+    const ralNameFa = typeof activeParams.ralNameFa === "string" ? activeParams.ralNameFa.trim() : "";
+    const explicitColorAssignMode =
+      typeof activeParams.colorAssignMode === "string"
+        ? (activeParams.colorAssignMode as ColorAssignmentMode)
+        : ralCode
+          ? "RAL"
+          : undefined;
+    const notesBits = [
+      doorModelCode ? `مدل پلاس چوب: ${doorModelCode}` : "",
+      ralCode ? `رنگ: ${ralCode}${ralNameFa ? ` (${ralNameFa})` : ""}` : "",
+    ].filter(Boolean);
+
+    const parts: DesignLibraryPart[] = rawParts.map((p) => {
+      const isFrontNonGlass = p.partCategory === "FRONT" && p.partType !== "GLASS";
+      return {
+        ...p,
+        ...(isFrontNonGlass && doorModelCode ? { doorModelCode, isCnc: true } : {}),
+        ...(isFrontNonGlass && ralCode
+          ? { ralCode, ralNameFa: ralNameFa || undefined, colorAssignMode: explicitColorAssignMode }
+          : isFrontNonGlass && explicitColorAssignMode === "UNASSIGNED"
+            ? { colorAssignMode: "UNASSIGNED" as ColorAssignmentMode }
+            : {}),
+        ...(isFrontNonGlass && notesBits.length > 0 ? { notes: notesBits.join(" · ") } : {}),
+      };
+    });
+
     onApply(parts, build, {
       instanceId: parts[0]?.designInstanceId,
       unitRun,
@@ -621,6 +765,8 @@ export function DesignGallery({
           showCrossSection
           selectedSlotKey={selectedSlotKey}
           onSelectSlot={(slot) => setSelectedSlotKey(slot)}
+          selectedLineIndex={selectedLineIndex}
+          onSelectLine={(idx) => setSelectedLineIndex(idx)}
           referenceSize={STANDARD_CABINET_DOOR_REF}
         />
         <p className="mt-2 text-center text-[11px] text-muted-foreground" dir="ltr">
@@ -789,6 +935,43 @@ export function DesignGallery({
         </div>
       ) : null}
 
+      {showPlusChoobSectionEligible ? (
+        <div className="rounded-2xl border-2 border-violet-500/30 bg-violet-500/5 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h4 className="text-xs sm:text-sm font-black text-foreground">
+                کاتالوگ درب‌های CNC پلاس چوب (۳۴ مدل)
+              </h4>
+              <p className="text-[11px] text-muted-foreground">
+                با انتخاب هر طرح پلاس چوب، الگوی یک‌تکهٔ CNC متناظر همراه با ضخامت و پرداخت استاندارد بارگذاری می‌شود.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-[11px] font-bold bg-background"
+              onClick={() => setShowPlusChoobSection((v) => !v)}
+            >
+              {showPlusChoobSection ? "بستن کاتالوگ پلاس چوب" : "نمایش ۳۴ مدل پلاس چوب"}
+            </Button>
+          </div>
+          {showPlusChoobSection && (
+            <PlusChoobDoorGallery
+              selectedCode={typeof activeParams.doorModelCode === "string" ? activeParams.doorModelCode : null}
+              onSelectDoor={selectPlusChoobDoor}
+              onClearSelection={() => {
+                setParams((prev) => {
+                  const next = { ...prev };
+                  delete next.doorModelCode;
+                  return next;
+                });
+              }}
+            />
+          )}
+        </div>
+      ) : null}
+
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
         {cards.map(({ item, build: cardBuild }) => (
           <button
@@ -803,7 +986,6 @@ export function DesignGallery({
           >
             <div className="relative aspect-[4/5] w-full bg-[#f6efe2]">
               {item.image ? (
-                // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={item.image}
                   alt={item.nameFa}
@@ -855,7 +1037,7 @@ export function DesignGallery({
             </div>
           </button>
         ))}
-        {!cards.length ? (
+        {!cards.length && !showPlusChoobSectionEligible ? (
           <p className="col-span-full rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
             مدلی با این فیلترها پیدا نشد.
           </p>
@@ -869,8 +1051,8 @@ export function DesignGallery({
       ) : null}
 
       {activeItem && build ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className={cn("lg:col-span-7 space-y-4", mobilePane === "PREVIEW" && "hidden lg:block")}>
+        <div className={previewTarget ? "space-y-4" : "grid grid-cols-1 gap-4 lg:grid-cols-12"}>
+          <div className={cn(previewTarget ? "space-y-4" : "lg:col-span-7 space-y-4", mobilePane === "PREVIEW" && "hidden lg:block")}>
             {/* هشدارها یا خطاهای هندسی/تداخل روی همین قطعه */}
             {build.readiness.issues.filter((i) => i.code !== "MATERIAL_NOT_BOUND").length > 0 && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1">
@@ -1022,21 +1204,21 @@ export function DesignGallery({
                         </select>
                       </label>
 
-                      <label className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 p-2 text-xs font-semibold">
+                      <label className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 p-2 text-xs font-semibold cursor-pointer">
                         <span>بازشوی شیشه‌خور</span>
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           aria-label={`شیشه‌خور ${activeSlotConfig.label}`}
                           checked={Boolean(activeSlotConfig.glass || activeSlotConfig.style === "GLASS")}
-                          onChange={(e) =>
+                          onCheckedChange={(checked) => {
+                            const isGlass = checked === true;
                             updateLeafConfig(selectedSlotKey, {
-                              glass: e.target.checked,
+                              glass: isGlass,
                               style:
-                                e.target.checked && activeSlotConfig.style === "FLAT"
+                                isGlass && activeSlotConfig.style === "FLAT"
                                   ? "GLASS"
                                   : activeSlotConfig.style,
-                            })
-                          }
+                            });
+                          }}
                         />
                       </label>
                     </div>
@@ -1173,7 +1355,6 @@ export function DesignGallery({
                   {activeItem.referenceImages?.length ? (
                     <div className="mt-2">
                       <p className="text-[10px] font-bold text-muted-foreground mb-1">عکس مدل (مرجع آشپزخانه)</p>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={activeItem.referenceImages[0]}
                         alt={activeItem.nameFa}
@@ -1214,13 +1395,13 @@ export function DesignGallery({
                           return (
                             <label
                               key={spec.key}
-                              className="flex items-center justify-between gap-2 rounded-lg border bg-background p-2 text-xs font-semibold"
+                              className="flex items-center justify-between gap-2 rounded-lg border bg-background p-2 text-xs font-semibold cursor-pointer"
                             >
                               <span>{spec.label}</span>
-                              <input
-                                type="checkbox"
+                              <Checkbox
+                                aria-label={spec.label}
                                 checked={value === true}
-                                onChange={(e) => updateParam(spec.key, e.target.checked)}
+                                onCheckedChange={(checked) => updateParam(spec.key, checked === true)}
                               />
                             </label>
                           );
@@ -1278,6 +1459,223 @@ export function DesignGallery({
                   )}
               </div>
             </div>
+
+            <RalColorSection
+              compact
+              defaultOpen={false}
+              value={{
+                mode:
+                  (typeof activeParams.colorAssignMode === "string"
+                    ? (activeParams.colorAssignMode as ColorAssignmentMode)
+                    : undefined) ??
+                  (typeof activeParams.ralCode === "string" && activeParams.ralCode.trim()
+                    ? "RAL"
+                    : "UNASSIGNED"),
+                ralCode: typeof activeParams.ralCode === "string" ? activeParams.ralCode : "",
+                ralNameFa: typeof activeParams.ralNameFa === "string" ? activeParams.ralNameFa : "",
+                hex: typeof activeParams.displayColor === "string" ? activeParams.displayColor : "",
+              }}
+              onSelectRal={(entry) =>
+                setParams((prev) => ({
+                  ...prev,
+                  ralCode: entry.ralCode,
+                  ralNameFa: entry.nameFa,
+                  colorAssignMode: entry.system ?? "RAL",
+                  displayColor: entry.hex,
+                }))
+              }
+              onSelectCustom={(code, hex, nameFa) =>
+                setParams((prev) => ({
+                  ...prev,
+                  ralCode: code,
+                  ralNameFa: nameFa || code,
+                  colorAssignMode: "CUSTOM",
+                  displayColor: hex,
+                }))
+              }
+              onDeferColor={() =>
+                setParams((prev) => ({
+                  ...prev,
+                  ralCode: "",
+                  ralNameFa: "",
+                  colorAssignMode: "UNASSIGNED",
+                }))
+              }
+            />
+
+            {(() => {
+              const isLeafTarget = Boolean(activeSlotConfig && selectedSlotKey && (activeSlotConfig.grooveCount ?? 0) > 0);
+              const targetGrooveCount = isLeafTarget
+                ? Math.max(0, Math.round(activeSlotConfig?.grooveCount ?? 0))
+                : Math.max(0, Math.round(Number(activeParams.grooveCount ?? 0)));
+              if (targetGrooveCount < 1) return null;
+              const currentSpecs = isLeafTarget
+                ? (activeSlotConfig?.grooveLines ?? [])
+                : parseGrooveLines(activeParams.grooveLines);
+              const activeIdx =
+                selectedLineIndex && selectedLineIndex >= 1 && selectedLineIndex <= targetGrooveCount
+                  ? selectedLineIndex
+                  : 1;
+              const activeSpec = currentSpecs.find((g) => g.lineIndex === activeIdx) ?? { lineIndex: activeIdx };
+              const targetSlot = isLeafTarget ? selectedSlotKey : null;
+              return (
+                <div className="rounded-xl border border-sky-500/35 bg-sky-500/5 p-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/20 pb-2">
+                    <div>
+                      <h5 className="text-xs font-black text-foreground flex items-center gap-1.5">
+                        <Sliders className="size-3.5 text-sky-600" />
+                        ویرایش خط‌به‌خط پارامترهای CAD و CNC شیارها
+                      </h5>
+                      <p className="text-[11px] text-muted-foreground">
+                        روی هر خط در شکل یا دکمه‌های زیر کلیک کنید تا نوع تیغ، قطر، عمق برش، فاصله و تعداد پاس همان خط را تنظیم کنید.
+                      </p>
+                    </div>
+                    {currentSpecs.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 text-[11px] gap-1"
+                        onClick={() => {
+                          if (targetSlot) updateLeafConfig(targetSlot, { grooveLines: [] });
+                          else updateParam("grooveLines", []);
+                        }}
+                      >
+                        <RotateCcw className="size-3" /> بازنشانی خطوط
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {Array.from({ length: targetGrooveCount }, (_, idx) => idx + 1).map((lineNum) => {
+                      const hasSpec = currentSpecs.some((s) => s.lineIndex === lineNum);
+                      const isSel = activeIdx === lineNum;
+                      return (
+                        <button
+                          key={lineNum}
+                          type="button"
+                          onClick={() => setSelectedLineIndex(lineNum)}
+                          className={cn(
+                            "rounded-lg border px-2.5 py-1 text-xs font-mono font-bold transition-all",
+                            isSel
+                              ? "border-sky-600 bg-sky-600 text-white"
+                              : hasSpec
+                                ? "border-sky-500/40 bg-sky-500/10 text-sky-800"
+                                : "bg-background text-muted-foreground hover:bg-muted",
+                          )}
+                        >
+                          خط #{toFa(lineNum)}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    <label className="text-[11px] font-semibold">
+                      <span className="mb-1 block">نوع تیغ</span>
+                      <select
+                        aria-label={`نوع تیغ خط ${activeIdx}`}
+                        className="h-8 w-full rounded-lg border bg-background px-2 text-xs"
+                        value={activeSpec.bitType ?? ""}
+                        onChange={(e) =>
+                          updateGrooveLine(
+                            activeIdx,
+                            { bitType: (e.target.value || undefined) as CadBitType | undefined },
+                            targetSlot,
+                          )
+                        }
+                      >
+                        <option value="">پیش‌فرض خط</option>
+                        <option value="V_BIT">فرز V-Bit</option>
+                        <option value="BALL_NOSE">فرز سرگرد (Ball Nose)</option>
+                        <option value="END_MILL">فرز انگشتی (End Mill)</option>
+                        <option value="FORM_CUTTER">تیغ فرم‌زن</option>
+                      </select>
+                    </label>
+                    <label className="text-[11px] font-semibold">
+                      <span className="mb-1 block">قطر تیغ (mm)</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={60}
+                        step={0.5}
+                        aria-label={`قطر تیغ خط ${activeIdx}`}
+                        className="h-8 text-xs font-mono"
+                        placeholder="مثلاً 6"
+                        value={activeSpec.bitDiameterMm ?? ""}
+                        onChange={(e) =>
+                          updateGrooveLine(
+                            activeIdx,
+                            { bitDiameterMm: e.target.value ? Number(e.target.value) : undefined },
+                            targetSlot,
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="text-[11px] font-semibold">
+                      <span className="mb-1 block">عمق برش (mm)</span>
+                      <Input
+                        type="number"
+                        min={0.5}
+                        max={40}
+                        step={0.5}
+                        aria-label={`عمق برش خط ${activeIdx}`}
+                        className="h-8 text-xs font-mono"
+                        placeholder="مثلاً 4"
+                        value={activeSpec.cutDepthMm ?? ""}
+                        onChange={(e) =>
+                          updateGrooveLine(
+                            activeIdx,
+                            { cutDepthMm: e.target.value ? Number(e.target.value) : null },
+                            targetSlot,
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="text-[11px] font-semibold">
+                      <span className="mb-1 block">گام/فاصله (mm)</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={500}
+                        step={1}
+                        aria-label={`گام خط ${activeIdx}`}
+                        className="h-8 text-xs font-mono"
+                        placeholder="خودکار"
+                        value={activeSpec.spacingMm ?? ""}
+                        onChange={(e) =>
+                          updateGrooveLine(
+                            activeIdx,
+                            { spacingMm: e.target.value ? Number(e.target.value) : null },
+                            targetSlot,
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="text-[11px] font-semibold">
+                      <span className="mb-1 block">تعداد پاس</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={12}
+                        step={1}
+                        aria-label={`تعداد پاس خط ${activeIdx}`}
+                        className="h-8 text-xs font-mono"
+                        placeholder="1"
+                        value={activeSpec.passCount ?? ""}
+                        onChange={(e) =>
+                          updateGrooveLine(
+                            activeIdx,
+                            { passCount: e.target.value ? Math.max(1, Math.round(Number(e.target.value))) : null },
+                            targetSlot,
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })()}
 
             <details className="rounded-xl border bg-card p-3" open>
               <summary className="cursor-pointer text-sm font-black">
@@ -1551,77 +1949,101 @@ export function DesignGallery({
             </details>
           </div>
 
-          <div className={cn("lg:col-span-5 space-y-4", mobilePane === "DESIGN" && "hidden lg:block")}>
-            {previewTarget ? createPortal(preview, previewTarget) : preview}
-            <div className="rounded-xl border bg-card p-3 space-y-3">
-              <p className="text-xs font-black">
-                {editingInstanceId ? "به‌روزرسانی این ردیف در سفارش" : "ثبت این یونیت / نما در سفارش"}
-              </p>
+          {(() => {
+            const applyActionPanel = (
+              <div className="rounded-xl border bg-card p-3 space-y-3">
+                <p className="text-xs font-black">
+                  {editingInstanceId ? "به‌روزرسانی این ردیف در سفارش" : "ثبت این یونیت / نما در سفارش"}
+                </p>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <label className="text-[11px] font-bold sm:col-span-2">
-                  نام یونیت / موقعیت در سفارش
-                  <Input
-                    className="mt-1 h-8 text-xs"
-                    value={customUnitName}
-                    onChange={(e) => setCustomUnitName(e.target.value)}
-                    placeholder="مثلاً یونیت زمینی ۱ — سمت سینک"
-                  />
-                </label>
-                <label className="text-[11px] font-bold">
-                  تیراژ مستقل این ردیف
-                  <Input
-                    type="number"
-                    min={1}
-                    step={1}
-                    className="mt-1 h-8 text-xs font-mono text-center font-bold"
-                    value={unitRun}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      if (Number.isSafeInteger(n) && n > 0) setUnitRun(n);
-                    }}
-                  />
-                </label>
-              </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <label className="text-[11px] font-bold sm:col-span-2">
+                    نام یونیت / موقعیت در سفارش
+                    <Input
+                      className="mt-1 h-8 text-xs"
+                      value={customUnitName}
+                      onChange={(e) => setCustomUnitName(e.target.value)}
+                      placeholder="مثلاً یونیت زمینی ۱ — سمت سینک"
+                    />
+                  </label>
+                  <label className="text-[11px] font-bold">
+                    تیراژ مستقل این ردیف
+                    <Input
+                      type="number"
+                      min={1}
+                      step={1}
+                      className="mt-1 h-8 text-xs font-mono text-center font-bold"
+                      value={unitRun}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        if (Number.isSafeInteger(n) && n > 0) setUnitRun(n);
+                      }}
+                    />
+                  </label>
+                </div>
 
-              <p className="text-[11px] text-muted-foreground">
-                تیراژ این ردیف ({toFa(unitRun)} واحد) فقط قطعات همین محصول را ضرب می‌کند و تعداد سایر یونیت‌ها یا ستون‌ها را تغییر نمی‌دهد.
-              </p>
+                <p className="text-[11px] text-muted-foreground">
+                  تیراژ این ردیف ({toFa(unitRun)} واحد) فقط قطعات همین محصول را ضرب می‌کند و تعداد سایر یونیت‌ها یا ستون‌ها را تغییر نمی‌دهد.
+                </p>
 
-              <Button type="button" className="w-full" onClick={applyToOrder}>
-                <CheckCircle2 className="size-4" />{" "}
-                {editingInstanceId
-                  ? `ذخیره تغییرات «${customUnitName || build.nameFa}» (تیراژ ${toFa(unitRun)})`
-                  : `افزودن «${customUnitName || build.nameFa}» با تیراژ ${toFa(unitRun)} به سفارش`}
-              </Button>
+                {build.readiness.design === "BLOCKED" && (
+                  <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                    این طراحی به دلیل خطای هندسی یا تداخل مسدود است؛ ابتدا پارامترها را اصلاح کنید.
+                  </p>
+                )}
 
-              <div className="border-t pt-2">
-                <label className="text-[11px] font-bold">
-                  ذخیره به‌عنوان الگوی جدید کارگاه
-                  <Input
-                    className="mt-1 h-8 text-xs"
-                    value={workshopName}
-                    onChange={(e) => setWorkshopName(e.target.value)}
-                    placeholder="نام الگوی کارگاه"
-                  />
-                </label>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-2 w-full"
-                  disabled={!canManageLibrary || saving}
-                  onClick={saveAsWorkshop}
-                >
-                  {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
-                  ذخیره روی سرور (مشترک بین دستگاه‌ها)
+                <Button type="button" className="w-full" onClick={applyToOrder}>
+                  <CheckCircle2 className="size-4" />{" "}
+                  {editingInstanceId
+                    ? `ذخیره تغییرات «${customUnitName || build.nameFa}» (تیراژ ${toFa(unitRun)})`
+                    : `افزودن «${customUnitName || build.nameFa}» با تیراژ ${toFa(unitRun)} به سفارش`}
                 </Button>
-                {!canManageLibrary ? (
-                  <p className="mt-1 text-[10px] text-amber-700">برای ذخیرهٔ الگو، مجوز مدیریت طراحی لازم است.</p>
-                ) : null}
+
+                <div className="border-t pt-2">
+                  <label className="text-[11px] font-bold">
+                    ذخیره به‌عنوان الگوی جدید کارگاه
+                    <Input
+                      className="mt-1 h-8 text-xs"
+                      value={workshopName}
+                      onChange={(e) => setWorkshopName(e.target.value)}
+                      placeholder="نام الگوی کارگاه"
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-2 w-full"
+                    disabled={!canManageLibrary || saving}
+                    onClick={saveAsWorkshop}
+                  >
+                    {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                    ذخیره روی سرور (مشترک بین دستگاه‌ها)
+                  </Button>
+                  {!canManageLibrary ? (
+                    <p className="mt-1 text-[10px] text-amber-700">برای ذخیرهٔ الگو، مجوز مدیریت طراحی لازم است.</p>
+                  ) : null}
+                </div>
               </div>
-            </div>
-          </div>
+            );
+
+            if (previewTarget) {
+              return createPortal(
+                <div className={cn("space-y-4", mobilePane === "DESIGN" && "hidden lg:block")}>
+                  {preview}
+                  {applyActionPanel}
+                </div>,
+                previewTarget,
+              );
+            }
+
+            return (
+              <div className={cn("lg:col-span-5 space-y-4", mobilePane === "DESIGN" && "hidden lg:block")}>
+                {preview}
+                {applyActionPanel}
+              </div>
+            );
+          })()}
         </div>
       ) : null}
     </div>

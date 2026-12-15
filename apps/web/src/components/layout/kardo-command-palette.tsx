@@ -14,12 +14,16 @@ import {
   Settings,
   PlusCircle,
   FileText,
-  Search,
   Wallet,
   Building2,
   Printer,
   ShieldCheck,
   Factory,
+  Cog,
+  MessageSquare,
+  Calendar,
+  Target,
+  PencilRuler,
 } from "lucide-react";
 import {
   CommandDialog,
@@ -47,9 +51,14 @@ export function KardoCommandPalette({ open, onOpenChange }: KardoCommandPaletteP
         onOpenChange(!open);
       }
     };
+    const handleCustomOpen = () => onOpenChange(true);
 
     document.addEventListener("keydown", down);
-    return () => document.removeEventListener("keydown", down);
+    window.addEventListener("kardo:open-command-palette", handleCustomOpen);
+    return () => {
+      document.removeEventListener("keydown", down);
+      window.removeEventListener("kardo:open-command-palette", handleCustomOpen);
+    };
   }, [open, onOpenChange]);
 
   const handleSelect = React.useCallback(
@@ -125,17 +134,43 @@ export function KardoCommandPalette({ open, onOpenChange }: KardoCommandPaletteP
                 <span>مدیریت تولید، سفارشات ساخت و فرمول ساخت (BOM)</span>
               </div>
             </CommandItem>
+
+            <CommandItem
+              onSelect={() => handleSelect("/admin/wood-industry/studio-preview")}
+              className="flex items-center justify-between cursor-pointer py-2.5"
+            >
+              <div className="flex items-center gap-2">
+                <PencilRuler className="size-4 text-sky-600" />
+                <span>ورود مستقیم به استودیو طراحی (بدون ثبت سفارش)</span>
+              </div>
+            </CommandItem>
           </CommandGroup>
 
           <CommandSeparator />
 
-          <CommandGroup heading="ماژول‌های بازرگانی و فروش">
+          <CommandGroup heading="فروش، مشتریان و مالی">
+            <CommandItem
+              onSelect={() => handleSelect("/admin/crm")}
+              className="flex items-center gap-2 cursor-pointer py-2"
+            >
+              <Target className="size-4 text-muted-foreground" />
+              <span>فرصت‌های فروش و پیگیری مشتری (CRM)</span>
+            </CommandItem>
+
+            <CommandItem
+              onSelect={() => handleSelect("/admin/appointments")}
+              className="flex items-center gap-2 cursor-pointer py-2"
+            >
+              <Calendar className="size-4 text-muted-foreground" />
+              <span>تقویم و قرارها</span>
+            </CommandItem>
+
             <CommandItem
               onSelect={() => handleSelect("/admin/documents")}
               className="flex items-center gap-2 cursor-pointer py-2"
             >
               <Receipt className="size-4 text-muted-foreground" />
-              <span>فهرست فاکتورها و اسناد فروش</span>
+              <span>سفارش‌ها و فاکتورها</span>
             </CommandItem>
 
             <CommandItem
@@ -143,7 +178,7 @@ export function KardoCommandPalette({ open, onOpenChange }: KardoCommandPaletteP
               className="flex items-center gap-2 cursor-pointer py-2"
             >
               <FileText className="size-4 text-muted-foreground" />
-              <span>پیش‌فاکتورها و استعلام‌ها (Quotations)</span>
+              <span>پیش‌فاکتورها و استعلام‌ها</span>
             </CommandItem>
 
             <CommandItem
@@ -151,7 +186,7 @@ export function KardoCommandPalette({ open, onOpenChange }: KardoCommandPaletteP
               className="flex items-center gap-2 cursor-pointer py-2"
             >
               <Users className="size-4 text-muted-foreground" />
-              <span>مشتریان و طرف‌حساب‌های تجاری</span>
+              <span>مشتریان و همکاران</span>
             </CommandItem>
 
             <CommandItem
@@ -159,27 +194,27 @@ export function KardoCommandPalette({ open, onOpenChange }: KardoCommandPaletteP
               className="flex items-center gap-2 cursor-pointer py-2"
             >
               <Package className="size-4 text-muted-foreground" />
-              <span>فاکتورهای خرید و تأمین‌کنندگان</span>
+              <span>خرید و تأمین کالا</span>
             </CommandItem>
           </CommandGroup>
 
           <CommandSeparator />
 
-          <CommandGroup heading="انبارداری مکانیزه و کاتالوگ (WMS)">
+          <CommandGroup heading="انبار، کاتالوگ و تولید">
             <CommandItem
               onSelect={() => handleSelect("/admin/inventory")}
               className="flex items-center gap-2 cursor-pointer py-2"
             >
               <Boxes className="size-4 text-muted-foreground" />
-              <span>کاردکس و موجودی لحظه‌ای انبار</span>
+              <span>موجودی و کاردکس کالا</span>
             </CommandItem>
 
             <CommandItem
-              onSelect={() => handleSelect("/admin/locations")}
+              onSelect={() => handleSelect("/admin/warehouses/builder")}
               className="flex items-center gap-2 cursor-pointer py-2"
             >
               <Warehouse className="size-4 text-muted-foreground" />
-              <span>ماتریس قفسه‌بندی و جانمایی فیزیکی (Shelves)</span>
+              <span>قفسه‌بندی و جانمایی انبار</span>
             </CommandItem>
 
             <CommandItem
@@ -187,7 +222,15 @@ export function KardoCommandPalette({ open, onOpenChange }: KardoCommandPaletteP
               className="flex items-center gap-2 cursor-pointer py-2"
             >
               <ShieldCheck className="size-4 text-muted-foreground" />
-              <span>انبارگردانی و مغایرت‌گیری موجودی</span>
+              <span>انبارگردانی و شمارش</span>
+            </CommandItem>
+
+            <CommandItem
+              onSelect={() => handleSelect("/admin/machines")}
+              className="flex items-center gap-2 cursor-pointer py-2"
+            >
+              <Cog className="size-4 text-muted-foreground" />
+              <span>دستگاه‌ها و سرویس دوره‌ای (PM)</span>
             </CommandItem>
 
             <CommandItem
@@ -208,6 +251,14 @@ export function KardoCommandPalette({ open, onOpenChange }: KardoCommandPaletteP
             >
               <BarChart3 className="size-4 text-muted-foreground" />
               <span>گزارشات تحلیلی سود و زیان و گردش</span>
+            </CommandItem>
+
+            <CommandItem
+              onSelect={() => handleSelect("/admin/sms-templates")}
+              className="flex items-center gap-2 cursor-pointer py-2"
+            >
+              <MessageSquare className="size-4 text-muted-foreground" />
+              <span>قالب‌های پیامک، درگاه و اعلانات</span>
             </CommandItem>
 
             <CommandItem

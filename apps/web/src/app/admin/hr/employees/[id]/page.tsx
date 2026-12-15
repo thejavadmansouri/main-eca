@@ -4,11 +4,14 @@ import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { exportStructuredExcel, printElementAsPdf } from "@/lib/document-export";
 import {
   ArrowRight,
   Award,
   Building2,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -19,6 +22,7 @@ import {
   ExternalLink,
   Eye,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
   HeartPulse,
   KeyRound,
@@ -44,6 +48,7 @@ import {
 import {
   getEmployeeById, getEmployeeWorkshop,
   getDepartments,
+  getHrRulingTypes,
   getPayrollPeriods,
   calculatePayrollSlip,
   deleteContract,
@@ -53,9 +58,17 @@ import {
   getHrDocumentBlobUrl,
   getHrOnboardingCapabilities,
   manageEmployeeAccount,
+  uploadEmployeeAvatar,
+  deleteEmployeeAvatar,
+  getEmployeeSummary,
+  createEmployeeProfileRecord,
 } from "@/lib/api";
+import { EmployeeSummaryCard } from "../../employee-summary-card";
+import { useAuthStore } from "@/lib/auth-store";
+import { ProfileAvatar, ProfileAvatarDialog } from "@/components/profile-avatar";
 import type {
   EmployeeRow,
+  HrRulingTypeRow,
   EmployeeContractRow,
   EmployeeDocumentRow,
   HrOnboardingAccountResult,
@@ -147,6 +160,7 @@ export default function EmployeeProfilePage() {
   const [activeTab, setActiveTab] = React.useState<"overview" | "decrees" | "payroll" | "tasks" | "workshop" | "documents">("overview");
   const [copiedIban, setCopiedIban] = React.useState(false);
   const [copiedCode, setCopiedCode] = React.useState(false);
+  const dossierRef = React.useRef<HTMLDivElement>(null);
 
   // Modals state
   const [isEditEmployeeOpen, setIsEditEmployeeOpen] = React.useState(false);
@@ -180,24 +194,82 @@ export default function EmployeeProfilePage() {
 
   const workshop = useQuery({ queryKey: ["employee-workshop", id], queryFn: () => getEmployeeWorkshop(id), enabled: activeTab === "workshop" && !!employee?.userId });
 
+  const [summaryRange, setSummaryRange] = React.useState(() => {
+    const now = new Date();
+    return {
+      from: new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10),
+      to: now.toISOString().slice(0, 10),
+    };
+  });
+
+  const employeeSummaryQ = useQuery({
+    queryKey: ["employee-summary", id, summaryRange.from, summaryRange.to],
+    queryFn: () => getEmployeeSummary(id, summaryRange),
+    enabled: Boolean(id),
+    retry: false,
+  });
+
+  const addRecordMut = useMutation({
+    mutationFn: (payload: {
+      kind: string;
+      title: string;
+      description?: string;
+      stationCode?: string;
+      level?: string;
+      isConfidential?: boolean;
+    }) => createEmployeeProfileRecord(id, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["employee-summary", id] });
+      toast({ title: "سابقه در پرونده پرسنلی ثبت شد" });
+    },
+    onError: (e: any) =>
+      toast({ title: "ثبت سابقه ناموفق بود", description: e?.message, variant: "destructive" }),
+  });
+
   // Fetch auxiliary data
   const { data: departments = [] } = useQuery({
     queryKey: ["departments"],
     queryFn: getDepartments,
   });
 
+  const { data: rulingTypes = [] } = useQuery<HrRulingTypeRow[]>({
+    queryKey: ["hr-ruling-types"],
+    queryFn: () => getHrRulingTypes(),
+  });
+
+  const decreeLabelMap = React.useMemo(() => {
+    const map: Record<string, string> = { ...DECREE_TYPE_LABELS };
+    for (const r of rulingTypes) {
+      if (r.category === "DECREE") {
+        map[r.code] = r.label;
+      }
+    }
+    return map;
+  }, [rulingTypes]);
+
   const { data: periods = [] } = useQuery<PayrollPeriodRow[]>({
     queryKey: ["payroll-periods"],
     queryFn: getPayrollPeriods,
   });
 
-  // Set default period when loaded
-  React.useEffect(() => {
-    if (periods.length > 0 && !calcPeriodId) {
-      const activePeriod = periods.find((p) => p.status !== "FINALIZED" && p.status !== "PAID") || periods[0];
-      setCalcPeriodId(activePeriod.id);
-    }
-  }, [periods, calcPeriodId]);
+  const defaultCalcPeriodId = React.useMemo(() => {
+    if (periods.length === 0) return "";
+    const activePeriod =
+      periods.find((p) => p.status !== "FINALIZED" && p.status !== "PAID") ||
+      periods[0];
+    return activePeriod.id;
+  }, [periods]);
+  const effectiveCalcPeriodId = calcPeriodId || defaultCalcPeriodId;
+
+  const resetCalcForm = React.useCallback(() => {
+    setCalcWorkingDays(30);
+    setCalcOvertimeHours(0);
+    setCalcDelayHours(0);
+    setCalcLeaveDays(0);
+    setCalcAbsenceDays(0);
+    setCalcLoanDeductions(0);
+    setCalcOtherDeductions(0);
+  }, []);
 
   // Slip calculation mutation
   const calculateMutation = useMutation({
@@ -207,6 +279,7 @@ export default function EmployeeProfilePage() {
       queryClient.invalidateQueries({ queryKey: ["payroll-slips"] });
       queryClient.invalidateQueries({ queryKey: ["hr-stats"] });
       setIsCalculateModalOpen(false);
+      resetCalcForm();
       toast({
         title: "فیش حقوقی با موفقیت محاسبه و ثبت شد",
         description: `خالص پرداختی: ${money(slip.netPayable)} ریال`,
@@ -245,6 +318,51 @@ export default function EmployeeProfilePage() {
   });
   const [accountDelivery, setAccountDelivery] = React.useState<HrOnboardingAccountResult | null>(null);
   const [docPreview, setDocPreview] = React.useState<{ url: string; name: string; isPdf: boolean } | null>(null);
+  const [isAvatarDialogOpen, setIsAvatarDialogOpen] = React.useState(false);
+
+  const syncAvatarCaches = React.useCallback(
+    (avatarAssetId: string | null, linkedUserId?: string | null) => {
+      queryClient.invalidateQueries({ queryKey: ["employee", id] });
+      queryClient.invalidateQueries({ queryKey: ["employees"] });
+      queryClient.invalidateQueries({ queryKey: ["staff-options"] });
+      queryClient.invalidateQueries({ queryKey: ["my-profile"] });
+      const currentUserId = useAuthStore.getState().user?.id;
+      if (linkedUserId && currentUserId && linkedUserId === currentUserId) {
+        useAuthStore.getState().updateUser({ avatarAssetId });
+      }
+    },
+    [id, queryClient],
+  );
+
+  const uploadAvatarMut = useMutation({
+    mutationFn: (file: File) => uploadEmployeeAvatar(id, file),
+    onSuccess: (res) => {
+      syncAvatarCaches(res.avatarAssetId, employee?.userId);
+      toast({ title: "عکس پروفایل پرسنل ثبت شد" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در ثبت عکس پروفایل",
+        description: err?.message || "آپلود عکس انجام نشد.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteAvatarMut = useMutation({
+    mutationFn: () => deleteEmployeeAvatar(id),
+    onSuccess: () => {
+      syncAvatarCaches(null, employee?.userId);
+      toast({ title: "عکس پروفایل پرسنل حذف شد" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در حذف عکس پروفایل",
+        description: err?.message || "حذف عکس انجام نشد.",
+        variant: "destructive",
+      });
+    },
+  });
 
   const capabilities = useQuery({
     queryKey: ["hr-onboarding-capabilities"],
@@ -333,14 +451,17 @@ export default function EmployeeProfilePage() {
   }
 
   const contracts = employee.contracts || [];
-  const activeContract = contracts.find((c) => c.isActive) || contracts[0];
+  const activeContract = contracts.find((c) => c.isActive) ?? null;
   const payrollSlips = employee.payrollSlips || [];
 
-  // Active Contract calculations
+  // Active Contract calculations (فقط بر اساس حکم جاری فعال)
   const activeMonthlySalary = activeContract ? activeContract.baseDailySalary * 30 : 0;
   const activeHousing = activeContract?.housingAllowance || 0;
   const activeGrocery = activeContract?.groceryAllowance || 0;
-  const activeMarital = activeContract?.maritalAllowance || 0;
+  const activeMarital =
+    activeContract && employee.maritalStatus === "MARRIED"
+      ? activeContract.maritalAllowance || 0
+      : 0;
   const activeSeniority = activeContract?.seniorityAllowance || 0;
   const activeResponsibility = activeContract?.responsibilityAllowance || 0;
   const activeSpecial = activeContract?.specialAllowance || 0;
@@ -361,8 +482,48 @@ export default function EmployeeProfilePage() {
   // Last payslip
   const latestSlip = payrollSlips[0];
 
+  const handleExportDossierExcel = async () => {
+    try {
+      await exportStructuredExcel({
+        filename: `پرونده-پرسنلی-${employee.personnelCode}-${employee.lastName}`,
+        sheetName: "پرونده پرسنلی",
+        title: `پرونده پرسنلی — ${employee.firstName} ${employee.lastName}`,
+        subtitle: `کد پرسنلی: ${employee.personnelCode} | سمت: ${employee.jobTitle || "—"}`,
+        meta: [
+          ["کد ملی", employee.nationalId || "—"],
+          ["واحد سازمانی", employee.department?.name || "—"],
+          ["تاریخ استخدام", employee.hireDate ? faDate(employee.hireDate) : "—"],
+          ["شماره بیمه", employee.insuranceNumber || "—"],
+          ["شماره تماس", employee.mobile || "—"],
+          ["ناخالص حکم فعال (ریال)", activeGrossTotal],
+        ],
+        columns: [
+          { header: "شماره حکم / قرارداد", key: "contractNumber", width: 20 },
+          { header: "عنوان حکم", key: "title", width: 28 },
+          { header: "تاریخ اجرا", key: "startDate", width: 16 },
+          { header: "مزد پایه ماهانه (ریال)", key: "baseMonthlySalary", width: 22 },
+          { header: "وضعیت", key: "status", width: 14 },
+        ],
+        rows: contracts.map((c) => ({
+          contractNumber: c.contractNumber,
+          title: c.decreeTitle || c.customDecreeLabel || c.decreeType || c.contractType,
+          startDate: faDate(c.startDate),
+          baseMonthlySalary: c.baseMonthlySalary,
+          status: c.isActive ? "فعال" : "آرشیو",
+        })),
+        summaryRows: [
+          ["تعداد احکام ثبت‌شده", contracts.length],
+          ["تعداد فیش‌های حقوقی", payrollSlips.length],
+        ],
+      });
+      toast({ title: "فایل اکسل پرونده پرسنلی دانلود شد" });
+    } catch {
+      toast({ title: "خطا در ساخت فایل اکسل پرونده", variant: "destructive" });
+    }
+  };
+
   return (
-    <div className="space-y-6 pb-12 font-sans">
+    <div ref={dossierRef} className="space-y-6 pb-12 font-sans printable-doc">
       {/* ───────────────────────── هدر ناوبری و دکمه بازگشت ───────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3 no-print">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -382,15 +543,29 @@ export default function EmployeeProfilePage() {
         </div>
 
         {/* دکمه‌های اقدام سریع در هدر */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
-            onClick={() => window.print()}
+            onClick={() => void handleExportDossierExcel()}
+            className="h-8 text-xs gap-1.5 font-semibold shadow-2xs border-emerald-600/30 text-emerald-700 hover:bg-emerald-500/10"
+          >
+            <FileSpreadsheet className="size-3.5" />
+            خروجی اکسل
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              void printElementAsPdf(dossierRef.current, {
+                title: `پرونده-پرسنلی-${employee.personnelCode}-${employee.lastName}`,
+                pageSize: "A4",
+              })
+            }
             className="h-8 text-xs gap-1.5 font-semibold shadow-2xs"
           >
             <Printer className="size-3.5" />
-            چاپ پرونده
+            چاپ / PDF پرونده
           </Button>
 
           <Button
@@ -451,14 +626,44 @@ export default function EmployeeProfilePage() {
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="flex items-start sm:items-center gap-4">
             {/* تصویر/آواتار پرسنل */}
-            <div className="relative size-20 sm:size-24 rounded-2xl bg-gradient-to-br from-primary/20 via-primary/10 to-muted flex items-center justify-center border-2 border-primary/30 shadow-md flex-shrink-0">
-              <span className="text-2xl sm:text-3xl font-black text-primary tracking-wider">
-                {employee.firstName.charAt(0)}
-                {employee.lastName.charAt(0)}
-              </span>
+            <div className="relative flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (capabilities.data?.canManageHr || employee.avatarAssetId) {
+                    setIsAvatarDialogOpen(true);
+                  }
+                }}
+                disabled={!capabilities.data?.canManageHr && !employee.avatarAssetId}
+                title={
+                  capabilities.data?.canManageHr
+                    ? "افزودن یا تغییر عکس پرسنل"
+                    : employee.avatarAssetId
+                      ? "مشاهده عکس پرسنل"
+                      : undefined
+                }
+                className={cn(
+                  "group relative block rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                  (capabilities.data?.canManageHr || employee.avatarAssetId) && "cursor-pointer",
+                )}
+              >
+                <ProfileAvatar
+                  assetId={employee.avatarAssetId}
+                  name={`${employee.firstName} ${employee.lastName}`}
+                  initials={`${employee.firstName.charAt(0)}${employee.lastName.charAt(0)}`}
+                  variant="full"
+                  className="size-20 sm:size-24 rounded-2xl bg-gradient-to-br from-primary/20 via-primary/10 to-muted border-2 border-primary/30 shadow-md"
+                  fallbackClassName="text-2xl sm:text-3xl font-black text-primary tracking-wider"
+                />
+                {capabilities.data?.canManageHr && (
+                  <span className="absolute inset-0 rounded-2xl bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                    <Camera className="size-5" />
+                  </span>
+                )}
+              </button>
               <span
                 className={cn(
-                  "absolute -bottom-1 -right-1 size-5 rounded-full border-2 border-card flex items-center justify-center",
+                  "absolute -bottom-1 -right-1 size-5 rounded-full border-2 border-card flex items-center justify-center pointer-events-none",
                   employee.isActive ? "bg-emerald-500" : "bg-rose-500"
                 )}
                 title={employee.isActive ? "مشغول به کار" : "خاتمه همکاری"}
@@ -469,6 +674,17 @@ export default function EmployeeProfilePage() {
                   <XCircle className="size-3 text-white" />
                 )}
               </span>
+              {capabilities.data?.canManageHr && (
+                <button
+                  type="button"
+                  onClick={() => setIsAvatarDialogOpen(true)}
+                  aria-label="تغییر عکس پروفایل پرسنل"
+                  title="افزودن یا تغییر عکس پرسنل"
+                  className="no-print absolute -bottom-1 -left-1 size-7 rounded-full border-2 border-card bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
+                >
+                  <Camera className="size-3.5" />
+                </button>
+              )}
             </div>
 
             {/* عنوان، نام، کد پرسنلی و اطلاعات سازمانی */}
@@ -557,6 +773,21 @@ export default function EmployeeProfilePage() {
           </div>
         </div>
       </div>
+
+      {/* خلاصهٔ جامع بازه‌دار مرخصی، مساعده، حضور، کارگاه و سوابق پرسنلی (فاز ۶ و ۸) */}
+      <EmployeeSummaryCard
+        summary={employeeSummaryQ.data}
+        isLoading={employeeSummaryQ.isLoading}
+        isError={employeeSummaryQ.isError}
+        errorMessage={(employeeSummaryQ.error as any)?.message}
+        from={summaryRange.from}
+        to={summaryRange.to}
+        onRangeChange={(from, to) => setSummaryRange({ from, to })}
+        canAddRecord
+        onAddRecord={async (payload) => {
+          await addRecordMut.mutateAsync(payload);
+        }}
+      />
 
       {/* ───────────────────────── کارت‌های برجسته KPI پرسنل ───────────────────────── */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -1045,7 +1276,13 @@ export default function EmployeeProfilePage() {
                     </div>
                     <div className="text-xs text-muted-foreground flex items-center gap-3 mt-0.5 font-mono">
                       <span>شماره حکم: {activeContract.contractNumber}</span>
-                      <span>نوع: {DECREE_TYPE_LABELS[activeContract.decreeType || "INITIAL"] || "حکم اداری"}</span>
+                      <span>
+                        نوع:{" "}
+                        {activeContract.customDecreeLabel ||
+                          decreeLabelMap[activeContract.decreeType || "INITIAL"] ||
+                          activeContract.decreeType ||
+                          "حکم اداری"}
+                      </span>
                       <span>تاریخ صدور: {faDate(activeContract.issueDate || activeContract.startDate)}</span>
                     </div>
                   </div>
@@ -1245,7 +1482,10 @@ export default function EmployeeProfilePage() {
                           </td>
                           <td className="py-2.5 px-3">
                             <span className="font-semibold text-foreground">
-                              {DECREE_TYPE_LABELS[contract.decreeType || "INITIAL"] || "حکم کارگزینی"}
+                              {contract.customDecreeLabel ||
+                                decreeLabelMap[contract.decreeType || "INITIAL"] ||
+                                contract.decreeType ||
+                                "حکم کارگزینی"}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-muted-foreground">
@@ -1379,8 +1619,10 @@ export default function EmployeeProfilePage() {
                     </tr>
                   ) : (
                     payrollSlips.map((slip) => {
-                      const totalDeductions =
-                        slip.workerInsurance + slip.incomeTax + slip.loanDeductions + slip.otherDeductions;
+                      const otherAndDelayDeductions =
+                        (slip.loanDeductions || 0) +
+                        (slip.otherDeductions || 0) +
+                        (slip.delayDeduction || 0);
 
                       return (
                         <tr key={slip.id} className="hover:bg-primary/[0.02] transition-colors">
@@ -1416,8 +1658,8 @@ export default function EmployeeProfilePage() {
                             {slip.incomeTax > 0 ? `${money(slip.incomeTax)} ریال` : "معاف"}
                           </td>
                           <td className="py-3 px-3 font-mono text-muted-foreground">
-                            {slip.loanDeductions + slip.otherDeductions > 0
-                              ? `${money(slip.loanDeductions + slip.otherDeductions)} ریال`
+                            {otherAndDelayDeductions > 0
+                              ? `${money(otherAndDelayDeductions)} ریال`
                               : "—"}
                           </td>
                           <td className="py-3 px-3 font-mono font-black text-emerald-700 text-sm">
@@ -1449,11 +1691,40 @@ export default function EmployeeProfilePage() {
       {/* ═════════════════════════ تب ۴: فعالیت‌های انبار و مأموریت‌ها ═════════════════════════ */}
       {activeTab === "tasks" && (
         <div className="space-y-4">
+          {employee.warehousePerformance && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <Card className="p-3 border-border/80 bg-card shadow-2xs">
+                <span className="text-[11px] text-muted-foreground block">کل وظایف درگیرشده</span>
+                <strong className="text-base font-black font-mono text-foreground">
+                  {toFa(employee.warehousePerformance.totalTasksInvolved)}
+                </strong>
+              </Card>
+              <Card className="p-3 border-border/80 bg-card shadow-2xs">
+                <span className="text-[11px] text-muted-foreground block">وظایف تکمیل‌شده</span>
+                <strong className="text-base font-black font-mono text-emerald-600">
+                  {toFa(employee.warehousePerformance.completedTasksCount)}
+                </strong>
+              </Card>
+              <Card className="p-3 border-border/80 bg-card shadow-2xs">
+                <span className="text-[11px] text-muted-foreground block">ردیف‌های تیک‌خورده توسط فرد</span>
+                <strong className="text-base font-black font-mono text-primary">
+                  {toFa(employee.warehousePerformance.itemsDoneCount)}
+                </strong>
+              </Card>
+              <Card className="p-3 border-border/80 bg-card shadow-2xs">
+                <span className="text-[11px] text-muted-foreground block">مجموع تعداد کالای انجام‌شده</span>
+                <strong className="text-base font-black font-mono text-sky-600">
+                  {toFa(employee.warehousePerformance.itemsDoneQty)}
+                </strong>
+              </Card>
+            </div>
+          )}
+
           <Card className="p-4 border-border/80 shadow-2xs space-y-4">
             <div className="flex items-center justify-between border-b pb-3">
               <div className="flex items-center gap-2 font-bold text-xs text-foreground">
                 <Layers className="size-4 text-primary" />
-                <span>وظایف محوله در انبار (Work Tasks & Picking)</span>
+                <span>وظایف محوله و مشارکتی در انبار (Work Tasks & Picking)</span>
               </div>
               {employee.user ? (
                 <Badge className="bg-emerald-600 text-white text-[10px]">
@@ -1466,67 +1737,105 @@ export default function EmployeeProfilePage() {
               )}
             </div>
 
-            {employee.user?.workTasksAssigned && employee.user.workTasksAssigned.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-right text-xs">
-                  <thead>
-                    <tr className="border-b bg-muted/20 text-muted-foreground">
-                      <th className="py-2 px-3 font-semibold">شناسه / نوع وظیفه</th>
-                      <th className="py-2 px-3 font-semibold">اولویت</th>
-                      <th className="py-2 px-3 font-semibold">یادداشت و جزئیات</th>
-                      <th className="py-2 px-3 font-semibold">زمان ثبت</th>
-                      <th className="py-2 px-3 font-semibold text-center">وضعیت</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/40">
-                    {employee.user.workTasksAssigned.map((task: any) => {
-                      const st = TASK_STATUS_LABELS[task.status] || {
-                        label: task.status,
-                        color: "bg-muted text-muted-foreground",
-                      };
-                      return (
-                        <tr key={task.id} className="hover:bg-primary/[0.02] transition-colors">
-                          <td className="py-2.5 px-3">
-                            <div className="flex items-center gap-2 font-bold text-foreground">
-                              <span>{task.kind === "PICK" ? "جمع‌آوری اقلام (PICK)" : "چیدن کالا (PUTAWAY)"}</span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span
-                              className={cn(
-                                "text-[10px] font-bold px-2 py-0.5 rounded",
-                                task.priority === "URGENT"
-                                  ? "bg-rose-500/10 text-rose-700 border border-rose-500/20"
-                                  : "bg-muted text-muted-foreground"
+            {(() => {
+              const tasksList =
+                employee.warehousePerformance?.tasks ??
+                employee.user?.workTasksAssigned ??
+                [];
+              if (tasksList.length === 0) {
+                return (
+                  <div className="py-12 text-center text-muted-foreground space-y-2">
+                    <Layers className="size-8 text-muted-foreground/30 mx-auto stroke-1" />
+                    <p className="text-xs">هیچ وظیفه‌ای در انبار برای این پرسنل ثبت نشده است.</p>
+                    <p className="text-[11px] text-muted-foreground/70">
+                      برای انتساب وظایف انبارداری، ابتدا در برگه ویرایش پرونده حساب کاربری سیستم را انتخاب کنید.
+                    </p>
+                  </div>
+                );
+              }
+              return (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <thead>
+                      <tr className="border-b bg-muted/20 text-muted-foreground">
+                        <th className="py-2 px-3 font-semibold">نوع وظیفه و نحوه انتساب</th>
+                        <th className="py-2 px-3 font-semibold">اولویت</th>
+                        <th className="py-2 px-3 font-semibold">اقلام انجام‌شده</th>
+                        <th className="py-2 px-3 font-semibold">یادداشت و جزئیات</th>
+                        <th className="py-2 px-3 font-semibold">زمان ثبت</th>
+                        <th className="py-2 px-3 font-semibold text-center">وضعیت</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/40">
+                      {tasksList.map((task: any) => {
+                        const st = TASK_STATUS_LABELS[task.status] || {
+                          label: task.status,
+                          color: "bg-muted text-muted-foreground",
+                        };
+                        const isDirect = task.assignedToId === employee.user?.id;
+                        const isGroupMember = Array.isArray(task.assignees) && task.assignees.length > 0;
+                        const itemsDoneByUser = Array.isArray(task.items) ? task.items.length : 0;
+                        const qtyDoneByUser = Array.isArray(task.items)
+                          ? task.items.reduce((s: number, it: any) => s + (it.quantity || 0), 0)
+                          : 0;
+                        const totalItems = task._count?.items;
+                        return (
+                          <tr key={task.id} className="hover:bg-primary/[0.02] transition-colors">
+                            <td className="py-2.5 px-3">
+                              <div className="flex flex-col gap-0.5">
+                                <span className="font-bold text-foreground">
+                                  {task.kind === "PICK" ? "جمع‌آوری اقلام (PICK)" : "چیدن کالا (PUTAWAY)"}
+                                </span>
+                                <span className="text-[10px] text-muted-foreground">
+                                  {isDirect
+                                    ? "انتساب مستقیم"
+                                    : isGroupMember
+                                      ? "وظیفه گروهی"
+                                      : "مشارکت در اجرا"}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={cn(
+                                  "text-[10px] font-bold px-2 py-0.5 rounded",
+                                  task.priority === "URGENT"
+                                    ? "bg-rose-500/10 text-rose-700 border border-rose-500/20"
+                                    : "bg-muted text-muted-foreground"
+                                )}
+                              >
+                                {task.priority === "URGENT" ? "فوری" : "عادی"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px]">
+                              {itemsDoneByUser > 0 ? (
+                                <span className="text-emerald-700 font-bold">
+                                  {toFa(itemsDoneByUser)} ردیف ({toFa(qtyDoneByUser)} عدد)
+                                  {totalItems ? ` از ${toFa(totalItems)}` : ""}
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">
+                                  {totalItems ? `۰ از ${toFa(totalItems)}` : "—"}
+                                </span>
                               )}
-                            >
-                              {task.priority === "URGENT" ? "فوری" : "عادی"}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-muted-foreground">{task.note || "—"}</td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-muted-foreground">
-                            {faDate(task.createdAt)}
-                          </td>
-                          <td className="py-2.5 px-3 text-center">
-                            <Badge variant="outline" className={cn("text-[10px] border", st.color)}>
-                              {st.label}
-                            </Badge>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="py-12 text-center text-muted-foreground space-y-2">
-                <Layers className="size-8 text-muted-foreground/30 mx-auto stroke-1" />
-                <p className="text-xs">هیچ وظیفه فعالی در انبار به این پرسنل منتسب نشده است.</p>
-                <p className="text-[11px] text-muted-foreground/70">
-                  برای انتساب وظایف انبارداری، ابتدا در برگه ویرایش پرونده حساب کاربری سیستم را انتخاب کنید.
-                </p>
-              </div>
-            )}
+                            </td>
+                            <td className="py-2.5 px-3 text-muted-foreground">{task.note || "—"}</td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-muted-foreground">
+                              {faDate(task.createdAt)}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <Badge variant="outline" className={cn("text-[10px] border", st.color)}>
+                                {st.label}
+                              </Badge>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </Card>
         </div>
       )}
@@ -1564,7 +1873,13 @@ export default function EmployeeProfilePage() {
       />
 
       {/* ۵. دیالوگ محاسبه فیش حقوقی اختصاصی برای این پرسنل */}
-      <Dialog open={isCalculateModalOpen} onOpenChange={setIsCalculateModalOpen}>
+      <Dialog
+        open={isCalculateModalOpen}
+        onOpenChange={(next) => {
+          setIsCalculateModalOpen(next);
+          if (!next) resetCalcForm();
+        }}
+      >
         <DialogContent className="max-w-md p-6 font-sans">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-base">
@@ -1581,7 +1896,7 @@ export default function EmployeeProfilePage() {
               <label className="font-bold text-foreground block mb-1">دوره حقوق و دستمزد:</label>
               <select
                 className="w-full h-8 rounded-lg border border-input bg-card px-2.5 text-xs font-semibold"
-                value={calcPeriodId}
+                value={effectiveCalcPeriodId}
                 onChange={(e) => setCalcPeriodId(e.target.value)}
               >
                 {periods.map((p) => (
@@ -1690,10 +2005,10 @@ export default function EmployeeProfilePage() {
             </Button>
             <Button
               size="sm"
-              disabled={calculateMutation.isPending || !calcPeriodId}
+              disabled={calculateMutation.isPending || !effectiveCalcPeriodId}
               onClick={() => {
                 calculateMutation.mutate({
-                  periodId: calcPeriodId,
+                  periodId: effectiveCalcPeriodId,
                   employeeId: employee.id,
                   workingDays: calcWorkingDays,
                   overtimeHours: calcOvertimeHours,
@@ -1848,6 +2163,9 @@ export default function EmployeeProfilePage() {
                     <Label htmlFor="create-username">نام کاربری *</Label>
                     <Input
                       id="create-username"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={userForm.username}
                       onChange={(e) => setUserForm((f) => ({ ...f, username: e.target.value }))}
                       placeholder="ali.r"
@@ -1861,6 +2179,9 @@ export default function EmployeeProfilePage() {
                     <Input
                       id="create-password"
                       type="password"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={userForm.password}
                       onChange={(e) => setUserForm((f) => ({ ...f, password: e.target.value }))}
                       dir="ltr"
@@ -1950,6 +2271,23 @@ export default function EmployeeProfilePage() {
           </div>
         </div>
       )}
+      <ProfileAvatarDialog
+        open={isAvatarDialogOpen}
+        onOpenChange={setIsAvatarDialogOpen}
+        title="عکس پروفایل پرسنل"
+        subtitle={`${employee.firstName} ${employee.lastName} — کد ${employee.personnelCode}`}
+        name={`${employee.firstName} ${employee.lastName}`}
+        initials={`${employee.firstName.charAt(0)}${employee.lastName.charAt(0)}`}
+        assetId={employee.avatarAssetId}
+        canEdit={capabilities.data?.canManageHr === true}
+        isPending={uploadAvatarMut.isPending || deleteAvatarMut.isPending}
+        onUpload={async (file) => {
+          await uploadAvatarMut.mutateAsync(file);
+        }}
+        onDelete={async () => {
+          await deleteAvatarMut.mutateAsync();
+        }}
+      />
     </div>
   );
 }

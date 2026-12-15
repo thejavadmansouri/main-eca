@@ -13,6 +13,7 @@ import com.warehouseos.operator.data.remote.dto.VeneerStockItemDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOrderSummaryDto
 import com.warehouseos.operator.data.remote.safeApiCall
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +39,7 @@ data class VeneerStationUiState(
     val isPrinting: Boolean = false,
     val isScanning: Boolean = false,
     val colorQuery: String = "",
+    val draftRequestId: String = UUID.randomUUID().toString(),
     val error: String? = null,
     val successMessage: String? = null,
 ) {
@@ -66,6 +68,8 @@ class VeneerStationViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(VeneerStationUiState())
     val uiState: StateFlow<VeneerStationUiState> = _uiState.asStateFlow()
 
+    private var planJob: Job? = null
+
     init {
         refreshAll()
     }
@@ -91,6 +95,8 @@ class VeneerStationViewModel @Inject constructor(
                 val orderId = cur.selectedOrderId.takeIf { id -> orders.any { it.id == id } }
                     ?: orders.firstOrNull()?.id.orEmpty()
 
+                val rollChanged = cur.selectedRollId.isNotBlank() && rollId != cur.selectedRollId
+                val orderChanged = cur.selectedOrderId.isNotBlank() && orderId != cur.selectedOrderId
                 cur.copy(
                     isLoading = false,
                     rolls = rolls,
@@ -100,6 +106,8 @@ class VeneerStationViewModel @Inject constructor(
                     orders = orders,
                     selectedRollId = rollId,
                     selectedOrderId = orderId,
+                    plan = if (rollChanged || orderChanged) null else cur.plan,
+                    draftRequestId = if (rollChanged || orderChanged) UUID.randomUUID().toString() else cur.draftRequestId,
                     error = if (stockRes is ApiResult.NetworkError) "اتصال به سرور برقرار نشد" else null,
                 )
             }
@@ -117,17 +125,41 @@ class VeneerStationViewModel @Inject constructor(
     fun clearMessages() = _uiState.update { it.copy(error = null, successMessage = null) }
 
     fun toggleRotation(allow: Boolean) {
-        _uiState.update { it.copy(allowGrainRotation = allow) }
+        val changed = _uiState.value.allowGrainRotation != allow
+        if (!changed) return
+        _uiState.update {
+            it.copy(
+                allowGrainRotation = allow,
+                plan = null,
+                draftRequestId = UUID.randomUUID().toString(),
+            )
+        }
         planLayout()
     }
 
     fun selectRoll(rollId: String) {
-        _uiState.update { it.copy(selectedRollId = rollId) }
+        val changed = _uiState.value.selectedRollId != rollId
+        if (!changed) return
+        _uiState.update {
+            it.copy(
+                selectedRollId = rollId,
+                plan = null,
+                draftRequestId = UUID.randomUUID().toString(),
+            )
+        }
         planLayout()
     }
 
     fun selectOrder(orderId: String) {
-        _uiState.update { it.copy(selectedOrderId = orderId) }
+        val changed = _uiState.value.selectedOrderId != orderId
+        if (!changed) return
+        _uiState.update {
+            it.copy(
+                selectedOrderId = orderId,
+                plan = null,
+                draftRequestId = UUID.randomUUID().toString(),
+            )
+        }
         planLayout()
     }
 
@@ -139,9 +171,12 @@ class VeneerStationViewModel @Inject constructor(
                     val found = res.data
                     _uiState.update { cur ->
                         val nextRolls = listOf(found) + cur.rolls.filterNot { it.id == found.id }
+                        val changed = found.id != cur.selectedRollId
                         cur.copy(
                             rolls = nextRolls,
                             selectedRollId = found.id,
+                            plan = if (changed) null else cur.plan,
+                            draftRequestId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId,
                             isPlanning = false,
                             successMessage = "رول ${found.colorCode} (${formatMeters(found.remainingLengthMm)} متر) انتخاب شد",
                         )
@@ -157,26 +192,67 @@ class VeneerStationViewModel @Inject constructor(
 
     fun planLayout() {
         val state = _uiState.value
-        if (state.selectedRollId.isBlank() || state.selectedOrderId.isBlank()) return
+        val rollId = state.selectedRollId
+        val orderId = state.selectedOrderId
+        val allowRotation = state.allowGrainRotation
+        if (rollId.isBlank() || orderId.isBlank()) {
+            planJob?.cancel()
+            return
+        }
+        planJob?.cancel()
         _uiState.update { it.copy(isPlanning = true, error = null) }
-        viewModelScope.launch {
+        planJob = viewModelScope.launch {
             val req = PlanVeneerLayoutRequest(
-                veneerStockId = state.selectedRollId,
-                productionOrderId = state.selectedOrderId,
-                allowGrainRotation = state.allowGrainRotation,
+                veneerStockId = rollId,
+                productionOrderId = orderId,
+                allowGrainRotation = allowRotation,
             )
             when (val res = safeApiCall { api.planVeneerLayout(req) }) {
-                is ApiResult.Success -> _uiState.update {
-                    it.copy(isPlanning = false, plan = res.data, activeBedIndex = 0)
+                is ApiResult.Success -> _uiState.update { cur ->
+                    if (cur.selectedRollId == rollId &&
+                        cur.selectedOrderId == orderId &&
+                        cur.allowGrainRotation == allowRotation
+                    ) {
+                        val planChanged = cur.plan != res.data
+                        cur.copy(
+                            isPlanning = false,
+                            plan = res.data,
+                            activeBedIndex = 0,
+                            draftRequestId = if (planChanged) UUID.randomUUID().toString() else cur.draftRequestId,
+                        )
+                    } else {
+                        cur
+                    }
                 }
-                is ApiResult.ServerError -> _uiState.update {
-                    it.copy(isPlanning = false, plan = null, error = res.message)
+                is ApiResult.ServerError -> _uiState.update { cur ->
+                    if (cur.selectedRollId == rollId &&
+                        cur.selectedOrderId == orderId &&
+                        cur.allowGrainRotation == allowRotation
+                    ) {
+                        cur.copy(isPlanning = false, plan = null, error = res.message)
+                    } else {
+                        cur
+                    }
                 }
-                is ApiResult.NetworkError -> _uiState.update {
-                    it.copy(isPlanning = false, error = "خطا در ارتباط با سرور چیدمان")
+                is ApiResult.NetworkError -> _uiState.update { cur ->
+                    if (cur.selectedRollId == rollId &&
+                        cur.selectedOrderId == orderId &&
+                        cur.allowGrainRotation == allowRotation
+                    ) {
+                        cur.copy(isPlanning = false, error = "خطا در ارتباط با سرور چیدمان")
+                    } else {
+                        cur
+                    }
                 }
-                ApiResult.Unauthorized -> _uiState.update {
-                    it.copy(isPlanning = false, error = "نشست منقضی شده است")
+                ApiResult.Unauthorized -> _uiState.update { cur ->
+                    if (cur.selectedRollId == rollId &&
+                        cur.selectedOrderId == orderId &&
+                        cur.allowGrainRotation == allowRotation
+                    ) {
+                        cur.copy(isPlanning = false, error = "نشست منقضی شده است")
+                    } else {
+                        cur
+                    }
                 }
             }
         }
@@ -184,6 +260,7 @@ class VeneerStationViewModel @Inject constructor(
 
     fun confirmCutAndConsume() {
         val state = _uiState.value
+        if (state.isConsuming) return
         val plan = state.plan ?: return
         val roll = state.selectedRoll ?: return
         if (plan.requiredLengthMm <= 0.0) return
@@ -191,21 +268,28 @@ class VeneerStationViewModel @Inject constructor(
         _uiState.update { it.copy(isConsuming = true, error = null) }
         viewModelScope.launch {
             val req = ConsumeVeneerRequest(
-                requestId = UUID.randomUUID().toString(),
+                requestId = state.draftRequestId,
                 veneerStockId = roll.id,
                 productionOrderId = state.selectedOrderId.takeIf { it.isNotBlank() },
                 usedLengthMm = plan.requiredLengthMm,
                 usedLeaves = plan.leavesNeeded,
                 partsCount = plan.placedPiecesCount,
                 netPiecesAreaSqM = plan.netPiecesAreaSqM,
+                autoPrintLabel = true,
             )
             when (val res = safeApiCall { api.consumeVeneerStock(req) }) {
                 is ApiResult.Success -> {
                     val remaining = formatMeters(res.data.remainingAfterMm)
+                    val printSuffix = if (res.data.labelPrinted == true) {
+                        " • لیبل متراژ جدید چاپ شد"
+                    } else {
+                        " • برای چاپ دستی از دکمه پرینت استفاده کنید"
+                    }
                     _uiState.update {
                         it.copy(
                             isConsuming = false,
-                            successMessage = "مصرف ${formatMeters(res.data.usedLengthMm)} متر ثبت شد • مانده رول: $remaining متر",
+                            draftRequestId = UUID.randomUUID().toString(),
+                            successMessage = "مصرف ${formatMeters(res.data.usedLengthMm)} متر ثبت شد • مانده رول: $remaining متر$printSuffix",
                         )
                     }
                     refreshAll()

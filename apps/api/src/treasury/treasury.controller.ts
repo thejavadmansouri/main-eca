@@ -21,6 +21,7 @@ import {
   EndorseChequeDto,
   RegisterChequeDto,
   TransferFundsDto,
+  UpdateSayadStatusDto,
   UpdateTreasuryAccountDto,
   UpdateTreasuryPaymentRulesDto,
 } from './dto/treasury.dto';
@@ -85,6 +86,7 @@ export class TreasuryController {
   @Get('cheques')
   async getCheques(
     @Query('status') status?: string,
+    @Query('sayadStatus') sayadStatus?: string,
     @Query('chequeType') chequeType?: string,
     @Query('q') q?: string,
     @Query('fromDate') fromDate?: string,
@@ -93,6 +95,7 @@ export class TreasuryController {
   ) {
     return this.treasuryService.getCheques({
       status,
+      sayadStatus,
       chequeType,
       q,
       fromDate,
@@ -110,6 +113,15 @@ export class TreasuryController {
   @TreasuryPermission('manage')
   async registerCheque(@Body() dto: RegisterChequeDto) {
     return this.treasuryService.registerCheque(dto);
+  }
+
+  @Patch('cheques/:id/sayad-status')
+  @TreasuryPermission('manage')
+  async updateChequeSayadStatus(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateSayadStatusDto,
+  ) {
+    return this.treasuryService.updateSayadStatus(id, dto.sayadStatus, dto.sayadId);
   }
 
   @Post('cheques/:id/deposit')

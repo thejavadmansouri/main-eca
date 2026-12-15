@@ -69,6 +69,8 @@ fun SettingsScreen(
                 value = state.baseUrl,
                 onValueChange = viewModel::onBaseUrlChange,
                 label = { Text("http://192.168.1.50:3000") },
+                isError = state.baseUrlError != null,
+                supportingText = state.baseUrlError?.let { msg -> { Text(msg) } },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()

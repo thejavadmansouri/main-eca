@@ -1,6 +1,9 @@
 import {
+  BadRequestException,
   Injectable,
+  NotFoundException,
   OnModuleInit,
+  Optional,
   UnauthorizedException,
   HttpException,
   HttpStatus,
@@ -9,12 +12,23 @@ import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { SessionRevocationRegistry } from '../realtime/session-revocation.service';
+
+export interface VerifiedKioskOperator {
+  employeeId: string;
+  linkedUserId: string | null;
+  stationUserId: string;
+  personnelCode: string;
+  fullName: string;
+}
 
 @Injectable()
 export class AuthService implements OnModuleInit {
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
+    @Optional()
+    private readonly sessionRevocation?: SessionRevocationRegistry,
   ) {}
 
   /*
@@ -186,6 +200,12 @@ export class AuthService implements OnModuleInit {
       data: { activeSessionId: sessionId },
     });
 
+    // سوکت‌های نشست قبلی همین کاربر بلافاصله قطع شوند (تک‌نشستی واقعی روی WS).
+    this.sessionRevocation?.revokeUser(user.id, {
+      exceptSessionId: sessionId,
+      reason: 'SESSION_REPLACED',
+    });
+
     const payload = {
       sub: user.id,
       username: user.username,
@@ -204,6 +224,7 @@ export class AuthService implements OnModuleInit {
         canManageSite: user.canManageSite,
         permissions: user.permissions || [],
         isActive: user.isActive,
+        avatarAssetId: user.avatarAssetId ?? null,
       },
     };
   }
@@ -214,6 +235,180 @@ export class AuthService implements OnModuleInit {
       where: { id: userId },
       data: { activeSessionId: null },
     });
+    this.sessionRevocation?.revokeUser(userId, { reason: 'LOGOUT' });
     return { success: true };
+  }
+
+  /**
+   * فهرست سبک و بدون دادهٔ حساسِ اپراتورهای فعال برای انتخابگر سریع روی تبلت مشترک (DEC-02).
+   * هیچ کد ملی، موبایل، شماره حساب یا هش پین برگردانده نمی‌شود.
+   */
+  async listKioskOperators() {
+    const employees = await this.prisma.employee.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        personnelCode: true,
+        firstName: true,
+        lastName: true,
+        jobTitle: true,
+        avatarAssetId: true,
+        userId: true,
+        kioskPinHash: true,
+        department: {
+          select: { id: true, name: true },
+        },
+      },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    });
+
+    return employees.map((emp) => ({
+      employeeId: emp.id,
+      linkedUserId: emp.userId ?? null,
+      personnelCode: emp.personnelCode,
+      fullName: `${emp.firstName} ${emp.lastName}`.trim(),
+      jobTitle: emp.jobTitle,
+      departmentId: emp.department?.id ?? null,
+      departmentName: emp.department?.name ?? null,
+      avatarAssetId: emp.avatarAssetId ?? null,
+      hasKioskPin: Boolean(emp.kioskPinHash),
+    }));
+  }
+
+  /**
+   * تأیید پین کوتاه اپراتور روی تبلت مشترک کارگاه و صدور توکن کوتاه‌عمر امضاشده (DEC-02).
+   * نشست اصلی حساب ایستگاه (single-device seat) تغییر نمی‌کند؛ صرفاً هویت اپراتور فعال
+   * در هدر `X-Operator-Token` برای عملیات کارگاهی تأیید می‌شود.
+   */
+  async verifyKioskPin(
+    stationUserId: string,
+    employeeId: string,
+    pin: string,
+  ) {
+    const lockKey = `kiosk:${stationUserId}:${employeeId}`;
+    this.assertNotLocked(lockKey);
+
+    const emp = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        id: true,
+        personnelCode: true,
+        firstName: true,
+        lastName: true,
+        jobTitle: true,
+        isActive: true,
+        userId: true,
+        avatarAssetId: true,
+        kioskPinHash: true,
+        department: { select: { id: true, name: true } },
+      },
+    });
+
+    if (!emp || emp.isActive === false) {
+      throw new NotFoundException('پرونده پرسنلی فعال یافت نشد.');
+    }
+    if (!emp.kioskPinHash) {
+      throw new BadRequestException({
+        error: 'KIOSK_PIN_NOT_SET',
+        message: 'برای این اپراتور هنوز پین تبلت کارگاه تعریف نشده است.',
+      });
+    }
+
+    const ok = await argon2.verify(emp.kioskPinHash, pin);
+    if (!ok) {
+      this.recordFail(lockKey);
+      throw new UnauthorizedException({
+        error: 'INVALID_KIOSK_PIN',
+        message: 'پین اپراتور اشتباه است.',
+      });
+    }
+
+    this.clearFails(lockKey);
+
+    const fullName = `${emp.firstName} ${emp.lastName}`.trim();
+    const expiresInSeconds = 4 * 60 * 60; // ۴ ساعت
+    const expiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
+
+    const operatorToken = await this.jwtService.signAsync(
+      {
+        typ: 'kiosk_operator',
+        sub: emp.id,
+        linkedUserId: emp.userId ?? null,
+        stationUserId,
+        personnelCode: emp.personnelCode,
+        fullName,
+      },
+      { expiresIn: expiresInSeconds },
+    );
+
+    if (this.prisma.auditLog?.create) {
+      await this.prisma.auditLog
+        .create({
+          data: {
+            userId: stationUserId,
+            action: 'KIOSK_OPERATOR_VERIFIED',
+            entity: 'Employee',
+            entityId: emp.id,
+            newData: {
+              employeeId: emp.id,
+              personnelCode: emp.personnelCode,
+              stationUserId,
+              expiresAt,
+            },
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    return {
+      operatorToken,
+      expiresAt,
+      operator: {
+        employeeId: emp.id,
+        linkedUserId: emp.userId ?? null,
+        personnelCode: emp.personnelCode,
+        fullName,
+        jobTitle: emp.jobTitle,
+        departmentId: emp.department?.id ?? null,
+        departmentName: emp.department?.name ?? null,
+        avatarAssetId: emp.avatarAssetId ?? null,
+      },
+    };
+  }
+
+  /**
+   * راستی‌آزمایی امضا، نوع و تطابق ایستگاه در `X-Operator-Token`.
+   */
+  verifyKioskOperatorToken(
+    token: string,
+    expectedStationUserId: string,
+  ): VerifiedKioskOperator {
+    try {
+      const payload = this.jwtService.verify<{
+        typ?: string;
+        sub?: string;
+        linkedUserId?: string | null;
+        stationUserId?: string;
+        personnelCode?: string;
+        fullName?: string;
+      }>(token);
+      if (
+        payload?.typ !== 'kiosk_operator' ||
+        !payload.sub ||
+        payload.stationUserId !== expectedStationUserId
+      ) {
+        throw new UnauthorizedException('توکن اپراتور ایستگاه معتبر نیست.');
+      }
+      return {
+        employeeId: String(payload.sub),
+        linkedUserId: payload.linkedUserId ?? null,
+        stationUserId: String(payload.stationUserId),
+        personnelCode: String(payload.personnelCode ?? ''),
+        fullName: String(payload.fullName ?? ''),
+      };
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
+      throw new UnauthorizedException('توکن اپراتور ایستگاه منقضی یا نامعتبر است.');
+    }
   }
 }

@@ -11,6 +11,9 @@ import { createMachine, getWorkshopTools } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { JalaliDateInput } from "@/components/jalali-date-input";
+import { PageHeader } from "@/components/page-header";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -47,6 +50,7 @@ export default function MachineNewPage() {
     purchaseDate: "",
     usageUnit: "HOURS" as "HOURS" | "METERS",
     currentUsage: 0,
+    hasOwnWorkstation: true,
     notes: "",
   });
   const [selectedToolIds, setSelectedToolIds] = React.useState<string[]>([]);
@@ -82,15 +86,13 @@ export default function MachineNewPage() {
   });
 
   return (
-    <div className="space-y-4 max-w-3xl">
-      <div className="flex items-center justify-between border-b border-border pb-3">
-        <h1 className="text-sm font-black">تعریف دستگاه جدید</h1>
-        <Link href="/admin/machines">
-          <Button variant="outline" size="sm" className="gap-1.5 text-xs">
-            <ArrowRight className="size-4" /> بازگشت
-          </Button>
-        </Link>
-      </div>
+    <div className="space-y-4 max-w-4xl">
+      <PageHeader
+        title="تعریف دستگاه جدید کارگاه"
+        description="ثبت مشخصات فنی، ایستگاه مستقر، ساعت کارکرد و تاریخ خرید ماشین‌آلات"
+        backHref="/admin/machines"
+        backLabel="بازگشت به لیست دستگاه‌ها"
+      />
 
       <Card className="p-5 border-border">
         <div className="space-y-3 text-xs">
@@ -145,8 +147,10 @@ export default function MachineNewPage() {
               <Input type="number" min={0} value={f.purchasePrice} onChange={(e) => setF({ ...f, purchasePrice: Number(e.target.value) })} className="mt-1 h-9 font-mono" />
             </div>
             <div>
-              <label className="text-[11px] font-semibold text-muted-foreground">تاریخ خرید (میلادی)</label>
-              <Input type="date" value={f.purchaseDate} onChange={(e) => setF({ ...f, purchaseDate: e.target.value })} className="mt-1 h-9 font-mono" />
+              <label className="text-[11px] font-semibold text-muted-foreground">تاریخ خرید</label>
+              <div className="mt-1">
+                <JalaliDateInput value={f.purchaseDate} onChange={(iso) => setF({ ...f, purchaseDate: iso })} />
+              </div>
             </div>
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground">کارکرد فعلی</label>
@@ -156,6 +160,18 @@ export default function MachineNewPage() {
               <label className="text-[11px] font-semibold text-muted-foreground">یادداشت</label>
               <Input value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} className="mt-1 h-9" />
             </div>
+            <label className="sm:col-span-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 cursor-pointer">
+              <div>
+                <div className="text-xs font-bold text-foreground">ایستگاه کاری مستقل برای زمان‌بندی تولید بساز</div>
+                <div className="text-[11px] text-muted-foreground">
+                  به این دستگاه یک ایستگاه کاری مجزا اختصاص داده می‌شود تا ظرفیت و صف تولید آن مستقل از سایر دستگاه‌ها زمان‌بندی شود.
+                </div>
+              </div>
+              <Switch
+                checked={f.hasOwnWorkstation}
+                onCheckedChange={(checked) => setF({ ...f, hasOwnWorkstation: checked })}
+              />
+            </label>
           </div>
 
           {/* نصب تیغ‌های موجود */}

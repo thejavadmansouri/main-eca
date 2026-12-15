@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -39,7 +40,13 @@ import {
 } from "lucide-react";
 
 import { ProductionRouteMap } from "./production-route-map";
-import { getWoodOrder, addStageUpdate, updateOrderProgress, advanceOrderStage } from "@/lib/api";
+import { getWoodOrder, addStageUpdate, updateOrderProgress, ensureOrderProjectGroup } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
+import {
+  normalizeWorkshopStationCode,
+  stationLabelFa,
+} from "@/lib/workshop-stations";
+import { ProdCard, StationChip, StatPill } from "@/components/production";
 import { amount, faDate, faDateTime, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -70,17 +77,7 @@ import { buildFromPartSnapshot, printOperationsSheet } from "@/lib/design-librar
 import { downloadDesignDxf } from "@/lib/design-library/dxf";
 import { Cabinet3DExplodedViewer } from "@/components/wood/cabinet-3d-exploded-viewer";
 import { JalaliDateInput } from "@/components/jalali-date-input";
-
-const STAGE_CONFIG: Record<string, { label: string; color: string; icon: any }> = {
-  CUTTING: { label: "ایستگاه برش", color: "bg-blue-100 text-blue-800 border-blue-200", icon: Scissors },
-  EDGE_BANDING: { label: "لبه‌چسبان PVC", color: "bg-amber-100 text-amber-800 border-amber-200", icon: Layers },
-  CNC: { label: "ماشین‌کاری CNC", color: "bg-purple-100 text-purple-800 border-purple-200", icon: Wrench },
-  ASSEMBLY: { label: "مونتاژ و یراق", color: "bg-indigo-100 text-indigo-800 border-indigo-200", icon: Layers },
-  FINISHING: { label: "رنگ و پرداخت", color: "bg-pink-100 text-pink-800 border-pink-200", icon: Sparkles },
-  QC_PACKING: { label: "کنترل کیفی و بسته‌بندی", color: "bg-teal-100 text-teal-800 border-teal-200", icon: PackageCheck },
-  READY_TO_INSTALL: { label: "آماده اعزام و حمل", color: "bg-cyan-100 text-cyan-800 border-cyan-200", icon: Truck },
-  INSTALLED: { label: "تحویل و نصب نهایی", color: "bg-emerald-100 text-emerald-800 border-emerald-200", icon: CheckCircle2 },
-};
+import { OrderWorkshopPdfButtons } from "@/components/wood/order-workshop-pdf-buttons";
 
 interface ProjectJourneyDetailDialogProps {
   open: boolean;
@@ -97,6 +94,8 @@ export function ProjectJourneyDetailDialog({
 }: ProjectJourneyDetailDialogProps) {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const isManager = useAuthStore((s) => s.hasRole("ADMIN", "MANAGER"));
+  const [openingGroup, setOpeningGroup] = React.useState(false);
 
   const [activeTab, setActiveTab] = React.useState("timeline");
   const [activePreviewImage, setActivePreviewImage] = React.useState<string | null>(null);
@@ -148,22 +147,6 @@ export function ProjectJourneyDetailDialog({
     },
     onError: (err: any) => {
       toast({ variant: "destructive", title: "خطا در به‌روزرسانی پیشرفت", description: err.message });
-    },
-  });
-
-  const advanceStageMut = useMutation({
-    mutationFn: (stage: string) =>
-      advanceOrderStage(orderId!, { stage, operatorName: "مدیر کارخانه" }),
-    onSuccess: (_, stage) => {
-      toast({
-        title: "مرحله پروژه تغییر کرد",
-        description: `مرحله جاری به ${STAGE_CONFIG[stage]?.label || stage} ارتقا یافت.`,
-      });
-      qc.invalidateQueries({ queryKey: ["wood-order-detail", orderId] });
-      qc.invalidateQueries({ queryKey: ["all-wood-orders"] });
-    },
-    onError: (err: any) => {
-      toast({ variant: "destructive", title: "خطا در تغییر مرحله", description: err.message });
     },
   });
 
@@ -221,13 +204,8 @@ export function ProjectJourneyDetailDialog({
   if (!order) return null;
 
   const route: string[] = order.customRoute ?? [];
-  const stationLabel = (code: string) => STAGE_CONFIG[code]?.label || ({ SAW: "برش", EDGE: "لبه‌چسبانی", ASSM: "مونتاژ", PAINT: "رنگ", QC_PACK: "کنترل و بسته‌بندی", INST: "نصب" }[code]) || code;
-  const stageMeta = STAGE_CONFIG[order.currentStage] || {
-    label: order.currentStage ? stationLabel(order.currentStage) : "در انتظار تعیین مسیر تولید",
-    color: "bg-gray-100 text-gray-800",
-    icon: Route,
-  };
-  const StageIcon = stageMeta.icon;
+  const stationLabel = (code: string) => (code ? stationLabelFa(code) : "در انتظار تعیین مسیر تولید");
+  const normalizedStage = normalizeWorkshopStationCode(order.currentStage);
 
   const stageUpdates = order.stageUpdates || [];
   const contract = order.contract;
@@ -250,28 +228,26 @@ export function ProjectJourneyDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[96vw] sm:max-w-[96vw] 2xl:max-w-[90rem] rounded-2xl p-0 overflow-hidden text-sm max-h-[94dvh] h-[94dvh] flex flex-col border border-border shadow-2xl" dir="rtl">
+      <DialogContent className="w-[96vw] sm:max-w-[96vw] 2xl:max-w-[90rem] rounded-[16px] p-0 overflow-hidden text-[13px] max-h-[94dvh] h-[94dvh] flex flex-col border border-black/[0.08] dark:border-white/[0.12]" dir="rtl">
         {/* ───────────────────────── هدر مشخصات پروژه ───────────────────────── */}
-        <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-5 shrink-0 border-b border-white/10">
+        <div className="bg-[#1c1c1e] text-white p-5 shrink-0 border-b border-white/[0.12]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="size-11 rounded-2xl bg-primary/20 border border-primary/40 flex items-center justify-center text-primary-foreground font-black text-sm">
-                <StageIcon className="size-6 text-primary" />
+              <div className="size-11 rounded-[12px] bg-[#007aff]/20 border border-[#007aff]/40 flex items-center justify-center">
+                <Route className="size-6 text-[#66b0ff]" />
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono text-xs font-bold bg-white/10 px-2 py-0.5 rounded-md">
+                  <span className="font-mono text-[13px] font-bold bg-white/10 px-2.5 py-0.5 rounded-[8px]">
                     {order.code}
                   </span>
-                  <h2 className="text-base sm:text-lg font-black text-white">
+                  <h2 className="text-[16px] sm:text-[18px] font-semibold text-white">
                     {order.projectTitle || "پروژه صنایع چوب و دکوراسیون"}
                   </h2>
-                  <Badge variant="outline" className={cn("text-[10px] font-bold border", stageMeta.color)}>
-                    {stageMeta.label}
-                  </Badge>
+                  <StationChip code={normalizedStage || "SAW"} size="sm" />
                 </div>
-                <div className="flex items-center gap-3 text-xs text-white/70 mt-1 flex-wrap">
-                  <span>کارفرما: <strong className="text-white font-bold">{order.customerName || "—"}</strong></span>
+                <div className="flex items-center gap-3 text-[12px] text-white/75 mt-1 flex-wrap">
+                  <span>کارفرما: <strong className="text-white font-semibold">{order.customerName || "—"}</strong></span>
                   {order.customerPhone && (
                     <span className="font-mono text-white/80">({order.customerPhone})</span>
                   )}
@@ -281,14 +257,64 @@ export function ProjectJourneyDetailDialog({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <OrderWorkshopPdfButtons
+                orderId={order.id}
+                orderCode={order.code}
+                variant="dark"
+                size="sm"
+              />
+              {order.chatGroup?.channelId ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  asChild
+                  className="h-9 rounded-[12px] text-[13px] font-semibold gap-1.5 bg-[#007aff]/20 hover:bg-[#007aff]/30 text-white border-[#007aff]/40"
+                >
+                  <Link href={`/admin/chat?channel=${encodeURIComponent(order.chatGroup.channelId)}`}>
+                    <MessageSquare className="size-4 text-[#66b0ff]" />
+                    گروه پروژه
+                  </Link>
+                </Button>
+              ) : isManager && order.status !== "DRAFT" && order.status !== "CANCELLED" ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={openingGroup}
+                  onClick={async () => {
+                    setOpeningGroup(true);
+                    try {
+                      const created = await ensureOrderProjectGroup(order.id);
+                      qc.invalidateQueries({ queryKey: ["wood-order-detail", order.id] });
+                      qc.invalidateQueries({ queryKey: ["chat-groups"] });
+                      window.location.assign(`/admin/chat?channel=${encodeURIComponent(created.channelId)}`);
+                    } catch (err: any) {
+                      toast({
+                        variant: "destructive",
+                        title: "خطا در باز کردن گروه پروژه",
+                        description: err?.message || "امکان ایجاد گروه پروژه وجود ندارد.",
+                      });
+                    } finally {
+                      setOpeningGroup(false);
+                    }
+                  }}
+                  className="h-9 rounded-[12px] text-[13px] font-semibold gap-1.5 bg-white/10 hover:bg-white/20 text-white border-white/20"
+                >
+                  {openingGroup ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <MessageSquare className="size-4 text-[#66b0ff]" />
+                  )}
+                  گروه پروژه
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => onOpenSendToCustomer(order)}
-                className="h-8 rounded-xl text-xs font-bold gap-1.5 bg-white/10 hover:bg-white/20 text-white border-white/20"
+                className="h-9 rounded-[12px] text-[13px] font-semibold gap-1.5 bg-white/10 hover:bg-white/20 text-white border-white/20"
               >
-                <Share2 className="size-3.5 text-primary" />
+                <Share2 className="size-4 text-[#66b0ff]" />
                 ارسال به مشتری
               </Button>
               {order.trackingToken && (
@@ -296,9 +322,9 @@ export function ProjectJourneyDetailDialog({
                   size="sm"
                   variant="outline"
                   onClick={() => window.open(`/track/${order.trackingToken}`, "_blank")}
-                  className="h-8 rounded-xl text-xs font-bold gap-1.5 bg-white/10 hover:bg-white/20 text-white border-white/20"
+                  className="h-9 rounded-[12px] text-[13px] font-semibold gap-1.5 bg-white/10 hover:bg-white/20 text-white border-white/20"
                 >
-                  <ExternalLink className="size-3.5" />
+                  <ExternalLink className="size-4" />
                   لینک عمومی
                 </Button>
               )}
@@ -306,7 +332,7 @@ export function ProjectJourneyDetailDialog({
                 size="sm"
                 variant="outline"
                 onClick={() => onOpenChange(false)}
-                className="h-8 rounded-xl text-xs font-bold gap-1.5 bg-white/15 hover:bg-white/25 text-white border-white/30"
+                className="h-9 rounded-[12px] text-[13px] font-semibold gap-1.5 bg-white/15 hover:bg-white/25 text-white border-white/30"
               >
                 <ArrowRight className="size-4" />
                 بازگشت
@@ -314,26 +340,26 @@ export function ProjectJourneyDetailDialog({
             </div>
           </div>
 
-          {/* نوار متریال و پیشرفت سریع در هدر */}
-          <div className="mt-4 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-4 text-xs">
-            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-              <span className="text-white/70">پیشرفت کل:</span>
-              <div className="flex-1 h-2 rounded-full bg-white/10 overflow-hidden">
+          {/* نوار پیشرفت سریع در هدر */}
+          <div className="mt-4 pt-3 border-t border-white/[0.12] flex flex-wrap items-center justify-between gap-4 text-[13px]">
+            <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
+              <span className="text-white/75">پیشرفت کل:</span>
+              <div className="flex-1 h-2 rounded-full bg-white/15 overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-blue-400 via-indigo-400 to-emerald-400"
+                  className="h-full bg-[#007aff]"
                   style={{ width: `${order.progressPercent || 0}%` }}
                 />
               </div>
-              <span className="font-mono font-black text-emerald-400">{toFa(order.progressPercent || 0)}٪</span>
+              <span className="font-mono font-bold text-[#4cd964]">{toFa(order.progressPercent || 0)}٪</span>
             </div>
 
-            <div className="flex items-center gap-4 text-white/80 text-[11px]">
+            <div className="flex items-center gap-4 text-white/80 text-[12px]">
               <span className="flex items-center gap-1">
-                <Camera className="size-3.5 text-primary" />
+                <Camera className="size-3.5 text-[#66b0ff]" />
                 {toFa(allPhotos.length)} تصویر کارگاهی
               </span>
               <span className="flex items-center gap-1">
-                <MessageSquare className="size-3.5 text-amber-400" />
+                <MessageSquare className="size-3.5 text-[#ffb340]" />
                 {toFa(stageUpdates.length)} گزارش مرحله
               </span>
             </div>
@@ -520,34 +546,30 @@ export function ProjectJourneyDetailDialog({
               ) : (
                 <div className="space-y-3">
                   {stageUpdates.map((u: any) => {
-                    const stMeta = STAGE_CONFIG[u.stationCode] || { label: u.stationCode, color: "bg-muted" };
-
                     return (
                       <div
                         key={u.id}
-                        className="p-4 rounded-2xl border border-border/80 bg-card shadow-2xs space-y-2.5 transition-all hover:border-primary/40"
+                        className="p-4 rounded-[12px] border border-black/[0.08] bg-white dark:border-white/[0.12] dark:bg-[#1c1c1e] space-y-2.5"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2.5">
-                            <div className="size-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-black text-xs">
+                            <div className="size-9 rounded-[10px] bg-[#007aff]/10 flex items-center justify-center text-[#007aff]">
                               <User className="size-4" />
                             </div>
                             <div>
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-bold text-xs text-foreground">
+                                <span className="font-semibold text-[13px] text-[#1d1d1f] dark:text-white">
                                   {u.operatorName || "اپراتور کارگاه"}
                                 </span>
-                                <Badge variant="outline" className={cn("text-[10px] font-bold px-2 py-0.5", stMeta.color)}>
-                                  {stMeta.label}
-                                </Badge>
+                                <StationChip code={u.stationCode} size="sm" />
                               </div>
-                              <span className="text-[10px] text-muted-foreground font-mono">
+                              <span className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6] font-mono">
                                 {faDateTime(u.createdAt)}
                               </span>
                             </div>
                           </div>
 
-                          <span className="text-xs font-bold text-foreground">{u.title}</span>
+                          <span className="text-[13px] font-semibold text-[#1d1d1f] dark:text-white">{u.title}</span>
                         </div>
 
                         {u.notes && (
@@ -609,12 +631,10 @@ export function ProjectJourneyDetailDialog({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                   {allPhotos.map((item, idx) => {
-                    const stMeta = STAGE_CONFIG[item.station] || { label: item.station };
-
                     return (
                       <div
                         key={idx}
-                        className="group relative rounded-2xl overflow-hidden border border-border/80 bg-card shadow-2xs hover:shadow-md transition-all"
+                        className="group relative rounded-[12px] overflow-hidden border border-black/[0.08] bg-white dark:border-white/[0.12] dark:bg-[#1c1c1e]"
                       >
                         <div
                           className="aspect-square relative cursor-pointer overflow-hidden bg-black/10"
@@ -630,15 +650,13 @@ export function ProjectJourneyDetailDialog({
                           </div>
                         </div>
 
-                        <div className="p-2.5 space-y-1">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <Badge variant="outline" className="text-[9px] font-bold h-4.5 px-1.5">
-                              {stMeta.label}
-                            </Badge>
-                            <span className="text-[10px] text-muted-foreground font-mono">{faDate(item.date)}</span>
+                        <div className="p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-1">
+                            <StationChip code={item.station} size="sm" short />
+                            <span className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6] font-mono">{faDate(item.date)}</span>
                           </div>
-                          <p className="text-xs font-bold text-foreground truncate">{item.title}</p>
-                          <p className="text-[10px] text-muted-foreground truncate">ثبت: {item.operator}</p>
+                          <p className="text-[13px] font-semibold text-[#1d1d1f] dark:text-white truncate">{item.title}</p>
+                          <p className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6] truncate">ثبت: {item.operator}</p>
                         </div>
                       </div>
                     );
@@ -697,27 +715,54 @@ export function ProjectJourneyDetailDialog({
                   </div>
                 </div>
 
-                {/* دکمه‌های سریع تغییر مرحله جاری */}
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold block">انتقال سریع به مرحله بعد:</Label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {route.map(k => {
-                      const v = STAGE_CONFIG[k] || { label: stationLabel(k), icon: Route };
-                      const isCurrent = order.currentStage === k;
-                      return (
-                        <Button
-                          key={k}
-                          variant={isCurrent ? "default" : "outline"}
-                          size="sm"
-                          onClick={() => advanceStageMut.mutate(k)}
-                          disabled={advanceStageMut.isPending}
-                          className={cn("h-9 rounded-xl text-xs font-bold justify-start gap-1.5", isCurrent && "shadow-xs")}
-                        >
-                          <v.icon className="size-3.5" />
-                          {v.label}
-                        </Button>
-                      );
-                    })}
+                {/* نمای مسیر ایستگاه‌ها (فقط خواندنی — پیشرفت از تبلت ایستگاه و نقشه درختی ثبت می‌شود) */}
+                <div className="space-y-3 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7] p-4 dark:border-white/[0.12] dark:bg-[#2c2c2e]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13px] font-semibold text-[#1d1d1f] dark:text-white">
+                        مسیر ایستگاه‌های سفارش
+                      </div>
+                      <p className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6] mt-0.5">
+                        برای دقت آمار، تغییر مرحله فقط از طریق تحویل قطعات در تبلت ایستگاه یا نقشه درختی انجام می‌شود.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/admin/wood-industry?tab=treemap&order=${encodeURIComponent(order.id)}`}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-[12px] bg-[#007aff] px-3 text-[12px] font-semibold text-white hover:bg-[#0066d6]"
+                      >
+                        <Route className="size-3.5" />
+                        <span>باز کردن نقشه درختی</span>
+                      </Link>
+                      <Link
+                        href={`/admin/wood-industry/station?order=${encodeURIComponent(order.code)}`}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-[12px] border border-black/[0.12] bg-white px-3 text-[12px] font-semibold text-[#1d1d1f] hover:bg-[#f5f5f7] dark:border-white/[0.14] dark:bg-[#1c1c1e] dark:text-white"
+                      >
+                        <span>تبلت ایستگاه</span>
+                      </Link>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {route.length === 0 ? (
+                      <span className="text-[12px] text-[#6e6e73]">مسیر ساخت ثبت نشده است.</span>
+                    ) : (
+                      route.map((k, idx) => {
+                        const isCurrent =
+                          normalizeWorkshopStationCode(order.currentStage) ===
+                          normalizeWorkshopStationCode(k);
+                        return (
+                          <div
+                            key={`${k}-${idx}`}
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-[12px] p-1",
+                              isCurrent && "ring-2 ring-[#007aff]",
+                            )}
+                          >
+                            <StationChip code={k} size="md" />
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               </Card>
@@ -827,8 +872,8 @@ export function ProjectJourneyDetailDialog({
                           <div key={ms.id} className="p-3.5 flex items-center justify-between hover:bg-muted/30 transition-colors">
                             <div className="space-y-1 text-right">
                               <span className="font-bold text-foreground text-xs block">{ms.title}</span>
-                              <span className="text-[11px] text-muted-foreground block font-mono">
-                                سررسید در مرحله: {STAGE_CONFIG[ms.dueStage]?.label || ms.dueStage || "همزمان با عقد قرارداد"}
+                              <span className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6] block">
+                                سررسید در مرحله: {ms.dueStage ? stationLabelFa(ms.dueStage) : "همزمان با عقد قرارداد"}
                               </span>
                             </div>
                             <div className="flex items-center gap-3">

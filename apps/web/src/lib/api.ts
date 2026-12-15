@@ -2,6 +2,7 @@
 // هیچ‌جای کامپوننت نباید مستقیم fetch صدا بزند؛ همه‌چیز از همین فایل رد می‌شود.
 import { useAuthStore } from "./auth-store";
 import { useConnectionStore } from "./connection-store";
+import { useKioskOperatorStore } from "./kiosk-operator-store";
 import { ApiException } from "./api-error-messages";
 import type { ApiErrorBody } from "./types";
 import * as T from "./types";
@@ -34,7 +35,15 @@ export const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "0.2.1";
  */
 function resolveApiUrl(): string {
   if (typeof window !== "undefined") {
-    return `${window.location.protocol}//${window.location.hostname}:${API_PORT}`;
+    const host = window.location.hostname;
+    const isLoopbackOrLan =
+      /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(
+        host,
+      );
+    if (!isLoopbackOrLan) {
+      return `${window.location.origin}/__kardo_api`;
+    }
+    return `${window.location.protocol}//${host}:${API_PORT}`;
   }
   // رندر سمت سرور: هیچ درخواستی از اینجا زده نمی‌شود، ولی مقدار باید معتبر بماند.
   return `http://127.0.0.1:${API_PORT}`;
@@ -232,11 +241,17 @@ export async function apiFetch<R>(
   path: string,
   init: ApiRequestInit = {},
 ): Promise<R> {
-  const token = useAuthStore.getState().token;
+  const { token, user } = useAuthStore.getState();
   const headers: Record<string, string> = {
     ...((init.headers as Record<string, string>) ?? {}),
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  const operatorToken = useKioskOperatorStore
+    .getState()
+    .getValidToken(user?.id ?? null);
+  if (operatorToken && !headers["X-Operator-Token"]) {
+    headers["X-Operator-Token"] = operatorToken;
+  }
   try {
     return await rawFetch<R>(path, { ...init, headers });
   } catch (e) {
@@ -245,6 +260,8 @@ export async function apiFetch<R>(
         typeof window !== "undefined" &&
         !window.location.pathname.startsWith("/login")
       ) {
+        clearClientMediaCaches();
+        useKioskOperatorStore.getState().clear();
         useAuthStore.getState().logout();
         /*
          * دلیلِ خروج را با خودمان می‌بریم.
@@ -343,6 +360,81 @@ export function getMe(): Promise<T.AuthMeResponse> {
  */
 export function logoutServer(): Promise<{ success: boolean }> {
   return apiFetch<{ success: boolean }>("/auth/logout", { method: "POST" });
+}
+
+/**
+ * پاک‌سازی کش‌های درون‌حافظه‌ای Blob/تصویر هنگام خروج یا تغییر کاربر روی دستگاه مشترک.
+ */
+export function clearClientMediaCaches(): void {
+  if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+    for (const url of assetImageCache.values()) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    }
+    for (const url of chatAttachmentBlobCache.values()) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    }
+  }
+  assetImageCache.clear();
+  chatAttachmentBlobCache.clear();
+}
+
+export interface KioskOperatorOption {
+  employeeId: string;
+  linkedUserId: string | null;
+  personnelCode: string;
+  fullName: string;
+  jobTitle: string;
+  departmentId: string | null;
+  departmentName: string | null;
+  avatarAssetId: string | null;
+  hasKioskPin: boolean;
+}
+
+export interface VerifyKioskPinResponse {
+  operatorToken: string;
+  expiresAt: string;
+  operator: Omit<KioskOperatorOption, "hasKioskPin">;
+}
+
+export function listKioskOperators(): Promise<KioskOperatorOption[]> {
+  return apiFetch<KioskOperatorOption[]>("/auth/kiosk/operators");
+}
+
+export function verifyKioskPin(body: {
+  employeeId: string;
+  pin: string;
+}): Promise<VerifyKioskPinResponse> {
+  return apiFetch<VerifyKioskPinResponse>("/auth/kiosk/verify-pin", {
+    method: "POST",
+    body,
+  });
+}
+
+export function setEmployeeKioskPin(
+  employeeId: string,
+  body: { pin?: string; clear?: boolean },
+): Promise<{ id: string; hasKioskPin: boolean }> {
+  return apiFetch<{ id: string; hasKioskPin: boolean }>(
+    `/hr/employees/${encodeURIComponent(employeeId)}/kiosk-pin`,
+    { method: "PATCH", body },
+  );
+}
+
+export function getMyCapabilities(): Promise<{
+  userId: string;
+  role: string;
+  permissions: string[];
+  canManageSite: boolean;
+  employeeId: string | null;
+  departmentId: string | null;
+  isDepartmentManager: boolean;
+  capabilities: Record<string, boolean>;
+}> {
+  return apiFetch("/users/me/capabilities");
 }
 
 // =====================================================
@@ -1266,6 +1358,21 @@ export function getMyProfile(): Promise<any> {
   return apiFetch<any>("/users/me/profile");
 }
 
+export function uploadMyAvatar(file: File): Promise<{ avatarAssetId: string }> {
+  const fd = new FormData();
+  fd.append("file", file);
+  return apiFetch<{ avatarAssetId: string }>("/users/me/avatar", {
+    method: "POST",
+    body: fd,
+  });
+}
+
+export function deleteMyAvatar(): Promise<{ avatarAssetId: null }> {
+  return apiFetch<{ avatarAssetId: null }>("/users/me/avatar", {
+    method: "DELETE",
+  });
+}
+
 // =====================================================
 // ۶.۱۲. کاتالوگ قطعات
 // =====================================================
@@ -1799,6 +1906,8 @@ export function searchCustomersPaged(params: {
   categoryId?: string;
   /** فقط کسانی که مانده‌ی بدهی دارند. */
   onlyDebtors?: boolean;
+  /** تفکیک سرورساید عادی در برابر عمده/همکار. */
+  segment?: T.CustomerSegment;
 }): Promise<{
   data: T.Customer[];
   meta: { total: number; page: number; pageSize: number; pageCount: number };
@@ -1808,6 +1917,10 @@ export function searchCustomersPaged(params: {
     if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
   }
   return apiFetch(`/sales/customers?${qs.toString()}`);
+}
+
+export function getCustomersHubStats(): Promise<T.CustomersHubStats> {
+  return apiFetch<T.CustomersHubStats>("/sales/customers/hub-stats");
 }
 
 // GET /sales/customers — q روی نام، فامیل و شماره‌ی ناقص کار می‌کند.
@@ -2260,6 +2373,27 @@ export function updateWorkTaskPriority(
   });
 }
 
+/** PATCH /work-tasks/:id — ویرایش مشخصات و آیتم‌های کار. */
+export function updateWorkTask(
+  id: string,
+  dto: T.UpdateWorkTaskDto,
+): Promise<T.WorkTask> {
+  return apiFetch<T.WorkTask>(`/work-tasks/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: dto,
+  });
+}
+
+/** DELETE /work-tasks/:id — حذف کار در انتظار. */
+export function deleteWorkTask(
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/work-tasks/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
 /** POST /work-tasks/sync — همگام‌سازی و تیک زدن آیتم‌های وظیفه. */
 export function syncWorkTaskMutations(
   mutations: Array<{
@@ -2300,13 +2434,25 @@ export function getPeriodicSales(p: ReportRange) {
   );
 }
 
-export function getPeriodicProfit(p: ReportRange) {
+export function getPeriodicProfit(
+  p: ReportRange & {
+    minProfit?: number;
+    maxProfit?: number;
+    minMargin?: number;
+    maxMargin?: number;
+  },
+) {
   return apiFetch<T.PeriodicProfitReport>(
     `/reports/periodic-profit?${reportQs(p)}`,
   );
 }
 
-export function getDebtors(p: { page?: number; limit?: number }) {
+export function getDebtors(p: {
+  page?: number;
+  limit?: number;
+  minDebt?: number;
+  overdueOnly?: boolean;
+}) {
   return apiFetch<T.DebtorsReport>(`/reports/debtors?${reportQs(p)}`);
 }
 
@@ -2329,7 +2475,12 @@ export function getProductPerformance(p: ReportRange & { type?: string }) {
   );
 }
 
-export function getLowStock(p: { page?: number; limit?: number }) {
+export function getLowStock(p: {
+  page?: number;
+  limit?: number;
+  minShortage?: number;
+  search?: string;
+}) {
   return apiFetch<T.LowStockReport>(`/reports/low-stock?${reportQs(p)}`);
 }
 
@@ -2392,6 +2543,27 @@ export function retrySms(id: string): Promise<T.SmsMessage> {
   });
 }
 
+export function getSmsConfig(): Promise<T.SmsConfig> {
+  return apiFetch<T.SmsConfig>("/sms/config", { cache: "no-store" });
+}
+
+export function updateSmsConfig(dto: T.UpdateSmsConfigDto): Promise<T.SmsConfig> {
+  return apiFetch<T.SmsConfig>("/sms/config", {
+    method: "PATCH",
+    body: dto,
+  });
+}
+
+export function testSendSms(
+  phone: string,
+  message?: string,
+): Promise<{ ok: boolean; message?: string }> {
+  return apiFetch<{ ok: boolean; message?: string }>("/sms/config/test", {
+    method: "POST",
+    body: { phone, message },
+  });
+}
+
 // =====================================================
 // کسری محصول — تقاضایی که جواب نگرفت
 // =====================================================
@@ -2421,7 +2593,12 @@ export function resolveShortage(
   });
 }
 
-export function getSuspiciousPrices(p: { page?: number; limit?: number }) {
+export function getSuspiciousPrices(p: {
+  page?: number;
+  limit?: number;
+  minRatio?: number;
+  maxRatio?: number;
+}) {
   return apiFetch<T.SuspiciousPricesReport>(
     `/reports/suspicious-prices?${reportQs(p)}`,
   );
@@ -2812,31 +2989,18 @@ export function getPurchasedSheetDeliverySummary(
 // دریافت وجه از بدهکار
 // =====================================================
 
-export function createReceipt(body: {
-  targetInvoiceId?: string;
-  idempotencyKey?: string;
-  customerId: string;
-  note?: string;
-  /** ثبت مازاد به‌عنوان پیش‌دریافت — فقط بعد از تأیید صریح کاربر. */
-  allowOverpayment?: boolean;
-  /** سطرهای پرداخت — تسویه‌ی ترکیبی (نقد+کارت+چک) در یک رسید. */
-  payments: {
-    method: T.PaymentMethod;
-    amount: number;
-    note?: string;
-    treasuryAccountId?: string;
-    cheque?: T.ChequeInput;
-  }[];
-  /** شکلِ قدیمیِ تک‌روشه — فقط برای سازگاری؛ ترجیحاً از `payments` استفاده کنید. */
-  amount?: number;
-  method?: T.PaymentMethod;
-  cheque?: T.ChequeInput;
-}): Promise<T.Receipt> {
+export function createReceipt(body: T.CreateReceiptDto): Promise<T.Receipt> {
   return apiFetch<T.Receipt>("/sales/receipts", { method: "POST", body });
 }
 
 export function getReceipts(
-  p: { customerId?: string; page?: number; limit?: number } = {},
+  p: {
+    customerId?: string;
+    employeeId?: string;
+    receiptKind?: "CUSTOMER" | "EMPLOYEE";
+    page?: number;
+    limit?: number;
+  } = {},
 ) {
   return apiFetch<{ data: T.Receipt[]; meta: T.ReportMeta }>(
     `/sales/receipts?${reportQs(p)}`,
@@ -2888,6 +3052,16 @@ export function getVouchersByInvoice(
   return apiFetch<T.InvoiceVouchers>(
     `/vouchers/by-invoice/${encodeURIComponent(invoiceId)}`,
   );
+}
+
+/** POST /vouchers — ثبت سند حسابداری دستی متوازن (ADMIN/MANAGER). */
+export function createManualVoucher(
+  dto: T.CreateManualVoucherDto,
+): Promise<T.VoucherRow> {
+  return apiFetch<T.VoucherRow>("/vouchers", {
+    method: "POST",
+    body: dto,
+  });
 }
 
 /** تراز آزمایشی ۴ و ۸ ستونی استاندارد ایران */
@@ -3091,7 +3265,7 @@ export function updateProductionOperation(
 export function recordProductionQualityCheck(
   id: string,
   body: {
-    inspectorName: string;
+    inspectorName?: string;
     passed: boolean;
     checklist?: Record<string, boolean>;
     defects?: string;
@@ -3819,6 +3993,46 @@ export function getAvailableEmployeeAccounts() {
   return apiFetch<{id: string; username: string; fullName: string | null}[]>('/hr/available-accounts');
 }
 
+// ───────── انواع احکام و قراردادهای پرسنلی (HR Ruling Types) ─────────
+
+export function getHrRulingTypes(
+  category?: "DECREE" | "CONTRACT",
+): Promise<T.HrRulingTypeRow[]> {
+  const qs = category ? `?category=${encodeURIComponent(category)}` : "";
+  return apiFetch<T.HrRulingTypeRow[]>(`/hr/ruling-types${qs}`);
+}
+
+export function createHrRulingType(
+  dto: T.CreateHrRulingTypeDto,
+): Promise<T.HrRulingTypeRow> {
+  return apiFetch<T.HrRulingTypeRow>("/hr/ruling-types", {
+    method: "POST",
+    body: dto,
+  });
+}
+
+export function updateHrRulingType(
+  id: string,
+  dto: T.UpdateHrRulingTypeDto,
+): Promise<T.HrRulingTypeRow> {
+  return apiFetch<T.HrRulingTypeRow>(
+    `/hr/ruling-types/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: dto,
+    },
+  );
+}
+
+export function deleteHrRulingType(
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/hr/ruling-types/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
 // ───────── استخدام، مدارک و حساب اپ (جریان پنجرهٔ استخدام) ─────────
 
 export function getHrOnboardingCapabilities(): Promise<T.HrOnboardingCapabilities> {
@@ -4071,6 +4285,32 @@ export function deleteEmployee(id: string): Promise<{ id: string; isActive?: boo
   });
 }
 
+export function uploadEmployeeAvatar(
+  employeeId: string,
+  file: File,
+): Promise<{ id: string; avatarAssetId: string }> {
+  const fd = new FormData();
+  fd.append('file', file);
+  return apiFetch<{ id: string; avatarAssetId: string }>(
+    `/hr/employees/${encodeURIComponent(employeeId)}/avatar`,
+    {
+      method: 'POST',
+      body: fd,
+    },
+  );
+}
+
+export function deleteEmployeeAvatar(
+  employeeId: string,
+): Promise<{ id: string; avatarAssetId: null }> {
+  return apiFetch<{ id: string; avatarAssetId: null }>(
+    `/hr/employees/${encodeURIComponent(employeeId)}/avatar`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
 export function getContracts(params?: {
   employeeId?: string;
   isActive?: boolean;
@@ -4203,8 +4443,8 @@ export function calculatePayrollSlip(body: {
 export function batchCalculatePayrollSlips(body: {
   periodId: string;
   defaultWorkingDays?: number;
-}): Promise<{ message: string; count: number }> {
-  return apiFetch<{ message: string; count: number }>('/hr/payroll-slips/batch', {
+}): Promise<{ message: string; count: number; skipped?: number }> {
+  return apiFetch<{ message: string; count: number; skipped?: number }>('/hr/payroll-slips/batch', {
     method: 'POST',
     body,
   });
@@ -4380,8 +4620,15 @@ export function triggerWebhookTest(body: {
   });
 }
 
-export function getBiExecutiveMetrics(): Promise<T.BiExecutiveMetrics> {
-  return apiFetch<T.BiExecutiveMetrics>('/integrations/bi/metrics');
+export function getBiExecutiveMetrics(params?: {
+  startDate?: string;
+  endDate?: string;
+}): Promise<T.BiExecutiveMetrics> {
+  const qs = new URLSearchParams();
+  if (params?.startDate) qs.set('startDate', params.startDate);
+  if (params?.endDate) qs.set('endDate', params.endDate);
+  const query = qs.toString();
+  return apiFetch<T.BiExecutiveMetrics>(`/integrations/bi/metrics${query ? `?${query}` : ''}`);
 }
 
 // =====================================================
@@ -4499,6 +4746,8 @@ export function processShopFloorScan(body: {
   type: string;
   message: string;
   part?: any;
+  pieceIndex?: number | null;
+  pieceBarcode?: string | null;
   profile?: any;
   order?: any;
   orderCode?: string;
@@ -4543,6 +4792,78 @@ export function deleteWoodWorkstation(id: string): Promise<{ success: boolean; m
   });
 }
 
+export function saveWorkstationTeam(
+  stationCode: string,
+  teamMembers: T.WorkstationTeamMember[],
+): Promise<T.WorkstationRow> {
+  return apiFetch<T.WorkstationRow>(
+    `/wood-industry/workstations/${encodeURIComponent(stationCode)}/team`,
+    {
+      method: 'PUT',
+      body: { teamMembers },
+    },
+  );
+}
+
+// ───────────────────────── مشارکت همکاران در ایستگاه‌ها (Collaborator Tracking) ─────────────────────────
+export function listCollaborationOperators(): Promise<T.CollaborationOperator[]> {
+  return apiFetch<T.CollaborationOperator[]>('/wood-industry/collaborations/operators');
+}
+
+export function listOrderCollaborators(
+  orderId: string,
+  stationCode?: string,
+): Promise<T.StationCollaboratorRow[]> {
+  const qs = new URLSearchParams({ orderId });
+  if (stationCode) qs.set('stationCode', stationCode);
+  return apiFetch<T.StationCollaboratorRow[]>(`/wood-industry/collaborations?${qs.toString()}`);
+}
+
+export function joinOrderCollaboration(
+  body: T.JoinCollaborationDto,
+): Promise<{
+  order?: { id: string; code: string; status?: string; projectTitle?: string | null; customerName?: string | null };
+  stationCode: string;
+  collaborators: T.StationCollaboratorRow[];
+}> {
+  return apiFetch('/wood-industry/collaborations/join', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function finishOrderCollaboration(
+  id: string,
+  body: T.FinishCollaborationDto = {},
+): Promise<{
+  finished: T.StationCollaboratorRow;
+  collaborators: T.StationCollaboratorRow[];
+}> {
+  return apiFetch(`/wood-industry/collaborations/${encodeURIComponent(id)}/finish`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function updateCollaborationShares(
+  body: T.UpdateCollaborationSharesDto,
+): Promise<T.StationCollaboratorRow[]> {
+  return apiFetch<T.StationCollaboratorRow[]>('/wood-industry/collaborations/shares', {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function applyStationTeamToOrder(
+  productionOrderId: string,
+  stationCode: string,
+): Promise<T.ApplyStationTeamResponse> {
+  return apiFetch<T.ApplyStationTeamResponse>('/wood-industry/collaborations/apply-station-team', {
+    method: 'POST',
+    body: { productionOrderId, stationCode },
+  });
+}
+
 export function updateOrderCustomRoute(orderId: string, body: T.UpdateOrderRouteDto): Promise<T.ProductionOrderRow> {
   return apiFetch<T.ProductionOrderRow>(`/wood-industry/orders/${encodeURIComponent(orderId)}/custom-route`, {
     method: 'PATCH',
@@ -4555,6 +4876,28 @@ export function processStationHandover(body: T.StationHandoverDto): Promise<{ su
     method: 'POST',
     body,
   });
+}
+
+export function getStationBatchReview(
+  orderId: string,
+  stationCode: string,
+): Promise<{ review: T.StationIncomingReviewState | null }> {
+  return apiFetch<{ review: T.StationIncomingReviewState | null }>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/station-batch-review?stationCode=${encodeURIComponent(stationCode)}`,
+  );
+}
+
+export function submitStationBatchReview(
+  orderId: string,
+  body: T.StationBatchReviewDto,
+): Promise<T.StationBatchReviewResult> {
+  return apiFetch<T.StationBatchReviewResult>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/station-batch-review`,
+    {
+      method: 'POST',
+      body,
+    },
+  );
 }
 
 export type PieceLabelResult = {
@@ -4741,6 +5084,23 @@ export function getStationQueue(code: string, requestedOrder?: string): Promise<
   return apiFetch<T.StationQueueResponse>(`/wood-industry/stations/${encodeURIComponent(code)}/queue${requestedOrder ? `?order=${encodeURIComponent(requestedOrder)}` : ""}`);
 }
 
+export function getStationHistory(
+  code: string,
+  params?: T.StationHistoryQueryParams,
+): Promise<T.StationHistoryResponse> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  if (params?.orderId?.trim()) qs.set("orderId", params.orderId.trim());
+  if (params?.status && params.status !== "ALL") qs.set("status", params.status);
+  if (params?.from?.trim()) qs.set("from", params.from.trim());
+  if (params?.to?.trim()) qs.set("to", params.to.trim());
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const queryStr = qs.toString();
+  return apiFetch<T.StationHistoryResponse>(
+    `/wood-industry/stations/${encodeURIComponent(code)}/history${queryStr ? `?${queryStr}` : ""}`,
+  );
+}
+
 export function getShopfloorMatrix(): Promise<T.ShopfloorMatrixResponse> {
   return apiFetch<T.ShopfloorMatrixResponse>('/wood-industry/shopfloor-matrix');
 }
@@ -4796,9 +5156,184 @@ export function advanceOrderStage(
   });
 }
 
-export function checkFormulaStock(id: string, quantity: number, warehouseId: string) {
+export function checkFormulaStock(id: string, quantity: number, warehouseId?: string) {
+  const effectiveWarehouseId =
+    warehouseId && warehouseId !== "ALL" ? warehouseId : undefined;
   return apiFetch<Omit<T.MaterialsFeasibilityResult, 'orderCode' | 'productionOrderId'>>(
-    `/wood-industry/formulas/${encodeURIComponent(id)}/stock?${reportQs({ quantity, warehouseId })}`,
+    `/wood-industry/formulas/${encodeURIComponent(id)}/stock?${reportQs({ quantity, warehouseId: effectiveWarehouseId })}`,
+  );
+}
+
+export interface WoodMaterialStockCheckItem {
+  productId?: string;
+  materialName?: string;
+  name?: string;
+  thicknessMm?: number;
+  requiredQty?: number;
+  quantity?: number;
+  unit?: string;
+}
+
+export interface WoodMaterialStockCheckResult {
+  hasShortage: boolean;
+  feasibilityStatus?: "READY_FOR_PRODUCTION" | "REQUIRES_PURCHASE" | "PENDING_SPECIFICATIONS";
+  warehouseScope?: string;
+  materials: Array<{
+    productId?: string | null;
+    materialName: string;
+    unit: string;
+    requiredQty: number;
+    stockQty: number;
+    shortageQty: number;
+    status: "OK" | "AVAILABLE" | "SHORTAGE" | "UNMAPPED" | "UNMATCHED";
+    warehouses?: Array<{
+      warehouseId?: string;
+      warehouseName: string;
+      qty?: number;
+      stockQty?: number;
+    }>;
+  }>;
+}
+
+export function checkWoodMaterialsStock(payload: {
+  materials: WoodMaterialStockCheckItem[];
+  warehouseId?: string;
+  targetQuantity?: number;
+}): Promise<WoodMaterialStockCheckResult> {
+  const effectiveWarehouseId =
+    payload.warehouseId && payload.warehouseId !== "ALL"
+      ? payload.warehouseId
+      : undefined;
+  const materials = (payload.materials ?? [])
+    .map((m) => {
+      const name = String(m.materialName || m.name || "").trim();
+      const qty = Number(m.requiredQty ?? m.quantity);
+      const thickness = Number(m.thicknessMm);
+      return {
+        name,
+        quantity: Number.isFinite(qty) && qty >= 0 ? qty : 1,
+        ...(m.productId ? { productId: m.productId } : {}),
+        ...(m.unit ? { unit: m.unit } : {}),
+        ...(Number.isFinite(thickness) && thickness > 0 ? { thicknessMm: thickness } : {}),
+      };
+    })
+    .filter((m) => m.name.length > 0);
+  return apiFetch<WoodMaterialStockCheckResult>("/wood-industry/stock/check-materials", {
+    method: "POST",
+    body: {
+      materials,
+      ...(effectiveWarehouseId ? { warehouseId: effectiveWarehouseId } : {}),
+    },
+  });
+}
+
+export interface OrderShortageProcurementWarehouse {
+  id: string;
+  name: string;
+  code?: string | null;
+  isActive?: boolean;
+}
+
+export interface OrderShortageProcurementMaterial {
+  id?: string;
+  key?: string;
+  productId?: string | null;
+  sku?: string | null;
+  materialName: string;
+  unit: string;
+  requiredQty: number;
+  issuedQty?: number;
+  currentStockQty?: number;
+  stockQty?: number;
+  shortageQty: number;
+  status: "OK" | "AVAILABLE" | "SHORTAGE" | "UNMAPPED" | "UNMATCHED";
+  thicknessMm?: number | null;
+  warehouseBreakdown?: Array<{
+    warehouseId?: string;
+    warehouseName: string;
+    qty?: number;
+    stockQty?: number;
+  }>;
+  warehouses?: Array<{
+    warehouseId?: string;
+    warehouseName: string;
+    qty?: number;
+    stockQty?: number;
+  }>;
+}
+
+export interface OrderShortageProcurementSummary {
+  orderId: string;
+  orderCode: string;
+  customerName?: string | null;
+  projectTitle?: string | null;
+  status?: string;
+  intakeStage?: string | null;
+  orderStatus?: string;
+  order?: {
+    id: string;
+    code: string;
+    status?: string;
+    customerName?: string | null;
+    projectTitle?: string | null;
+  };
+  defaultWarehouseId?: string | null;
+  warehouses?: OrderShortageProcurementWarehouse[];
+  hasShortage: boolean;
+  canReleaseNow?: boolean;
+  totalMaterialsCount?: number;
+  shortageCount?: number;
+  unmappedCount?: number;
+  feasibilityStatus?: string;
+  items?: OrderShortageProcurementMaterial[];
+  materials?: OrderShortageProcurementMaterial[];
+}
+
+export interface ProcureOrderShortageItemDto {
+  productId?: string;
+  materialName: string;
+  quantity: number;
+  unit?: string;
+  unitPrice?: number;
+  note?: string;
+}
+
+export interface ProcureOrderShortagesDto {
+  warehouseId: string;
+  items: ProcureOrderShortageItemDto[];
+  autoRelease?: boolean;
+}
+
+export interface ProcureOrderShortagesResult {
+  success?: boolean;
+  warehouseId?: string;
+  receivedCount?: number;
+  createdProductsCount?: number;
+  reconciledShortagesCount?: number;
+  released?: boolean;
+  releaseResult?: unknown;
+  summary?: OrderShortageProcurementSummary;
+  message?: string;
+}
+
+export function getOrderShortageProcurement(
+  orderId: string,
+): Promise<OrderShortageProcurementSummary> {
+  return apiFetch<OrderShortageProcurementSummary>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/shortage-procurement`,
+  );
+}
+
+export function procureOrderShortages(
+  orderId: string,
+  dto: ProcureOrderShortagesDto,
+): Promise<ProcureOrderShortagesResult> {
+  return apiFetch<ProcureOrderShortagesResult>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/procure-shortages`,
+    {
+      method: "POST",
+      body: dto,
+    },
   );
 }
 
@@ -4854,6 +5389,41 @@ export function verifyInboundReceipt(
     {
       method: 'POST',
       body,
+    },
+  );
+}
+
+export function updateInboundReceipt(
+  id: string,
+  dto: T.UpdateInboundReceiptDto,
+): Promise<T.InboundReceiptRow> {
+  return apiFetch<T.InboundReceiptRow>(
+    `/wood-industry/inbound-receipts/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: dto,
+    },
+  );
+}
+
+export function deleteInboundReceipt(
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/wood-industry/inbound-receipts/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function adjustInboundReceiptQuantity(
+  id: string,
+  dto: T.AdjustInboundReceiptQuantityDto,
+): Promise<T.InboundReceiptRow> {
+  return apiFetch<T.InboundReceiptRow>(
+    `/wood-industry/inbound-receipts/${encodeURIComponent(id)}/adjust`,
+    {
+      method: 'POST',
+      body: dto,
     },
   );
 }
@@ -4966,10 +5536,15 @@ export function readWorkshopNetworkScale(endpoint: string): Promise<T.NetworkSca
 
 export function printWorkshopLabelDirect(body: {
   kind: 'PART_PIECE' | 'PAINT_BATCH' | 'OFFCUT' | 'VENEER_ROLL' | 'CUSTOM' | 'TEST';
+  requestId?: string;
+  renderOnly?: boolean;
+  qrOnly?: boolean;
   paintBatchId?: string;
   veneerRollId?: string;
   offcutId?: string;
   partId?: string;
+  cuttingItemId?: string;
+  orderId?: string;
   pieceIndex?: number;
   copies?: number;
   printerHost?: string | null;
@@ -5169,6 +5744,19 @@ export function deleteMachine(id: string): Promise<{ deleted: boolean; id: strin
   );
 }
 
+export function toggleMachineWorkstation(
+  machineId: string,
+  enabled: boolean,
+): Promise<T.MachineRow> {
+  return apiFetch<T.MachineRow>(
+    `/wood-industry/machines/${encodeURIComponent(machineId)}/workstation`,
+    {
+      method: "PATCH",
+      body: { enabled },
+    },
+  );
+}
+
 export function recordMachineUsage(
   id: string,
   body: T.RecordMachineUsageDto,
@@ -5315,7 +5903,7 @@ export function startCycleCount(body: {
 export async function downloadExport(
   path: "maintenance" | "inventory" | "kardex",
   params?: { from?: string; to?: string; warehouseId?: string; productId?: string },
-): Promise<void> {
+): Promise<{ truncated: boolean; limit?: number }> {
   const qs = new URLSearchParams();
   if (params?.from) qs.set("from", params.from);
   if (params?.to) qs.set("to", params.to);
@@ -5328,12 +5916,18 @@ export async function downloadExport(
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!res.ok) throw new Error("خطا در تولید فایل اکسل");
+  const truncated = res.headers.get("X-Export-Truncated") === "true";
+  const limitHeader = Number(res.headers.get("X-Export-Limit"));
   const blob = await res.blob();
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `${path}.xlsx`;
   a.click();
   URL.revokeObjectURL(a.href);
+  return {
+    truncated,
+    limit: Number.isFinite(limitHeader) && limitHeader > 0 ? limitHeader : undefined,
+  };
 }
 
 // POST /wood-industry/machines/reminders/run — اجرای دستی چرخهٔ یادآور سررسید
@@ -5528,6 +6122,19 @@ export function returnSayadCheque(id: string): Promise<T.SayadChequeRow> {
   });
 }
 
+export function updateChequeSayadStatus(
+  id: string,
+  sayadStatus: string,
+): Promise<T.SayadChequeRow> {
+  return apiFetch<T.SayadChequeRow>(
+    `/treasury/cheques/${encodeURIComponent(id)}/sayad-status`,
+    {
+      method: 'PATCH',
+      body: { sayadStatus },
+    },
+  );
+}
+
 export function transferTreasuryFunds(body: {
   sourceAccountId: string;
   targetAccountId: string;
@@ -5593,8 +6200,8 @@ export function recordProjectPayment(body: {
   targetAccountId?: string;
   idempotencyKey?: string;
   notes?: string;
-}): Promise<T.ProjectContractRow> {
-  return apiFetch<T.ProjectContractRow>('/wood-industry/contracts/payments', {
+}): Promise<T.RecordProjectPaymentResult> {
+  return apiFetch<T.RecordProjectPaymentResult>('/wood-industry/contracts/payments', {
     method: 'POST',
     body,
   });
@@ -5602,7 +6209,7 @@ export function recordProjectPayment(body: {
 
 export function authorizeProductionRelease(
   orderId: string,
-  body: { authorizedBy: string; reason?: string }
+  body: T.AuthorizeProductionDto
 ): Promise<T.ProductionOrderRow> {
   return apiFetch<T.ProductionOrderRow>(
     `/wood-industry/orders/${encodeURIComponent(orderId)}/authorize-production`,
@@ -5610,6 +6217,58 @@ export function authorizeProductionRelease(
       method: 'POST',
       body,
     }
+  );
+}
+
+export function recordOrderMeasurement(
+  orderId: string,
+  body: T.RecordOrderMeasurementDto,
+): Promise<T.ProductionOrderRow> {
+  return apiFetch<T.ProductionOrderRow>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/measurement`,
+    {
+      method: 'POST',
+      body,
+    },
+  );
+}
+
+export function quoteOrder(
+  orderId: string,
+  body: T.QuoteWoodOrderDto,
+): Promise<T.ProductionOrderRow> {
+  return apiFetch<T.ProductionOrderRow>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/quote`,
+    {
+      method: 'POST',
+      body,
+    },
+  );
+}
+
+export function confirmOrder(
+  orderId: string,
+  body?: T.ConfirmWoodOrderDto,
+): Promise<T.ConfirmWoodOrderResponse> {
+  return apiFetch<T.ConfirmWoodOrderResponse>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/confirm`,
+    {
+      method: 'POST',
+      body: body ?? {},
+    },
+  );
+}
+
+export function markOrderLost(
+  orderId: string,
+  reason: string,
+): Promise<T.ProductionOrderRow> {
+  return apiFetch<T.ProductionOrderRow>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/mark-lost`,
+    {
+      method: 'POST',
+      body: { reason },
+    },
   );
 }
 
@@ -5631,6 +6290,33 @@ export function getMyNotifications(): Promise<any[]> {
   return apiFetch('/notifications/my');
 }
 
+/** مرکز اعلان‌ها — فهرست صفحه‌بندی‌شده با فیلتر وضعیت، نوع و جستجو. */
+export function getMyNotificationsPaged(params?: {
+  limit?: number;
+  offset?: number;
+  unreadOnly?: boolean;
+  status?: 'all' | 'unread' | 'read';
+  type?: string;
+  search?: string;
+}): Promise<{
+  items: any[];
+  total: number;
+  unread: number;
+  totalAll?: number;
+  limit: number;
+  offset: number;
+}> {
+  const q = new URLSearchParams();
+  if (params?.limit != null) q.set('limit', String(params.limit));
+  if (params?.offset != null) q.set('offset', String(params.offset));
+  if (params?.unreadOnly) q.set('unreadOnly', 'true');
+  if (params?.status && params.status !== 'all') q.set('status', params.status);
+  if (params?.type) q.set('type', params.type);
+  if (params?.search?.trim()) q.set('search', params.search.trim());
+  const qs = q.toString();
+  return apiFetch(`/notifications/my/paged${qs ? `?${qs}` : ''}`);
+}
+
 export function getUnreadNotificationsCount(): Promise<{ count: number }> {
   return apiFetch('/notifications/unread-count');
 }
@@ -5639,25 +6325,1467 @@ export function markNotificationAsRead(id: string): Promise<any> {
   return apiFetch(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' });
 }
 
+export function markNotificationAsUnread(id: string): Promise<any> {
+  return apiFetch(`/notifications/${encodeURIComponent(id)}/unread`, { method: 'PATCH' });
+}
+
 export function markAllNotificationsAsRead(): Promise<any> {
   return apiFetch('/notifications/read-all', { method: 'PATCH' });
+}
+
+export function bulkUpdateNotificationsRead(
+  ids: string[],
+  isRead: boolean,
+): Promise<{ updated: number }> {
+  return apiFetch('/notifications/bulk-read', {
+    method: 'PATCH',
+    body: { ids, isRead },
+  });
+}
+
+export function deleteNotification(id: string): Promise<{ deleted: number }> {
+  return apiFetch(`/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function bulkDeleteNotifications(ids: string[]): Promise<{ deleted: number }> {
+  return apiFetch('/notifications/bulk-delete', {
+    method: 'POST',
+    body: { ids },
+  });
+}
+
+export function clearNotifications(params?: {
+  readOnly?: boolean;
+  type?: string;
+}): Promise<{ deleted: number }> {
+  const q = new URLSearchParams();
+  if (params?.readOnly) q.set('readOnly', 'true');
+  if (params?.type) q.set('type', params.type);
+  const qs = q.toString();
+  return apiFetch(`/notifications/clear${qs ? `?${qs}` : ''}`, { method: 'DELETE' });
+}
+
+export function getNotificationPreferences(): Promise<T.UserNotificationPreference> {
+  return apiFetch<T.UserNotificationPreference>('/notifications/preferences');
+}
+
+export function updateNotificationPreferences(
+  dto: T.UpdateUserNotificationPreferenceDto,
+): Promise<T.UserNotificationPreference> {
+  return apiFetch<T.UserNotificationPreference>('/notifications/preferences', {
+    method: 'PATCH',
+    body: dto,
+  });
 }
 
 export function sendInternalMessage(body: {
   recipientId?: string;
   channelId?: string;
   content: string;
+  clientMessageId?: string;
+  replyToId?: string;
   attachments?: any;
 }): Promise<any> {
   return apiFetch('/notifications/messages', { method: 'POST', body });
 }
 
-export function getChannelMessages(channelId = 'general'): Promise<any[]> {
-  return apiFetch(`/notifications/messages/channel/${encodeURIComponent(channelId)}`);
+export type ChatReferenceEntityType =
+  | 'production_order'
+  | 'online_order'
+  | 'crm_lead'
+  | 'customer'
+  | 'sale_invoice'
+  | 'product'
+  | 'machine'
+  | 'leave_request';
+
+export interface ChatReferenceItem {
+  type: 'reference';
+  entityType: ChatReferenceEntityType;
+  entityId: string;
+  code: string;
+  name: string;
+  subtitle?: string;
+  status?: string;
+  meta?: string;
+  url: string;
+  canOpen?: boolean;
+  redacted?: boolean;
 }
 
-export function getDirectMessages(otherUserId: string): Promise<any[]> {
-  return apiFetch(`/notifications/messages/direct/${encodeURIComponent(otherUserId)}`);
+export interface ChatReactionSummary {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+  users?: Array<{ id: string; fullName: string }>;
+}
+
+export interface ChatPinnedItem {
+  id: string;
+  conversationKey: string;
+  pinnedAt: string;
+  pinnedBy?: { id: string; fullName: string } | null;
+  message: any;
+}
+
+export interface ChatBookmarkItem {
+  id: string;
+  note?: string | null;
+  bookmarkedAt: string;
+  conversationKey: string;
+  message: any;
+}
+
+export function searchChatReferences(params?: {
+  q?: string;
+  scope?: 'all' | 'orders' | 'cases' | 'inventory' | 'workshop' | 'hr';
+  limit?: number;
+}): Promise<ChatReferenceItem[]> {
+  const q = new URLSearchParams();
+  if (params?.q) q.set('q', params.q);
+  if (params?.scope) q.set('scope', params.scope);
+  if (params?.limit != null) q.set('limit', String(params.limit));
+  const qs = q.toString();
+  return apiFetch<ChatReferenceItem[]>(
+    `/notifications/messages/references${qs ? `?${qs}` : ''}`,
+  );
+}
+
+export function toggleMessageReaction(
+  messageId: string,
+  emoji: string,
+): Promise<{
+  messageId: string;
+  emoji: string;
+  action: 'added' | 'removed';
+  reactions: ChatReactionSummary[];
+}> {
+  return apiFetch(`/notifications/messages/${encodeURIComponent(messageId)}/reactions`, {
+    method: 'POST',
+    body: { emoji },
+  });
+}
+
+export function toggleMessagePin(
+  messageId: string,
+): Promise<{ messageId: string; conversationKey: string; isPinned: boolean }> {
+  return apiFetch(`/notifications/messages/${encodeURIComponent(messageId)}/pin`, {
+    method: 'POST',
+  });
+}
+
+export function listPinnedMessages(conversationKey: string): Promise<ChatPinnedItem[]> {
+  const q = new URLSearchParams({ conversationKey });
+  return apiFetch<ChatPinnedItem[]>(`/notifications/messages/pins?${q.toString()}`);
+}
+
+export function toggleMessageBookmark(
+  messageId: string,
+  note?: string,
+): Promise<{ messageId: string; isBookmarked: boolean }> {
+  return apiFetch(`/notifications/messages/${encodeURIComponent(messageId)}/bookmark`, {
+    method: 'POST',
+    body: note ? { note } : {},
+  });
+}
+
+export function listBookmarkedMessages(): Promise<ChatBookmarkItem[]> {
+  return apiFetch<ChatBookmarkItem[]>('/notifications/messages/bookmarks');
+}
+
+export function searchChatMessages(params: {
+  q: string;
+  channelId?: string;
+  otherUserId?: string;
+  limit?: number;
+}): Promise<{ query: string; total: number; items: any[] }> {
+  const q = new URLSearchParams({ q: params.q });
+  if (params.channelId) q.set('channelId', params.channelId);
+  if (params.otherUserId) q.set('otherUserId', params.otherUserId);
+  if (params.limit != null) q.set('limit', String(params.limit));
+  return apiFetch(`/notifications/messages/search?${q.toString()}`);
+}
+
+export function updateConversationMute(dto: {
+  conversationKey: string;
+  muted?: boolean;
+  mutedUntil?: string | null;
+}): Promise<{ conversationKey: string; isMuted: boolean; mutedUntil: string | null }> {
+  return apiFetch('/notifications/messages/mute', {
+    method: 'PATCH',
+    body: dto,
+  });
+}
+
+export function getChannelMessages(
+  channelId = 'general',
+  params?: { before?: string; limit?: number },
+): Promise<any[]> {
+  const q = new URLSearchParams();
+  if (params?.before) q.set('before', params.before);
+  if (params?.limit != null) q.set('limit', String(params.limit));
+  const qs = q.toString();
+  return apiFetch(
+    `/notifications/messages/channel/${encodeURIComponent(channelId)}${qs ? `?${qs}` : ''}`,
+  );
+}
+
+export function getDirectMessages(
+  otherUserId: string,
+  params?: { before?: string; limit?: number },
+): Promise<any[]> {
+  const q = new URLSearchParams();
+  if (params?.before) q.set('before', params.before);
+  if (params?.limit != null) q.set('limit', String(params.limit));
+  const qs = q.toString();
+  return apiFetch(
+    `/notifications/messages/direct/${encodeURIComponent(otherUserId)}${qs ? `?${qs}` : ''}`,
+  );
+}
+
+/** خوانده‌شدن کل کانال تا همین لحظه */
+export function markChannelAsRead(channelId: string): Promise<{ success: boolean }> {
+  return apiFetch(`/notifications/messages/channel/${encodeURIComponent(channelId)}/read`, {
+    method: 'POST',
+  });
+}
+
+/** خوانده‌شدن پیام‌های مستقیم یک همکار */
+export function markDirectAsRead(otherUserId: string): Promise<{ success: boolean; read: number }> {
+  return apiFetch(`/notifications/messages/direct/${encodeURIComponent(otherUserId)}/read`, {
+    method: 'POST',
+  });
+}
+
+export interface ChatUnreadSummary {
+  totalUnread: number;
+  channels: Array<{
+    channelId: string;
+    kind?: 'default' | 'group';
+    name?: string;
+    icon?: string;
+    description?: string | null;
+    unread: number;
+    isMuted?: boolean;
+    mutedUntil?: string | null;
+    lastMessage: {
+      id: string;
+      content: string;
+      createdAt: string;
+      senderId: string;
+      senderName: string | null;
+      hasAttachments: boolean;
+    } | null;
+  }>;
+  direct: Array<{
+    userId: string;
+    fullName: string;
+    username: string | null;
+    role: string | null;
+    unread: number;
+    isMuted?: boolean;
+    mutedUntil?: string | null;
+  }>;
+  mutedConversations?: Array<{
+    conversationKey: string;
+    mutedUntil: string;
+  }>;
+}
+
+/** نمای خوانده‌نشده‌های پیام‌رسان (کانال‌ها + پیام مستقیم) */
+export function getChatUnreadSummary(): Promise<ChatUnreadSummary> {
+  return apiFetch('/notifications/messages/unread');
+}
+
+export type SidebarNotificationSeverity = 'URGENT' | 'WARNING' | 'TASK' | 'INFO';
+
+export interface SidebarNotificationItem {
+  id: string;
+  title: string;
+  reason: string;
+  severity: SidebarNotificationSeverity;
+  source: 'staff' | 'system';
+  createdAt?: string | null;
+  linkUrl?: string | null;
+  notificationId?: string;
+  sourceLabel?: string;
+}
+
+export interface SidebarRouteNotifications {
+  count: number;
+  urgentCount: number;
+  systemCount?: number;
+  items: SidebarNotificationItem[];
+}
+
+export interface SidebarNotificationsSummary {
+  generatedAt: string;
+  totalCount: number;
+  dismissedCount?: number;
+  globallyHiddenCount?: number;
+  routes: Record<string, SidebarRouteNotifications>;
+}
+
+/** خلاصهٔ تجمیعی اعلان‌ها به تفکیک هر مسیر سایدبار */
+export function getSidebarNotifications(): Promise<SidebarNotificationsSummary> {
+  return apiFetch('/notifications/sidebar-summary');
+}
+
+/** پاک‌کردن یک اعلان، همهٔ اعلان‌های یک بخش یا کل اعلان‌های سایدبار */
+export function dismissSidebarAlerts(body: {
+  all?: boolean;
+  route?: string;
+  alertIds?: string[];
+}): Promise<{ dismissed: boolean; scope: string; route?: string; count?: number }> {
+  return apiFetch('/notifications/sidebar-dismiss', {
+    method: 'POST',
+    body,
+  });
+}
+
+/** بازگردانی هشدارهای سیستمی پاک‌شده */
+export function restoreSidebarAlerts(): Promise<{ restored: number }> {
+  return apiFetch('/notifications/sidebar-restore', {
+    method: 'POST',
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// فاز ۴: مدیریت مرکزی ابلاغ‌ها، تابلو، نظرات و سیاست سراسری هشدارها
+// ══════════════════════════════════════════════════════════════════════════
+
+export interface NotificationAudienceOptions {
+  departments: Array<{
+    id: string;
+    name: string;
+    code: string;
+    memberCount: number;
+  }>;
+  roles: Array<{
+    key: 'ADMIN' | 'MANAGER' | 'STAFF' | 'SALES';
+    label: string;
+  }>;
+  users: Array<{
+    id: string;
+    fullName: string;
+    username: string;
+    role: string;
+    departmentId: string | null;
+    departmentName: string | null;
+  }>;
+}
+
+export interface NotificationBulletinActor {
+  id: string;
+  fullName: string;
+  username: string;
+  role?: string;
+}
+
+export interface NotificationBulletinMyState {
+  isRecipient: boolean;
+  readAt: string | null;
+  readVersion: number;
+  isReadCurrent: boolean;
+  acknowledgedAt: string | null;
+  acknowledgedVersion: number;
+  isAckedCurrent: boolean;
+  needsAck: boolean;
+}
+
+export interface NotificationBulletinStats {
+  recipientCount: number;
+  readCurrentCount: number;
+  ackedCurrentCount: number;
+  ackedAnyCount: number;
+}
+
+export interface NotificationBulletinItem {
+  id: string;
+  title: string;
+  message: string;
+  type: 'INFO' | 'TASK' | 'WARNING' | 'URGENT' | 'ANNOUNCEMENT' | string;
+  linkUrl?: string | null;
+  sourceType?: string | null;
+  sourceId?: string | null;
+  status: 'PUBLISHED' | 'RETRACTED' | string;
+  currentVersion: number;
+  audienceScope: 'ALL' | 'TARGETED' | string;
+  targetDepartmentIds: string[];
+  targetRoles: string[];
+  targetUserIds: string[];
+  requiresAck: boolean;
+  allowComments: boolean;
+  isPinned: boolean;
+  retractedAt?: string | null;
+  retractReason?: string | null;
+  restoredAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: NotificationBulletinActor | null;
+  updatedBy?: NotificationBulletinActor | null;
+  retractedBy?: NotificationBulletinActor | null;
+  commentCount: number;
+  revisionCount: number;
+  myState?: NotificationBulletinMyState | null;
+  stats?: NotificationBulletinStats;
+}
+
+export interface NotificationBulletinRevisionItem {
+  id: string;
+  bulletinId: string;
+  version: number;
+  action: 'PUBLISHED' | 'EDITED' | 'AUDIENCE_CHANGED' | 'RETRACTED' | 'RESTORED' | string;
+  title: string;
+  message: string;
+  type: string;
+  linkUrl?: string | null;
+  audienceSnapshot?: Record<string, unknown> | null;
+  reason?: string | null;
+  actorUserId: string;
+  createdAt: string;
+  actor?: NotificationBulletinActor | null;
+}
+
+export interface NotificationBulletinCommentItem {
+  id: string;
+  bulletinId: string;
+  authorId: string;
+  content: string;
+  bulletinVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  author?: NotificationBulletinActor | null;
+}
+
+export interface NotificationBulletinRecipientRow {
+  id: string;
+  bulletinId: string;
+  userId: string;
+  isActive: boolean;
+  deliveredAt: string;
+  readAt?: string | null;
+  readVersion: number;
+  acknowledgedAt?: string | null;
+  acknowledgedVersion: number;
+  user?: NotificationBulletinActor | null;
+}
+
+export interface NotificationBulletinDetail extends Omit<NotificationBulletinItem, 'commentCount' | 'revisionCount'> {
+  isRetractedView?: boolean;
+  canManage: boolean;
+  comments: NotificationBulletinCommentItem[];
+  revisions?: NotificationBulletinRevisionItem[];
+  recipients?: NotificationBulletinRecipientRow[];
+  restoredBy?: NotificationBulletinActor | null;
+}
+
+export interface NotificationBulletinsListResponse {
+  items: NotificationBulletinItem[];
+  total: number;
+  unreadCount: number;
+  pendingAckCount: number;
+  canManage: boolean;
+  retractedIds: string[];
+  limit: number;
+  offset: number;
+}
+
+export interface GloballyHiddenSystemAlertItem {
+  id: string;
+  alertKey: string;
+  scope: string;
+  route?: string | null;
+  title?: string | null;
+  status: string;
+  reason?: string | null;
+  hiddenAt?: string | null;
+  restoredAt?: string | null;
+  actor?: NotificationBulletinActor | null;
+}
+
+export function getNotificationAudienceOptions(): Promise<NotificationAudienceOptions> {
+  return apiFetch('/notifications/audience-options');
+}
+
+export function listNotificationBulletins(params?: {
+  status?: 'all' | 'PUBLISHED' | 'RETRACTED';
+  includeRetracted?: boolean;
+  requiresAckOnly?: boolean;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<NotificationBulletinsListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.includeRetracted) qs.set('includeRetracted', 'true');
+  if (params?.requiresAckOnly) qs.set('requiresAckOnly', 'true');
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit != null) qs.set('limit', String(params.limit));
+  if (params?.offset != null) qs.set('offset', String(params.offset));
+  const query = qs.toString();
+  return apiFetch(`/notifications/bulletins${query ? `?${query}` : ''}`);
+}
+
+export function getNotificationBulletin(id: string): Promise<NotificationBulletinDetail> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}`);
+}
+
+export function createNotificationBulletin(body: {
+  title: string;
+  message: string;
+  type?: string;
+  linkUrl?: string;
+  sourceType?: string;
+  sourceId?: string;
+  audienceScope?: 'ALL' | 'TARGETED';
+  targetDepartmentIds?: string[];
+  targetRoles?: string[];
+  targetUserIds?: string[];
+  requiresAck?: boolean;
+  allowComments?: boolean;
+  isPinned?: boolean;
+}): Promise<NotificationBulletinItem> {
+  return apiFetch('/notifications/bulletins', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function updateNotificationBulletin(
+  id: string,
+  body: {
+    title?: string;
+    message?: string;
+    type?: string;
+    linkUrl?: string | null;
+    requiresAck?: boolean;
+    allowComments?: boolean;
+    isPinned?: boolean;
+    reason?: string;
+  },
+): Promise<NotificationBulletinItem> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function updateNotificationBulletinAudience(
+  id: string,
+  body: {
+    audienceScope: 'ALL' | 'TARGETED';
+    targetDepartmentIds?: string[];
+    targetRoles?: string[];
+    targetUserIds?: string[];
+    reason?: string;
+  },
+): Promise<NotificationBulletinItem & { recipientCount: number; addedCount: number; removedCount: number }> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}/audience`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function retractNotificationBulletin(
+  id: string,
+  reason?: string,
+): Promise<NotificationBulletinItem & { alreadyRetracted?: boolean }> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}/retract`, {
+    method: 'POST',
+    body: reason ? { reason } : {},
+  });
+}
+
+export function restoreNotificationBulletin(
+  id: string,
+  reason?: string,
+): Promise<NotificationBulletinItem> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+    body: reason ? { reason } : {},
+  });
+}
+
+export function markNotificationBulletinRead(
+  id: string,
+): Promise<{ read: boolean; version: number; readAt?: string; isRecipient: boolean }> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}/read`, {
+    method: 'POST',
+  });
+}
+
+export function acknowledgeNotificationBulletin(
+  id: string,
+): Promise<{ acknowledged: boolean; version: number; acknowledgedAt: string }> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}/ack`, {
+    method: 'POST',
+  });
+}
+
+export function addNotificationBulletinComment(
+  id: string,
+  content: string,
+): Promise<NotificationBulletinCommentItem> {
+  return apiFetch(`/notifications/bulletins/${encodeURIComponent(id)}/comments`, {
+    method: 'POST',
+    body: { content },
+  });
+}
+
+export function deleteNotificationBulletinComment(
+  bulletinId: string,
+  commentId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch(
+    `/notifications/bulletins/${encodeURIComponent(bulletinId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function listGloballyHiddenSystemAlerts(): Promise<{
+  items: GloballyHiddenSystemAlertItem[];
+  total: number;
+}> {
+  return apiFetch('/notifications/alerts/global-hidden');
+}
+
+export function hideSystemAlertGlobally(body: {
+  alertKey: string;
+  route?: string;
+  title?: string;
+  fingerprint?: string;
+  reason?: string;
+}): Promise<GloballyHiddenSystemAlertItem> {
+  return apiFetch('/notifications/alerts/global-hide', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function restoreSystemAlertGlobally(body: {
+  alertKey: string;
+  reason?: string;
+}): Promise<GloballyHiddenSystemAlertItem> {
+  return apiFetch('/notifications/alerts/global-restore', {
+    method: 'POST',
+    body,
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// فاز ۵: فرم‌های قابل تنظیم، گردش تأیید، دبیرخانه و کارتابل اداری
+// ══════════════════════════════════════════════════════════════════════════
+
+export interface OfficeUserBrief {
+  id: string;
+  fullName: string;
+  username: string;
+  role?: string;
+}
+
+export interface WorkflowFieldSchemaItem {
+  key: string;
+  label: string;
+  type: 'text' | 'textarea' | 'number' | 'date' | 'select';
+  required?: boolean;
+  options?: string[];
+}
+
+export interface WorkflowStepTemplateItem {
+  id?: string;
+  stepOrder: number;
+  title: string;
+  approverKind: 'SUPERVISOR' | 'DEPARTMENT_MANAGER' | 'ROLE' | 'PERMISSION' | 'USER';
+  approverRole?: string | null;
+  approverPermission?: string | null;
+  approverUserId?: string | null;
+  approverUser?: OfficeUserBrief | null;
+  slaHours?: number | null;
+  allowDelegate?: boolean;
+}
+
+export interface WorkflowTemplateItem {
+  id: string;
+  code: string;
+  name: string;
+  description?: string | null;
+  category: string;
+  confidentiality: 'NORMAL' | 'RESTRICTED' | 'CONFIDENTIAL' | string;
+  fieldSchema?: WorkflowFieldSchemaItem[] | null;
+  isActive: boolean;
+  steps: WorkflowStepTemplateItem[];
+}
+
+export interface AdminRequestStepItem {
+  id: string;
+  stepOrder: number;
+  title: string;
+  approverKind: string;
+  approverUserId?: string | null;
+  approverRole?: string | null;
+  approverPermission?: string | null;
+  delegatedToUserId?: string | null;
+  status: 'WAITING' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'RETURNED' | 'SKIPPED' | string;
+  decidedById?: string | null;
+  decidedAt?: string | null;
+  comment?: string | null;
+  dueAt?: string | null;
+  approverUser?: OfficeUserBrief | null;
+  delegatedToUser?: OfficeUserBrief | null;
+  decidedBy?: OfficeUserBrief | null;
+}
+
+export interface AdminRequestHistoryItem {
+  id: string;
+  action: string;
+  stepOrder?: number | null;
+  fromStatus?: string | null;
+  toStatus?: string | null;
+  reason?: string | null;
+  createdAt: string;
+  actor?: OfficeUserBrief | null;
+}
+
+export interface AdminRequestItem {
+  id: string;
+  requestNumber: string;
+  templateId?: string | null;
+  category: string;
+  title: string;
+  description?: string | null;
+  formData?: Record<string, unknown> | null;
+  confidentiality: 'NORMAL' | 'RESTRICTED' | 'CONFIDENTIAL' | string;
+  priority: 'NORMAL' | 'HIGH' | 'URGENT' | string;
+  status: string;
+  currentStepOrder: number;
+  version: number;
+  requesterUserId: string;
+  sourceType?: string | null;
+  sourceId?: string | null;
+  submittedAt: string;
+  decidedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  template?: { id: string; code: string; name: string; fieldSchema?: WorkflowFieldSchemaItem[] } | null;
+  requester?: OfficeUserBrief | null;
+  department?: { id: string; name: string; code: string } | null;
+  steps?: AdminRequestStepItem[];
+  history?: AdminRequestHistoryItem[];
+  canActCurrentStep?: boolean;
+  canResubmit?: boolean;
+  canCancel?: boolean;
+}
+
+export interface CorrespondenceReferralItem {
+  id: string;
+  correspondenceId: string;
+  fromUserId: string;
+  toUserId: string;
+  instruction: string;
+  dueAt?: string | null;
+  status: 'OPEN' | 'SEEN' | 'DONE' | string;
+  seenAt?: string | null;
+  doneAt?: string | null;
+  responseNote?: string | null;
+  createdAt: string;
+  fromUser?: OfficeUserBrief | null;
+  toUser?: OfficeUserBrief | null;
+  correspondence?: {
+    id: string;
+    registryNumber: string;
+    direction: string;
+    subject: string;
+    priority: string;
+    confidentiality: string;
+    status: string;
+    createdAt: string;
+  };
+}
+
+export interface CorrespondenceItem {
+  id: string;
+  registryNumber: string;
+  direction: 'INTERNAL' | 'INCOMING' | 'OUTGOING' | string;
+  subject: string;
+  body: string;
+  confidentiality: 'NORMAL' | 'RESTRICTED' | 'CONFIDENTIAL' | string;
+  priority: 'NORMAL' | 'HIGH' | 'URGENT' | string;
+  status: 'REGISTERED' | 'IN_PROGRESS' | 'ANSWERED' | 'ARCHIVED' | string;
+  senderName?: string | null;
+  recipientName?: string | null;
+  archiveCode?: string | null;
+  archivedAt?: string | null;
+  parentId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: OfficeUserBrief | null;
+  senderUser?: OfficeUserBrief | null;
+  archivedBy?: OfficeUserBrief | null;
+  department?: { id: string; name: string; code: string } | null;
+  parent?: { id: string; registryNumber: string; subject: string } | null;
+  replies?: Array<{
+    id: string;
+    registryNumber: string;
+    subject: string;
+    direction: string;
+    status: string;
+    createdAt: string;
+    createdBy?: OfficeUserBrief | null;
+  }>;
+  referrals?: CorrespondenceReferralItem[];
+  canArchive?: boolean;
+  _count?: { replies: number; referrals: number };
+}
+
+export interface OfficeKartablResponse {
+  pendingApprovals: Array<{
+    stepId: string;
+    stepOrder: number;
+    stepTitle: string;
+    dueAt?: string | null;
+    request: {
+      id: string;
+      requestNumber: string;
+      title: string;
+      category: string;
+      priority: string;
+      confidentiality: string;
+      status: string;
+      version: number;
+      requester?: OfficeUserBrief | null;
+      department?: { id: string; name: string; code: string } | null;
+      sourceType?: string | null;
+      sourceId?: string | null;
+      createdAt: string;
+    };
+  }>;
+  openReferrals: CorrespondenceReferralItem[];
+  myActiveRequests: AdminRequestItem[];
+  counts: {
+    pendingApprovals: number;
+    openReferrals: number;
+    myReturned: number;
+    myActiveRequests: number;
+    totalActionRequired: number;
+  };
+  capabilities: {
+    canManageOffice: boolean;
+    canRegisterCorrespondence: boolean;
+  };
+}
+
+export function getOfficeKartabl(): Promise<OfficeKartablResponse> {
+  return apiFetch('/office/kartabl');
+}
+
+export function listWorkflowTemplates(
+  includeInactive = false,
+): Promise<{ items: WorkflowTemplateItem[]; canManage: boolean }> {
+  return apiFetch(`/office/templates${includeInactive ? '?includeInactive=true' : ''}`);
+}
+
+export function createWorkflowTemplate(body: {
+  code: string;
+  name: string;
+  description?: string;
+  category?: string;
+  confidentiality?: string;
+  fieldSchema?: WorkflowFieldSchemaItem[];
+  steps: Array<{
+    stepOrder: number;
+    title: string;
+    approverKind: 'SUPERVISOR' | 'DEPARTMENT_MANAGER' | 'ROLE' | 'PERMISSION' | 'USER';
+    approverRole?: string;
+    approverPermission?: string;
+    approverUserId?: string;
+    slaHours?: number;
+    allowDelegate?: boolean;
+  }>;
+}): Promise<WorkflowTemplateItem> {
+  return apiFetch('/office/templates', { method: 'POST', body });
+}
+
+export function listAdminRequests(params?: {
+  scope?: 'all' | 'mine' | 'approvals';
+  status?: string;
+  category?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ items: AdminRequestItem[]; total: number; limit: number; offset: number }> {
+  const qs = new URLSearchParams();
+  if (params?.scope) qs.set('scope', params.scope);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.category) qs.set('category', params.category);
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit != null) qs.set('limit', String(params.limit));
+  if (params?.offset != null) qs.set('offset', String(params.offset));
+  const q = qs.toString();
+  return apiFetch(`/office/requests${q ? `?${q}` : ''}`);
+}
+
+export function createAdminRequest(body: {
+  templateId?: string;
+  category?: string;
+  title: string;
+  description?: string;
+  formData?: Record<string, unknown>;
+  confidentiality?: string;
+  priority?: string;
+  departmentId?: string;
+  sourceType?: string;
+  sourceId?: string;
+  idempotencyKey?: string;
+}): Promise<AdminRequestItem & { deduplicated?: boolean }> {
+  return apiFetch('/office/requests', { method: 'POST', body });
+}
+
+export function getAdminRequestDetail(id: string): Promise<AdminRequestItem> {
+  return apiFetch(`/office/requests/${encodeURIComponent(id)}`);
+}
+
+export function decideAdminRequest(
+  id: string,
+  body: { action: 'APPROVE' | 'REJECT' | 'RETURN'; comment?: string; expectedVersion?: number },
+): Promise<{ id: string; status: string; version: number; currentStepOrder: number }> {
+  return apiFetch(`/office/requests/${encodeURIComponent(id)}/decide`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function resubmitAdminRequest(
+  id: string,
+  body: { title?: string; description?: string; formData?: Record<string, unknown>; comment?: string },
+): Promise<AdminRequestItem> {
+  return apiFetch(`/office/requests/${encodeURIComponent(id)}/resubmit`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function delegateAdminRequestStep(
+  id: string,
+  body: { toUserId: string; reason?: string },
+): Promise<{ delegated: boolean; stepOrder: number; delegatedToUserId: string }> {
+  return apiFetch(`/office/requests/${encodeURIComponent(id)}/delegate`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function cancelAdminRequest(
+  id: string,
+  reason?: string,
+): Promise<AdminRequestItem> {
+  return apiFetch(`/office/requests/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: reason ? { reason } : {},
+  });
+}
+
+export function listCorrespondences(params?: {
+  direction?: string;
+  status?: string;
+  confidentiality?: string;
+  includeArchived?: boolean;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ items: CorrespondenceItem[]; total: number; canRegister: boolean; limit: number; offset: number }> {
+  const qs = new URLSearchParams();
+  if (params?.direction) qs.set('direction', params.direction);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.confidentiality) qs.set('confidentiality', params.confidentiality);
+  if (params?.includeArchived) qs.set('includeArchived', 'true');
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit != null) qs.set('limit', String(params.limit));
+  if (params?.offset != null) qs.set('offset', String(params.offset));
+  const q = qs.toString();
+  return apiFetch(`/office/correspondence${q ? `?${q}` : ''}`);
+}
+
+export function createCorrespondence(body: {
+  direction?: 'INTERNAL' | 'INCOMING' | 'OUTGOING';
+  subject: string;
+  body: string;
+  confidentiality?: string;
+  priority?: string;
+  senderName?: string;
+  recipientName?: string;
+  departmentId?: string;
+  parentId?: string;
+  linkedRequestId?: string;
+  initialReferToUserIds?: string[];
+  initialInstruction?: string;
+}): Promise<CorrespondenceItem> {
+  return apiFetch('/office/correspondence', { method: 'POST', body });
+}
+
+export function getCorrespondenceDetail(id: string): Promise<CorrespondenceItem> {
+  return apiFetch(`/office/correspondence/${encodeURIComponent(id)}`);
+}
+
+export function referCorrespondence(
+  id: string,
+  body: { toUserIds: string[]; instruction: string; dueAt?: string },
+): Promise<{ count: number; items: CorrespondenceReferralItem[] }> {
+  return apiFetch(`/office/correspondence/${encodeURIComponent(id)}/refer`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function respondToCorrespondenceReferral(
+  referralId: string,
+  body: { status: 'SEEN' | 'DONE'; responseNote?: string },
+): Promise<CorrespondenceReferralItem> {
+  return apiFetch(`/office/correspondence/referrals/${encodeURIComponent(referralId)}`, {
+    method: 'PATCH',
+    body,
+  });
+}
+
+export function archiveCorrespondence(
+  id: string,
+  body?: { archiveCode?: string; reason?: string },
+): Promise<CorrespondenceItem> {
+  return apiFetch(`/office/correspondence/${encodeURIComponent(id)}/archive`, {
+    method: 'POST',
+    body: body ?? {},
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// فازهای ۶ تا ۹: خلاصهٔ پروندهٔ پرسنل، خرابی و حافظه ایستگاه، KPI کیفیت، نمای مدیر و تقویم یکپارچه
+// ══════════════════════════════════════════════════════════════════════════
+
+export function getEmployeeSummary(
+  employeeId: string,
+  params?: { from?: string; to?: string; year?: number },
+): Promise<any> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  if (params?.year != null) qs.set('year', String(params.year));
+  const q = qs.toString();
+  return apiFetch(`/hr/employees/${encodeURIComponent(employeeId)}/summary${q ? `?${q}` : ''}`);
+}
+
+export function createEmployeeProfileRecord(
+  employeeId: string,
+  body: {
+    kind: string;
+    title: string;
+    description?: string;
+    stationCode?: string;
+    level?: string;
+    eventDate?: string;
+    expiresAt?: string;
+    isConfidential?: boolean;
+  },
+): Promise<any> {
+  return apiFetch(`/hr/employees/${encodeURIComponent(employeeId)}/records`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function submitLeaveWithWorkflow(body: {
+  employeeId?: string;
+  leaveType: string;
+  startDate: string;
+  endDate: string;
+  hours?: number;
+  startTime?: string;
+  endTime?: string;
+  reason?: string;
+  medicalCertUrl?: string;
+  idempotencyKey?: string;
+}): Promise<any> {
+  return apiFetch('/hr/leaves/workflow', { method: 'POST', body });
+}
+
+export function decideLeaveWorkflow(
+  leaveId: string,
+  body: { action: 'APPROVE' | 'REJECT' | 'RETURN'; comment?: string; expectedVersion?: number },
+): Promise<any> {
+  return apiFetch(`/hr/leaves/${encodeURIComponent(leaveId)}/decide`, { method: 'POST', body });
+}
+
+export function submitAdvanceWithWorkflow(body: {
+  employeeId?: string;
+  amount: number;
+  periodYear: number;
+  periodMonth: number;
+  reason?: string;
+  paymentMethod?: string;
+  idempotencyKey?: string;
+}): Promise<any> {
+  return apiFetch('/hr/advances/workflow', { method: 'POST', body });
+}
+
+export function decideAdvanceWorkflow(
+  advanceId: string,
+  body: { action: 'APPROVE' | 'REJECT' | 'RETURN'; comment?: string; expectedVersion?: number },
+): Promise<any> {
+  return apiFetch(`/hr/advances/${encodeURIComponent(advanceId)}/decide`, { method: 'POST', body });
+}
+
+export function markAdvancePaid(
+  advanceId: string,
+  body: { paidDate?: string; trackingCode?: string; paymentMethod?: string; managerNotes?: string },
+): Promise<any> {
+  return apiFetch(`/hr/advances/${encodeURIComponent(advanceId)}/pay`, { method: 'POST', body });
+}
+
+export function getWorkshopQualityKpis(params?: {
+  from?: string;
+  to?: string;
+  stationCode?: string;
+  userId?: string;
+}): Promise<any> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  if (params?.stationCode) qs.set('stationCode', params.stationCode);
+  if (params?.userId) qs.set('userId', params.userId);
+  const q = qs.toString();
+  return apiFetch(`/wood-industry/quality-kpis${q ? `?${q}` : ''}`);
+}
+
+export function getManagerOverview(params?: { from?: string; to?: string }): Promise<any> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  const q = qs.toString();
+  return apiFetch(`/dashboard/manager-overview${q ? `?${q}` : ''}`);
+}
+
+export function getUnifiedCalendarFeed(params: {
+  from: string;
+  to: string;
+  includeLeaves?: boolean;
+  includeShifts?: boolean;
+  includeInstallations?: boolean;
+  includeAppointments?: boolean;
+}): Promise<{
+  items: Array<{
+    id: string;
+    kind: 'LEAVE' | 'SHIFT' | 'INSTALLATION' | 'APPOINTMENT';
+    title: string;
+    startTime: string;
+    endTime: string;
+    allDay?: boolean;
+    status?: string;
+    stationCode?: string;
+    employeeName?: string;
+    readOnly: boolean;
+  }>;
+}> {
+  const qs = new URLSearchParams({ from: params.from, to: params.to });
+  if (params.includeLeaves === false) qs.set('includeLeaves', 'false');
+  if (params.includeShifts === false) qs.set('includeShifts', 'false');
+  if (params.includeInstallations === false) qs.set('includeInstallations', 'false');
+  if (params.includeAppointments === false) qs.set('includeAppointments', 'false');
+  return apiFetch(`/dashboard/unified-calendar?${qs.toString()}`);
+}
+
+export function getUnifiedOperationalReport(params?: {
+  from?: string;
+  to?: string;
+}): Promise<any> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  const q = qs.toString();
+  return apiFetch(`/dashboard/unified-operational-report${q ? `?${q}` : ''}`);
+}
+
+export interface ChatAttachmentUploadResult {
+  id: string;
+  type: 'image' | 'file' | 'audio';
+  url: string;
+  name: string;
+  size: string;
+  mimeType: string;
+}
+
+/** آپلود فایل/تصویر/صوت پیوست پیام‌رسان — POST /notifications/messages/attachments */
+export function uploadChatAttachment(file: File): Promise<ChatAttachmentUploadResult> {
+  const fd = new FormData();
+  fd.append('file', file);
+  return apiFetch<ChatAttachmentUploadResult>('/notifications/messages/attachments', {
+    method: 'POST',
+    body: fd,
+  });
+}
+
+function resolveChatAttachmentFetchUrl(urlOrPath: string): string {
+  if (/^https?:\/\//i.test(urlOrPath)) return urlOrPath;
+  if (urlOrPath.startsWith('/')) return `${apiUrl()}${urlOrPath}`;
+  return `${apiUrl()}/notifications/messages/attachments/${encodeURIComponent(urlOrPath)}`;
+}
+
+export function isProtectedChatAttachmentUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return /\/notifications\/messages\/attachments\/[0-9a-f-]{36}$/i.test(url);
+}
+
+const chatAttachmentBlobCache = new Map<string, string>();
+
+async function fetchChatAttachmentBlob(urlOrPath: string): Promise<Blob> {
+  const token = useAuthStore.getState().token;
+  const res = await fetch(resolveChatAttachmentFetchUrl(urlOrPath), {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    const parsed = (await parseJson(res)) as ApiErrorBody | null;
+    throw new ApiException(
+      res.status,
+      parsed ?? {
+        error: `HTTP_${res.status}`,
+        message: defaultStatusMessage(res.status),
+      },
+    );
+  }
+  return res.blob();
+}
+
+/** دریافت احرازشدهٔ پیوست پیام‌رسان و ساخت Blob URL (با کش در نشست جاری). */
+export async function getChatAttachmentBlobUrl(urlOrPath: string): Promise<string> {
+  const cached = chatAttachmentBlobCache.get(urlOrPath);
+  if (cached) return cached;
+  const blob = await fetchChatAttachmentBlob(urlOrPath);
+  const objectUrl = URL.createObjectURL(blob);
+  chatAttachmentBlobCache.set(urlOrPath, objectUrl);
+  return objectUrl;
+}
+
+/** دانلود احرازشدهٔ پیوست پیام‌رسان بدون نیاز به توکن در URL. */
+export async function downloadChatAttachment(
+  urlOrPath: string,
+  fileName = 'attachment',
+): Promise<void> {
+  const blob = await fetchChatAttachmentBlob(urlOrPath);
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+}
+
+export interface ChatGroupMemberInfo {
+  id: string;
+  fullName: string;
+  username: string;
+  role: string;
+  avatarAssetId?: string | null;
+}
+
+export interface ChatGroupRow {
+  id: string;
+  channelId: string;
+  name: string;
+  description: string | null;
+  icon: string;
+  createdById: string;
+  createdBy: { id: string; fullName: string } | null;
+  productionOrderId?: string | null;
+  productionOrderCode?: string | null;
+  productionOrderStatus?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  isCreator: boolean;
+  canManage?: boolean;
+  memberCount: number;
+  members: ChatGroupMemberInfo[];
+}
+
+export interface ProjectGroupInfoResponse {
+  group: {
+    id: string;
+    channelId: string;
+    name: string;
+    memberCount: number;
+    members: Array<{
+      id: string;
+      fullName: string;
+      username: string;
+      role: string;
+      jobTitle?: string | null;
+      avatarAssetId?: string | null;
+    }>;
+  };
+  order: {
+    id: string;
+    code: string;
+    projectTitle?: string | null;
+    productName?: string | null;
+    targetQuantity: number;
+    status: string;
+    currentStage?: string | null;
+    progressPercent: number;
+    priority: number;
+    startDate?: string | null;
+    dueDate?: string | null;
+    estimatedCompletionDate?: string | null;
+    isDelayed: boolean;
+    isPaused: boolean;
+    pauseReason?: string | null;
+    customerType?: string | null;
+    customerName?: string | null;
+    customerPhone?: string | null;
+    endClientName?: string | null;
+    deliveryDestination?: string | null;
+    deliveryAddress?: string | null;
+    hardwareScope?: string | null;
+    requiredServices: string[];
+    assignedInstaller?: string | null;
+    installerPhone?: string | null;
+    notes?: string | null;
+    trackingToken?: string | null;
+  };
+  route: Array<{
+    stationCode: string;
+    stationName: string;
+    isCurrent: boolean;
+    isCompleted: boolean;
+    assignedUserName?: string | null;
+  }>;
+  cuttingList: {
+    totalRows: number;
+    totalPieces: number;
+    cncCount: number;
+    edgeBandedCount: number;
+    materialsSummary: string[];
+    items: Array<{
+      id: string;
+      partName: string;
+      materialType: string;
+      dimensions: string;
+      thicknessMm: number;
+      quantity: number;
+      edgeBanding?: string | null;
+      requiresCnc: boolean;
+      currentStationCode?: string | null;
+      status: string;
+    }>;
+  };
+  profiles: Array<{
+    id: string;
+    itemType: string;
+    title: string;
+    dimensions?: string | null;
+    quantity: number;
+    unit?: string | null;
+    status?: string | null;
+    notes?: string | null;
+  }>;
+  bomMaterials: Array<{
+    materialId: string;
+    materialName: string;
+    sku?: string | null;
+    unit: string;
+    plannedQuantity: number;
+  }>;
+  collaborators: Array<{
+    id: string;
+    stationCode: string;
+    userId: string;
+    operatorName: string;
+    role: string;
+    status: string;
+  }>;
+  recentUpdates: Array<{
+    id: string;
+    stationCode: string;
+    title: string;
+    notes?: string | null;
+    photosCount: number;
+    operatorName?: string | null;
+    createdAt: string;
+  }>;
+}
+
+export function listChatGroups(): Promise<ChatGroupRow[]> {
+  return apiFetch<ChatGroupRow[]>('/notifications/groups');
+}
+
+export function getProjectGroupInfo(groupId: string): Promise<ProjectGroupInfoResponse> {
+  return apiFetch<ProjectGroupInfoResponse>(
+    `/notifications/groups/${encodeURIComponent(groupId)}/project-info`,
+  );
+}
+
+export function getChatGroupByOrder(
+  orderId: string,
+): Promise<{ id: string; channelId: string; name: string; memberCount: number } | null> {
+  return apiFetch<{ id: string; channelId: string; name: string; memberCount: number } | null>(
+    `/notifications/groups/by-order/${encodeURIComponent(orderId)}`,
+  );
+}
+
+export function openOrderProjectChatGroup(
+  orderId: string,
+): Promise<{ id: string; channelId: string; name: string; memberCount: number; created: boolean }> {
+  return apiFetch<{ id: string; channelId: string; name: string; memberCount: number; created: boolean }>(
+    `/notifications/groups/by-order/${encodeURIComponent(orderId)}/open`,
+    { method: 'POST' },
+  );
+}
+
+export function ensureOrderProjectGroup(
+  orderId: string,
+): Promise<{ id: string; channelId: string; name: string; memberCount: number; created: boolean }> {
+  return apiFetch<{ id: string; channelId: string; name: string; memberCount: number; created: boolean }>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/project-group`,
+    { method: 'POST' },
+  );
+}
+
+export function createChatGroup(dto: {
+  name: string;
+  description?: string;
+  icon?: string;
+  memberIds?: string[];
+}): Promise<ChatGroupRow> {
+  return apiFetch<ChatGroupRow>('/notifications/groups', {
+    method: 'POST',
+    body: dto,
+  });
+}
+
+export function updateChatGroup(
+  id: string,
+  dto: {
+    name?: string;
+    description?: string;
+    icon?: string;
+    memberIds?: string[];
+  },
+): Promise<ChatGroupRow> {
+  return apiFetch<ChatGroupRow>(`/notifications/groups/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: dto,
+  });
+}
+
+export function deleteChatGroup(id: string): Promise<{ success: boolean }> {
+  return apiFetch<{ success: boolean }>(`/notifications/groups/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function leaveChatGroup(id: string): Promise<{ success: boolean }> {
+  return apiFetch<{ success: boolean }>(`/notifications/groups/${encodeURIComponent(id)}/leave`, {
+    method: 'POST',
+  });
 }
 
 // ───────────────────────── صنایع چوب: رهگیری و سفارشات مشتری ─────────────────────────
@@ -5697,17 +7825,36 @@ export function getWoodOrders(params?: {
   customerName?: string;
   customerId?: string;
   referrerId?: string;
+  intakeStage?: T.OrderIntakeStage;
 }): Promise<T.WoodProductionOrderSummary[]> {
   const qs = new URLSearchParams();
   if (params?.customerId) qs.set("customerId", params.customerId);
   if (params?.referrerId) qs.set("referrerId", params.referrerId);
   if (params?.customerName) qs.set("customerName", params.customerName);
+  if (params?.intakeStage) qs.set("intakeStage", params.intakeStage);
   const qStr = qs.toString() ? `?${qs.toString()}` : "";
   return apiFetch<T.WoodProductionOrderSummary[]>(`/wood-industry/orders${qStr}`);
 }
 
 export function getWoodOrder(id: string): Promise<any> {
   return apiFetch(`/wood-industry/orders/${encodeURIComponent(id)}`);
+}
+
+export function getOrderCncReview(id: string): Promise<T.OrderCncReviewResponse> {
+  return apiFetch<T.OrderCncReviewResponse>(`/wood-industry/orders/${encodeURIComponent(id)}/cnc-review`);
+}
+
+export function approveOrderCncOps(
+  id: string,
+  body: T.ApproveOrderCncOpsDto,
+): Promise<T.ApproveOrderCncOpsResponse> {
+  return apiFetch<T.ApproveOrderCncOpsResponse>(
+    `/wood-industry/orders/${encodeURIComponent(id)}/cnc-approval`,
+    {
+      method: 'POST',
+      body,
+    },
+  );
 }
 
 export function generateTrackingToken(orderId: string): Promise<{ trackingToken: string; url: string }> {
@@ -5944,11 +8091,7 @@ export function getPayrollSetting(year: number): Promise<T.PayrollSetting> {
 
 export function updatePayrollSetting(
   year: number,
-  body: {
-    minimumDailyWage: number;
-    taxExemptionMonthly: number;
-    taxBrackets: Array<{ upTo: number | null; rate: number }>;
-  },
+  body: T.UpdatePayrollSettingPayload,
 ): Promise<T.PayrollSetting> {
   return apiFetch<T.PayrollSetting>(
     `/hr/payroll-settings/${encodeURIComponent(year)}`,
@@ -6087,7 +8230,7 @@ export function getCustomerClubProfile(customerId: string): Promise<T.CustomerCl
 
 export function adjustCustomerPoints(
   customerId: string,
-  body: { pointsDelta: number; reason: string },
+  body: { points: number; notes: string },
 ): Promise<{ success: boolean; newPoints: number; tier: T.CustomerLoyaltyTierRow | null; transaction: T.CustomerWalletTransactionRow }> {
   return apiFetch<{ success: boolean; newPoints: number; tier: T.CustomerLoyaltyTierRow | null; transaction: T.CustomerWalletTransactionRow }>(
     `/customer-club/customers/${encodeURIComponent(customerId)}/adjust-points`,
@@ -6236,6 +8379,27 @@ export function addLeadActivity(
     method: 'POST',
     body: { activityType: body.type, title: body.description.slice(0, 120), description: body.description },
   });
+}
+
+export function voiceParseCrmIntake(
+  audioBlobOrText: Blob | string,
+): Promise<T.VoiceCrmIntakeResult> {
+  if (typeof audioBlobOrText === 'string') {
+    return apiFetch<T.VoiceCrmIntakeResult>('/crm/voice-intake', {
+      method: 'POST',
+      body: { transcript: audioBlobOrText },
+    });
+  }
+  const fd = new FormData();
+  fd.append('file', audioBlobOrText, 'voice-intake.webm');
+  return apiFetch<T.VoiceCrmIntakeResult>('/crm/voice-intake', {
+    method: 'POST',
+    body: fd,
+  });
+}
+
+export function getCrmAnalytics(): Promise<T.CrmAnalyticsResult> {
+  return apiFetch<T.CrmAnalyticsResult>('/crm/analytics');
 }
 
 export function getCrmTickets(filters?: {
@@ -6531,6 +8695,7 @@ export function consumeVeneerStock(body: {
   netPiecesAreaSqM?: number;
   layoutSnapshot?: unknown;
   notes?: string;
+  autoPrintLabel?: boolean;
 }): Promise<T.VeneerConsumptionLogRow> {
   return apiFetch<T.VeneerConsumptionLogRow>("/wood-industry/veneer/consume", { method: "POST", body });
 }
@@ -6546,4 +8711,289 @@ export function listVeneerConsumptions(params?: { productionOrderId?: string; ve
 
 export function createHardwarePickTask(orderId: string): Promise<any> {
   return apiFetch(`/wood-industry/orders/${encodeURIComponent(orderId)}/hardware-pick-task`, { method: "POST" });
+}
+
+
+// ───────────────────────── مرکز کنترل یکپارچه کارگاه و پرسنل ─────────────────────────
+export function getWorkshopControlCenter(): Promise<{
+  summary: {
+    escalatedQcCount: number;
+    returnedToPrevQcCount: number;
+    scrapRemakeOrderedCount?: number;
+    totalActiveQcCount: number;
+    pendingLeavesCount: number;
+    pendingAdvancesCount: number;
+    totalActionableCount: number;
+  };
+  qcItems: Array<{
+    handoverLogId: string;
+    orderId: string;
+    orderCode: string;
+    projectTitle?: string | null;
+    customerName?: string | null;
+    partId: string;
+    partName: string;
+    partBarcode: string;
+    pieceBarcode: string;
+    pieceIndex: number;
+    lengthMm: number;
+    widthMm: number;
+    thicknessMm: number;
+    materialType?: string | null;
+    currentStationCode: string;
+    fromStationCode: string;
+    toStationCode: string;
+    previousStationCode: string;
+    canReturnToPrevious?: boolean;
+    nextStationCode: string;
+    status: string;
+    disposition: string;
+    qcState?: "ESCALATED_TO_MANAGER" | "RETURNED_TO_PREVIOUS_STAGE" | "SCRAP_REMAKE_ORDERED";
+    isEscalatedToManager: boolean;
+    defectReason: string;
+    defectNotes?: string | null;
+    photoUrl?: string | null;
+    operatorName: string;
+    createdAt: string;
+  }>;
+  pendingLeaves: T.EmployeeLeaveRow[];
+  pendingAdvances: T.SalaryAdvanceRow[];
+}> {
+  return apiFetch("/wood-industry/control-center");
+}
+
+export function resolveControlCenterQc(
+  logId: string,
+  body: {
+    decision: "RETURN_TO_PREVIOUS" | "APPROVE_TO_NEXT" | "SCRAP_REMAKE";
+    targetStationCode?: string;
+    managerNotes?: string;
+  },
+): Promise<any> {
+  return apiFetch(`/wood-industry/control-center/qc/${encodeURIComponent(logId)}/resolve`, {
+    method: "POST",
+    body,
+  });
+}
+
+// ───────────────────────── پیش‌نویس‌های ویزارد ثبت سفارش ─────────────────────────
+export function getWoodOrderDrafts(params?: {
+  mineOnly?: boolean;
+  scopeKey?: string;
+}): Promise<T.WoodOrderDraftSummary[]> {
+  const sp = new URLSearchParams();
+  if (params?.mineOnly) sp.set("mineOnly", "true");
+  if (params?.scopeKey) sp.set("scopeKey", params.scopeKey);
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  return apiFetch<T.WoodOrderDraftSummary[]>(`/wood-industry/order-drafts${qs}`);
+}
+
+export function getWoodOrderDraftById(id: string): Promise<T.WoodOrderDraftDetail> {
+  return apiFetch<T.WoodOrderDraftDetail>(`/wood-industry/order-drafts/${encodeURIComponent(id)}`);
+}
+
+export function createWoodOrderDraft(
+  body: T.SaveWoodOrderDraftInput,
+): Promise<T.WoodOrderDraftSummary> {
+  return apiFetch<T.WoodOrderDraftSummary>("/wood-industry/order-drafts", {
+    method: "POST",
+    body,
+  });
+}
+
+export function updateWoodOrderDraft(
+  id: string,
+  body: T.SaveWoodOrderDraftInput,
+): Promise<T.WoodOrderDraftSummary> {
+  return apiFetch<T.WoodOrderDraftSummary>(`/wood-industry/order-drafts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body,
+  });
+}
+
+export function upsertWoodOrderAutoSaveDraft(
+  body: T.SaveWoodOrderDraftInput,
+): Promise<T.WoodOrderDraftSummary> {
+  return apiFetch<T.WoodOrderDraftSummary>("/wood-industry/order-drafts/autosave", {
+    method: "PUT",
+    body,
+  });
+}
+
+export function deleteWoodOrderDraft(id: string): Promise<{ deleted: boolean; id: string }> {
+  return apiFetch<{ deleted: boolean; id: string }>(
+    `/wood-industry/order-drafts/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function clearWoodOrderAutoSaveDraft(
+  scopeKey = "new",
+): Promise<{ deletedCount: number }> {
+  return apiFetch<{ deletedCount: number }>(
+    `/wood-industry/order-drafts/autosave?${reportQs({ scopeKey })}`,
+    { method: "DELETE" },
+  );
+}
+
+export function updateWoodOrderDraftMeta(
+  id: string,
+  body: { title?: string; handoverNote?: string },
+): Promise<T.WoodOrderDraftSummary> {
+  return apiFetch<T.WoodOrderDraftSummary>(
+    `/wood-industry/order-drafts/${encodeURIComponent(id)}/meta`,
+    { method: "PATCH", body },
+  );
+}
+
+export function duplicateWoodOrderDraft(
+  id: string,
+  body?: { title?: string },
+): Promise<T.WoodOrderDraftSummary> {
+  return apiFetch<T.WoodOrderDraftSummary>(
+    `/wood-industry/order-drafts/${encodeURIComponent(id)}/duplicate`,
+    { method: "POST", body: body ?? {} },
+  );
+}
+
+export function restoreWoodOrderDraft(id: string): Promise<T.WoodOrderDraftSummary> {
+  return apiFetch<T.WoodOrderDraftSummary>(
+    `/wood-industry/order-drafts/${encodeURIComponent(id)}/restore`,
+    { method: "POST", body: {} },
+  );
+}
+
+export function bulkDeleteWoodOrderDrafts(
+  ids: string[],
+): Promise<{ deletedIds: string[]; deletedCount: number }> {
+  return apiFetch<{ deletedIds: string[]; deletedCount: number }>(
+    "/wood-industry/order-drafts/bulk-delete",
+    { method: "POST", body: { ids } },
+  );
+}
+
+export function bulkRestoreWoodOrderDrafts(
+  ids: string[],
+): Promise<{ restoredCount: number }> {
+  return apiFetch<{ restoredCount: number }>(
+    "/wood-industry/order-drafts/bulk-restore",
+    { method: "POST", body: { ids } },
+  );
+}
+
+export function lockWoodOrderDraft(id: string): Promise<{
+  draft: T.WoodOrderDraftSummary;
+  conflictEditor: T.WoodOrderDraftAuthor | null;
+}> {
+  return apiFetch<{
+    draft: T.WoodOrderDraftSummary;
+    conflictEditor: T.WoodOrderDraftAuthor | null;
+  }>(`/wood-industry/order-drafts/${encodeURIComponent(id)}/lock`, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function unlockWoodOrderDraft(id: string): Promise<{ released: boolean }> {
+  return apiFetch<{ released: boolean }>(
+    `/wood-industry/order-drafts/${encodeURIComponent(id)}/lock`,
+    { method: "DELETE" },
+  );
+}
+
+// ───────────────────────── استودیو درب و نما (Stage 2 Compile / Revisions) ─────────────────────────
+export interface CompileStudioDraftRequest {
+  studioDraft: Record<string, unknown>;
+  idempotencyKey?: string;
+  expectedRevision?: number;
+  acknowledgeDfmWarnings?: boolean;
+  warningAcknowledgmentNote?: string;
+  reason?: string;
+}
+
+export interface OrderRevisionSummaryRow {
+  id: string;
+  revisionNumber: number;
+  status?: string;
+  reason?: string | null;
+  actorId?: string | null;
+  createdAt?: string;
+}
+
+export interface OrderRevisionsResponse {
+  orderId: string;
+  orderCode?: string;
+  currentRevisionNumber: number;
+  activeRevisionId?: string | null;
+  revisions: OrderRevisionSummaryRow[];
+}
+
+export function compileStudioDraft(
+  orderId: string,
+  body: CompileStudioDraftRequest,
+): Promise<any> {
+  // Whitelist strictly the 6 fields accepted by CompileStudioDraftDto (never send payloadHash)
+  const sanitizedBody: Record<string, unknown> = {
+    studioDraft: body.studioDraft,
+  };
+  if (typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()) {
+    sanitizedBody.idempotencyKey = body.idempotencyKey;
+  }
+  if (typeof body.expectedRevision === "number") {
+    sanitizedBody.expectedRevision = body.expectedRevision;
+  }
+  if (typeof body.acknowledgeDfmWarnings === "boolean") {
+    sanitizedBody.acknowledgeDfmWarnings = body.acknowledgeDfmWarnings;
+  }
+  if (
+    typeof body.warningAcknowledgmentNote === "string" &&
+    body.warningAcknowledgmentNote.trim()
+  ) {
+    sanitizedBody.warningAcknowledgmentNote = body.warningAcknowledgmentNote;
+  }
+  if (typeof body.reason === "string" && body.reason.trim()) {
+    sanitizedBody.reason = body.reason;
+  }
+
+  return apiFetch<any>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/compile-studio-draft`,
+    {
+      method: "POST",
+      body: sanitizedBody,
+    },
+  );
+}
+
+export function listOrderRevisions(
+  orderId: string,
+): Promise<OrderRevisionsResponse> {
+  return apiFetch<OrderRevisionsResponse>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/revisions`,
+  );
+}
+
+export function deleteStudioRow(
+  orderId: string,
+  studioRowId: string,
+  opts?: {
+    expectedRevision?: number;
+    idempotencyKey?: string;
+    reason?: string;
+  },
+): Promise<any> {
+  const qs = new URLSearchParams();
+  if (typeof opts?.expectedRevision === "number") {
+    qs.set("expectedRevision", String(opts.expectedRevision));
+  }
+  if (opts?.idempotencyKey?.trim()) {
+    qs.set("idempotencyKey", opts.idempotencyKey.trim());
+  }
+  if (opts?.reason?.trim()) {
+    qs.set("reason", opts.reason.trim());
+  }
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch<any>(
+    `/wood-industry/orders/${encodeURIComponent(orderId)}/studio-rows/${encodeURIComponent(studioRowId)}${query}`,
+    { method: "DELETE" },
+  );
 }

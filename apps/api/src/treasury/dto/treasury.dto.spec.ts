@@ -8,6 +8,7 @@ import {
   EndorseChequeDto,
   RegisterChequeDto,
   TransferFundsDto,
+  UpdateSayadStatusDto,
   UpdateTreasuryAccountDto,
 } from './treasury.dto';
 
@@ -219,6 +220,57 @@ describe('Treasury DTO validation (global ValidationPipe)', () => {
         amount: 1000,
         description: '',
       });
+    });
+
+    it('مبالغ اعشاری در DTOهای خزانه رد می‌شوند (#60)', async () => {
+      await expectRejected(CreateTreasuryAccountDto, {
+        name: 'حساب',
+        type: 'BANK',
+        balance: 100.5,
+      });
+      await expectRejected(RegisterChequeDto, {
+        number: '1',
+        amount: 1000.25,
+        bankName: 'ملت',
+        dueDate: '2026-12-20',
+      });
+      await expectRejected(TransferFundsDto, {
+        sourceAccountId: ACCOUNT_A,
+        targetAccountId: ACCOUNT_B,
+        amount: 500.75,
+        description: 'انتقال اعشاری',
+      });
+    });
+
+    it('UpdateSayadStatusDto وضعیت و شناسه ۱۶ رقمی صیادی را اعتبارسنجی می‌کند', async () => {
+      const ok = await validate(UpdateSayadStatusDto, {
+        sayadStatus: 'CONFIRMED',
+        sayadId: '1234567890123456',
+      });
+      expect(ok.sayadStatus).toBe('CONFIRMED');
+      expect(ok.sayadId).toBe('1234567890123456');
+
+      await expectRejected(UpdateSayadStatusDto, {
+        sayadStatus: 'INVALID_STATUS',
+      });
+      await expectRejected(UpdateSayadStatusDto, {
+        sayadStatus: 'REGISTERED',
+        sayadId: '12345',
+      });
+      // 15-digit, 17-digit, and non-numeric Sayad IDs must all fail /^\d{16}$/
+      for (const badSayad of ['123456789012345', '12345678901234567', '123456789012345a']) {
+        await expectRejected(RegisterChequeDto, {
+          number: '1',
+          sayadId: badSayad,
+          amount: 1000,
+          bankName: 'ملت',
+          dueDate: '2026-12-20',
+        });
+        await expectRejected(UpdateSayadStatusDto, {
+          sayadStatus: 'REGISTERED',
+          sayadId: badSayad,
+        });
+      }
     });
   });
 });

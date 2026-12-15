@@ -497,12 +497,12 @@ export function WmsStockTable({ onOpenKardex, onOpenReceipt, canManage = true }:
               <EmptyState
                 title="هنوز موجودی ثبت نشده است"
                 description={canManage && onOpenReceipt
-                  ? "برای کالای رسیده بدون فاکتور، ورود کالا ثبت کنید. تأیید فاکتور خرید خودش موجودی را افزایش می‌دهد."
+                  ? "برای ثبت مستقیم موجودی کالاها، از بخش «ورودی انبار / ثبت موجودی انبار» استفاده کنید. تأیید فاکتور خرید نیز به‌صورت خودکار موجودی را افزایش می‌دهد."
                   : "برای ثبت ورود کالا با مسئول انبار هماهنگ کنید."}
                 icon={Boxes}
                 action={canManage && onOpenReceipt ? (
                   <Button type="button" onClick={onOpenReceipt}>
-                    ثبت ورود کالا
+                    ورودی انبار / ثبت موجودی انبار
                   </Button>
                 ) : undefined}
               />
@@ -568,10 +568,22 @@ export function WmsStockTable({ onOpenKardex, onOpenReceipt, canManage = true }:
 
                           <TableCell>
                             <div className="flex flex-col">
-                              <span className="font-semibold text-foreground">
-                                {row.product?.name ?? "محصول بدون نام"}
-                              </span>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                              {onOpenKardex ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenKardex(row.productId)}
+                                  title="مشاهده کاردکس کالا"
+                                  className="group inline-flex items-center gap-1.5 text-start font-semibold text-foreground hover:text-primary hover:underline cursor-pointer"
+                                >
+                                  <span>{row.product?.name ?? "محصول بدون نام"}</span>
+                                  <History className="h-3.5 w-3.5 shrink-0 text-primary/70 opacity-75 group-hover:opacity-100" />
+                                </button>
+                              ) : (
+                                <span className="font-semibold text-foreground">
+                                  {row.product?.name ?? "محصول بدون نام"}
+                                </span>
+                              )}
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                                 {row.product?.sku && (
                                   <span className="font-mono">
                                     SKU: {row.product.sku}
@@ -584,6 +596,34 @@ export function WmsStockTable({ onOpenKardex, onOpenReceipt, canManage = true }:
                                   >
                                     {row.product.unit}
                                   </Badge>
+                                )}
+                                {(row.product as { category?: { name: string } | null } | null)?.category?.name && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="px-1.5 py-0 text-[10px]"
+                                  >
+                                    {(row.product as { category?: { name: string } | null }).category!.name}
+                                  </Badge>
+                                )}
+                                {(row.product as { dimensions?: string | null; material?: string | null; color?: string | null; thicknessMm?: number | null } | null)?.dimensions && (
+                                  <span className="text-[11px]">
+                                    ابعاد: {(row.product as { dimensions?: string }).dimensions}
+                                  </span>
+                                )}
+                                {(row.product as { thicknessMm?: number | null } | null)?.thicknessMm != null && (
+                                  <span className="text-[11px]">
+                                    ضخامت: {toFa((row.product as { thicknessMm?: number }).thicknessMm!)} میل
+                                  </span>
+                                )}
+                                {(row.product as { material?: string | null } | null)?.material && (
+                                  <span className="text-[11px]">
+                                    جنس: {(row.product as { material?: string }).material}
+                                  </span>
+                                )}
+                                {(row.product as { color?: string | null } | null)?.color && (
+                                  <span className="text-[11px]">
+                                    رنگ: {(row.product as { color?: string }).color}
+                                  </span>
                                 )}
                               </div>
                             </div>

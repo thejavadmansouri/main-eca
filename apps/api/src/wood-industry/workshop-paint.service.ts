@@ -2,10 +2,12 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import * as net from 'node:net';
 import { Prisma } from '@prisma/client';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
+import { LabelsService } from '../labels/labels.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreatePaintBatchDto } from './dto/wood-industry.dto';
 import {
@@ -81,6 +83,7 @@ export class WorkshopPaintService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly inventoryOperation: InventoryOperationService,
+    @Optional() private readonly labelsService?: LabelsService,
   ) {}
 
   normalizeDigits(raw: string): string {
@@ -473,7 +476,13 @@ export class WorkshopPaintService {
           },
         },
       });
-      if (existing) return existing;
+      if (existing) {
+        return {
+          ...existing,
+          autoLabelPrinted: false,
+          labelPrintError: null as string | null,
+        };
+      }
     }
 
     const order = await this.prisma.productionOrder.findUnique({
@@ -529,7 +538,7 @@ export class WorkshopPaintService {
       },
     ];
 
-    return this.prisma.$transaction(async (tx) => {
+    const createdBatch = await this.prisma.$transaction(async (tx) => {
       let materialCostRials = 0;
 
       for (const comp of componentSpecs) {
@@ -550,32 +559,97 @@ export class WorkshopPaintService {
           tx,
         );
 
-        let targetLot = comp.lotId
-          ? await tx.inventoryLot.findUnique({ where: { id: comp.lotId } })
-          : null;
-        if (!targetLot || targetLot.quantity <= 0) {
-          targetLot = await tx.inventoryLot.findFirst({
-            where: { productId: comp.productId, quantity: { gt: 0 } },
-            orderBy: [{ expiryDate: 'asc' }, { createdAt: 'asc' }],
+        let resolvedWarehouseId: string | null =
+          dto.warehouseId || (order as any).warehouseId || null;
+        if (!resolvedWarehouseId && (tx as any).location?.findUnique) {
+          const loc = await (tx as any).location.findUnique({
+            where: { id: comp.locationId },
+            select: { warehouseId: true },
           });
+          resolvedWarehouseId = loc?.warehouseId ?? null;
         }
 
-        let unitPrice = targetLot?.unitPrice ?? 0;
-        if (targetLot) {
+        const explicitLot = comp.lotId
+          ? await tx.inventoryLot.findUnique({ where: { id: comp.lotId } })
+          : null;
+
+        const lotWhere = {
+          productId: comp.productId,
+          quantity: { gt: 0 },
+          ...(resolvedWarehouseId ? { warehouseId: resolvedWarehouseId } : {}),
+        };
+        const candidateLots: Array<{
+          id: string;
+          quantity: number;
+          unitPrice: number | null;
+          warehouseId?: string | null;
+        }> =
+          typeof tx.inventoryLot.findMany === 'function'
+            ? await tx.inventoryLot.findMany({
+                where: lotWhere,
+                orderBy: [{ expiryDate: 'asc' }, { createdAt: 'asc' }],
+              })
+            : [];
+        if (
+          candidateLots.length === 0 &&
+          typeof tx.inventoryLot.findFirst === 'function'
+        ) {
+          const singleLot = await tx.inventoryLot.findFirst({
+            where: lotWhere,
+            orderBy: [{ expiryDate: 'asc' }, { createdAt: 'asc' }],
+          });
+          if (singleLot) candidateLots.push(singleLot);
+        }
+
+        const orderedLots: typeof candidateLots = [];
+        if (
+          explicitLot &&
+          explicitLot.quantity > 0 &&
+          (!resolvedWarehouseId ||
+            !explicitLot.warehouseId ||
+            explicitLot.warehouseId === resolvedWarehouseId)
+        ) {
+          orderedLots.push(explicitLot);
+        }
+        for (const lot of candidateLots) {
+          if (orderedLots.some((l) => l.id === lot.id)) continue;
+          orderedLots.push(lot);
+        }
+
+        let remaining = grams;
+        let fallbackUnitPrice: number | null = null;
+        const getFallbackPrice = async () => {
+          if (fallbackUnitPrice === null) {
+            const latestPrice = await tx.productPrice.findFirst({
+              where: { productId: comp.productId },
+              orderBy: { createdAt: 'desc' },
+              select: { purchasePrice: true },
+            });
+            fallbackUnitPrice = latestPrice?.purchasePrice ?? 0;
+          }
+          return fallbackUnitPrice;
+        };
+
+        let componentCost = 0;
+        for (const lot of orderedLots) {
+          if (remaining <= 0) break;
+          if (lot.quantity <= 0) continue;
+          const consumed = Math.min(remaining, lot.quantity);
           await tx.inventoryLot.update({
-            where: { id: targetLot.id },
-            data: { quantity: Math.max(0, targetLot.quantity - grams) },
+            where: { id: lot.id },
+            data: { quantity: Math.max(0, lot.quantity - consumed) },
           });
+          const unitPrice = lot.unitPrice || (await getFallbackPrice());
+          componentCost += consumed * unitPrice;
+          remaining -= consumed;
         }
-        if (!unitPrice) {
-          const latestPrice = await tx.productPrice.findFirst({
-            where: { productId: comp.productId },
-            orderBy: { createdAt: 'desc' },
-            select: { purchasePrice: true },
-          });
-          unitPrice = latestPrice?.purchasePrice ?? 0;
+
+        if (remaining > 0) {
+          const unitPrice = await getFallbackPrice();
+          componentCost += remaining * unitPrice;
         }
-        materialCostRials += Math.round(grams * unitPrice);
+
+        materialCostRials += Math.round(componentCost);
       }
 
       const batch = await tx.paintMixingBatch.create({
@@ -642,5 +716,31 @@ export class WorkshopPaintService {
 
       return batch;
     });
+
+    let autoLabelPrinted = false;
+    let labelPrintError: string | null = null;
+    if (dto.autoPrintLabel !== false && this.labelsService) {
+      try {
+        await this.labelsService.printWorkshopLabelDirect(
+          {
+            kind: 'PAINT_BATCH',
+            paintBatchId: createdBatch.id,
+          },
+          actor,
+        );
+        autoLabelPrinted = true;
+      } catch (err: any) {
+        labelPrintError =
+          err?.response?.message ||
+          err?.message ||
+          'خطا در چاپ خودکار لیبل بچ رنگ';
+      }
+    }
+
+    return {
+      ...createdBatch,
+      autoLabelPrinted,
+      labelPrintError,
+    };
   }
 }

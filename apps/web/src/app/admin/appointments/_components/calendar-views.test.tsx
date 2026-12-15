@@ -74,6 +74,12 @@ describe("نمای هفتگی تقویم", () => {
     expect(screen.getAllByText("آقای رضایی").length).toBeGreaterThan(0);
     expect(screen.getAllByText("خانم کریمی").length).toBeGreaterThan(0);
     expect(screen.getAllByText("تداخل").length).toBeGreaterThan(0);
+    // دو قرار هم‌زمان باید کنار هم با عرض ۵۰٪ چیده شوند، نه روی هم
+    const btnA = screen.getByText("آقای رضایی").closest("button")!;
+    const btnB = screen.getByText("خانم کریمی").closest("button")!;
+    expect(btnA.style.width).toContain("50%");
+    expect(btnB.style.width).toContain("50%");
+    expect(btnA.style.insetInlineStart).not.toBe(btnB.style.insetInlineStart);
   });
 
   it("با کلیک روی قرار، انتخاب و با کلیک روی خانه خالی، ساخت قرار را صدا می‌زند", () => {

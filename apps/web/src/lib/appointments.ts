@@ -3,6 +3,7 @@
 // بک‌اند این ماژول در حال تکمیل است و همه‌ی مسیرهای زیر زیر /appointments
 // تعریف شده‌اند. UI هیچ‌جا مستقیم fetch نمی‌زند؛ فقط این فایل.
 import { apiFetch, apiUrl, type ApiRequestInit } from "./api";
+import { useAuthStore } from "./auth-store";
 import { ApiException } from "./api-error-messages";
 import type { ApiErrorBody } from "./types";
 
@@ -93,6 +94,7 @@ export interface AppointmentCrmLeadRef {
   contactName?: string | null;
   contactPhone?: string | null;
   stage?: string | null;
+  nextFollowUp?: string | null;
 }
 
 export interface AppointmentProductionOrderRef {
@@ -203,6 +205,10 @@ export interface AppointmentRow {
   noShow?: boolean;
   nextFollowUpAt?: string | null;
   nextFollowUpOwnerId?: string | null;
+  sourceTranscript?: string | null;
+  voiceAudioPath?: string | null;
+  voiceAudioMime?: string | null;
+  voiceAudioExpiresAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
 
@@ -231,6 +237,8 @@ export interface AppointmentSettingsRow {
   workingDays: number[];
   holidays: string[];
   bookingLeadMinutes: number;
+  voiceAudioStorageEnabled?: boolean;
+  voiceAudioRetentionDays?: number;
 }
 
 export interface AppointmentReminderConfigRow {
@@ -282,6 +290,11 @@ export interface AppointmentLaunchDefaults {
   crmLeadContactPhone?: string;
   productionOrderId?: string;
   productionOrderTitle?: string;
+  reminderHoursBefore?: number | null;
+  sourceTranscript?: string | null;
+  voiceAudioPath?: string | null;
+  voiceAudioMime?: string | null;
+  voiceAudioExpiresAt?: string | null;
 }
 
 export interface CreateAppointmentInput {
@@ -309,6 +322,12 @@ export interface CreateAppointmentInput {
   inviteChannels?: ReminderChannel[];
   reminderHoursBefore?: number | null;
   sendConfirmation?: boolean;
+  syncCrmFollowUp?: boolean;
+  createCrmLead?: boolean;
+  sourceTranscript?: string | null;
+  voiceAudioPath?: string | null;
+  voiceAudioMime?: string | null;
+  voiceAudioExpiresAt?: string | null;
   idempotencyKey?: string;
 }
 
@@ -443,6 +462,8 @@ export const DEFAULT_APPOINTMENT_SETTINGS: AppointmentSettingsRow = {
   workingDays: [1, 2, 3, 4, 5, 6],
   holidays: [],
   bookingLeadMinutes: 15,
+  voiceAudioStorageEnabled: true,
+  voiceAudioRetentionDays: 30,
 };
 
 function toQuery(params: Record<string, unknown>): string {
@@ -526,7 +547,13 @@ export function updateAppointment(
 
 export function rescheduleAppointment(
   id: string,
-  body: { startTime: string; endTime: string; version: number; note?: string },
+  body: {
+    startTime: string;
+    endTime: string;
+    version: number;
+    note?: string;
+    syncCrmFollowUp?: boolean;
+  },
 ): Promise<AppointmentRow> {
   return apiFetch<AppointmentRow>(
     `/appointments/${encodeURIComponent(id)}/reschedule`,
@@ -552,6 +579,7 @@ export function recordAppointmentOutcome(
     noShow?: boolean;
     nextFollowUpAt?: string | null;
     nextFollowUpOwnerId?: string | null;
+    syncCrmFollowUp?: boolean;
   },
 ): Promise<AppointmentRow> {
   return apiFetch<AppointmentRow>(
@@ -564,15 +592,33 @@ export function getAppointmentTypes(): Promise<AppointmentTypeRow[]> {
   return apiFetch<unknown>("/appointments/types").then(asList<AppointmentTypeRow>);
 }
 
+export type SaveAppointmentTypeInput = Partial<AppointmentTypeRow> & {
+  title?: string;
+  code?: string;
+};
+
 export function saveAppointmentType(
-  body: Partial<AppointmentTypeRow> & { code: string; title: string },
+  body: SaveAppointmentTypeInput,
   id?: string,
 ): Promise<AppointmentTypeRow> {
-  const path = id
-    ? `/appointments/types/${encodeURIComponent(id)}`
-    : "/appointments/types";
-  return apiFetch<AppointmentTypeRow>(path, {
-    method: id ? "PATCH" : "POST",
+  if (id) {
+    const {
+      code: _omitCode,
+      id: _omitId,
+      createdAt: _omitCreatedAt,
+      updatedAt: _omitUpdatedAt,
+      ...patchBody
+    } = body;
+    return apiFetch<AppointmentTypeRow>(
+      `/appointments/types/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: patchBody,
+      },
+    );
+  }
+  return apiFetch<AppointmentTypeRow>("/appointments/types", {
+    method: "POST",
     body,
   });
 }
@@ -871,6 +917,95 @@ export function sourceLabel(source: AppointmentSource | string): string {
 
 export function reminderStatusLabel(status: ReminderStatus | string): string {
   return REMINDER_STATUS_LABELS[status as ReminderStatus] ?? String(status);
+}
+
+export interface VoiceAppointmentIntakeResult {
+  transcript: string;
+  transcriptionMode: "text" | "whisper" | "fallback";
+  extracted: {
+    title: string;
+    typeId: string | null;
+    typeCode: string | null;
+    startTime: string | null;
+    endTime: string | null;
+    durationMinutes: number;
+    dateMatched: boolean;
+    timeMatched: boolean;
+    contactName: string | null;
+    contactPhone: string;
+    address: string | null;
+    reminderHoursBefore: number | null;
+    notes: string | null;
+  };
+  matchedCustomers: Array<{
+    id: string;
+    fullName: string;
+    phone: string | null;
+    address: string | null;
+  }>;
+  matchedLeads: Array<{
+    id: string;
+    title: string;
+    contactName: string;
+    contactPhone: string;
+    stage: string;
+    customerId: string | null;
+  }>;
+  conflicts: Array<{
+    id: string;
+    title: string;
+    startTime: string;
+    endTime: string;
+    responsibleUserName: string | null;
+    isSameUser: boolean;
+  }>;
+  audio: {
+    path: string;
+    mime: string;
+    expiresAt: string;
+  } | null;
+  audioSkippedReason?: "STORAGE_DISABLED" | "NO_FILE" | "NOT_REQUESTED";
+  voiceAudioStorageEnabled: boolean;
+  voiceAudioRetentionDays: number;
+}
+
+export function voiceIntakeAppointment(input: {
+  transcript?: string;
+  file?: File | null;
+  saveAudio?: boolean;
+}): Promise<VoiceAppointmentIntakeResult> {
+  const formData = new FormData();
+  if (input.transcript?.trim()) {
+    formData.append("transcript", input.transcript.trim());
+  }
+  if (input.file) {
+    formData.append("file", input.file, input.file.name || "voice-note.webm");
+  }
+  if (input.saveAudio) {
+    formData.append("saveAudio", "true");
+  }
+  return apiFetch<VoiceAppointmentIntakeResult>("/appointments/voice-intake", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+export async function fetchAppointmentVoiceAudioBlob(id: string): Promise<Blob> {
+  const token = useAuthStore.getState().token;
+  const res = await fetch(`${apiUrl()}/appointments/${encodeURIComponent(id)}/voice-audio`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: "include",
+  });
+  if (!res.ok) {
+    throw new ApiException(res.status, {
+      error: `HTTP_${res.status}`,
+      message:
+        res.status === 404
+          ? "فایل صوتی یافت نشد یا مدت نگهداری آن پایان یافته است."
+          : "بارگذاری فایل صوتی انجام نشد.",
+    });
+  }
+  return res.blob();
 }
 
 export function newIdempotencyKey(): string {

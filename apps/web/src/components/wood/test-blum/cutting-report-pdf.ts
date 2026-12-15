@@ -6,6 +6,7 @@
 import type { MultiMaterialNestingResult, SheetResult } from './nesting-engine';
 import type { LinearOptimizationResult } from './linear-optimizer';
 import type { FreeformNestingResult, FreeformSheetResult } from './freeform-nesting';
+import { getPlacedPartVisualEdges } from '@/lib/wood-pdf/order-cutlist-precision';
 
 export interface CuttingPdfReportOptions {
   orderName?: string;
@@ -43,22 +44,23 @@ function renderSheetSvgForPrint(
       const edgeMarks: string[] = [];
       const edgeStroke = bw ? '#000000' : '#ea580c';
       const dash = bw ? 'stroke-dasharray="10 6"' : '';
-      if (p.edges?.top) {
+      const visualEdges = getPlacedPartVisualEdges(p);
+      if (visualEdges.top) {
         edgeMarks.push(
           `<line x1="${p.x}" y1="${p.y + 4}" x2="${p.x + p.width}" y2="${p.y + 4}" stroke="${edgeStroke}" stroke-width="6" ${dash} />`,
         );
       }
-      if (p.edges?.bottom) {
+      if (visualEdges.bottom) {
         edgeMarks.push(
           `<line x1="${p.x}" y1="${p.y + p.height - 4}" x2="${p.x + p.width}" y2="${p.y + p.height - 4}" stroke="${edgeStroke}" stroke-width="6" ${dash} />`,
         );
       }
-      if (p.edges?.left) {
+      if (visualEdges.left) {
         edgeMarks.push(
           `<line x1="${p.x + 4}" y1="${p.y}" x2="${p.x + 4}" y2="${p.y + p.height}" stroke="${edgeStroke}" stroke-width="6" ${dash} />`,
         );
       }
-      if (p.edges?.right) {
+      if (visualEdges.right) {
         edgeMarks.push(
           `<line x1="${p.x + p.width - 4}" y1="${p.y}" x2="${p.x + p.width - 4}" y2="${p.y + p.height}" stroke="${edgeStroke}" stroke-width="6" ${dash} />`,
         );
@@ -175,7 +177,7 @@ function renderFreeformSheetSvgForPrint(sheet: FreeformSheetResult, bw: boolean)
 const REPORT_BASE_CSS = `
   @page { size: A4 portrait; margin: 12mm; }
   * { box-sizing: border-box; }
-  body { font-family: Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 16px; background: #fff; font-size: 12px; line-height: 1.55; }
+  body { font-family: 'Vazirmatn Variable', 'Vazirmatn', Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 16px; background: #fff; font-size: 12px; line-height: 1.55; }
   h1 { font-size: 18px; margin: 0 0 6px; }
   h2 { font-size: 14px; margin: 18px 0 8px; padding-bottom: 4px; border-bottom: 2px solid #cbd5e1; }
   h3 { font-size: 12.5px; margin: 12px 0 6px; }
@@ -368,6 +370,37 @@ export function build2DCuttingReportHtml(
     `
     : '';
 
+  const unplacedItems = result.groups.flatMap((g) =>
+    (g.unplacedParts || []).map((u) => ({ materialName: g.materialName, item: u })),
+  );
+  const unplacedWarningHtml =
+    unplacedItems.length > 0
+      ? `
+      <div style="border: 2px solid #dc2626; background: #fef2f2; color: #7f1d1d; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+        <div style="font-weight: bold; font-size: 13px; margin-bottom: 6px;">
+          ⚠ هشدار بحرانی: ${unplacedItems.length} ردیف قطعه روی ورق جاگذاری نشد!
+        </div>
+        <table>
+          <thead><tr><th>متریال</th><th>نام قطعه</th><th>ابعاد (mm)</th><th>تعداد</th><th>علت</th></tr></thead>
+          <tbody>
+            ${unplacedItems
+              .map(
+                ({ materialName, item }) => `
+              <tr>
+                <td>${esc(materialName)}</td>
+                <td>${esc(item.part.name)}</td>
+                <td class="mono">${item.part.width}×${item.part.height ?? item.part.length ?? 0}</td>
+                <td class="mono">${item.part.count || item.part.quantity || 1}</td>
+                <td>${esc(item.reason)}</td>
+              </tr>`,
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+      `
+      : '';
+
   return `<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
@@ -387,6 +420,7 @@ export function build2DCuttingReportHtml(
     <span class="pill">تولیدشده توسط موتور بهینه‌ساز کاردو</span>
     ${result.grandReusedOffcuts > 0 ? `<span class="pill">صرفه‌جویی پرتی انبار: ${result.grandReusedOffcuts} قطعه (${result.grandReusedOffcutsAreaM2} m²)</span>` : ''}
   </div>
+  ${unplacedWarningHtml}
   ${summaryHtml}
   ${diagramsHtml}
   ${cutListHtml}

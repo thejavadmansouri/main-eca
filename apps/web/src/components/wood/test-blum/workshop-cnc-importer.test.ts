@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import * as React from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { convertOrderPartsToFreeformParts } from "./cnc-order-parts";
 import { optimizeMultiMaterial } from "./nesting-engine";
+import { DxfImportCard } from "./DxfImportCard";
 import {
   buildProductionRouteForPart,
   describeRouterBitCode,
@@ -10,6 +13,30 @@ import {
   parseWorkshopFileSemantics,
   parseWorkshopGCodeFile,
 } from "./workshop-cnc-importer";
+import { CANONICAL_STATION_ORDER } from "@/lib/workshop-stations";
+
+vi.mock("sonner", () => ({
+  toast: {
+    error: vi.fn(),
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
+}));
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+});
+
+afterEach(() => {
+  cleanup();
+});
 
 function rectGCodeMoves(minX: number, minY: number, maxX: number, maxY: number, z: number): string {
   return [
@@ -317,5 +344,191 @@ describe("Workshop CNC Customer Folder Importer (.GC / .TPL / .ART / .DXF)", () 
       part.customWorkflowSteps.map((s) => s.stationCode),
     );
     expect(placed.workflow?.find((s) => s.stationCode === "CNC")?.note).toContain("Endmill 10");
+  });
+
+  it("preserves custom board thickness when changing finish mode and defaults only when unset/0", () => {
+    const customCnc = buildProductionRouteForPart({
+      isCnc: true,
+      isDoor: true,
+      hasMiter45: false,
+      hasGlassCutout: false,
+      finishMode: "POLYURETHANE_PAINT",
+      thicknessMm: 25,
+    });
+    expect(customCnc.thicknessMm).toBe(25);
+    expect(customCnc.materialName).toContain("۲۵ میل");
+
+    const zeroDefault = buildProductionRouteForPart({
+      isCnc: true,
+      isDoor: true,
+      hasMiter45: false,
+      hasGlassCutout: false,
+      finishMode: "VACUUM_MEMBRANE",
+      thicknessMm: 0,
+    });
+    expect(zeroDefault.thicknessMm).toBe(18);
+
+    const nonCncDefault = buildProductionRouteForPart({
+      isCnc: false,
+      isDoor: false,
+      hasMiter45: false,
+      hasGlassCutout: false,
+      finishMode: "VACUUM_MEMBRANE",
+    });
+    expect(nonCncDefault.thicknessMm).toBe(16);
+  });
+
+  it("preserves 3mm backing board thickness in DxfImportCard when switching finish mode", async () => {
+    const dxf = [
+      "0", "SECTION", "2", "ENTITIES",
+      "0", "LWPOLYLINE", "8", "OUTLINE", "90", "4", "70", "1",
+      "10", "0", "20", "0", "10", "600", "20", "0", "10", "600", "20", "500", "10", "0", "20", "500",
+      "0", "TEXT", "8", "LABEL", "10", "100", "20", "100", "1", "فیبر پشت",
+      "0", "ENDSEC", "0", "EOF",
+    ].join("\n");
+
+    const onImport = vi.fn();
+    render(React.createElement(DxfImportCard, { onImport }));
+    const fileInput = document.querySelector('input[type="file"][accept*=".dxf"]') as HTMLInputElement;
+    const file = new File([dxf], "back-panel.dxf", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await screen.findByText(/600 × 500 × 3/);
+    fireEvent.click(screen.getByRole("button", { name: "رنگ پلی‌اورتان" }));
+    await waitFor(() => {
+      expect(screen.getByText(/600 × 500 × 3/)).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /تأیید و ورود مستقیم به چیدمان Kardo AI/ }));
+    expect(onImport.mock.calls[0][0][0].thickness).toBe(3);
+    expect(onImport.mock.calls[0][0][0].designSnapshot?.material.thicknessMm).toBe(3);
+  });
+
+  it("parses classic POLYLINE+VERTEX+SEQEND in parseArtcamHierarchicalDxf and generates unique batch IDs", () => {
+    const classicPoly = (x1: number, y1: number, x2: number, y2: number) => [
+      "0", "POLYLINE", "8", "0", "66", "1", "10", "0", "20", "0", "70", "1",
+      "0", "VERTEX", "10", String(x1), "20", String(y1),
+      "0", "VERTEX", "10", String(x2), "20", String(y1),
+      "0", "VERTEX", "10", String(x2), "20", String(y2),
+      "0", "VERTEX", "10", String(x1), "20", String(y2),
+      "0", "SEQEND",
+    ].join("\n");
+
+    const dxf = ["0\nSECTION\n2\nENTITIES", classicPoly(10, 10, 510, 730), classicPoly(75, 75, 445, 665), "0\nENDSEC\n0\nEOF"].join("\n");
+    const r1 = parseArtcamHierarchicalDxf(dxf, "p1.dxf");
+    const r2 = parseArtcamHierarchicalDxf(dxf, "p2.dxf");
+    expect(r1.parts).toHaveLength(1);
+    expect(r1.parts[0].length).toBe(720);
+    expect(r1.parts[0].width).toBe(500);
+    expect(r1.parts[0].isCnc).toBe(true);
+    expect(r1.parts[0].id).not.toBe(r2.parts[0].id);
+
+    const gc1 = importWorkshopCustomerFiles([{ name: "500-400.gc", text: rectGCodeMoves(0, 0, 500, 400, 16) }]);
+    const gc2 = importWorkshopCustomerFiles([{ name: "500-400.gc", text: rectGCodeMoves(0, 0, 500, 400, 16) }]);
+    expect(gc1.parts[0].id).not.toBe(gc2.parts[0].id);
+  });
+
+  it("BUG-10: never treats rukesh choob/test2.GC or eslah mokhtarabadi.GC as test files, while keeping door-ES.GC hidden by default with a warning", async () => {
+    const semRukeshTest = parseWorkshopFileSemantics("rukesh choob/test2.GC");
+    expect(semRukeshTest.isRevisionOrTest).toBe(false);
+
+    const semRukeshFolder = parseWorkshopFileSemantics("test2.GC", "arman/Rukesh Choob");
+    expect(semRukeshFolder.isRevisionOrTest).toBe(false);
+
+    const semEslah = parseWorkshopFileSemantics("eslah mokhtarabadi.GC");
+    expect(semEslah.isRevisionOrTest).toBe(false);
+
+    const semDoorEs = parseWorkshopFileSemantics("door-ES.GC");
+    expect(semDoorEs.isRevisionOrTest).toBe(true);
+
+    const semBarEs = parseWorkshopFileSemantics("bar_es.gc");
+    expect(semBarEs.isRevisionOrTest).toBe(true);
+
+    const gcText = ["T4", rectGCodeMoves(0, 0, 400, 700, 3), "M30"].join("\n");
+    const makeGcFile = (name: string, relativePath?: string) => {
+      const f = new File([gcText], name, { type: "text/plain" });
+      if (relativePath) {
+        Object.defineProperty(f, "webkitRelativePath", { value: relativePath });
+      }
+      return f;
+    };
+
+    const onImport = vi.fn();
+    render(React.createElement(DxfImportCard, { onImport }));
+    const fileInput = document.querySelector('input[type="file"][accept*=".dxf"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          makeGcFile("test2.GC", "client/rukesh choob/test2.GC"),
+          makeGcFile("eslah mokhtarabadi.GC", "client/eslah mokhtarabadi.GC"),
+          makeGcFile("door-ES.GC", "client/door-ES.GC"),
+        ],
+      },
+    });
+
+    const warning = await screen.findByTestId("hidden-revision-files-warning");
+    expect(warning.textContent).toContain("۱ فایل (۱ قطعه) اصلاحی کارگاه در این فهرست مخفی است");
+
+    fireEvent.click(screen.getByRole("button", { name: /تأیید و ورود مستقیم به چیدمان Kardo AI/ }));
+    expect(onImport).toHaveBeenCalledTimes(1);
+    const importedFiles = onImport.mock.calls[0][0].flatMap((p: any) => p.sourceFiles);
+    expect(importedFiles).toContain("test2.GC");
+    expect(importedFiles).toContain("eslah mokhtarabadi.GC");
+    expect(importedFiles).not.toContain("door-ES.GC");
+  });
+
+  it("BUG-11: includes VENEER_PRESS for WOOD_VENEER and GLASS for glass doors in CANONICAL_STATION_ORDER", () => {
+    const canonical = CANONICAL_STATION_ORDER as readonly string[];
+
+    const veneerRoute = buildProductionRouteForPart({
+      isCnc: true,
+      isDoor: true,
+      hasMiter45: false,
+      hasGlassCutout: false,
+      finishMode: "WOOD_VENEER",
+    });
+    const veneerCodes = veneerRoute.route.map((r) => r.stationCode);
+    expect(veneerCodes).toContain("VENEER_PRESS");
+    expect(new Set(veneerCodes).size).toBe(veneerCodes.length);
+    for (let i = 1; i < veneerCodes.length; i++) {
+      expect(canonical.indexOf(veneerCodes[i]!)).toBeGreaterThan(
+        canonical.indexOf(veneerCodes[i - 1]!),
+      );
+    }
+
+    const glassDoorRoute = buildProductionRouteForPart({
+      isCnc: true,
+      isDoor: true,
+      hasMiter45: false,
+      hasGlassCutout: true,
+      finishMode: "VACUUM_MEMBRANE",
+    });
+    const glassCodes = glassDoorRoute.route.map((r) => r.stationCode);
+    expect(glassCodes).toContain("GLASS");
+    expect(new Set(glassCodes).size).toBe(glassCodes.length);
+    for (let i = 1; i < glassCodes.length; i++) {
+      expect(canonical.indexOf(glassCodes[i]!)).toBeGreaterThan(
+        canonical.indexOf(glassCodes[i - 1]!),
+      );
+    }
+
+    const combined = buildProductionRouteForPart({
+      isCnc: true,
+      isDoor: false,
+      hasMiter45: true,
+      hasGlassCutout: true,
+      finishMode: "WOOD_VENEER",
+    });
+    const combinedCodes = combined.route.map((r) => r.stationCode);
+    expect(combinedCodes).toEqual([
+      "SAW",
+      "VENEER_PRESS",
+      "CNC",
+      "MITER",
+      "SANDING",
+      "GLASS",
+      "ASSM",
+      "QC_PACK",
+    ]);
+    expect(combinedCodes).not.toContain("PAINT");
   });
 });

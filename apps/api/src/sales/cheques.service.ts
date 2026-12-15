@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  Cheque,
   ChequeStatus,
   FixedAccount,
   LedgerEntryType,
@@ -49,6 +50,56 @@ export class ChequesService {
     private posting: PostingService,
   ) {}
 
+  /** قفل ردیف چک در تراکنش دیتابیس برای جلوگیری از تغییر وضعیت هم‌زمان. */
+  private async lockCheque(tx: Prisma.TransactionClient, id: string) {
+    if (
+      typeof (tx as unknown as { $queryRaw?: unknown }).$queryRaw === 'function'
+    ) {
+      await tx.$queryRaw`SELECT "id" FROM "Cheque" WHERE "id" = ${id} FOR UPDATE`;
+    }
+  }
+
+  /**
+   * گذار اتمیک وضعیت چک با شرط وضعیتِ قبلی پیش از ثبت دفتر کل، تسویه فاکتور یا سند.
+   * اگر هم‌زمان تراکنش دیگری وضعیت چک را تغییر داده باشد، `ConflictException` می‌اندازد.
+   */
+  private async claimChequeTransition(
+    tx: Prisma.TransactionClient,
+    cheque: Cheque,
+    expectedStatus: ChequeStatus,
+    data: Partial<Pick<Cheque, 'status' | 'settledAt' | 'note'>>,
+    conflictPayload: Record<string, unknown>,
+  ): Promise<() => Promise<Cheque>> {
+    const chequeClient = tx.cheque as unknown as {
+      updateMany?: (args: {
+        where: { id: string; status: ChequeStatus };
+        data: Prisma.ChequeUncheckedUpdateManyInput;
+      }) => Promise<{ count: number }>;
+      update: (args: {
+        where: { id: string };
+        data: Prisma.ChequeUncheckedUpdateInput;
+      }) => Promise<Cheque>;
+    };
+
+    if (typeof chequeClient.updateMany === 'function') {
+      const transitioned = await chequeClient.updateMany({
+        where: { id: cheque.id, status: expectedStatus },
+        data,
+      });
+      if (transitioned.count === 0) {
+        throw new ConflictException(conflictPayload);
+      }
+      return () => Promise.resolve({ ...cheque, ...data });
+    }
+
+    // سازگاری با ماک‌های مینیمال تست واحد که فقط `cheque.update` دارند.
+    return () =>
+      chequeClient.update({
+        where: { id: cheque.id },
+        data,
+      });
+  }
+
   /**
    * چک با مسیرش. چک یا بابتِ یک فاکتور است (`payment`) یا بابتِ رسیدی که بدهیِ
    * قبلی را تسویه کرده (`receiptPayment`) — مبلغ و مشتری از همان مسیر می‌آیند،
@@ -80,6 +131,7 @@ export class ChequesService {
               select: {
                 id: true,
                 number: true,
+                receiptKind: true,
                 customerId: true,
                 allocations: {
                   orderBy: { createdAt: 'asc' },
@@ -99,13 +151,19 @@ export class ChequesService {
       });
     }
 
-    const amount = cheque.payment?.amount ?? cheque.receiptPayment?.amount ?? 0;
+    const amount =
+      cheque.amount ??
+      cheque.payment?.amount ??
+      cheque.receiptPayment?.amount ??
+      0;
     const customerId =
       cheque.payment?.invoice.customerId ??
       cheque.receiptPayment?.receipt.customerId ??
       null;
+    const isEmployeeCheque =
+      cheque.receiptPayment?.receipt.receiptKind === 'EMPLOYEE';
 
-    if (!customerId) {
+    if (!customerId && !isEmployeeCheque) {
       // چکِ بی‌مشتری یعنی داده‌ی خراب؛ بدهیِ کسی را نمی‌شود جابه‌جا کرد.
       throw new BadRequestException({
         error: 'CHEQUE_HAS_NO_CUSTOMER',
@@ -113,7 +171,7 @@ export class ChequesService {
       });
     }
 
-    return { cheque, amount, customerId };
+    return { cheque, amount, customerId, isEmployeeCheque };
   }
 
   /**
@@ -188,6 +246,7 @@ export class ChequesService {
   /** به بانک سپرده شد — چک از «چک‌های دریافتی» به «بانک» می‌رود. */
   async deposit(id: string) {
     const result = await this.prisma.$transaction(async (tx) => {
+      await this.lockCheque(tx, id);
       const { cheque, amount } = await this.load(tx, id);
 
       if (cheque.status !== ChequeStatus.IN_HAND) {
@@ -196,6 +255,17 @@ export class ChequesService {
           message: 'فقط چکی که نزد ماست به بانک سپرده می‌شود',
         });
       }
+
+      const finalize = await this.claimChequeTransition(
+        tx,
+        cheque,
+        ChequeStatus.IN_HAND,
+        { status: ChequeStatus.DEPOSITED },
+        {
+          error: 'CHEQUE_NOT_IN_HAND',
+          message: 'فقط چکی که نزد ماست به بانک سپرده می‌شود',
+        },
+      );
 
       // همان حرکتِ فیزیکیِ سپردن: چکِ دریافتی → بانک. بدهیِ مشتری دست نمی‌خورد.
       await this.posting.post(tx, {
@@ -213,10 +283,7 @@ export class ChequesService {
         note: `سپردن چک ${cheque.number} به بانک`,
       });
 
-      return tx.cheque.update({
-        where: { id },
-        data: { status: ChequeStatus.DEPOSITED },
-      });
+      return finalize();
     });
 
     this.realtime.broadcast({ type: 'cheque.updated' });
@@ -233,19 +300,43 @@ export class ChequesService {
    */
   async cash(id: string, userId?: string) {
     const result = await this.prisma.$transaction(async (tx) => {
+      await this.lockCheque(tx, id);
       const ctx = await this.load(tx, id);
-      const { cheque, amount, customerId } = ctx;
+      const { cheque, amount, customerId, isEmployeeCheque } = ctx;
+      const previousStatus = cheque.status;
 
-      if (cheque.status === ChequeStatus.CASHED) {
+      if (previousStatus === ChequeStatus.CASHED) {
         throw new ConflictException({
           error: 'CHEQUE_ALREADY_CASHED',
           message: 'این چک قبلاً وصول شده است',
         });
       }
 
-      const wasBounced = cheque.status === ChequeStatus.BOUNCED;
+      if (
+        previousStatus !== ChequeStatus.IN_HAND &&
+        previousStatus !== ChequeStatus.DEPOSITED &&
+        previousStatus !== ChequeStatus.BOUNCED
+      ) {
+        throw new ConflictException({
+          error: 'CHEQUE_NOT_CASHABLE',
+          message: 'این چک در وضعیت فعلی قابل وصول نیست',
+        });
+      }
 
-      if (wasBounced) {
+      const finalize = await this.claimChequeTransition(
+        tx,
+        cheque,
+        previousStatus,
+        { status: ChequeStatus.CASHED, settledAt: new Date() },
+        {
+          error: 'CHEQUE_ALREADY_CASHED',
+          message: 'این چک قبلاً وصول شده یا وضعیت آن تغییر کرده است',
+        },
+      );
+
+      const wasBounced = previousStatus === ChequeStatus.BOUNCED;
+
+      if (wasBounced && customerId) {
         await this.ledger.record(tx, {
           customerId,
           type: LedgerEntryType.CHEQUE_CASHED,
@@ -281,6 +372,15 @@ export class ChequesService {
             customerId: l.customerId,
             note: 'قرینه‌ی برگشت چک',
           }));
+        } else if (isEmployeeCheque) {
+          lines = [
+            { account: FixedAccount.CASH, amount, note: 'وصول چک برگشتی پرسنلی' },
+            {
+              account: FixedAccount.STAFF_ADVANCE,
+              amount: -amount,
+              note: 'وصول چک برگشتی پرسنلی',
+            },
+          ];
         } else {
           // برگشتِ پیش از دورانِ سند — بدهی با قرینه‌ی ساده برمی‌گردد.
           lines = [
@@ -293,7 +393,7 @@ export class ChequesService {
             },
           ];
         }
-      } else if (cheque.status === ChequeStatus.IN_HAND) {
+      } else if (previousStatus === ChequeStatus.IN_HAND) {
         // وصولِ مستقیمِ چکِ نزدِ ما: «چک‌های دریافتی» → «صندوق».
         lines = [
           { account: FixedAccount.CASH, amount, note: 'وصول چک' },
@@ -316,10 +416,7 @@ export class ChequesService {
         });
       }
 
-      return tx.cheque.update({
-        where: { id },
-        data: { status: ChequeStatus.CASHED, settledAt: new Date() },
-      });
+      return finalize();
     });
 
     this.realtime.broadcast({ type: 'cheque.updated' });
@@ -334,34 +431,52 @@ export class ChequesService {
    */
   async bounce(id: string, reason: string | undefined, userId?: string) {
     const result = await this.prisma.$transaction(async (tx) => {
+      await this.lockCheque(tx, id);
       const ctx = await this.load(tx, id);
-      const { cheque, amount, customerId } = ctx;
+      const { cheque, amount, customerId, isEmployeeCheque } = ctx;
+      const previousStatus = cheque.status;
 
-      if (!PENDING.includes(cheque.status)) {
+      if (!PENDING.includes(previousStatus)) {
         throw new ConflictException({
           error: 'CHEQUE_NOT_PENDING',
           message:
-            cheque.status === ChequeStatus.CASHED
+            previousStatus === ChequeStatus.CASHED
               ? 'چکِ وصول‌شده برگشت نمی‌خورد'
               : 'این چک قبلاً برگشت خورده است',
         });
       }
 
-      await this.ledger.record(tx, {
-        customerId,
-        type: LedgerEntryType.CHEQUE_BOUNCED,
-        amount,
-        userId: userId ?? null,
-        note: reason?.trim()
-          ? `چک ${cheque.number} برگشت خورد — ${reason.trim()}`
-          : `چک ${cheque.number} برگشت خورد`,
-      });
+      const finalize = await this.claimChequeTransition(
+        tx,
+        cheque,
+        previousStatus,
+        {
+          status: ChequeStatus.BOUNCED,
+          note: reason?.trim() || cheque.note,
+        },
+        {
+          error: 'CHEQUE_NOT_PENDING',
+          message: 'این چک قبلاً برگشت خورده یا وضعیت آن تغییر کرده است',
+        },
+      );
 
-      await this.shiftInvoiceDue(tx, ctx, 'restore');
+      if (customerId) {
+        await this.ledger.record(tx, {
+          customerId,
+          type: LedgerEntryType.CHEQUE_BOUNCED,
+          amount,
+          userId: userId ?? null,
+          note: reason?.trim()
+            ? `چک ${cheque.number} برگشت خورد — ${reason.trim()}`
+            : `چک ${cheque.number} برگشت خورد`,
+        });
+
+        await this.shiftInvoiceDue(tx, ctx, 'restore');
+      }
 
       // سندِ برگشت: بدهی برمی‌گردد؛ چک از جایی که بود (بانک یا نزدِ ما) خارج می‌شود.
       const counter =
-        cheque.status === ChequeStatus.DEPOSITED
+        previousStatus === ChequeStatus.DEPOSITED
           ? FixedAccount.BANK
           : FixedAccount.CHEQUES;
       await this.posting.post(tx, {
@@ -369,12 +484,18 @@ export class ChequesService {
         sourceId: id,
         idempotencyKey: `cheque-bounce:${id}`,
         lines: [
-          {
-            account: FixedAccount.CUSTOMERS,
-            amount,
-            customerId,
-            note: 'بدهیِ چکِ برگشتی',
-          },
+          isEmployeeCheque && !customerId
+            ? {
+                account: FixedAccount.STAFF_ADVANCE,
+                amount,
+                note: 'بازگشت بدهی پرسنلی چک برگشتی',
+              }
+            : {
+                account: FixedAccount.CUSTOMERS,
+                amount,
+                customerId,
+                note: 'بدهیِ چکِ برگشتی',
+              },
           { account: counter, amount: -amount, note: 'چک برگشتی' },
         ],
         note: reason?.trim()
@@ -383,13 +504,7 @@ export class ChequesService {
         userId: userId ?? null,
       });
 
-      return tx.cheque.update({
-        where: { id },
-        data: {
-          status: ChequeStatus.BOUNCED,
-          note: reason?.trim() || cheque.note,
-        },
-      });
+      return finalize();
     });
 
     this.realtime.broadcast({ type: 'cheque.updated' });

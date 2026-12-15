@@ -339,8 +339,8 @@ describe('ReconciliationService — تستِ تطبیقِ سندری', () => {
     const report = await service.reconcile();
 
     expect(report.ok).toBe(true);
-    // هر ۱۲ حسابِ ثابت در گزارش هستند.
-    expect(report.accounts).toHaveLength(14);
+    // هر ۱۶ حسابِ ثابت در گزارش هستند.
+    expect(report.accounts).toHaveLength(16);
     expect(report.journal).toEqual({ vouchers: 13, unbalanced: 0 });
 
     // حساب‌هایِ با مدلِ عملیاتی — اختلاف صفر.
@@ -493,5 +493,40 @@ describe('ReconciliationService — تستِ تطبیقِ سندری', () => {
     expect(report.ok).toBe(true);
     expect(report.customers).toEqual([]);
     expect(report.journal).toEqual({ vouchers: 0, unbalanced: 0 });
+  });
+
+  it('ابطال کامل فاکتور خرید با سند معکوس، مغایرت کاذب در حساب تأمین‌کنندگان نمی‌سازد (باگ ۲)', async () => {
+    const db = mockPrisma(Object.values(V));
+    db.saleInvoice.findMany.mockResolvedValue([]);
+    db.saleCorrection.findMany.mockResolvedValue([]);
+    db.saleReturn.findMany.mockResolvedValue([]);
+    db.customerPayout.findMany.mockResolvedValue([]);
+    db.receiptPayment.findMany.mockResolvedValue([]);
+    db.receipt.findMany.mockResolvedValue([]);
+    db.paymentReversal.findMany.mockResolvedValue([]);
+    db.cheque.findMany.mockResolvedValue([]);
+    db.customerLedger.findMany.mockResolvedValue([]);
+    db.purchaseInvoice.findMany.mockResolvedValue([
+      { status: PurchaseStatus.CANCELLED, total: 50_000_000 },
+    ]);
+    db.voucher.findMany.mockResolvedValue([
+      { id: 'vp1', sourceType: 'PURCHASE_INVOICE' },
+      { id: 'vp2', sourceType: 'PURCHASE_CANCEL' },
+    ]);
+    db.voucherLine.findMany.mockResolvedValue([
+      line('vp1', FixedAccount.INVENTORY, 50_000_000),
+      line('vp1', FixedAccount.SUPPLIERS, -50_000_000),
+      line('vp2', FixedAccount.INVENTORY, -50_000_000),
+      line('vp2', FixedAccount.SUPPLIERS, 50_000_000),
+    ]);
+
+    const service = await buildService(db);
+    const report = await service.reconcile();
+
+    const suppliers = rowOf(report, FixedAccount.SUPPLIERS);
+    expect(suppliers.fromOperations).toBe(0);
+    expect(suppliers.fromVouchers).toBe(0);
+    expect(suppliers.difference).toBe(0);
+    expect(report.ok).toBe(true);
   });
 });

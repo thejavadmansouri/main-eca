@@ -41,6 +41,8 @@ export interface DeliveryReceiptReconciliation {
 export class AppointmentsRemindersService {
   private readonly log = new Logger('AppointmentsRemindersService');
   private receiptCursor: { sentAt: Date | null; id: string } | null = null;
+  private dispatching = false;
+  private reconciling = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -70,58 +72,95 @@ export class AppointmentsRemindersService {
     });
     if (!appointment) return 0;
 
-    const settings = await db.appointmentSettings.findFirst();
-    const channels = [
-      ...new Set(
-        opts.channels?.length
-          ? (opts.channels as string[])
-          : await this.defaultChannels(appointment.typeId, db),
-      ),
-    ];
-
     const now = new Date();
-    const hoursBefore = opts.hoursBefore ?? settings?.defaultReminderHoursBefore ?? 24;
-    const sameDay = appointment.startTime.getTime() - now.getTime() <=
-      hoursBefore * 3600_000;
+    // برای قرارهایی که زمان پایان یا شروعشان گذشته، یادآوری صف نمی‌شود (به‌جز لغو صریح).
+    if (
+      opts.purpose !== 'CANCELLED' &&
+      appointment.startTime.getTime() <= now.getTime()
+    ) {
+      return 0;
+    }
+
+    const rawChannels =
+      opts.channels !== undefined
+        ? opts.channels
+        : await this.defaultChannels(appointment.typeId, db);
+    const channels = [...new Set(rawChannels.filter(Boolean))];
+    if (channels.length === 0) return 0;
+
+    const settings = await db.appointmentSettings.findFirst();
+    const sameDayOnly = settings?.sameDayOnlyConfirmation ?? true;
+    const hoursBefore =
+      opts.hoursBefore ?? settings?.defaultReminderHoursBefore ?? 24;
+    const reminderAt = new Date(
+      appointment.startTime.getTime() - hoursBefore * 3600_000,
+    );
+    const isWithinWindow =
+      appointment.startTime.getTime() - now.getTime() <= hoursBefore * 3600_000;
+
+    const jobs: Array<{ purpose: string; scheduledFor: Date }> = [];
+    const purpose = opts.purpose;
+
+    if (purpose === 'CONFIRMATION' || purpose === 'CANCELLED') {
+      jobs.push({ purpose, scheduledFor: now });
+    } else if (purpose === 'RESCHEDULED') {
+      if (isWithinWindow && sameDayOnly) {
+        if (opts.sendConfirmation !== false) {
+          jobs.push({ purpose: 'RESCHEDULED', scheduledFor: now });
+        }
+      } else {
+        if (opts.sendConfirmation === true) {
+          jobs.push({ purpose: 'RESCHEDULED', scheduledFor: now });
+        }
+        if (reminderAt.getTime() > now.getTime()) {
+          jobs.push({ purpose: 'REMINDER', scheduledFor: reminderAt });
+        }
+      }
+    } else {
+      if (isWithinWindow && sameDayOnly) {
+        if (opts.sendConfirmation !== false) {
+          jobs.push({ purpose: 'CONFIRMATION', scheduledFor: now });
+        }
+      } else {
+        if (opts.sendConfirmation === true) {
+          jobs.push({ purpose: 'CONFIRMATION', scheduledFor: now });
+        }
+        if (reminderAt.getTime() > now.getTime()) {
+          jobs.push({ purpose: 'REMINDER', scheduledFor: reminderAt });
+        }
+      }
+    }
+
+    if (jobs.length === 0) return 0;
 
     const created: string[] = [];
-    const purpose = opts.purpose ?? 'REMINDER';
 
     for (const channel of channels) {
-      const isSameDay =
-        sameDay || purpose === 'CONFIRMATION' || opts.sendConfirmation === true;
-      // قرار همان‌روز فقط تأییدیه می‌گیرد، نه یادآوریِ معوق.
-      const reminderPurpose = isSameDay ? 'CONFIRMATION' : 'REMINDER';
-      const scheduledFor = isSameDay
-        ? now
-        : new Date(appointment.startTime.getTime() - hoursBefore * 3600_000);
-
-      // جلوگیری از یادآوریِ معوق برای گذشته.
-      if (!isSameDay && scheduledFor.getTime() <= now.getTime()) continue;
-
-      const dedupeKey = this.dedupeKey(
-        appointmentId,
-        channel,
-        reminderPurpose,
-        opts.version,
-      );
-
-      const existing = await db.appointmentReminder.findUnique({
-        where: { dedupeKey },
-      });
-      if (existing) continue;
-
-      const reminder = await db.appointmentReminder.create({
-        data: {
+      for (const job of jobs) {
+        const dedupeKey = this.dedupeKey(
           appointmentId,
-          channel: channel as any,
-          purpose: reminderPurpose,
-          scheduledFor,
-          status: ReminderStatus.QUEUED,
-          dedupeKey,
-        },
-      });
-      created.push(reminder.id);
+          channel,
+          job.purpose,
+          opts.version,
+        );
+
+        const existing = await db.appointmentReminder.findUnique({
+          where: { dedupeKey },
+        });
+        if (existing) continue;
+
+        const reminder = await db.appointmentReminder.create({
+          data: {
+            appointmentId,
+            channel: channel as any,
+            purpose: job.purpose,
+            scheduledFor: job.scheduledFor,
+            status: ReminderStatus.QUEUED,
+            dedupeKey,
+          },
+        });
+        created.push(reminder.id);
+      }
     }
 
     return created.length;
@@ -136,63 +175,145 @@ export class AppointmentsRemindersService {
     });
   }
 
+  /**
+   * تعیین تکلیفِ یادآوری‌های کهنه در راه‌اندازی سرویس:
+   * - قرارهای گذشته یا بسته‌شده لغو می‌شوند تا پیامک معوق نرود.
+   * - یادآوری‌های قدیمیِ گیرکرده با خطای دائمی (`NO_MOBILE`/`NO_EMAIL`) FAILED می‌شوند
+   *   تا با فعال‌شدن fallback شماره مشتری ناگهان پیامک قدیمی ارسال نشود.
+   */
+  async settleStaleQueuedReminders(now = new Date()) {
+    const expired = await this.prisma.appointmentReminder.updateMany({
+      where: {
+        status: ReminderStatus.QUEUED,
+        appointment: {
+          OR: [
+            { endTime: { lte: now } },
+            { status: { in: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] as any } },
+          ],
+        },
+      },
+      data: {
+        status: ReminderStatus.CANCELLED,
+        lastError: 'EXPIRED_APPOINTMENT',
+      },
+    });
+
+    const legacyPermanent = await this.prisma.appointmentReminder.updateMany({
+      where: {
+        status: ReminderStatus.QUEUED,
+        attemptCount: 0,
+        lastError: { in: ['NO_MOBILE', 'NO_EMAIL'] },
+      },
+      data: {
+        status: ReminderStatus.FAILED,
+        attemptCount: 1,
+      },
+    });
+
+    if (expired.count || legacyPermanent.count) {
+      this.log.log(
+        `پاکسازی یادآوری‌های قدیمی: ${expired.count} لغو (منقضی/بسته)، ${legacyPermanent.count} مختومه (بدون مخاطب)`,
+      );
+    }
+    return { expired: expired.count, legacyPermanent: legacyPermanent.count };
+  }
+
   /** ارسال یادآوری‌های سررسیده — توسط cron فراخوانی می‌شود. */
   @Cron(CronExpression.EVERY_MINUTE)
   async dispatchDue(): Promise<{ sent: number; failed: number }> {
-    const due = await this.prisma.appointmentReminder.findMany({
-      where: { status: ReminderStatus.QUEUED, scheduledFor: { lte: new Date() } },
-      orderBy: { scheduledFor: 'asc' },
-      take: 50,
-      include: { appointment: { include: { type: true, guests: true } } },
-    });
+    if (this.dispatching) return { sent: 0, failed: 0 };
+    this.dispatching = true;
+    try {
+      const now = new Date();
+      const due = await this.prisma.appointmentReminder.findMany({
+        where: { status: ReminderStatus.QUEUED, scheduledFor: { lte: now } },
+        orderBy: { scheduledFor: 'asc' },
+        take: 50,
+        include: {
+          appointment: {
+            include: {
+              type: true,
+              guests: true,
+              customer: { include: { phones: true } },
+              crmLead: true,
+            },
+          },
+        },
+      });
 
-    let sent = 0;
-    let failed = 0;
+      let sent = 0;
+      let failed = 0;
 
-    for (const reminder of due) {
-      // قرار لغوشده یا ناهمگام با نسخهٔ فعلی — ارسال نمی‌شود.
-      const appointment = reminder.appointment;
-      if (!appointment || appointment.status === 'CANCELLED') {
-        await this.prisma.appointmentReminder.update({
-          where: { id: reminder.id },
-          data: { status: ReminderStatus.CANCELLED },
-        });
-        continue;
+      for (const reminder of due) {
+        const appointment = reminder.appointment;
+        if (
+          !appointment ||
+          appointment.status === 'CANCELLED' ||
+          appointment.status === 'COMPLETED' ||
+          appointment.status === 'NO_SHOW' ||
+          appointment.endTime.getTime() <= now.getTime()
+        ) {
+          await this.prisma.appointmentReminder.update({
+            where: { id: reminder.id },
+            data: {
+              status: ReminderStatus.CANCELLED,
+              lastError: 'APPOINTMENT_PAST_OR_CLOSED',
+            },
+          });
+          continue;
+        }
+
+        const result = await this.send(reminder as any);
+        if (result.ok) {
+          sent++;
+        } else {
+          failed++;
+          await this.recordFailure(reminder, result);
+        }
       }
 
-      const result = await this.send(reminder as any);
-      if (result.ok) {
-        sent++;
-      } else {
-        failed++;
-        await this.recordFailure(reminder.id, result.detail);
+      if (sent || failed) {
+        this.log.log(`یادآوری قرار: ${sent} ارسال، ${failed} ناموفق`);
       }
+      return { sent, failed };
+    } finally {
+      this.dispatching = false;
     }
-
-    if (sent || failed) {
-      this.log.log(`یادآوری قرار: ${sent} ارسال، ${failed} ناموفق`);
-    }
-    return { sent, failed };
   }
 
-  private async send(reminder: any): Promise<{ ok: boolean; detail?: string }> {
+  private async send(reminder: any): Promise<{
+    ok: boolean;
+    detail?: string;
+    permanent?: boolean;
+    smsMessageId?: string;
+    emailMessageId?: string;
+  }> {
     if (reminder.channel === 'SMS') {
       return this.sendSms(reminder);
     }
     return this.sendEmail(reminder);
   }
 
-  private async sendSms(reminder: any): Promise<{ ok: boolean; detail?: string }> {
-    const phone = this.primaryGuestPhone(reminder.appointment);
-    if (!phone) {
-      return { ok: false, detail: 'NO_MOBILE' };
+  private async sendSms(reminder: any): Promise<{
+    ok: boolean;
+    detail?: string;
+    permanent?: boolean;
+    smsMessageId?: string;
+  }> {
+    const resolved = this.resolveRecipientPhone(reminder.appointment);
+    if (!resolved.phone) {
+      return {
+        ok: false,
+        detail: resolved.optOut ? 'CUSTOMER_SMS_OPT_OUT' : 'NO_MOBILE',
+        permanent: true,
+      };
     }
     const body = await this.renderBody(reminder, 'SMS');
-    const result = await this.smsSender.sendText(phone, body);
+    const result = await this.smsSender.sendText(resolved.phone, body);
 
     const sms = await this.prisma.smsMessage.create({
       data: {
-        phone,
+        phone: resolved.phone,
         body,
         status: result.ok ? SmsStatus.SENT : SmsStatus.FAILED,
         provider: result.provider,
@@ -202,24 +323,36 @@ export class AppointmentsRemindersService {
       },
     });
 
-    await this.prisma.appointmentReminder.update({
-      where: { id: reminder.id },
-      data: {
-        smsMessageId: sms.id,
-        status: result.ok ? ReminderStatus.SENT : ReminderStatus.FAILED,
-        sentAt: result.ok ? new Date() : null,
-        lastError: result.ok ? null : result.detail ?? 'ارسال ناموفق',
-        attemptCount: { increment: 1 },
-      },
-    });
+    if (result.ok) {
+      await this.prisma.appointmentReminder.update({
+        where: { id: reminder.id },
+        data: {
+          smsMessageId: sms.id,
+          status: ReminderStatus.SENT,
+          sentAt: new Date(),
+          lastError: null,
+          attemptCount: { increment: 1 },
+        },
+      });
+      return { ok: true, smsMessageId: sms.id };
+    }
 
-    return result;
+    return {
+      ok: false,
+      detail: result.detail ?? 'ارسال ناموفق',
+      smsMessageId: sms.id,
+    };
   }
 
-  private async sendEmail(reminder: any): Promise<{ ok: boolean; detail?: string }> {
+  private async sendEmail(reminder: any): Promise<{
+    ok: boolean;
+    detail?: string;
+    permanent?: boolean;
+    emailMessageId?: string;
+  }> {
     const email = this.primaryGuestEmail(reminder.appointment);
     if (!email) {
-      return { ok: false, detail: 'NO_EMAIL' };
+      return { ok: false, detail: 'NO_EMAIL', permanent: true };
     }
     const subject = `قرار «${reminder.appointment.title}»`;
     const body = await this.renderBody(reminder, 'EMAIL');
@@ -233,42 +366,55 @@ export class AppointmentsRemindersService {
 
     const result = await this.emailService.sendById(id);
 
+    if (result.ok) {
+      await this.prisma.appointmentReminder.update({
+        where: { id: reminder.id },
+        data: {
+          emailMessageId: id,
+          status: ReminderStatus.SENT,
+          sentAt: new Date(),
+          lastError: null,
+          attemptCount: { increment: 1 },
+        },
+      });
+      return { ok: true, emailMessageId: id };
+    }
+
+    return {
+      ok: false,
+      detail: result.detail ?? 'ارسال ناموفق',
+      emailMessageId: id,
+    };
+  }
+
+  private async recordFailure(
+    reminder: { id: string; attemptCount?: number },
+    result: {
+      detail?: string;
+      permanent?: boolean;
+      smsMessageId?: string;
+      emailMessageId?: string;
+    },
+  ) {
+    const nextAttempts = (reminder.attemptCount ?? 0) + 1;
+    const terminal = Boolean(result.permanent) || nextAttempts >= MAX_ATTEMPTS;
+    const backoffMs = Math.pow(2, nextAttempts) * 30_000;
+
     await this.prisma.appointmentReminder.update({
       where: { id: reminder.id },
       data: {
-        emailMessageId: id,
-        status: result.ok ? ReminderStatus.SENT : ReminderStatus.FAILED,
-        sentAt: result.ok ? new Date() : null,
-        lastError: result.ok ? null : result.detail ?? 'ارسال ناموفق',
-        attemptCount: { increment: 1 },
-      },
-    });
-
-    return result;
-  }
-
-  private async recordFailure(reminderId: string, detail?: string) {
-    const reminder = await this.prisma.appointmentReminder.findUnique({
-      where: { id: reminderId },
-    });
-    if (!reminder) return;
-
-    const attempts = reminder.attemptCount + 1;
-    if (attempts >= MAX_ATTEMPTS) {
-      await this.prisma.appointmentReminder.update({
-        where: { id: reminderId },
-        data: { status: ReminderStatus.FAILED, lastError: detail ?? 'ناموفق' },
-      });
-      return;
-    }
-
-    const backoffMs = Math.pow(2, attempts) * 30_000;
-    await this.prisma.appointmentReminder.update({
-      where: { id: reminderId },
-      data: {
-        status: ReminderStatus.QUEUED,
-        scheduledFor: new Date(Date.now() + backoffMs),
-        lastError: detail ?? 'ناموفق',
+        attemptCount: nextAttempts,
+        lastError: result.detail ?? 'ناموفق',
+        ...(result.smsMessageId ? { smsMessageId: result.smsMessageId } : {}),
+        ...(result.emailMessageId
+          ? { emailMessageId: result.emailMessageId }
+          : {}),
+        ...(terminal
+          ? { status: ReminderStatus.FAILED }
+          : {
+              status: ReminderStatus.QUEUED,
+              scheduledFor: new Date(Date.now() + backoffMs),
+            }),
       },
     });
   }
@@ -321,6 +467,10 @@ export class AppointmentsRemindersService {
       });
 
     const reminders = await fetchPage(this.receiptCursor);
+    if (reminders.length === 0) {
+      this.receiptCursor = null;
+      return { checked: 0, delivered: 0, failed: 0, pending: 0 };
+    }
     if (reminders.length === limit) {
       const last = reminders[reminders.length - 1];
       this.receiptCursor = { sentAt: last.sentAt ?? null, id: last.id };
@@ -380,10 +530,14 @@ export class AppointmentsRemindersService {
   /** اجرای دوره‌ایِ تطبیق — بدون ارسال؛ در محیط console نتیجه UNKNOWN است. */
   @Cron(CronExpression.EVERY_5_MINUTES)
   async reconcileDueDeliveryReceipts() {
+    if (this.reconciling) return;
+    this.reconciling = true;
     try {
       await this.reconcileDeliveryReceipts();
     } catch (e: any) {
       this.log.warn(`تطبیق رسید قرار شکست خورد: ${e?.message ?? e}`);
+    } finally {
+      this.reconciling = false;
     }
   }
 
@@ -482,7 +636,14 @@ export class AppointmentsRemindersService {
     }).format(new Date(appointment.startTime));
 
     const guest = appointment.guests?.[0];
-    const customer = guest?.name ?? '';
+    const customerFullName = appointment.customer
+      ? [appointment.customer.firstName, appointment.customer.lastName]
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const customer =
+      guest?.name ??
+      (customerFullName || appointment.crmLead?.contactName || '');
 
     return renderTemplate(body, {
       customer,
@@ -493,13 +654,38 @@ export class AppointmentsRemindersService {
     });
   }
 
-  private primaryGuestPhone(appointment: any): string | null {
+  private resolveRecipientPhone(appointment: any): {
+    phone: string | null;
+    optOut?: boolean;
+  } {
+    // ۱. شمارهٔ مهمان بیرونی
     const guests = appointment.guests ?? [];
     for (const g of guests) {
       const phone = normalizePhone(g.phone);
-      if (phone && /^09\d{9}$/.test(phone)) return phone;
+      if (phone && /^09\d{9}$/.test(phone)) return { phone };
     }
-    return null;
+
+    // ۲. شمارهٔ پروندهٔ مشتری (با احترام به عدم دریافت پیامک)
+    if (appointment.customer) {
+      if (appointment.customer.smsOptOut) {
+        return { phone: null, optOut: true };
+      }
+      const phones = [...(appointment.customer.phones ?? [])].sort(
+        (a: any, b: any) => Number(Boolean(b?.isPrimary)) - Number(Boolean(a?.isPrimary)),
+      );
+      for (const p of phones) {
+        const phone = normalizePhone(p?.phone);
+        if (phone && /^09\d{9}$/.test(phone)) return { phone };
+      }
+    }
+
+    // ۳. شمارهٔ تماس سرنخ CRM
+    if (appointment.crmLead?.contactPhone) {
+      const phone = normalizePhone(appointment.crmLead.contactPhone);
+      if (phone && /^09\d{9}$/.test(phone)) return { phone };
+    }
+
+    return { phone: null };
   }
 
   private primaryGuestEmail(appointment: any): string | null {

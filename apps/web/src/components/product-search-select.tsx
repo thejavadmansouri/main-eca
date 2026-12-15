@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronsUpDown, Search } from "lucide-react";
+import { Check, ChevronsUpDown } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { searchProducts } from "@/lib/api";
@@ -44,11 +44,16 @@ export function ProductSearchSelect({
   const [open, setOpen] = React.useState(false);
   const [q, setQ] = React.useState("");
 
-  // طبق بخش ۶.۳ — GET /products/search?q=
+  const trimmedQ = q.trim();
+
+  // بلافاصله با باز شدن منو (حتی با عبارت خالی) تا ۵۰ کالا بارگذاری می‌شود
   const searchQ = useQuery({
-    queryKey: ["products", "search", q],
-    queryFn: () => searchProducts(q),
-    enabled: open && q.trim().length >= 1,
+    queryKey: ["products", "search", trimmedQ],
+    queryFn: async () => {
+      const results = await searchProducts(trimmedQ);
+      return trimmedQ ? results : results.slice(0, 50);
+    },
+    enabled: open,
     staleTime: 30_000,
   });
 
@@ -105,12 +110,7 @@ export function ProductSearchSelect({
             onValueChange={setQ}
           />
           <CommandList>
-            {q.trim().length === 0 ? (
-              <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-muted-foreground">
-                <Search className="h-4 w-4 opacity-50" />
-                برای جستجوی محصول عبارتی وارد کنید.
-              </div>
-            ) : searchQ.isLoading ? (
+            {searchQ.isLoading ? (
               <div className="space-y-2 p-2">
                 {Array.from({ length: 4 }).map((_, i) => (
                   <Skeleton key={i} className="h-8 w-full" />

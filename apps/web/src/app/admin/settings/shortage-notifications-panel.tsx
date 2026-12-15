@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 
 const ROLE_LABELS: Record<string, string> = {
   ADMIN: "مدیر",
@@ -94,12 +95,12 @@ export function ShortageNotificationPanel({ embedded }: { embedded?: boolean } =
 
         <CardContent className="space-y-4 pt-5">
           <div className="relative max-w-sm">
-            <Search className="absolute right-3 top-2.5 size-4 text-muted-foreground" />
+            <Search className="absolute start-3 top-2.5 size-4 text-muted-foreground pointer-events-none" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="جستجوی نام یا نام کاربری..."
-              className="pr-9"
+              className="ps-9"
             />
           </div>
 
@@ -123,11 +124,9 @@ export function ShortageNotificationPanel({ embedded }: { embedded?: boolean } =
                 className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 hover:bg-muted/40"
               >
                 <span className="flex items-center gap-3">
-                  <input
-                    type="checkbox"
-                    className="size-4 rounded accent-primary"
+                  <Checkbox
                     checked={selectedSet.has(person.id)}
-                    onChange={() => toggle(person.id)}
+                    onCheckedChange={() => toggle(person.id)}
                   />
                   <span className="space-y-0.5">
                     <span className="block text-sm font-medium text-foreground">

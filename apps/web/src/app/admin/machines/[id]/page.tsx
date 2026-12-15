@@ -29,12 +29,16 @@ import {
   Droplets,
   Archive,
   Clock,
+  Factory,
+  UserCheck,
+  Zap,
 } from "lucide-react";
 
 import {
   getMachine,
   updateMachine,
   deleteMachine,
+  toggleMachineWorkstation,
   recordMachineUsage,
   createMachineServicePlan,
   updateMachineServicePlan,
@@ -63,6 +67,8 @@ function useDebounce<T>(value: T, delay: number): T {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -85,6 +91,11 @@ import type {
   MachineServicePlanRow,
   MachineServiceRunRow,
 } from "@/lib/types";
+
+type PlanWithMeta = MachineServicePlanRow & {
+  dueStatus?: string;
+  responsible?: { id: string; firstName: string; lastName: string; mobile?: string | null } | null;
+};
 
 const MACHINE_STATUS_LABELS: Record<string, string> = {
   ACTIVE: "فعال",
@@ -223,6 +234,9 @@ export default function MachineDossierPage() {
     kind: "LUBRICATION" as "LUBRICATION" | "INSPECTION" | "CALIBRATION" | "PARTS" | "CLEANING" | "OTHER",
     intervalType: "USAGE" as "USAGE" | "DAYS",
     intervalAmount: 200,
+    oilSpec: "",
+    partsToReplace: [] as Array<{ name: string; partCode?: string; quantity: number }>,
+    responsibleId: "",
     checklistText: "",
     note: "",
   });
@@ -353,6 +367,17 @@ export default function MachineDossierPage() {
         kind: plan.kind,
         intervalType: plan.intervalType,
         intervalAmount: plan.intervalAmount,
+        oilSpec: plan.oilSpec.trim() || undefined,
+        partsToReplace: plan.partsToReplace.filter((p) => p.name.trim()).length
+          ? plan.partsToReplace
+              .filter((p) => p.name.trim())
+              .map((p) => ({
+                name: p.name.trim(),
+                ...(p.partCode?.trim() ? { partCode: p.partCode.trim() } : {}),
+                quantity: Math.max(1, Number(p.quantity) || 1),
+              }))
+          : undefined,
+        responsibleId: plan.responsibleId || undefined,
         checklist: plan.checklistText
           ? plan.checklistText.split("\n").map((s) => s.trim()).filter(Boolean)
           : undefined,
@@ -361,8 +386,47 @@ export default function MachineDossierPage() {
     onSuccess: () => {
       invalidate();
       setPlanOpen(false);
-      setPlan({ title: "", kind: "LUBRICATION", intervalType: "USAGE", intervalAmount: 200, checklistText: "", note: "" });
+      setPlan({
+        title: "",
+        kind: "LUBRICATION",
+        intervalType: "USAGE",
+        intervalAmount: 200,
+        oilSpec: "",
+        partsToReplace: [],
+        responsibleId: "",
+        checklistText: "",
+        note: "",
+      });
       toast({ title: "برنامه ثبت شد", description: "سرویس دوره‌ای تعریف و هشدار سررسید فعال شد." });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا", description: err?.message ?? "خطای غیرمنتظره", variant: "destructive" });
+    },
+  });
+
+  const toggleWorkstationMutation = useMutation({
+    mutationFn: (enabled: boolean) => toggleMachineWorkstation(id, enabled),
+    onSuccess: (_res, enabled) => {
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ["wood-workstations"] });
+      queryClient.invalidateQueries({ queryKey: ["manufacturing-workstations"] });
+      toast({
+        title: enabled ? "ایستگاه کاری مستقل فعال شد" : "ایستگاه کاری مستقل غیرفعال شد",
+        description: enabled
+          ? "این دستگاه اکنون در زمان‌بندی تولید به‌صورت مستقل قابل انتخاب است."
+          : "ایستگاه اختصاصی این دستگاه غیرفعال شد.",
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "خطا", description: err?.message ?? "تغییر وضعیت ایستگاه ناموفق بود", variant: "destructive" });
+    },
+  });
+
+  const quickCompleteMutation = useMutation({
+    mutationFn: (planId: string) => completeMachineService(planId, {}),
+    onSuccess: () => {
+      invalidate();
+      toast({ title: "سرویس PM ثبت شد", description: "سرویس با یک کلیک تکمیل و کنتور دوره بازنشانی شد." });
     },
     onError: (err: any) => {
       toast({ title: "خطا", description: err?.message ?? "خطای غیرمنتظره", variant: "destructive" });
@@ -481,7 +545,7 @@ export default function MachineDossierPage() {
 
   const m = machine;
   const unitLabel = m.usageUnit === "METERS" ? "متر" : "ساعت";
-  const plans = (m.servicePlans ?? []) as MachineServicePlanRow[];
+  const plans = (m.servicePlans ?? []) as PlanWithMeta[];
   const runs = (m.serviceRuns ?? []) as MachineServiceRunRow[];
   const events = (m.events ?? []) as import("@/lib/types").MachineEventRow[];
   const assets = (m.assets ?? []) as import("@/lib/types").WorkshopToolAssetRow[];
@@ -622,6 +686,43 @@ export default function MachineDossierPage() {
             {m.notes ? <InfoRow icon={History} label="یادداشت" value={m.notes} /> : null}
           </div>
 
+          {/* ایستگاه کاری مستقل دستگاه برای زمان‌بندی تولید */}
+          <div className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                <Factory className="size-3.5 text-emerald-700" />
+                <span>ایستگاه کاری مستقل (زمان‌بندی تولید)</span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[10px]"
+                disabled={toggleWorkstationMutation.isPending}
+                onClick={() => toggleWorkstationMutation.mutate(!(m.hasOwnWorkstation && m.workstation?.isActive !== false))}
+              >
+                {m.hasOwnWorkstation && m.workstation?.isActive !== false ? "غیرفعال‌سازی" : "فعال‌سازی ایستگاه"}
+              </Button>
+            </div>
+            {m.workstation && m.hasOwnWorkstation ? (
+              <div className="text-[10px] space-y-1 text-muted-foreground">
+                <div>
+                  کد ایستگاه: <strong className="font-mono text-foreground">{m.workstation.code}</strong> · {m.workstation.name}
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>ظرفیت روزانه: {toFa(m.workstation.capacityMinutesPerDay ?? 480)} دقیقه</span>
+                  <Link href="/admin/manufacturing?tab=workstations" className="text-primary font-bold hover:underline">
+                    مدیریت در تولید ←
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[10px] text-muted-foreground">
+                این دستگاه فعلاً ایستگاه کاری مجزا ندارد؛ با «فعال‌سازی ایستگاه» می‌توانید سفارش‌ها را مستقل روی همین دستگاه زمان‌بندی کنید.
+              </p>
+            )}
+          </div>
+
           {/* تیغ‌های نصب‌شده */}
           <div className="mt-3">
             <h4 className="text-[11px] font-bold mb-1.5">تیغ‌ها و ابزارهای نصب‌شده</h4>
@@ -709,8 +810,12 @@ export default function MachineDossierPage() {
                           <Icon className={`size-3.5 shrink-0 ${p.due ? "text-amber-600" : "text-muted-foreground"}`} />
                           <span className="text-[11px] font-bold truncate">{p.title}</span>
                           {p.due ? (
+                            <Badge variant="outline" className="text-[9px] text-rose-700 bg-rose-500/10 border-rose-500/30 shrink-0">
+                              معوق / سررسید
+                            </Badge>
+                          ) : (p as any).dueStatus === "DUE_SOON" ? (
                             <Badge variant="outline" className="text-[9px] text-amber-700 bg-amber-500/10 border-amber-500/30 shrink-0">
-                              سررسید
+                              نزدیک سررسید
                             </Badge>
                           ) : null}
                           {!p.active ? (
@@ -718,6 +823,16 @@ export default function MachineDossierPage() {
                           ) : null}
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="default"
+                            className="h-6 px-2 text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white"
+                            disabled={quickCompleteMutation.isPending}
+                            onClick={() => quickCompleteMutation.mutate(p.id)}
+                            title="ثبت فوری انجام سرویس با یک کلیک"
+                          >
+                            <Zap className="size-3" /> یک‌کلیک
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"
@@ -737,7 +852,7 @@ export default function MachineDossierPage() {
                               setServiceRunOpen(true);
                             }}
                           >
-                            <CheckCircle className="size-3" /> انجام شد
+                            <CheckCircle className="size-3" /> چک‌لیست
                           </Button>
                           <Button
                             size="sm"
@@ -772,6 +887,25 @@ export default function MachineDossierPage() {
                           {toFa(p.duePercent ?? 0)}%
                         </span>
                       </div>
+                      {p.oilSpec ? (
+                        <div className="mt-1 flex items-center gap-1 text-[10px] text-sky-700">
+                          <Droplets className="size-3" /> روغن/گریس: <strong>{p.oilSpec}</strong>
+                        </div>
+                      ) : null}
+                      {p.partsToReplace && p.partsToReplace.length > 0 ? (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {p.partsToReplace.map((part, idx) => (
+                            <span key={idx} className="rounded bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 text-[9px] text-amber-800">
+                              {part.name} ×{toFa(part.quantity)}{part.partCode ? ` (${part.partCode})` : ""}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      {p.responsible ? (
+                        <div className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground">
+                          <UserCheck className="size-3" /> مسئول PM: <strong className="text-foreground">{p.responsible.firstName} {p.responsible.lastName}</strong>
+                        </div>
+                      ) : null}
                       {p.checklist && p.checklist.length > 0 ? (
                         <div className="mt-1 text-[10px] text-muted-foreground">
                           چک‌لیست: {toFa(p.checklist.length)} مرحله
@@ -931,6 +1065,76 @@ export default function MachineDossierPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="py-3 text-xs space-y-3">
+            {/* پریست‌های آمادهٔ PM (تعویض روغن، تعویض پیچ و قطعه، کالیبراسیون) */}
+            <div className="rounded-lg border bg-muted/25 p-2.5 space-y-1.5">
+              <div className="text-[11px] font-bold text-foreground">الگوهای آمادهٔ سرویس دوره‌ای (Presets):</div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[10px]"
+                  onClick={() =>
+                    setPlan((prev) => ({
+                      ...prev,
+                      title: "تعویض روغن و روانکاری دوره‌ای",
+                      kind: "LUBRICATION",
+                      intervalType: "USAGE",
+                      intervalAmount: 200,
+                      oilSpec: "روغن هیدرولیک ISO VG 46 / گریس لیتیومی EP2",
+                      partsToReplace: [{ name: "فیلتر روغن", partCode: "FLT-46", quantity: 1 }],
+                      checklistText: "قطع برق اصلی دستگاه\nتخلیه روغن قبلی و تمیزکاری مخزن\nتزریق روغن تازه و بررسی فشار پمپ",
+                    }))
+                  }
+                >
+                  پریست تعویض روغن و گریس
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[10px]"
+                  onClick={() =>
+                    setPlan((prev) => ({
+                      ...prev,
+                      title: "تعویض پیچ‌ها، ریل و بلبرینگ‌های سایش‌پذیر",
+                      kind: "PARTS",
+                      intervalType: "USAGE",
+                      intervalAmount: 500,
+                      oilSpec: "",
+                      partsToReplace: [
+                        { name: "پیچ آلن مهار ریل M6", partCode: "SCR-M6", quantity: 8 },
+                        { name: "بلبرینگ خطی کالسکه", partCode: "BRG-HG20", quantity: 2 },
+                      ],
+                      checklistText: "بازبینی لقی ریل و بال‌اسکرو\nتعویض پیچ‌های مستهلک و گشتاورسنجی\nتست حرکت بدون لرزش",
+                    }))
+                  }
+                >
+                  پریست تعویض پیچ و قطعه
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[10px]"
+                  onClick={() =>
+                    setPlan((prev) => ({
+                      ...prev,
+                      title: "کالیبراسیون محور و کنترل گونیا",
+                      kind: "CALIBRATION",
+                      intervalType: "DAYS",
+                      intervalAmount: 30,
+                      oilSpec: "",
+                      partsToReplace: [],
+                      checklistText: "کنترل گونیای میز برش\nتنظیم صفر محور X/Y/Z\nبرش نمونه آزمایشی و اندازه‌گیری با کولیس",
+                    }))
+                  }
+                >
+                  پریست کالیبراسیون
+                </Button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-[11px] font-bold">عنوان *</label>
@@ -969,6 +1173,97 @@ export default function MachineDossierPage() {
                 <label className="text-[11px] font-bold">مقدار فاصله *</label>
                 <Input type="number" min={0.01} value={plan.intervalAmount} onChange={(e) => setPlan({ ...plan, intervalAmount: Number(e.target.value) })} className="mt-1 h-9 font-mono" />
               </div>
+              <div>
+                <label className="text-[11px] font-bold">مشخصات روغن / گریس (Oil Spec)</label>
+                <Input value={plan.oilSpec} onChange={(e) => setPlan({ ...plan, oilSpec: e.target.value })} className="mt-1 h-9" placeholder="ISO VG 46 / گریس EP2" />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold">مسئول نگهداری (Custodian)</label>
+                <Select value={plan.responsibleId || "NONE"} onValueChange={(v) => setPlan({ ...plan, responsibleId: v === "NONE" ? "" : v })}>
+                  <SelectTrigger className="w-full mt-1 h-9"><SelectValue placeholder="انتخاب پرسنل..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">عمومی (مدیران)</SelectItem>
+                    {employees.map((emp) => (
+                      <SelectItem key={emp.id} value={emp.id}>
+                        {emp.firstName} {emp.lastName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {/* قطعات و پیچ‌های تعویضی دوره‌ای */}
+            <div className="rounded-lg border bg-muted/20 p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold">پیچ‌ها و قطعات تعویضی دوره</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[10px]"
+                  onClick={() =>
+                    setPlan((prev) => ({
+                      ...prev,
+                      partsToReplace: [...prev.partsToReplace, { name: "", partCode: "", quantity: 1 }],
+                    }))
+                  }
+                >
+                  <Plus className="size-3" /> افزودن قطعه/پیچ
+                </Button>
+              </div>
+              {plan.partsToReplace.map((pt, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                  <Input
+                    className="col-span-6 h-7 text-[11px]"
+                    placeholder="نام پیچ / قطعه"
+                    value={pt.name}
+                    onChange={(e) =>
+                      setPlan((prev) => ({
+                        ...prev,
+                        partsToReplace: prev.partsToReplace.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                      }))
+                    }
+                  />
+                  <Input
+                    className="col-span-3 h-7 text-[11px] font-mono"
+                    placeholder="کد قطعه"
+                    value={pt.partCode ?? ""}
+                    onChange={(e) =>
+                      setPlan((prev) => ({
+                        ...prev,
+                        partsToReplace: prev.partsToReplace.map((row, i) => (i === idx ? { ...row, partCode: e.target.value } : row)),
+                      }))
+                    }
+                  />
+                  <Input
+                    type="number"
+                    min={1}
+                    className="col-span-2 h-7 text-[11px] font-mono text-center"
+                    value={pt.quantity}
+                    onChange={(e) =>
+                      setPlan((prev) => ({
+                        ...prev,
+                        partsToReplace: prev.partsToReplace.map((row, i) =>
+                          i === idx ? { ...row, quantity: Math.max(1, Number(e.target.value)) } : row,
+                        ),
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="col-span-1 text-red-600 hover:bg-red-500/10 rounded p-1"
+                    onClick={() =>
+                      setPlan((prev) => ({
+                        ...prev,
+                        partsToReplace: prev.partsToReplace.filter((_, i) => i !== idx),
+                      }))
+                    }
+                  >
+                    <Trash2 className="size-3" />
+                  </button>
+                </div>
+              ))}
             </div>
             <div>
               <label className="text-[11px] font-bold">چک‌لیست مراحل (هر خط یک مرحله)</label>
@@ -1148,11 +1443,9 @@ export default function MachineDossierPage() {
               ) : null}
             </div>
             <label className="flex items-center gap-2 text-[11px] cursor-pointer">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={runForm.isBreakdown}
-                onChange={(e) => setRunForm({ ...runForm, isBreakdown: e.target.checked })}
-                className="size-3.5"
+                onCheckedChange={(checked) => setRunForm({ ...runForm, isBreakdown: checked === true })}
               />
               این سرویس حاصل یک خرابی بود (در تاریخچه BREAKDOWN ثبت شود)
             </label>
@@ -1238,7 +1531,9 @@ export default function MachineDossierPage() {
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">تاریخ خرید</label>
-                <Input type="date" value={f.purchaseDate} onChange={(e) => setF({ ...f, purchaseDate: e.target.value })} className="mt-1 h-9 font-mono" />
+                <div className="mt-1">
+                  <JalaliDateInput value={f.purchaseDate} onChange={(iso) => setF({ ...f, purchaseDate: iso })} />
+                </div>
               </div>
               <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold text-muted-foreground">یادداشت</label>

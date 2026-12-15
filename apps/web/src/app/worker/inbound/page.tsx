@@ -24,6 +24,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Truck,
   User,
   X,
@@ -42,6 +43,7 @@ import { cn } from "@/lib/utils";
 import type { InboundReceiptRow, Warehouse } from "@/lib/types";
 import { useToast } from "@/hooks/use-toast";
 
+import { ProductSearchSelect } from "@/components/product-search-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -72,6 +74,11 @@ const STATUS_MAP = {
     color: "bg-rose-500/10 text-rose-700 border-rose-500/30",
     badge: "bg-rose-600 text-white",
   },
+  CANCELLED: {
+    label: "ابطال‌شده",
+    color: "bg-slate-500/10 text-slate-700 border-slate-500/30",
+    badge: "bg-slate-600 text-white",
+  },
 };
 
 export default function WorkerInboundPage() {
@@ -80,7 +87,7 @@ export default function WorkerInboundPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = React.useState<"PENDING" | "VERIFIED" | "REJECTED" | "ALL">("PENDING");
+  const [activeTab, setActiveTab] = React.useState<"PENDING" | "VERIFIED" | "REJECTED" | "CANCELLED" | "ALL">("PENDING");
   const [searchQuery, setSearchQuery] = React.useState("");
 
   // دیالوگ تایید یا رد بازرسی
@@ -99,6 +106,9 @@ export default function WorkerInboundPage() {
   const [newWaybill, setNewWaybill] = React.useState("");
   const [newWarehouseId, setNewWarehouseId] = React.useState("");
   const [newItemsSummary, setNewItemsSummary] = React.useState("");
+  const [newReceiptItems, setNewReceiptItems] = React.useState<
+    Array<{ productId?: string; name: string; quantity: number; unit?: string }>
+  >([]);
 
   // دریافت رسیدهای ورودی
   const {
@@ -172,6 +182,7 @@ export default function WorkerInboundPage() {
       setNewPlate("");
       setNewWaybill("");
       setNewItemsSummary("");
+      setNewReceiptItems([]);
       toast({
         title: "ورود محموله با موفقیت ثبت شد",
         description: `شماره قبض: ${res.receiptNumber}`,
@@ -191,6 +202,7 @@ export default function WorkerInboundPage() {
       if (activeTab === "PENDING" && rc.status !== "PENDING_VERIFICATION") return false;
       if (activeTab === "VERIFIED" && rc.status !== "VERIFIED") return false;
       if (activeTab === "REJECTED" && rc.status !== "REJECTED") return false;
+      if (activeTab === "CANCELLED" && rc.status !== "CANCELLED") return false;
 
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase().trim();
@@ -207,6 +219,7 @@ export default function WorkerInboundPage() {
   const pendingCount = receipts.filter((r) => r.status === "PENDING_VERIFICATION").length;
   const verifiedCount = receipts.filter((r) => r.status === "VERIFIED").length;
   const rejectedCount = receipts.filter((r) => r.status === "REJECTED").length;
+  const cancelledCount = receipts.filter((r) => r.status === "CANCELLED").length;
 
   return (
     <div className="flex flex-1 flex-col min-h-screen bg-muted/20 pb-16 font-sans">
@@ -325,6 +338,23 @@ export default function WorkerInboundPage() {
             {rejectedCount > 0 && (
               <span className="font-mono text-[10px] bg-black/20 text-white px-1.5 py-0.2 rounded-full">
                 {toFa(rejectedCount)}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab("CANCELLED")}
+            className={cn(
+              "flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl font-bold text-xs transition-all border",
+              activeTab === "CANCELLED"
+                ? "bg-slate-600 text-white border-slate-700 shadow-xs"
+                : "bg-muted/60 text-muted-foreground border-border/60 hover:bg-muted"
+            )}
+          >
+            <span>ابطال‌شده</span>
+            {cancelledCount > 0 && (
+              <span className="font-mono text-[10px] bg-black/20 text-white px-1.5 py-0.2 rounded-full">
+                {toFa(cancelledCount)}
               </span>
             )}
           </button>
@@ -706,13 +736,88 @@ export default function WorkerInboundPage() {
               </div>
             </div>
 
+            <div className="space-y-2 border-t pt-2">
+              <div className="flex items-center justify-between">
+                <label className="font-medium text-foreground">اقلام متصل به کالا *:</label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-[11px] gap-1"
+                  onClick={() =>
+                    setNewReceiptItems((prev) => [
+                      ...prev,
+                      { name: "", quantity: 1, unit: "عدد" },
+                    ])
+                  }
+                >
+                  <Plus className="size-3" />
+                  افزودن کالا
+                </Button>
+              </div>
+              {newReceiptItems.map((it, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                  <div className="col-span-7">
+                    <ProductSearchSelect
+                      value={it.productId}
+                      initialProduct={
+                        it.productId ? { id: it.productId, name: it.name } : null
+                      }
+                      placeholder="انتخاب کالا..."
+                      className="h-8 text-xs"
+                      onChange={(prod) =>
+                        setNewReceiptItems((prev) =>
+                          prev.map((x, i) =>
+                            i === idx
+                              ? {
+                                  ...x,
+                                  productId: prod?.id,
+                                  name: prod?.name ?? "",
+                                  unit: prod?.unit || x.unit,
+                                }
+                              : x,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={it.quantity}
+                    onChange={(e) =>
+                      setNewReceiptItems((prev) =>
+                        prev.map((x, i) =>
+                          i === idx
+                            ? { ...x, quantity: Math.max(1, Number(e.target.value) || 1) }
+                            : x,
+                        ),
+                      )
+                    }
+                    className="col-span-3 h-8 text-xs font-mono text-center"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="col-span-2 size-7 text-rose-600"
+                    onClick={() =>
+                      setNewReceiptItems((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+
             <div>
               <label className="font-medium text-foreground block mb-1">شرح اقلام و مقادیر (اختیاری):</label>
               <Textarea
                 value={newItemsSummary}
                 onChange={(e) => setNewItemsSummary(e.target.value)}
                 placeholder="مثال: ۴۰ ورق های‌گلاس سفید، ۲۰ شاخه پروفیل تاج، ۵ کارتن یراق بلوم"
-                className="text-xs rounded-lg min-h-[80px]"
+                className="text-xs rounded-lg min-h-[70px]"
               />
             </div>
           </div>
@@ -729,7 +834,13 @@ export default function WorkerInboundPage() {
             </Button>
             <Button
               size="sm"
-              disabled={createMutation.isPending || !newSupplier.trim() || !newWarehouseId}
+              disabled={
+                createMutation.isPending ||
+                !newSupplier.trim() ||
+                !newWarehouseId ||
+                newReceiptItems.length === 0 ||
+                newReceiptItems.some((i) => !i.productId || !i.quantity || i.quantity <= 0)
+              }
               onClick={() => {
                 createMutation.mutate({
                   supplierName: newSupplier.trim(),
@@ -737,6 +848,7 @@ export default function WorkerInboundPage() {
                   truckPlate: newPlate.trim() || undefined,
                   waybillNumber: newWaybill.trim() || undefined,
                   warehouseId: newWarehouseId,
+                  items: newReceiptItems.filter((i) => i.productId && i.name.trim()),
                   notes: newItemsSummary.trim() || undefined,
                 });
               }}

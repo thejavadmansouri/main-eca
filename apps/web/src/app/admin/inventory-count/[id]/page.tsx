@@ -21,6 +21,7 @@ import {
   addInventoryCountItem,
   applyInventoryCount,
   finishInventoryCount,
+  getCategories,
   getInventoryCount,
 } from "@/lib/api";
 import type {
@@ -59,6 +60,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 const ALLOWED_ITEMS: Array<"ADMIN" | "MANAGER" | "STAFF"> = [
@@ -85,6 +93,16 @@ export default function InventoryCountDetailPage() {
     enabled: !!id,
     refetchInterval: 15_000,
   });
+
+  const categoriesQ = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => getCategories(),
+  });
+  const categories = categoriesQ.data ?? [];
+  const defaultCategoryId = React.useMemo(() => {
+    const general = categories.find((c) => c.name === "عمومی" || c.code === "GENERAL");
+    return general?.id ?? categories[0]?.id ?? "";
+  }, [categories]);
 
   // ----- فرم افزودن آیتم -----
   const [itemForm, setItemForm] = React.useState<CreateInventoryCountItemDto>({
@@ -118,6 +136,9 @@ export default function InventoryCountDetailPage() {
       // پاک کردن فرم
       setItemForm({
         name: "",
+        categoryId: defaultCategoryId || undefined,
+        brandId: undefined,
+        vehicleModelId: undefined,
         goodQuantity: 0,
         badQuantity: 0,
         note: "",
@@ -212,6 +233,9 @@ export default function InventoryCountDetailPage() {
     const dto: CreateInventoryCountItemDto = {
       name: itemForm.name.trim(),
       productId: productId || undefined,
+      categoryId: itemForm.categoryId || defaultCategoryId || undefined,
+      brandId: itemForm.brandId?.trim() || undefined,
+      vehicleModelId: itemForm.vehicleModelId?.trim() || undefined,
       goodQuantity: good,
       badQuantity: bad,
       note: itemForm.note?.trim() || undefined,
@@ -242,7 +266,9 @@ export default function InventoryCountDetailPage() {
               variant="outline"
               onClick={() => setFinishOpen(true)}
               disabled={
-                countQ.data?.status === "FINISHED" ||
+                !countQ.data ||
+                countQ.data.status === "FINISHED" ||
+                countQ.data.status === "APPLIED" ||
                 finishMut.isPending
               }
             >
@@ -255,8 +281,13 @@ export default function InventoryCountDetailPage() {
                 variant="destructive"
                 onClick={() => setApplyOpen(true)}
                 disabled={
-                  countQ.data?.status === "APPLIED" ||
+                  countQ.data?.status !== "FINISHED" ||
                   applyMut.isPending
+                }
+                title={
+                  countQ.data && countQ.data.status !== "FINISHED"
+                    ? "اعمال روی موجودی فقط پس از پایان شمارش (وضعیت FINISHED) مجاز است"
+                    : undefined
                 }
               >
                 <PlayCircle className="h-4 w-4" />
@@ -269,19 +300,24 @@ export default function InventoryCountDetailPage() {
 
       {countQ.isLoading ? (
         <LoadingState label="در حال بارگذاری انبارگردانی..." />
-      ) : countQ.isError ? (
+      ) : countQ.isError || !countQ.data ? (
         <ErrorState
-          message="بارگذاری انبارگردانی ناموفق بود."
+          message={
+            countQ.error instanceof ApiException
+              ? countQ.error.message
+              : "انبارگردانی مورد نظر یافت نشد یا بارگذاری آن ناموفق بود."
+          }
           onRetry={() => countQ.refetch()}
         />
       ) : (
         <CountView countQ={countQ} />
       )}
 
-      {/* فرم افزودن آیتم — فقط در صورت مجاز بودن */}
+      {/* فرم افزودن آیتم — فقط در صورت مجاز بودن و وجود سشن باز */}
       {canAddItems &&
-      countQ.data?.status !== "FINISHED" &&
-      countQ.data?.status !== "APPLIED" ? (
+      countQ.data &&
+      countQ.data.status !== "FINISHED" &&
+      countQ.data.status !== "APPLIED" ? (
         <Card className="shadow-sm">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -315,9 +351,11 @@ export default function InventoryCountDetailPage() {
                   onChange={(p) => {
                     setProductId(p?.id ?? "");
                     setProductLabel(p?.name ?? "");
-                    if (p?.name && !itemForm.name) {
-                      setItemForm((s) => ({ ...s, name: p.name }));
-                    }
+                    setItemForm((s) => ({
+                      ...s,
+                      name: p?.name && !s.name ? p.name : s.name,
+                      categoryId: p?.categoryId || defaultCategoryId || s.categoryId,
+                    }));
                   }}
                   placeholder="جستجوی محصول..."
                 />
@@ -394,20 +432,32 @@ export default function InventoryCountDetailPage() {
                 />
               </div>
 
-              {/* فیلدهای متنی اختیاری دسته/برند/مدل خودرو */}
+              {/* انتخاب دسته‌بندی (با پیش‌فرض عمومی) و شناسه‌های تکمیلی */}
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="i-cat">شناسه دسته (اختیاری)</Label>
-                <Input
-                  id="i-cat"
-                  value={(itemForm as CreateInventoryCountItemDto).categoryId ?? ""}
-                  onChange={(e) =>
+                <Label htmlFor="i-cat">دسته‌بندی کالا</Label>
+                <Select
+                  value={itemForm.categoryId || defaultCategoryId || "__none"}
+                  onValueChange={(v) =>
                     setItemForm((s) => ({
                       ...s,
-                      categoryId: e.target.value || undefined,
+                      categoryId: v === "__none" ? undefined : v,
                     }))
                   }
-                  placeholder="categoryId"
-                />
+                >
+                  <SelectTrigger id="i-cat">
+                    <SelectValue placeholder="انتخاب دسته‌بندی (پیش‌فرض: عمومی)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {categories.length === 0 ? (
+                      <SelectItem value="__none">عمومی</SelectItem>
+                    ) : null}
+                    {categories.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.name} {c.code ? `(${c.code})` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="i-brand">شناسه برند (اختیاری)</Label>
@@ -465,8 +515,8 @@ export default function InventoryCountDetailPage() {
         open={finishOpen}
         onOpenChange={setFinishOpen}
         title="پایان شمارش"
-        description="با پایان دادن، این جلسه به‌عنوان تکمیل‌شده علامت‌گذاری می‌شود. مطمئن هستید؟"
-        confirmText="بله، پایان بده"
+        description="با تأیید این مرحله، جلسه انبارگردانی به‌عنوان تکمیل‌شده علامت‌گذاری می‌شود و آماده اعمال روی موجودی خواهد بود."
+        confirmText="تأیید و پایان شمارش"
         cancelText="انصراف"
         loading={finishMut.isPending}
         onConfirm={() => finishMut.mutate()}
@@ -477,8 +527,8 @@ export default function InventoryCountDetailPage() {
         open={applyOpen}
         onOpenChange={setApplyOpen}
         title="اعمال روی موجودی واقعی"
-        description="این عملیات موجودی واقعی را تغییر می‌دهد و برگشت‌ناپذیر است. مطمئن هستید؟"
-        confirmText="بله، اعمال کن"
+        description="با تأیید این مرحله، موجودی واقعی انبار مطابق مقادیر شمارش‌شده به‌روزرسانی می‌شود و این تغییر برگشت‌ناپذیر است."
+        confirmText="تأیید و اعمال موجودی"
         cancelText="انصراف"
         destructive
         loading={applyMut.isPending}
@@ -546,6 +596,23 @@ function CountView({
           </div>
         </CardContent>
       </Card>
+
+      {/* هشدار اقلام بدون لینک کالا */}
+      {(() => {
+        const unlinkedCount = items.filter((i) => !i.productId).length;
+        if (unlinkedCount === 0) return null;
+        return (
+          <Alert className="border-amber-500/60 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+            <AlertCircle className="h-4 w-4 text-amber-600" />
+            <AlertDescription className="text-xs font-medium">
+              {formatNumber(unlinkedCount)} قلم در این شمارش به کالای انبار متصل نیست و هنگام اعمال روی موجودی لحاظ نمی‌شود.
+              {unlinkedCount === items.length
+                ? " تا زمانی که حداقل یک قلم متصل وجود نداشته باشد، اعمال شمارش مجاز نیست."
+                : ""}
+            </AlertDescription>
+          </Alert>
+        );
+      })()}
 
       {/* هشدار تعارض شمارش با رزروهای فعال */}
       {(data as any).hasReservationConflict && (

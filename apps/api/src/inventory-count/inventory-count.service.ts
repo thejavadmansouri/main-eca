@@ -1,7 +1,19 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { ReservationService } from '../inventory/reservation.service';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
+import { EventsGateway } from '../realtime/events.gateway';
+import { inLockOrder } from '../common/lock-order';
 import { CreateInventoryCountDto } from './dto/create-inventory-count.dto';
 import { AddItemDto } from './dto/add-item.dto';
 
@@ -11,10 +23,17 @@ export class InventoryCountService {
     private prisma: PrismaService,
     private operation: InventoryOperationService,
     private reservations: ReservationService,
+    @Optional() private warehouseAccess?: WarehouseAccessService,
+    @Optional() private realtime?: EventsGateway,
   ) {}
 
-  async findAll() {
+  async findAll(user?: WarehouseAccessActor) {
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
     return this.prisma.inventoryCount.findMany({
+      where:
+        allowed != null
+          ? { location: { warehouseId: { in: allowed } } }
+          : undefined,
       orderBy: { createdAt: 'desc' },
       include: { location: true, items: true },
     });
@@ -25,7 +44,15 @@ export class InventoryCountService {
    * انتخاب می‌کند: اول قفسه‌هایی که دیرتر شمرده شده‌اند، بعد تصادفی.
    * یک نشست با N کارتِ شمارشِ OPEN می‌سازد و همین‌جا آمادهٔ شمارش است.
    */
-  async startCycle(dto: { warehouseId?: string; count?: number; excludeDays?: number }) {
+  async startCycle(
+    dto: { warehouseId?: string; count?: number; excludeDays?: number },
+    user?: WarehouseAccessActor,
+  ) {
+    if (dto.warehouseId) {
+      await this.warehouseAccess?.assertWarehouseAccess(user, dto.warehouseId);
+    }
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
+
     const count = Math.min(50, Math.max(1, dto.count ?? 10));
     const excludeDays = Math.max(1, dto.excludeDays ?? 14);
     const excludeBefore = new Date(Date.now() - excludeDays * 86_400_000);
@@ -35,7 +62,11 @@ export class InventoryCountService {
       where: {
         isActive: true,
         deletedAt: null,
-        warehouseId: dto.warehouseId || undefined,
+        warehouseId: dto.warehouseId
+          ? dto.warehouseId
+          : allowed != null
+            ? { in: allowed }
+            : undefined,
         children: { none: {} },
       },
       select: {
@@ -108,7 +139,8 @@ export class InventoryCountService {
     };
   }
 
-  async create(dto: CreateInventoryCountDto) {
+  async create(dto: CreateInventoryCountDto, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationAccess(user, dto.locationId);
     return this.prisma.inventoryCount.create({
       data: {
         sessionId: dto.sessionId,
@@ -118,21 +150,106 @@ export class InventoryCountService {
     });
   }
 
-  async addItem(countId: string, dto: AddItemDto) {
-    return this.prisma.inventoryItem.create({
-      data: {
-        countId,
-        productId: dto.productId,
-        name: dto.name,
-        goodQuantity: dto.goodQuantity ?? 0,
-        badQuantity: dto.badQuantity ?? 0,
-        voiceText: dto.voiceText,
-        note: dto.note,
-      },
+  private async resolveDefaultCategoryId(): Promise<string | undefined> {
+    if (!this.prisma.category?.findFirst) return undefined;
+    const existing = await this.prisma.category.findFirst({
+      where: { OR: [{ name: 'عمومی' }, { code: 'GENERAL' }] },
+      select: { id: true },
     });
+    if (existing) return existing.id;
+    if (!this.prisma.category?.create) return undefined;
+    try {
+      const created = await this.prisma.category.create({
+        data: { name: 'عمومی', code: 'GENERAL' },
+        select: { id: true },
+      });
+      return created.id;
+    } catch {
+      const retry = await this.prisma.category.findFirst({
+        where: { OR: [{ name: 'عمومی' }, { code: 'GENERAL' }] },
+        select: { id: true },
+      });
+      return retry?.id;
+    }
   }
 
-  async findOne(id: string) {
+  async addItem(countId: string, dto: AddItemDto, user?: WarehouseAccessActor) {
+    // احراز دسترسی انبار و دسته‌بندی پیش‌فرض پیش از قفل تراکنش (جلوگیری از کوئری بیرونی حین FOR UPDATE)
+    if (this.warehouseAccess && this.prisma.inventoryCount?.findUnique) {
+      const meta = await this.prisma.inventoryCount.findUnique({
+        where: { id: countId },
+        select: { location: { select: { warehouseId: true } } },
+      });
+      if (meta) {
+        await this.warehouseAccess.assertWarehouseAccess(
+          user,
+          meta.location?.warehouseId,
+        );
+      }
+    }
+    const defaultCategoryId = !dto.categoryId?.trim()
+      ? await this.resolveDefaultCategoryId()
+      : undefined;
+
+    const run = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "InventoryCount" WHERE id = ${countId} FOR UPDATE`;
+      }
+      const count = await tx.inventoryCount.findUnique({
+        where: { id: countId },
+        select: {
+          id: true,
+          status: true,
+          location: { select: { warehouseId: true } },
+        },
+      });
+      if (!count) throw new NotFoundException('Inventory count not found');
+
+      if (count.status !== 'OPEN') {
+        throw new BadRequestException(
+          count.status === 'APPLIED'
+            ? 'افزودن کالا به شمارش اعمال‌شده مجاز نیست.'
+            : 'افزودن کالا فقط برای شمارش‌های باز (OPEN) مجاز است.',
+        );
+      }
+
+      let categoryId = dto.categoryId?.trim() || undefined;
+      if (!categoryId && dto.productId && tx.product?.findUnique) {
+        const product = await tx.product.findUnique({
+          where: { id: dto.productId },
+          select: { categoryId: true },
+        });
+        categoryId = product?.categoryId ?? undefined;
+      }
+      if (!categoryId) {
+        categoryId = defaultCategoryId;
+      }
+
+      return tx.inventoryItem.create({
+        data: {
+          countId,
+          productId: dto.productId,
+          name: dto.name,
+          ...(categoryId ? { categoryId } : {}),
+          ...(dto.brandId?.trim() ? { brandId: dto.brandId.trim() } : {}),
+          ...(dto.vehicleModelId?.trim()
+            ? { vehicleModelId: dto.vehicleModelId.trim() }
+            : {}),
+          goodQuantity: dto.goodQuantity ?? 0,
+          badQuantity: dto.badQuantity ?? 0,
+          voiceText: dto.voiceText,
+          note: dto.note,
+        },
+      });
+    };
+
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return this.prisma.$transaction(run);
+    }
+    return run(this.prisma);
+  }
+
+  async findOne(id: string, user?: WarehouseAccessActor) {
     const count = await this.prisma.inventoryCount.findUnique({
       where: { id },
       include: {
@@ -140,7 +257,11 @@ export class InventoryCountService {
         location: true,
       },
     });
-    if (!count) return null;
+    if (!count) throw new NotFoundException('Inventory count not found');
+    await this.warehouseAccess?.assertWarehouseAccess(
+      user,
+      count.location?.warehouseId,
+    );
 
     const productIds = count.items
       .map((i) => i.productId)
@@ -179,79 +300,213 @@ export class InventoryCountService {
     };
   }
 
-  async finish(id: string) {
-    return this.prisma.inventoryCount.update({
-      where: { id },
-      data: { status: 'FINISHED', finishedAt: new Date() },
-    });
+  async finish(id: string, user?: WarehouseAccessActor) {
+    if (this.warehouseAccess && this.prisma.inventoryCount?.findUnique) {
+      const meta = await this.prisma.inventoryCount.findUnique({
+        where: { id },
+        select: { location: { select: { warehouseId: true } } },
+      });
+      if (meta) {
+        await this.warehouseAccess.assertWarehouseAccess(
+          user,
+          meta.location?.warehouseId,
+        );
+      }
+    }
+
+    const run = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "InventoryCount" WHERE id = ${id} FOR UPDATE`;
+      }
+      const existing = await tx.inventoryCount.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          status: true,
+          location: { select: { warehouseId: true } },
+        },
+      });
+      if (!existing) throw new NotFoundException('Inventory count not found');
+
+      if (existing.status === 'APPLIED') {
+        throw new ConflictException(
+          'شمارش اعمال‌شده قابل بازگشت به وضعیت پایان‌یافته نیست.',
+        );
+      }
+      if (existing.status !== 'OPEN') {
+        throw new BadRequestException('این شمارش قبلاً پایان یافته است.');
+      }
+      if (typeof tx.inventoryItem?.count === 'function') {
+        const linkedCount = await tx.inventoryItem.count({
+          where: { countId: id, productId: { not: null } },
+        });
+        if (linkedCount === 0) {
+          throw new BadRequestException(
+            'شمارش بدون قلم متصل به کالا قابل پایان دادن نیست.',
+          );
+        }
+      }
+
+      if (typeof tx.inventoryCount.updateMany === 'function') {
+        const claimed = await tx.inventoryCount.updateMany({
+          where: { id, status: 'OPEN' },
+          data: { status: 'FINISHED', finishedAt: new Date() },
+        });
+        if (claimed.count === 0) {
+          throw new ConflictException('وضعیت شمارش هم‌زمان تغییر کرده است.');
+        }
+        return tx.inventoryCount.findUnique({ where: { id } });
+      }
+
+      return tx.inventoryCount.update({
+        where: { id },
+        data: { status: 'FINISHED', finishedAt: new Date() },
+      });
+    };
+
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return this.prisma.$transaction(run);
+    }
+    return run(this.prisma);
   }
 
-  async apply(id: string) {
-    const count = await this.prisma.inventoryCount.findUnique({
-      where: { id },
-      include: { items: true },
-    });
-    if (!count) throw new NotFoundException('Inventory count not found');
-
-    const grouped = new Map<
-      string,
-      { name: string; goodQuantity: number; itemIds: string[] }
-    >();
-    const unlinked: { name: string }[] = [];
-
-    for (const item of count.items) {
-      if (!item.productId) {
-        unlinked.push({ name: item.name });
-        continue;
+  async apply(id: string, user?: WarehouseAccessActor) {
+    // پیش‌خوانی دسترسی انبار و رزروها پیش از باز شدن تراکنش FOR UPDATE
+    let preReservationsMap: Map<string, number> | null = null;
+    if (this.prisma.inventoryCount?.findUnique) {
+      const preMeta = await this.prisma.inventoryCount.findUnique({
+        where: { id },
+        select: {
+          location: { select: { warehouseId: true } },
+          items: { select: { productId: true } },
+        },
+      });
+      if (preMeta) {
+        await this.warehouseAccess?.assertWarehouseAccess(
+          user,
+          preMeta.location?.warehouseId,
+        );
+        const preProductIds = Array.from(
+          new Set(
+            (preMeta.items ?? [])
+              .map((it: any) => it.productId)
+              .filter((pid: any): pid is string => Boolean(pid)),
+          ),
+        );
+        if (preProductIds.length > 0) {
+          preReservationsMap = await this.reservations.forProducts(preProductIds);
+        }
       }
-      const existing = grouped.get(item.productId);
-      if (existing) {
-        existing.goodQuantity += item.goodQuantity;
-        existing.itemIds.push(item.id);
-      } else
-        grouped.set(item.productId, {
-          name: item.name,
-          goodQuantity: item.goodQuantity,
-          itemIds: [item.id],
+    }
+
+    const results = await this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`SELECT id FROM "InventoryCount" WHERE id = ${id} FOR UPDATE`;
+      }
+      const count = await tx.inventoryCount.findUnique({
+        where: { id },
+        include: { items: true, location: { select: { warehouseId: true } } },
+      });
+      if (!count) throw new NotFoundException('Inventory count not found');
+
+      if (count.status === 'APPLIED') {
+        throw new ConflictException({
+          error: 'ALREADY_APPLIED',
+          message: 'این شمارش قبلاً اعمال شده است',
         });
-    }
+      }
+      if (count.status !== 'FINISHED') {
+        throw new BadRequestException({
+          error: 'NOT_FINISHED',
+          message: 'پیش از اعمال شمارش روی موجودی، ابتدا باید شمارش را پایان دهید',
+        });
+      }
 
-    const results: any[] = unlinked.map((u) => ({
-      item: u.name,
-      status: 'NO_PRODUCT_LINK',
-    }));
-
-    const productIds = Array.from(grouped.keys());
-    const reservationsMap = await this.reservations.forProducts(productIds);
-
-    for (const [productId, data] of grouped.entries()) {
-      const reserved = reservationsMap.get(productId) ?? 0;
-      const isConflict = data.goodQuantity < reserved;
-      const r = await this.operation.execute({
-        type: 'ADJUST',
-        productId,
-        locationId: count.locationId,
-        targetQuantity: data.goodQuantity,
-        source: 'MOBILE',
-        note: isConflict
-          ? `تعدیل انبارگردانی با تعارض رزرو: فیزیکی ${data.goodQuantity}، رزرو فعال ${reserved} (کسری: ${reserved - data.goodQuantity})`
-          : `Inventory count adjustment (${data.itemIds.length} item(s) merged)`,
+      const claimed = await tx.inventoryCount.updateMany({
+        where: { id, status: 'FINISHED' },
+        data: { status: 'APPLIED' },
       });
-      results.push({
-        product: data.name,
-        oldQty: r.oldQty,
-        newQty: r.newQty,
-        diff: r.diff,
-        reservedQty: reserved,
-        hasReservationConflict: isConflict,
-        reservationShortage: isConflict ? reserved - data.goodQuantity : 0,
-      });
-    }
+      if (claimed.count === 0) {
+        throw new ConflictException({
+          error: 'ALREADY_APPLIED',
+          message: 'این شمارش قبلاً اعمال شده است',
+        });
+      }
 
-    await this.prisma.inventoryCount.update({
-      where: { id },
-      data: { status: 'APPLIED' },
+      const grouped = new Map<
+        string,
+        { name: string; goodQuantity: number; itemIds: string[] }
+      >();
+      const unlinked: { name: string }[] = [];
+
+      for (const item of count.items) {
+        if (!item.productId) {
+          unlinked.push({ name: item.name });
+          continue;
+        }
+        const existing = grouped.get(item.productId);
+        if (existing) {
+          existing.goodQuantity += item.goodQuantity;
+          existing.itemIds.push(item.id);
+        } else {
+          grouped.set(item.productId, {
+            name: item.name,
+            goodQuantity: item.goodQuantity,
+            itemIds: [item.id],
+          });
+        }
+      }
+
+      if (grouped.size === 0) {
+        throw new BadRequestException(
+          'هیچ قلم متصل به کالایی در این شمارش وجود ندارد؛ اعمال شمارش روی موجودی امکان‌پذیر نیست.',
+        );
+      }
+
+      const out: any[] = unlinked.map((u) => ({
+        item: u.name,
+        status: 'NO_PRODUCT_LINK',
+      }));
+
+      const orderedEntries = inLockOrder(
+        Array.from(grouped.entries()),
+        ([productId]) => ({ productId, locationId: count.locationId }),
+      );
+      const productIds = orderedEntries.map(([productId]) => productId);
+      const reservationsMap =
+        preReservationsMap ?? (await this.reservations.forProducts(productIds));
+
+      for (const [productId, data] of orderedEntries) {
+        const reserved = reservationsMap.get(productId) ?? 0;
+        const isConflict = data.goodQuantity < reserved;
+        const r = await this.operation.execute(
+          {
+            type: 'ADJUST',
+            productId,
+            locationId: count.locationId,
+            targetQuantity: data.goodQuantity,
+            source: 'MOBILE',
+            note: isConflict
+              ? `تعدیل انبارگردانی با تعارض رزرو: فیزیکی ${data.goodQuantity}، رزرو فعال ${reserved} (کسری: ${reserved - data.goodQuantity})`
+              : `Inventory count adjustment (${data.itemIds.length} item(s) merged)`,
+          },
+          tx,
+        );
+        out.push({
+          product: data.name,
+          oldQty: r.oldQty,
+          newQty: r.newQty,
+          diff: r.diff,
+          reservedQty: reserved,
+          hasReservationConflict: isConflict,
+          reservationShortage: isConflict ? reserved - data.goodQuantity : 0,
+        });
+      }
+
+      return out;
     });
+
+    this.realtime?.broadcast({ type: 'stock.changed' });
     return results;
   }
 }

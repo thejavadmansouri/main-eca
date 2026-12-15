@@ -109,11 +109,12 @@ export class SyncAgentService {
         searchTokens: true,
         brand: { select: { name: true } },
         category: { select: { name: true } },
+        vehicleModel: { select: { name: true } },
         vehicles: { select: { vehicleModel: { select: { name: true } } } },
         prices: {
           orderBy: { createdAt: 'desc' },
           take: 1,
-          select: { salePrice: true },
+          select: { salePrice: true, compareAtPrice: true },
         },
         inventories: { select: { quantity: true } },
         assets: {
@@ -124,26 +125,35 @@ export class SyncAgentService {
       },
     });
 
+    const allowUnpriced = shop?.showUnpriced ?? true;
     const products = rows
-      // کالای بی‌قیمت روی سایت معنا ندارد؛ همان‌جا هم فیلتر می‌شود، اینجا هم.
-      .filter((p) => (p.prices[0]?.salePrice ?? 0) > 0)
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        sku: p.sku,
-        partNumber: p.partNumber,
-        description: p.description,
-        unit: p.unit,
-        // گرم صحیح است؛ اعشارِ کیلوگرم بین دو دیتابیس گرد می‌شود و درمی‌رود.
-        weightGrams: p.weight != null ? Math.round(p.weight * 1000) : null,
-        brand: p.brand?.name ?? null,
-        category: p.category?.name ?? null,
-        vehicles: p.vehicles.map((v) => v.vehicleModel.name),
-        salePrice: p.prices[0].salePrice!,
-        quantity: p.inventories.reduce((s, i) => s + i.quantity, 0),
-        images: p.assets.map((a) => a.path),
-        searchTokens: p.searchTokens,
-      }));
+      .filter((p) => allowUnpriced || (p.prices[0]?.salePrice ?? 0) > 0)
+      .map((p) => {
+        const vehicleNames = [
+          ...new Set([
+            ...(p.vehicleModel ? [p.vehicleModel.name] : []),
+            ...p.vehicles.map((v) => v.vehicleModel.name),
+          ]),
+        ];
+        return {
+          id: p.id,
+          name: p.name,
+          sku: p.sku,
+          partNumber: p.partNumber,
+          description: p.description,
+          unit: p.unit,
+          // گرم صحیح است؛ اعشارِ کیلوگرم بین دو دیتابیس گرد می‌شود و درمی‌رود.
+          weightGrams: p.weight != null ? Math.round(p.weight * 1000) : null,
+          brand: p.brand?.name ?? null,
+          category: p.category?.name ?? null,
+          vehicles: vehicleNames,
+          salePrice: p.prices[0]?.salePrice ?? null,
+          compareAtPrice: p.prices[0]?.compareAtPrice ?? null,
+          quantity: p.inventories.reduce((s, i) => s + i.quantity, 0),
+          images: p.assets.map((a) => a.path),
+          searchTokens: p.searchTokens,
+        };
+      });
 
     await this.call('/sync/catalog', {
       products,
@@ -153,6 +163,7 @@ export class SyncAgentService {
     if (shop) {
       await this.call('/sync/settings', {
         onlineEnabled: shop.onlineEnabled,
+        showUnpriced: shop.showUnpriced,
         shippingFee: shop.shippingFee,
         freeShipOver: shop.freeShipOver,
         name: shop.name,
@@ -174,6 +185,8 @@ export class SyncAgentService {
       number: number;
       subtotal: number;
       shippingFee: number;
+      discount?: number;
+      couponCode?: string | null;
       total: number;
       payMethod: string;
       receiverName: string;
@@ -250,6 +263,8 @@ export class SyncAgentService {
       number: number;
       subtotal: number;
       shippingFee: number;
+      discount?: number;
+      couponCode?: string | null;
       total: number;
       payMethod: string;
       receiverName: string;
@@ -327,6 +342,8 @@ export class SyncAgentService {
         status: OnlineOrderStatus.PLACED,
         subtotal: o.subtotal,
         shippingFee: o.shippingFee,
+        discount: o.discount ?? 0,
+        couponCode: o.couponCode ?? null,
         total: o.total,
         payMethod: o.payMethod as Prisma.OnlineOrderCreateInput['payMethod'],
         receiverName: o.receiverName,
@@ -359,6 +376,8 @@ export class SyncAgentService {
       select: {
         id: true,
         number: true,
+        discount: true,
+        couponCode: true,
         note: true,
         receiverName: true,
         receiverPhone: true,
@@ -413,17 +432,29 @@ export class SyncAgentService {
           })
         ).id;
 
+      const invoiceLines = order.lines.map((l) => ({
+        productId: l.productId,
+        quantity: l.quantity,
+        unitPrice: convertMoney(l.unitPrice, siteUnit, storedUnit),
+      }));
+      const linesSubtotal = invoiceLines.reduce(
+        (sum, l) => sum + l.quantity * l.unitPrice,
+        0,
+      );
+      const rawDiscount = order.discount ?? 0;
+      const discount =
+        rawDiscount > 0
+          ? Math.min(convertMoney(rawDiscount, siteUnit, storedUnit), linesSubtotal)
+          : 0;
+
       const invoice = await this.sales.createInvoice(
         {
           idempotencyKey: `online-order:${order.id}`,
           warehouseId,
           customerId,
-          note: `سفارش سایت #${order.number}${order.note ? ` — ${order.note}` : ''}`,
-          lines: order.lines.map((l) => ({
-            productId: l.productId,
-            quantity: l.quantity,
-            unitPrice: convertMoney(l.unitPrice, siteUnit, storedUnit),
-          })),
+          ...(discount > 0 ? { discount } : {}),
+          note: `سفارش سایت #${order.number}${order.couponCode ? ` — کوپن ${order.couponCode}` : ''}${order.note ? ` — ${order.note}` : ''}`,
+          lines: invoiceLines,
         },
         undefined,
       );

@@ -12,12 +12,19 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.warehouseos.operator.data.repository.StartupDestination
-import com.warehouseos.operator.ui.screens.blankquote.BlankQuoteScreen
+import com.warehouseos.operator.data.session.AuthEvent
 import com.warehouseos.operator.ui.screens.catalog.CatalogSetupScreen
+import com.warehouseos.operator.ui.screens.chat.ChatListScreen
+import com.warehouseos.operator.ui.screens.chat.ChatThreadScreen
+import com.warehouseos.operator.ui.screens.controlcenter.ControlCenterScreen
 import com.warehouseos.operator.ui.screens.count.CountScreen
+import com.warehouseos.operator.ui.screens.hr.AdvanceRequestScreen
+import com.warehouseos.operator.ui.screens.hr.LeaveRequestScreen
 import com.warehouseos.operator.ui.screens.login.LoginScreen
 import com.warehouseos.operator.ui.screens.locate.LocateScreen
 import com.warehouseos.operator.ui.screens.newproduct.NewProductRequestScreen
+import com.warehouseos.operator.ui.screens.notifications.NotificationsScreen
+import com.warehouseos.operator.ui.screens.office.OfficeKartablScreen
 import com.warehouseos.operator.ui.screens.mywork.MyWorkScreen
 import com.warehouseos.operator.ui.screens.linkbarcode.LinkBarcodeScreen
 import com.warehouseos.operator.ui.screens.scan.ScanScreen
@@ -32,8 +39,10 @@ import com.warehouseos.operator.ui.screens.tools.ToolsScreen
 import com.warehouseos.operator.ui.screens.veneer.VeneerStationScreen
 import com.warehouseos.operator.ui.screens.voice.VoiceEntryScreen
 import com.warehouseos.operator.ui.screens.workshop.WorkshopStationScreen
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 /**
  * App navigation.
  *
@@ -48,9 +57,36 @@ fun OperatorNavGraph(
     openPickTasks: StateFlow<Boolean> = MutableStateFlow(false),
     /** Reset callback after the open request has been consumed. */
     onPickTasksHandled: () -> Unit = {},
+    /** Set by a chat notification tap (`channel:<id>` or `direct:<userId>`). */
+    openChatTarget: StateFlow<String?> = MutableStateFlow(null),
+    onChatTargetHandled: () -> Unit = {},
+    /** Set by a staff-notification tap. */
+    openNotifications: StateFlow<Boolean> = MutableStateFlow(false),
+    onNotificationsHandled: () -> Unit = {},
+    /** Emits [AuthEvent.Unauthorized] when any authenticated API call gets 401. */
+    authEvents: Flow<AuthEvent> = emptyFlow(),
+    /** Clears local token/shift state and stops background watchers on 401. */
+    onUnauthorized: () -> Unit = {},
 ) {
     val shouldOpenPick by openPickTasks.collectAsState()
+    val pendingChatTarget by openChatTarget.collectAsState()
+    val shouldOpenNotifications by openNotifications.collectAsState()
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+
+    LaunchedEffect(authEvents) {
+        authEvents.collect { event ->
+            if (event is AuthEvent.Unauthorized) {
+                onUnauthorized()
+                val route = navController.currentDestination?.route
+                if (route != null && route != Routes.LOGIN && route != Routes.STARTUP) {
+                    navController.navigate(Routes.LOGIN) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
+            }
+        }
+    }
 
     /*
      * Notification tap → open the queue.
@@ -69,6 +105,37 @@ fun OperatorNavGraph(
             else -> {
                 navController.navigate(Routes.WORK_TASKS)
                 onPickTasksHandled()
+            }
+        }
+    }
+
+    LaunchedEffect(pendingChatTarget, currentRoute) {
+        val target = pendingChatTarget ?: return@LaunchedEffect
+        when (currentRoute) {
+            null, Routes.STARTUP, Routes.LOGIN -> return@LaunchedEffect
+            else -> {
+                if (target.startsWith("channel:")) {
+                    val chId = target.removePrefix("channel:")
+                    navController.navigate(Routes.chatChannel(chId))
+                } else if (target.startsWith("direct:")) {
+                    val uid = target.removePrefix("direct:")
+                    navController.navigate(Routes.chatDirect(uid))
+                } else {
+                    navController.navigate(Routes.CHAT_LIST)
+                }
+                onChatTargetHandled()
+            }
+        }
+    }
+
+    LaunchedEffect(shouldOpenNotifications, currentRoute) {
+        if (!shouldOpenNotifications) return@LaunchedEffect
+        when (currentRoute) {
+            null, Routes.STARTUP, Routes.LOGIN -> return@LaunchedEffect
+            Routes.NOTIFICATIONS -> onNotificationsHandled()
+            else -> {
+                navController.navigate(Routes.NOTIFICATIONS)
+                onNotificationsHandled()
             }
         }
     }
@@ -112,7 +179,6 @@ fun OperatorNavGraph(
                 onLocate = { navController.navigate(Routes.LOCATE) },
                 onLinkBarcode = { navController.navigate(Routes.LINK_BARCODE) },
                 onTransfer = { navController.navigate(Routes.TRANSFER) },
-                onBlankQuote = { navController.navigate(Routes.BLANK_QUOTE) },
                 onMyWork = { navController.navigate(Routes.MY_WORK) },
                 onWorkTasks = { navController.navigate(Routes.WORK_TASKS) },
                 onTools = { navController.navigate(Routes.TOOLS) },
@@ -120,6 +186,12 @@ fun OperatorNavGraph(
                 onWorkshopStation = { navController.navigate(Routes.WORKSHOP_STATION) },
                 onPaintStation = { navController.navigate(Routes.PAINT_STATION) },
                 onVeneerStation = { navController.navigate(Routes.VENEER_STATION) },
+                onLeaveRequests = { navController.navigate(Routes.LEAVE_REQUESTS) },
+                onAdvanceRequests = { navController.navigate(Routes.ADVANCE_REQUESTS) },
+                onControlCenter = { navController.navigate(Routes.CONTROL_CENTER) },
+                onChat = { navController.navigate(Routes.CHAT_LIST) },
+                onNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
+                onOfficeKartabl = { navController.navigate(Routes.OFFICE_KARTABL) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
                 onLogout = {
                     navController.navigate(Routes.LOGIN) {
@@ -168,6 +240,10 @@ fun OperatorNavGraph(
                 onBack = { navController.popBackStack() },
                 onOpenPaintStation = { navController.navigate(Routes.PAINT_STATION) },
                 onOpenVeneerStation = { navController.navigate(Routes.VENEER_STATION) },
+                onOpenControlCenter = { navController.navigate(Routes.CONTROL_CENTER) },
+                onOpenOrderChat = { channelId, title ->
+                    navController.navigate(Routes.chatChannel(channelId, title))
+                },
             )
         }
 
@@ -275,8 +351,86 @@ fun OperatorNavGraph(
             )
         }
 
-        composable(Routes.BLANK_QUOTE) {
-            BlankQuoteScreen(
+        composable(Routes.LEAVE_REQUESTS) {
+            LeaveRequestScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.ADVANCE_REQUESTS) {
+            AdvanceRequestScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.CONTROL_CENTER) {
+            ControlCenterScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        // پیام‌رسان سازمانی کاردو (فاز ۳)
+        composable(Routes.CHAT_LIST) {
+            ChatListScreen(
+                onBack = { navController.popBackStack() },
+                onOpenChannel = { channelId, title, msgId ->
+                    navController.navigate(Routes.chatChannel(channelId, title, msgId))
+                },
+                onOpenDirect = { userId, title, msgId ->
+                    navController.navigate(Routes.chatDirect(userId, title, msgId))
+                },
+            )
+        }
+
+        composable(
+            route = Routes.CHAT_THREAD_ROUTE,
+            arguments = listOf(
+                navArgument(Routes.ARG_CHAT_KIND) { type = NavType.StringType },
+                navArgument(Routes.ARG_CHAT_TARGET) { type = NavType.StringType },
+                navArgument(Routes.ARG_CHAT_TITLE) { type = NavType.StringType; defaultValue = "" },
+                navArgument(Routes.ARG_CHAT_MESSAGE_ID) { type = NavType.StringType; defaultValue = "" },
+            ),
+        ) {
+            ChatThreadScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        // مرکز اعلان‌های پرسنلی
+        composable(Routes.NOTIFICATIONS) {
+            NotificationsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenLinkUrl = { url ->
+                    val target = url.orEmpty()
+                    when {
+                        target.startsWith("/admin/chat") -> {
+                            val ch = android.net.Uri.parse("https://local$target").getQueryParameter("channel")
+                            val dm = android.net.Uri.parse("https://local$target").getQueryParameter("direct")
+                            val msg = android.net.Uri.parse("https://local$target").getQueryParameter("message")
+                            when {
+                                !ch.isNullOrBlank() -> navController.navigate(Routes.chatChannel(ch, ch, msg))
+                                !dm.isNullOrBlank() -> navController.navigate(Routes.chatDirect(dm, "گفتگوی مستقیم", msg))
+                                else -> navController.navigate(Routes.CHAT_LIST)
+                            }
+                        }
+                        target.contains("/hr") && target.contains("advance") ->
+                            navController.navigate(Routes.ADVANCE_REQUESTS)
+                        target.contains("/hr") || target.contains("/profile") ->
+                            navController.navigate(Routes.LEAVE_REQUESTS)
+                        target.contains("/wood-industry") ->
+                            navController.navigate(Routes.WORKSHOP_STATION)
+                        target.contains("/inbox") && (target.contains("office") || target.contains("secretariat")) ->
+                            navController.navigate(Routes.OFFICE_KARTABL)
+                        target.contains("/inbox") || target.contains("/work-tasks") ->
+                            navController.navigate(Routes.WORK_TASKS)
+                    }
+                },
+            )
+        }
+
+        // کارتابل اداری، درخواست‌ها و ارجاعات دبیرخانه (فاز ۵)
+        composable(Routes.OFFICE_KARTABL) {
+            OfficeKartablScreen(
                 onBack = { navController.popBackStack() },
             )
         }

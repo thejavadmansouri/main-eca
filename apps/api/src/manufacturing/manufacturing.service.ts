@@ -1,15 +1,15 @@
 import { WoodIndustryService } from '../wood-industry/wood-industry.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
-  InventoryAction,
   Prisma,
   ProductionOrderStatus,
-  WorkstationStatus,
 } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
@@ -30,6 +30,7 @@ export class ManufacturingService {
     private prisma: PrismaService,
     private inventoryOp: InventoryOperationService,
     private workshop: WoodIndustryService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   // ───────────────────────── ایستگاه‌های کاری (Workstations) ─────────────────────────
@@ -49,13 +50,26 @@ export class ManufacturingService {
         hourlyRate: dto.hourlyRate ?? 0,
         capacityMinutesPerDay: dto.capacityMinutesPerDay ?? 480,
         location: dto.location,
+        isDedicatedMachineStation: dto.isDedicatedMachineStation ?? false,
       },
     });
   }
 
   async listWorkstations() {
     return this.prisma.workstation.findMany({
-      orderBy: { code: 'asc' },
+      where: { isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+      include: {
+        assignedUser: {
+          select: { id: true, username: true, fullName: true, role: true },
+        },
+        machines: {
+          select: { id: true, code: true, name: true, status: true, stationCode: true },
+        },
+        _count: {
+          select: { orderOperations: true, bomOperations: true },
+        },
+      },
     });
   }
 
@@ -110,10 +124,10 @@ export class ManufacturingService {
           : undefined,
       },
       include: {
-        product: { select: { id: true, name: true, sku: true } },
+        product: { select: { id: true, name: true, sku: true, dimensions: true, material: true, color: true, thicknessMm: true } },
         items: {
           include: {
-            material: { select: { id: true, name: true, sku: true, unit: true } },
+            material: { select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true } },
           },
         },
         operations: {
@@ -133,7 +147,7 @@ export class ManufacturingService {
     return this.prisma.billOfMaterials.findMany({
       where,
       include: {
-        product: { select: { id: true, name: true, sku: true } },
+        product: { select: { id: true, name: true, sku: true, dimensions: true, material: true, color: true, thicknessMm: true } },
         _count: { select: { items: true, operations: true, productionOrders: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -144,11 +158,11 @@ export class ManufacturingService {
     const bom = await this.prisma.billOfMaterials.findUnique({
       where: { id },
       include: {
-        product: { select: { id: true, name: true, sku: true, unit: true } },
+        product: { select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true } },
         items: {
           include: {
             material: {
-              select: { id: true, name: true, sku: true, unit: true, prices: true },
+              select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true, prices: true },
             },
           },
         },
@@ -295,10 +309,10 @@ export class ManufacturingService {
         },
       },
       include: {
-        product: { select: { id: true, name: true, sku: true } },
+        product: { select: { id: true, name: true, sku: true, dimensions: true, material: true, color: true, thicknessMm: true } },
         materials: {
           include: {
-            material: { select: { id: true, name: true, sku: true, unit: true } },
+            material: { select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true } },
           },
         },
         operations: {
@@ -348,6 +362,11 @@ export class ManufacturingService {
     if ('blocked' in result) {
       throw new BadRequestException('فرمول مواد یا انبار مبدأ سفارش کامل نیست. فهرست کسری سفارش را بررسی کنید.');
     }
+    try {
+      await this.notifications?.ensureOrderProjectGroup(id, {
+        actorUserId: (actor as any)?.userId ?? (actor as any)?.id ?? null,
+      });
+    } catch {}
     return { ...result.order, shortageReport: result.shortageReport };
   }
 
@@ -386,8 +405,18 @@ export class ManufacturingService {
   async updateOperation(id: string, opId: string, dto: UpdateOperationProgressDto) {
     const op = await this.prisma.productionOrderOperation.findFirst({
       where: { id: opId, productionOrderId: id },
+      include: { productionOrder: { select: { status: true } } },
     });
     if (!op) throw new NotFoundException('مرحله عملیاتی سفارش یافت نشد');
+    const orderStatus = (op as any).productionOrder?.status;
+    if (
+      orderStatus === ProductionOrderStatus.COMPLETED ||
+      orderStatus === ProductionOrderStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        'تغییر مراحل عملیاتی سفارش تکمیل‌شده یا لغوشده مجاز نیست',
+      );
+    }
 
     return this.prisma.productionOrderOperation.update({
       where: { id: opId },
@@ -401,89 +430,287 @@ export class ManufacturingService {
     });
   }
 
-  async recordQualityCheck(id: string, dto: RecordQualityCheckDto) {
-    const order = await this.prisma.productionOrder.findUnique({ where: { id } });
-    if (!order) throw new NotFoundException('سفارش تولید یافت نشد');
-
-    const qc = await this.prisma.qualityCheck.create({
-      data: {
-        productionOrderId: id,
-        inspectorName: dto.inspectorName,
-        passed: dto.passed,
-        checklist: dto.checklist ?? {},
-        defects: dto.defects,
-      },
-    });
-
-    if (dto.passed) {
-      await this.prisma.productionOrder.update({
-        where: { id },
-        data: { status: ProductionOrderStatus.QUALITY_CHECK },
-      });
+  async recordQualityCheck(
+    id: string,
+    dto: RecordQualityCheckDto,
+    user?: {
+      userId?: string;
+      fullName?: string;
+      name?: string;
+      username?: string;
+      role?: string;
+    },
+  ) {
+    const defects = dto.defects?.trim() || null;
+    if (!dto.passed && !defects) {
+      throw new BadRequestException(
+        'در صورت مردودی کنترل کیفیت، ثبت شرح ایراد الزامی است',
+      );
     }
 
-    return qc;
+    const authenticatedName = (
+      user?.fullName ||
+      user?.name ||
+      user?.username ||
+      ''
+    ).trim();
+    const inspectorName = user
+      ? user.role === 'ADMIN' && dto.inspectorName?.trim()
+        ? dto.inspectorName.trim()
+        : authenticatedName || dto.inspectorName?.trim() || 'بازرس کنترل کیفیت'
+      : dto.inspectorName?.trim() || 'بازرس کنترل کیفیت';
+
+    const run = async (tx: Prisma.TransactionClient) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`
+          SELECT "id" FROM "ProductionOrder" WHERE "id" = ${id} FOR UPDATE
+        `;
+      }
+
+      const order = await tx.productionOrder.findUnique({ where: { id } });
+      if (!order) throw new NotFoundException('سفارش تولید یافت نشد');
+
+      if (
+        order.status === ProductionOrderStatus.DRAFT ||
+        order.status === ProductionOrderStatus.PLANNED
+      ) {
+        throw new BadRequestException('سفارش تولید هنوز شروع نشده است');
+      }
+      if (order.status === ProductionOrderStatus.COMPLETED) {
+        throw new BadRequestException(
+          'ثبت کنترل کیفیت برای سفارش تکمیل‌شده مجاز نیست',
+        );
+      }
+      if (order.status === ProductionOrderStatus.CANCELLED) {
+        throw new BadRequestException(
+          'ثبت کنترل کیفیت برای سفارش لغوشده مجاز نیست',
+        );
+      }
+
+      // تضمین ترتیب زمانی صعودی حتی در ثبت‌های هم‌زمان داخل یک میلی‌ثانیه
+      const prevQc =
+        typeof (tx as any).qualityCheck?.findFirst === 'function'
+          ? await tx.qualityCheck.findFirst({
+              where: { productionOrderId: id },
+              orderBy: [{ inspectedAt: 'desc' }, { id: 'desc' }],
+              select: { inspectedAt: true },
+            })
+          : null;
+      const nowMs = Date.now();
+      const prevMs = prevQc?.inspectedAt
+        ? new Date(prevQc.inspectedAt).getTime()
+        : 0;
+      const inspectedAt = new Date(nowMs <= prevMs ? prevMs + 1 : nowMs);
+
+      const qc = await tx.qualityCheck.create({
+        data: {
+          productionOrderId: id,
+          inspectorName,
+          passed: dto.passed,
+          checklist: dto.checklist ?? {},
+          defects,
+          inspectedAt,
+        },
+      });
+
+      if (dto.passed) {
+        await tx.productionOrder.update({
+          where: { id },
+          data: { status: ProductionOrderStatus.QUALITY_CHECK },
+        });
+      } else if (order.status === ProductionOrderStatus.QUALITY_CHECK) {
+        await tx.productionOrder.update({
+          where: { id },
+          data: { status: ProductionOrderStatus.IN_PROGRESS },
+        });
+      }
+
+      return qc;
+    };
+
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return this.prisma.$transaction(run);
+    }
+    return run(this.prisma as unknown as Prisma.TransactionClient);
   }
 
-  async completeOrder(id: string, dto: CompleteOrderDto) {
-    const order = await this.prisma.productionOrder.findUnique({
-      where: { id },
-      include: {
-        bom: true,
-        materials: true,
-      },
-    });
-    if (!order) throw new NotFoundException('سفارش تولید یافت نشد');
-
-    if (order.status === ProductionOrderStatus.COMPLETED) {
-      throw new BadRequestException('این سفارش قبلاً تکمیل شده است');
+  async completeOrder(
+    id: string,
+    dto: CompleteOrderDto,
+    user?: { userId?: string },
+  ) {
+    if (
+      typeof dto.completedQuantity !== 'number' ||
+      !Number.isFinite(dto.completedQuantity) ||
+      dto.completedQuantity < 0
+    ) {
+      throw new BadRequestException('تعداد تکمیل‌شده باید عدد نامنفی و معتبر باشد');
+    }
+    if (
+      dto.scrapQuantity !== undefined &&
+      (typeof dto.scrapQuantity !== 'number' ||
+        !Number.isFinite(dto.scrapQuantity) ||
+        dto.scrapQuantity < 0)
+    ) {
+      throw new BadRequestException('مقدار ضایعات باید عدد نامنفی و معتبر باشد');
+    }
+    if (
+      dto.laborCost !== undefined &&
+      (typeof dto.laborCost !== 'number' ||
+        !Number.isFinite(dto.laborCost) ||
+        dto.laborCost < 0)
+    ) {
+      throw new BadRequestException('هزینه دستمزد باید عدد نامنفی و معتبر باشد');
+    }
+    if (
+      dto.overheadCost !== undefined &&
+      (typeof dto.overheadCost !== 'number' ||
+        !Number.isFinite(dto.overheadCost) ||
+        dto.overheadCost < 0)
+    ) {
+      throw new BadRequestException('هزینه سربار باید عدد نامنفی و معتبر باشد');
+    }
+    if (dto.completedQuantity + (dto.scrapQuantity ?? 0) <= 0) {
+      throw new BadRequestException(
+        'مجموع تعداد سالم و ضایعات باید بزرگ‌تر از صفر باشد',
+      );
+    }
+    if (dto.completedQuantity > 0 && !dto.targetLocationId?.trim()) {
+      throw new BadRequestException(
+        'انتخاب قفسه/مکان مقصد برای ورود محصول نهایی به انبار الزامی است',
+      );
+    }
+    if (
+      dto.targetLocationId &&
+      dto.completedQuantity > 0 &&
+      (!Number.isInteger(dto.completedQuantity) || dto.completedQuantity < 1)
+    ) {
+      throw new BadRequestException(
+        'تعداد تکمیل‌شده برای ثبت ورود به انبار باید عدد صحیح و حداقل ۱ باشد',
+      );
     }
 
-    const laborCost = dto.laborCost ?? order.bom.estimatedLaborCost * dto.completedQuantity;
-    const overheadCost = dto.overheadCost ?? order.bom.estimatedOverheadCost * dto.completedQuantity;
-    const totalCost = order.totalMaterialCost + laborCost + overheadCost;
-    const unitCost = dto.completedQuantity > 0 ? totalCost / dto.completedQuantity : 0;
+    return this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`
+          SELECT "id" FROM "ProductionOrder" WHERE "id" = ${id} FOR UPDATE
+        `;
+      }
 
-    // ورود محصول نهایی به انبار در صورت تعیین قفسه مقصد
-    if (dto.targetLocationId && dto.completedQuantity > 0) {
-      await this.prisma.inventoryLog.create({
-        data: {
-          productId: order.productId,
-          locationId: dto.targetLocationId,
-          quantity: Math.round(dto.completedQuantity),
-          action: InventoryAction.IN,
-          note: `رسید تولید محصول نهایی از سفارش ساخت ${order.code}`,
-          unitPrice: unitCost,
+      const order = await tx.productionOrder.findUnique({
+        where: { id },
+        include: {
+          bom: true,
+          materials: true,
         },
       });
-    }
+      if (!order) throw new NotFoundException('سفارش تولید یافت نشد');
 
-    return this.prisma.productionOrder.update({
-      where: { id },
-      data: {
-        completedQuantity: dto.completedQuantity,
-        scrapQuantity: dto.scrapQuantity ?? 0,
-        totalLaborCost: laborCost,
-        totalOverheadCost: overheadCost,
-        totalCost,
-        unitCost,
-        status: ProductionOrderStatus.COMPLETED,
-        actualEndDate: new Date(),
-      },
-      include: {
-        product: { select: { id: true, name: true, sku: true } },
-        materials: {
-          include: {
-            material: { select: { id: true, name: true, sku: true } },
+      if (
+        order.status === ProductionOrderStatus.DRAFT ||
+        order.status === ProductionOrderStatus.PLANNED
+      ) {
+        throw new BadRequestException('سفارش تولید هنوز شروع نشده است');
+      }
+      if (order.status === ProductionOrderStatus.COMPLETED) {
+        throw new BadRequestException('این سفارش قبلاً تکمیل شده است');
+      }
+      if (order.status === ProductionOrderStatus.CANCELLED) {
+        throw new BadRequestException('سفارش لغو شده قابل تکمیل نیست');
+      }
+
+      // الزام کنترل کیفیت: آخرین نتیجه کنترل کیفیت باید برای ورود سالم قبول‌شده باشد؛
+      // برای ضایعات ۱۰۰٪ (completedQuantity=0) ثبت حداقل یک بازرسی کافی است.
+      const latestQc = await tx.qualityCheck.findFirst({
+        where: { productionOrderId: id },
+        orderBy: [{ inspectedAt: 'desc' }, { id: 'desc' }],
+        select: { id: true, passed: true },
+      });
+      if (dto.completedQuantity > 0) {
+        if (!latestQc || !latestQc.passed) {
+          throw new BadRequestException(
+            'برای تکمیل سفارش تولید، آخرین نتیجه کنترل کیفیت باید قبول‌شده باشد',
+          );
+        }
+      } else if (!latestQc) {
+        throw new BadRequestException(
+          'ثبت نتیجه کنترل کیفیت پیش از بستن سفارش الزامی است',
+        );
+      }
+
+      const laborCost =
+        dto.laborCost ?? order.bom.estimatedLaborCost * dto.completedQuantity;
+      const overheadCost =
+        dto.overheadCost ??
+        order.bom.estimatedOverheadCost * dto.completedQuantity;
+      const totalCost = order.totalMaterialCost + laborCost + overheadCost;
+      const unitCost =
+        dto.completedQuantity > 0 ? totalCost / dto.completedQuantity : 0;
+
+      const claimed = await tx.productionOrder.updateMany({
+        where: {
+          id,
+          status: {
+            notIn: [
+              ProductionOrderStatus.COMPLETED,
+              ProductionOrderStatus.CANCELLED,
+            ],
           },
         },
-        operations: {
-          include: {
-            workstation: { select: { id: true, code: true, name: true } },
-          },
+        data: {
+          completedQuantity: dto.completedQuantity,
+          scrapQuantity: dto.scrapQuantity ?? 0,
+          totalLaborCost: laborCost,
+          totalOverheadCost: overheadCost,
+          totalCost,
+          unitCost,
+          status: ProductionOrderStatus.COMPLETED,
+          actualEndDate: new Date(),
         },
-        qualityChecks: true,
-      },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException('این سفارش قبلاً تکمیل یا لغو شده است');
+      }
+
+      // ورود محصول نهایی به انبار (Inventory + InventoryLog اتمیک) بدون صفر کردن منفی‌های قبلی
+      if (dto.targetLocationId && dto.completedQuantity > 0) {
+        await this.inventoryOp.execute(
+          {
+            type: 'IN',
+            source: 'MANUAL',
+            productId: order.productId,
+            locationId: dto.targetLocationId,
+            quantity: dto.completedQuantity,
+            unitPrice: unitCost,
+            clearNegative: false,
+            userId: user?.userId ?? null,
+            note: `رسید تولید محصول نهایی از سفارش ساخت ${order.code}`,
+          },
+          tx,
+        );
+      }
+
+      const updatedOrder = await tx.productionOrder.findUnique({
+        where: { id },
+        include: {
+          product: { select: { id: true, name: true, sku: true } },
+          materials: {
+            include: {
+              material: { select: { id: true, name: true, sku: true } },
+            },
+          },
+          operations: {
+            include: {
+              workstation: { select: { id: true, code: true, name: true } },
+            },
+          },
+          qualityChecks: true,
+        },
+      });
+      if (!updatedOrder) {
+        throw new NotFoundException('سفارش تولید یافت نشد');
+      }
+      return updatedOrder;
     });
   }
 
@@ -498,7 +725,7 @@ export class ManufacturingService {
     return this.prisma.productionOrder.findMany({
       where,
       include: {
-        product: { select: { id: true, name: true, sku: true } },
+        product: { select: { id: true, name: true, sku: true, dimensions: true, material: true, color: true, thicknessMm: true } },
         bom: { select: { id: true, code: true, name: true } },
         _count: { select: { operations: true, materials: true, qualityChecks: true } },
       },
@@ -510,7 +737,7 @@ export class ManufacturingService {
     const order = await this.prisma.productionOrder.findUnique({
       where: { id },
       include: {
-        product: { select: { id: true, name: true, sku: true, unit: true } },
+        product: { select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true } },
         bom: {
           select: {
             id: true,
@@ -522,7 +749,7 @@ export class ManufacturingService {
         },
         materials: {
           include: {
-            material: { select: { id: true, name: true, sku: true, unit: true } },
+            material: { select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true } },
           },
         },
         operations: {

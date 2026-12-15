@@ -1,5 +1,8 @@
 package com.warehouseos.operator.data.remote.dto
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -92,8 +95,11 @@ data class PaintBatchDto(
     val status: String = "MIXED",
     val createdAt: String = "",
     val productionOrder: PaintOrderSummaryDto? = null,
+    @SerialName("autoLabelPrinted") val labelPrinted: Boolean? = null,
+    val labelPrintError: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CreatePaintBatchRequest(
     val requestId: String? = null,
@@ -124,4 +130,5 @@ data class CreatePaintBatchRequest(
     val thinnerLotId: String? = null,
     val operatorName: String? = null,
     val notes: String? = null,
+    @EncodeDefault val autoPrintLabel: Boolean = true,
 )

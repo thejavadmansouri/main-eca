@@ -38,14 +38,14 @@ export function WmsKardexPanel({
   return (
     <div className="space-y-6">
       {/* هدر انتخاب کالا برای کاردکس */}
-      <Card className="border-border/60 shadow-sm">
+      <Card className="border-primary/40 bg-primary/5 shadow-sm">
         <CardHeader className="pb-3">
-          <CardTitle className="text-base font-bold flex items-center gap-2">
+          <CardTitle className="text-base font-bold flex items-center gap-2 text-primary">
             <BookOpen className="h-5 w-5 text-primary" />
-            انتخاب کالا برای مشاهده کاردکس انبار
+            کاردکس و گردش مقداری و ریالی کالا
           </CardTitle>
           <CardDescription>
-            کاردکس حساب مقداری و ریالی گردش کالا (شامل ورود، خروج، فروش، مرجوعی، تعدیل و انتقال) با مانده متحرک
+            با کلیک روی نام هر کالا در جدول موجودی یا انتخاب از فهرست زیر، گردش کامل ورود، خروج، فروش، مرجوعی، تعدیل و انتقال همراه با مانده متحرک نمایش داده می‌شود.
           </CardDescription>
         </CardHeader>
         <CardContent>

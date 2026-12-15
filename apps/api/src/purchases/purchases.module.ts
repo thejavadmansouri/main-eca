@@ -7,10 +7,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { SystemLocationsService } from '../inventory/system-locations.service';
 import { WorkTasksModule } from '../work-tasks/work-tasks.module';
+import { WarehousesModule } from '../warehouses/warehouses.module';
 
 @Module({
   // برای ساختِ «کار چیدمان» پس از ثبت فاکتور خرید.
-  imports: [WorkTasksModule],
+  imports: [WorkTasksModule, WarehousesModule],
 
   controllers: [PurchasesController],
 

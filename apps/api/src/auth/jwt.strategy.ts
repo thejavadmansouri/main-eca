@@ -31,7 +31,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
      * هرگز نباید به مسیرهای داخلی برسد. جست‌وجوی `sub` در جدول `User` عملاً
      * جلویش را می‌گیرد، ولی این ردِ صریح ارزان است و به تصادفِ شناسه تکیه نمی‌کند.
      */
-    if (payload?.typ === 'customer') {
+    if (payload?.typ === 'customer' || payload?.typ === 'kiosk_operator') {
       throw new UnauthorizedException('این توکن برای پنل داخلی نیست');
     }
 
@@ -40,11 +40,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       select: {
         id: true,
         username: true,
+        fullName: true,
         role: true,
         canManageSite: true,
         permissions: true,
         isActive: true,
         activeSessionId: true,
+        avatarAssetId: true,
       },
     });
 
@@ -67,11 +69,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     return {
       userId: user.id,
       username: user.username,
+      fullName: user.fullName,
       role: user.role,
       canManageSite: user.canManageSite,
       // برای گاردهای سطح‌دسترسی (مثل کارگزینی) — بدون این، هر مجوزی در حافظه
       // کاربر وجود دارد ولی هیچ مسیری نمی‌تواند آن را ببیند.
       permissions: user.permissions ?? [],
+      avatarAssetId: user.avatarAssetId ?? null,
     };
   }
 }

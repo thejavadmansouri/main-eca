@@ -97,10 +97,24 @@
 }
 
 :root {
+  /*
+   * ═══════════════════════════════════════════════════════════════════════════
+   * Kardo Brand Color — Light Turquoise (فیروزه‌ای کمرنگ)
+   * ═══════════════════════════════════════════════════════════════════════════
+   * رنگ برند امسال کاردو — برای اعمال کد Hex نهایی کافی است فقط مقدار
+   * `--kardo-brand-turquoise` را اینجا (و در `.dark`) تغییر دهید.
+   * تمام توکن‌های primary، ring، accent، sidebar و chart-1 از همین تک‌متغیر
+   * مشتق می‌شوند تا تغییر ۱ کد Hex کل برنامه را به‌روزرسانی کند.
+   */
+  --kardo-brand-turquoise: #38B2AC;
+  --kardo-brand-turquoise-hover: color-mix(in srgb, var(--kardo-brand-turquoise) 86%, #000000);
+  --kardo-brand-turquoise-tint: color-mix(in srgb, var(--kardo-brand-turquoise) 12%, transparent);
+  --kardo-brand-turquoise-ink: color-mix(in srgb, var(--kardo-brand-turquoise) 58%, #042426);
+
   /* Self-hosted Vazirmatn. Font-family defined here so --font-sans
      (tailwind font-sans) picks it up; unicode-range subsetting is
      handled by the @font-face rules above. */
-  --font-vazirmatn: "Vazirmatn Variable";
+  --font-vazirmatn: "Vazirmatn Variable", sans-serif;
   /* ۱۴px — شعاع استاندارد کارت در macOS/iOS (بین ۱۲ و ۱۸) */
   --radius: 0.875rem;
   --radius-pill: 9999px;
@@ -180,18 +194,18 @@
   --popover: #ffffff;
   --popover-foreground: #1d1d1f;
 
-  /* Primary: System Blue اپل */
-  --primary: #007aff;
-  --primary-foreground: #ffffff;
+  /* Primary: Kardo Light Turquoise (فیروزه‌ای کمرنگ کاردو) */
+  --primary: var(--kardo-brand-turquoise);
+  --primary-foreground: #052b2d;
 
   --secondary: #f2f2f7;
   --secondary-foreground: #1d1d1f;
 
   --muted: #f2f2f7;
-  --muted-foreground: #6e6e73;
+  --muted-foreground: #4a4a50;
 
-  --accent: rgba(0, 122, 255, 0.1);
-  --accent-foreground: #0066d6;
+  --accent: var(--kardo-brand-turquoise-tint);
+  --accent-foreground: var(--kardo-brand-turquoise-ink);
 
   --destructive: #d70015;
   --destructive-foreground: #ffffff;
@@ -206,9 +220,9 @@
 
   --border: rgba(60, 60, 67, 0.13);
   --input: rgba(60, 60, 67, 0.2);
-  --ring: #007aff;
+  --ring: var(--kardo-brand-turquoise);
 
-  --chart-1: #007aff;
+  --chart-1: var(--kardo-brand-turquoise);
   --chart-2: #34c759;
   --chart-3: #ff9500;
   --chart-4: #af52de;
@@ -217,15 +231,26 @@
   /* سایدبار شیشه‌ای macOS */
   --sidebar: rgba(242, 242, 247, 0.82);
   --sidebar-foreground: #1d1d1f;
-  --sidebar-primary: #007aff;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: rgba(0, 122, 255, 0.1);
-  --sidebar-accent-foreground: #0066d6;
+  --sidebar-primary: var(--kardo-brand-turquoise);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--kardo-brand-turquoise-tint);
+  --sidebar-accent-foreground: var(--kardo-brand-turquoise-ink);
   --sidebar-border: rgba(60, 60, 67, 0.1);
-  --sidebar-ring: #007aff;
+  --sidebar-ring: var(--kardo-brand-turquoise);
 }
 
 .dark {
+  /*
+   * ═══════════════════════════════════════════════════════════════════════════
+   * Kardo Brand Color — Dark Mode (فیروزه‌ای کمرنگ در حالت تیره)
+   * ═══════════════════════════════════════════════════════════════════════════
+   * برای تغییر رنگ برند در حالت تیره، فقط مقدار Hex زیر را ویرایش کنید.
+   */
+  --kardo-brand-turquoise: #67D6D9;
+  --kardo-brand-turquoise-hover: color-mix(in srgb, var(--kardo-brand-turquoise) 88%, #ffffff);
+  --kardo-brand-turquoise-tint: color-mix(in srgb, var(--kardo-brand-turquoise) 18%, transparent);
+  --kardo-brand-turquoise-ink: var(--kardo-brand-turquoise);
+
   /* ═══════════════════════════════════════════════════════════════════════════
    * Apple Human Interface Guidelines — Dark
    * ═══════════════════════════════════════════════════════════════════════════
@@ -268,17 +293,17 @@
   --popover: #2c2c2e;
   --popover-foreground: #f5f5f7;
 
-  --primary: #0a84ff;
-  --primary-foreground: #ffffff;
+  --primary: var(--kardo-brand-turquoise);
+  --primary-foreground: #05282b;
 
   --secondary: #2c2c2e;
   --secondary-foreground: #f5f5f7;
 
   --muted: #232325;
-  --muted-foreground: #98989d;
+  --muted-foreground: #b8b8c0;
 
-  --accent: rgba(10, 132, 255, 0.18);
-  --accent-foreground: #64b5ff;
+  --accent: var(--kardo-brand-turquoise-tint);
+  --accent-foreground: var(--kardo-brand-turquoise-ink);
 
   --destructive: #ff453a;
   --destructive-foreground: #ffffff;
@@ -293,9 +318,9 @@
 
   --border: rgba(84, 84, 88, 0.42);
   --input: rgba(84, 84, 88, 0.58);
-  --ring: #0a84ff;
+  --ring: var(--kardo-brand-turquoise);
 
-  --chart-1: #0a84ff;
+  --chart-1: var(--kardo-brand-turquoise);
   --chart-2: #30d158;
   --chart-3: #ff9f0a;
   --chart-4: #bf5af2;
@@ -303,12 +328,12 @@
 
   --sidebar: rgba(28, 28, 30, 0.82);
   --sidebar-foreground: #f5f5f7;
-  --sidebar-primary: #0a84ff;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: rgba(10, 132, 255, 0.18);
-  --sidebar-accent-foreground: #64b5ff;
+  --sidebar-primary: var(--kardo-brand-turquoise);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--kardo-brand-turquoise-tint);
+  --sidebar-accent-foreground: var(--kardo-brand-turquoise-ink);
   --sidebar-border: rgba(84, 84, 88, 0.35);
-  --sidebar-ring: #0a84ff;
+  --sidebar-ring: var(--kardo-brand-turquoise);
 }
 
 /*
@@ -335,6 +360,8 @@
   body {
     @apply bg-background text-foreground;
     font-feature-settings: "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     /* باید با «حالت مغازه» مقیاس بگیرد، وگرنه متنِ بدون کلاس و کنترل‌هایی که
        `font: inherit` می‌گیرند روی ۱۵px ثابت می‌مانند و در بزرگ‌نمایی از
        عناصرِ rem-محور عقب می‌افتند. پایه‌ی ۱۵px در ۱۰۰٪ دست‌نخورده می‌ماند. */
@@ -357,6 +384,12 @@
   /* RTL-friendly numerals stay Latin for clarity in inventory numbers */
   .nums-fa {
     font-feature-settings: "ss01";
+  }
+
+  /* Technical codes (RAL, model codes, mm/cm readouts) stay Latin digits */
+  .nums-en {
+    font-feature-settings: "ss01" 0;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Custom scrollbar */
@@ -475,7 +508,7 @@
   --secondary-foreground: oklch(0.2 0.04 256);
   --border: oklch(0.76 0.014 88);
   --input: oklch(0.7 0.016 88);
-  --ring: oklch(0.5 0.2 254);
+  --ring: color-mix(in srgb, var(--kardo-brand-turquoise) 72%, #000000);
   --ui-weight: 500;
 }
 
@@ -994,17 +1027,38 @@ html[data-pos-density="ultra"] .pos-lines tbody td .gap-2 {
     size: auto;
     margin: 8mm;
   }
+  html,
   body {
     background-color: #ffffff !important;
     color: #000000 !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
   aside,
   nav,
   header:not(.print-header),
   [role="navigation"],
   .no-print,
+  [data-no-print="true"],
+  [data-slot="dialog-overlay"],
+  [data-slot="dialog-close"],
   .kardo-dock {
     display: none !important;
+  }
+  [data-slot="dialog-content"] {
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
   }
   .printable-doc {
     box-shadow: none !important;

@@ -36,7 +36,7 @@ export class PurchasesController {
   @Roles(Role.ADMIN, Role.MANAGER)
   @Post()
   create(@Body() dto: CreatePurchaseDto, @Req() req: any) {
-    return this.purchases.create(dto, req.user?.userId);
+    return this.purchases.create(dto, req.user?.userId, req.user);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
@@ -49,13 +49,13 @@ export class PurchasesController {
   @Roles(Role.ADMIN, Role.MANAGER)
   @Post('import/confirm')
   confirmImport(@Body() dto: CreatePurchaseDto, @Req() req: any) {
-    return this.purchases.create(dto, req.user?.userId);
+    return this.purchases.create(dto, req.user?.userId, req.user);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get()
-  findAll(@Query() q: QueryPurchasesDto) {
-    return this.purchases.findAll(q);
+  findAll(@Query() q: QueryPurchasesDto, @Req() req: any) {
+    return this.purchases.findAll(q, req.user);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
@@ -74,8 +74,8 @@ export class PurchasesController {
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.purchases.findOne(id);
+  findOne(@Param('id') id: string, @Req() req: any) {
+    return this.purchases.findOne(id, req.user);
   }
 
   /**
@@ -89,7 +89,7 @@ export class PurchasesController {
     @Body() dto: DispatchPutawayDto,
     @Req() req: any,
   ) {
-    return this.purchases.dispatchPutaway(id, dto, req.user?.userId);
+    return this.purchases.dispatchPutaway(id, dto, req.user?.userId, req.user);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
@@ -99,6 +99,6 @@ export class PurchasesController {
     @Body() dto: CancelPurchaseDto,
     @Req() req: any,
   ) {
-    return this.purchases.cancel(id, dto.reason, req.user?.userId);
+    return this.purchases.cancel(id, dto.reason, req.user?.userId, req.user);
   }
 }

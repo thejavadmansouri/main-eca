@@ -54,6 +54,11 @@ export default function ShortagesPage() {
   const [activeTab, setActiveTab] = React.useState<"reorder_points" | "shortages_list">("reorder_points");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
+  const [lowStockPage, setLowStockPage] = React.useState(1);
+
+  React.useEffect(() => {
+    setLowStockPage(1);
+  }, [searchQuery]);
 
   // Create Shortage Modal State
   const [createModalOpen, setCreateModalOpen] = React.useState(false);
@@ -73,8 +78,18 @@ export default function ShortagesPage() {
   });
 
   const lowStockQ = useQuery({
-    queryKey: ["low-stock-report"],
-    queryFn: () => getLowStock({ page: 1, limit: 100 }),
+    queryKey: ["low-stock-report", lowStockPage, searchQuery],
+    queryFn: () =>
+      getLowStock({
+        page: lowStockPage,
+        limit: 50,
+        search: searchQuery.trim() || undefined,
+      }),
+  });
+
+  const lowStockGlobalCountQ = useQuery({
+    queryKey: ["low-stock-report-total"],
+    queryFn: () => getLowStock({ page: 1, limit: 1 }),
   });
 
   const warehousesQ = useQuery({
@@ -171,14 +186,16 @@ export default function ShortagesPage() {
   });
 
   const lowStockItems = lowStockQ.data?.items?.data || [];
+  const lowStockMeta = lowStockQ.data?.items?.meta;
+  const totalLowStockCount =
+    lowStockGlobalCountQ.data?.summary?.totalLowStockItems ??
+    lowStockQ.data?.summary?.totalLowStockItems ??
+    lowStockMeta?.total ??
+    lowStockItems.length;
   const shortages = shortagesQ.data || [];
 
-  // فیلتر جستجو
-  const filteredLowStock = lowStockItems.filter(
-    (item) =>
-      item.productName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.sku.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // فیلتر جستجو (نقطه سفارش از سمت سرور روی کل صفحات فیلتر می‌شود)
+  const filteredLowStock = lowStockItems;
 
   const filteredShortages = shortages.filter((s) =>
     s.productName.toLowerCase().includes(searchQuery.toLowerCase())
@@ -213,6 +230,7 @@ export default function ShortagesPage() {
               onClick={() => {
                 shortagesQ.refetch();
                 lowStockQ.refetch();
+                lowStockGlobalCountQ.refetch();
               }}
               className="gap-1.5 text-xs h-8 bg-card border-border shadow-2xs"
             >
@@ -249,7 +267,7 @@ export default function ShortagesPage() {
           <div>
             <p className="text-xs text-muted-foreground font-medium">اقلام زیر نقطه سفارش (Min Stock)</p>
             <p className="text-xl font-black text-rose-600 dark:text-rose-400 mt-0.5 font-mono">
-              {toFa(lowStockItems.length)} قلم کالا
+              {toFa(totalLowStockCount)} قلم کالا
             </p>
             <p className="text-[11px] text-muted-foreground/80 mt-0.5">نیازمند تأمین فوری توسط تدارکات</p>
           </div>
@@ -308,7 +326,7 @@ export default function ShortagesPage() {
             )}
           >
             <TrendingDown className="size-3.5 text-rose-500" />
-            اقلام بحرانی زیر نقطه سفارش ({lowStockItems.length})
+            اقلام بحرانی زیر نقطه سفارش ({toFa(totalLowStockCount)})
           </button>
 
           <button
@@ -437,6 +455,33 @@ export default function ShortagesPage() {
               </tbody>
             </table>
           </div>
+          {lowStockMeta && lowStockMeta.lastPage > 1 && (
+            <div className="flex items-center justify-between border-t border-border/60 px-4 py-2.5 text-xs text-muted-foreground">
+              <span>
+                نمایش صفحه {toFa(lowStockMeta.page)} از {toFa(lowStockMeta.lastPage)} (کل: {toFa(lowStockMeta.total)} قلم)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={lowStockPage <= 1 || lowStockQ.isFetching}
+                  onClick={() => setLowStockPage((p) => Math.max(1, p - 1))}
+                >
+                  صفحه قبلی
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={lowStockPage >= lowStockMeta.lastPage || lowStockQ.isFetching}
+                  onClick={() => setLowStockPage((p) => Math.min(lowStockMeta.lastPage, p + 1))}
+                >
+                  صفحه بعدی
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -551,6 +596,33 @@ export default function ShortagesPage() {
               </tbody>
             </table>
           </div>
+          {lowStockMeta && lowStockMeta.lastPage > 1 && (
+            <div className="flex items-center justify-between border-t border-border/60 px-4 py-2.5 text-xs text-muted-foreground">
+              <span>
+                نمایش صفحه {toFa(lowStockMeta.page)} از {toFa(lowStockMeta.lastPage)} (کل: {toFa(lowStockMeta.total)} قلم)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={lowStockPage <= 1 || lowStockQ.isFetching}
+                  onClick={() => setLowStockPage((p) => Math.max(1, p - 1))}
+                >
+                  صفحه قبلی
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={lowStockPage >= lowStockMeta.lastPage || lowStockQ.isFetching}
+                  onClick={() => setLowStockPage((p) => Math.min(lowStockMeta.lastPage, p + 1))}
+                >
+                  صفحه بعدی
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 

@@ -1,36 +1,32 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
-  User,
   Phone,
   MapPin,
-  Building2,
-  Receipt,
-  Clock,
-  CheckCircle2,
   ShieldCheck,
   Coins,
-  CreditCard,
   FolderTree,
   ExternalLink,
-  X,
   Package,
-  Calendar,
-  AlertCircle,
-  BadgePercent,
   Check,
   Users,
+  Copy,
+  CreditCard,
 } from "lucide-react";
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { getCustomer, getProductionOrders, getCustomerBalances } from "@/lib/api";
-import { faDate, money, toFa } from "@/lib/format";
+import { LoadingState } from "@/components/states";
+import { balanceTextClass } from "@/components/finance-badges";
+import { getCustomer } from "@/lib/api";
+import { amount, faDate, formatPhoneFa, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { Customer, ProductionOrderRow } from "@/lib/types";
+import type { Customer } from "@/lib/types";
 
 interface CustomerDossierDialogProps {
   open: boolean;
@@ -49,57 +45,76 @@ export function CustomerDossierDialog({
 }: CustomerDossierDialogProps) {
   const [activeTab, setActiveTab] = React.useState<"OVERVIEW" | "ORDERS" | "REFERRED" | "FINANCIAL">("OVERVIEW");
 
-  // دریافت اطلاعات کامل مشتری
+  const effectiveId = customerId || propCustomer?.id || null;
+
+  // دریافت اطلاعات کامل مشتری (شامل پروژه‌های تولید، معرفی‌ها و خلاصه مالی)
   const { data: fetchedCustomer, isLoading: isLoadingCustomer } = useQuery<Customer>({
-    queryKey: ["customer-detail", customerId],
-    queryFn: () => (customerId ? getCustomer(customerId) : Promise.reject("No ID")),
-    enabled: !!customerId && open,
+    queryKey: ["customer-detail", effectiveId],
+    queryFn: () => (effectiveId ? getCustomer(effectiveId) : Promise.reject("No ID")),
+    enabled: !!effectiveId && open,
   });
 
   const customer = fetchedCustomer || propCustomer;
 
-  // دریافت سفارشات کارگاه برای بررسی سوابق مشتری
-  const { data: allOrders = [], isLoading: isLoadingOrders } = useQuery<ProductionOrderRow[]>({
-    queryKey: ["production-orders"],
-    queryFn: () => getProductionOrders(),
-    enabled: open && !!customer,
-  });
+  const ownOrders = React.useMemo(
+    () => fetchedCustomer?.productionOrders ?? propCustomer?.productionOrders ?? [],
+    [fetchedCustomer?.productionOrders, propCustomer?.productionOrders]
+  );
 
-  // تفکیک پروژه‌های خودش و پروژه‌هایی که معرفی کرده است (مرحله ORD-01)
-  const ownOrders = React.useMemo(() => {
-    if (!customer) return [];
-    const custName = customer.fullName || `${customer.firstName || ""} ${customer.lastName || ""}`.trim();
-    return allOrders.filter((ord: any) => {
-      if (ord.customerId) {
-        return ord.customerId === customer.id;
-      }
-      return custName && ord.customerName && ord.customerName.includes(custName);
-    });
-  }, [allOrders, customer]);
+  const referredOrders = React.useMemo(
+    () => fetchedCustomer?.referredOrders ?? propCustomer?.referredOrders ?? [],
+    [fetchedCustomer?.referredOrders, propCustomer?.referredOrders]
+  );
 
-  const referredOrders = React.useMemo(() => {
-    if (!customer) return [];
-    return allOrders.filter((ord: any) => ord.referrerId === customer.id);
-  }, [allOrders, customer]);
-
-  // مجموع ارزش خریدهای قبلی
+  // مجموع ارزش خریدهای قبلی در سفارش‌های تولید
   const totalPurchaseValue = React.useMemo(() => {
-    return ownOrders.reduce((sum, ord: any) => sum + (ord.totalCost ? Number(ord.totalCost) : 0), 0);
+    return ownOrders.reduce((sum, ord: any) => {
+      const amountVal = ord.salePrice ?? ord.totalCost;
+      return sum + (amountVal ? Number(amountVal) : 0);
+    }, 0);
   }, [ownOrders]);
+
+  if (!open) return null;
+
+  if (isLoadingCustomer && !customer) {
+    return (
+      <Dialog open={open} onOpenChange={(op) => !op && onClose()}>
+        <DialogContent dir="rtl" className="w-[min(96vw,44rem)] max-w-none p-6 rounded-3xl border-border/80 shadow-2xl">
+          <DialogHeader className="sr-only">
+            <DialogTitle>در حال بارگذاری پرونده مشتری</DialogTitle>
+          </DialogHeader>
+          <LoadingState label="در حال بارگذاری پرونده مشتری..." />
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   if (!customer) return null;
 
   const fullName = customer.fullName || `${customer.firstName || ""} ${customer.lastName || ""}`.trim();
-  const phone = customer.phones?.[0]?.phone || "—";
-  const secondPhone = customer.phones?.[1]?.phone || "";
-  const categoryName = (customer as any).category?.name || "مشتری عادی کاردو";
+  const rawPhone = customer.phones?.[0]?.phone || "";
+  const rawSecondPhone = customer.phones?.[1]?.phone || "";
+  const categoryName = customer.category?.name || "مشتری عادی کاردو";
   const creditLimit = customer.creditLimit ? Number(customer.creditLimit) : 0;
+  const creditDays = customer.creditDays ? Number(customer.creditDays) : 0;
+  const totalDue = customer.summary?.totalDue ?? 0;
+  const totalPurchased = customer.summary?.totalPurchased ?? 0;
+
+  const copyPhone = async (ph: string) => {
+    if (!ph) return;
+    try {
+      await navigator.clipboard.writeText(ph);
+      toast.success("شماره تماس کپی شد");
+    } catch {
+      toast.error("کپی شماره انجام نشد");
+    }
+  };
 
   return (
     <Dialog open={open} onOpenChange={(op) => !op && onClose()}>
-      <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col p-0 overflow-hidden font-sans dir-rtl rounded-3xl border-border/80 shadow-2xl">
+      <DialogContent dir="rtl" className="w-[min(96vw,68rem)] max-w-none flex flex-col p-0 overflow-hidden font-sans rounded-3xl border-border/80 shadow-2xl">
         {/* هدر پرونده مشتری */}
-        <div className="p-5 border-b bg-muted/30 flex items-center justify-between">
+        <div className="p-5 border-b bg-muted/30 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="size-12 rounded-2xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center font-black text-lg">
               {fullName.charAt(0) || "ک"}
@@ -114,13 +129,29 @@ export function CustomerDossierDialog({
                 </Badge>
               </div>
               <div className="flex items-center gap-4 text-xs text-muted-foreground mt-1">
-                <span className="flex items-center gap-1 font-mono">
+                <span className="inline-flex items-center gap-1.5">
                   <Phone className="size-3 text-primary" />
-                  {phone}
+                  {rawPhone ? (
+                    <>
+                      <span dir="ltr" className="inline-block font-mono tabular-nums text-foreground/85">
+                        {formatPhoneFa(rawPhone)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyPhone(rawPhone)}
+                        title="کپی شماره تماس"
+                        className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                      >
+                        <Copy className="size-3" />
+                      </button>
+                    </>
+                  ) : (
+                    <span>—</span>
+                  )}
                 </span>
                 {customer.nationalId && (
                   <span className="flex items-center gap-1 font-mono">
-                    کد ملی: {customer.nationalId}
+                    کد ملی: {toFa(customer.nationalId)}
                   </span>
                 )}
               </div>
@@ -128,6 +159,17 @@ export function CustomerDossierDialog({
           </div>
 
           <div className="flex items-center gap-2">
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs font-bold"
+            >
+              <Link href={`/admin/customers/${customer.id}`} onClick={onClose}>
+                <ExternalLink className="size-3.5" />
+                بازکردن پرونده کامل
+              </Link>
+            </Button>
             {onSelectCustomer && (
               <Button
                 type="button"
@@ -202,7 +244,7 @@ export function CustomerDossierDialog({
         </div>
 
         {/* محتوای تب‌ها */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs">
           {/* ─────────────── تب ۱: شناسنامه کارفرما ─────────────── */}
           {activeTab === "OVERVIEW" && (
             <div className="space-y-4 animate-in fade-in-50">
@@ -214,9 +256,30 @@ export function CustomerDossierDialog({
 
                 <div className="p-3.5 rounded-xl border bg-muted/20 space-y-1">
                   <span className="text-[11px] text-muted-foreground block">شماره همراه اصلی:</span>
-                  <strong className="text-sm font-mono font-bold text-foreground block">{phone}</strong>
-                  {secondPhone && (
-                    <span className="text-[10px] text-muted-foreground font-mono">تماس دوم: {secondPhone}</span>
+                  {rawPhone ? (
+                    <div className="flex items-center gap-2">
+                      <strong dir="ltr" className="inline-block text-sm font-mono font-bold tabular-nums text-foreground">
+                        {formatPhoneFa(rawPhone)}
+                      </strong>
+                      <button
+                        type="button"
+                        onClick={() => copyPhone(rawPhone)}
+                        title="کپی شماره"
+                        className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                      >
+                        <Copy className="size-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <strong className="text-sm font-mono font-bold text-muted-foreground block">—</strong>
+                  )}
+                  {rawSecondPhone && (
+                    <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                      <span>تماس دوم:</span>
+                      <span dir="ltr" className="inline-block font-mono tabular-nums">
+                        {formatPhoneFa(rawSecondPhone)}
+                      </span>
+                    </div>
                   )}
                 </div>
 
@@ -230,6 +293,9 @@ export function CustomerDossierDialog({
                 <div className="p-3.5 rounded-xl border bg-muted/20 space-y-1">
                   <span className="text-[11px] text-muted-foreground block">دسته‌بندی و سطح همکاری:</span>
                   <strong className="text-sm font-bold text-primary block">{categoryName}</strong>
+                  {(customer as any).createdAt && (
+                    <span className="text-[10px] text-muted-foreground block">تاریخ عضویت: {faDate((customer as any).createdAt)}</span>
+                  )}
                 </div>
               </div>
 
@@ -270,12 +336,13 @@ export function CustomerDossierDialog({
                   <p className="font-semibold text-xs">تاکنون پروژه‌ای به نام این کارفرما در خط تولید ثبت نشده است.</p>
                 </div>
               ) : (
-                <div className="rounded-xl border overflow-hidden">
+                <div className="max-h-72 overflow-y-auto rounded-xl border">
                   <table className="w-full text-xs text-start">
                     <thead>
                       <tr className="bg-muted/40 border-b text-muted-foreground">
                         <th className="p-2.5 text-start">کد سفارش</th>
                         <th className="p-2.5 text-start">عنوان پروژه</th>
+                        <th className="p-2.5 text-center">تاریخ ثبت</th>
                         <th className="p-2.5 text-center">منشأ / معرف</th>
                         <th className="p-2.5 text-center">مرحله جاری</th>
                         <th className="p-2.5 text-end">مبلغ کل</th>
@@ -287,6 +354,7 @@ export function CustomerDossierDialog({
                         <tr key={ord.id} className="hover:bg-muted/20 transition-colors">
                           <td className="p-2.5 font-mono font-bold text-primary">{ord.code}</td>
                           <td className="p-2.5 font-semibold text-foreground">{ord.projectTitle || "پروژه صنایع چوب"}</td>
+                          <td className="p-2.5 text-center font-mono text-muted-foreground">{ord.createdAt ? faDate(ord.createdAt) : "—"}</td>
                           <td className="p-2.5 text-center">
                             {ord.referrer ? (
                               <Badge variant="outline" className="text-[10px] bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-300">
@@ -308,7 +376,7 @@ export function CustomerDossierDialog({
                             </Badge>
                           </td>
                           <td className="p-2.5 text-end font-mono font-bold text-foreground">
-                            {money(ord.totalCost ? Number(ord.totalCost) : 0)}
+                            {money((ord.salePrice ?? ord.totalCost) ? Number(ord.salePrice ?? ord.totalCost) : 0)}
                           </td>
                           <td className="p-2.5 text-center">
                             <Badge
@@ -379,7 +447,7 @@ export function CustomerDossierDialog({
                             </Badge>
                           </td>
                           <td className="p-2.5 text-end font-mono font-bold text-foreground">
-                            {money(ord.totalCost ? Number(ord.totalCost) : 0)}
+                            {money((ord.salePrice ?? ord.totalCost) ? Number(ord.salePrice ?? ord.totalCost) : 0)}
                           </td>
                           <td className="p-2.5 text-center">
                             <Badge
@@ -408,57 +476,69 @@ export function CustomerDossierDialog({
             </div>
           )}
 
-          {/* ─────────────── تب ۳: وضعیت مالی و اعتبار ─────────────── */}
+          {/* ─────────────── تب ۴: وضعیت مالی و اعتبار ─────────────── */}
           {activeTab === "FINANCIAL" && (
             <div className="space-y-4 animate-in fade-in-50">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-4 rounded-xl border bg-muted/20 space-y-1">
                   <span className="text-[11px] text-muted-foreground block">سقف اعتبار مصوب:</span>
-                  <strong className="text-base font-mono font-black text-foreground block">
-                    {creditLimit > 0 ? money(creditLimit) : "بدون سقف اعتباری (نقدی)"}
+                  <strong className="text-base font-mono font-black text-foreground block tabular-nums">
+                    {creditLimit > 0 ? amount(creditLimit) : "بدون سقف اعتباری"}
                   </strong>
-                  <span className="text-[10px] text-muted-foreground">تایید امور مالی کارخانه</span>
+                  <span className="text-[10px] text-muted-foreground flex items-center gap-1">
+                    <CreditCard className="size-3" />
+                    مهلت پیش‌فرض: {creditDays > 0 ? `${toFa(creditDays)} روز` : "نقدی (همان روز)"}
+                  </span>
+                </div>
+
+                <div className="p-4 rounded-xl border bg-amber-500/10 border-amber-500/30 space-y-1">
+                  <span className="text-[11px] text-muted-foreground block">مانده بدهی فعلی دفتر:</span>
+                  <strong className={cn("text-base font-mono font-black block tabular-nums", balanceTextClass(totalDue))}>
+                    {amount(totalDue)}
+                  </strong>
+                  <span className="text-[10px] text-muted-foreground">
+                    بر اساس گردش حساب واقعی (دفتر کل)
+                  </span>
                 </div>
 
                 <div className="p-4 rounded-xl border bg-emerald-500/10 border-emerald-500/30 space-y-1">
-                  <span className="text-[11px] text-emerald-800 dark:text-emerald-200 block">گردش خرید تجمعی:</span>
-                  <strong className="text-base font-mono font-black text-emerald-600 block">
-                    {money(totalPurchaseValue)}
+                  <span className="text-[11px] text-emerald-800 dark:text-emerald-200 block">کل خرید فاکتورشده:</span>
+                  <strong className="text-base font-mono font-black text-emerald-600 block tabular-nums">
+                    {amount(totalPurchased)}
                   </strong>
-                  <span className="text-[10px] text-emerald-700 dark:text-emerald-300">مجموع تمام فاکتورها</span>
-                </div>
-
-                <div className="p-4 rounded-xl border bg-blue-500/10 border-blue-500/30 space-y-1">
-                  <span className="text-[11px] text-blue-800 dark:text-blue-200 block">تخفیف همکاری مصوب:</span>
-                  <strong className="text-base font-mono font-black text-blue-600 block">
-                    {(customer as any).discountPercent || 5}٪
-                  </strong>
-                  <span className="text-[10px] text-blue-700 dark:text-blue-300">اعمال خودکار در پیش‌فاکتور</span>
+                  <span className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                    ارزش سفارش‌های تولید: {money(totalPurchaseValue)}
+                  </span>
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl border bg-card space-y-2">
-                <div className="flex items-center justify-between">
+              <div className="p-4 rounded-xl border bg-card flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="space-y-1">
                   <span className="font-bold text-xs text-foreground flex items-center gap-1.5">
-                    <ShieldCheck className="size-4 text-emerald-600" />
-                    شاخص اعتبارسنجی کارفرما:
+                    <ShieldCheck className="size-4 text-primary" />
+                    صورتحساب تفصیلی، چک‌ها، دریافت وجه و پیامک‌ها
                   </span>
-                  <Badge className="bg-emerald-600 text-white text-[10px]">خوش‌حساب ممتاز</Badge>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    برای مشاهده ریز فاکتورها، پیگیری چک‌های در جریان، ثبت دریافت وجه و ارسال پیامک، پرونده کامل مشتری را باز کنید.
+                  </p>
                 </div>
-                <p className="text-[11px] text-muted-foreground leading-relaxed">
-                  تسویه به موقع بیعانه‌ها در پروژه‌های قبلی و عدم وجود چک برگشتی در سیستم مالی کاردو.
-                </p>
+                <Button asChild size="sm" variant="default" className="gap-1.5 text-xs font-bold shrink-0">
+                  <Link href={`/admin/customers/${customer.id}`} onClick={onClose}>
+                    <ExternalLink className="size-3.5" />
+                    ورود به پرونده کامل
+                  </Link>
+                </Button>
               </div>
             </div>
           )}
         </div>
 
         {/* فوتر پرونده */}
-        <div className="p-4 border-t bg-muted/20 flex items-center justify-between">
-          <span className="text-xs text-muted-foreground font-mono">
+        <div className="p-4 border-t bg-muted/20 flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground font-mono truncate">
             شناسه پرونده: {customer.id}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <Button
               type="button"
               variant="outline"
@@ -467,6 +547,17 @@ export function CustomerDossierDialog({
               className="text-xs font-bold"
             >
               بستن پرونده
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs font-bold"
+            >
+              <Link href={`/admin/customers/${customer.id}`} onClick={onClose}>
+                <ExternalLink className="size-3.5" />
+                بازکردن پرونده کامل
+              </Link>
             </Button>
             {onSelectCustomer && (
               <Button

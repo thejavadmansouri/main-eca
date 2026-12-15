@@ -5,8 +5,15 @@
  * بازیافت خودکار پرتی‌های انبار، نواحی ممنوعه و مقایسه سایز ورق (Which sheet?)
  */
 
-import { MATERIALS_CATALOG, STANDARD_SHEETS, getMaterialById, type SheetDimension } from './materials';
-import { applyEdgeDeduction, type DeductedPartItem, type RawPartItem } from './edge-deduction';
+import { MATERIALS_CATALOG, STANDARD_SHEETS, getMaterialById, normalizeMaterialId, type SheetDimension } from './materials';
+import { prepareWebPart, type RawPartItem } from './edge-deduction';
+import type { BlockedDimensions } from '@warehouse-os/wood-engine/dimensions';
+import {
+  doesOffcutMatchMaterial as engineDoesOffcutMatchMaterial,
+  type DoesOffcutMatchOptions,
+  type MaterialRole,
+  type OffcutCandidate,
+} from '@warehouse-os/wood-engine';
 import { generateDefaultWorkflow, type WorkflowStep } from './workflow-generator';
 import {
   buildCuttingSequence,
@@ -48,9 +55,15 @@ export interface StockOffcutInput {
   materialId?: string;
   materialType?: string;
   colorCode?: string | null;
+  coreMaterial?: string | null;
+  grainDirection?: string | null;
   lengthMm: number;
   widthMm: number;
-  thicknessMm?: number;
+  thicknessMm?: number | null;
+  nominalThicknessMm?: number | null;
+  measuredThicknessMm?: number | null;
+  measurementStatus?: 'UNVERIFIED' | 'NOMINAL_ONLY' | 'CALIPER_VERIFIED' | string | null;
+  isBendable?: boolean | null;
   shelfLocation?: string | null;
   estimatedValue?: number;
   status?: string;
@@ -115,6 +128,7 @@ export interface SheetResult {
 export interface UnplacedPart {
   part: RawPartItem;
   reason: string;
+  dimensions?: BlockedDimensions;
 }
 
 interface InternalFreeRect extends TrackedFreeRect {
@@ -206,23 +220,25 @@ export class GuillotineSheet {
   }
 
   findBestRect(
-    part: { width: number; height: number; allowRotation?: boolean },
+    part: { width: number; height: number; sheetW?: number; sheetH?: number; allowRotation?: boolean },
     heuristic: PlacementHeuristic = 'bss',
     minimizeRotation = false,
   ) {
     let bestScore = Infinity;
     let bestRectIndex = -1;
     let bestRotated = false;
+    const baseW = part.sheetW ?? part.width;
+    const baseH = part.sheetH ?? part.height;
 
     for (let i = 0; i < this.internalFreeRects.length; i++) {
       const rect = this.internalFreeRects[i];
 
-      // حالت ۱: بدون چرخش
-      if (part.width <= rect.width && part.height <= rect.height) {
+      // حالت ۱: بدون چرخش (منطبق بر جهت پایه / رگه)
+      if (baseW <= rect.width && baseH <= rect.height) {
         const score = this.computeCandidateScore(
           rect,
-          part.width,
-          part.height,
+          baseW,
+          baseH,
           false,
           heuristic,
           minimizeRotation,
@@ -235,11 +251,11 @@ export class GuillotineSheet {
       }
 
       // حالت ۲: با چرخش ۹۰ درجه (فقط در صورتی که چرخش مجاز باشد)
-      if (part.allowRotation && part.height <= rect.width && part.width <= rect.height) {
+      if (part.allowRotation && baseH <= rect.width && baseW <= rect.height) {
         const score = this.computeCandidateScore(
           rect,
-          part.height,
-          part.width,
+          baseH,
+          baseW,
           true,
           heuristic,
           minimizeRotation,
@@ -265,14 +281,20 @@ export class GuillotineSheet {
     const match = this.findBestRect(part, heuristic, minimizeRotation);
     if (!match) return null;
 
-    const { rectIndex, rotated } = match;
+    const { rectIndex, rotated: sheetRotated } = match;
     const rect = this.internalFreeRects[rectIndex];
 
-    const placedW = rotated ? part.height : part.width;
-    const placedH = rotated ? part.width : part.height;
+    const baseW = part.sheetW ?? part.width;
+    const baseH = part.sheetH ?? part.height;
+    const placedW = sheetRotated ? baseH : baseW;
+    const placedH = sheetRotated ? baseW : baseH;
+    const finalRotated =
+      part.width === part.height ? false : Boolean(part.baseRotated) !== sheetRotated;
 
-    const wRemain = rect.width - placedW - this.kerf;
-    const hRemain = rect.height - placedH - this.kerf;
+    const wExcess = rect.width - placedW;
+    const hExcess = rect.height - placedH;
+    const wRemain = wExcess - this.kerf;
+    const hRemain = hExcess - this.kerf;
 
     // تعیین جهت برش اول داخل مستطیل آزاد
     let cutHorizontalFirst: boolean;
@@ -287,7 +309,7 @@ export class GuillotineSheet {
         cutHorizontalFirst = placedW > placedH;
         break;
       case 'maxArea':
-        cutHorizontalFirst = rect.width * hRemain >= wRemain * rect.height;
+        cutHorizontalFirst = rect.width * Math.max(0, hRemain) >= Math.max(0, wRemain) * rect.height;
         break;
       case 'shorterAxis':
       default:
@@ -304,21 +326,25 @@ export class GuillotineSheet {
         : rect.stage;
     const stageAfterSecond = stageAfterFirst + 1;
 
-    const needsFirstCut = cutHorizontalFirst ? hRemain > 0 : wRemain > 0;
-    const needsSecondCut = cutHorizontalFirst ? wRemain > 0 : hRemain > 0;
+    const CUT_EPS = 1e-6;
+    const hasWTrim = wExcess > CUT_EPS;
+    const hasHTrim = hExcess > CUT_EPS;
+    const needsFirstCut = cutHorizontalFirst ? hasHTrim : hasWTrim;
+    const needsSecondCut = cutHorizontalFirst ? hasWTrim : hasHTrim;
     const projectedStage = needsSecondCut ? stageAfterSecond : needsFirstCut ? stageAfterFirst : rect.stage;
 
     if (maxStages && maxStages > 0 && projectedStage > maxStages) {
       return null;
     }
 
+    const { sheetW: _sw, sheetH: _sh, baseRotated: _br, ...cleanPart } = part;
     const placedPart: PlacedPart = {
-      ...part,
+      ...cleanPart,
       x: rect.x,
       y: rect.y,
       width: placedW,
       height: placedH,
-      rotated,
+      rotated: finalRotated,
     };
 
     this.placedParts.push(placedPart);
@@ -327,10 +353,10 @@ export class GuillotineSheet {
     // حذف مستطیل استفاده‌شده
     this.internalFreeRects.splice(rectIndex, 1);
 
-    // ثبت برش‌های گیوتینی در تاریخچه اره
+    // ثبت برش‌های گیوتینی در تاریخچه اره (شامل تریم لبه حتی کمتر از kerf)
     if (cutHorizontalFirst) {
-      if (hRemain > 0) {
-        const cutY = rect.y + placedH + this.kerf / 2;
+      if (hasHTrim) {
+        const cutY = rect.y + placedH + Math.min(this.kerf / 2, hExcess / 2);
         this.rawCuts.push({
           stage: stageAfterFirst,
           orientation: 'H',
@@ -344,8 +370,8 @@ export class GuillotineSheet {
           partName: part.name,
         });
       }
-      if (wRemain > 0) {
-        const cutX = rect.x + placedW + this.kerf / 2;
+      if (hasWTrim) {
+        const cutX = rect.x + placedW + Math.min(this.kerf / 2, wExcess / 2);
         this.rawCuts.push({
           stage: needsFirstCut ? stageAfterSecond : stageAfterFirst,
           orientation: 'V',
@@ -382,8 +408,8 @@ export class GuillotineSheet {
         });
       }
     } else {
-      if (wRemain > 0) {
-        const cutX = rect.x + placedW + this.kerf / 2;
+      if (hasWTrim) {
+        const cutX = rect.x + placedW + Math.min(this.kerf / 2, wExcess / 2);
         this.rawCuts.push({
           stage: stageAfterFirst,
           orientation: 'V',
@@ -397,8 +423,8 @@ export class GuillotineSheet {
           partName: part.name,
         });
       }
-      if (hRemain > 0) {
-        const cutY = rect.y + placedH + this.kerf / 2;
+      if (hasHTrim) {
+        const cutY = rect.y + placedH + Math.min(this.kerf / 2, hExcess / 2);
         this.rawCuts.push({
           stage: needsFirstCut ? stageAfterSecond : stageAfterFirst,
           orientation: 'H',
@@ -548,48 +574,35 @@ export interface SheetSizeComparisonItem {
   isRecommended: boolean;
 }
 
-const MATERIAL_SYNONYMS: Record<string, string[]> = {
-  white_16: ['سفید', 'صابونی', 'white'],
-  oak_18: ['بلوط', 'oak'],
-  walnut_18: ['گردو', 'walnut'],
-  walnut_16: ['گردو', 'walnut'],
-  highgloss_16: ['هایگلاس', 'براق', 'highgloss', 'high_gloss'],
-  high_gloss_16: ['هایگلاس', 'براق', 'highgloss', 'high_gloss'],
-  raw_mdf_16: ['خام', 'ممبران', 'raw'],
-  fiber_3: ['فیبر', 'پشت', 'fiber'],
-  fiber_4: ['فیبر', 'پشت', 'fiber'],
-};
-
-function normalizeMatText(value?: string | null): string {
-  return String(value || '')
-    .toLowerCase()
-    .replace(/[\s\-_().]/g, '')
-    .replace(/ي/g, 'ی')
-    .replace(/ك/g, 'ک');
-}
+export type { DoesOffcutMatchOptions, MaterialRole };
 
 export function doesOffcutMatchMaterial(
   offcut: StockOffcutInput,
   matId: string,
   matLabel: string,
   thickness: number,
+  options?: DoesOffcutMatchOptions,
 ): boolean {
-  if (offcut.status && offcut.status !== 'AVAILABLE') return false;
-  if (offcut.lengthMm < 100 || offcut.widthMm < 100) return false;
-  if (offcut.thicknessMm != null && Math.abs(offcut.thicknessMm - thickness) > 0.5) {
-    return false;
-  }
-  if (offcut.materialId && offcut.materialId === matId) return true;
-
-  const offNorm = normalizeMatText(offcut.materialType);
-  const labelNorm = normalizeMatText(matLabel);
-  if (!offNorm) return false;
-  if (labelNorm && (offNorm.includes(labelNorm) || labelNorm.includes(offNorm))) {
-    return true;
-  }
-
-  const synonyms = MATERIAL_SYNONYMS[matId] || [];
-  return synonyms.some((kw) => offNorm.includes(normalizeMatText(kw)));
+  const candidate: OffcutCandidate = {
+    id: offcut.id,
+    barcode: offcut.barcode,
+    materialId: offcut.materialId ?? null,
+    materialType: offcut.materialType ?? '',
+    colorCode: offcut.colorCode ?? null,
+    coreMaterial: offcut.coreMaterial ?? null,
+    grainDirection: offcut.grainDirection ?? null,
+    isBendable: offcut.isBendable ?? null,
+    lengthMm: offcut.lengthMm,
+    widthMm: offcut.widthMm,
+    thicknessMm: offcut.thicknessMm ?? null,
+    nominalThicknessMm: offcut.nominalThicknessMm ?? null,
+    measuredThicknessMm: offcut.measuredThicknessMm ?? null,
+    measurementStatus: offcut.measurementStatus ?? null,
+    estimatedValue: offcut.estimatedValue ?? null,
+    shelfLocation: offcut.shelfLocation ?? null,
+    status: offcut.status ?? null,
+  };
+  return engineDoesOffcutMatchMaterial(candidate, matId, matLabel, thickness, options);
 }
 
 function buildStrategySpace(
@@ -640,10 +653,20 @@ function sortExpandedParts(parts: any[], sort: SortStrategy): any[] {
         return Math.min(b.width, b.height) - Math.min(a.width, a.height) || b.width * b.height - a.width * a.height;
       case 'perimeterDesc':
         return b.width + b.height - (a.width + a.height) || b.width * b.height - a.width * a.height;
-      case 'widthDesc':
-        return b.width - a.width || b.height - a.height;
-      case 'heightDesc':
-        return b.height - a.height || b.width - a.width;
+      case 'widthDesc': {
+        const aw = a.sheetW ?? a.width;
+        const bw = b.sheetW ?? b.width;
+        const ah = a.sheetH ?? a.height;
+        const bh = b.sheetH ?? b.height;
+        return bw - aw || bh - ah;
+      }
+      case 'heightDesc': {
+        const aw = a.sheetW ?? a.width;
+        const bw = b.sheetW ?? b.width;
+        const ah = a.sheetH ?? a.height;
+        const bh = b.sheetH ?? b.height;
+        return bh - ah || bw - aw;
+      }
       case 'areaDesc':
       default:
         return b.width * b.height - a.width * a.height;
@@ -708,8 +731,10 @@ function runSinglePackingCandidate(
   const unplaced: UnplacedPart[] = [];
 
   for (const part of ordered) {
-    const fitsNewNormal = part.width <= usableW && part.height <= usableH;
-    const fitsNewRotated = part.allowRotation && part.height <= usableW && part.width <= usableH;
+    const baseW = part.sheetW ?? part.width;
+    const baseH = part.sheetH ?? part.height;
+    const fitsNewNormal = baseW <= usableW && baseH <= usableH;
+    const fitsNewRotated = part.allowRotation && baseH <= usableW && baseW <= usableH;
 
     // بررسی جای‌گیری در یکی از ورق‌ها یا پرتی‌های بازشده فعلی
     let placed = false;
@@ -753,14 +778,15 @@ function runSinglePackingCandidate(
     if (placed) continue;
 
     if (!fitsNewNormal && !fitsNewRotated) {
+      const { sheetW: _sw, sheetH: _sh, baseRotated: _br, ...cleanPart } = part;
       unplaced.push({
-        part,
+        part: cleanPart,
         reason: `ابعاد قطعه (${part.width}×${part.height} mm) بزرگتر از ابعاد مفید ورق (${usableW}×${usableH} mm) است.`,
       });
       continue;
     }
 
-    const nextSheetNumber = layouts.filter((l) => !l.isOffcut).length + 1;
+    const nextSheetNumber = layouts.length + 1;
     const sheetZones = params.exclusionZones.filter(
       (z) => z.sheetIndex == null || z.sheetIndex === nextSheetNumber,
     );
@@ -783,14 +809,16 @@ function runSinglePackingCandidate(
     ) {
       layouts.push({ sheet: newSheet, isOffcut: false });
     } else if (params.maxStages) {
+      const { sheetW: _sw, sheetH: _sh, baseRotated: _br, ...cleanPart } = part;
       // اگر محدودیت stage مانع شد، بررسی کن بدون محدودیت stage چیدمان ممکن است یا خیر
       unplaced.push({
-        part,
+        part: cleanPart,
         reason: `با محدودیت حداکثر ${params.maxStages} مرحله برش، جاگذاری ممکن نشد.`,
       });
     } else {
+      const { sheetW: _sw, sheetH: _sh, baseRotated: _br, ...cleanPart } = part;
       unplaced.push({
-        part,
+        part: cleanPart,
         reason: 'عدم امکان جای‌گذاری روی ورق با نواحی ممنوعه یا تنظیمات فعلی برش.',
       });
     }
@@ -892,6 +920,14 @@ function isBetterCandidate(
   return false;
 }
 
+function normalizePartGrain(value?: string | null): 'VERTICAL' | 'HORIZONTAL' | 'NONE' {
+  const v = String(value ?? '').trim().toUpperCase();
+  if (!v || v === 'NONE' || v === 'بدون رگه' || v === '-') return 'NONE';
+  if (v === 'VERTICAL' || v === 'LENGTHWISE' || v === 'UP_DOWN' || v === 'طولی') return 'VERTICAL';
+  if (v === 'HORIZONTAL' || v === 'WIDTHWISE' || v === 'LEFT_RIGHT' || v === 'عرضی') return 'HORIZONTAL';
+  return 'NONE';
+}
+
 /**
  * بهینه‌سازی چیدمان چندمتریاله با تفکیک دقیق متریال‌ها، ضخامت‌ها، کسر نوار،
  * چندالگوریتمی اره و بازیافت خودکار پرتی‌های انبار
@@ -924,21 +960,26 @@ export function optimizeMultiMaterial(
     useOffcutsFirst = true,
   } = options;
 
-  // ۱. اعمال کسر خودکار ضخامت نوار PVC
-  const preparedParts: DeductedPartItem[] = applyEdgeDeduction(rawParts, {
-    enabled: deductPvc,
-    defaultThickness: pvcThickness,
-  });
+  // Keep invalid rows in their material group so the operator can correct them.
+  const groupsMap = new Map<string, RawPartItem[]>();
 
-  // ۲. دسته‌بندی قطعات بر اساس materialId و ضخامت
-  const groupsMap = new Map<string, DeductedPartItem[]>();
-
-  preparedParts.forEach((part) => {
-    const materialId = part.materialId || 'white_16';
-    const thickness = part.thickness ?? getMaterialById(materialId).thickness;
-    const key = JSON.stringify([materialId, thickness]);
+  (rawParts || []).forEach((part) => {
+    if (
+      part.sheetNestable === false ||
+      part.partKind === 'SUB_ASSEMBLY' ||
+      part.materialCostExempt === true
+    ) {
+      return;
+    }
+    const normalizedMaterialId = normalizeMaterialId(part.materialId || 'white_16');
+    const thickness = part.thickness ?? getMaterialById(normalizedMaterialId).thickness;
+    const key = JSON.stringify([
+      normalizedMaterialId,
+      (part.materialProductId || part.material || '').trim().toLowerCase(),
+      thickness,
+    ]);
     if (!groupsMap.has(key)) groupsMap.set(key, []);
-    groupsMap.get(key)!.push({ ...part, materialId, thickness });
+    groupsMap.get(key)!.push({ ...part, materialId: normalizedMaterialId, thickness });
   });
 
   const strategies = buildStrategySpace(searchMode, firstCutDirection);
@@ -961,20 +1002,43 @@ export function optimizeMultiMaterial(
     const matId = partsList[0].materialId!;
     const thickness = partsList[0].thickness!;
     const matConfig = getMaterialById(matId);
+    const explicitMaterial = String(
+      (partsList[0] as { materialProductName?: string }).materialProductName ||
+        partsList[0].material ||
+        '',
+    ).trim();
     const matDisplayName =
-      MATERIALS_CATALOG[matId] && thickness === matConfig.thickness
-        ? matConfig.label
-        : `${partsList[0].material || matId} · ضخامت قطعه ${thickness} میلی‌متر`;
+      explicitMaterial && explicitMaterial !== matId
+        ? explicitMaterial
+        : MATERIALS_CATALOG[matId] && thickness === matConfig.thickness
+          ? matConfig.label
+          : `${matConfig.label || matId} · ضخامت قطعه ${thickness} میلی‌متر`;
 
     const sWidth = sheetWidth || matConfig.sheetWidth || 2440;
     const sHeight = sheetHeight || matConfig.sheetHeight || 1220;
     const kerf = customKerf ?? matConfig.kerf ?? 4;
     const trim = customTrim ?? matConfig.trim ?? 10;
 
-    // باز کردن تعداد به ردیف‌های منفرد با شناسه فیزیکی یکتا
+    // باز کردن تعداد به ردیف‌های منفرد با شناسه فیزیکی یکتا و جهت‌دهی رگه چوب
     const expandedParts: any[] = [];
-    partsList.forEach((p, rowIdx) => {
-      const count = Math.max(1, p.count || 1);
+    const blocked: UnplacedPart[] = [];
+    partsList.forEach((raw, rowIdx) => {
+      const count = Math.max(1, raw.count || 1);
+      const prepared = prepareWebPart(raw, { enabled: deductPvc, defaultThickness: pvcThickness });
+      if (prepared.status === 'BLOCKED') {
+        const reason = prepared.issues.map(issue => issue.message).join('، ');
+        for (let i = 0; i < count; i++) {
+          blocked.push({ part: { ...raw, count: 1 }, reason, dimensions: prepared });
+        }
+        return;
+      }
+      const p = prepared.part;
+      const rawGrain =
+        p.grain ??
+        (p as { grainDirection?: string | null }).grainDirection ??
+        p.designSnapshot?.material?.grain;
+      const grain = normalizePartGrain(rawGrain);
+      const hasDirectionalGrain = grain === 'VERTICAL' || grain === 'HORIZONTAL';
       const allowRot =
         rotationMode === 'free'
           ? true
@@ -982,19 +1046,43 @@ export function optimizeMultiMaterial(
           ? false
           : p.allowRotation !== undefined
           ? p.allowRotation
+          : hasDirectionalGrain
+          ? false
           : matConfig.defaultAllowRotation;
+
+      // محور X ورق (۲۴۴۰ / ۳۶۶۰) جهت رگه است؛ در رگه عمودی/طولی یا قفل چرخش بدون رگه افقی،
+      // طول قطعه (height/length) در امتداد محور X ورق قرار می‌گیرد.
+      const hasLockedGrain =
+        grain === 'VERTICAL' ||
+        (grain !== 'HORIZONTAL' &&
+          (p.allowRotation === false ||
+            (p.allowRotation === undefined && !matConfig.defaultAllowRotation)));
+
+      const sheetW = hasLockedGrain ? p.height : p.width;
+      const sheetH = hasLockedGrain ? p.width : p.height;
+      const baseRotated = hasLockedGrain && p.width !== p.height;
 
       for (let i = 1; i <= count; i++) {
         const pieceIndex = p.pieceIndices?.[i - 1] ?? i;
         const physicalId = p.id ? `${p.id}-${pieceIndex}` : `part-${matId}-${thickness}-${rowIdx + 1}-${i}`;
+        const statusMatch = Array.isArray(p.pieceStatuses)
+          ? p.pieceStatuses.find((s) => Number(s?.index) === pieceIndex) ?? p.pieceStatuses[i - 1]
+          : undefined;
+        const resolvedBarcode =
+          p.pieceBarcodes?.[i - 1]?.trim() ||
+          statusMatch?.pieceBarcode?.trim() ||
+          (p.barcode ? `${p.barcode}-${pieceIndex}` : undefined);
         expandedParts.push({
           ...p,
           id: physicalId,
           baseId: p.baseId || p.id,
-          barcode: p.barcode ? `${p.barcode}-${pieceIndex}` : undefined,
+          barcode: resolvedBarcode,
           pieceIndex,
           count: 1,
           allowRotation: allowRot,
+          sheetW,
+          sheetH,
+          baseRotated,
           workflow: p.customWorkflowSteps?.length
             ? p.customWorkflowSteps.map(step => ({ ...step }))
             : generateDefaultWorkflow(p),
@@ -1002,11 +1090,18 @@ export function optimizeMultiMaterial(
       }
     });
 
+    const groupRole = ((partsList[0] as any)?.materialRole ?? (partsList[0] as any)?.role) as MaterialRole | undefined;
+    const groupCore = (partsList[0] as any)?.coreMaterial as string | undefined;
+    const requireCaliper = Boolean((partsList[0] as any)?.requireCaliperVerified);
     const matchedOffcuts = useOffcutsFirst
       ? availableOffcuts.filter(
           (o) =>
             !consumedOffcutPool.has(o.id) &&
-            doesOffcutMatchMaterial(o, matId, matDisplayName, thickness),
+            doesOffcutMatchMaterial(o, matId, matDisplayName, thickness, {
+              ...(groupRole ? { role: groupRole } : {}),
+              ...(groupCore ? { coreMaterial: groupCore } : {}),
+              ...(requireCaliper ? { requireCaliperVerified: true } : {}),
+            }),
         )
       : [];
 
@@ -1120,8 +1215,8 @@ export function optimizeMultiMaterial(
       groupKey,
       materialName: matDisplayName,
       sheets,
-      unplacedParts: winner.unplaced,
-      totalPartsCount: expandedParts.length,
+      unplacedParts: [...blocked, ...winner.unplaced],
+      totalPartsCount: expandedParts.length + blocked.length,
       placedPartsCount: groupPlacedCount,
       totalSheetsCount: sheets.length,
       newSheetsCount: winner.newSheetsCount,

@@ -3,6 +3,7 @@ import { LocationsController } from './locations.controller';
 import { LocationsService } from './locations.service';
 import { BarcodeModule } from '../barcode/barcode.module';
 import { InventoryOperationModule } from '../inventory-operation/inventory-operation.module';
+import { WarehousesModule } from '../warehouses/warehouses.module';
 
 @Module({
   imports: [
@@ -10,6 +11,7 @@ import { InventoryOperationModule } from '../inventory-operation/inventory-opera
     // حذفِ قفسه‌ی دارای موجودی باید جنس را واقعی جابه‌جا/تصفیه کند، و هر
     // تغییر موجودی از تک‌نقطه‌ی InventoryOperationService رد می‌شود (قانون ۱).
     InventoryOperationModule,
+    WarehousesModule,
   ],
   controllers: [LocationsController],
   providers: [LocationsService],

@@ -52,9 +52,13 @@ import {
   returnSayadCheque,
   searchCustomers,
   transferTreasuryFunds,
+  updateChequeSayadStatus,
   updateTreasuryPaymentRules,
 } from "@/lib/api";
-import { faDate, money, toFa } from "@/lib/format";
+import { ApiException } from "@/lib/api-error-messages";
+import { toDisplay, unitLabel } from "@/lib/currency";
+import { faDate, faToEn, money, toFa } from "@/lib/format";
+import { MoneyInput } from "@/components/money-input";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/lib/auth-store";
 import type {
@@ -99,6 +103,15 @@ const CHEQUE_STATUS_MAP: Record<string, { label: string; variant: "default" | "s
   CANCELLED: { label: "باطل‌شده", variant: "outline", color: "text-muted-foreground bg-muted border-border" },
 };
 
+const SAYAD_STATUS_MAP: Record<string, { label: string; color: string }> = {
+  UNREGISTERED: { label: "ثبت‌نشده در صیاد", color: "text-slate-600 bg-slate-500/10 border-slate-500/20" },
+  REGISTERED: { label: "ثبت‌شده (منتظر تایید)", color: "text-blue-600 bg-blue-500/10 border-blue-500/20" },
+  CONFIRMED: { label: "تاییدشده در صیاد", color: "text-emerald-700 bg-emerald-500/10 border-emerald-500/20" },
+  REJECTED: { label: "ردشده در صیاد", color: "text-rose-700 bg-rose-500/10 border-rose-500/20" },
+};
+
+const SAYAD_ID_RE = /^\d{16}$/;
+
 export default function TreasuryPage() {
   const user = useAuthStore((s) => s.user);
 
@@ -137,6 +150,8 @@ function TreasuryScreen() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = React.useState<"cheques" | "accounts" | "transfers">("cheques");
   const [chequeStatusFilter, setChequeStatusFilter] = React.useState<string>("ALL");
+  const [chequeTypeFilter, setChequeTypeFilter] = React.useState<string>("ALL");
+  const [sayadStatusFilter, setSayadStatusFilter] = React.useState<string>("ALL");
   const [searchQuery, setSearchQuery] = React.useState("");
 
   // مدال‌ها
@@ -153,6 +168,7 @@ function TreasuryScreen() {
 
   // استیت‌های فرم‌های عملیاتی
   const [depositBankId, setDepositBankId] = React.useState("");
+  const [clearAccountId, setClearAccountId] = React.useState("");
   const [bounceReason, setBounceReason] = React.useState("کسر موجودی در تاریخ سررسید");
   const [endorseTargetName, setEndorseTargetName] = React.useState("");
 
@@ -214,13 +230,18 @@ function TreasuryScreen() {
   });
 
   const { data: cheques = [], isLoading: isLoadingCheques, refetch: refetchCheques } = useQuery({
-    queryKey: ["sayad-cheques", chequeStatusFilter, searchQuery],
+    queryKey: ["sayad-cheques", chequeStatusFilter, chequeTypeFilter, sayadStatusFilter, searchQuery],
     queryFn: () =>
       getSayadCheques({
         status: chequeStatusFilter !== "ALL" && chequeStatusFilter !== "OVERDUE" ? chequeStatusFilter : undefined,
+        chequeType: chequeTypeFilter !== "ALL" ? chequeTypeFilter : undefined,
         isOverdue: chequeStatusFilter === "OVERDUE" ? true : undefined,
         q: searchQuery || undefined,
-      }),
+      }).then((rows) =>
+        sayadStatusFilter === "ALL"
+          ? rows
+          : rows.filter((ch) => (ch.sayadStatus || "UNREGISTERED") === sayadStatusFilter),
+      ),
   });
 
   const { data: transactions = [], refetch: refetchTransactions } = useQuery({
@@ -278,6 +299,14 @@ function TreasuryScreen() {
       setSelectedCustomerName("");
       toast.success("چک صیادی با موفقیت در خزانه ثبت شد.");
     },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "ثبت چک صیادی ناموفق بود.",
+      ),
   });
 
   const createAccountMutation = useMutation({
@@ -299,6 +328,14 @@ function TreasuryScreen() {
       setSelectedChequeForDeposit(null);
       toast.success("چک با موفقیت به بانک واگذار گردید.");
     },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "واگذاری چک به بانک ناموفق بود.",
+      ),
   });
 
   const clearMutation = useMutation({
@@ -308,9 +345,19 @@ function TreasuryScreen() {
       queryClient.invalidateQueries({ queryKey: ["sayad-cheques"] });
       queryClient.invalidateQueries({ queryKey: ["cheque-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["treasury-accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["treasury-transactions"] });
       setSelectedChequeForClear(null);
+      setClearAccountId("");
       toast.success("چک با موفقیت وصول شد و مانده بانک به‌روزرسانی گردید.");
     },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "اعلام وصول چک ناموفق بود.",
+      ),
   });
 
   const bounceMutation = useMutation({
@@ -322,6 +369,14 @@ function TreasuryScreen() {
       setSelectedChequeForBounce(null);
       toast.error("وضعیت چک به برگشتی (واخواست) تغییر یافت.");
     },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "ثبت برگشت چک ناموفق بود.",
+      ),
   });
 
   const endorseMutation = useMutation({
@@ -341,14 +396,51 @@ function TreasuryScreen() {
       setEndorseSupplierId("");
       toast.success("چک با موفقیت به شخص ثالث / تأمین‌کننده خرج گردید.");
     },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "خرج کردن چک ناموفق بود.",
+      ),
   });
 
   const returnMutation = useMutation({
-    mutationFn: (id: string) => returnSayadCheque(id),    onSuccess: () => {
+    mutationFn: (id: string) => returnSayadCheque(id),
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sayad-cheques"] });
       queryClient.invalidateQueries({ queryKey: ["cheque-analytics"] });
       toast.info("چک به صاحب حساب مسترد شد.");
     },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "استرداد چک ناموفق بود.",
+      ),
+  });
+
+  const sayadStatusMutation = useMutation({
+    mutationFn: ({ id, sayadStatus }: { id: string; sayadStatus: string }) =>
+      updateChequeSayadStatus(id, sayadStatus),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["sayad-cheques"] });
+      setSelectedDetailCheque((prev) =>
+        prev && prev.id === updated.id ? { ...prev, sayadStatus: updated.sayadStatus } : prev,
+      );
+      toast.success("وضعیت صیادی چک به‌روزرسانی شد.");
+    },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "تغییر وضعیت صیادی ناموفق بود.",
+      ),
   });
 
   const transferMutation = useMutation({
@@ -562,14 +654,39 @@ function TreasuryScreen() {
         {activeTab === "cheques" && (
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
-              <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
+              <Search className="size-3.5 absolute start-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
               <Input
                 placeholder="جستجوی صیاد، شماره، نام..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-8 w-48 pe-8 text-xs bg-background"
+                className="h-8 w-48 ps-8 text-xs bg-background"
               />
             </div>
+
+            <select
+              aria-label="نوع چک"
+              value={chequeTypeFilter}
+              onChange={(e) => setChequeTypeFilter(e.target.value)}
+              className="h-8 rounded-md border border-input bg-background px-2 text-[11px] font-semibold"
+            >
+              <option value="ALL">همه انواع (دریافتی/پرداختی)</option>
+              <option value="RECEIVABLE">فقط دریافتی</option>
+              <option value="PAYABLE">فقط پرداختی</option>
+            </select>
+
+            <select
+              aria-label="وضعیت صیادی"
+              value={sayadStatusFilter}
+              onChange={(e) => setSayadStatusFilter(e.target.value)}
+              className="h-8 rounded-md border border-input bg-background px-2 text-[11px] font-semibold"
+            >
+              <option value="ALL">همه وضعیت‌های صیاد</option>
+              {Object.entries(SAYAD_STATUS_MAP).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
 
             <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-md border text-xs">
               {[
@@ -604,7 +721,7 @@ function TreasuryScreen() {
                 { header: "شناسه صیاد", key: "sayadId" },
                 { header: "بانک و شعبه", key: "bankName" },
                 { header: "طرف حساب", key: "customerName" },
-                { header: "مبلغ (تومان)", key: "amount" },
+                { header: `مبلغ (${unitLabel()})`, key: "amount" },
                 { header: "سررسید", key: "dueDate" },
                 { header: "وضعیت", key: "status" },
               ]}
@@ -613,7 +730,7 @@ function TreasuryScreen() {
                 sayadId: ch.sayadId || "بدون صیاد",
                 bankName: `${ch.bankName} ${ch.branch || ""}`.trim(),
                 customerName: ch.customerName,
-                amount: ch.effectiveAmount,
+                amount: toDisplay(ch.effectiveAmount),
                 dueDate: faDate(ch.dueDate),
                 status: CHEQUE_STATUS_MAP[ch.status]?.label || ch.status,
               }))}
@@ -631,8 +748,9 @@ function TreasuryScreen() {
                 <tr>
                   <th className="py-2.5 px-3">چک و بانک</th>
                   <th className="py-2.5 px-3">طرف حساب و نوع</th>
-                  <th className="py-2.5 px-3 font-mono">مبلغ (تومان)</th>
+                  <th className="py-2.5 px-3 font-mono">مبلغ ({unitLabel()})</th>
                   <th className="py-2.5 px-3 text-center">سررسید</th>
+                  <th className="py-2.5 px-3 text-center">وضعیت صیادی</th>
                   <th className="py-2.5 px-3 text-center">وضعیت</th>
                   <th className="py-2.5 px-3 text-center">عملیات</th>
                 </tr>
@@ -640,7 +758,7 @@ function TreasuryScreen() {
               <tbody className="divide-y divide-border font-medium">
                 {cheques.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-muted-foreground">
+                    <td colSpan={7} className="py-12 text-center text-muted-foreground">
                       هیچ چکی با این فیلترها در خزانه یافت نشد.
                     </td>
                   </tr>
@@ -715,6 +833,29 @@ function TreasuryScreen() {
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-center">
+                          <select
+                            aria-label={`وضعیت صیاد چک ${ch.number}`}
+                            value={ch.sayadStatus || "UNREGISTERED"}
+                            disabled={sayadStatusMutation.isPending}
+                            onChange={(e) =>
+                              sayadStatusMutation.mutate({
+                                id: ch.id,
+                                sayadStatus: e.target.value,
+                              })
+                            }
+                            className={cn(
+                              "h-6 rounded border px-1.5 text-[10px] font-semibold focus:outline-none focus:ring-1 focus:ring-primary",
+                              SAYAD_STATUS_MAP[ch.sayadStatus || "UNREGISTERED"]?.color ?? "bg-background",
+                            )}
+                          >
+                            {Object.entries(SAYAD_STATUS_MAP).map(([code, meta]) => (
+                              <option key={code} value={code} className="bg-background text-foreground">
+                                {meta.label}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
                           <span className={cn("px-2 py-0.5 rounded text-[10px] border inline-block whitespace-nowrap", st.color)}>
                             {st.label}
                           </span>
@@ -724,29 +865,57 @@ function TreasuryScreen() {
                             {/* اکشن‌های مخصوص چک نزد صندوق */}
                             {ch.status === "IN_HAND" && (
                               <>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-6 text-[10px] px-2 text-blue-600 border-blue-200 hover:bg-blue-50"
-                                  onClick={() => setSelectedChequeForDeposit(ch)}
-                                  title="واگذاری به بانک"
-                                >
-                                  واگذاری
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-6 text-[10px] px-2 text-purple-600 border-purple-200 hover:bg-purple-50"
-                                  onClick={() => setSelectedChequeForEndorse(ch)}
-                                  title={
-                                    isSalesCheque
-                                      ? "چک‌های فروش از ماژول فروش مدیریت می‌شوند"
-                                      : "خرج کردن چک"
-                                  }
-                                  disabled={isSalesCheque}
-                                >
-                                  خرج چک
-                                </Button>
+                                {ch.chequeType !== "PAYABLE" && (
+                                  <>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-6 text-[10px] px-2 text-blue-600 border-blue-200 hover:bg-blue-50"
+                                      onClick={() => setSelectedChequeForDeposit(ch)}
+                                      title="واگذاری به بانک"
+                                    >
+                                      واگذاری
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-6 text-[10px] px-2 text-purple-600 border-purple-200 hover:bg-purple-50"
+                                      onClick={() => setSelectedChequeForEndorse(ch)}
+                                      title={
+                                        isSalesCheque
+                                          ? "چک‌های فروش از ماژول فروش مدیریت می‌شوند"
+                                          : "خرج کردن چک"
+                                      }
+                                      disabled={isSalesCheque}
+                                    >
+                                      خرج چک
+                                    </Button>
+                                  </>
+                                )}
+                                {(!isSalesCheque || ch.chequeType === "PAYABLE") && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      className="h-6 text-[10px] px-2 bg-emerald-600 hover:bg-emerald-700"
+                                      onClick={() => {
+                                        setSelectedChequeForClear(ch);
+                                        setClearAccountId(ch.targetAccountId || "");
+                                      }}
+                                      title="اعلام وصول چک"
+                                    >
+                                      اعلام وصول
+                                    </Button>
+                                    <Button
+                                      variant="destructive"
+                                      size="sm"
+                                      className="h-6 text-[10px] px-2"
+                                      onClick={() => setSelectedChequeForBounce(ch)}
+                                      title="برگشت چک"
+                                    >
+                                      برگشت
+                                    </Button>
+                                  </>
+                                )}
                               </>
                             )}
 
@@ -756,7 +925,10 @@ function TreasuryScreen() {
                                 <Button
                                   size="sm"
                                   className="h-6 text-[10px] px-2 bg-emerald-600 hover:bg-emerald-700"
-                                  onClick={() => setSelectedChequeForClear(ch)}
+                                  onClick={() => {
+                                    setSelectedChequeForClear(ch);
+                                    setClearAccountId(ch.targetAccountId || "");
+                                  }}
                                   title="اعلام وصول چک"
                                 >
                                   اعلام وصول
@@ -778,12 +950,15 @@ function TreasuryScreen() {
                                 <CheckCircle2 className="size-3" /> تسویه
                               </span>
                             )}
-                            {ch.status === "BOUNCED" && (
+                            {ch.status === "BOUNCED" && ch.chequeType !== "PAYABLE" && (
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className="h-6 text-[10px] px-2 text-emerald-600"
-                                onClick={() => setSelectedChequeForClear(ch)}
+                                onClick={() => {
+                                  setSelectedChequeForClear(ch);
+                                  setClearAccountId(ch.targetAccountId || "");
+                                }}
                                 title="وصول مجدد"
                               >
                                 وصول مجدد
@@ -887,7 +1062,7 @@ function TreasuryScreen() {
                   <th className="py-2.5 px-3">نوع عملیات</th>
                   <th className="py-2.5 px-3">حساب مبدا</th>
                   <th className="py-2.5 px-3">حساب مقصد</th>
-                  <th className="py-2.5 px-3">مبلغ جابجا شده (ریال)</th>
+                  <th className="py-2.5 px-3">مبلغ جابجا شده ({unitLabel()})</th>
                   <th className="py-2.5 px-3">کد پیگیری بانکی</th>
                   <th className="py-2.5 px-3 text-center">تاریخ</th>
                   <th className="py-2.5 px-3">شرح عملیات</th>
@@ -947,13 +1122,41 @@ function TreasuryScreen() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 py-2 text-xs">
             <div className="sm:col-span-2">
-              <label className="text-xs font-bold">شناسه ۱۶ رقمی صیاد</label>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold">شناسه ۱۶ رقمی صیاد (اختیاری)</label>
+                <span
+                  className={cn(
+                    "text-[11px] font-mono",
+                    newCheque.sayadId && !SAYAD_ID_RE.test(newCheque.sayadId)
+                      ? "text-destructive font-bold"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {toFa(newCheque.sayadId.length)} / ۱۶ رقم
+                </span>
+              </div>
               <Input
+                dir="ltr"
+                inputMode="numeric"
+                maxLength={16}
                 placeholder="1209384756102938"
                 value={newCheque.sayadId}
-                onChange={(e) => setNewCheque({ ...newCheque, sayadId: e.target.value })}
-                className="mt-1 h-9 font-mono tracking-widest text-xs"
+                onChange={(e) =>
+                  setNewCheque({
+                    ...newCheque,
+                    sayadId: faToEn(e.target.value).replace(/\D/g, "").slice(0, 16),
+                  })
+                }
+                className={cn(
+                  "mt-1 h-9 font-mono tracking-widest text-xs",
+                  newCheque.sayadId && !SAYAD_ID_RE.test(newCheque.sayadId) && "border-destructive",
+                )}
               />
+              {newCheque.sayadId && !SAYAD_ID_RE.test(newCheque.sayadId) && (
+                <p className="mt-1 text-[11px] text-destructive">
+                  شناسه صیادی در صورت وارد شدن باید دقیقاً ۱۶ رقم باشد.
+                </p>
+              )}
             </div>
 
             <div>
@@ -967,11 +1170,10 @@ function TreasuryScreen() {
             </div>
 
             <div>
-              <label className="text-xs font-bold">مبلغ چک (ریال)</label>
-              <Input
-                type="number"
+              <label className="text-xs font-bold">مبلغ چک ({unitLabel()})</label>
+              <MoneyInput
                 value={newCheque.amount}
-                onChange={(e) => setNewCheque({ ...newCheque, amount: Number(e.target.value) })}
+                onChange={(amount) => setNewCheque({ ...newCheque, amount })}
                 className="mt-1 h-9 font-mono text-xs"
               />
             </div>
@@ -1145,12 +1347,18 @@ function TreasuryScreen() {
               disabled={
                 !newCheque.number ||
                 !newCheque.amount ||
+                (!!newCheque.sayadId && !SAYAD_ID_RE.test(newCheque.sayadId)) ||
                 (newCheque.chequeType === "RECEIVABLE"
                   ? !newCheque.customerId
                   : !newCheque.supplierId) ||
                 registerChequeMutation.isPending
               }
-              onClick={() => registerChequeMutation.mutate(newCheque)}
+              onClick={() =>
+                registerChequeMutation.mutate({
+                  ...newCheque,
+                  sayadId: newCheque.sayadId.trim() || undefined,
+                })
+              }
               className="gap-1.5 text-xs font-bold"
             >
               ثبت در کارتابل خزانه
@@ -1322,11 +1530,10 @@ function TreasuryScreen() {
             </div>
 
             <div>
-              <label className="text-xs font-bold">موجودی اولیه (ریال)</label>
-              <Input
-                type="number"
+              <label className="text-xs font-bold">موجودی اولیه ({unitLabel()})</label>
+              <MoneyInput
                 value={newAccount.balance}
-                onChange={(e) => setNewAccount({ ...newAccount, balance: Number(e.target.value) })}
+                onChange={(balance) => setNewAccount({ ...newAccount, balance })}
                 className="mt-1 h-9 font-mono text-xs"
               />
             </div>
@@ -1429,19 +1636,32 @@ function TreasuryScreen() {
       </Dialog>
 
       {/* مودال اعلام وصول چک */}
-      <Dialog open={!!selectedChequeForClear} onOpenChange={() => setSelectedChequeForClear(null)}>
+      <Dialog
+        open={!!selectedChequeForClear}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSelectedChequeForClear(null);
+            setClearAccountId("");
+          }
+        }}
+      >
         <DialogContent className="w-[92vw] max-w-xl p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
           <DialogHeader className="flex flex-row items-center justify-between border-b pb-3">
             <div>
               <DialogTitle className="text-base font-bold">اعلام وصول نهایی چک</DialogTitle>
               <DialogDescription className="text-xs pt-1">
-                تأیید واریز وجه چک شماره {selectedChequeForClear?.number} به حساب بانکی
+                {selectedChequeForClear?.chequeType === "PAYABLE"
+                  ? `تأیید پرداخت چک شماره ${selectedChequeForClear?.number} از حساب`
+                  : `تأیید واریز وجه چک شماره ${selectedChequeForClear?.number} به حساب بانکی`}
               </DialogDescription>
             </div>
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setSelectedChequeForClear(null)}
+              onClick={() => {
+                setSelectedChequeForClear(null);
+                setClearAccountId("");
+              }}
               className="gap-1.5 text-xs font-bold"
             >
               <ArrowRight className="size-4" />
@@ -1451,17 +1671,48 @@ function TreasuryScreen() {
 
           <div className="flex flex-col gap-3.5 py-2 text-xs">
             <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs flex justify-between items-center">
-              <span className="text-emerald-800 dark:text-emerald-200 font-medium">مبلغ واریزی به حساب:</span>
+              <span className="text-emerald-800 dark:text-emerald-200 font-medium">
+                {selectedChequeForClear?.chequeType === "PAYABLE"
+                  ? "مبلغ کسر از حساب:"
+                  : "مبلغ واریزی به حساب:"}
+              </span>
               <strong className="font-mono text-emerald-700 dark:text-emerald-300 font-black text-sm">
                 {money(selectedChequeForClear?.effectiveAmount || 0)}
               </strong>
             </div>
 
             <div>
-              <label className="text-xs font-bold">واریز به حساب:</label>
-              <div className="mt-1 p-2.5 rounded-lg border text-xs font-bold text-foreground bg-muted/40">
-                {selectedChequeForClear?.targetAccount?.name || "حساب پیش‌فرض خزانه‌داری"}
-              </div>
+              <label className="text-xs font-bold">
+                {selectedChequeForClear?.chequeType === "PAYABLE"
+                  ? "برداشت از حساب:"
+                  : "واریز به حساب:"}
+              </label>
+              {selectedChequeForClear?.targetAccountId && selectedChequeForClear?.targetAccount?.name ? (
+                <div className="mt-1 p-2.5 rounded-lg border text-xs font-bold text-foreground bg-muted/40">
+                  {selectedChequeForClear.targetAccount.name}
+                </div>
+              ) : (
+                <select
+                  value={clearAccountId}
+                  onChange={(e) => setClearAccountId(e.target.value)}
+                  className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+                >
+                  <option value="">-- انتخاب حساب خزانه --</option>
+                  {accounts
+                    .filter((a) => {
+                      if (!a.isActive) return false;
+                      const isSalesDeposited =
+                        !!(selectedChequeForClear?.paymentId || selectedChequeForClear?.receiptPaymentId) &&
+                        selectedChequeForClear?.status === "DEPOSITED";
+                      return !isSalesDeposited || a.type === "BANK";
+                    })
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({money(a.balance)})
+                      </option>
+                    ))}
+                </select>
+              )}
             </div>
           </div>
 
@@ -1469,7 +1720,10 @@ function TreasuryScreen() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setSelectedChequeForClear(null)}
+              onClick={() => {
+                setSelectedChequeForClear(null);
+                setClearAccountId("");
+              }}
               className="gap-1.5 text-xs font-bold"
             >
               <ArrowRight className="size-4" />
@@ -1478,12 +1732,12 @@ function TreasuryScreen() {
             <Button
               size="sm"
               className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-bold"
-              disabled={clearMutation.isPending}
+              disabled={clearMutation.isPending || !clearAccountId}
               onClick={() =>
                 selectedChequeForClear &&
                 clearMutation.mutate({
                   id: selectedChequeForClear.id,
-                  targetAccountId: selectedChequeForClear.targetAccountId || undefined,
+                  targetAccountId: clearAccountId || undefined,
                 })
               }
             >
@@ -1704,11 +1958,10 @@ function TreasuryScreen() {
             </div>
 
             <div>
-              <label className="text-xs font-bold">مبلغ انتقال (تومان)</label>
-              <Input
-                type="number"
+              <label className="text-xs font-bold">مبلغ انتقال ({unitLabel()})</label>
+              <MoneyInput
                 value={transferData.amount}
-                onChange={(e) => setTransferData({ ...transferData, amount: Number(e.target.value) })}
+                onChange={(amount) => setTransferData({ ...transferData, amount })}
                 className="mt-1 h-9 font-mono text-xs"
               />
             </div>
@@ -1823,6 +2076,27 @@ function TreasuryScreen() {
                       </Button>
                     )}
                   </div>
+                </div>
+                <div className="space-y-1 pt-1">
+                  <span className="text-xs text-muted-foreground">وضعیت سامانه صیاد</span>
+                  <select
+                    aria-label="تغییر وضعیت صیاد در جزئیات"
+                    value={selectedDetailCheque.sayadStatus || "UNREGISTERED"}
+                    disabled={sayadStatusMutation.isPending}
+                    onChange={(e) =>
+                      sayadStatusMutation.mutate({
+                        id: selectedDetailCheque.id,
+                        sayadStatus: e.target.value,
+                      })
+                    }
+                    className="h-8 w-full rounded border border-input bg-background px-2 text-xs font-semibold"
+                  >
+                    {Object.entries(SAYAD_STATUS_MAP).map(([code, meta]) => (
+                      <option key={code} value={code}>
+                        {meta.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

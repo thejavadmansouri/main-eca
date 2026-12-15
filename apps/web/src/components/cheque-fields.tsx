@@ -110,14 +110,14 @@ export function ChequeFields({
 
   return (
     <div className="mt-3 flex flex-col gap-2">
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         <Input
-          placeholder="شماره چک"
+          placeholder="شماره چک *"
           value={c.number}
           onChange={(e) => patch({ number: e.target.value })}
         />
         <Input
-          placeholder="بانک"
+          placeholder="نام بانک"
           value={c.bankName ?? ""}
           onChange={(e) => patch({ bankName: e.target.value })}
         />
@@ -126,6 +126,21 @@ export function ChequeFields({
         <JalaliDateInput
           value={c.dueDate?.slice(0, 10) ?? ""}
           onChange={onDueDate}
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <Input
+          placeholder="شعبه (اختیاری)"
+          value={c.branch ?? ""}
+          onChange={(e) => patch({ branch: e.target.value || undefined })}
+          className="h-8.5 text-xs"
+        />
+        <Input
+          placeholder="صاحب حساب / صادرکننده (اختیاری)"
+          value={c.holderName ?? ""}
+          onChange={(e) => patch({ holderName: e.target.value || undefined })}
+          className="h-8.5 text-xs"
         />
       </div>
 

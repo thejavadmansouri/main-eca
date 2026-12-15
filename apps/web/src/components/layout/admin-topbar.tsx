@@ -2,8 +2,10 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import {
+  ChevronLeft,
   Menu,
   Moon,
   Sun,
@@ -20,6 +22,7 @@ import {
   Truck,
   HardHat,
   Type,
+  PencilRuler,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { KardoCommandPalette } from "./kardo-command-palette";
@@ -48,8 +51,32 @@ import { LiveClock } from "@/components/live-clock";
 import { NotificationBell } from "@/components/notification-bell";
 import { CompanyMessengerBell } from "./company-messenger-bell";
 import { useAuthStore } from "@/lib/auth-store";
-import { logoutServer } from "@/lib/api";
+import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
+import { ProfileAvatar } from "@/components/profile-avatar";
+import { clearClientMediaCaches, logoutServer } from "@/lib/api";
 import { ROLE_LABELS } from "@/lib/format";
+import { resolveNavContext } from "@/lib/nav";
+
+function TopbarActiveSectionTrail({ pathname }: { pathname: string }) {
+  const searchParams = useSearchParams();
+  const tab = searchParams?.get("tab");
+  const ctx = React.useMemo(() => resolveNavContext(pathname, tab), [pathname, tab]);
+  if (!ctx) return null;
+  const SectionIcon = ctx.icon;
+  return (
+    <div
+      dir="rtl"
+      data-testid="topbar-section-trail"
+      className="hidden xl:inline-flex max-w-xs items-center gap-1.5 rounded-full border border-[var(--separator)] bg-[var(--fill-quaternary)]/60 px-2.5 py-1 text-[11.5px] text-muted-foreground"
+      title={`${ctx.sectionTitle} › ${ctx.itemTitle}`}
+    >
+      <SectionIcon className="size-3.5 shrink-0 text-primary" />
+      <span className="truncate font-medium">{ctx.sectionTitle}</span>
+      <ChevronLeft className="size-3 shrink-0 opacity-60" />
+      <span className="truncate font-semibold text-foreground">{ctx.itemTitle}</span>
+    </div>
+  );
+}
 
 /**
  * هیدریشن را به‌صورت external store می‌خوانیم — نه setState در effect.
@@ -93,6 +120,7 @@ export function AdminTopbar({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const canManageSite = user?.canManageSite === true;
@@ -114,6 +142,9 @@ export function AdminTopbar({
     } catch {
       /* سرور در دسترس نبود — خروج محلی به‌هرحال انجام می‌شود. */
     }
+    queryClient.clear();
+    clearClientMediaCaches();
+    useKioskOperatorStore.getState().clear();
     logout();
     router.replace("/login");
   };
@@ -141,7 +172,7 @@ export function AdminTopbar({
             <Menu className="size-4" />
           </Button>
         </SheetTrigger>
-        <SheetContent side="right" dir="rtl" className="w-72 max-w-[90vw] gap-0 p-0 [&>button]:start-auto [&>button]:end-2 [&>button]:top-2 [&>button]:size-9 [&>button]:grid [&>button]:place-items-center">
+        <SheetContent side="right" dir="rtl" className="w-80 max-w-[90vw] gap-0 p-0 [&>button]:start-auto [&>button]:end-2 [&>button]:top-2 [&>button]:size-9 [&>button]:grid [&>button]:place-items-center">
           <SheetHeader className="sr-only">
             <SheetTitle>منوی پنل</SheetTitle>
           </SheetHeader>
@@ -161,6 +192,11 @@ export function AdminTopbar({
           />
         </div>
       )}
+
+      {/* نمایش مسیر بخش فعال در نوار بالا */}
+      <React.Suspense fallback={null}>
+        <TopbarActiveSectionTrail pathname={pathname} />
+      </React.Suspense>
 
       {/* نوار جستجوی سریع سازمانی (Command Palette Ctrl+K) */}
       <button
@@ -186,7 +222,7 @@ export function AdminTopbar({
             <span className="hidden sm:inline">ایجاد سریع</span>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-48 text-xs">
+        <DropdownMenuContent align="start" className="w-56 text-xs">
           <DropdownMenuItem asChild>
             <Link href="/admin/pos" className="flex items-center gap-2 cursor-pointer">
               <ShoppingCart className="size-3.5 text-primary" />
@@ -203,6 +239,16 @@ export function AdminTopbar({
             <Link href="/admin/wood-industry" className="flex items-center gap-2 cursor-pointer">
               <Scissors className="size-3.5 text-amber-600" />
               <span>سفارش ساخت چوب / MDF</span>
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link
+              href="/admin/wood-industry/studio-preview"
+              data-testid="quick-create-studio-link"
+              className="flex items-center gap-2 cursor-pointer"
+            >
+              <PencilRuler className="size-3.5 text-sky-600" />
+              <span>ورود مستقیم به استودیو طراحی</span>
             </Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
@@ -223,7 +269,7 @@ export function AdminTopbar({
 
       <div className="flex-1" />
 
-      <LiveClock />
+      <LiveClock className="hidden sm:flex" />
 
       {/* پیام‌رسان سازمانی شرکت با نمایش پیام‌های کانال‌ها */}
       {!isPos && <CompanyMessengerBell />}
@@ -243,9 +289,12 @@ export function AdminTopbar({
             className="h-8 gap-1.5 rounded-full px-1.5 pe-2.5 text-xs font-medium text-foreground hover:bg-[var(--fill-quaternary)]"
             title={user?.fullName ?? "حساب کاربری"}
           >
-            <span className="flex size-6 items-center justify-center rounded-full bg-[var(--fill-quaternary)] text-[11px] font-semibold text-foreground">
-              {user?.fullName?.charAt(0) ?? user?.username.charAt(0)}
-            </span>
+            <ProfileAvatar
+              assetId={user?.avatarAssetId}
+              name={user?.fullName || user?.username}
+              className="size-6 rounded-full bg-[var(--fill-quaternary)] text-foreground"
+              fallbackClassName="text-[11px] font-semibold"
+            />
             <span className="hidden max-w-28 truncate text-xs font-medium md:inline-block">
               {user?.fullName || user?.username}
             </span>

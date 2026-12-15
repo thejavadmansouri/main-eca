@@ -4,7 +4,7 @@ import {
   IsBoolean,
   IsDateString,
   IsIn,
-  IsNumber,
+  IsInt,
   IsOptional,
   IsString,
   IsUUID,
@@ -26,6 +26,12 @@ import {
 
 const ACCOUNT_TYPES = ['BANK', 'CASH_DESK', 'PETTY_CASH'];
 const CHEQUE_TYPES = ['RECEIVABLE', 'PAYABLE'];
+export const SAYAD_STATUSES = [
+  'UNREGISTERED',
+  'REGISTERED',
+  'CONFIRMED',
+  'REJECTED',
+] as const;
 /** سقف منطقی مبلغ (ریال) برای جلوگیری از سرریز و اشتباه تایپی. */
 const MAX_AMOUNT = 1_000_000_000_000_000;
 
@@ -73,7 +79,7 @@ export class CreateTreasuryAccountDto {
   branchName?: string;
 
   @IsOptional()
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'موجودی اولیه باید عدد صحیح ریال باشد.' })
   @Min(0, { message: 'موجودی اولیه نمی‌تواند منفی باشد.' })
   @Max(MAX_AMOUNT)
   balance?: number;
@@ -152,6 +158,11 @@ export class RegisterChequeDto {
   sayadId?: string;
 
   @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsIn(SAYAD_STATUSES, { message: 'وضعیت صیادی نامعتبر است.' })
+  sayadStatus?: string;
+
+  @IsOptional()
   @IsIn(CHEQUE_TYPES, { message: 'نوع چک باید دریافتی یا پرداختی باشد.' })
   chequeType?: string;
 
@@ -166,7 +177,7 @@ export class RegisterChequeDto {
   @IsUUID('4', { message: 'شناسهٔ تأمین‌کننده معتبر نیست.' })
   supplierId?: string;
 
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'مبلغ چک باید عدد صحیح ریال باشد.' })
   @Min(1, { message: 'مبلغ چک باید بزرگ‌تر از صفر باشد.' })
   @Max(MAX_AMOUNT)
   amount: number;
@@ -202,6 +213,20 @@ export class RegisterChequeDto {
   @IsString()
   @MaxLength(500)
   note?: string;
+}
+
+export class UpdateSayadStatusDto {
+  @IsIn(SAYAD_STATUSES, {
+    message:
+      'وضعیت صیادی باید یکی از مقادیر UNREGISTERED، REGISTERED، CONFIRMED یا REJECTED باشد.',
+  })
+  sayadStatus: string;
+
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  @Matches(/^\d{16}$/, { message: 'شناسه صیادی باید ۱۶ رقم باشد.' })
+  sayadId?: string;
 }
 
 export class DepositChequeDto {
@@ -269,7 +294,7 @@ export class TransferFundsDto {
   @IsUUID('4', { message: 'حساب مقصد معتبر نیست.' })
   targetAccountId: string;
 
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'مبلغ انتقال باید عدد صحیح ریال باشد.' })
   @Min(1, { message: 'مبلغ انتقال باید بزرگ‌تر از صفر باشد.' })
   @Max(MAX_AMOUNT)
   amount: number;

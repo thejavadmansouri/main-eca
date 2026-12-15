@@ -2,11 +2,14 @@
 
 import { use, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Printer } from "lucide-react";
+import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getCustomerFullStatement, getInvoice } from "@/lib/api";
 import { isDesktop } from "@/lib/desktop";
+import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
+import { faDate } from "@/lib/format";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { CustomerFullStatement } from "@/lib/types";
 
 import { InvoiceSheet } from "../../_components/invoice-sheet";
@@ -126,15 +129,13 @@ export default function InvoicePrintPage({
                 key={key}
                 className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700"
               >
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={extras[key]}
-                  onChange={(e) =>
-                    setExtras((prev) => ({ ...prev, [key]: e.target.checked }))
+                  onCheckedChange={(checked) =>
+                    setExtras((prev) => ({ ...prev, [key]: Boolean(checked) }))
                   }
-                  className="size-4 accent-blue-600"
                 />
-                {label}
+                <span>{label}</span>
               </label>
             ))}
             {anyExtra && statement.isFetching && (
@@ -146,13 +147,84 @@ export default function InvoicePrintPage({
         )}
 
         {!thermal && (
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="ms-auto rounded-md bg-blue-600 px-4 py-1.5 text-white"
-          >
-            چاپ
-          </button>
+          <div className="ms-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const inv = invoice.data;
+                const refundTotal = inv.refundTotal ?? 0;
+                const hasReturns = refundTotal > 0;
+                const netLines = (inv.lines ?? [])
+                  .map((l) => {
+                    const q = l.netQuantity ?? Math.abs(l.quantity);
+                    const unit =
+                      hasReturns && l.effectiveUnitPrice != null
+                        ? l.effectiveUnitPrice
+                        : (l.currentUnitPrice ?? l.unitPrice ?? 0);
+                    const disc = hasReturns ? 0 : (l.netLineDiscount ?? l.lineDiscount ?? 0);
+                    return { ...l, q, unit, disc };
+                  })
+                  .filter((l) => l.q > 0);
+                void exportStructuredExcel({
+                  filename: `فاکتور-فروش-${inv.number}`,
+                  sheetName: "فاکتور فروش",
+                  title: `فاکتور فروش شماره ${inv.number}`,
+                  meta: [
+                    ["خریدار", inv.customer?.fullName ?? "مشتری نقدی"],
+                    ["تاریخ", faDate(inv.createdAt)],
+                  ],
+                  columns: [
+                    { header: "ردیف", key: "idx", width: 8 },
+                    { header: "نام کالا", key: "name", width: 32 },
+                    { header: "کد کالا", key: "sku", width: 16 },
+                    { header: "تعداد", key: "qty", width: 12 },
+                    { header: "واحد", key: "unit", width: 10 },
+                    { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
+                    { header: "تخفیف (تومان)", key: "discount", width: 16 },
+                    { header: "مبلغ کل (تومان)", key: "total", width: 20 },
+                  ],
+                  rows: netLines.map((l, i) => ({
+                    idx: i + 1,
+                    name: l.product?.name ?? "—",
+                    sku: l.product?.sku ?? "—",
+                    qty: l.q,
+                    unit: l.product?.unit ?? "",
+                    unitPrice: l.unit,
+                    discount: l.disc,
+                    total: Math.max(0, l.q * l.unit - l.disc),
+                  })),
+                  summaryRows: [
+                    ["جمع کل اقلام", inv.subtotal],
+                    ["تخفیف فاکتور", inv.discount],
+                    ["مبلغ قابل پرداخت", Math.max(0, inv.total - refundTotal)],
+                    ["مانده (نسیه)", inv.dueAmount],
+                  ],
+                });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100 transition-colors"
+            >
+              <FileSpreadsheet className="size-4" />
+              <span>خروجی اکسل</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const prev = document.title;
+                document.title = sanitizeExportFilename(`فاکتور-فروش-${invoice.data.number}`);
+                try {
+                  window.print();
+                } finally {
+                  window.setTimeout(() => {
+                    document.title = prev;
+                  }, 300);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-700 transition-colors"
+            >
+              <Printer className="size-4" />
+              <span>چاپ / ذخیره PDF</span>
+            </button>
+          </div>
         )}
       </div>
 

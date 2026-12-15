@@ -5,6 +5,7 @@
  */
 
 import type { RawPartItem } from './edge-deduction';
+import { formatLinerLabelFa } from '@/lib/door-spec-metadata';
 
 export interface WorkflowStep {
   id: string;             // 'cut' | 'pvc' | 'cnc' | 'miter' | 'groove' | 'sanding_1' | 'sanding_2' | 'glue' | 'vacuum' | 'paint' | 'assm' | 'qc'
@@ -115,9 +116,7 @@ export function generateDefaultWorkflow(part: RawPartItem): WorkflowStep[] {
       stationBadge: '۲: CNC',
       active: true,
       done: false,
-      note: part.liner && part.liner !== 'none'
-        ? `شیار لاینر (${part.liner === 'recessed' ? 'توکار' : 'روکار'})`
-        : 'طرح و ابزار CNC و سوراخ‌کاری',
+      note: formatLinerLabelFa(part.liner) || 'طرح و ابزار CNC و سوراخ‌کاری',
       reason: 'ابزارزنی طرح، جای لولا، شیار لاینر یا پروفایل',
     });
 

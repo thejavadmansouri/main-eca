@@ -79,7 +79,7 @@ class WorkTaskSocket @Inject constructor(
         // giving up: `running` stays true, so start() would be a no-op and the
         // socket would never come back.
         val token = tokenStore.currentToken()
-        val base = settings.baseUrl().trim().toHttpUrlOrNull()
+        val base = SettingsStore.normalizeBaseUrl(settings.baseUrl()).toHttpUrlOrNull()
         if (token == null || base == null) {
             scheduleReconnect()
             return
@@ -108,11 +108,18 @@ class WorkTaskSocket @Inject constructor(
         override fun onMessage(webSocket: WebSocket, text: String) {
             runCatching {
                 val push = json.decodeFromString<WorkPushDto>(text)
-                if (push.type == PUSH_TYPE_WORK_TASK_CREATED) {
-                    // شناسه‌ها آمده‌اند؛ خودِ کارها را از سرور بگیر و بعد زنگ بزن.
-                    scope.launch {
-                        repository.refresh()
-                        coordinator.notifyFromPush(push.taskIds, repository.tasks.first())
+                when (push.type) {
+                    PUSH_TYPE_WORK_TASK_CREATED -> {
+                        // شناسه‌ها آمده‌اند؛ خودِ کارها را از سرور بگیر و بعد زنگ بزن.
+                        scope.launch {
+                            repository.refresh()
+                            coordinator.notifyFromPush(push.taskIds, repository.tasks.first())
+                        }
+                    }
+                    PUSH_TYPE_WORK_TASK_CANCELLED -> {
+                        scope.launch {
+                            repository.refresh()
+                        }
                     }
                 }
             }
@@ -123,6 +130,12 @@ class WorkTaskSocket @Inject constructor(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            // ۴۰۰۳ یعنی نشست جایگزین شده یا کاربر غیرفعال شده — تلاش دوباره بی‌فایده است.
+            if (code == AUTH_REVOKED_CLOSE) {
+                running = false
+                this@WorkTaskSocket.webSocket = null
+                return
+            }
             scheduleReconnect()
         }
     }
@@ -139,7 +152,9 @@ class WorkTaskSocket @Inject constructor(
 
     companion object {
         const val PUSH_TYPE_WORK_TASK_CREATED = "work-task-created"
+        const val PUSH_TYPE_WORK_TASK_CANCELLED = "work-task-cancelled"
         private const val NORMAL_CLOSE = 1000
+        private const val AUTH_REVOKED_CLOSE = 4003
         private const val INITIAL_RECONNECT_MS = 1_000L
         private const val MAX_RECONNECT_MS = 30_000L
     }

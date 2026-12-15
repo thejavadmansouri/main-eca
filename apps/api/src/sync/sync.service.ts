@@ -187,18 +187,57 @@ export class SyncService {
     const price = await this.prisma.productPrice.findFirst({
       where: { productId: p.id },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, salePrice: true },
+      select: { id: true, salePrice: true, compareAtPrice: true },
     });
 
+    const nextSalePrice = p.salePrice ?? null;
+    const nextCompareAtPrice = p.compareAtPrice ?? null;
+
     if (!price) {
-      await this.prisma.productPrice.create({
-        data: { productId: p.id, salePrice: p.salePrice },
-      });
-    } else if (price.salePrice !== p.salePrice) {
+      if (nextSalePrice != null || nextCompareAtPrice != null) {
+        await this.prisma.productPrice.create({
+          data: {
+            productId: p.id,
+            salePrice: nextSalePrice,
+            compareAtPrice: nextCompareAtPrice,
+          },
+        });
+      }
+    } else if (
+      price.salePrice !== nextSalePrice ||
+      price.compareAtPrice !== nextCompareAtPrice
+    ) {
       await this.prisma.productPrice.update({
         where: { id: price.id },
-        data: { salePrice: p.salePrice },
+        data: {
+          salePrice: nextSalePrice,
+          compareAtPrice: nextCompareAtPrice,
+        },
       });
+    }
+
+    const existingAssets = await this.prisma.asset.findMany({
+      where: { productId: p.id, type: 'PRODUCT_IMAGE' },
+      orderBy: { createdAt: 'asc' },
+      select: { path: true },
+    });
+    const nextImages = p.images ?? [];
+    const sameImages =
+      existingAssets.length === nextImages.length &&
+      existingAssets.every((a, idx) => a.path === nextImages[idx]);
+    if (!sameImages) {
+      await this.prisma.asset.deleteMany({
+        where: { productId: p.id, type: 'PRODUCT_IMAGE' },
+      });
+      if (nextImages.length) {
+        await this.prisma.asset.createMany({
+          data: nextImages.map((path) => ({
+            productId: p.id,
+            path,
+            type: 'PRODUCT_IMAGE',
+          })),
+        });
+      }
     }
 
     await this.prisma.inventory.upsert({
@@ -252,6 +291,8 @@ export class SyncService {
         number: true,
         subtotal: true,
         shippingFee: true,
+        discount: true,
+        couponCode: true,
         total: true,
         payMethod: true,
         receiverName: true,

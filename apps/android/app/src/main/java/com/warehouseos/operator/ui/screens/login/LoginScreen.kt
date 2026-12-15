@@ -126,6 +126,8 @@ fun LoginScreen(
             onValueChange = viewModel::onServerUrlChange,
             label = { Text("آدرس سرور") },
             placeholder = { Text("http://10.141.233.130:3000") },
+            isError = state.serverUrlError != null,
+            supportingText = state.serverUrlError?.let { msg -> { Text(msg) } },
             singleLine = true,
             enabled = !state.isSubmitting,
             keyboardOptions = KeyboardOptions(

@@ -16,7 +16,7 @@ import androidx.room.PrimaryKey
  */
 @Entity(
     tableName = "pending_photo",
-    indices = [Index("clientRequestId")],
+    indices = [Index("clientRequestId"), Index("userId")],
 )
 data class PendingPhotoEntity(
     @PrimaryKey val id: String,
@@ -28,6 +28,8 @@ data class PendingPhotoEntity(
     val attemptCount: Int = 0,
     val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Account owner id — isolates offline photos per user on shared tablets. */
+    val userId: String = "",
 )
 
 object PhotoStatus {

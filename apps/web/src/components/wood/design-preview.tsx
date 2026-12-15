@@ -25,6 +25,13 @@ function arcPath(p: Extract<GeomPrimitive, { kind: "arc" }>, steps = 48): string
   return points.map(([x, y], i) => `${i === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
 }
 
+const BIT_LABEL: Record<string, string> = {
+  V_BIT: "V-Bit",
+  BALL_NOSE: "سرگرد",
+  END_MILL: "انگشتی",
+  FORM_CUTTER: "فرم‌زن",
+};
+
 export function primitiveElement(
   p: GeomPrimitive,
   index: number,
@@ -32,26 +39,45 @@ export function primitiveElement(
     partKey?: string;
     selectedSlotKey?: string | null;
     onSelectSlot?: (slotKey: string) => void;
+    selectedLineIndex?: number | null;
+    onSelectLine?: (lineIndex: number) => void;
   },
 ) {
-  const isSelected = Boolean(p.slotKey && opts.selectedSlotKey === p.slotKey);
-  const stroke = isSelected && p.layer === "OUTLINE" ? "#7c3aed" : STROKE[p.layer] ?? "#a8a29e";
+  const isSelectedSlot = Boolean(p.slotKey && opts.selectedSlotKey === p.slotKey);
+  const lineIndex = p.kind === "line" ? p.lineIndex : undefined;
+  const isSelectedLine = Boolean(lineIndex && opts.selectedLineIndex === lineIndex);
+  const stroke = isSelectedLine
+    ? "#0284c7"
+    : isSelectedSlot && p.layer === "OUTLINE"
+      ? "#7c3aed"
+      : STROKE[p.layer] ?? "#a8a29e";
   const dash = p.layer === "DISPLAY" ? "4 3" : undefined;
-  const clickable = Boolean(p.slotKey && opts.onSelectSlot);
+  const clickable = Boolean((p.slotKey && opts.onSelectSlot) || (lineIndex && opts.onSelectLine));
+  const grooveWidthPx =
+    p.kind === "line" && p.layer === "GROOVE" && p.bitDiameterMm
+      ? Math.min(8, Math.max(1.5, p.bitDiameterMm / 3))
+      : undefined;
   const common = {
     stroke,
-    strokeWidth: isSelected && p.layer === "OUTLINE" ? 3 : p.layer === "OUTLINE" ? 2 : 1.3,
+    strokeWidth: isSelectedLine
+      ? (grooveWidthPx ?? 2) + 1.5
+      : grooveWidthPx ?? (isSelectedSlot && p.layer === "OUTLINE" ? 3 : p.layer === "OUTLINE" ? 2 : 1.3),
     fill: p.kind === "rect" && p.fill ? p.fill : "none",
     strokeDasharray: dash,
     vectorEffect: "non-scaling-stroke" as const,
     "data-layer": p.layer,
     "data-part": opts.partKey,
     "data-slot": p.slotKey,
+    ...(lineIndex ? { "data-line-index": lineIndex } : {}),
+    ...(p.kind === "line" && p.bitDiameterMm ? { "data-bit-diameter": p.bitDiameterMm } : {}),
+    ...(p.kind === "line" && p.cutDepthMm != null ? { "data-cut-depth": p.cutDepthMm } : {}),
+    ...(p.kind === "line" && p.passCount != null ? { "data-pass-count": p.passCount } : {}),
     className: clickable ? "cursor-pointer transition-opacity hover:opacity-90" : undefined,
     onClick: clickable
       ? (e: React.MouseEvent) => {
           e.stopPropagation();
-          if (p.slotKey) opts.onSelectSlot?.(p.slotKey);
+          if (lineIndex && opts.onSelectLine) opts.onSelectLine(lineIndex);
+          if (p.slotKey && opts.onSelectSlot) opts.onSelectSlot(p.slotKey);
         }
       : undefined,
   };
@@ -118,6 +144,22 @@ export function CrossSectionPreview({ sections }: { sections: CrossSectionSpec[]
                   </>
                 )}
               </svg>
+              {sec.lineSummaries?.length ? (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {sec.lineSummaries.map((line) => (
+                    <span
+                      key={line.lineIndex}
+                      className="rounded border border-amber-500/30 bg-amber-500/5 px-1.5 py-0.5 font-mono text-[9px] text-amber-800"
+                    >
+                      #{line.lineIndex}
+                      {line.bitType ? ` ${BIT_LABEL[line.bitType] ?? line.bitType}` : ""}
+                      {line.bitDiameterMm ? ` Ø${line.bitDiameterMm}mm` : ""}
+                      {line.cutDepthMm != null ? ` Z${line.cutDepthMm}mm` : ""}
+                      {line.passCount != null ? ` ×${line.passCount}پاس` : ""}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
             </div>
           );
         })}
@@ -160,6 +202,8 @@ export function DesignPreview({
   fill,
   selectedSlotKey,
   onSelectSlot,
+  selectedLineIndex,
+  onSelectLine,
   referenceSize,
 }: {
   geometry: DesignGeometry;
@@ -170,8 +214,11 @@ export function DesignPreview({
   fill?: string;
   selectedSlotKey?: string | null;
   onSelectSlot?: (slotKey: string) => void;
+  selectedLineIndex?: number | null;
+  onSelectLine?: (lineIndex: number) => void;
   referenceSize?: { widthMm: number; heightMm: number };
 }) {
+  const gridId = React.useId().replace(/:/g, "");
   const realW = Math.max(1, geometry.widthMm);
   const realH = Math.max(1, geometry.heightMm);
   const frameW = referenceSize?.widthMm ?? realW;
@@ -195,6 +242,12 @@ export function DesignPreview({
         className={cn("max-h-[420px] w-full bg-[#fbf7ef]", className)}
         preserveAspectRatio="xMidYMid meet"
       >
+        <defs>
+          <pattern id={`cad-grid-${gridId}`} width={50} height={50} patternUnits="userSpaceOnUse">
+            <path d="M 50 0 L 0 0 0 50" fill="none" stroke="#e6dcc8" strokeWidth={0.6} vectorEffect="non-scaling-stroke" />
+          </pattern>
+        </defs>
+        <rect x={-padX} y={-10} width={frameW + padX + 16} height={frameH + padY + 12} fill={`url(#cad-grid-${gridId})`} />
         {referenceSize ? (
           <rect
             x={0}
@@ -202,6 +255,7 @@ export function DesignPreview({
             width={frameW}
             height={frameH}
             fill="#efe9dd"
+            fillOpacity={0.7}
             stroke="#d6cbb8"
             strokeWidth={1}
             vectorEffect="non-scaling-stroke"
@@ -210,7 +264,7 @@ export function DesignPreview({
         <g transform={fit ? `translate(${drawnX} ${drawnY}) scale(${fit.scale})` : undefined}>
           <rect x={0} y={0} width={realW} height={realH} fill={fill ?? "#f6efe2"} />
           {geometry.primitives.map((p, i) =>
-            primitiveElement(p, i, { selectedSlotKey, onSelectSlot }),
+            primitiveElement(p, i, { selectedSlotKey, onSelectSlot, selectedLineIndex, onSelectLine }),
           )}
         </g>
         {showDimensions ? (

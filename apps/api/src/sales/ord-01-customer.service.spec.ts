@@ -24,10 +24,14 @@ describe('ORD-01: CustomersService - Person Search, Normalization & Conflict Han
     customerLedger: {
       groupBy: jest.fn().mockResolvedValue([]),
     },
+    saleInvoice: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { total: 0 } }),
+    },
   };
 
   const mockLedger = {
     getBulkBalances: jest.fn().mockResolvedValue(new Map()),
+    summary: jest.fn().mockResolvedValue({ totalDue: 0 }),
   };
   const mockCategories = {
     assertActive: jest.fn().mockResolvedValue({ id: 'cat-1' }),
@@ -198,6 +202,78 @@ describe('ORD-01: CustomersService - Person Search, Normalization & Conflict Han
         expect(resp.customerId).toBe('existing-cust-id');
         expect(resp.customerName).toBe('مسعود احمدی');
       }
+    });
+  });
+
+  describe('findOne salePrice fallback', () => {
+    it('maps productionOrders and referredOrders totalCost using salePrice ?? totalCost', async () => {
+      mockPrisma.customer.findUnique.mockResolvedValueOnce({
+        id: 'cust-1',
+        firstName: 'مسعود',
+        lastName: 'احمدی',
+        phones: [],
+        productionOrders: [
+          { id: 'o-new', code: '59C001', salePrice: 75_000_000, totalCost: 40_000_000 },
+          { id: 'o-legacy', code: 'WOOD-1404-0001', salePrice: null, totalCost: 30_000_000 },
+        ],
+        referredOrders: [
+          { id: 'r-new', code: '59D002', salePrice: 55_000_000, totalCost: 0 },
+        ],
+        invoices: [],
+      });
+
+      const dossier = await service.findOne('cust-1');
+      expect(dossier.productionOrders[0].totalCost).toBe(75_000_000);
+      expect(dossier.productionOrders[0].salePrice).toBe(75_000_000);
+      expect(dossier.productionOrders[1].totalCost).toBe(30_000_000);
+      expect(dossier.referredOrders[0].totalCost).toBe(55_000_000);
+    });
+  });
+
+  describe('Contacts Hub segmentation & hubStats', () => {
+    it('filters WHOLESALE and RETAIL segments via AND without clobbering q OR filter', async () => {
+      mockPrisma.customer.findMany.mockResolvedValueOnce([]);
+      await service.search('مسعود', 1, 50, 'name', undefined, false, 'WHOLESALE');
+
+      const wholesaleWhere = mockPrisma.customer.findMany.mock.calls[0][0].where;
+      expect(wholesaleWhere.AND).toHaveLength(2);
+      expect(JSON.stringify(wholesaleWhere.AND[0])).toContain('500000000');
+      expect(JSON.stringify(wholesaleWhere.AND[1])).toContain('مسعود');
+
+      mockPrisma.customer.findMany.mockResolvedValueOnce([]);
+      await service.search(undefined, 1, 50, 'name', undefined, false, 'RETAIL');
+
+      const retailWhere = mockPrisma.customer.findMany.mock.calls[1][0].where;
+      expect(retailWhere.AND).toHaveLength(1);
+      expect(retailWhere.AND[0]).toHaveProperty('NOT');
+    });
+
+    it('hubStats partitions retail vs wholesale accurately and ignores negative credit balances in debt totals', async () => {
+      mockPrisma.customer.findMany.mockResolvedValueOnce([
+        { id: 'r1', creditLimit: 0, category: { name: 'عادی' } },
+        { id: 'r2', creditLimit: 10_000_000, category: null },
+        { id: 'w1', creditLimit: 200_000_000, category: { name: 'مشتری عمده' } },
+        { id: 'w2', creditLimit: 600_000_000, category: null },
+      ]);
+      mockPrisma.customerLedger.groupBy.mockResolvedValueOnce([
+        { customerId: 'r1', _sum: { amount: 6_000_000 } },
+        { customerId: 'r2', _sum: { amount: -1_500_000 } },
+        { customerId: 'w1', _sum: { amount: 25_000_000 } },
+        { customerId: 'w2', _sum: { amount: -5_000_000 } },
+      ]);
+
+      const stats = await service.hubStats();
+
+      expect(stats).toEqual({
+        retailCount: 2,
+        retailDebt: 6_000_000,
+        retailDebtorCount: 1,
+        wholesaleCount: 2,
+        wholesaleDebt: 25_000_000,
+        wholesaleDebtorCount: 1,
+        wholesaleCredit: 800_000_000,
+        totalActiveCount: 4,
+      });
     });
   });
 });

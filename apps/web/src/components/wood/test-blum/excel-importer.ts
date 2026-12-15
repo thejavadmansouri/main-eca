@@ -5,8 +5,23 @@
  */
 
 import * as XLSX from "xlsx";
+import { faToEn } from "@/lib/format";
 import type { RawPartItem, PartEdgeConfig } from "./edge-deduction";
 import { snapshotFromImportedPart } from "@/lib/design-library/imported";
+import type { CncOperationType } from "@/lib/design-library/types";
+
+declare module "./edge-deduction" {
+  interface RawPartItem {
+    edgeDeducted?: boolean;
+  }
+}
+
+let excelBatchCounter = 0;
+
+function nextExcelBatchId(): string {
+  excelBatchCounter += 1;
+  return `${Date.now().toString(36)}-${excelBatchCounter}`;
+}
 
 export interface ParsedExcelSheetSummary {
   row: number;
@@ -34,19 +49,27 @@ export interface ParsedExcelCabinet {
 
 /**
  * تبدیل اعداد فارسی/عربی و تمیزکاری ورودی‌های متنی به عدد معتبر
+ * جداکننده‌های هزارگان (مثل `1,200` یا `۱٬۲۵۰٫۵`) را پیش از تبدیل ممیز اعشار پاک می‌کند.
  */
 export function parseCleanNumber(val: unknown, fallback = 0): number {
   if (val == null) return fallback;
   if (typeof val === "number") return isNaN(val) ? fallback : val;
 
-  const str = String(val)
+  const normalized = faToEn(String(val))
     .trim()
-    .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
-    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
-    .replace(/,/g, ".")
-    .replace(/[^\d.-]/g, "");
+    .replace(/٬/g, "")
+    .replace(/٫/g, ".");
 
-  const num = parseFloat(str);
+  let cleaned = normalized.replace(/[^\d.,-]/g, "");
+  if (!cleaned) return fallback;
+
+  if (cleaned.includes(".")) {
+    cleaned = cleaned.replace(/,/g, "");
+  } else {
+    cleaned = cleaned.replace(/,(?=\d{3}(?:,|$))/g, "").replace(/,/g, ".");
+  }
+
+  const num = parseFloat(cleaned);
   return isNaN(num) ? fallback : num;
 }
 
@@ -560,6 +583,66 @@ function detectDetailedColumns(headerRow: unknown[]): DetailedColumnIndices {
   return idxMap;
 }
 
+function inferFallbackThicknessFromMaterial(material: string): number {
+  const norm = faToEn(material).toLowerCase();
+  if (norm.includes("فیبر") || norm.includes("fiber") || norm.includes("hdf")) {
+    if (/3\s*(?:یا|\/|-)?\s*4/.test(norm)) return 4;
+    if (/(?:^|[\s(])3(?:\s*(?:میل|mm))?(?:$|[\s)])/.test(norm)) return 3;
+    return 4;
+  }
+  const explicitMatch = norm.match(/(\d+(?:\.\d+)?)\s*(?:میل|mm)\b/i);
+  if (explicitMatch) {
+    const parsed = Number(explicitMatch[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  if (norm.includes("گردو") || norm.includes("walnut") || norm.includes("بلوط") || norm.includes("oak")) {
+    return 18;
+  }
+  return 16;
+}
+
+function resolveExcelMaterialId(material: string, thickness: number): string {
+  const norm = faToEn(material).trim().toLowerCase();
+  if (norm.includes("فیبر") || norm.includes("fiber") || norm.includes("hdf") || thickness <= 5) {
+    return thickness === 3 ? "fiber_3" : thickness === 4 ? "fiber_4" : `fiber_${thickness}`;
+  }
+  if (
+    norm.includes("هایگلاس") ||
+    norm.includes("highgloss") ||
+    norm.includes("high_gloss") ||
+    norm.includes("high gloss")
+  ) {
+    return thickness === 16 ? "highgloss_16" : `highgloss_${thickness}`;
+  }
+  if (norm.includes("گردو") || norm.includes("walnut")) {
+    return thickness === 18 ? "walnut_18" : `walnut_${thickness}`;
+  }
+  if (norm.includes("بلوط") || norm.includes("oak")) {
+    return thickness === 18 ? "oak_18" : `oak_${thickness}`;
+  }
+  if (norm.includes("فوق برجسته") || norm.includes("synchro")) {
+    return `synchro_${thickness}`;
+  }
+  if (norm.includes("خام") || norm.includes("raw") || norm.includes("ممبران")) {
+    return `raw_mdf_${thickness}`;
+  }
+  if (
+    !norm ||
+    ((norm.includes("سفید") || norm.includes("صابونی") || norm.includes("white") || norm.includes("weiß") || norm.includes("weiss")) &&
+      !norm.includes("طوسی") &&
+      !norm.includes("مشکی") &&
+      !norm.includes("کرم"))
+  ) {
+    return thickness === 16 ? "white_16" : `white_${thickness}`;
+  }
+
+  const slug = norm
+    .replace(/\([^)]*(?:میل|mm)[^)]*\)/gi, "")
+    .replace(/\b\d+(?:\.\d+)?\s*(?:میل|mm)\b/gi, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "_")
+    .replace(/^_+|_+$/g, "");
+  return slug ? `mat_${slug}_${thickness}` : `mat_custom_${thickness}`;
+}
 /**
  * پارس فایل اکسل یا CSV تست بلوم و کاردو AI
  */
@@ -751,6 +834,7 @@ export function parseBlumExcel(
 
   const colMap = detectDetailedColumns(allRows[detailedHeaderRowIdx] || []);
 
+  const batchId = nextExcelBatchId();
   const parts: RawPartItem[] = [];
   let partIndex = 1;
 
@@ -781,6 +865,7 @@ export function parseBlumExcel(
     const fallbackLen = colMap.lenIdx !== -1 ? parseCleanNumber(row[colMap.lenIdx]) : 0;
     const fallbackWid = colMap.widIdx !== -1 ? parseCleanNumber(row[colMap.widIdx]) : 0;
 
+    const hasPreDeductedCutDims = cutLen > 0 || cutWid > 0;
     const length = cutLen > 0 ? cutLen : (finalLen > 0 ? finalLen : fallbackLen);
     const width = cutWid > 0 ? cutWid : (finalWid > 0 ? finalWid : fallbackWid);
 
@@ -790,7 +875,7 @@ export function parseBlumExcel(
     const finishedWidth = finalWid > 0 ? finalWid : width;
 
     // ضخامت ورق
-    const fallbackThick = material.includes("۴") || material.includes("3") || material.includes("۳") || material.includes("فیبر") ? 4 : 16;
+    const fallbackThick = inferFallbackThicknessFromMaterial(material);
     const thickness = colMap.thickIdx !== -1 ? parseCleanNumber(row[colMap.thickIdx], fallbackThick) : fallbackThick;
 
     // تعداد قطعه
@@ -804,7 +889,7 @@ export function parseBlumExcel(
       allowRotation = false;
     } else if (rotVal.includes("بله") || rotVal === "true" || rotVal === "1") {
       allowRotation = true;
-    } else if (material.includes("گردو") || material.includes("بلوط") || material.includes("روکش")) {
+    } else if (/گردو|بلوط|روکش|walnut|oak/i.test(material)) {
       allowRotation = false;
     }
 
@@ -871,20 +956,32 @@ export function parseBlumExcel(
       name.toLowerCase().includes("front");
 
     // ایجاد شناسه متریال استاندارد
-    let materialId = "mdf-white-16";
-    if (thickness === 4 || material.includes("فیبر") || material.includes("3") || material.includes("۳")) {
-      materialId = "fiber-4";
-    } else if (material.includes("هایگلاس") || material.includes("highgloss")) {
-      materialId = "mdf-highgloss-16";
-    } else if (material.includes("فوق برجسته") || material.includes("synchro")) {
-      materialId = "mdf-synchro-16";
-    }
+    const materialId = resolveExcelMaterialId(material, thickness);
+    const partId = `xl-${batchId}-${partIndex}`;
 
     const noteText = notes || (cncType && cncType !== "ندارد" ? `CNC: ${cncType}` : undefined);
     const partGrain = grain === "طولی" ? "VERTICAL" : grain === "عرضی" ? "HORIZONTAL" : undefined;
+    const excelCncType: CncOperationType =
+      hasHingeHoles && !hasBackGroove && !hasLedGroove && !hasCncValue && !hasMiter45
+        ? "DRILL"
+        : hasMiter45 && !hasBackGroove && !hasLedGroove && !hasCncValue && !hasHingeHoles
+          ? "PROFILE"
+          : "GROOVE";
+    const excelCncLabel =
+      cncType && cncType !== "ندارد"
+        ? `عملیات CNC (${cncType})`
+        : hasHingeHoles
+          ? "سوراخ‌کاری گازور ۳۵mm"
+          : hasLedGroove
+            ? "شیار لاینر LED"
+            : hasBackGroove
+              ? "شیار فیبر پشت"
+              : hasMiter45
+                ? "فارسی‌بر ۴۵ درجه CNC"
+                : "عملیات CNC لیست اکسل";
     const designSnapshot =
       snapshotFromImportedPart({
-        id: `xl-${partIndex}`,
+        id: partId,
         name,
         lengthMm: length,
         widthMm: width,
@@ -898,11 +995,23 @@ export function parseBlumExcel(
         designSource: "EXCEL",
         allowOutlineFallback: true,
         notes: noteText,
+        cncOps: isCnc
+          ? [
+              {
+                id: `${partId}-cnc-1`,
+                type: excelCncType,
+                label: excelCncLabel,
+                depthMm: 0,
+                depthSource: "UNSET",
+                toolFamily: "",
+              },
+            ]
+          : [],
       }) ?? undefined;
 
     parts.push({
-      id: `xl-${partIndex}`,
-      baseId: `xl-${partIndex}`,
+      id: partId,
+      baseId: partId,
       name,
       count: rawCount,
       quantity: rawCount,
@@ -914,6 +1023,7 @@ export function parseBlumExcel(
       finishedWidth,
       cutLength: cutLen > 0 ? cutLen : length,
       cutWidth: cutWid > 0 ? cutWid : width,
+      ...(hasPreDeductedCutDims ? { edgeDeducted: true } : {}),
       material,
       materialId,
       isDoor: !!isDoor,
@@ -923,7 +1033,7 @@ export function parseBlumExcel(
       edgeThicknessBySide,
       grain: partGrain,
       edgeThickness,
-      barcode: `XL-${partIndex}`,
+      barcode: `XL-${batchId}-${partIndex}`,
       notes: noteText,
       designSnapshot,
       sheetIndex,

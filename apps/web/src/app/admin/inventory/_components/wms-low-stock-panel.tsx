@@ -169,9 +169,20 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
                         <TableRow key={item.productId}>
                           <TableCell>
                             <div className="flex flex-col">
-                              <span className="font-semibold text-foreground">
-                                {item.productName}
-                              </span>
+                              {onOpenKardex ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenKardex(item.productId)}
+                                  className="text-start font-semibold text-foreground hover:text-primary hover:underline cursor-pointer"
+                                  title="مشاهده کاردکس کالا"
+                                >
+                                  {item.productName}
+                                </button>
+                              ) : (
+                                <span className="font-semibold text-foreground">
+                                  {item.productName}
+                                </span>
+                              )}
                               {item.sku && (
                                 <span className="text-xs font-mono text-muted-foreground">
                                   کد: {item.sku}

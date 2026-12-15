@@ -214,4 +214,68 @@ describe("PaymentRecomposeDialog", () => {
     expect(await screen.findByText(/چک مسیر خودش را دارد/)).toBeTruthy();
     expect(screen.queryByLabelText("نقد")).toBeNull();
   });
+
+  it("جابه‌جایی هم‌جمع بین کارتخوان و نقد مجاز است و تغییر شناسایی می‌شود (#22)", async () => {
+    api.getInvoiceSettlement.mockResolvedValue(settlement());
+    api.recomposeInvoicePayments.mockResolvedValue(settlement());
+    renderDialog();
+
+    await screen.findByLabelText("کارتخوان");
+    fireEvent.change(input("کارتخوان"), { target: { value: "" } });
+    fireEvent.change(input("نقد"), { target: { value: "100000000" } });
+
+    const submit = screen.getByRole("button", {
+      name: new RegExp(`تسویهٔ کامل ${money(100_000_000)}`),
+    });
+    expect((submit as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(submit);
+
+    await waitFor(() =>
+      expect(api.recomposeInvoicePayments).toHaveBeenCalledTimes(1),
+    );
+    const [, dto] = api.recomposeInvoicePayments.mock.calls[0];
+    expect(dto.payments).toEqual([{ method: "CASH", amount: 100_000_000 }]);
+  });
+
+  it("در فاکتورِ بستانکار پس از مرجوعی (received > total)، جابه‌جایی تا سقف فعلی مجاز و بیش از آن خطاست (#22)", async () => {
+    api.getInvoiceSettlement.mockResolvedValue(
+      settlement({
+        invoice: {
+          id: "inv-1",
+          number: 1001,
+          status: "CONFIRMED",
+          total: 80_000_000,
+          paidAmount: 100_000_000,
+          dueAmount: 0,
+          dueDate: null,
+          customerId: "c1",
+          customer: { id: "c1", firstName: "رضا", lastName: "کریمی", fullName: "رضا کریمی" },
+        },
+        byMethod: [
+          { method: "CASH", amount: 0 },
+          { method: "CARD", amount: 100_000_000 },
+          { method: "CREDIT", amount: 0 },
+        ],
+        received: 100_000_000,
+      }),
+    );
+    api.recomposeInvoicePayments.mockResolvedValue(settlement());
+    renderDialog();
+
+    await screen.findByLabelText("کارتخوان");
+    // جابه‌جایی ۱۰۰م از کارت به نقد (وقتی total=80m ولی دریافتی قبلی ۱۰۰م است) نباید overpaid شود.
+    fireEvent.change(input("کارتخوان"), { target: { value: "" } });
+    fireEvent.change(input("نقد"), { target: { value: "100000000" } });
+
+    expect(screen.queryByText(/مجموعِ نقد و کارت از مبلغ فاکتور بیشتر است/)).toBeNull();
+    const submit = screen.getByRole("button", {
+      name: new RegExp(`تسویهٔ کامل ${money(100_000_000)}`),
+    });
+    expect((submit as HTMLButtonElement).disabled).toBe(false);
+
+    // بیشتر از سقف دریافتی قبلی (۱۰۵م > max(80m, 100m)) باید overpaid خطا دهد.
+    fireEvent.change(input("نقد"), { target: { value: "105000000" } });
+    expect(screen.getByText(/مجموعِ نقد و کارت از مبلغ فاکتور بیشتر است/)).toBeTruthy();
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+  });
 });

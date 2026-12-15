@@ -1,7 +1,7 @@
 [package]
 name = "warehouse-seller"
 version = "0.1.0"
-description = "Warehouse OS — اپ فروشنده"
+description = "کاردو — مدیریت، انبار، کارگاه و طراحی"
 authors = ["Warehouse OS"]
 edition = "2021"
 
@@ -31,6 +31,8 @@ windows = { version = "0.58", features = [
   "Win32_Graphics_Printing",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [profile.release]

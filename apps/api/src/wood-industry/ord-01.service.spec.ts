@@ -52,11 +52,13 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
 
   describe('createWoodProductionOrder - ORD-01 Validation', () => {
     it('preserves the final day of Azar when saving a Persian due date', async () => {
+      mockPrisma.customer.findUnique.mockResolvedValueOnce({ id: 'cust-1', firstName: 'مسعود', lastName: 'احمدی', phones: [] });
       mockPrisma.productionOrder.create.mockImplementationOnce(async args => args.data);
-      const order = await service.createWoodProductionOrder({ dueDate: '۱۴۰۵/۰۹/۳۰' });
+      const order = await service.createWoodProductionOrder({ customerId: 'cust-1', dueDate: '۱۴۰۵/۰۹/۳۰' });
       expect(order.dueDate?.toISOString()).toBe('2026-12-21T12:00:00.000Z');
     });
     it('copies the selected formula product, station sequence and time into the draft', async () => {
+      mockPrisma.customer.findUnique.mockResolvedValueOnce({ id: 'cust-1', firstName: 'مسعود', lastName: 'احمدی', phones: [] });
       mockPrisma.billOfMaterials.findUnique.mockResolvedValueOnce({
         id: 'formula', productId: 'door', isActive: true, operations: [
           { workstation: { code: 'CNC', isActive: true }, durationMinutes: 12 },
@@ -64,7 +66,7 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
         ],
       });
       mockPrisma.productionOrder.create.mockImplementationOnce(async args => args.data);
-      const order = await service.createWoodProductionOrder({ bomId: 'formula' });
+      const order = await service.createWoodProductionOrder({ customerId: 'cust-1', bomId: 'formula' });
       expect(order).toMatchObject({ status: 'DRAFT', bomId: 'formula', productId: 'door',
         currentStage: 'CNC', customRoute: ['CNC', 'PAINT'], estimatedMinutes: 20 });
       expect(mockPrisma.product.create).not.toHaveBeenCalled();
@@ -75,12 +77,14 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
         id: 'formula', productId: 'door', isActive: true,
         operations: [{ workstation: { code: 'CNC', isActive: true }, durationMinutes: 10 }],
       });
-      await expect(service.createWoodProductionOrder({ bomId: 'formula', customRoute: ['SAW'] })).rejects.toThrow('مسیر فرمول');
+      await expect(service.createWoodProductionOrder({ customerId: 'cust-1', bomId: 'formula', customRoute: ['SAW'] })).rejects.toThrow('مسیر فرمول');
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
     it('saves an unrouted order and its pieces without assigning a station', async () => {
+      mockPrisma.customer.findUnique.mockResolvedValueOnce({ id: 'cust-1', firstName: 'مسعود', lastName: 'احمدی', phones: [] });
       mockPrisma.productionOrder.create.mockImplementationOnce(async args => args.data);
       const order = await service.createWoodProductionOrder({
+        customerId: 'cust-1',
         initialMaterials: { technicalReadinessStatus: 'READY_DESIGN' },
         cuttingRows: [{ partName: 'Part', materialType: 'MDF', lengthMm: 500, widthMm: 300, thicknessMm: 18, quantity: 1 }],
       });
@@ -88,19 +92,31 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
         cuttingListItems: { create: [{ currentStationCode: null, pieceStatuses: [{ currentStationCode: null }] }] } });
     });
     it('creates confirmed pieces with their measured dimensions and first station inside the order write', async () => {
+      mockPrisma.customer.findUnique.mockResolvedValueOnce({ id: 'cust-1', firstName: 'مسعود', lastName: 'احمدی', phones: [] });
       mockPrisma.productionOrder.create.mockImplementationOnce(async args => args.data);
       const order = await service.createWoodProductionOrder({
+        customerId: 'cust-1',
         customRoute: ['CNC', 'FINISHING'], initialMaterials: { technicalReadinessStatus: 'COLLABORATOR_DIMENSIONS' },
-        cuttingRows: [{ partName: 'درب', materialType: 'MDF', lengthMm: 710, widthMm: 325, thicknessMm: 18, quantity: 2, edgeW1: 'PVC' }],
+        cuttingRows: [{ partName: 'درب', materialType: 'MDF', lengthMm: 710, widthMm: 325, thicknessMm: 18, quantity: 2, edgeW1: 'PVC', requiresCnc: true }],
       });
       const [part] = (order as any).cuttingListItems.create;
-      expect(part).toMatchObject({ thicknessMm: 18, widthMm: 325, lengthMm: 710, currentStationCode: 'CNC', edgeW1: 'PVC', quantity: 2 });
+      expect(part).toMatchObject({
+        barcode: `${order.code}-R01`,
+        pieceStartSeq: 1,
+        pieceEndSeq: 2,
+        pieceBarcodes: [`${order.code}-001`, `${order.code}-002`],
+        thicknessMm: 18,
+        widthMm: 325,
+        lengthMm: 710,
+        currentStationCode: 'CNC',
+        edgeW1: 'PVC',
+        quantity: 2,
+      });
       expect(part.pieceStatuses.map((piece: any) => [piece.pieceBarcode, piece.currentStationCode])).toEqual([
-        [part.barcode + '-1', 'CNC'], [part.barcode + '-2', 'CNC'],
+        [`${order.code}-001`, 'CNC'], [`${order.code}-002`, 'CNC'],
       ]);
     });
     it('باید ایجاد سفارش مستقیم (DIRECT) را با موفقیت انجام داده و معرف را خالی نگه دارد', async () => {
-      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(null); // code check
       mockPrisma.customer.findUnique.mockResolvedValueOnce({
         id: 'cust-ahmadi',
         firstName: 'مسعود',
@@ -134,7 +150,6 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
     });
 
     it('باید ایجاد سفارش با معرفی همکار (COLLABORATOR_REFERRAL) را با احراز دو شخص مجزا ثبت کند', async () => {
-      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(null); // code check
       // First call for referrerRecord, second call for customerRecord
       mockPrisma.customer.findUnique
         .mockResolvedValueOnce({
@@ -181,8 +196,6 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
     });
 
     it('اگر معرفی همکار انتخاب شده باشد اما شناسه معرف خالی باشد، باید خطای فارسی مناسب بدهد', async () => {
-      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(null);
-
       await expect(
         service.createWoodProductionOrder({
           code: 'WOOD-ORD-103',
@@ -194,8 +207,6 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
     });
 
     it('اگر معرف همان مشتری نهایی باشد (یکسان بودن شناسه)، باید خطا بدهد', async () => {
-      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(null);
-
       await expect(
         service.createWoodProductionOrder({
           code: 'WOOD-ORD-104',
@@ -207,7 +218,6 @@ describe('ORD-01: WoodIndustryService - Client & Referrer Identity Intake', () =
     });
 
     it('اگر شناسه همکار معرف در دیتابیس وجود نداشته باشد، باید خطا بدهد', async () => {
-      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(null);
       mockPrisma.customer.findUnique.mockResolvedValueOnce(null); // not found
 
       await expect(

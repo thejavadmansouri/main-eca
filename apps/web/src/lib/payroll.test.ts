@@ -1,6 +1,44 @@
 import { describe, expect, it } from "vitest";
 
-import { FALLBACK_PAYROLL_RATES, computeIncomeTax } from "./payroll";
+import {
+  FALLBACK_PAYROLL_RATES,
+  computeInclusiveLeaveDays,
+  computeIncomeTax,
+} from "./payroll";
+
+describe("محاسبه خودکار مدت مرخصی از بازهٔ تاریخ", () => {
+  it("برای یک روز یکسان، دقیقاً ۱ روز برمی‌گرداند", () => {
+    expect(computeInclusiveLeaveDays("2026-11-30", "2026-11-30")).toEqual({
+      days: 1,
+      error: null,
+    });
+  });
+
+  it("برای بازه ۹/۹/۱۴۰۵ تا ۹/۱۰/۱۴۰۵ (2026-11-30 تا 2026-12-30)، دقیقاً ۳۱ روز محاسبه می‌کند", () => {
+    expect(computeInclusiveLeaveDays("2026-11-30", "2026-12-30")).toEqual({
+      days: 31,
+      error: null,
+    });
+  });
+
+  it("وقتی تاریخ پایان قبل از تاریخ شروع است خطا برمی‌گرداند", () => {
+    expect(computeInclusiveLeaveDays("2026-12-10", "2026-12-05")).toEqual({
+      days: null,
+      error: "END_BEFORE_START",
+    });
+  });
+
+  it("وقتی یکی از تاریخ‌ها خالی است null بدون خطا برمی‌گرداند", () => {
+    expect(computeInclusiveLeaveDays("2026-11-30", "")).toEqual({
+      days: null,
+      error: null,
+    });
+    expect(computeInclusiveLeaveDays("", "2026-11-30")).toEqual({
+      days: null,
+      error: null,
+    });
+  });
+});
 
 describe("پیش‌نمایش محاسبهٔ حقوق در پنل", () => {
   it("مالیات تصاعدی را مثل سرور پله‌به‌پله حساب می‌کند", () => {

@@ -35,7 +35,7 @@ export class WarehousesService {
     if (role === 'ADMIN') return this.findAll();
 
     const accesses = await this.prisma.userWarehouseAccess.findMany({
-      where: { userId, warehouse: { isActive: true } },
+      where: { userId },
       select: { warehouseId: true },
     });
 

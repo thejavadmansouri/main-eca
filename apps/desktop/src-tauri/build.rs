@@ -22,6 +22,10 @@ fn main() {
                 "print_receipt",
                 "print_tsp_label",
                 "test_print",
+                "open_workspace_area",
+                "read_studio_draft",
+                "write_studio_draft",
+                "export_studio_file",
             ]),
         ),
     )

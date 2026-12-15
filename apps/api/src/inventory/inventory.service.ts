@@ -1,7 +1,16 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { ReservationService } from './reservation.service';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 
 @Injectable()
 export class InventoryService {
@@ -9,15 +18,81 @@ export class InventoryService {
     private prisma: PrismaService,
     private operation: InventoryOperationService,
     private reservations: ReservationService,
+    @Optional() private warehouseAccess?: WarehouseAccessService,
   ) {}
 
-  async create(dto: any) {
-    if (dto.unitPrice != null && (!Number.isFinite(dto.unitPrice) || dto.unitPrice < 0)) {
+  private findProductByBarcodeWhere(rawBarcode: string) {
+    const code = (rawBarcode || '').trim();
+    return {
+      deletedAt: null,
+      OR: [
+        { barcodes: { some: { barcode: code } } },
+        { internalBarcode: code },
+        { sku: code },
+      ],
+    };
+  }
+
+  private async resolveDefaultCategoryId(): Promise<string | undefined> {
+    if (!this.prisma.category?.findFirst) return undefined;
+    const existing = await this.prisma.category.findFirst({
+      where: { OR: [{ name: 'عمومی' }, { code: 'GENERAL' }] },
+      select: { id: true },
+    });
+    if (existing) return existing.id;
+    if (!this.prisma.category?.create) return undefined;
+    try {
+      const created = await this.prisma.category.create({
+        data: { name: 'عمومی', code: 'GENERAL' },
+        select: { id: true },
+      });
+      return created.id;
+    } catch {
+      const retry = await this.prisma.category.findFirst({
+        where: { OR: [{ name: 'عمومی' }, { code: 'GENERAL' }] },
+        select: { id: true },
+      });
+      return retry?.id;
+    }
+  }
+
+  async create(dto: any, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationAccess(user, dto.locationId);
+    if (dto.unitPrice != null && (!Number.isFinite(Number(dto.unitPrice)) || Number(dto.unitPrice) < 0)) {
       throw new BadRequestException('بهای واحد ورود باید عددی نامنفی باشد.');
     }
-    const unitPrice = dto.unitPrice ?? (await this.prisma.productPrice.findFirst({
-      where: { productId: dto.productId }, orderBy: { createdAt: 'desc' }, select: { purchasePrice: true },
-    }))?.purchasePrice;
+
+    // اطمینان از داشتن دسته‌بندی برای کالاهای فاقد دسته (پیش‌فرض «عمومی»)
+    if (this.prisma.product?.findUnique && this.prisma.product?.update) {
+      const product = await this.prisma.product.findUnique({
+        where: { id: dto.productId },
+        select: { id: true, categoryId: true },
+      });
+      if (product && !product.categoryId) {
+        const resolvedCatId =
+          dto.categoryId?.trim() || (await this.resolveDefaultCategoryId());
+        if (resolvedCatId) {
+          await this.prisma.product.update({
+            where: { id: product.id },
+            data: { categoryId: resolvedCatId },
+          });
+        }
+      }
+    }
+
+    const unitPrice =
+      dto.withoutPrice === true || dto.unitPrice === null
+        ? null
+        : dto.unitPrice !== undefined
+          ? Number(dto.unitPrice)
+          : (
+              await this.prisma.productPrice.findFirst({
+                where: { productId: dto.productId },
+                orderBy: { createdAt: 'desc' },
+                select: { purchasePrice: true },
+              })
+            )?.purchasePrice ?? null;
+
     return this.operation.execute({
       type: 'IN',
       unitPrice,
@@ -36,7 +111,8 @@ export class InventoryService {
     });
   }
 
-  async adjust(dto: any) {
+  async adjust(dto: any, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationAccess(user, dto.locationId);
     return this.operation.execute({
       type: 'ADJUST',
       productId: dto.productId,
@@ -48,7 +124,8 @@ export class InventoryService {
     });
   }
 
-  async out(dto: any) {
+  async out(dto: any, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationAccess(user, dto.locationId);
     // موجودی داخل InventoryOperationService.execute به‌صورت اتمیک (داخل تراکنش) چک می‌شه؛
     // چک جداگانه‌ی اینجا حذف شد چون race condition ایجاد می‌کرد (بین این چک و اجرای عملیات).
     return this.operation.execute({
@@ -72,7 +149,7 @@ export class InventoryService {
 
   // اسکن بارکد برای فروش: کالا را از بارکد/SKU/شماره‌فنی/بارکد داخلی پیدا کن و
   // موجودی‌اش را در یک درخواست برگردان (یک round-trip → فروش سریع پشت پیشخوان).
-  async resolveForSale(rawBarcode: string) {
+  async resolveForSale(rawBarcode: string, user?: WarehouseAccessActor) {
     const code = (rawBarcode || '').trim();
     if (!code) {
       throw new NotFoundException({
@@ -103,7 +180,7 @@ export class InventoryService {
     }
 
     const [stock, reserved] = await Promise.all([
-      this.stockByProduct(product.id),
+      this.stockByProduct(product.id, user),
       this.reservations.forProduct(product.id),
     ]);
 
@@ -115,6 +192,10 @@ export class InventoryService {
         name: product.name,
         sku: product.sku,
         unit: product.unit,
+        dimensions: product.dimensions ?? null,
+        material: product.material ?? null,
+        color: product.color ?? null,
+        thicknessMm: product.thicknessMm ?? null,
         salePrice: product.prices?.[0]?.salePrice ?? null,
         minStock: product.minStock,
       },
@@ -147,9 +228,14 @@ export class InventoryService {
 
   // موجودیِ یک کالا به تفکیک مکان — برای صفحه‌ی فروش اپ: «این کالا کجا و چند تا موجوده».
   // فقط مکان‌هایی که موجودیِ مثبت دارند (یعنی ثبت و لیبل خورده‌اند) قابل فروش‌اند.
-  async stockByProduct(productId: string) {
+  async stockByProduct(productId: string, user?: WarehouseAccessActor) {
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
     const rows = await this.prisma.inventory.findMany({
-      where: { productId, quantity: { gt: 0 } },
+      where: {
+        productId,
+        quantity: { gt: 0 },
+        ...(allowed != null ? { location: { warehouseId: { in: allowed } } } : {}),
+      },
       include: { location: true },
       orderBy: { quantity: 'desc' },
     });
@@ -166,16 +252,18 @@ export class InventoryService {
     }));
   }
 
-  async scanBarcode(dto: any) {
-    const product = await this.prisma.product.findFirst({
-      where: {
-        barcodes: {
-          some: {
-            barcode: dto.barcode,
-          },
-        },
-      },
-    });
+  async scanBarcode(dto: any, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationBarcodeAccess(
+      user,
+      dto.locationBarcode,
+    );
+
+    const code = (dto.barcode || '').trim();
+    const product = code
+      ? await this.prisma.product.findFirst({
+          where: this.findProductByBarcodeWhere(code),
+        })
+      : null;
 
     if (!product) {
       throw new NotFoundException({
@@ -214,16 +302,15 @@ export class InventoryService {
     });
   }
 
-  async scanOut(dto: any) {
-    const product = await this.prisma.product.findFirst({
-      where: {
-        barcodes: {
-          some: {
-            barcode: dto.barcode,
-          },
-        },
-      },
-    });
+  async scanOut(dto: any, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationAccess(user, dto.locationId);
+
+    const code = (dto.barcode || '').trim();
+    const product = code
+      ? await this.prisma.product.findFirst({
+          where: this.findProductByBarcodeWhere(code),
+        })
+      : null;
 
     if (!product) {
       throw new NotFoundException({
@@ -254,7 +341,13 @@ export class InventoryService {
     limit: number = 50,
     warehouseId?: string,
     search?: string,
+    user?: WarehouseAccessActor,
   ) {
+    if (warehouseId) {
+      await this.warehouseAccess?.assertWarehouseAccess(user, warehouseId);
+    }
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
+
     const skip = (page - 1) * limit;
     const where: any = {
       quantity: {
@@ -264,6 +357,8 @@ export class InventoryService {
 
     if (warehouseId) {
       where.location = { warehouseId };
+    } else if (allowed != null) {
+      where.location = { warehouseId: { in: allowed } };
     }
 
     if (search && search.trim()) {
@@ -288,6 +383,7 @@ export class InventoryService {
           product: {
             include: {
               brand: true,
+              category: true,
               vehicleModel: true,
               prices: {
                 orderBy: { createdAt: 'desc' },
@@ -326,33 +422,55 @@ export class InventoryService {
     };
   }
 
-  async getValuationSummary() {
+  async getValuationSummary(user?: WarehouseAccessActor) {
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
+    const invWhere: any = {
+      quantity: { gt: 0 },
+      ...(allowed != null ? { location: { warehouseId: { in: allowed } } } : {}),
+    };
+
     const [aggregates, totalCount, uniqueProducts, lowStockRaw, warehouses] =
       await Promise.all([
         this.prisma.inventory.aggregate({
-          where: { quantity: { gt: 0 } },
+          where: invWhere,
           _sum: {
             quantity: true,
           },
         }),
         this.prisma.inventory.count({
-          where: { quantity: { gt: 0 } },
+          where: invWhere,
         }),
         this.prisma.inventory.groupBy({
           by: ['productId'],
-          where: { quantity: { gt: 0 } },
+          where: invWhere,
         }),
-        this.prisma.$queryRaw<{ count: bigint }[]>`
-          SELECT COUNT(*)::bigint AS count FROM (
-            SELECT p."id" FROM "Product" p
-            LEFT JOIN "Inventory" i ON i."productId" = p."id"
-            WHERE p."deletedAt" IS NULL AND p."minStock" > 0
-            GROUP BY p."id", p."minStock"
-            HAVING COALESCE(SUM(i."quantity"),0) <= p."minStock"
-          ) t
-        `,
+        allowed != null
+          ? this.prisma.$queryRaw<{ count: bigint }[]>`
+              SELECT COUNT(*)::bigint AS count FROM (
+                SELECT p."id" FROM "Product" p
+                LEFT JOIN "Inventory" i ON i."productId" = p."id"
+                  AND i."locationId" IN (
+                    SELECT l."id" FROM "Location" l WHERE l."warehouseId" = ANY(${allowed}::text[])
+                  )
+                WHERE p."deletedAt" IS NULL AND p."minStock" > 0
+                GROUP BY p."id", p."minStock"
+                HAVING COALESCE(SUM(i."quantity"),0) <= p."minStock"
+              ) t
+            `
+          : this.prisma.$queryRaw<{ count: bigint }[]>`
+              SELECT COUNT(*)::bigint AS count FROM (
+                SELECT p."id" FROM "Product" p
+                LEFT JOIN "Inventory" i ON i."productId" = p."id"
+                WHERE p."deletedAt" IS NULL AND p."minStock" > 0
+                GROUP BY p."id", p."minStock"
+                HAVING COALESCE(SUM(i."quantity"),0) <= p."minStock"
+              ) t
+            `,
         this.prisma.warehouse.findMany({
-          where: { isActive: true },
+          where: {
+            isActive: true,
+            ...(allowed != null ? { id: { in: allowed } } : {}),
+          },
           select: {
             id: true,
             name: true,
@@ -396,7 +514,8 @@ export class InventoryService {
     };
   }
 
-  async findByLocation(locationId: string) {
+  async findByLocation(locationId: string, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationAccess(user, locationId);
     return this.prisma.inventoryLog.findMany({
       where: {
         locationId,
@@ -414,7 +533,7 @@ export class InventoryService {
     });
   }
 
-  async getLogs(query: any) {
+  async getLogs(query: any, user?: WarehouseAccessActor) {
     const {
       productId,
       locationId,
@@ -425,9 +544,17 @@ export class InventoryService {
       limit = 20,
     } = query;
 
+    if (locationId) {
+      await this.warehouseAccess?.assertLocationAccess(user, locationId);
+    }
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
+
     const where: any = {};
     if (productId) where.productId = productId;
     if (locationId) where.locationId = locationId;
+    if (allowed != null) {
+      where.location = { warehouseId: { in: allowed } };
+    }
     if (action) where.action = action;
     if (from || to) {
       where.createdAt = {};
@@ -438,7 +565,11 @@ export class InventoryService {
     const [items, total] = await Promise.all([
       this.prisma.inventoryLog.findMany({
         where,
-        include: { product: true, location: true, user: true },
+        include: {
+          product: true,
+          location: { include: { warehouse: true } },
+          user: true,
+        },
         orderBy: { createdAt: 'desc' },
         skip: (Number(page) - 1) * Number(limit),
         take: Number(limit),
@@ -449,8 +580,8 @@ export class InventoryService {
     return { items, total, page: Number(page), limit: Number(limit) };
   }
 
-  async getLog(id: string) {
-    return this.prisma.inventoryLog.findUnique({
+  async getLog(id: string, user?: WarehouseAccessActor) {
+    const log = await this.prisma.inventoryLog.findUnique({
       where: {
         id,
       },
@@ -461,6 +592,13 @@ export class InventoryService {
         user: true,
       },
     });
+    if (log) {
+      await this.warehouseAccess?.assertWarehouseAccess(
+        user,
+        log.location?.warehouseId,
+      );
+    }
+    return log;
   }
 
   /**
@@ -488,12 +626,16 @@ export class InventoryService {
       /** فیلتر نوع حرکت — فقط روی نمایش اعمال می‌شود؛ مانده و خلاصه از کل تاریخچه. */
       action?: string;
     },
+    user?: WarehouseAccessActor,
   ) {
     const product = await this.prisma.product.findFirst({
       where: { id: productId, deletedAt: null },
       select: { id: true, name: true, sku: true },
     });
     if (!product) throw new NotFoundException('کالا یافت نشد');
+
+    const allowed =
+      (await this.warehouseAccess?.resolveAllowedWarehouseIds(user)) ?? null;
 
     const start = q.startDate ? new Date(q.startDate) : null;
     const end = q.endDate ? new Date(q.endDate) : null;
@@ -550,6 +692,7 @@ export class InventoryService {
         LEFT JOIN "PurchaseInvoice" pi  ON pi."id"  = l."purchaseId"
         LEFT JOIN "SaleReturn"      sr  ON sr."id"  = l."saleReturnId"
         WHERE l."productId" = ${productId}
+          AND (${allowed}::text[] IS NULL OR loc."warehouseId" = ANY(${allowed}::text[]))
       ),
       balanced AS (
         SELECT *, SUM("signed") OVER (ORDER BY "createdAt", "id") AS "balance"
@@ -565,16 +708,21 @@ export class InventoryService {
 
     const [{ count }] = await this.prisma.$queryRaw<{ count: bigint }[]>`
       SELECT COUNT(*)::bigint AS count
-      FROM "InventoryLog"
-      WHERE "productId" = ${productId}
-        AND (${start}::timestamptz IS NULL OR "createdAt" >= ${start})
-        AND (${end}::timestamptz   IS NULL OR "createdAt" <= ${end})
-        AND (${action}::text IS NULL OR "action"::text = ${action}::text)
+      FROM "InventoryLog" l
+      LEFT JOIN "Location" loc ON loc."id" = l."locationId"
+      WHERE l."productId" = ${productId}
+        AND (${allowed}::text[] IS NULL OR loc."warehouseId" = ANY(${allowed}::text[]))
+        AND (${start}::timestamptz IS NULL OR l."createdAt" >= ${start})
+        AND (${end}::timestamptz   IS NULL OR l."createdAt" <= ${end})
+        AND (${action}::text IS NULL OR l."action"::text = ${action}::text)
     `;
 
     // موجودی فعلی = جمع همه‌ی مکان‌ها؛ برای هدرِ صفحه و راستی‌آزماییِ مانده.
     const stockAgg = await this.prisma.inventory.aggregate({
-      where: { productId },
+      where: {
+        productId,
+        ...(allowed != null ? { location: { warehouseId: { in: allowed } } } : {}),
+      },
       _sum: { quantity: true },
     });
 
@@ -602,7 +750,9 @@ export class InventoryService {
                  ELSE l."quantity"
                END AS "signed"
         FROM "InventoryLog" l
+        LEFT JOIN "Location" loc ON loc."id" = l."locationId"
         WHERE l."productId" = ${productId}
+          AND (${allowed}::text[] IS NULL OR loc."warehouseId" = ANY(${allowed}::text[]))
       )
       SELECT
         COALESCE(SUM(CASE WHEN "signed" > 0 THEN "signed" ELSE 0 END), 0)::bigint AS "totalIn",
@@ -694,7 +844,12 @@ export class InventoryService {
     };
   }
 
-  async findOne(productId: string, locationId: string) {
+  async findOne(
+    productId: string,
+    locationId: string,
+    user?: WarehouseAccessActor,
+  ) {
+    await this.warehouseAccess?.assertLocationAccess(user, locationId);
     return this.prisma.inventory.findUnique({
       where: {
         productId_locationId: {
@@ -715,22 +870,19 @@ export class InventoryService {
     });
   }
 
-  async scan(barcode: string) {
-    const product = await this.prisma.product.findFirst({
-      where: {
-        barcodes: {
-          some: {
-            barcode,
-          },
-        },
-      },
+  async scan(barcode: string, user?: WarehouseAccessActor) {
+    const code = (barcode || '').trim();
+    const product = code
+      ? await this.prisma.product.findFirst({
+          where: this.findProductByBarcodeWhere(code),
 
-      include: {
-        brand: true,
-        vehicleModel: true,
-        assets: true,
-      },
-    });
+          include: {
+            brand: true,
+            vehicleModel: true,
+            assets: true,
+          },
+        })
+      : null;
 
     if (!product) {
       throw new NotFoundException({
@@ -739,9 +891,11 @@ export class InventoryService {
       });
     }
 
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
     const stocks = await this.prisma.inventory.findMany({
       where: {
         productId: product.id,
+        ...(allowed != null ? { location: { warehouseId: { in: allowed } } } : {}),
       },
 
       include: {

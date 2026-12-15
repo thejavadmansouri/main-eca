@@ -36,6 +36,7 @@ data class LinkBarcodeRequest(
     val productId: String,
     val barcode: String,
     val type: String = "FACTORY",
+    val clientRequestId: String? = null,
 )
 
 @Serializable

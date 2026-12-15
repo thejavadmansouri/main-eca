@@ -21,6 +21,10 @@ import {
   FileText,
   Calendar,
   Printer,
+  History,
+  Ruler,
+  Layers,
+  Palette,
 } from "lucide-react";
 
 import { getProduct, uploadProductImage, assetUrl } from "@/lib/api";
@@ -28,7 +32,7 @@ import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { useToast } from "@/hooks/use-toast";
 import {
-  formatPrice,
+  amount,
   formatNumber,
   formatDateTime,
 } from "@/lib/format";
@@ -207,6 +211,12 @@ export default function ProductDetailPage() {
         icon={Package}
         actions={
           <div className="no-print flex items-center gap-2">
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/admin/inventory?tab=kardex&productId=${encodeURIComponent(product.id)}`}>
+                <History className="h-4 w-4" />
+                کاردکس کالا
+              </Link>
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -391,7 +401,10 @@ export default function ProductDetailPage() {
                 <InfoRow
                   icon={Barcode}
                   label="بارکد کارخانه"
-                  value={product.factoryBarcode}
+                  value={
+                    product.barcodes?.find((b) => b.type === "FACTORY")?.barcode ??
+                    product.factoryBarcode
+                  }
                   mono
                 />
                 <InfoRow
@@ -411,7 +424,43 @@ export default function ProductDetailPage() {
                   value={formatNumber(product.weight)}
                   mono
                 />
+                <InfoRow
+                  icon={Ruler}
+                  label="ابعاد"
+                  value={product.dimensions}
+                />
+                <InfoRow
+                  icon={Layers}
+                  label="ضخامت (mm)"
+                  value={product.thicknessMm != null ? formatNumber(product.thicknessMm) : undefined}
+                  mono
+                />
+                <InfoRow
+                  icon={Boxes}
+                  label="جنس / متریال"
+                  value={product.material}
+                />
+                <InfoRow
+                  icon={Palette}
+                  label="رنگ / کد رنگ"
+                  value={product.color}
+                />
               </div>
+              {product.attributes && Object.keys(product.attributes).length > 0 ? (
+                <>
+                  <Separator className="my-3" />
+                  <div>
+                    <p className="mb-2 text-xs font-bold text-muted-foreground">سایر ویژگی‌های فنی</p>
+                    <div className="flex flex-wrap gap-2">
+                      {Object.entries(product.attributes).map(([k, v]) => (
+                        <Badge key={k} variant="secondary" className="text-xs">
+                          {k}: {String(v)}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : null}
               {product.description ? (
                 <>
                   <Separator className="my-3" />
@@ -465,19 +514,25 @@ export default function ProductDetailPage() {
                 <InfoRow
                   icon={Banknote}
                   label="قیمت خرید"
-                  value={formatPrice(product.purchasePrice)}
+                  value={amount(
+                    product.prices?.[0]?.purchasePrice ?? product.purchasePrice,
+                  )}
                   mono
                 />
                 <InfoRow
                   icon={Banknote}
                   label="قیمت فروش"
-                  value={formatPrice(product.salePrice)}
+                  value={amount(
+                    product.prices?.[0]?.salePrice ?? product.salePrice,
+                  )}
                   mono
                 />
                 <InfoRow
                   icon={Banknote}
                   label="قیمت عمده"
-                  value={formatPrice(product.wholesalePrice)}
+                  value={amount(
+                    product.prices?.[0]?.wholesalePrice ?? product.wholesalePrice,
+                  )}
                   mono
                 />
                 <InfoRow

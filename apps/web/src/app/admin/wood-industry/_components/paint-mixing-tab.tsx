@@ -11,6 +11,7 @@ import {
   Wifi,
   Package,
   Wand2,
+  AlertTriangle,
 } from "lucide-react";
 
 import {
@@ -26,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -41,6 +43,16 @@ const COATING_RATIOS = {
   SEALER_CLEAR: { basePerSqM: 130, hardenerRatio: 0, thinnerRatio: 0.6, curing: 60, potLife: 360 },
   STAIN: { basePerSqM: 40, hardenerRatio: 0, thinnerRatio: 1.5, curing: 45, potLife: 480 },
 } as const;
+
+function parseOptionalGrams(raw: string | number): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
 
 export function PaintMixingTab() {
   const queryClient = useQueryClient();
@@ -66,6 +78,14 @@ export function PaintMixingTab() {
   const [baseSelection, setBaseSelection] = React.useState<string>("NONE");
   const [hardenerSelection, setHardenerSelection] = React.useState<string>("NONE");
   const [thinnerSelection, setThinnerSelection] = React.useState<string>("NONE");
+
+  // Auto-print paint can label toggle (default ON) + non-blocking fallback warning
+  const [autoPrintLabel, setAutoPrintLabel] = React.useState<boolean>(true);
+  const [labelPrintWarning, setLabelPrintWarning] = React.useState<{
+    paintBatchId: string;
+    batchNumber: string;
+    error: string;
+  } | null>(null);
 
   React.useEffect(() => {
     try {
@@ -144,8 +164,12 @@ export function PaintMixingTab() {
 
   const computeTotalActual = React.useCallback(
     (b: string, h: string, t: string) => {
-      const sum = (Number(b) || 0) + (Number(h) || 0) + (Number(t) || 0);
-      if (sum > 0) setActualScaleWeight(Math.round(sum));
+      const pb = parseOptionalGrams(b);
+      const ph = parseOptionalGrams(h);
+      const pt = parseOptionalGrams(t);
+      if (pb !== null || ph !== null || pt !== null) {
+        setActualScaleWeight(Math.round((pb ?? 0) + (ph ?? 0) + (pt ?? 0)));
+      }
     },
     [],
   );
@@ -191,6 +215,7 @@ export function PaintMixingTab() {
     mutationFn: (paintBatchId: string) =>
       printWorkshopLabelDirect({ kind: "PAINT_BATCH", paintBatchId }),
     onSuccess: (res) => {
+      setLabelPrintWarning(null);
       toast({
         title: "لیبل قوطی رنگ ارسال شد",
         description: `بارکد ${res.label.barcode} روی ${res.target || "لیبل‌پرینتر"} چاپ شد.`,
@@ -204,15 +229,39 @@ export function PaintMixingTab() {
   const batchMutation = useMutation({
     mutationFn: createPaintBatch,
     onSuccess: (data) => {
+      const printRes = data as typeof data & {
+        autoLabelPrinted?: boolean;
+        labelPrintError?: string | null;
+      };
       queryClient.invalidateQueries({ queryKey: ["paint-batches"] });
       queryClient.invalidateQueries({ queryKey: ["paint-warehouse-inventory"] });
       queryClient.invalidateQueries({ queryKey: ["wood-matrix-orders"] });
       queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["order-costing"] });
-      toast({
-        title: "صدور موفق بچ رنگ",
-        description: `بچ #${data.batchNumber} صادر و تایمر خشک‌کن (${data.curingMinutes} دقیقه) فعال شد.`,
-      });
+
+      if (printRes.labelPrintError) {
+        setLabelPrintWarning({
+          paintBatchId: data.id,
+          batchNumber: data.batchNumber,
+          error: printRes.labelPrintError,
+        });
+        toast({
+          title: `بچ رنگ #${data.batchNumber} ثبت شد (خطا در چاپ خودکار لیبل)`,
+          description: `تایمر خشک‌کن (${toFa(data.curingMinutes)} دقیقه) فعال شد اما چاپ خودکار لیبل انجام نشد: ${printRes.labelPrintError}`,
+        });
+      } else if (printRes.autoLabelPrinted) {
+        setLabelPrintWarning(null);
+        toast({
+          title: "صدور موفق بچ رنگ و چاپ خودکار لیبل قوطی",
+          description: `بچ #${data.batchNumber} صادر، تایمر خشک‌کن (${toFa(data.curingMinutes)} دقیقه) فعال و لیبل قوطی رنگ به‌صورت خودکار چاپ شد.`,
+        });
+      } else {
+        setLabelPrintWarning(null);
+        toast({
+          title: "صدور موفق بچ رنگ",
+          description: `بچ #${data.batchNumber} صادر و تایمر خشک‌کن (${toFa(data.curingMinutes)} دقیقه) فعال شد.`,
+        });
+      }
     },
     onError: (err: any) => {
       toast({ title: "خطا در ثبت", description: err.message, variant: "destructive" });
@@ -226,17 +275,67 @@ export function PaintMixingTab() {
   };
 
   const stockOptions = React.useMemo(() => {
-    const opts: Array<{ value: string; label: string }> = [];
+    const opts: Array<{ value: string; label: string; availableGrams: number }> = [];
     for (const item of paintInventory) {
+      const unitNorm = (item.unit || "").trim().toLowerCase();
+      const isKg = unitNorm === "kg" || unitNorm.includes("کیلو");
       for (const loc of item.locations) {
+        const availableGrams = Math.round(isKg ? loc.quantity * 1000 : loc.quantity);
         opts.push({
           value: `${item.id}::${loc.locationId}`,
           label: `${item.name} — ${loc.warehouseName}/${loc.locationCode} (${toFa(loc.quantity)} ${item.unit})`,
+          availableGrams,
         });
       }
     }
     return opts;
   }, [paintInventory]);
+
+  const stockRemainingPreview = React.useMemo(() => {
+    const findAvail = (sel: string) =>
+      stockOptions.find((o) => o.value === sel)?.availableGrams ?? null;
+    const baseAvail = findAvail(baseSelection);
+    const hardAvail = findAvail(hardenerSelection);
+    const thinAvail = findAvail(thinnerSelection);
+    const usedBase = parseOptionalGrams(actualBaseGrams) ?? recipe.base;
+    const usedHard = parseOptionalGrams(actualHardenerGrams) ?? recipe.hardener;
+    const usedThin = parseOptionalGrams(actualThinnerGrams) ?? recipe.thinner;
+    const totalUsedGrams = parseOptionalGrams(actualScaleWeight) ?? usedBase + usedHard + usedThin;
+    const linkedAvailList = [baseAvail, hardAvail, thinAvail].filter(
+      (v): v is number => v !== null,
+    );
+    const totalLinkedAvailableGrams =
+      linkedAvailList.length > 0 ? linkedAvailList.reduce((a, b) => a + b, 0) : null;
+    const linkedUsedGrams =
+      (baseAvail !== null ? usedBase : 0) +
+      (hardAvail !== null ? usedHard : 0) +
+      (thinAvail !== null ? usedThin : 0);
+    const totalLinkedRemainingGrams =
+      totalLinkedAvailableGrams !== null
+        ? Math.max(0, totalLinkedAvailableGrams - linkedUsedGrams)
+        : null;
+
+    return {
+      totalUsedGrams,
+      baseRemaining: baseAvail !== null ? Math.max(0, baseAvail - usedBase) : null,
+      hardRemaining: hardAvail !== null ? Math.max(0, hardAvail - usedHard) : null,
+      thinRemaining: thinAvail !== null ? Math.max(0, thinAvail - usedThin) : null,
+      totalLinkedAvailableGrams,
+      totalLinkedRemainingGrams,
+    };
+  }, [
+    stockOptions,
+    baseSelection,
+    hardenerSelection,
+    thinnerSelection,
+    actualBaseGrams,
+    actualHardenerGrams,
+    actualThinnerGrams,
+    actualScaleWeight,
+    recipe.base,
+    recipe.hardener,
+    recipe.thinner,
+  ]);
 
   return (
     <div className="space-y-4">
@@ -487,13 +586,54 @@ export function PaintMixingTab() {
             </div>
           </div>
 
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+            <label htmlFor="paint-auto-print-label" className="flex items-center gap-1.5 font-semibold cursor-pointer">
+              <Printer className="size-3.5 text-pink-600" />
+              <span>چاپ خودکار لیبل قوطی رنگ پس از ثبت</span>
+            </label>
+            <Switch
+              id="paint-auto-print-label"
+              checked={autoPrintLabel}
+              onCheckedChange={setAutoPrintLabel}
+            />
+          </div>
+
+          {labelPrintWarning && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="size-4 text-amber-600 shrink-0" />
+                <span>
+                  بچ #{labelPrintWarning.batchNumber} ثبت شد، اما چاپ خودکار لیبل انجام نشد:{" "}
+                  <strong>{labelPrintWarning.error}</strong>
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={printMutation.isPending}
+                onClick={() => printMutation.mutate(labelPrintWarning.paintBatchId)}
+                className="h-7 px-2.5 text-xs gap-1.5 border-amber-600/40 bg-background"
+              >
+                <Printer className="size-3.5" />
+                چاپ دستی لیبل قوطی رنگ
+              </Button>
+            </div>
+          )}
+
           <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs">
-              <span className="text-[11px] font-semibold text-muted-foreground">وزن کل روی ترازو (گرم):</span>
+              <span className="text-[11px] font-semibold text-muted-foreground">وزن مصرفی روی ترازو (گرم):</span>
               <Input
                 type="number"
                 value={actualScaleWeight}
-                onChange={(e) => setActualScaleWeight(Number(e.target.value))}
+                onChange={(e) => {
+                  const parsed = parseOptionalGrams(e.target.value);
+                  setActualScaleWeight(parsed === null ? "" : parsed);
+                }}
                 className="w-28 h-8 text-xs font-mono font-bold"
               />
             </div>
@@ -516,10 +656,10 @@ export function PaintMixingTab() {
                   baseWeightGrams: recipe.base,
                   hardenerWeightGrams: recipe.hardener,
                   thinnerWeightGrams: recipe.thinner,
-                  actualBaseGrams: Number(actualBaseGrams) || recipe.base,
-                  actualHardenerGrams: Number(actualHardenerGrams) || recipe.hardener,
-                  actualThinnerGrams: Number(actualThinnerGrams) || recipe.thinner,
-                  actualWeightGrams: Number(actualScaleWeight) || recipe.total,
+                  actualBaseGrams: parseOptionalGrams(actualBaseGrams) ?? recipe.base,
+                  actualHardenerGrams: parseOptionalGrams(actualHardenerGrams) ?? recipe.hardener,
+                  actualThinnerGrams: parseOptionalGrams(actualThinnerGrams) ?? recipe.thinner,
+                  actualWeightGrams: parseOptionalGrams(actualScaleWeight) ?? recipe.total,
                   scaleSource,
                   potLifeMinutes: recipe.potLife,
                   curingMinutes: recipe.curing,
@@ -529,6 +669,7 @@ export function PaintMixingTab() {
                   hardenerLocationId: hardStock.locationId,
                   thinnerProductId: thinStock.productId,
                   thinnerLocationId: thinStock.locationId,
+                  autoPrintLabel,
                   operatorName,
                 });
               }}
@@ -585,11 +726,44 @@ export function PaintMixingTab() {
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-border flex items-center justify-between">
-            <span className="text-xs font-bold text-foreground">وزن کل مخلوط آماده پاشش:</span>
-            <div className="text-xl font-black font-mono text-pink-600">
-              {toFa((Number(actualScaleWeight) || recipe.total).toLocaleString())} <span className="text-xs font-normal">گرم</span>
+          <div className="mt-4 pt-3 border-t border-border space-y-2.5">
+            <div className="grid grid-cols-2 gap-2 text-center">
+              <div className="rounded-xl border border-pink-500/30 bg-pink-500/10 p-2.5">
+                <div className="text-[11px] font-semibold text-pink-800 dark:text-pink-300">وزن مصرفی</div>
+                <div className="text-lg font-black font-mono text-pink-600 mt-0.5">
+                  {toFa(stockRemainingPreview.totalUsedGrams.toLocaleString())}{" "}
+                  <span className="text-xs font-normal">گرم</span>
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+                <div className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">وزن باقی‌مانده</div>
+                <div className="text-lg font-black font-mono text-emerald-600 mt-0.5">
+                  {stockRemainingPreview.totalLinkedRemainingGrams !== null ? (
+                    <>
+                      {toFa(stockRemainingPreview.totalLinkedRemainingGrams.toLocaleString())}{" "}
+                      <span className="text-xs font-normal">گرم</span>
+                    </>
+                  ) : (
+                    <span className="text-xs font-medium text-muted-foreground">انبار متصل نشده</span>
+                  )}
+                </div>
+              </div>
             </div>
+            {(stockRemainingPreview.baseRemaining !== null ||
+              stockRemainingPreview.hardRemaining !== null ||
+              stockRemainingPreview.thinRemaining !== null) && (
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-muted-foreground font-mono">
+                {stockRemainingPreview.baseRemaining !== null && (
+                  <span>مانده پایه: {toFa(stockRemainingPreview.baseRemaining.toLocaleString())}g</span>
+                )}
+                {stockRemainingPreview.hardRemaining !== null && (
+                  <span>مانده هاردنر: {toFa(stockRemainingPreview.hardRemaining.toLocaleString())}g</span>
+                )}
+                {stockRemainingPreview.thinRemaining !== null && (
+                  <span>مانده تینر: {toFa(stockRemainingPreview.thinRemaining.toLocaleString())}g</span>
+                )}
+              </div>
+            )}
           </div>
         </Card>
       </div>
@@ -617,7 +791,7 @@ export function PaintMixingTab() {
                 <th className="py-2.5 px-3">نوع رنگ و فام</th>
                 <th className="py-2.5 px-3 text-center">مساحت سطح</th>
                 <th className="py-2.5 px-3 text-center">پایه + هاردنر + تینر</th>
-                <th className="py-2.5 px-3 text-center">وزن ترازو</th>
+                <th className="py-2.5 px-3 text-center">وزن مصرفی (ترازو)</th>
                 <th className="py-2.5 px-3 text-center">خشک‌کن</th>
                 <th className="py-2.5 px-3 text-center">استادکار</th>
                 <th className="py-2.5 px-3 text-center">وضعیت</th>

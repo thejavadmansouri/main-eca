@@ -6,10 +6,9 @@ import { useQuery } from "@tanstack/react-query";
 import {
   MessageSquare,
   ArrowUpRight,
-  Hash,
   Users,
-  Sparkles,
   ChevronLeft,
+  BellOff,
 } from "lucide-react";
 
 import {
@@ -19,41 +18,75 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { getChannelMessages } from "@/lib/api";
+import { getChatUnreadSummary } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
+import { useFallbackPoll } from "@/lib/use-live-events";
 import { faTime, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-const CORPORATE_CHANNELS = [
-  { id: "general", name: "عمومی و اعلانات", icon: "📢", desc: "اطلاعیه‌ها و هماهنگی سازمانی" },
-  { id: "workshop", name: "کارگاه و خط تولید چوب", icon: "🔨", desc: "برش، نوار لبه، CNC و مونتاژ" },
-  { id: "sales", name: "فروش و بازرگانی", icon: "💼", desc: "پیگیری سفارشات و مشتریان" },
-  { id: "warehouse", name: "انبار متریال و پرتی", icon: "📦", desc: "ورود ورق MDF و یراق‌آلات" },
+const DEFAULT_CHANNELS_FALLBACK = [
+  { id: "general", name: "عمومی و اعلانات کاردو", icon: "📢", desc: "اطلاعیه‌ها و هماهنگی سازمانی" },
+  { id: "workshop", name: "کارگاه، CNC و تولید چوب", icon: "🔨", desc: "برش، نوار لبه، CNC و مونتاژ" },
+  { id: "sales", name: "فروش، بازرگانی و CRM", icon: "💼", desc: "پیگیری سفارشات و مشتریان" },
+  { id: "warehouse", name: "انبار متریال و پرتی‌ها", icon: "📦", desc: "ورود ورق MDF و یراق‌آلات" },
+  { id: "installers", name: "نصاب‌ها و تحویل در محل", icon: "📐", desc: "هماهنگی اعزام نصاب و نصب پروژه" },
+  { id: "design", name: "آتلیه طراحی و رندر ۳D", icon: "🎨", desc: "مدل‌سازی سه‌بعدی و نقشه‌های شاپ" },
 ];
 
+const FALLBACK_BY_ID = new Map(DEFAULT_CHANNELS_FALLBACK.map((c) => [c.id, c]));
+
 export function CompanyMessengerBell() {
-  // دریافت پیام‌های کانال عمومی جهت بررسی پیام‌های زنده
-  const generalQuery = useQuery({
-    queryKey: ["channel-messages", "general"],
-    queryFn: () => getChannelMessages("general"),
-    refetchInterval: 25_000,
+  const userId = useAuthStore((s) => s.user?.id);
+  const pollInterval = useFallbackPoll(20_000);
+  // خوانده‌نشده‌های واقعی: کانال‌ها با کرسر خواندن و پیام‌های مستقیم با isRead
+  const summaryQ = useQuery({
+    queryKey: ["chat-unread-summary", userId],
+    enabled: !!userId,
+    queryFn: getChatUnreadSummary,
+    refetchInterval: pollInterval,
     retry: false,
   });
 
-  // دریافت پیام‌های کانال کارگاه
-  const workshopQuery = useQuery({
-    queryKey: ["channel-messages", "workshop"],
-    queryFn: () => getChannelMessages("workshop"),
-    refetchInterval: 30_000,
-    retry: false,
-  });
+  const channels = summaryQ.data?.channels ?? [];
+  const direct = summaryQ.data?.direct ?? [];
+  const totalUnread = summaryQ.data?.totalUnread ?? 0;
+  const directUnread = direct.reduce((sum, d) => sum + d.unread, 0);
 
-  const generalMsgs = (generalQuery.data || []) as any[];
-  const workshopMsgs = (workshopQuery.data || []) as any[];
-
-  // پیام‌های خوانده‌نشده فرضی یا تعداد پیام‌های اخیر
-  const latestGeneral = generalMsgs[generalMsgs.length - 1];
-  const latestWorkshop = workshopMsgs[workshopMsgs.length - 1];
-  const totalRecent = (generalMsgs.length > 0 ? 1 : 0) + (workshopMsgs.length > 0 ? 1 : 0);
+  const displayChannels = React.useMemo(() => {
+    if (!channels.length) {
+      return DEFAULT_CHANNELS_FALLBACK.map((c) => ({
+        id: c.id,
+        kind: "default" as const,
+        name: c.name,
+        icon: c.icon,
+        desc: c.desc,
+        unread: 0,
+        isMuted: false,
+        lastMessage: null as null | {
+          id: string;
+          content: string;
+          createdAt: string;
+          senderId: string;
+          senderName: string | null;
+          hasAttachments: boolean;
+        },
+      }));
+    }
+    return channels.map((c) => {
+      const fb = FALLBACK_BY_ID.get(c.channelId);
+      const kind = c.kind ?? (c.channelId.startsWith("group:") ? "group" : "default");
+      return {
+        id: c.channelId,
+        kind,
+        name: c.name || fb?.name || c.channelId,
+        icon: c.icon || fb?.icon || (kind === "group" ? "👥" : "💬"),
+        desc: c.description || fb?.desc || "گروه کاری سازمانی",
+        unread: c.unread ?? 0,
+        isMuted: c.isMuted === true,
+        lastMessage: c.lastMessage ?? null,
+      };
+    });
+  }, [channels]);
 
   return (
     <DropdownMenu>
@@ -63,16 +96,22 @@ export function CompanyMessengerBell() {
           size="sm"
           className={cn(
             "relative h-7 px-2.5 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-all shadow-2xs cursor-pointer",
-            totalRecent > 0
+            totalUnread > 0
               ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
               : "border-border/80 bg-muted/40 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
           )}
-          title="پیام‌رسان و چت سازمانی شرکت"
+          title={
+            totalUnread > 0
+              ? `پیام‌رسان سازمانی — ${toFa(totalUnread)} پیام خوانده‌نشده`
+              : "پیام‌رسان و چت سازمانی شرکت"
+          }
         >
           <MessageSquare className="size-3.5 shrink-0 text-primary" />
           <span className="hidden sm:inline-block">پیام‌رسان</span>
-          {totalRecent > 0 && (
-            <span className="flex size-2 rounded-full bg-primary animate-pulse" />
+          {totalUnread > 0 && (
+            <span className="flex min-w-4 h-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-black text-white shadow-xs">
+              {toFa(totalUnread > 99 ? "99+" : totalUnread)}
+            </span>
           )}
         </Button>
       </DropdownMenuTrigger>
@@ -90,35 +129,64 @@ export function CompanyMessengerBell() {
             </div>
           </div>
 
-          <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
-            {toFa(CORPORATE_CHANNELS.length)} کانال
-          </Badge>
+          {totalUnread > 0 ? (
+            <Badge variant="destructive" className="text-[10px] h-4.5 px-1.5 font-mono">
+              {toFa(totalUnread)} خوانده‌نشده
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
+              بدون پیام جدید
+            </Badge>
+          )}
         </div>
 
-        {/* لیست کانال‌های سازمانی با آخرین پیام */}
-        <div className="p-2 space-y-1">
-          {CORPORATE_CHANNELS.map((ch) => {
-            const lastMsg = ch.id === "general" ? latestGeneral : ch.id === "workshop" ? latestWorkshop : null;
+        {/* لیست کانال‌های سازمانی و گروه‌ها با آخرین پیام و شمار خوانده‌نشده */}
+        <div className="max-h-72 overflow-y-auto p-2 space-y-1">
+          {displayChannels.map((ch) => {
+            const lastMsg = ch.lastMessage;
+            const unread = ch.unread;
+
             return (
               <Link
                 key={ch.id}
-                href={`/admin/chat?channel=${ch.id}`}
+                href={`/admin/chat?channel=${encodeURIComponent(ch.id)}`}
+                prefetch={false}
                 className="flex items-start gap-2.5 p-2 rounded-lg hover:bg-muted/60 transition-colors group text-right cursor-pointer"
               >
                 <span className="text-base shrink-0 mt-0.5">{ch.icon}</span>
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-foreground group-hover:text-primary transition-colors truncate">
-                      {ch.name}
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-bold text-foreground group-hover:text-primary transition-colors truncate flex items-center gap-1">
+                      <span className="truncate">{ch.name}</span>
+                      {ch.isMuted && (
+                        <BellOff
+                          className="size-3 shrink-0 text-muted-foreground"
+                          aria-label="بی‌صدا شده"
+                        />
+                      )}
+                      {ch.kind === "group" && (
+                        <span className="text-[9px] bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 px-1 rounded font-bold shrink-0">
+                          گروه
+                        </span>
+                      )}
                     </span>
-                    {lastMsg && (
-                      <span className="text-[10px] text-muted-foreground font-mono">
-                        {faTime(lastMsg.createdAt)}
-                      </span>
-                    )}
+                    <span className="flex shrink-0 items-center gap-1">
+                      {unread > 0 && (
+                        <span className="rounded-full bg-rose-600 px-1.5 text-[9px] font-black text-white">
+                          {toFa(unread)}
+                        </span>
+                      )}
+                      {lastMsg && (
+                        <span className="text-[10px] text-muted-foreground font-mono">
+                          {faTime(lastMsg.createdAt)}
+                        </span>
+                      )}
+                    </span>
                   </div>
                   <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                    {lastMsg ? `${lastMsg.sender?.fullName || "همکار"}: ${lastMsg.content}` : ch.desc}
+                    {lastMsg
+                      ? `${lastMsg.senderName || "همکار"}: ${lastMsg.content || (lastMsg.hasAttachments ? "پیوست" : "")}`
+                      : ch.desc}
                   </p>
                 </div>
                 <ChevronLeft className="size-3.5 text-muted-foreground/50 group-hover:text-primary self-center shrink-0 transition-transform group-hover:-translate-x-0.5" />
@@ -127,6 +195,34 @@ export function CompanyMessengerBell() {
           })}
         </div>
 
+        {/* پیام‌های مستقیم خوانده‌نشده */}
+        {directUnread > 0 && (
+          <div className="border-t border-border/80 px-3 py-2 space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5 font-bold text-foreground">
+                <Users className="size-3.5 text-primary" />
+                {toFa(direct.length)} گفتگوی مستقیم با پیام جدید
+              </span>
+              <span className="rounded-full bg-rose-600 px-1.5 text-[9px] font-black text-white">
+                {toFa(directUnread)}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {direct.slice(0, 3).map((d) => (
+                <Link
+                  key={d.userId}
+                  href={`/admin/chat?direct=${encodeURIComponent(d.userId)}`}
+                  prefetch={false}
+                  className="inline-flex items-center gap-1 rounded-md bg-muted/60 hover:bg-primary/10 hover:text-primary px-2 py-0.5 text-[10px] font-bold transition-colors"
+                >
+                  <span>{d.fullName}</span>
+                  <span className="text-rose-600 font-mono">({toFa(d.unread)})</span>
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* دکمه ورود به پیام‌رسان کامل */}
         <div className="p-2 border-t border-border/80 bg-muted/20">
           <Button
@@ -134,7 +230,7 @@ export function CompanyMessengerBell() {
             size="sm"
             className="w-full h-8 text-xs font-bold gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs cursor-pointer"
           >
-            <Link href="/admin/chat">
+            <Link href="/admin/chat" prefetch={false}>
               <span>ورود به پیام‌رسان کامل شرکت</span>
               <ArrowUpRight className="size-3.5" />
             </Link>

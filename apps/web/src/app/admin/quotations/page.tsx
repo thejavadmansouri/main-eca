@@ -28,11 +28,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { MoneyInput } from "@/components/money-input";
+import { PageHeader } from "@/components/page-header";
 
 import {
   cancelQuotation,
   convertQuotation,
   extendQuotation,
+  getCrmLeads,
+  getProductionOrders,
   getQuotation,
   getQuotations,
   updateQuotation,
@@ -91,6 +94,10 @@ type EditLine = {
   unitPrice: number;
   /** تخفیف ردیف به ریال — ردیف‌های موجود مقدار خودشان را نگه می‌دارند. */
   discount: number;
+  dimensions?: string | null;
+  material?: string | null;
+  color?: string | null;
+  thicknessMm?: number | null;
 };
 
 /** باقی‌مانده‌ی اعتبار به شکل خوانا: «۳ ساعت و ۲۰ دقیقه» */
@@ -164,6 +171,46 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
     queryFn: () => getQuotations({ status: tab, limit: 50 }),
   });
 
+  const crmLeadsQ = useQuery({
+    queryKey: ["quotations-crm-leads"],
+    queryFn: () => getCrmLeads({ includeArchived: false }),
+    staleTime: 60_000,
+  });
+
+  const ordersQ = useQuery({
+    queryKey: ["quotations-production-orders"],
+    queryFn: () => getProductionOrders(),
+    staleTime: 60_000,
+  });
+
+  const crmByCustomer = React.useMemo(() => {
+    const map = new Map<string, { title: string; stage: string }>();
+    for (const l of crmLeadsQ.data ?? []) {
+      if (l.customerId && l.stage !== "LOST" && !map.has(l.customerId)) {
+        map.set(l.customerId, { title: l.title, stage: l.stage });
+      }
+    }
+    return map;
+  }, [crmLeadsQ.data]);
+
+  const orderByCustomer = React.useMemo(() => {
+    const map = new Map<string, { code: string; status: string }>();
+    for (const o of ordersQ.data ?? []) {
+      if (o.customerId && o.status !== "CANCELLED" && !map.has(o.customerId)) {
+        map.set(o.customerId, { code: o.code, status: o.status });
+      }
+    }
+    return map;
+  }, [ordersQ.data]);
+
+  const quoteReadyLeads = React.useMemo(
+    () =>
+      (crmLeadsQ.data ?? []).filter(
+        (l) => l.stage === "QUOTATION" || l.stage === "NEGOTIATION" || l.stage === "DESIGN_3D",
+      ),
+    [crmLeadsQ.data],
+  );
+
   const detail = useQuery({
     queryKey: ["quotation", openId],
     queryFn: () => getQuotation(openId!),
@@ -233,6 +280,10 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
         quantity: l.quantity,
         unitPrice: l.unitPrice,
         discount: l.discount,
+        dimensions: (l.product as any).dimensions ?? null,
+        material: (l.product as any).material ?? null,
+        color: (l.product as any).color ?? null,
+        thicknessMm: (l.product as any).thicknessMm ?? null,
       })) ?? [],
     );
     setEditCustomer(undefined);
@@ -264,6 +315,10 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
           quantity: 1,
           unitPrice: r.salePrice ?? 0,
           discount: 0,
+          dimensions: (r as any).dimensions ?? null,
+          material: (r as any).material ?? null,
+          color: (r as any).color ?? null,
+          thicknessMm: (r as any).thicknessMm ?? null,
         },
       ];
     });
@@ -368,7 +423,7 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
     /* همان الگوی بقیه‌ی فهرست‌ها: یک سطر فیلتر، یک جدول، یک نوار کلید. */
     <div
       tabIndex={-1}
-      className={`flex flex-col outline-none ${embedded ? "min-h-0 flex-1" : "h-[calc(100vh-2.5rem)]"}`}
+      className={`flex flex-col outline-none ${embedded ? "min-h-0 flex-1" : "min-h-[calc(100vh-5rem)] gap-3"}`}
       onKeyDown={(e) => {
         if (openId || payingFor) return;
         switch (e.key) {
@@ -390,6 +445,24 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
         }
       }}
     >
+      <PageHeader
+        compact={embedded}
+        title="پیش‌فاکتورها و استعلام قیمت"
+        description="مدیریت پیش‌فاکتورهای صادرشده، تمدید اعتبار و تبدیل سریع به فاکتور فروش"
+        icon={FileClock}
+        actions={
+          !embedded ? (
+            <Button
+              size="sm"
+              className="h-8 gap-1.5 text-xs font-bold"
+              onClick={() => router.push("/admin/pos")}
+            >
+              <Plus className="size-3.5" />
+              پیش‌فاکتور جدید در صندوق
+            </Button>
+          ) : undefined
+        }
+      />
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
         {bucketSwitch}
         <select
@@ -407,6 +480,25 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
         <span className="text-xs text-muted-foreground">
           {toFa(rows.length)} پیش‌فاکتور
         </span>
+        {quoteReadyLeads.length > 0 && (
+          <div className="ms-auto flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-muted-foreground">
+              فرصت‌های CRM آماده پیش‌فاکتور:
+            </span>
+            {quoteReadyLeads.slice(0, 3).map((lead) => (
+              <button
+                key={lead.id}
+                type="button"
+                onClick={() => router.push("/admin/pos?quote=1")}
+                className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
+                title={`ثبت پیش‌فاکتور برای ${lead.title}`}
+              >
+                <span>{lead.title}</span>
+                <span className="font-mono opacity-80">({money(lead.estimatedValue || 0)})</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
@@ -456,7 +548,19 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
                       {faTime(r.createdAt)}
                     </td>
                     <td className={`${TD} max-w-0 truncate`}>
-                      {r.customerName ?? "بدون مشتری"}
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="truncate">{r.customerName ?? "بدون مشتری"}</span>
+                        {r.customerId && crmByCustomer.get(r.customerId) && (
+                          <Badge variant="outline" className="shrink-0 border-primary/30 bg-primary/5 text-[10px] text-primary">
+                            CRM
+                          </Badge>
+                        )}
+                        {r.customerId && orderByCustomer.get(r.customerId) && (
+                          <Badge variant="outline" className="shrink-0 border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-700">
+                            سفارش {orderByCustomer.get(r.customerId)!.code}
+                          </Badge>
+                        )}
+                      </div>
                     </td>
                     <td className={`${TD} text-center tabular-nums`}>
                       {toFa(r._count?.lines ?? 0)}
@@ -627,6 +731,14 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
                                 })
                               }
                             />
+                            {(l.material || l.color || l.dimensions || l.thicknessMm != null) && (
+                              <div className="mt-1 flex flex-wrap gap-1 text-[10px] text-muted-foreground">
+                                {l.material && <span className="rounded bg-muted px-1.5 py-0.5">{l.material}</span>}
+                                {l.color && <span className="rounded bg-muted px-1.5 py-0.5">{l.color}</span>}
+                                {l.dimensions && <span className="rounded bg-muted px-1.5 py-0.5 font-mono" dir="ltr">{l.dimensions}</span>}
+                                {l.thicknessMm != null && <span className="rounded bg-muted px-1.5 py-0.5 tabular-nums">{toFa(l.thicknessMm)} میل</span>}
+                              </div>
+                            )}
                           </td>
                           <td className="p-2">
                             <Input
@@ -732,8 +844,16 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
                     <TableBody>
                       {q.lines?.map((l) => (
                         <TableRow key={l.id}>
-                          <TableCell className="max-w-[20rem] truncate font-medium">
-                            {l.label?.trim() || l.product.name}
+                          <TableCell className="max-w-[24rem] font-medium">
+                            <div className="truncate">{l.label?.trim() || l.product.name}</div>
+                            {((l.product as any).material || (l.product as any).color || (l.product as any).dimensions || (l.product as any).thicknessMm != null) && (
+                              <div className="mt-1 flex flex-wrap gap-1 text-[10px] text-muted-foreground">
+                                {(l.product as any).material && <span className="rounded bg-muted px-1.5 py-0.5">{(l.product as any).material}</span>}
+                                {(l.product as any).color && <span className="rounded bg-muted px-1.5 py-0.5">{(l.product as any).color}</span>}
+                                {(l.product as any).dimensions && <span className="rounded bg-muted px-1.5 py-0.5 font-mono" dir="ltr">{(l.product as any).dimensions}</span>}
+                                {(l.product as any).thicknessMm != null && <span className="rounded bg-muted px-1.5 py-0.5 tabular-nums">{toFa((l.product as any).thicknessMm)} میل</span>}
+                              </div>
+                            )}
                           </TableCell>
                           <TableCell className="text-center tabular-nums">
                             {qty(l.quantity)}
@@ -788,7 +908,7 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
                           id: q.id,
                           total: q.total,
                           // برای نسیه لازم است: PaymentDialog بدون مشتری اجازه‌ی CREDIT نمی‌دهد.
-                          hasCustomer: !!q.customerName,
+                          hasCustomer: !!q.customerId,
                         })
                       }
                     >

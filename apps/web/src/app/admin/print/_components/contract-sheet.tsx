@@ -45,7 +45,7 @@ export function ContractSheet({
   const remaining = Math.max(0, payable - paidAmount);
   const warranty = contract.warrantyMonths || 12;
 
-  const todayFa = toFa(new Date().toLocaleDateString("fa-IR"));
+  const todayFa = faDate(new Date().toISOString());
   const createdFa = contract.createdAt ? faDate(contract.createdAt) : todayFa;
 
   return (

@@ -1,6 +1,11 @@
+import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
+import { CompileStudioDraftDto, OrderCuttingRowDto } from './dto/wood-industry.dto';
+import { CALIBRATION_KEYS, initialWorkshopStandards } from '@warehouse-os/wood-engine';
 import { WoodIndustryService } from './wood-industry.service';
+import { WorkshopPackingService } from './workshop-packing.service';
+import { WorkshopTrackingService } from './workshop-tracking.service';
 import { PostingService } from '../vouchers/posting.service';
 import { EventsGateway } from '../realtime/events.gateway';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
@@ -72,6 +77,10 @@ describe('WoodIndustryService', () => {
     },
     productionScanLog: {
       create: jest.fn().mockImplementation((args) => Promise.resolve({ id: 'scan-1', ...args.data })),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    stationHandoverLog: {
+      create: jest.fn().mockImplementation((args) => Promise.resolve({ id: 'handover-1', ...args.data })),
       findMany: jest.fn().mockResolvedValue([]),
     },
     installationOrder: {
@@ -402,7 +411,7 @@ describe('WoodIndustryService', () => {
     (mockPrisma.productionOrder as any).update = prodUpdate;
     (mockPrisma as any).$transaction = jest.fn().mockResolvedValue({});
 
-    await service.advanceOrderStage('mo-1', { stage: 'CNC', operatorName: 'اپراتور' } as any);
+    await service.advanceOrderStage('mo-1', { stage: 'CNC', operatorName: 'اپراتور', reason: 'انتقال دستی جهت تست' } as any);
 
     expect(prodUpdate).toHaveBeenCalled();
     const updatedData = prodUpdate.mock.calls[0][0].data;
@@ -500,5 +509,525 @@ describe('WoodIndustryService', () => {
     const second = await service.createHardwarePickTask('mo-hw-1', 'u-mgr');
     expect(second.idempotent).toBe(true);
     expect(taskCreate).toHaveBeenCalledTimes(1);
+  });
+
+  describe('BUG-01: paused order (isPaused = true) exclusion and gates', () => {
+    const pausedMessage = 'این سفارش متوقف شده است؛ تا فعال‌سازی دوباره امکان ثبت کار نیست';
+
+    it('excludes orders with isPaused=true from getStationQueue (both Prisma where and result filter)', async () => {
+      const pausedOrder = {
+        id: 'ord-paused',
+        code: '59C01P',
+        status: 'IN_PROGRESS',
+        isPaused: true,
+        currentStage: 'SAW',
+        customRoute: ['SAW', 'QC_PACK'],
+        createdAt: new Date(),
+        cuttingListItems: [
+          { id: 'p-1', currentStationCode: 'SAW', pieceStatuses: [{ index: 1, currentStationCode: 'SAW' }] },
+        ],
+      };
+      const activeOrder = {
+        ...pausedOrder,
+        id: 'ord-active',
+        code: '59C01A',
+        isPaused: false,
+      };
+      (mockPrisma as any).workstation = { findUnique: jest.fn().mockResolvedValue({ code: 'SAW', name: 'برش' }) };
+      mockPrisma.productionOrder.findMany.mockResolvedValueOnce([pausedOrder, activeOrder] as any);
+
+      const queue = await service.getStationQueue('SAW');
+
+      expect(mockPrisma.productionOrder.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ isPaused: false }),
+        }),
+      );
+      expect(queue.orders).toHaveLength(1);
+      expect(queue.orders[0].id).toBe('ord-active');
+    });
+
+    it('blocks processShopFloorScan, processStationHandover, processStationBatchReview, acceptStationWork, advanceOrderStage, packing.finish, and tracking.startWorkSession when isPaused=true', async () => {
+      const pausedOrder = {
+        id: 'ord-paused-2',
+        code: '59C02P',
+        status: 'IN_PROGRESS',
+        isPaused: true,
+        customRoute: ['SAW', 'EDGE', 'QC_PACK'],
+        cuttingListItems: [{ id: 'part-p1', partName: 'بدنه', quantity: 1, currentStationCode: 'SAW' }],
+      };
+
+      // 1. processShopFloorScan (CUTTING_PART)
+      mockPrisma.cuttingListItem.findUnique.mockResolvedValueOnce({
+        id: 'part-p1',
+        barcode: '59C02P-R01',
+        productionOrderId: pausedOrder.id,
+        productionOrder: pausedOrder,
+        designSnapshot: null,
+      } as any);
+      await expect(
+        service.processShopFloorScan({ barcode: '59C02P-R01', stationCode: 'SAW', operatorName: 'op' }),
+      ).rejects.toThrow(pausedMessage);
+
+      // 2. processShopFloorScan (PRODUCTION_ORDER)
+      mockPrisma.cuttingListItem.findUnique.mockResolvedValueOnce(null);
+      (mockPrisma.cuttingListItem as any).findFirst = jest.fn().mockResolvedValueOnce(null);
+      mockPrisma.woodOrderProfile.findUnique.mockResolvedValueOnce(null);
+      (mockPrisma.productionOrder as any).findFirst = jest.fn().mockResolvedValueOnce(pausedOrder);
+      await expect(
+        service.processShopFloorScan({ barcode: '59C02P', stationCode: 'SAW', operatorName: 'op' }),
+      ).rejects.toThrow(pausedMessage);
+
+      // 3. processStationHandover
+      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(pausedOrder as any);
+      await expect(
+        service.processStationHandover(
+          {
+            productionOrderId: pausedOrder.id,
+            partId: 'part-p1',
+            pieceIndex: 1,
+            fromStationCode: 'SAW',
+            toStationCode: 'EDGE',
+            status: 'ACCEPTED',
+          },
+          { userId: 'mgr', role: 'MANAGER', fullName: 'مدیر' },
+        ),
+      ).rejects.toThrow(pausedMessage);
+
+      // 4. processStationBatchReview
+      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(pausedOrder as any);
+      await expect(
+        service.processStationBatchReview(
+          pausedOrder.id,
+          { currentStationCode: 'EDGE', action: 'APPROVE_ALL' },
+          { userId: 'mgr', role: 'MANAGER', fullName: 'مدیر' },
+        ),
+      ).rejects.toThrow(pausedMessage);
+
+      // 5. acceptStationWork
+      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(pausedOrder as any);
+      await expect(service.acceptStationWork(pausedOrder.id, 'اپراتور')).rejects.toThrow(pausedMessage);
+
+      // 6. advanceOrderStage
+      mockPrisma.productionOrder.findUnique.mockResolvedValueOnce(pausedOrder as any);
+      await expect(
+        service.advanceOrderStage(pausedOrder.id, { stage: 'EDGE', reason: 'انتقال' } as any),
+      ).rejects.toThrow(pausedMessage);
+
+      // 7. WorkshopPackingService.finish
+      const packingTx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: pausedOrder.id }]),
+        productionOrder: { findUnique: jest.fn().mockResolvedValue(pausedOrder) },
+      };
+      const packingService = new WorkshopPackingService(
+        { $transaction: (fn: any) => fn(packingTx) } as any,
+        { execute: jest.fn() } as any,
+      );
+      await expect(
+        packingService.finish(
+          pausedOrder.id,
+          { stationCode: 'QC_PACK', packedPieces: [] } as any,
+          { userId: 'mgr', username: 'mgr', role: 'MANAGER' },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      // 8. WorkshopTrackingService.startWorkSession
+      const trackingTx = {
+        operatorWorkSession: { findUnique: jest.fn().mockResolvedValue(null) },
+        productionOrder: { findUnique: jest.fn().mockResolvedValue(pausedOrder) },
+      };
+      const trackingService = new WorkshopTrackingService({
+        $transaction: (fn: any) => fn(trackingTx),
+      } as any);
+      await expect(
+        trackingService.startWorkSession(
+          { requestId: 'req-paused-1', stationCode: 'SAW', productionOrderId: pausedOrder.id },
+          { userId: 'op-1', role: 'STAFF' },
+        ),
+      ).rejects.toThrow(pausedMessage);
+    });
+  });
+
+  describe('OrderCuttingRowDto & buildCuttingRow door metadata continuity', () => {
+    it('accepts optional door metadata under ValidationPipe(whitelist, forbidNonWhitelisted) and persists it in designSnapshot.params', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        transform: true,
+        forbidNonWhitelisted: true,
+      });
+
+      const validated = await pipe.transform(
+        {
+          partName: 'درب نئوکلاسیک',
+          materialType: 'MDF خام ۱۸',
+          lengthMm: 716,
+          widthMm: 396,
+          thicknessMm: 18,
+          quantity: 2,
+          itemKind: 'DOOR',
+          doorModelCode: 'DN 2030',
+          ralCode: 'RAL 7035',
+          ralNameFa: 'طوسی روشن',
+          colorHex: '#D7D7D7',
+          colorAssignMode: 'RAL',
+          hingeSide: 'left',
+          hingeCount: 2,
+          hasHingeHoles: true,
+          steelStrip: 'gold',
+          liner: 'vertical',
+          miter: '45_top',
+          cncOversizeMm: 3,
+          doorControlSpecs: {
+            finishType: 'POLYURETHANE',
+            glassPattern: '2x2',
+            packaging: 'premium',
+          },
+        },
+        { type: 'body', metatype: OrderCuttingRowDto },
+      );
+
+      expect(validated.doorModelCode).toBe('DN 2030');
+      expect(validated.ralCode).toBe('RAL 7035');
+      expect(validated.cncOversizeMm).toBe(3);
+
+      const row = (service as any).buildCuttingRow(validated, 'BC-DOOR-1', 'SAW');
+      expect(row.designSnapshot?.params).toMatchObject({
+        itemKind: 'DOOR',
+        doorModelCode: 'DN 2030',
+        ralCode: 'RAL 7035',
+        ralNameFa: 'طوسی روشن',
+        colorHex: '#D7D7D7',
+        colorAssignMode: 'RAL',
+        hingeSide: 'left',
+        hingeCount: 2,
+        hasHingeHoles: true,
+        steelStrip: 'gold',
+        liner: 'vertical',
+        miter: '45_top',
+        cncOversizeMm: 3,
+        finishType: 'POLYURETHANE',
+        glassPattern: '2x2',
+        packaging: 'premium',
+      });
+    });
+  });
+
+  describe('Phase 2 Wave 0: P1 API persistence & P2 CompileStudioDraftDto validation', () => {
+    it('P2: CompileStudioDraftDto rejects payloadHash with 400 under forbidNonWhitelisted and accepts the 6 whitelisted keys', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        transform: true,
+        forbidNonWhitelisted: true,
+      });
+
+      const validPayload = {
+        studioDraft: { draftVersion: 2, projectDefaults: {}, rows: [] },
+        idempotencyKey: 'idem-wave0-1',
+        expectedRevision: 0,
+        acknowledgeDfmWarnings: true,
+        warningAcknowledgmentNote: 'تایید سرپرست',
+        reason: 'STUDIO_COMPILE',
+      };
+
+      const validated = await pipe.transform(validPayload, {
+        type: 'body',
+        metatype: CompileStudioDraftDto,
+      });
+      expect(validated).toMatchObject(validPayload);
+
+      await expect(
+        pipe.transform(
+          {
+            ...validPayload,
+            payloadHash: 'client-forged-hash-must-be-rejected',
+          },
+          { type: 'body', metatype: CompileStudioDraftDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('P1: pressOversizePerSideMm 10 -> 15mm updates cutDims (920 -> 930mm) on 50 inherited doors via compileAndSyncStudioOrder while unrelated ribSpacingMm preserves existing barcodes', async () => {
+      const orders = new Map<string, any>();
+      const items = new Map<string, any>();
+      const revisions = new Map<string, any>();
+      let seq = 1;
+      const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+
+      orders.set('ord-p1-50', {
+        id: 'ord-p1-50',
+        code: '59S501',
+        status: 'DRAFT',
+        customRoute: [],
+        currentRevisionNumber: 0,
+        activeRevisionId: null,
+        engineSnapshot: null,
+        lastPartSeq: 0,
+        lastRowSeq: 0,
+      });
+
+      let pieceSeq = 0;
+      const txProxy: any = {
+        $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+          const sql = Array.isArray(strings) ? strings.join('') : String(strings);
+          if (sql.includes('UPDATE "ProductionOrder"')) {
+            const delta = Number(values[0] ?? 0);
+            pieceSeq += delta;
+            return [{ lastPieceNumber: pieceSeq }];
+          }
+          return [{ id: 'ord-p1-50' }];
+        }),
+        productionOrder: {
+          findUnique: jest.fn(async ({ where }: any) => {
+            const o = orders.get(where.id);
+            if (!o) return null;
+            return {
+              ...clone(o),
+              cuttingListItems: Array.from(items.values())
+                .filter((it) => it.productionOrderId === o.id)
+                .map((it) => clone(it)),
+            };
+          }),
+          update: jest.fn(async ({ where, data }: any) => {
+            const cur = orders.get(where.id);
+            const next = { ...cur, ...clone(data) };
+            orders.set(where.id, next);
+            return clone(next);
+          }),
+        },
+        cuttingListItem: {
+          findMany: jest.fn(async ({ where }: any = {}) =>
+            Array.from(items.values())
+              .filter((it) => !where?.productionOrderId || it.productionOrderId === where.productionOrderId)
+              .map((it) => clone(it)),
+          ),
+          create: jest.fn(async ({ data }: any) => {
+            const id = `cut-${seq++}`;
+            const row = { id, completedStations: [], isCut: false, isEdged: false, isCncDone: false, isAssembled: false, ...clone(data) };
+            items.set(id, row);
+            return clone(row);
+          }),
+          deleteMany: jest.fn(async ({ where }: any) => {
+            const ids: string[] = where?.id?.in ?? [];
+            let count = 0;
+            for (const id of ids) {
+              if (items.delete(id)) count++;
+            }
+            return { count };
+          }),
+        },
+        assemblyPieceBinding: {
+          findMany: jest.fn(async () => []),
+          deleteMany: jest.fn(async () => ({ count: 0 })),
+        },
+        productionOrderRevision: {
+          findUnique: jest.fn(async () => null),
+          findFirst: jest.fn(async () => null),
+          create: jest.fn(async ({ data }: any) => {
+            const id = `rev-${seq++}`;
+            const r = { id, ...clone(data) };
+            revisions.set(id, r);
+            return clone(r);
+          }),
+          update: jest.fn(async ({ where, data }: any) => {
+            const cur = revisions.get(where.id);
+            const next = { ...cur, ...clone(data) };
+            revisions.set(where.id, next);
+            return clone(next);
+          }),
+        },
+      };
+
+      const p1Prisma: any = {
+        ...txProxy,
+        $transaction: jest.fn(async (cb: any) => cb(txProxy)),
+      };
+
+      const mod: TestingModule = await Test.createTestingModule({
+        providers: [
+          WoodIndustryService,
+          { provide: PrismaService, useValue: p1Prisma },
+          { provide: PostingService, useValue: { post: jest.fn() } },
+          { provide: EventsGateway, useValue: { broadcast: jest.fn() } },
+          { provide: InventoryOperationService, useValue: { execute: jest.fn() } },
+        ],
+      }).compile();
+      const p1Service = mod.get<WoodIndustryService>(WoodIndustryService);
+
+      const calibrated: Record<string, any> = {};
+      for (const k of CALIBRATION_KEYS) {
+        calibrated[k] = { status: k === 'materialLimits' ? 'MATERIAL_VERIFIED' : 'WORKSHOP_VERIFIED' };
+      }
+
+      const makeStandards = (ribSpacingMm: number) => ({
+        ...initialWorkshopStandards(),
+        ribSpacingMm,
+        sheetLimits: {
+          sheet_std: {
+            widthMm: 2800,
+            heightMm: 2070,
+            materialIds: ['oak_18'],
+            verificationStatus: 'WORKSHOP_VERIFIED',
+          },
+        },
+        cncBedLimits: {
+          cnc_main: { widthMm: 3000, heightMm: 2100, verificationStatus: 'WORKSHOP_VERIFIED' },
+        },
+        materialLimits: {
+          oak_18: {
+            minRadiusMm: 200,
+            thicknessToleranceMm: 0.2,
+            adhesiveMm: 0,
+            veneerMm: 0,
+            bendable: true,
+            verificationStatus: 'MATERIAL_VERIFIED',
+          },
+        },
+        calibration: { standards: calibrated },
+      });
+
+      const make50Draft = (pressOversizeMm: number, ribSpacingMm: number) => ({
+        draftVersion: 2 as const,
+        workshopStandards: makeStandards(ribSpacingMm),
+        projectDefaults: {
+          materialId: 'oak_18',
+          materialType: 'ام‌دی‌اف بلوط ۱۸ میل',
+          thicknessMm: 18,
+          sheetId: 'sheet_std',
+          cncBedId: 'cnc_main',
+          pressOversizePerSideMm: { state: 'VALUE' as const, value: pressOversizeMm },
+        },
+        rows: Array.from({ length: 50 }, (_, idx) => ({
+          studioRowId: `Door-${String(idx + 1).padStart(2, '0')}`,
+          rowOrder: idx,
+          label: `درب ${idx + 1}`,
+          quantity: 1,
+          kind: 'FLAT_PANEL' as const,
+          spec: {
+            productCategory: 'DOOR',
+            widthMm: 900,
+            heightMm: 2000,
+            thicknessMm: 18,
+            edgeBandsMm: { state: 'EXPLICIT_ZERO' },
+            pressOversizePerSideMm: { state: 'INHERITED' },
+            cncTrimOversizePerSideMm: { state: 'EXPLICIT_ZERO' },
+          },
+        })),
+      });
+
+      // 1. Initial compile with pressOversizePerSideMm = 10 -> 50 items with widthMm = 920
+      const res10: any = await p1Service.compileAndSyncStudioOrder(
+        'ord-p1-50',
+        { studioDraft: make50Draft(10, 400) as any },
+        { userId: 'u-mgr', role: 'MANAGER' },
+      );
+      expect(res10.createdItemsCount).toBe(50);
+      expect(res10.items).toHaveLength(50);
+      expect(res10.items.every((it: any) => it.widthMm === 920)).toBe(true);
+      const initialBarcodes = res10.items.map((it: any) => it.barcode);
+
+      // 2. Unrelated standard edit (ribSpacingMm 400 -> 250) -> 0 recreated items, all 50 barcodes preserved
+      const resUnrelated: any = await p1Service.compileAndSyncStudioOrder(
+        'ord-p1-50',
+        { studioDraft: make50Draft(10, 250) as any, expectedRevision: 1 },
+        { userId: 'u-mgr', role: 'MANAGER' },
+      );
+      expect(resUnrelated.createdItemsCount).toBe(0);
+      expect(resUnrelated.items).toHaveLength(50);
+      expect(resUnrelated.items.map((it: any) => it.barcode)).toEqual(initialBarcodes);
+
+      // 3. Project default pressOversizePerSideMm 10 -> 15mm -> all 50 doors update to widthMm = 930
+      const res15: any = await p1Service.compileAndSyncStudioOrder(
+        'ord-p1-50',
+        { studioDraft: make50Draft(15, 250) as any, expectedRevision: 2 },
+        { userId: 'u-mgr', role: 'MANAGER' },
+      );
+      expect(res15.createdItemsCount).toBe(50);
+      expect(res15.items).toHaveLength(50);
+      expect(res15.items.every((it: any) => it.widthMm === 930)).toBe(true);
+    });
+
+    it('creates a unique BOM code when an orphaned BOM-${orderCode} already exists in BillOfMaterials', async () => {
+      const createdBoms: Array<{ code: string }> = [];
+      const mockTx: any = {
+        customer: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'cust-1',
+            firstName: 'علی',
+            lastName: 'رضایی',
+            phones: [{ phone: '09123456789' }],
+            address: null,
+          }),
+        },
+        workstation: {
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        productionOrder: {
+          findMany: jest.fn().mockResolvedValue([]),
+          create: jest.fn().mockImplementation(async ({ data }) => ({
+            id: 'ord-new-1',
+            code: data.code,
+            bomId: data.bomId,
+            status: data.status,
+            customRoute: data.customRoute ?? [],
+            targetQuantity: data.targetQuantity,
+            warehouseId: data.warehouseId ?? null,
+            initialMaterials: data.initialMaterials,
+            intakeStage: data.intakeStage,
+          })),
+        },
+        product: {
+          create: jest.fn().mockResolvedValue({ id: 'prod-auto-1' }),
+        },
+        billOfMaterials: {
+          findUnique: jest.fn().mockResolvedValue({ id: 'bom-orphan-1' }),
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockImplementation(async ({ data }) => {
+            createdBoms.push({ code: data.code });
+            return { id: 'bom-new-1', code: data.code, productId: data.productId };
+          }),
+        },
+        staffNotification: {
+          createMany: jest.fn(),
+          updateMany: jest.fn(),
+        },
+      };
+      const mockPrisma: any = {
+        ...mockTx,
+        productionOrder: {
+          ...mockTx.productionOrder,
+          findUnique: jest.fn().mockResolvedValue(null),
+        },
+        $transaction: jest.fn((cb: any) => cb(mockTx)),
+      };
+
+      const bomService = new WoodIndustryService(
+        mockPrisma,
+        {} as any,
+        { broadcast: jest.fn() } as any,
+        {} as any,
+      );
+
+      const created = await bomService.createWoodProductionOrder({
+        projectOrigin: 'DIRECT',
+        customerId: 'cust-1',
+        customerName: 'علی رضایی',
+        customerPhone: '09123456789',
+        projectTitle: 'پروژه تست BOM یتیم',
+        targetQuantity: 1,
+        isProforma: true,
+        initialMaterials: {
+          productType: 'CABINET',
+          technicalReadinessStatus: 'NEEDS_MEASUREMENT',
+        },
+      } as any);
+
+      expect(created.id).toBe('ord-new-1');
+      expect(mockTx.billOfMaterials.findUnique).toHaveBeenCalledWith({
+        where: { code: `BOM-${created.code}` },
+        select: { id: true },
+      });
+      expect(createdBoms).toHaveLength(1);
+      expect(createdBoms[0]!.code).toMatch(new RegExp(`^BOM-${created.code}-[A-F0-9]{6}$`));
+    });
   });
 });

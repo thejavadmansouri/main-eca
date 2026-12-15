@@ -84,3 +84,24 @@ export class FinishCollaborationDto {
   @MaxLength(500)
   notes?: string;
 }
+
+export class ApplyStationTeamCollaborationDto {
+  @IsOptional()
+  @IsString()
+  productionOrderId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  orderOrPartBarcode?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(40)
+  stationCode: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+}

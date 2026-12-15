@@ -27,6 +27,7 @@ import {
 
 import { useAuthStore } from "@/lib/auth-store";
 import { getLeaves, getLeaveBalance, createLeave, getMyProfile } from "@/lib/api";
+import { computeInclusiveLeaveDays } from "@/lib/payroll";
 import { faDate, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,16 @@ const LEAVE_TYPE_LABELS: Record<string, { label: string; color: string; desc: st
   OTHER: { label: "سایر موارد", color: "bg-gray-100 text-gray-800 border-gray-200", desc: "نیازمند موافقت مدیر مستقیم" },
 };
 
+function toUtcNoonIso(iso: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso)
+    ? `${iso}T12:00:00.000Z`
+    : new Date(iso).toISOString();
+}
+
+function toNoonDisplay(iso: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00` : iso;
+}
+
 export default function WorkerLeavesPage() {
   const router = useRouter();
   const { user } = useAuthStore();
@@ -74,9 +85,14 @@ export default function WorkerLeavesPage() {
   const [startDate, setStartDate] = React.useState("");
   const [endDate, setEndDate] = React.useState("");
   const [hours, setHours] = React.useState<number>(2);
-  const [days, setDays] = React.useState<number>(1);
   const [reason, setReason] = React.useState("");
   const [medicalCertUrl, setMedicalCertUrl] = React.useState<string | null>(null);
+  const [submitError, setSubmitError] = React.useState<string | null>(null);
+
+  const leaveDuration = React.useMemo(
+    () => computeInclusiveLeaveDays(startDate, endDate),
+    [startDate, endDate],
+  );
 
   // دریافت اطلاعات پروفایل پرسنلی
   const profileQ = useQuery({
@@ -85,6 +101,7 @@ export default function WorkerLeavesPage() {
   });
 
   const employeeId = profileQ.data?.employee?.id;
+  const missingEmployeeProfile = !profileQ.isLoading && !employeeId;
 
   // دریافت کاردکس مانده مرخصی
   const balanceQ = useQuery({
@@ -113,11 +130,16 @@ export default function WorkerLeavesPage() {
       qc.invalidateQueries({ queryKey: ["my-leaves"] });
       qc.invalidateQueries({ queryKey: ["leave-balance"] });
     },
-    onError: (err: any) => {
+    onError: (err: unknown) => {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "لطفاً ورودی‌ها را بررسی و مجدداً تلاش نمایید.";
+      setSubmitError(msg);
       toast({
         variant: "destructive",
         title: "خطا در ثبت درخواست",
-        description: err.message || "لطفاً ورودی‌ها را بررسی و مجدداً تلاش نمایید.",
+        description: msg,
       });
     },
   });
@@ -127,9 +149,14 @@ export default function WorkerLeavesPage() {
     setStartDate("");
     setEndDate("");
     setHours(2);
-    setDays(1);
     setReason("");
     setMedicalCertUrl(null);
+    setSubmitError(null);
+  }
+
+  function openNewLeaveDialog() {
+    setSubmitError(null);
+    setIsOpenNewLeave(true);
   }
 
   function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -137,10 +164,12 @@ export default function WorkerLeavesPage() {
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
+      const msg = "حداکثر حجم تصویر گواهی پزشکی ۵ مگابایت است.";
+      setSubmitError(msg);
       toast({
         variant: "destructive",
         title: "حجم فایل بالاست",
-        description: "حداکثر حجم تصویر گواهی پزشکی ۵ مگابایت است.",
+        description: msg,
       });
       return;
     }
@@ -157,30 +186,60 @@ export default function WorkerLeavesPage() {
   }
 
   function handleSubmit() {
+    setSubmitError(null);
     if (!employeeId) {
+      const msg = "پرونده پرسنلی شما هنوز ثبت نشده؛ لطفاً به مدیر اطلاع دهید";
+      setSubmitError(msg);
       toast({
         variant: "destructive",
         title: "پرونده پرسنلی یافت نشد",
-        description: "حساب کاربری شما هنوز به پرونده پرسنلی در کارگزینی متصل نشده است.",
+        description: msg,
       });
       return;
     }
 
     if (!startDate) {
+      const msg = "تاریخ شروع الزامی است";
+      setSubmitError(msg);
       toast({
         variant: "destructive",
-        title: "تاریخ شروع الزامی است",
+        title: msg,
       });
       return;
+    }
+
+    if (leaveType !== "HOURLY") {
+      if (!endDate) {
+        const msg = "تاریخ پایان مرخصی الزامی است";
+        setSubmitError(msg);
+        toast({
+          variant: "destructive",
+          title: msg,
+        });
+        return;
+      }
+      if (leaveDuration.error === "END_BEFORE_START" || !leaveDuration.days) {
+        const msg = "تاریخ پایان مرخصی نمی‌تواند قبل از تاریخ شروع باشد.";
+        setSubmitError(msg);
+        toast({
+          variant: "destructive",
+          title: "بازه تاریخ نامعتبر است",
+          description: msg,
+        });
+        return;
+      }
     }
 
     createMutation.mutate({
       employeeId,
       leaveType,
-      startDate: new Date(startDate).toISOString(),
-      endDate: endDate ? new Date(endDate).toISOString() : new Date(startDate).toISOString(),
+      startDate: toUtcNoonIso(startDate),
+      endDate:
+        leaveType === "HOURLY"
+          ? toUtcNoonIso(startDate)
+          : toUtcNoonIso(endDate),
       hours: leaveType === "HOURLY" ? Number(hours) : undefined,
-      days: leaveType === "HOURLY" ? 0 : Number(days),
+      days: leaveType === "HOURLY" ? 0 : leaveDuration.days!,
       reason,
       medicalCertUrl: medicalCertUrl || undefined,
     });
@@ -208,8 +267,8 @@ export default function WorkerLeavesPage() {
 
         <Button
           size="sm"
-          onClick={() => setIsOpenNewLeave(true)}
-          className="h-8 rounded-xl font-bold gap-1 text-xs shadow-xs"
+          onClick={openNewLeaveDialog}
+          className="min-h-[44px] rounded-xl font-bold gap-1 text-[13px] shadow-xs"
         >
           <PlusCircle className="size-3.5" />
           درخواست جدید
@@ -223,7 +282,7 @@ export default function WorkerLeavesPage() {
             <div className="flex items-center justify-between">
               <CardTitle className="text-sm font-black flex items-center gap-2 text-foreground">
                 <CalendarDays className="size-4 text-primary" />
-                کاردکس مرخصی سال ۱۴۰۳ (قانون کار)
+                کاردکس مرخصی سال {toFa(balance?.year ?? "جاری")}
               </CardTitle>
               <Badge variant="outline" className="text-[10px] bg-primary/10 text-primary border-primary/30 font-bold">
                 ۲.۵ روز در ماه
@@ -305,8 +364,8 @@ export default function WorkerLeavesPage() {
               </p>
               <Button
                 size="sm"
-                onClick={() => setIsOpenNewLeave(true)}
-                className="mt-4 rounded-xl text-xs font-bold"
+                onClick={openNewLeaveDialog}
+                className="mt-4 min-h-[44px] rounded-xl text-[13px] font-bold"
               >
                 ثبت اولین مرخصی
               </Button>
@@ -423,7 +482,13 @@ export default function WorkerLeavesPage() {
       </main>
 
       {/* ───────────────────────── دیالوگ ثبت مرخصی جدید ───────────────────────── */}
-      <Dialog open={isOpenNewLeave} onOpenChange={setIsOpenNewLeave}>
+      <Dialog
+        open={isOpenNewLeave}
+        onOpenChange={(open) => {
+          setIsOpenNewLeave(open);
+          if (!open) setSubmitError(null);
+        }}
+      >
         <DialogContent className="max-w-md w-full rounded-3xl p-5 select-none" dir="rtl">
           <DialogHeader className="text-start">
             <DialogTitle className="text-base font-black flex items-center gap-2">
@@ -436,6 +501,16 @@ export default function WorkerLeavesPage() {
           </DialogHeader>
 
           <div className="space-y-4 py-2 text-start">
+            {missingEmployeeProfile ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[13px] font-semibold text-amber-800 dark:text-amber-300"
+              >
+                <AlertCircle className="size-4 shrink-0 mt-0.5" />
+                <span>پرونده پرسنلی شما هنوز ثبت نشده؛ لطفاً به مدیر اطلاع دهید</span>
+              </div>
+            ) : null}
+
             {/* انتخاب نوع مرخصی */}
             <div className="space-y-1.5">
               <Label className="text-xs font-bold">نوع مرخصی:</Label>
@@ -480,7 +555,18 @@ export default function WorkerLeavesPage() {
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-bold">تا تاریخ (شمسی):</Label>
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs font-bold">تا تاریخ (شمسی):</Label>
+                    {startDate && endDate !== startDate && (
+                      <button
+                        type="button"
+                        onClick={() => setEndDate(startDate)}
+                        className="text-[10px] font-bold text-primary hover:underline"
+                      >
+                        همان روز (۱ روزه)
+                      </button>
+                    )}
+                  </div>
                   <JalaliDateInput
                     value={endDate}
                     onChange={(val) => setEndDate(val || "")}
@@ -491,15 +577,26 @@ export default function WorkerLeavesPage() {
 
             {leaveType !== "HOURLY" && (
               <div className="space-y-1.5">
-                <Label className="text-xs font-bold">تعداد روز مرخصی:</Label>
-                <Input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={days}
-                  onChange={(e) => setDays(Number(e.target.value))}
-                  className="h-10 rounded-xl text-xs font-bold font-mono"
-                />
+                <Label className="text-xs font-bold">مدت مرخصی (محاسبه خودکار از روی بازه تاریخ):</Label>
+                {leaveDuration.error === "END_BEFORE_START" ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs font-bold text-rose-700 dark:text-rose-300">
+                    <AlertCircle className="size-4 shrink-0" />
+                    <span>تاریخ پایان نمی‌تواند قبل از تاریخ شروع مرخصی باشد.</span>
+                  </div>
+                ) : leaveDuration.days !== null ? (
+                  <div className="flex h-10 items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 text-[13px]">
+                    <span className="text-muted-foreground font-medium">
+                      از {faDate(toNoonDisplay(startDate))} تا {faDate(toNoonDisplay(endDate))}
+                    </span>
+                    <span className="font-black font-mono text-sm text-emerald-700 dark:text-emerald-300">
+                      {toFa(leaveDuration.days)} روز
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex h-10 items-center rounded-xl border border-dashed border-border bg-muted/40 px-3 text-[11px] text-muted-foreground">
+                    با انتخاب تاریخ شروع و پایان، تعداد روز مرخصی به‌صورت خودکار محاسبه و قفل می‌شود.
+                  </div>
+                )}
               </div>
             )}
 
@@ -562,18 +659,28 @@ export default function WorkerLeavesPage() {
             )}
           </div>
 
+          {submitError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-[13px] font-semibold text-destructive"
+            >
+              <AlertCircle className="size-4 shrink-0 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          ) : null}
+
           <DialogFooter className="gap-2 sm:gap-0 pt-2 border-t border-border/40">
             <Button
               variant="outline"
               onClick={() => setIsOpenNewLeave(false)}
-              className="rounded-xl text-xs font-bold h-10"
+              className="rounded-xl text-[13px] font-bold min-h-[44px]"
             >
               انصراف
             </Button>
             <Button
               onClick={handleSubmit}
-              disabled={createMutation.isPending}
-              className="rounded-xl text-xs font-bold h-10 gap-1.5 shadow-sm"
+              disabled={createMutation.isPending || profileQ.isLoading || !employeeId}
+              className="rounded-xl text-[13px] font-bold min-h-[44px] gap-1.5 shadow-sm"
             >
               {createMutation.isPending && <Loader2 className="size-3.5 animate-spin" />}
               ثبت و ارسال درخواست

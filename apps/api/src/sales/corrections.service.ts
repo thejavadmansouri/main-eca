@@ -9,6 +9,7 @@ import {
   Prisma,
   InvoiceStatus,
   LedgerEntryType,
+  PaymentMethod,
   Role,
   FixedAccount,
   VoucherSourceType,
@@ -18,6 +19,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { SystemLocationsService } from '../inventory/system-locations.service';
 import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
+import {
+  ledgerAccountForTreasuryType,
+  recordTreasuryInflow,
+  recordTreasuryOutflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 import { LedgerService } from './ledger.service';
 import { inLockOrder } from '../common/lock-order';
 import { EventsGateway } from '../realtime/events.gateway';
@@ -505,6 +512,10 @@ export class CorrectionsService {
      * مالی نداشت — انبار درست کم می‌شد ولی هیچ‌جا ثبت نمی‌شد که پولِ
      * بیشتری گرفته شده، و صندوق با سیستم اختلاف پیدا می‌کرد.
      */
+    let cashTreasuryAccount: Awaited<
+      ReturnType<typeof resolveTreasuryAccount>
+    > = null;
+
     if (amountAdjust !== 0) {
       const newSubtotal = invoice.subtotal + amountAdjust;
       const newTotal = invoice.total + amountAdjust;
@@ -539,12 +550,15 @@ export class CorrectionsService {
          * یعنی وجه به مشتری برگشته. این‌طور `total − paidAmount` سرِ جای
          * خودش صفر می‌ماند و صندوق با فاکتور می‌خواند.
          */
-        const method = dto.settlementMethod ?? 'CASH';
+        const method = (dto.settlementMethod ?? 'CASH') as PaymentMethod;
+        cashTreasuryAccount = await resolveTreasuryAccount(tx, method);
+
         await tx.payment.create({
           data: {
             invoiceId: invoice.id,
             method,
             amount: amountAdjust,
+            treasuryAccountId: cashTreasuryAccount?.id ?? null,
             note:
               amountAdjust > 0
                 ? `اصلاحیه ${correction.number} — دریافت اختلاف`
@@ -564,6 +578,24 @@ export class CorrectionsService {
             ),
           },
         });
+
+        if (cashTreasuryAccount) {
+          if (amountAdjust > 0) {
+            await recordTreasuryInflow(
+              tx,
+              cashTreasuryAccount,
+              amountAdjust,
+              `اصلاحیه ${correction.number} — فاکتور ${invoice.number}`,
+            );
+          } else {
+            await recordTreasuryOutflow(
+              tx,
+              cashTreasuryAccount,
+              -amountAdjust,
+              `اصلاحیه ${correction.number} — برگشت اختلاف فاکتور ${invoice.number}`,
+            );
+          }
+        }
       }
     }
 
@@ -595,10 +627,12 @@ export class CorrectionsService {
         });
       } else {
         // نقدیِ گذری/تسویه‌ی همان لحظه ⇒ همان سطری که Payment ثبت شد.
-        // settlementMethod فقط CASH/CARD است و هر دو در همین لحظه صندوق‌اند.
         voucherLines.push({
-          account: FixedAccount.CASH,
+          account: cashTreasuryAccount
+            ? ledgerAccountForTreasuryType(cashTreasuryAccount.type)
+            : FixedAccount.CASH,
           amount: amountAdjust,
+          treasuryAccountId: cashTreasuryAccount?.id ?? null,
           note: 'تسویه‌ی اختلافِ اصلاحیه',
         });
         voucherLines.push({

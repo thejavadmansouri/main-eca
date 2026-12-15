@@ -5,9 +5,10 @@
 // سفارشِ دوباره نسازد.
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, Loader2, ShieldCheck, Ticket, Truck } from "lucide-react";
+import { CheckCircle2, CreditCard, Loader2, ShieldCheck, Ticket, Truck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -30,6 +31,7 @@ import {
   createShopOrder,
   getShippingZones,
   getShopProductsByIds,
+  startShopPayment,
 } from "@/lib/shop-api";
 import { assetUrl } from "@/lib/shop-api";
 import { cartCount, useShopCart } from "@/lib/shop-cart";
@@ -54,6 +56,7 @@ export function CheckoutView() {
 }
 
 function CheckoutForm({ customer, unit }: { customer: ShopCustomer | null; unit: CurrencyUnit }) {
+  const router = useRouter();
   const { settings } = useShopSettings();
   const items = useShopCart((s) => s.items);
   const clearCart = useShopCart((s) => s.clear);
@@ -77,7 +80,7 @@ function CheckoutForm({ customer, unit }: { customer: ShopCustomer | null; unit:
   const [receiverPhone, setReceiverPhone] = React.useState(() => customer?.phone ?? "");
   const [address, setAddress] = React.useState("");
   const [note, setNote] = React.useState("");
-  const [payMethod, setPayMethod] = React.useState("ON_DELIVERY");
+  const [payMethod, setPayMethod] = React.useState("GATEWAY");
   const [zoneId, setZoneId] = React.useState<string | null>(null);
   const [couponCode, setCouponCode] = React.useState("");
   const [coupon, setCoupon] = React.useState<{ code: string; discount: number } | null>(null);
@@ -150,6 +153,27 @@ function CheckoutForm({ customer, unit }: { customer: ShopCustomer | null; unit:
         idempotencyKey,
       });
       clearCart();
+
+      if (payMethod === "GATEWAY" && order.total > 0) {
+        try {
+          const origin =
+            typeof window !== "undefined" ? window.location.origin : undefined;
+          const payment = await startShopPayment(order.id, origin);
+          if (payment.paymentUrl.startsWith("http")) {
+            window.location.href = payment.paymentUrl;
+          } else {
+            router.push(payment.paymentUrl);
+          }
+          return;
+        } catch (payErr) {
+          toast.error(
+            payErr instanceof Error
+              ? payErr.message
+              : "سفارش ثبت شد؛ از صفحه سفارش می‌توانید پرداخت آنلاین را انجام دهید"
+          );
+        }
+      }
+
       setPlaced(order);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "ثبت سفارش ناموفق بود");
@@ -208,9 +232,25 @@ function CheckoutForm({ customer, unit }: { customer: ShopCustomer | null; unit:
 
             <Separator />
             <SectionTitle>روش پرداخت</SectionTitle>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <PayOption active={payMethod === "ON_DELIVERY"} label="پرداخت در محل" desc="هنگام تحویل" onSelect={() => setPayMethod("ON_DELIVERY")} />
-              <PayOption active={payMethod === "TRANSFER"} label="کارت‌به‌کارت" desc="شماره‌ی کارت پس از ثبت سفارش" onSelect={() => setPayMethod("TRANSFER")} />
+            <div className="grid gap-2 sm:grid-cols-3">
+              <PayOption
+                active={payMethod === "GATEWAY"}
+                label="پرداخت آنلاین اینترنتی"
+                desc="کلیه کارت‌های عضو شتاب"
+                onSelect={() => setPayMethod("GATEWAY")}
+              />
+              <PayOption
+                active={payMethod === "TRANSFER"}
+                label="کارت‌به‌کارت"
+                desc="شماره کارت پس از ثبت سفارش"
+                onSelect={() => setPayMethod("TRANSFER")}
+              />
+              <PayOption
+                active={payMethod === "ON_DELIVERY"}
+                label="پرداخت در محل"
+                desc="هنگام تحویل بار"
+                onSelect={() => setPayMethod("ON_DELIVERY")}
+              />
             </div>
 
             <Separator />
@@ -264,8 +304,18 @@ function CheckoutForm({ customer, unit }: { customer: ShopCustomer | null; unit:
             <Separator />
             <RowLabeled label="قابل پرداخت (تخمینی)" value={shopMoney(Math.max(0, subtotal - discount + (shippingEstimate > 0 ? shippingEstimate : 0)), unit)} bold />
 
-            <Button type="submit" size="lg" className="w-full" disabled={busy || !address.trim() || !receiverName.trim() || !receiverPhone.trim()}>
-              {busy ? (<><Loader2 className="size-4 animate-spin" aria-hidden /> در حال ثبت…</>) : "ثبت نهایی سفارش"}
+            <Button type="submit" size="lg" className="w-full rounded-xl font-bold" disabled={busy || !address.trim() || !receiverName.trim() || !receiverPhone.trim()}>
+              {busy ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden /> در حال انتقال…
+                </>
+              ) : payMethod === "GATEWAY" ? (
+                <>
+                  <CreditCard className="size-4" aria-hidden /> ثبت سفارش و ورود به درگاه پرداخت
+                </>
+              ) : (
+                "ثبت نهایی سفارش"
+              )}
             </Button>
             <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
               <ShieldCheck className="size-3.5" aria-hidden /> مبلغ نهایی روی سرور محاسبه می‌شود

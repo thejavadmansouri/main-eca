@@ -1,9 +1,11 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Factory,
+  History,
   Scissors,
   Layers,
   Wrench,
@@ -235,6 +237,14 @@ export function ShopfloorMatrixTab({ onAddOrder }: { onAddOrder?: () => void }) 
                       <span className="text-[10px] text-muted-foreground font-mono">
                         {st.assignedUserName || "عمومی"}
                       </span>
+                      <Link
+                        href={`/admin/wood-industry/station?station=${encodeURIComponent(st.code)}&tab=history`}
+                        className="mt-1 inline-flex items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/10"
+                        title={`مشاهده تاریخچه عبور از ${st.name}`}
+                      >
+                        <History className="size-2.5" />
+                        <span>تاریخچه</span>
+                      </Link>
                     </div>
                   </th>
                 ))}

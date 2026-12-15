@@ -191,7 +191,7 @@ export function EditCustomerDialog({
       )}
 
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="w-[92vw] sm:max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-4 border border-border shadow-2xl">
+        <DialogContent className="w-[min(96vw,64rem)] max-w-none p-5 space-y-4 border border-border shadow-2xl">
           <DialogHeader className="border-b border-border pb-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -213,7 +213,7 @@ export function EditCustomerDialog({
             </div>
           </DialogHeader>
 
-          <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* شماره‌های تماس */}
             <div className="rounded-lg border p-3">
               <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
@@ -316,6 +316,7 @@ export function EditCustomerDialog({
               </p>
             </div>
 
+            <div className="space-y-3">
             {/* هویت */}
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -402,6 +403,7 @@ export function EditCustomerDialog({
                 placeholder="اختیاری"
                 rows={2}
               />
+            </div>
             </div>
           </div>
 

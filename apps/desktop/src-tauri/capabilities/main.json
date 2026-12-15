@@ -1,24 +1,63 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "main",
-  "description": "مجوزهای پنجره‌ی اصلی و تنظیمات. بخش remote لازم است چون صفحه از سرور on-prem بارگذاری می‌شود؛ بدون آن صفحه نمی‌تواند invoke بزند و چاپ فیش کار نمی‌کند. اگر آدرس سرور ثابت است، urls را به همان آدرس محدود کنید.",
-  "windows": ["main", "setup", "popup-*"],
-  "remote": {
-    "urls": ["http://*:*", "https://*:*"]
+[
+  {
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "setup",
+    "description": "مجوزهای پنجره‌ی تنظیمات محلی (setup.html)؛ بدون دسترسی از URLهای remote.",
+    "windows": ["setup"],
+    "local": true,
+    "permissions": [
+      "core:default",
+      "allow-get-server-url",
+      "allow-get-config",
+      "allow-update-server-url",
+      "allow-set-printer-name",
+      "allow-set-label-printer-name",
+      "allow-open-settings",
+      "allow-list-printers",
+      "allow-print-receipt",
+      "allow-print-tsp-label",
+      "allow-test-print"
+    ]
   },
-  "permissions": [
-    "core:default",
-    "allow-get-server-url",
-    "allow-get-config",
-    "allow-update-server-url",
-    "allow-set-printer-name",
-    "allow-set-label-printer-name",
-    "allow-toggle-fullscreen",
-    "allow-open-settings",
-    "allow-approve-close",
-    "allow-list-printers",
-    "allow-print-receipt",
-    "allow-print-tsp-label",
-    "allow-test-print"
-  ]
-}
+  {
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "main",
+    "description": "مجوزهای پنجره‌ی اصلی اپ فروشنده؛ اعتبارسنجی پویا روی مبدأ سرور پیکربندی‌شده در Rust انجام می‌شود.",
+    "windows": ["main"],
+    "local": true,
+    "remote": {
+      "urls": ["http://*", "https://*", "http://*:*", "https://*:*"]
+    },
+    "permissions": [
+      "core:default",
+      "allow-get-server-url",
+      "allow-get-config",
+      "allow-set-printer-name",
+      "allow-set-label-printer-name",
+      "allow-toggle-fullscreen",
+      "allow-open-settings",
+      "allow-approve-close",
+      "allow-list-printers",
+      "allow-print-receipt",
+      "allow-print-tsp-label",
+      "allow-test-print"
+    ]
+  },
+  {
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "popup-print",
+    "description": "مجوزهای محدود پنجره‌های چاپ (popup-*) فقط برای فیش حرارتی.",
+    "windows": ["popup-*"],
+    "local": false,
+    "remote": {
+      "urls": ["http://*", "https://*", "http://*:*", "https://*:*"]
+    },
+    "permissions": [
+      "allow-list-printers",
+      "allow-get-config",
+      "allow-set-printer-name",
+      "allow-print-receipt",
+      "allow-test-print"
+    ]
+  }
+]

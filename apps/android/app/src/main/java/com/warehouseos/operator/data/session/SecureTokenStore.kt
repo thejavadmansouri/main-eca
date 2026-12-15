@@ -2,20 +2,19 @@ package com.warehouseos.operator.data.session
 
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
 
 /**
- * Persistent, encrypted session store (Epic 2) — replaces the Epic 1
- * InMemoryTokenProvider. Backed by EncryptedSharedPreferences (provided in
- * [com.warehouseos.operator.di.StorageModule]), so the JWT is encrypted at rest
- * via the Android Keystore.
+ * Persistent, encrypted session store (Epic 2) — backed by EncryptedSharedPreferences.
  *
- * Implements [TokenProvider] so the OkHttp interceptor keeps depending only on
- * the interface. [currentToken] must be synchronous (interceptors are), so the
- * token is mirrored in a volatile field and prefs are the source of truth on
- * process start.
+ * Also tracks the active [userId] reactively (so Room outbox/task queries stay strictly
+ * isolated per user on shared tablets) and an optional in-memory short-lived kiosk
+ * operator token (`X-Operator-Token`, DEC-02) cleared on station logout or user switch.
  */
 @Singleton
 class SecureTokenStore @Inject constructor(
@@ -25,10 +24,45 @@ class SecureTokenStore @Inject constructor(
     @Volatile
     private var cachedToken: String? = prefs.getString(KEY_TOKEN, null)
 
+    @Volatile
+    private var operatorToken: String? = null
+
+    @Volatile
+    private var operatorTokenExpiresAtMs: Long = 0L
+
+    private val _activeUserId = MutableStateFlow(prefs.getString(KEY_USER_ID, null))
+
+    override val activeUserIdFlow: StateFlow<String?> = _activeUserId.asStateFlow()
+
     override fun currentToken(): String? = cachedToken
 
+    override fun currentUserId(): String? = _activeUserId.value
+
+    override fun currentOperatorToken(): String? {
+        val tok = operatorToken ?: return null
+        if (System.currentTimeMillis() >= operatorTokenExpiresAtMs) {
+            clearKioskOperatorToken()
+            return null
+        }
+        return tok
+    }
+
+    fun saveKioskOperatorToken(token: String, expiresAtMs: Long) {
+        operatorToken = token
+        operatorTokenExpiresAtMs = expiresAtMs
+    }
+
+    fun clearKioskOperatorToken() {
+        operatorToken = null
+        operatorTokenExpiresAtMs = 0L
+    }
+
     fun saveSession(token: String, user: AuthUser) {
+        val prevUserId = _activeUserId.value
         cachedToken = token
+        if (prevUserId != user.id) {
+            clearKioskOperatorToken()
+        }
         prefs.edit {
             putString(KEY_TOKEN, token)
             putString(KEY_USER_ID, user.id)
@@ -36,6 +70,7 @@ class SecureTokenStore @Inject constructor(
             putString(KEY_FULL_NAME, user.fullName)
             putString(KEY_ROLE, user.role)
         }
+        _activeUserId.value = user.id
     }
 
     /**
@@ -61,7 +96,9 @@ class SecureTokenStore @Inject constructor(
 
     fun clear() {
         cachedToken = null
+        clearKioskOperatorToken()
         prefs.edit { clear() }
+        _activeUserId.value = null
     }
 
     private companion object {

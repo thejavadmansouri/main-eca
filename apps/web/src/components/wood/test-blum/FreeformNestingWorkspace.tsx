@@ -10,7 +10,6 @@ import {
   Download,
   Printer,
   Archive,
-  Sparkles,
   AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -56,18 +55,10 @@ const SHAPE_LABELS: Record<FreeformShapeKind, string> = {
   custom: "مسیر سفارشی",
 };
 
-const DEMO_CNC_SHAPES: FreeformPartInput[] = [
-  { id: "c1", name: "درب قوسی نئوکلاسیک", kind: "arch", widthMm: 450, heightMm: 720, count: 2, geometryProvenance: "demo" },
-  { id: "c2", name: "تاقچه کنج L-شکل", kind: "l_shape", widthMm: 650, heightMm: 650, armWidthMm: 260, armHeightMm: 260, count: 2, geometryProvenance: "demo" },
-  { id: "c3", name: "رینگ آینه گرد", kind: "circle", diameterMm: 520, count: 2, geometryProvenance: "demo" },
-  { id: "c4", name: "لچکی مثلثی تقویتی", kind: "triangle", widthMm: 360, heightMm: 320, count: 4, geometryProvenance: "demo" },
-  { id: "c5", name: "پنل شش‌ضلعی دکوراتیو", kind: "polygon", widthMm: 340, sides: 6, count: 3, geometryProvenance: "demo" },
-];
-
 const PROVENANCE_LABELS: Record<FreeformGeometryProvenance, string> = {
   order: "ابعاد سفارش",
   "order-design": "هندسه طراحی",
-  demo: "نمونه",
+  demo: "سفارشی",
   manual: "دستی",
   import: "واردشده",
 };
@@ -77,12 +68,16 @@ interface FreeformNestingWorkspaceProps {
   /** ردیف‌های واقعی سفارش جاری؛ وقتی از NestingPanel باز می‌شود ارسال می‌شود. */
   orderParts?: RawPartItem[];
   sourceOrderId?: string;
+  sheetWidthMm?: number;
+  sheetHeightMm?: number;
 }
 
 export function FreeformNestingWorkspace({
   orderName = "پروژه نستینگ CNC",
   orderParts,
   sourceOrderId,
+  sheetWidthMm: propSheetWidthMm,
+  sheetHeightMm: propSheetHeightMm,
 }: FreeformNestingWorkspaceProps) {
   const orderConversion = React.useMemo(
     () =>
@@ -94,22 +89,62 @@ export function FreeformNestingWorkspace({
   const unsupportedParts: UnsupportedCncGeometry[] = orderConversion?.unsupported ?? [];
   const hasOrderParts = Array.isArray(orderParts);
 
-  const [sheetWidthMm, setSheetWidthMm] = React.useState(2440);
-  const [sheetHeightMm, setSheetHeightMm] = React.useState(1220);
+  const [sheetWidthMm, setSheetWidthMm] = React.useState(
+    propSheetWidthMm && propSheetWidthMm > 0 ? propSheetWidthMm : 2440,
+  );
+  const [sheetHeightMm, setSheetHeightMm] = React.useState(
+    propSheetHeightMm && propSheetHeightMm > 0 ? propSheetHeightMm : 1220,
+  );
   const [edgeClearanceMm, setEdgeClearanceMm] = React.useState(10);
   const [minSeparationMm, setMinSeparationMm] = React.useState(8);
   const [rotationStepDeg, setRotationStepDeg] = React.useState(90);
 
   const [parts, setParts] = React.useState<FreeformPartInput[]>(
-    () => orderConversion?.parts ?? DEMO_CNC_SHAPES,
+    () => orderConversion?.parts ?? [],
   );
-  const [syncedOrderConversion, setSyncedOrderConversion] = React.useState(orderConversion);
   const [exclusionZones, setExclusionZones] = React.useState<FreeformExclusionZone[]>([]);
 
-  if (orderConversion !== syncedOrderConversion) {
-    setSyncedOrderConversion(orderConversion);
-    setParts(orderConversion?.parts ?? DEMO_CNC_SHAPES);
-  }
+  const prevPropDimsRef = React.useRef({ w: propSheetWidthMm, h: propSheetHeightMm });
+  React.useEffect(() => {
+    const prev = prevPropDimsRef.current;
+    if (propSheetWidthMm !== prev.w) {
+      setSheetWidthMm(propSheetWidthMm && propSheetWidthMm > 0 ? propSheetWidthMm : 2440);
+    }
+    if (propSheetHeightMm !== prev.h) {
+      setSheetHeightMm(propSheetHeightMm && propSheetHeightMm > 0 ? propSheetHeightMm : 1220);
+    }
+    prevPropDimsRef.current = { w: propSheetWidthMm, h: propSheetHeightMm };
+  }, [propSheetWidthMm, propSheetHeightMm]);
+
+  const orderPartsSig = React.useMemo(() => {
+    if (!orderConversion) return "";
+    return JSON.stringify({
+      sourceOrderId: sourceOrderId ?? "",
+      parts: orderConversion.parts.map((p) => ({
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        widthMm: p.widthMm,
+        heightMm: p.heightMm,
+        diameterMm: p.diameterMm,
+        count: p.count,
+        allowRotation: p.allowRotation,
+        vertices: p.vertices,
+      })),
+    });
+  }, [orderConversion, sourceOrderId]);
+
+  const lastOrderSigRef = React.useRef(orderPartsSig);
+  React.useEffect(() => {
+    if (orderPartsSig === lastOrderSigRef.current) return;
+    lastOrderSigRef.current = orderPartsSig;
+    setParts((prev) => {
+      const manualOrImported = prev.filter(
+        (p) => p.geometryProvenance !== "order" && p.geometryProvenance !== "order-design",
+      );
+      return [...(orderConversion?.parts ?? []), ...manualOrImported];
+    });
+  }, [orderPartsSig, orderConversion]);
 
   // فرم افزودن شکل جدید
   const [newKind, setNewKind] = React.useState<FreeformShapeKind>("circle");
@@ -144,19 +179,23 @@ export function FreeformNestingWorkspace({
   const activeSheet = result.sheets[safeSheetIdx] || result.sheets[0] || null;
 
   const handleAddShape = () => {
+    const safeW = Number.isFinite(newW) && newW > 0 ? newW : 100;
+    const safeH = Number.isFinite(newH) && newH > 0 ? newH : 100;
+    const safeCount = Number.isFinite(newCount) && newCount >= 1 ? Math.floor(newCount) : 1;
     setParts((prev) => [
       ...prev,
       {
         id: `ff-${Date.now()}`,
         name: newName.trim() || SHAPE_LABELS[newKind],
         kind: newKind,
-        widthMm: newW,
-        heightMm: newH,
-        diameterMm: newKind === "circle" ? newW : undefined,
-        armWidthMm: newKind === "l_shape" ? Math.round(newW * 0.4) : undefined,
-        armHeightMm: newKind === "l_shape" ? Math.round(newH * 0.4) : undefined,
+        geometryProvenance: "manual",
+        widthMm: safeW,
+        heightMm: safeH,
+        diameterMm: newKind === "circle" ? safeW : undefined,
+        armWidthMm: newKind === "l_shape" ? Math.round(safeW * 0.4) : undefined,
+        armHeightMm: newKind === "l_shape" ? Math.round(safeH * 0.4) : undefined,
         sides: newKind === "polygon" ? 6 : undefined,
-        count: Math.max(1, newCount),
+        count: safeCount,
       },
     ]);
   };
@@ -228,7 +267,7 @@ export function FreeformNestingWorkspace({
                 : "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300"
             }`}
           >
-            {hasOrderParts ? `قطعات سفارش جاری (${toFa(parts.length)} ردیف)` : "نمونه نمایشی"}
+            {hasOrderParts ? `قطعات سفارش جاری (${toFa(parts.length)} ردیف)` : `ورودی دستی (${toFa(parts.length)} ردیف)`}
           </Badge>
           <span>ورق‌ها: <strong className="font-mono">{toFa(result.totalSheets)}</strong></span>
           <span>اشکال چیده‌شده: <strong className="font-mono text-emerald-600">{toFa(result.totalPartsPlaced)}</strong></span>
@@ -313,30 +352,23 @@ export function FreeformNestingWorkspace({
           <Card className="p-3.5 rounded-2xl border border-border/70 space-y-2.5 text-xs">
             <div className="font-bold flex items-center justify-between">
               <span>تنظیمات ورق و ابزار فرز CNC</span>
-              <button
-                type="button"
-                onClick={() => setParts(DEMO_CNC_SHAPES)}
-                className="text-[11px] text-primary hover:underline flex items-center gap-1"
-              >
-                <Sparkles className="size-3" /> بارگذاری نمونه CNC
-              </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">عرض ورق (mm)</span>
-                <Input type="number" value={sheetWidthMm} onChange={(e) => setSheetWidthMm(Number(e.target.value) || 2440)} className="h-8 text-xs font-mono" />
+                <Input type="number" min={100} value={sheetWidthMm} onChange={(e) => { const n = Number(e.target.value); setSheetWidthMm(Number.isFinite(n) && n > 0 ? n : 2440); }} className="h-8 text-xs font-mono" />
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">طول ورق (mm)</span>
-                <Input type="number" value={sheetHeightMm} onChange={(e) => setSheetHeightMm(Number(e.target.value) || 1220)} className="h-8 text-xs font-mono" />
+                <Input type="number" min={100} value={sheetHeightMm} onChange={(e) => { const n = Number(e.target.value); setSheetHeightMm(Number.isFinite(n) && n > 0 ? n : 1220); }} className="h-8 text-xs font-mono" />
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">فاصله ابزار (mm)</span>
-                <Input type="number" value={minSeparationMm} onChange={(e) => setMinSeparationMm(Math.max(0, Number(e.target.value)))} className="h-8 text-xs font-mono" />
+                <Input type="number" min={0} value={minSeparationMm} onChange={(e) => { const n = Number(e.target.value); setMinSeparationMm(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-8 text-xs font-mono" />
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">حاشیه دور (mm)</span>
-                <Input type="number" value={edgeClearanceMm} onChange={(e) => setEdgeClearanceMm(Math.max(0, Number(e.target.value)))} className="h-8 text-xs font-mono" />
+                <Input type="number" min={0} value={edgeClearanceMm} onChange={(e) => { const n = Number(e.target.value); setEdgeClearanceMm(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-8 text-xs font-mono" />
               </label>
             </div>
             <div className="flex items-center gap-2 pt-1">

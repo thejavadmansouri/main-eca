@@ -5,9 +5,6 @@
 
 /*
  * Vazirmatn — self-hosted, subset by unicode-range.
- * Generated from the official variable font (rastikerdar/vazirmatn,
- * v33) with fonttools pyftsubset, keeping the ss01 feature (Farsi
- * digits, used by .nums-fa). Browser loads only the subset it needs.
  */
 @font-face {
   font-family: "Vazirmatn Variable";
@@ -77,188 +74,190 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+
+  /* Official Plus Choob × Kardo Brand Color Utilities */
+  --color-pluschoob-turquoise: #5CAEB2;
+  --color-pluschoob-turquoise-light: #76C0C4;
+  --color-pluschoob-turquoise-mist: #E3F2F3;
+  --color-pluschoob-teal: #0C333A;
+  --color-pluschoob-teal-mid: #195A63;
+  --color-pluschoob-teal-dark: #071F24;
+  --color-pluschoob-copper: #B8643B;
+  --color-pluschoob-copper-light: #EBAA84;
+  --color-pluschoob-copper-border: #D88C63;
+  --color-pluschoob-surface: #F3F9F9;
+  --color-kardo-turquoise: var(--kardo-brand-turquoise);
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+
+  /* Apple HIG Hairline Shadows */
+  --shadow-2xs: 0 1px 1px rgb(12 51 58 / 0.03);
+  --shadow-xs: 0 1px 2px rgb(12 51 58 / 0.05), 0 0 0 0.5px rgb(12 51 58 / 0.08);
+  --shadow-sm: 0 6px 18px rgb(12 51 58 / 0.07), 0 0 0 0.5px rgb(12 51 58 / 0.09);
+  --shadow-md: 0 12px 28px rgb(12 51 58 / 0.11), 0 0 0 0.5px rgb(12 51 58 / 0.10);
+  --shadow-lg: 0 22px 48px rgb(7 31 36 / 0.18), 0 0 0 0.5px rgb(216 140 99 / 0.22);
 }
 
 :root {
-  /* Self-hosted Vazirmatn. Font-family defined here so --font-sans
-     (tailwind font-sans) picks it up; unicode-range subsetting is
-     handled by the @font-face rules above. */
-  --font-vazirmatn: "Vazirmatn Variable";
-  --radius: 0.75rem;
+  /* ==========================================================================
+     ۱. پالت رسمی برند «پلاس چوب» (Rich Persian Turquoise + Teal 2026 + Copper)
+     ========================================================================== */
+  --pc-turquoise-rich: #5CAEB2;
+  --pc-turquoise-light: #76C0C4;
+  --pc-turquoise-mist: #E3F2F3;
+  --pc-teal-deep: #0C333A;
+  --pc-teal-mid: #195A63;
+  --pc-teal-obsidian: #071F24;
 
-  /*
-   * بزرگ‌نماییِ کلِ رابط — «حالت مغازه».
-   *
-   * پشتِ پیشخوان، مانیتور دور است و نور زیاد؛ اندازه‌ای که پشت میز خوب بود
-   * آنجا خوانده نمی‌شود. زوم مرورگر جواب نیست: با هر رفرش/کاربر برمی‌گردد و
-   * روی چاپ هم اثر می‌گذارد. اینجا خودِ ریشه بزرگ می‌شود، پس هر چیزی که با
-   * rem ساخته شده (یعنی همه‌چیزِ Tailwind) با هم بزرگ می‌شود و نسبت‌ها
-   * به‌هم نمی‌ریزد. مقدارش را ui-scale.ts روی <html> می‌نشاند.
-   */
+  --pc-copper: #B8643B;
+  --pc-copper-light: #EBAA84;
+  --pc-copper-border: #D88C63;
+  --pc-copper-dark: #8B4827;
+
+  --pc-surface-bg: #F3F9F9;
+  --pc-surface-card: #FFFFFF;
+  --pc-text-primary: #0B2429;
+  --pc-text-secondary: #4B676B;
+  --pc-text-on-dark: #F7FCFC;
+
+  --pc-status-cnc: #195A63;
+  --pc-status-coating: #B8643B;
+  --pc-status-ready: #1D7A5F;
+  --pc-status-warning: #C97A2B;
+  --pc-status-danger: #B43E3E;
+
+  --pc-ease-showroom: cubic-bezier(0.22, 1, 0.36, 1);
+  --pc-shadow-card: 0 10px 28px rgba(12, 51, 58, 0.07);
+  --pc-shadow-elevated: 0 20px 44px rgba(12, 51, 58, 0.16);
+  --pc-shadow-copper: 0 8px 22px rgba(184, 100, 59, 0.28);
+
+  /* ==========================================================================
+     ۲. توکن‌های یکپارچه کاردو × Apple HIG فارسی
+     ========================================================================== */
+  --kardo-brand-turquoise: #38B2AC;
+  --kardo-brand-turquoise-hover: color-mix(in srgb, var(--kardo-brand-turquoise) 86%, #000000);
+  --kardo-brand-turquoise-tint: rgba(92, 174, 178, 0.14);
+  --kardo-brand-turquoise-ink: #0C333A;
+
+  --font-vazirmatn: "Vazirmatn Variable", sans-serif;
+  --radius: 0.875rem;
+  --radius-pill: 9999px;
   --ui-scale: 1;
+  --ui-weight: 450;
 
-  /*
-   * تفکیکِ ستون‌های جدولِ سند.
-   *
-   * از خودِ پارسیان نمونه‌برداری شده (فاکتور خرید، تصویر مرجع): سه ته‌رنگِ
-   * بسیار روشن و کم‌اشباع که کنار هم می‌نشینند تا هیچ دو ستونِ همسایه‌ای
-   * یک‌رنگ نباشند. چشم ستون را از روی رنگ پیدا می‌کند، نه از روی شمردنِ
-   * خطوط — و چون اشباع نزدیک صفر است، بعد از یک ساعت کار خسته‌کننده نیست.
-   *
-   * صورتی عمداً فقط برای «تعداد» است: پرتایپ‌ترین خانه‌ی فاکتور و جایی که
-   * نگاه باید بی‌درنگ رویش بنشیند.
-   */
   --grid-cream: #fffbf0;
   --grid-mint: #eaffea;
   --grid-pink: #ffe6ff;
 
-  /* وزنِ پایه‌ی متن. ویندوز صاف‌سازیِ فونت ندارد و وزن ۴۰۰ فارسی روی کروم
-     نازک و کم‌جان دیده می‌شود؛ ۴۵۰ همان متن است با یک‌خط پررنگ‌تر. */
-  --ui-weight: 450;
+  --apple-blue: #007aff;
+  --apple-blue-tint: rgba(0, 122, 255, 0.10);
+  --apple-green: #1D7A5F;
+  --apple-green-bright: #34c759;
+  --apple-green-tint: rgba(29, 122, 95, 0.13);
+  --apple-red: #B43E3E;
+  --apple-red-bright: #ff3b30;
+  --apple-red-tint: rgba(180, 62, 62, 0.12);
+  --apple-orange: #B8643B;
+  --apple-orange-bright: #EBAA84;
+  --apple-orange-tint: rgba(184, 100, 59, 0.13);
+  --apple-purple: #af52de;
+  --apple-purple-tint: rgba(175, 82, 222, 0.12);
+  --apple-gray: #6B8285;
 
-  /* Light background — pure white.
-   *
-   * ویترینِ مشتری با پنلِ انبار فرق دارد: آنجا زیر نور مغازه زمینه‌ی گرم لازم
-   * بود، اینجا زمینه باید سفیدِ خنثی باشد (استاندارد ترب/دیجیکالا). کارت‌ها هم
-   * سفیدند و فقط با خطِ دورِ خنثی جدا می‌شوند — نه با ته‌مایه‌ی کرم.
-   * حالت تیره دست‌نخورده است. */
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.19 0.022 256);
+  --separator: rgba(12, 51, 58, 0.11);
+  --separator-strong: rgba(12, 51, 58, 0.20);
+  --fill-quaternary: rgba(92, 174, 178, 0.09);
 
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.23 0.02 256);
+  /* سطوح اصلی سایت: سفید معدنی فیروزه‌ای (#F3F9F9) + کارت سفید خالص */
+  --background: #F3F9F9;
+  --foreground: #0B2429;
 
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.23 0.02 256);
+  --card: #FFFFFF;
+  --card-foreground: #0B2429;
 
-  /* Primary: brand blue */
-  --primary: oklch(0.55 0.19 254);
-  --primary-foreground: oklch(0.99 0.005 250);
+  --popover: #FFFFFF;
+  --popover-foreground: #0B2429;
 
-  /* خنثی (قبلاً hue 88 کرم بود): ثانویه و خاکستریِ ملایم روی سفید. */
-  --secondary: oklch(0.965 0.003 250);
-  --secondary-foreground: oklch(0.33 0.05 256);
+  /* رنگ اصلی تعاملی: تیل عمیق ۲۰۲۶ (#0C333A) */
+  --primary: #0C333A;
+  --primary-foreground: #F7FCFC;
 
-  --muted: oklch(0.965 0.003 250);
-  /* پررنگ‌تر از ۰٫۵۳: متنِ کم‌رنگ روی مانیتورِ پیشخوان محو می‌شد. */
-  --muted-foreground: oklch(0.455 0.022 256);
+  --secondary: #E3F2F3;
+  --secondary-foreground: #0C333A;
 
-  /* Accent: same brand blue (used for icons/highlights across pages) */
-  --accent: oklch(0.55 0.19 254);
-  --accent-foreground: oklch(0.99 0.005 250);
+  --muted: #E9F3F3;
+  --muted-foreground: #4B676B;
 
-  --destructive: oklch(0.58 0.22 27);
-  --destructive-foreground: oklch(0.985 0 0);
+  --accent: rgba(92, 174, 178, 0.16);
+  --accent-foreground: #0C333A;
 
-  /* رنگ‌های معنایی — تا «موفق/هشدار/اطلاع» یک منبع واحد داشته باشند و همه‌جا
-     دستی text-emerald-600/text-amber-600 تکرار نشود. success=دریافت/بستانکار،
-     warning=بدهی/سررسید، info=خنثیِ آبی. */
-  --success: oklch(0.6 0.14 155);
-  --success-foreground: oklch(0.99 0 0);
-  /* warning روی زمینهٔ روشن باید ≥ 4.5:1 باشد. مقدار قبلی (0.7) فقط ~2.8:1
-     داشت و زیر حد AA بود؛ L=0.555 معادل amber-700 است (~5:1). */
-  --warning: oklch(0.555 0.16 60);
-  --warning-foreground: oklch(0.3 0.05 70);
-  --info: oklch(0.6 0.13 235);
-  --info-foreground: oklch(0.99 0 0);
+  --destructive: #B43E3E;
+  --destructive-foreground: #FFFFFF;
 
-  /* خطِ دورِ خنثی — روی زمینه‌ی سفید باید دیده شود تا کارتِ سفید گم نشود. */
-  --border: oklch(0.9 0.005 250);
-  --input: oklch(0.88 0.005 250);
-  /* Lighter/brighter than --primary and far from --destructive red */
-  --ring: oklch(0.64 0.15 254);
+  --success: #1D7A5F;
+  --success-foreground: #FFFFFF;
+  --warning: #B8643B;
+  --warning-foreground: #FFFFFF;
+  --info: #195A63;
+  --info-foreground: #FFFFFF;
 
-  --chart-1: oklch(0.55 0.19 254);
-  --chart-2: oklch(0.66 0.14 232);
-  --chart-3: oklch(0.72 0.12 200);
-  --chart-4: oklch(0.45 0.16 268);
-  --chart-5: oklch(0.78 0.09 246);
+  --border: rgba(12, 51, 58, 0.13);
+  --input: rgba(12, 51, 58, 0.20);
+  --ring: #5CAEB2;
 
-  /* Sidebar: white, blue active state */
-  --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.28 0.02 256);
-  --sidebar-primary: oklch(0.55 0.19 254);
-  --sidebar-primary-foreground: oklch(0.99 0.005 250);
-  --sidebar-accent: oklch(0.96 0.02 254);
-  --sidebar-accent-foreground: oklch(0.45 0.16 256);
-  --sidebar-border: oklch(0.93 0.007 252);
-  --sidebar-ring: oklch(0.64 0.15 254);
+  --chart-1: #5CAEB2;
+  --chart-2: #B8643B;
+  --chart-3: #195A63;
+  --chart-4: #1D7A5F;
+  --chart-5: #EBAA84;
+
+  --sidebar: rgba(243, 249, 249, 0.86);
+  --sidebar-foreground: #0B2429;
+  --sidebar-primary: #0C333A;
+  --sidebar-primary-foreground: #F7FCFC;
+  --sidebar-accent: #E3F2F3;
+  --sidebar-accent-foreground: #0C333A;
+  --sidebar-border: rgba(12, 51, 58, 0.11);
+  --sidebar-ring: #5CAEB2;
 }
 
 .dark {
-  /* همان سه ته‌رنگ، این بار تیره — نسبتِ کنتراستِ متن دست‌نخورده می‌ماند. */
-  --grid-cream: oklch(0.255 0.012 95);
-  --grid-mint: oklch(0.255 0.028 155);
-  --grid-pink: oklch(0.255 0.03 330);
+  --kardo-brand-turquoise: #67D6D9;
+  --separator: rgba(118, 192, 196, 0.18);
+  --separator-strong: rgba(216, 140, 99, 0.34);
+  --fill-quaternary: rgba(92, 174, 178, 0.14);
 
-  --background: oklch(0.18 0.02 258);
-  --foreground: oklch(0.95 0.005 250);
+  --background: #071F24;
+  --foreground: #F3F9F9;
 
-  --card: oklch(0.22 0.022 258);
-  --card-foreground: oklch(0.95 0.005 250);
+  --card: #0C333A;
+  --card-foreground: #F3F9F9;
 
-  --popover: oklch(0.22 0.022 258);
-  --popover-foreground: oklch(0.95 0.005 250);
+  --popover: #113F47;
+  --popover-foreground: #F3F9F9;
 
-  --primary: oklch(0.66 0.17 254);
-  --primary-foreground: oklch(0.16 0.02 258);
+  --primary: #5CAEB2;
+  --primary-foreground: #071F24;
 
-  --secondary: oklch(0.27 0.025 258);
-  --secondary-foreground: oklch(0.95 0.005 250);
+  --secondary: #12424B;
+  --secondary-foreground: #E3F2F3;
 
-  --muted: oklch(0.27 0.025 258);
-  --muted-foreground: oklch(0.72 0.015 250);
+  --muted: #0F3940;
+  --muted-foreground: #A8C7CA;
 
-  --accent: oklch(0.66 0.17 254);
-  --accent-foreground: oklch(0.16 0.02 258);
+  --accent: rgba(92, 174, 178, 0.20);
+  --accent-foreground: #76C0C4;
 
-  --destructive: oklch(0.7 0.19 22);
-  --destructive-foreground: oklch(0.985 0 0);
+  --destructive: #E05A5A;
+  --destructive-foreground: #FFFFFF;
 
-  /* نسخه‌ی روشن‌ترِ رنگ‌های معنایی برای زمینه‌ی تیره. */
-  --success: oklch(0.72 0.15 155);
-  --success-foreground: oklch(0.16 0.02 155);
-  --warning: oklch(0.8 0.15 75);
-  --warning-foreground: oklch(0.22 0.04 70);
-  --info: oklch(0.72 0.13 235);
-  --info-foreground: oklch(0.16 0.02 235);
-
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
-  /* Brighter than --primary and far from --destructive red */
-  --ring: oklch(0.72 0.13 254);
-
-  --chart-1: oklch(0.66 0.17 254);
-  --chart-2: oklch(0.7 0.13 232);
-  --chart-3: oklch(0.76 0.11 200);
-  --chart-4: oklch(0.56 0.16 268);
-  --chart-5: oklch(0.82 0.07 246);
-
-  --sidebar: oklch(0.21 0.022 258);
-  --sidebar-foreground: oklch(0.92 0.01 250);
-  --sidebar-primary: oklch(0.66 0.17 254);
-  --sidebar-primary-foreground: oklch(0.16 0.02 258);
-  --sidebar-accent: oklch(0.29 0.03 258);
-  --sidebar-accent-foreground: oklch(0.96 0.01 250);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.72 0.13 254);
-}
-
-/*
- * هشدار/بدهی در حالت روشن: amber-600 (~3.1:1) و orange-600 (~3.6:1) روی سفید
- * زیر حد AA (4.5:1) هستند؛ در حالت روشن به amber-700 / orange-700 (~5:1) تیره
- * می‌شوند. حالت تیره دست نمی‌خورد: کلاس‌های dark:text-amber-400 و مانند آن سر
- * جایشان هستند و این قوانین فقط وقتی <html> کلاس .dark ندارد (حالت روشن) فعالند.
- */
-:root:not(.dark) .text-amber-600 {
-  color: oklch(0.555 0.163 49); /* amber-700 — 5.07:1 روی سفید */
-}
-:root:not(.dark) .text-orange-600 {
-  color: oklch(0.553 0.195 38.4); /* orange-700 — 5.25:1 روی سفید */
+  --border: rgba(118, 192, 196, 0.18);
+  --input: rgba(118, 192, 196, 0.26);
+  --ring: #76C0C4;
 }
 
 @layer base {
@@ -266,177 +265,434 @@
     @apply border-border outline-ring/50;
   }
   html {
+    font-size: calc(16px * var(--ui-scale));
     text-rendering: optimizeLegibility;
   }
-
+  @media print {
+    html { font-size: 16px; }
+    body { font-size: 15px; }
+  }
   body {
     @apply bg-background text-foreground;
-    font-feature-settings: "ss01";
-    /* باید با «حالت مغازه» مقیاس بگیرد، وگرنه متنِ بدون کلاس و کنترل‌هایی که
-       `font: inherit` می‌گیرند روی ۱۵px ثابت می‌مانند و در بزرگ‌نمایی از
-       عناصرِ rem-محور عقب می‌افتند. پایه‌ی ۱۵px در ۱۰۰٪ دست‌نخورده می‌ماند. */
+    font-weight: var(--ui-weight);
     font-size: calc(15px * var(--ui-scale));
     line-height: 1.7;
+    font-feature-settings: "ss01";
+    font-variant-numeric: tabular-nums;
   }
-
-  /* چگالی خوانا برای محیط فروشگاه؛ کنترل‌ها و ردیف‌ها با یک ریتم ثابت دیده شوند. */
   button,
   input,
   select,
   textarea {
     font: inherit;
   }
-
-  ::selection {
-    background: color-mix(in oklch, var(--primary) 22%, transparent);
+  h1, h2, h3, th {
+    font-weight: 700;
   }
-
-  /* RTL-friendly numerals stay Latin for clarity in inventory numbers */
+  ::selection {
+    background: rgba(92, 174, 178, 0.28);
+  }
   .nums-fa {
     font-feature-settings: "ss01";
   }
-
-  /* Custom scrollbar */
+  /* کدهای فنی، SKU، شماره کارت و متن‌های LTR نباید با ss01 نیمه‌فارسی شوند (مثل DN ۲۰۳۰ یا ۱۸MM) */
+  [dir="ltr"],
+  .font-mono,
+  code,
+  pre {
+    font-feature-settings: "ss01" 0;
+  }
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--pc-copper);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
   .scroll-thin::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
   }
   .scroll-thin::-webkit-scrollbar-track {
     background: transparent;
   }
   .scroll-thin::-webkit-scrollbar-thumb {
-    background: oklch(0.88 0.004 250);
+    background: rgba(12, 51, 58, 0.22);
     border-radius: 9999px;
   }
   .scroll-thin::-webkit-scrollbar-thumb:hover {
-    background: oklch(0.8 0.005 250);
-  }
-  .dark .scroll-thin::-webkit-scrollbar-thumb {
-    background: oklch(0.36 0.02 252);
-  }
-  .dark .scroll-thin::-webkit-scrollbar-thumb:hover {
-    background: oklch(0.46 0.02 252);
+    background: var(--pc-turquoise-rich);
   }
 }
 
 /* ==========================================================================
-   خوانایی پشتِ پیشخوان
-   ==========================================================================
-   سه چیز جدا که با هم «دیده‌شدن» را می‌سازند:
-   ۱. اندازه  — var(--ui-scale) روی ریشه (Ctrl+Alt+↑/↓ یا کلیدِ نوار بالا)
-   ۲. کنتراست — [data-contrast="high"] برای نورِ زیادِ مغازه
-   ۳. فوکوس   — وقتی کار کیبوردی است، «الان کجام؟» باید از دو متری معلوم باشد
-   -------------------------------------------------------------------------- */
-
-@layer base {
-  /*
-   * ریشه بزرگ می‌شود، نه body — تا rem و em هر دو با هم بروند بالا.
-   * ۱۶px پایه‌ی مرورگر است؛ ضرب‌کردنش یعنی هیچ اندازه‌ای دستی تنظیم نشده و
-   * صفحه‌ای که امروز درست است، فردا هم در بزرگ‌نمایی درست می‌ماند.
-   */
-  html {
-    font-size: calc(16px * var(--ui-scale));
-  }
-
-  /*
-   * بزرگ‌نمایی فقط برای رابط است، نه برگه‌ی چاپی (قولِ ui-scale.ts). بدونِ
-   * این reset، فاکتورِ چاپ‌شده در حالت مغازه با همان مقیاس بزرگ به کاغذ
-   * می‌رفت و ستون‌های برگه به‌هم می‌ریخت.
-   */
-  @media print {
-    html { font-size: 16px; }
-    body { font-size: 15px; }
-  }
-
-  body {
-    font-weight: var(--ui-weight);
-    /* ارتفاعِ خطِ فارسی باید از لاتین بازتر باشد؛ زیر و زبرها لازمش دارند. */
-    line-height: 1.7;
-    /* عددها هم‌عرض — ستونِ مبلغ نباید با هر رقم بلرزد. */
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* عنوان‌ها یک پله پررنگ‌تر از متن، تا سلسله‌مراتب از دور هم خوانده شود. */
-  h1, h2, h3, th {
-    font-weight: 700;
-  }
-
-  /*
-   * فوکوس دیده‌شدنی — ستونِ فقراتِ کار با کیبورد.
-   *
-   * حلقه‌ی قبلی (outline-ring/50) کم‌رنگ بود و روی ردیف‌های جدول اصلاً پیدا
-   * نمی‌شد. حالا خطِ توپر + هاله‌ی بیرونی: هم روی زمینه‌ی روشن، هم روی
-   * ردیفِ انتخاب‌شده‌ی آبی.
-   */
-  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-    border-radius: var(--radius-sm);
-  }
-
-  /*
-   * ردیفِ فعالِ لیست‌های کیبوردی.
-   *
-   * همه‌ی لیست‌های ناوبری‌پذیر (مشتری، فاکتور، نتیجه‌ی جست‌وجو) همین صفت را
-   * می‌گذارند تا «انتخاب‌شده» همه‌جا یک شکل باشد — نه هر صفحه یک رنگ.
-   * نوارِ کناری لازم است چون در زمینه‌ی روشن، تفاوتِ رنگِ تنها کافی نیست.
-   */
-  [data-active-row="true"] {
-    background: color-mix(in oklab, var(--primary) 14%, transparent);
-    /* آفستِ منفی = نوار به لبه‌ی آغازین می‌نشیند (راست در RTL). آفستِ مثبت
-       سایه‌ی inset را به لبه‌ی چپ می‌فرستد که در رابطِ راست‌چین سمتِ اشتباه است. */
-    box-shadow: inset -3px 0 0 0 var(--primary);
-  }
-  .dark [data-active-row="true"] {
-    background: color-mix(in oklab, var(--primary) 24%, transparent);
-  }
-}
-
-/*
- * حالت کنتراست بالا.
- *
- * زیر نورِ مستقیم، خاکستری‌های ملایم ناپدید می‌شوند. اینجا فقط توکن‌ها عوض
- * می‌شوند، پس هیچ صفحه‌ای لازم نیست چیزی بداند: متن سیاه‌تر، خط‌ها تیره‌تر،
- * متنِ کم‌رنگ دیگر آن‌قدرها کم‌رنگ نیست.
- */
-:root[data-contrast="high"]:not(.dark) {
-  --foreground: oklch(0.12 0.02 256);
-  --card-foreground: oklch(0.12 0.02 256);
-  --popover-foreground: oklch(0.12 0.02 256);
-  --muted-foreground: oklch(0.36 0.02 256);
-  --secondary-foreground: oklch(0.2 0.04 256);
-  --border: oklch(0.76 0.014 88);
-  --input: oklch(0.7 0.016 88);
-  --ring: oklch(0.5 0.2 254);
-  --ui-weight: 500;
-}
-
-:root[data-contrast="high"].dark {
-  --foreground: oklch(0.99 0.003 250);
-  --card-foreground: oklch(0.99 0.003 250);
-  --popover-foreground: oklch(0.99 0.003 250);
-  --muted-foreground: oklch(0.84 0.012 250);
-  --border: oklch(1 0 0 / 26%);
-  --input: oklch(1 0 0 / 32%);
-  --ui-weight: 500;
-}
-
-/*
- * ستون‌های جدولِ سند.
- *
- * فقط جدولِ اقلامِ فاکتور این ته‌رنگ‌ها را می‌گیرد. فهرست‌ها و ریزگردشِ حساب
- * نمی‌گیرند — آنجا ردیف واحدِ خواندن است نه ستون، و راه‌راهِ ردیفی جواب می‌دهد.
- */
+   ۳. کامپوننت‌های مشترک دیزاین سیستم «پلاس چوب × کاردو»
+   ========================================================================== */
 @layer components {
-  .col-cream { background-color: var(--grid-cream); }
-  .col-mint  { background-color: var(--grid-mint); }
-  .col-pink  { background-color: var(--grid-pink); }
+  /* هدر و سطوح شیشه‌ای (Kardo Apple Glass + PlusChoob Mineral Tint) */
+  .glass-header,
+  .kardo-glass,
+  .apple-glass {
+    background: rgba(243, 249, 249, 0.86);
+    backdrop-filter: saturate(180%) blur(18px);
+    -webkit-backdrop-filter: saturate(180%) blur(18px);
+    border-bottom: 1px solid rgba(12, 51, 58, 0.11);
+  }
+  .dark .glass-header,
+  .dark .kardo-glass,
+  .dark .apple-glass {
+    background: rgba(7, 31, 36, 0.86);
+    border-bottom: 1px solid rgba(216, 140, 99, 0.24);
+  }
 
-  /* ردیفِ انتخاب‌شده روی ته‌رنگِ ستون‌ها می‌نشیند، نه زیرشان. */
-  tr[data-row-active="true"] > td {
-    background-color: color-mix(in oklab, var(--primary) 16%, transparent);
+  /* کارت‌های نمایشگاهی (Kardo Surface + PlusChoob Showroom Elevation) */
+  .apple-card,
+  .apple-surface,
+  .kardo-card {
+    background: var(--card);
+    border-radius: 20px;
+    border: 1px solid var(--separator);
+    box-shadow: var(--shadow-xs);
+    transition: transform 0.32s var(--pc-ease-showroom),
+      box-shadow 0.32s var(--pc-ease-showroom),
+      border-color 0.28s var(--pc-ease-showroom);
   }
-  .dark tr[data-row-active="true"] > td {
-    background-color: color-mix(in oklab, var(--primary) 26%, transparent);
+
+  .apple-card-interactive,
+  .kardo-card-interactive {
+    background: var(--card);
+    border-radius: 20px;
+    border: 1px solid var(--separator);
+    box-shadow: var(--shadow-xs);
+    transition: transform 0.34s var(--pc-ease-showroom),
+      box-shadow 0.34s var(--pc-ease-showroom),
+      border-color 0.28s var(--pc-ease-showroom);
   }
+  .apple-card-interactive:hover,
+  .kardo-card-interactive:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-sm);
+    border-color: var(--separator-strong);
+  }
+
+  /* پس‌زمینه فیروزه‌ای درخشان پشت درب‌های کاتالوگ پلاس‌چوب */
+  .pc-turquoise-stage {
+    background: radial-gradient(circle at 50% 42%, var(--pc-turquoise-light) 0%, var(--pc-turquoise-rich) 72%, #449599 100%);
+  }
+
+  /* پس‌زمینه تیل تیره تمیز و صنعتی برای هدر سکشن‌ها و فوتر (بدون گرادیان جیغ) */
+  .pc-hero-stage {
+    background: linear-gradient(180deg, #0C333A 0%, #08262C 100%);
+    border-bottom: 1px solid rgba(216, 140, 99, 0.35);
+  }
+
+  /* تیتر روشن و خوانا به جای متن گرادیانی متالیک مصنوعی */
+  .pc-copper-title {
+    color: #F7FCFC;
+  }
+
+  .pc-copper-rule {
+    height: 1px;
+    background: rgba(216, 140, 99, 0.35);
+  }
+
+  /* ── سیستم جامع کلیدهای لوکس پلاس چوب (Luxury Button System) ────────── */
+  .pc-btn {
+    position: relative;
+    overflow: hidden;
+    font-family: inherit;
+    font-size: 0.875rem;
+    font-weight: 700;
+    padding: 0.65rem 1.3rem;
+    border-radius: 14px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    transition: transform 0.36s var(--pc-ease-showroom),
+      box-shadow 0.36s var(--pc-ease-showroom),
+      background 0.32s,
+      border-color 0.32s,
+      color 0.32s;
+    user-select: none;
+    text-decoration: none;
+  }
+  .pc-btn:active {
+    transform: scale(0.97) !important;
+  }
+  .pc-btn:disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
+  /* ۱. کلید اصلی تیل عمیق — تمیز، بدون شیمر نوری اغراق‌آمیز */
+  .pc-btn-primary {
+    background: var(--pc-teal-deep);
+    color: #FFFFFF;
+    border-color: rgba(12, 51, 58, 0.25);
+    box-shadow: 0 1px 3px rgba(12, 51, 58, 0.14);
+  }
+  .pc-btn-primary:hover {
+    background: var(--pc-teal-mid);
+  }
+
+  /* ۲. کلید اقدام مسی (Copper CTA) — مات و صنعتی */
+  .pc-btn-copper {
+    background: var(--pc-copper);
+    color: #FFFFFF;
+    border-color: rgba(139, 72, 39, 0.3);
+    box-shadow: 0 1px 3px rgba(184, 100, 59, 0.2);
+  }
+  .pc-btn-copper:hover {
+    background: #A3552F;
+  }
+
+  /* ۳. کلید فیروزه‌ای درخشان */
+  .pc-btn-turquoise {
+    background: var(--pc-turquoise-rich);
+    color: var(--pc-teal-obsidian);
+    border-color: rgba(12, 51, 58, 0.18);
+    font-weight: 800;
+  }
+  .pc-btn-turquoise:hover {
+    background: var(--pc-turquoise-light);
+    transform: translateY(-2px);
+    box-shadow: 0 10px 24px rgba(92, 174, 178, 0.35);
+  }
+
+  /* ۴. کلید خطی مسی (Copper Outline Ghost) */
+  .pc-btn-outline {
+    background: transparent;
+    color: var(--pc-teal-deep);
+    border: 1.5px solid var(--pc-copper);
+  }
+  .pc-btn-outline:hover {
+    background: rgba(184, 100, 59, 0.09);
+    border-color: var(--pc-teal-deep);
+    transform: translateY(-2px);
+  }
+
+  /* ۵. کلید شیشه‌ای نمایشگاهی (Showroom Frosted Glass) */
+  .pc-btn-glass {
+    background: rgba(255, 255, 255, 0.11);
+    color: #FFFFFF;
+    border: 1px solid rgba(235, 170, 132, 0.52);
+    backdrop-filter: blur(12px);
+  }
+  .pc-btn-glass:hover {
+    background: rgba(255, 255, 255, 0.20);
+    border-color: #FFFFFF;
+    transform: translateY(-2px);
+  }
+
+  /* ۶. کلید واتساپ رسمی پلاس چوب */
+  .pc-btn-whatsapp {
+    background: linear-gradient(135deg, #128C7E, #075E54);
+    color: #FFFFFF;
+    border-color: #25D366;
+    box-shadow: 0 8px 20px rgba(18, 140, 126, 0.26);
+  }
+  .pc-btn-whatsapp:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 26px rgba(18, 140, 126, 0.38);
+  }
+
+  .pc-btn-pill {
+    border-radius: 9999px;
+    padding: 0.48rem 1.15rem;
+    font-size: 0.8125rem;
+  }
+
+  /* ── کنترل تفکیکی سگمنتی (Kardo Apple Segmented Control) ─────────────── */
+  .segmented-control,
+  .apple-segmented {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(12, 51, 58, 0.08);
+    padding: 3px;
+    border-radius: 12px;
+    gap: 2px;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .seg-btn,
+  .apple-seg-item {
+    border: 1px solid transparent;
+    background: transparent;
+    padding: 5px 13px;
+    border-radius: 9px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.22s var(--pc-ease-showroom);
+  }
+  .seg-btn:hover,
+  .apple-seg-item:hover {
+    color: var(--foreground);
+  }
+  .seg-btn[data-active="true"],
+  .apple-seg-item[data-active="true"] {
+    background: var(--pc-teal-deep);
+    color: #FFFFFF;
+    border-color: var(--pc-copper-border);
+    font-weight: 700;
+    box-shadow: 0 4px 12px rgba(12, 51, 58, 0.18);
+  }
+
+  /* ── نوار شاخص‌های یکپارچه (Kardo Apple KPI Strip) ──────────────────── */
+  .apple-kpi {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    background-color: var(--card);
+    border: 1px solid var(--separator);
+    border-radius: 20px;
+    box-shadow: var(--shadow-xs);
+    overflow: hidden;
+  }
+  @media (max-width: 900px) {
+    .apple-kpi {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .apple-kpi-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 1rem 1.2rem;
+    border-inline-start: 1px solid var(--separator);
+    transition: background-color 0.2s ease;
+  }
+  .apple-kpi-cell:first-child {
+    border-inline-start: none;
+  }
+  .apple-kpi-cell:hover {
+    background-color: var(--fill-quaternary);
+  }
+
+  /* ── برچسب‌های وضعیت معنایی (Kardo + PlusChoob Pills) ────────────────── */
+  .apple-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.22rem 0.7rem;
+    border-radius: 9999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .apple-pill[data-tone="copper"] {
+    background: rgba(184, 100, 59, 0.12);
+    color: var(--pc-copper);
+    border: 1px solid rgba(216, 140, 99, 0.35);
+  }
+  .apple-pill[data-tone="turquoise"] {
+    background: var(--pc-turquoise-mist);
+    color: var(--pc-teal-deep);
+    border: 1px solid rgba(92, 174, 178, 0.35);
+  }
+  .apple-pill[data-tone="green"] {
+    background: var(--apple-green-tint);
+    color: var(--apple-green);
+  }
+  .apple-pill[data-tone="red"] {
+    background: var(--apple-red-tint);
+    color: var(--apple-red);
+  }
+
+  /* ── پلاک خلاصه برگ سفارش تولید پلاس چوب (Summary Plaque) ────────────── */
+  .pc-summary-plaque {
+    background: linear-gradient(155deg, var(--pc-teal-obsidian) 0%, var(--pc-teal-deep) 65%, var(--pc-teal-mid) 100%);
+    color: #FFFFFF;
+    border: 1.5px solid var(--pc-copper-border);
+    border-radius: 22px;
+    box-shadow: var(--pc-shadow-elevated);
+  }
+
+  /* ── استپر ۶ مرحله‌ای خط تولید کارخانه CNC ────────────────────────────── */
+  .pc-step-node {
+    padding: 0.75rem 0.6rem;
+    border-radius: 14px;
+    border: 1px solid rgba(12, 51, 58, 0.14);
+    background: var(--card);
+    text-align: center;
+    font-size: 0.78rem;
+    font-weight: 700;
+    transition: all 0.3s var(--pc-ease-showroom);
+  }
+  .pc-step-node[data-state="done"] {
+    background: rgba(92, 174, 178, 0.18);
+    border-color: var(--pc-turquoise-rich);
+    color: var(--pc-teal-deep);
+  }
+  .pc-step-node[data-state="current"] {
+    background: var(--pc-teal-deep);
+    color: #FFFFFF;
+    border-color: var(--pc-copper-light);
+    transform: translateY(-2px);
+    box-shadow: 0 10px 22px rgba(12, 51, 58, 0.20);
+  }
+
+  /* ── جدول یکپارچه کاردو ─────────────────────────────────────────────── */
+  .kardo-table-wrapper {
+    overflow-x: auto;
+    border: 1px solid var(--separator);
+    border-radius: 20px;
+    background-color: var(--card);
+    box-shadow: var(--shadow-xs);
+  }
+
+  /* ── ۴ انیمیشن اختصاصی معماری پلاس چوب ──────────────────────────────── */
+  .pc-live-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 9999px;
+    background: #34D399;
+    position: relative;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .pc-live-dot::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: 9999px;
+    border: 1.8px solid #34D399;
+    animation: pcPulseRing 1.9s var(--pc-ease-showroom) infinite;
+  }
+
+  .pc-copper-glow {
+    animation: pcCopperGlow 3.4s ease-in-out infinite;
+  }
+
+  .pc-velvet-skeleton {
+    background: linear-gradient(
+      90deg,
+      rgba(92, 174, 178, 0.16) 25%,
+      rgba(235, 170, 132, 0.28) 50%,
+      rgba(92, 174, 178, 0.16) 75%
+    );
+    background-size: 200% 100%;
+    animation: pcVelvetShimmer 2s infinite linear;
+  }
+}
+
+@keyframes pcPulseRing {
+  0% { transform: scale(0.6); opacity: 1; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+@keyframes pcCopperGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 rgba(235, 170, 132, 0);
+  }
+  50% {
+    box-shadow: 0 0 22px rgba(235, 170, 132, 0.30);
+  }
+}
+
+@keyframes pcVelvetShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }

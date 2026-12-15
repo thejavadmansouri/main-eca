@@ -4,16 +4,24 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { BadgeDollarSign, Check, Loader2 } from "lucide-react";
+import { BadgeDollarSign, Check, Loader2, PackagePlus, ArrowDownToLine, Wrench, Search } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { LoadingState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { MoneyInput } from "@/components/money-input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { getBrands, getProductsPaged, setProductPrice } from "@/lib/api";
-import { money, parseNum, toFa } from "@/lib/format";
+import { toFa } from "@/lib/format";
 import { unitLabel } from "@/lib/currency";
 import type { Product } from "@/lib/types";
 
@@ -95,53 +103,82 @@ export default function PricingPage() {
         title="قیمت خرید و فروش کالا"
         description="بهای خرید و قیمت فروش هر کالا را می‌توانید پیش از ورود موجودی تعیین کنید."
         icon={BadgeDollarSign}
+        actions={
+          <nav aria-label="عملیات مرتبط با قیمت کالا" className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="outline" size="sm" className="h-9 gap-1.5 rounded-xl font-medium">
+              <Link href="/admin/purchases">
+                <PackagePlus className="size-4 text-primary" />
+                ورود کالا با فاکتور خرید
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="sm" className="h-9 gap-1.5 rounded-xl font-medium">
+              <Link href="/admin/inventory?tab=operations">
+                <ArrowDownToLine className="size-4 text-emerald-600" />
+                ورودی انبار
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="sm" className="h-9 gap-1.5 rounded-xl font-medium">
+              <Link href="/admin/pricing/services">
+                <Wrench className="size-4 text-amber-600" />
+                نرخ خدمات کارگاه
+              </Link>
+            </Button>
+          </nav>
+        }
       />
 
-      <nav aria-label="عملیات مرتبط با قیمت کالا" className="flex flex-wrap gap-4 text-sm text-primary underline">
-        <Link href="/admin/purchases">ورود کالا با فاکتور خرید</Link>
-        <Link href="/admin/inventory?tab=operations">ورود کالا بدون فاکتور</Link>
-        <Link href="/admin/pricing/services">نرخ خدمات کارگاه</Link>
-      </nav>
-      <Card className="flex flex-wrap items-center gap-3 p-3">
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="جست‌وجوی نام، کد یا شماره فنی…"
-          className="h-10 min-w-64 flex-1"
-        />
+      <Card className="p-3 shadow-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-64 flex-1">
+            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="جست‌وجوی نام، کد یا شماره فنی…"
+              className="h-9 ps-9"
+            />
+          </div>
 
-        <select
-          value={brandId}
-          onChange={(e) => { setBrandId(e.target.value); setPage(1); }}
-          className="h-10 rounded-md border bg-background px-3 text-sm"
-        >
-          <option value="">همه‌ی برندها</option>
-          {brands.data?.map((b) => (
-            <option key={b.id} value={b.id}>{b.name}</option>
-          ))}
-        </select>
-
-        {selected.size > 0 && (
-          <Button
-            variant="default"
-            size="sm"
-            onClick={() => setBulkScope("selection")}
-            className="h-10 font-bold bg-primary text-primary-foreground"
+          <Select
+            value={brandId || "__all__"}
+            onValueChange={(v) => {
+              setBrandId(v === "__all__" ? "" : v);
+              setPage(1);
+            }}
           >
-            قیمت‌گذاری {toFa(selected.size)} کالای انتخاب‌شده
-          </Button>
-        )}
+            <SelectTrigger className="h-9 w-48">
+              <SelectValue placeholder="همه‌ی برندها" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">همه‌ی برندها</SelectItem>
+              {brands.data?.map((b) => (
+                <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-        {brandId && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setBulkScope("brand")}
-            className="h-10"
-          >
-            کل برند {brandName && `«${brandName}»`}
-          </Button>
-        )}
+          {selected.size > 0 && (
+            <Button
+              variant="default"
+              size="sm"
+              onClick={() => setBulkScope("selection")}
+              className="h-9 font-bold bg-primary text-primary-foreground"
+            >
+              قیمت‌گذاری {toFa(selected.size)} کالای انتخاب‌شده
+            </Button>
+          )}
+
+          {brandId && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setBulkScope("brand")}
+              className="h-9"
+            >
+              کل برند {brandName && `«${brandName}»`}
+            </Button>
+          )}
+        </div>
       </Card>
 
       {list.isLoading ? (
@@ -164,13 +201,12 @@ export default function PricingPage() {
             <table className="w-full min-w-[860px] table-fixed text-sm">
               <thead className="bg-muted/60">
                 <tr className="text-muted-foreground">
-                  <th className="w-12 p-2">
-                    <input
-                      type="checkbox"
+                  <th className="w-12 p-2 text-center">
+                    <Checkbox
                       aria-label="انتخاب همه‌ی این صفحه"
                       checked={allOnPageSelected}
-                      onChange={(e) =>
-                        setSelected(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())
+                      onCheckedChange={(v) =>
+                        setSelected(v === true ? new Set(rows.map((r) => r.id)) : new Set())
                       }
                     />
                   </th>
@@ -191,12 +227,11 @@ export default function PricingPage() {
                   const saving = savePrice.isPending && savePrice.variables?.id === p.id;
                   return (
                     <tr key={p.id} className="border-t align-middle hover:bg-muted/30">
-                      <td className="p-2">
-                        <input
-                          type="checkbox"
+                      <td className="p-2 text-center">
+                        <Checkbox
                           aria-label={`انتخاب ${p.name}`}
                           checked={selected.has(p.id)}
-                          onChange={() => toggle(p.id)}
+                          onCheckedChange={() => toggle(p.id)}
                         />
                       </td>
                       <td className="p-2">

@@ -1,19 +1,29 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
+  Optional,
   Param,
   Patch,
   Post,
   Query,
   Req,
+  Res,
+  StreamableFile,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { createReadStream } from 'fs';
+import type { Response } from 'express';
 import { AppointmentsService } from './appointments.service';
 import { AppointmentsPermission } from './appointments-permission.decorator';
 import { AppointmentsPermissionGuard } from './appointments-permission.guard';
 import { AppointmentsGoogleService } from './appointments-google.service';
 import { AppointmentsEmailService } from './appointments-email.service';
+import { VoiceAppointmentsService } from './voice-appointments.service';
 import {
   CancelAppointmentDto,
   CreateAppointmentDto,
@@ -28,6 +38,7 @@ import {
   UpdateAppointmentSettingsDto,
   UpdateAppointmentTypeDto,
   UpdateReminderConfigDto,
+  VoiceAppointmentIntakeDto,
 } from './dto/appointments.dto';
 
 @Controller('appointments')
@@ -37,6 +48,7 @@ export class AppointmentsController {
     private readonly service: AppointmentsService,
     private readonly google: AppointmentsGoogleService,
     private readonly email: AppointmentsEmailService,
+    @Optional() private readonly voice?: VoiceAppointmentsService,
   ) {}
 
   // ───────────────────────── انواع قرار ─────────────────────────
@@ -202,6 +214,30 @@ export class AppointmentsController {
     return this.service.listBookingLinks(appointmentId);
   }
 
+  /** پردازش صوت یا متن قرار (پیشنهاد هوشمند + کنترل تداخل — ذخیره اختیاری صدا). */
+  @Post('voice-intake')
+  @AppointmentsPermission('manage')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 15 * 1024 * 1024 } }),
+  )
+  voiceIntake(
+    @Body() dto: VoiceAppointmentIntakeDto,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Req() req?: any,
+  ) {
+    if (!this.voice) {
+      throw new BadRequestException('سرویس ثبت صوتی در دسترس نیست.');
+    }
+    const saveAudio =
+      dto?.saveAudio === true || (dto?.saveAudio as any) === 'true';
+    return this.voice.processIntake({
+      transcript: dto?.transcript,
+      file,
+      saveAudio,
+      user: req?.user,
+    });
+  }
+
   @Get(':id')
   @AppointmentsPermission('view')
   getById(@Param('id') id: string, @Req() req?: any) {
@@ -248,6 +284,22 @@ export class AppointmentsController {
     return this.service.listReminders(id);
   }
 
+  @Get(':id/voice-audio')
+  @AppointmentsPermission('view')
+  async voiceAudio(
+    @Param('id') id: string,
+    @Req() req: any,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    if (!this.voice) {
+      throw new BadRequestException('سرویس ثبت صوتی در دسترس نیست.');
+    }
+    const { absolute, mimeType } = await this.voice.getVoiceAudioStream(id, req?.user);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(createReadStream(absolute));
+  }
+
   // ───────────────────────── لینک رزرو ─────────────────────────
 
   @Post('booking-links')
@@ -277,13 +329,13 @@ export class AppointmentsController {
   @Get('google/auth-url')
   @AppointmentsPermission('manage')
   googleAuthUrl(@Query('calendarId') calendarId?: string, @Query('calendarName') calendarName?: string, @Req() req?: any) {
-    return this.google.buildAuthUrl(req?.user?.id ?? null, { calendarId, calendarName });
+    return this.google.buildAuthUrl(req?.user?.userId ?? req?.user?.id ?? null, { calendarId, calendarName });
   }
 
   @Get('google/connect-url')
   @AppointmentsPermission('manage')
   googleConnectUrl(@Query('calendarId') calendarId?: string, @Req() req?: any) {
-    return this.google.buildAuthUrl(req?.user?.id ?? null, { calendarId });
+    return this.google.buildAuthUrl(req?.user?.userId ?? req?.user?.id ?? null, { calendarId });
   }
 
   @Post('google/connect')

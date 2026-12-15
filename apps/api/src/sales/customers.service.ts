@@ -24,12 +24,18 @@ export type CustomerInput = CreateCustomerDto;
 /** مرتب‌سازی فهرست مشتریان. `due*` روی مانده‌ی دفتر کار می‌کند. */
 export type CustomerSort = 'name' | 'newest' | 'dueDesc' | 'dueAsc';
 
+/** بخش‌های مشتری در Contacts Hub — منطبق با تب‌های پنل مدیریت. */
+export type CustomerSegment = 'RETAIL' | 'WHOLESALE';
+
 const CUSTOMER_SORTS: readonly CustomerSort[] = [
   'name',
   'newest',
   'dueDesc',
   'dueAsc',
 ];
+
+const WHOLESALE_KEYWORDS = ['عمده', 'همکار', 'VIP', 'سازندگان'] as const;
+const WHOLESALE_CREDIT_THRESHOLD = 500_000_000;
 
 @Injectable()
 export class CustomersService {
@@ -50,9 +56,40 @@ export class CustomersService {
     return normalizePersian(`${firstName} ${lastName ?? ''}`).trim();
   }
 
+  /** شرط Prisma برای تشخیص مشتریان عمده و همکار. */
+  private wholesaleWhere(): Prisma.CustomerWhereInput {
+    return {
+      OR: [
+        ...WHOLESALE_KEYWORDS.map((kw) => ({
+          category: { name: { contains: kw, mode: 'insensitive' as const } },
+        })),
+        { creditLimit: { gte: WHOLESALE_CREDIT_THRESHOLD } },
+      ],
+    };
+  }
+
+  /** شرط Prisma برای تشخیص مشتریان عادی (غیرعمده). */
+  private retailWhere(): Prisma.CustomerWhereInput {
+    return {
+      NOT: this.wholesaleWhere(),
+    };
+  }
+
+  /** تشخیص هم‌تراز با شرط پایگاه‌داده برای آمارگیر Contacts Hub. */
+  private isWholesaleCustomer(c: {
+    creditLimit?: number | null;
+    category?: { name: string } | null;
+  }): boolean {
+    const catName = (c.category?.name ?? '').toLowerCase();
+    return (
+      WHOLESALE_KEYWORDS.some((kw) => catName.includes(kw.toLowerCase())) ||
+      (c.creditLimit ?? 0) >= WHOLESALE_CREDIT_THRESHOLD
+    );
+  }
+
   /**
    * جست‌وجوی مشتری برای صفحه‌ی فروش.
-   * روی نام، فامیل و شماره تلفن کار می‌کند. اگر ورودی شبیه شماره باشد، پیش از
+   * روی نام، فامیل، کد ملی و شماره تلفن کار می‌کند. اگر ورودی شبیه شماره باشد، پیش از
    * جست‌وجو نرمال می‌شود تا «۰۹۱۲…» و «+98912…» هم پیدا شوند.
    *
    * `sortBy` روی مانده‌ی دفتر (`SUM(amount)`) کار می‌کند. چون مانده ستونی در
@@ -75,6 +112,7 @@ export class CustomersService {
      * اساس بدهی» را لازم دارد: اول مانده‌ی همه‌ی منطبق‌ها، بعد فیلتر، بعد صفحه.
      */
     onlyDebtors = false,
+    segment?: CustomerSegment,
   ) {
     const sort = (CUSTOMER_SORTS as readonly string[]).includes(sortBy)
       ? sortBy
@@ -85,10 +123,19 @@ export class CustomersService {
       ...(categoryId ? { categoryId } : {}),
     };
 
+    const andFilters: Prisma.CustomerWhereInput[] = [];
+
+    if (segment === 'WHOLESALE') {
+      andFilters.push(this.wholesaleWhere());
+    } else if (segment === 'RETAIL') {
+      andFilters.push(this.retailWhere());
+    }
+
     if (q?.trim()) {
-      const normalizedName = normalizePersian(q);
-      const normalizedPhone = normalizePhone(q);
-      const digits = normalizePersian(q).replace(/\D/g, '');
+      const trimmed = q.trim();
+      const normalizedName = normalizePersian(trimmed);
+      const normalizedPhone = normalizePhone(trimmed);
+      const digits = normalizePersian(trimmed).replace(/\D/g, '');
 
       const phoneCandidates = new Set<string>();
       if (normalizedPhone) phoneCandidates.add(normalizedPhone);
@@ -105,12 +152,19 @@ export class CustomersService {
         (p) => ({ phones: { some: { phone: { contains: p } } } }),
       );
 
-      where.OR = [
-        { searchName: { contains: normalizedName } },
-        { firstName: { contains: q, mode: 'insensitive' } },
-        { lastName: { contains: q, mode: 'insensitive' } },
-        ...phoneQueries,
-      ];
+      andFilters.push({
+        OR: [
+          { searchName: { contains: normalizedName } },
+          { firstName: { contains: trimmed, mode: 'insensitive' } },
+          { lastName: { contains: trimmed, mode: 'insensitive' } },
+          { nationalId: { contains: digits || trimmed } },
+          ...phoneQueries,
+        ],
+      });
+    }
+
+    if (andFilters.length > 0) {
+      where.AND = andFilters;
     }
 
     const total = await this.prisma.customer.count({ where });
@@ -165,7 +219,10 @@ export class CustomersService {
       const customers = slice.length
         ? await this.prisma.customer.findMany({
             where: { id: { in: slice.map((s) => s.id) } },
-            include: { phones: true, category: true },
+            include: {
+              phones: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
+              category: true,
+            },
           })
         : [];
       const byId = new Map(customers.map((c) => [c.id, c]));
@@ -189,7 +246,10 @@ export class CustomersService {
 
     const data = await this.prisma.customer.findMany({
       where,
-      include: { phones: true, category: true },
+      include: {
+        phones: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] },
+        category: true,
+      },
       orderBy,
       skip: (page - 1) * pageSize,
       take: pageSize,
@@ -221,6 +281,64 @@ export class CustomersService {
     };
   }
 
+  /** آمار کل مشتریان فعال برای کارت‌های KPI بالای Contacts Hub (بدون محدودیت صفحه). */
+  async hubStats() {
+    const all = await this.prisma.customer.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        creditLimit: true,
+        category: { select: { name: true } },
+      },
+    });
+
+    const groups = all.length
+      ? await this.prisma.customerLedger.groupBy({
+          by: ['customerId'],
+          where: { customerId: { in: all.map((c) => c.id) } },
+          _sum: { amount: true },
+        })
+      : [];
+    const balances = new Map(
+      groups.map((g) => [g.customerId, g._sum.amount ?? 0]),
+    );
+
+    let retailCount = 0;
+    let retailDebt = 0;
+    let retailDebtorCount = 0;
+    let wholesaleCount = 0;
+    let wholesaleDebt = 0;
+    let wholesaleDebtorCount = 0;
+    let wholesaleCredit = 0;
+
+    for (const c of all) {
+      const due = balances.get(c.id) ?? 0;
+      const positiveDebt = due > 0 ? due : 0;
+
+      if (this.isWholesaleCustomer(c)) {
+        wholesaleCount += 1;
+        wholesaleDebt += positiveDebt;
+        if (positiveDebt > 0) wholesaleDebtorCount += 1;
+        wholesaleCredit += c.creditLimit ?? 0;
+      } else {
+        retailCount += 1;
+        retailDebt += positiveDebt;
+        if (positiveDebt > 0) retailDebtorCount += 1;
+      }
+    }
+
+    return {
+      retailCount,
+      retailDebt,
+      retailDebtorCount,
+      wholesaleCount,
+      wholesaleDebt,
+      wholesaleDebtorCount,
+      wholesaleCredit,
+      totalActiveCount: all.length,
+    };
+  }
+
   /** پروفایل مشتری + خلاصه‌ی حساب. مبنای فاز ۶. */
   async findOne(id: string) {
     const customer = await this.prisma.customer.findUnique({
@@ -239,8 +357,13 @@ export class CustomersService {
             customerId: true,
             referrerId: true,
             status: true,
+            intakeStage: true,
+            isProforma: true,
+            quoteValidUntil: true,
             currentStage: true,
             progressPercent: true,
+            salePrice: true,
+            depositRequired: true,
             totalCost: true,
             createdAt: true,
             referrer: {
@@ -263,8 +386,13 @@ export class CustomersService {
             customerId: true,
             referrerId: true,
             status: true,
+            intakeStage: true,
+            isProforma: true,
+            quoteValidUntil: true,
             currentStage: true,
             progressPercent: true,
+            salePrice: true,
+            depositRequired: true,
             totalCost: true,
             createdAt: true,
             customer: {
@@ -317,6 +445,14 @@ export class CustomersService {
 
     return {
       ...this.withFullName(customer),
+      productionOrders: customer.productionOrders.map((o) => ({
+        ...o,
+        totalCost: o.salePrice ?? o.totalCost,
+      })),
+      referredOrders: customer.referredOrders.map((o) => ({
+        ...o,
+        totalCost: o.salePrice ?? o.totalCost,
+      })),
       summary: {
         totalPurchased: purchased._sum.total ?? 0,
         ...summary,

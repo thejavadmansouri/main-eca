@@ -20,7 +20,7 @@ class BaseUrlInterceptor @Inject constructor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        val configured = settings.baseUrl().toHttpUrlOrNull()
+        val configured = SettingsStore.normalizeBaseUrl(settings.baseUrl()).toHttpUrlOrNull()
             ?: return chain.proceed(request) // malformed setting → leave the request as-is
 
         val newUrl = request.url.newBuilder()

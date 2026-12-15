@@ -2,9 +2,9 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CalendarDays, Check, Plus, Search, Trash2, UserPlus } from "lucide-react";
+import { AlertTriangle, CalendarDays, Check, Mic, Plus, Search, Trash2, UserPlus } from "lucide-react";
 
-import { searchCustomers } from "@/lib/api";
+import { getCrmLeads, searchCustomers } from "@/lib/api";
 import {
   APPOINTMENT_STATUSES,
   APPOINTMENT_STATUS_LABELS,
@@ -31,12 +31,14 @@ import {
 } from "@/lib/appointments-calendar";
 import { toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { Customer } from "@/lib/types";
+import type { CrmLeadRow, Customer } from "@/lib/types";
 import { useAuthStore } from "@/lib/auth-store";
 
 import { JalaliDateInput } from "@/components/jalali-date-input";
+import { TimeInput } from "@/components/time-input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -76,6 +78,10 @@ interface FormState {
   channels: ReminderChannel[];
   reminderHoursBefore: number;
   sendConfirmation: boolean;
+  sourceTranscript: string | null;
+  voiceAudioPath: string | null;
+  voiceAudioMime: string | null;
+  voiceAudioExpiresAt: string | null;
 }
 
 function toIsoDate(date: Date): string {
@@ -195,9 +201,9 @@ function initialForm(
       defaults?.resourceIds ??
       [],
     participantUserIds:
-      defaults?.participants
-        ?.map((participant) => participant.userId)
-        .filter((value): value is string => !!value) ?? [],
+      (appointment?.participants ?? defaults?.participants ?? [])
+        .map((participant) => participant.userId)
+        .filter((value): value is string => !!value),
     guests,
     channels: defaults?.inviteChannels ?? ["SMS"],
     reminderHoursBefore:
@@ -205,6 +211,14 @@ function initialForm(
       settings.defaultReminderHoursBefore ??
       24,
     sendConfirmation: defaults?.sendConfirmation ?? true,
+    sourceTranscript:
+      appointment?.sourceTranscript ?? defaults?.sourceTranscript ?? null,
+    voiceAudioPath:
+      appointment?.voiceAudioPath ?? defaults?.voiceAudioPath ?? null,
+    voiceAudioMime:
+      appointment?.voiceAudioMime ?? defaults?.voiceAudioMime ?? null,
+    voiceAudioExpiresAt:
+      appointment?.voiceAudioExpiresAt ?? defaults?.voiceAudioExpiresAt ?? null,
   };
 }
 
@@ -245,9 +259,11 @@ export function AppointmentFormDialog({
   const [selectedCustomer, setSelectedCustomer] = React.useState<Customer | null>(
     null,
   );
+  const [leadSearch, setLeadSearch] = React.useState("");
   const [selectedLead, setSelectedLead] = React.useState<{
     id: string;
     title: string;
+    nextFollowUp?: string | null;
   } | null>(
     defaults?.crmLeadId
       ? {
@@ -256,6 +272,8 @@ export function AppointmentFormDialog({
         }
       : null,
   );
+  const [createCrmLead, setCreateCrmLead] = React.useState(false);
+  const [syncCrmFollowUp, setSyncCrmFollowUp] = React.useState(false);
   const [overrideConflicts, setOverrideConflicts] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
@@ -282,7 +300,11 @@ export function AppointmentFormDialog({
     setSelectedCustomer(null);
     setSelectedLead(
       appointment?.crmLead
-        ? { id: appointment.crmLead.id, title: appointment.crmLead.title }
+        ? {
+            id: appointment.crmLead.id,
+            title: appointment.crmLead.title,
+            nextFollowUp: appointment.crmLead.nextFollowUp ?? null,
+          }
         : defaults?.crmLeadId
           ? {
               id: defaults.crmLeadId,
@@ -291,6 +313,9 @@ export function AppointmentFormDialog({
           : null,
     );
     setCustomerSearch("");
+    setLeadSearch("");
+    setCreateCrmLead(false);
+    setSyncCrmFollowUp(false);
     setOverrideConflicts(false);
     setSubmitError(null);
     setSaving(false);
@@ -301,6 +326,12 @@ export function AppointmentFormDialog({
     queryKey: ["appointment-customers", customerSearch],
     queryFn: () => searchCustomers(customerSearch, 12),
     enabled: open && customerSearch.trim().length > 0,
+  });
+
+  const leadsQuery = useQuery({
+    queryKey: ["appointment-crm-leads", leadSearch],
+    queryFn: () => getCrmLeads({ search: leadSearch }),
+    enabled: open && leadSearch.trim().length > 0,
   });
 
   const activeTypes = types.filter((type) => type.isActive || type.id === form.typeId);
@@ -395,6 +426,39 @@ export function AppointmentFormDialog({
     setCustomerSearch("");
   };
 
+  const chooseLead = (lead: CrmLeadRow) => {
+    setSelectedLead({
+      id: lead.id,
+      title: lead.title,
+      nextFollowUp: lead.nextFollowUp ?? null,
+    });
+    setCreateCrmLead(false);
+    setSyncCrmFollowUp(false);
+    setForm((current) => {
+      const hasGuests = current.guests.some((g) => g.name.trim() || g.phone.trim());
+      const nextGuests =
+        !hasGuests && (lead.contactName || lead.contactPhone)
+          ? [
+              {
+                id: newIdempotencyKey(),
+                name: lead.contactName || lead.title,
+                phone: lead.contactPhone && lead.contactPhone !== "نامشخص" ? lead.contactPhone : "",
+                email: "",
+              },
+            ]
+          : current.guests;
+      return {
+        ...current,
+        crmLeadId: lead.id,
+        crmLeadTitle: lead.title,
+        customerId: current.customerId || lead.customerId || "",
+        title: current.title || lead.title,
+        guests: nextGuests,
+      };
+    });
+    setLeadSearch("");
+  };
+
   const staffResources = resources.filter(
     (resource) =>
       resource.kind === "STAFF" || resource.kind === "INSTALLER" || resource.kind === "OTHER",
@@ -430,25 +494,21 @@ export function AppointmentFormDialog({
       return;
     }
 
-    const payload: CreateAppointmentInput = {
+    const commonFields = {
       typeId: form.typeId,
       title: form.title.trim(),
-      customerId: form.customerId || undefined,
-      crmLeadId: form.crmLeadId || undefined,
-      productionOrderId: form.productionOrderId || undefined,
-      responsibleUserId: form.responsibleUserId || undefined,
-      address: form.address || undefined,
-      privateNote: form.privateNote || undefined,
+      customerId: form.customerId || null,
+      crmLeadId: form.crmLeadId || null,
+      productionOrderId: form.productionOrderId || null,
+      responsibleUserId: form.responsibleUserId || null,
+      address: form.address || null,
+      privateNote: form.privateNote || null,
       status: form.status as CreateAppointmentInput["status"],
       startTime: startDate.toISOString(),
       endTime: endDate.toISOString(),
       timezone: form.timezone,
-      source: appointment?.source ?? "INTERNAL",
       resourceIds: form.resourceIds,
-      participants:
-        form.participantUserIds.length > 0
-          ? form.participantUserIds.map((userId) => ({ userId }))
-          : undefined,
+      participants: form.participantUserIds.map((userId) => ({ userId })),
       guests: form.guests
         .filter((guest) => guest.name.trim())
         .map((guest) => ({
@@ -459,18 +519,39 @@ export function AppointmentFormDialog({
       inviteChannels: form.channels,
       reminderHoursBefore: form.reminderHoursBefore,
       sendConfirmation: form.sendConfirmation,
-      idempotencyKey: appointment ? undefined : idempotencyKey.current,
+      syncCrmFollowUp: form.crmLeadId ? syncCrmFollowUp : undefined,
     };
 
     setSaving(true);
     try {
       if (appointment) {
-        await onSave(
-          { ...payload, version: appointment.version } satisfies UpdateAppointmentInput,
-          appointment.id,
-        );
+        const updatePayload: UpdateAppointmentInput = {
+          ...commonFields,
+          version: appointment.version,
+        };
+        await onSave(updatePayload, appointment.id);
       } else {
-        await onSave(payload);
+        const createPayload: CreateAppointmentInput = {
+          ...commonFields,
+          customerId: commonFields.customerId ?? undefined,
+          crmLeadId: commonFields.crmLeadId ?? undefined,
+          createCrmLead: !commonFields.crmLeadId && createCrmLead ? true : undefined,
+          productionOrderId: commonFields.productionOrderId ?? undefined,
+          responsibleUserId: commonFields.responsibleUserId ?? undefined,
+          address: commonFields.address ?? undefined,
+          privateNote: commonFields.privateNote ?? undefined,
+          participants:
+            commonFields.participants.length > 0
+              ? commonFields.participants
+              : undefined,
+          source: "INTERNAL",
+          sourceTranscript: form.sourceTranscript || undefined,
+          voiceAudioPath: form.voiceAudioPath || undefined,
+          voiceAudioMime: form.voiceAudioMime || undefined,
+          voiceAudioExpiresAt: form.voiceAudioExpiresAt || undefined,
+          idempotencyKey: idempotencyKey.current,
+        };
+        await onSave(createPayload);
       }
       onOpenChange(false);
     } catch (error) {
@@ -485,11 +566,11 @@ export function AppointmentFormDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[92vh] w-[min(96vw,56rem)] max-w-none overflow-y-auto p-0"
+        className="w-[min(96vw,64rem)] max-w-none sm:max-w-[min(96vw,64rem)] overflow-hidden p-0 gap-0"
         dir="rtl"
       >
-        <form onSubmit={submit} className="flex flex-col">
-          <DialogHeader className="border-b px-5 py-4">
+        <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <DialogHeader className="shrink-0 border-b px-5 py-3.5">
             <DialogTitle className="flex items-center gap-2 text-base">
               <CalendarDays className="size-5 text-primary" />
               {appointment ? "ویرایش قرار" : "ثبت قرار جدید"}
@@ -499,8 +580,18 @@ export function AppointmentFormDialog({
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid gap-5 px-5 py-4 lg:grid-cols-[1.4fr_1fr]">
-            <div className="space-y-4">
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            {form.sourceTranscript && (
+              <div className="mb-3 flex items-start gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs">
+                <Mic className="mt-0.5 size-3.5 shrink-0 text-primary" />
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold text-primary">متن دستور صوتی:</span>{" "}
+                  <span className="text-muted-foreground">{form.sourceTranscript}</span>
+                </div>
+              </div>
+            )}
+            <div className="grid gap-5 lg:grid-cols-[1.35fr_1fr]">
+            <div className="min-w-0 space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="font-medium text-muted-foreground">نوع قرار</span>
@@ -557,21 +648,21 @@ export function AppointmentFormDialog({
                 />
               </label>
 
-              <div className="grid gap-3 sm:grid-cols-[1fr_0.8fr_0.7fr]">
-                <label className="flex flex-col gap-1 text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[auto_minmax(8.5rem,1fr)_minmax(6.5rem,0.75fr)]">
+                <div className="flex min-w-0 flex-col gap-1 text-xs">
                   <span className="font-medium text-muted-foreground">تاریخ شمسی</span>
                   <JalaliDateInput value={form.date} onChange={(date) => set("date", date)} />
-                </label>
-                <label className="flex flex-col gap-1 text-xs">
+                </div>
+                <div className="flex min-w-0 flex-col gap-1 text-xs">
                   <span className="font-medium text-muted-foreground">ساعت شروع</span>
-                  <Input
-                    type="time"
+                  <TimeInput
                     value={form.start}
-                    onChange={(event) => set("start", event.target.value)}
+                    onChange={(time) => set("start", time)}
+                    aria-label="ساعت شروع"
                     required
                   />
-                </label>
-                <label className="flex flex-col gap-1 text-xs">
+                </div>
+                <label className="flex min-w-0 flex-col gap-1 text-xs sm:col-span-2 xl:col-span-1">
                   <span className="font-medium text-muted-foreground">مدت (دقیقه)</span>
                   <Input
                     type="number"
@@ -582,6 +673,25 @@ export function AppointmentFormDialog({
                     dir="ltr"
                   />
                 </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-muted-foreground">مدت سریع:</span>
+                {[30, 45, 60, 90, 120].map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    onClick={() => set("duration", mins)}
+                    className={cn(
+                      "rounded-md border px-2 py-0.5 transition-colors",
+                      form.duration === mins
+                        ? "border-primary bg-primary/10 font-semibold text-primary"
+                        : "text-muted-foreground hover:bg-muted",
+                    )}
+                  >
+                    {toFa(mins)} د
+                  </button>
+                ))}
               </div>
 
               {startDate && endDate && (
@@ -621,12 +731,12 @@ export function AppointmentFormDialog({
                 ) : (
                   <>
                     <div className="relative">
-                      <Search className="pointer-events-none absolute end-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                      <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                       <Input
                         value={customerSearch}
                         onChange={(event) => setCustomerSearch(event.target.value)}
                         placeholder="جست‌وجوی مشتری با نام یا تلفن (اختیاری)"
-                        className="pe-9"
+                        className="ps-9"
                       />
                     </div>
                     {customerSearch.trim() && (
@@ -657,11 +767,80 @@ export function AppointmentFormDialog({
                   </>
                 )}
 
-                <div className="flex flex-wrap gap-2 text-xs">
-                  {selectedLead && (
-                    <Badge variant="outline" className="gap-1">
-                      فرصت: {selectedLead.title}
-                    </Badge>
+                <div className="space-y-2 border-t pt-2 text-xs">
+                  <span className="block font-medium text-muted-foreground">اتصال به فرصت فروش CRM (اختیاری)</span>
+                  {form.crmLeadId && selectedLead ? (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline" className="gap-1">
+                          فرصت: {selectedLead.title}
+                        </Badge>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            set("crmLeadId", "");
+                            set("crmLeadTitle", "");
+                            setSelectedLead(null);
+                            setSyncCrmFollowUp(false);
+                          }}
+                        >
+                          تغییر / حذف
+                        </Button>
+                      </div>
+                      {selectedLead.nextFollowUp && (
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
+                          <Checkbox
+                            checked={syncCrmFollowUp}
+                            onCheckedChange={(checked) => setSyncCrmFollowUp(checked === true)}
+                          />
+                          <span>به‌روزرسانی تاریخ پیگیری CRM با زمان این قرار (بدون جایگزینی خودکار)</span>
+                        </label>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          value={leadSearch}
+                          onChange={(event) => setLeadSearch(event.target.value)}
+                          placeholder="جست‌وجوی فرصت فروش در CRM با عنوان، نام یا تلفن"
+                          className="ps-9"
+                        />
+                      </div>
+                      {leadSearch.trim() && (
+                        <div className="max-h-36 overflow-y-auto rounded-lg border">
+                          {leadsQuery.isLoading ? (
+                            <p className="p-2.5 text-xs text-muted-foreground">در حال جست‌وجو…</p>
+                          ) : (leadsQuery.data ?? []).length === 0 ? (
+                            <p className="p-2.5 text-xs text-muted-foreground">فرصت فروشی پیدا نشد.</p>
+                          ) : (
+                            (leadsQuery.data ?? []).slice(0, 10).map((lead) => (
+                              <button
+                                key={lead.id}
+                                type="button"
+                                onClick={() => chooseLead(lead)}
+                                className="flex w-full items-center justify-between gap-2 border-b px-3 py-2 text-start text-xs last:border-b-0 hover:bg-muted/60"
+                              >
+                                <span className="truncate font-medium">{lead.title}</span>
+                                <span className="shrink-0 text-muted-foreground">{lead.contactName}</span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      )}
+                      {!appointment && (
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
+                          <Checkbox
+                            checked={createCrmLead}
+                            onCheckedChange={(checked) => setCreateCrmLead(checked === true)}
+                          />
+                          <span>ایجاد هم‌زمان فرصت فروش در CRM برای این قرار</span>
+                        </label>
+                      )}
+                    </>
                   )}
                   {form.productionOrderId && (
                     <Badge variant="outline">سفارش کارگاه: {form.productionOrderId.slice(0, 8)}</Badge>
@@ -677,11 +856,10 @@ export function AppointmentFormDialog({
                     </legend>
                     <div className="mt-1 max-h-32 space-y-1 overflow-y-auto">
                       {staffResources.map((resource) => (
-                        <label key={resource.id} className="flex items-center gap-2 text-xs">
-                          <input
-                            type="checkbox"
+                        <label key={resource.id} className="flex cursor-pointer items-center gap-2 text-xs">
+                          <Checkbox
                             checked={form.resourceIds.includes(resource.id)}
-                            onChange={() => toggleResource(resource.id)}
+                            onCheckedChange={() => toggleResource(resource.id)}
                           />
                           <span>{resource.name}</span>
                           <span className="text-muted-foreground">
@@ -700,11 +878,10 @@ export function AppointmentFormDialog({
                     </legend>
                     <div className="mt-1 max-h-32 space-y-1 overflow-y-auto">
                       {roomResources.map((resource) => (
-                        <label key={resource.id} className="flex items-center gap-2 text-xs">
-                          <input
-                            type="checkbox"
+                        <label key={resource.id} className="flex cursor-pointer items-center gap-2 text-xs">
+                          <Checkbox
                             checked={form.resourceIds.includes(resource.id)}
-                            onChange={() => toggleResource(resource.id)}
+                            onCheckedChange={() => toggleResource(resource.id)}
                           />
                           <span>{resource.name}</span>
                           <span className="text-muted-foreground">
@@ -724,11 +901,10 @@ export function AppointmentFormDialog({
                   </legend>
                   <div className="mt-1 flex max-h-24 flex-wrap gap-x-4 gap-y-1 overflow-y-auto">
                     {ownerCandidates.map((resource) => (
-                      <label key={resource.id} className="flex items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
+                      <label key={resource.id} className="flex cursor-pointer items-center gap-2 text-xs">
+                        <Checkbox
                           checked={form.participantUserIds.includes(resource.userId!)}
-                          onChange={() => toggleParticipant(resource.userId!)}
+                          onCheckedChange={() => toggleParticipant(resource.userId!)}
                         />
                         <span>{resource.name}</span>
                       </label>
@@ -807,13 +983,12 @@ export function AppointmentFormDialog({
                       </li>
                     ))}
                   </ul>
-                  <label className="mt-2 flex items-center gap-2 font-medium">
-                    <input
-                      type="checkbox"
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 font-medium">
+                    <Checkbox
                       checked={overrideConflicts}
-                      onChange={(event) => setOverrideConflicts(event.target.checked)}
+                      onCheckedChange={(checked) => setOverrideConflicts(checked === true)}
                     />
-                    با وجود تداخل، ثبت شود
+                    <span>با وجود تداخل، ثبت شود</span>
                   </label>
                 </div>
               )}
@@ -823,22 +998,20 @@ export function AppointmentFormDialog({
                   دعوت و یادآوری
                 </legend>
                 <div className="flex flex-wrap gap-3 text-xs">
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <Checkbox
                       checked={form.sendConfirmation}
-                      onChange={(event) => set("sendConfirmation", event.target.checked)}
+                      onCheckedChange={(checked) => set("sendConfirmation", checked === true)}
                     />
-                    ارسال تأییدیه
+                    <span>ارسال تأییدیه</span>
                   </label>
                   {(["SMS", "EMAIL"] as ReminderChannel[]).map((channel) => (
-                    <label key={channel} className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
+                    <label key={channel} className="flex cursor-pointer items-center gap-2">
+                      <Checkbox
                         checked={form.channels.includes(channel)}
-                        onChange={() => toggleChannel(channel)}
+                        onCheckedChange={() => toggleChannel(channel)}
                       />
-                      {channel === "SMS" ? "پیامک" : "ایمیل"}
+                      <span>{channel === "SMS" ? "پیامک" : "ایمیل"}</span>
                     </label>
                   ))}
                 </div>
@@ -912,14 +1085,15 @@ export function AppointmentFormDialog({
               )}
             </div>
           </div>
+          </div>
 
           {submitError && (
-            <p role="alert" className="mx-5 mb-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {submitError}
             </p>
           )}
 
-          <DialogFooter className="border-t px-5 py-3">
+          <DialogFooter className="shrink-0 border-t px-5 py-3">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               انصراف
             </Button>

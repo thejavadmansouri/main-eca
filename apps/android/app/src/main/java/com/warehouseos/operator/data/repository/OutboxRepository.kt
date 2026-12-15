@@ -6,7 +6,6 @@ import com.warehouseos.operator.data.local.OutboxStatus
 import com.warehouseos.operator.data.local.OutboxType
 import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.remote.ApiService
-import com.warehouseos.operator.data.remote.dto.CreateBlankQuotationRequest
 import com.warehouseos.operator.data.remote.dto.CreateProductRequestBody
 import com.warehouseos.operator.data.remote.dto.SyncOperationRequest
 import com.warehouseos.operator.data.remote.dto.SyncOperationsRequest
@@ -15,27 +14,42 @@ import com.warehouseos.operator.data.remote.dto.WorkTaskSyncMutationRequest
 import com.warehouseos.operator.data.remote.dto.WorkTaskSyncRequest
 import com.warehouseos.operator.data.remote.dto.WorkTaskTickPayload
 import com.warehouseos.operator.data.remote.safeApiCall
+import com.warehouseos.operator.data.session.TokenProvider
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * The offline outbox (Epic 8). Captured operations are written here FIRST
- * (local-first), then drained to the server by the sync worker when the LAN
- * server is reachable. The UI reads local state, never a network response.
+ * The offline outbox (Epic 8), strictly scoped per signed-in userId so shared tablets
+ * never sync or expose one worker's offline operations under another worker's account.
+ *
+ * Transient server errors (`5xx`, `408`, `429`) keep rows `PENDING` for retry instead
+ * of permanently failing them; only genuine `4xx` rejections transition to `FAILED`.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class OutboxRepository @Inject constructor(
     private val dao: OutboxDao,
     private val api: ApiService,
     private val photos: PhotoQueue,
+    private val tokenProvider: TokenProvider,
 ) {
-    /** Drives the "N pending" badge. */
-    val unsyncedCount: Flow<Int> = dao.unsyncedCount()
+    private fun requireActiveUserId(): String =
+        tokenProvider.currentUserId().orEmpty()
 
-    val failed: Flow<List<OutboxEntity>> = dao.failed()
+    /** Drives the "N pending" badge for the currently signed-in user only. */
+    val unsyncedCount: Flow<Int> = tokenProvider.activeUserIdFlow.flatMapLatest { uid ->
+        if (uid.isNullOrBlank()) flowOf(0) else dao.unsyncedCount(uid)
+    }
+
+    val failed: Flow<List<OutboxEntity>> = tokenProvider.activeUserIdFlow.flatMapLatest { uid ->
+        if (uid.isNullOrBlank()) flowOf(emptyList()) else dao.failed(uid)
+    }
 
     /**
      * Local-first write — returns immediately; sync happens in the background.
@@ -52,6 +66,7 @@ class OutboxRepository @Inject constructor(
         unit: String?,
     ): String {
         val clientRequestId = UUID.randomUUID().toString()
+        val userId = requireActiveUserId()
         dao.insert(
             OutboxEntity(
                 clientRequestId = clientRequestId,
@@ -62,6 +77,7 @@ class OutboxRepository @Inject constructor(
                 quantity = quantity,
                 unit = unit,
                 status = OutboxStatus.PENDING,
+                userId = userId,
             ),
         )
         return clientRequestId
@@ -69,34 +85,40 @@ class OutboxRepository @Inject constructor(
 
     /**
      * Offline new-product request: the full CreateProductRequestBody is stored as
-     * JSON in [OutboxEntity.payload], synced to POST /product-requests later.
+     * JSON in [OutboxEntity.payload] with [clientRequestId] attached for server-side
+     * idempotency on POST /product-requests.
      */
     suspend fun enqueueProductRequest(body: CreateProductRequestBody) {
+        val clientRequestId = body.clientRequestId?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
+        val bodyWithId = body.copy(clientRequestId = clientRequestId)
+        val userId = requireActiveUserId()
         dao.insert(
             OutboxEntity(
-                clientRequestId = UUID.randomUUID().toString(),
+                clientRequestId = clientRequestId,
                 type = OutboxType.NEW_PRODUCT_REQUEST,
-                locationBarcode = body.locationBarcode.orEmpty(),
-                voiceText = body.voiceText,
+                locationBarcode = bodyWithId.locationBarcode.orEmpty(),
+                voiceText = bodyWithId.voiceText,
                 productId = null,
-                quantity = body.quantity,
-                unit = body.unit,
+                quantity = bodyWithId.quantity,
+                unit = bodyWithId.unit,
                 status = OutboxStatus.PENDING,
-                payload = Json.encodeToString(CreateProductRequestBody.serializer(), body),
+                payload = Json.encodeToString(CreateProductRequestBody.serializer(), bodyWithId),
+                userId = userId,
             ),
         )
     }
 
     /**
      * تیکِ یک قلمِ «کار انبار» — local-first. ردیف با نوع WORK_TASK_TICK در صف
-     * می‌نشیند و sync شبانه آن را به POST /work-tasks/sync می‌برد. [clientRequestId]
-     * همان clientMutationId سمت سرور است؛ تکرارِ sync هرگز یک تیک را دوبار نمی‌زند.
+     * می‌نشیند و sync آن را به POST /work-tasks/sync می‌برد.
      */
     suspend fun enqueueWorkTaskTick(
         taskId: String,
         itemId: String,
         toLocationBarcode: String? = null,
     ) {
+        val userId = requireActiveUserId()
         dao.insert(
             OutboxEntity(
                 clientRequestId = UUID.randomUUID().toString(),
@@ -115,20 +137,20 @@ class OutboxRepository @Inject constructor(
                         toLocationBarcode = toLocationBarcode,
                     ),
                 ),
+                userId = userId,
             ),
         )
     }
 
     /**
-     * صفِ چسباندنِ بارکدِ جعبه به کالا.
-     *
-     * آفلاین کار می‌کند چون شناسه‌ی کالا از کاتالوگِ روی گوشی می‌آید — کارگر
-     * لازم نیست منتظر شبکه بماند تا جعبه‌ی بعدی را بردارد.
+     * صفِ چسباندنِ بارکدِ جعبه به کالا با کلید تکرار `clientRequestId`.
      */
     suspend fun enqueueBarcodeLink(productId: String, barcode: String) {
+        val clientRequestId = UUID.randomUUID().toString()
+        val userId = requireActiveUserId()
         dao.insert(
             OutboxEntity(
-                clientRequestId = UUID.randomUUID().toString(),
+                clientRequestId = clientRequestId,
                 type = OutboxType.BARCODE_LINK,
                 locationBarcode = "",
                 voiceText = null,
@@ -138,85 +160,74 @@ class OutboxRepository @Inject constructor(
                 status = OutboxStatus.PENDING,
                 payload = Json.encodeToString(
                     LinkBarcodeRequest.serializer(),
-                    LinkBarcodeRequest(productId = productId, barcode = barcode),
+                    LinkBarcodeRequest(
+                        productId = productId,
+                        barcode = barcode,
+                        clientRequestId = clientRequestId,
+                    ),
                 ),
+                userId = userId,
             ),
         )
     }
 
-    /**
-     * برگه‌ی سفید — local-first.
-     *
-     * کل بدنه‌ی درخواست در `payload` می‌نشیند و به
-     * POST /mobile/blank-quotations می‌رود. کلید یکتا همان `clientRequestId` این
-     * ردیف است؛ پس اگر برگشت به وای‌فای مغازه دو بار سینک شود، سرور همان برگه را
-     * برمی‌گرداند و مدیر دو بار قیمت نمی‌گذارد.
-     */
-    suspend fun enqueueBlankQuotation(request: CreateBlankQuotationRequest): String {
-        dao.insert(
-            OutboxEntity(
-                clientRequestId = request.clientRequestId,
-                type = OutboxType.BLANK_QUOTATION,
-                locationBarcode = "",
-                voiceText = null,
-                productId = null,
-                quantity = request.lines.sumOf { it.quantity },
-                unit = null,
-                status = OutboxStatus.PENDING,
-                payload = Json.encodeToString(CreateBlankQuotationRequest.serializer(), request),
-            ),
-        )
-        return request.clientRequestId
+    /** تیک‌های در صف ارسال (PENDING) کاربر جاری به تفکیک `taskId -> itemIds`. */
+    suspend fun pendingWorkTaskTicks(): Map<String, Set<String>> {
+        val userId = tokenProvider.currentUserId()
+        if (userId.isNullOrBlank()) return emptyMap()
+        val pending = dao.pendingOfType(OutboxType.WORK_TASK_TICK, userId)
+        if (pending.isEmpty()) return emptyMap()
+        val byTask = mutableMapOf<String, MutableSet<String>>()
+        for (op in pending) {
+            val payload = runCatching {
+                Json.decodeFromString(WorkTaskTickPayload.serializer(), op.payload ?: "")
+            }.getOrNull() ?: continue
+            byTask.getOrPut(payload.taskId) { mutableSetOf() }.add(payload.itemId)
+        }
+        return byTask
     }
 
-    /** برگه‌های این دستگاه که هنوز نرفته‌اند (یا سرور ردشان کرده) — برای نمایش روی صفحه. */
-    fun unsyncedBlankQuotations(): Flow<List<OutboxEntity>> =
-        dao.unsyncedOfType(OutboxType.BLANK_QUOTATION)
-
     /**
-     * Drains all syncable (PENDING) rows. Returns true when every row reached a
-     * terminal state (SYNCED or rejected → FAILED); false only when the network
-     * blocked progress, so the worker's retry means "try again later" — never
-     * "re-send something the server already rejected".
-     *
-     * New-product requests go to POST /product-requests; stock ops go to the
-     * batch POST /sync/operations; work-task ticks go to POST /work-tasks/sync;
-     * blank quotations go to POST /mobile/blank-quotations. A failure in one kind
-     * doesn't block the other.
+     * Drains all syncable (PENDING) rows owned by the currently signed-in user.
+     * Returns true when every row for this user reached a terminal state (SYNCED
+     * or rejected 4xx → FAILED); false when no user is signed in, the network failed,
+     * auth returned 401, or the server returned a transient 5xx/408/429 error.
      */
     suspend fun sync(): Boolean {
-        val ops = dao.getSyncable()
+        val userId = tokenProvider.currentUserId()
+        if (userId.isNullOrBlank()) return false
+
+        val ops = dao.getSyncable(userId)
         if (ops.isEmpty()) return true
 
         val ticks = ops.filter { it.type == OutboxType.WORK_TASK_TICK }
         val productRequests = ops.filter { it.type == OutboxType.NEW_PRODUCT_REQUEST }
         val barcodeLinks = ops.filter { it.type == OutboxType.BARCODE_LINK }
-        val blankQuotations = ops.filter { it.type == OutboxType.BLANK_QUOTATION }
-        // هرچه از چهار نوعِ بالا نیست، حرکتِ موجودی است.
+        val legacyBlankQuotations = ops.filter { it.type == OutboxType.LEGACY_BLANK_QUOTATION }
         val stockOps = ops.filter {
             it.type != OutboxType.WORK_TASK_TICK &&
                 it.type != OutboxType.NEW_PRODUCT_REQUEST &&
                 it.type != OutboxType.BARCODE_LINK &&
-                it.type != OutboxType.BLANK_QUOTATION
+                it.type != OutboxType.LEGACY_BLANK_QUOTATION
         }
 
         var allTerminal = true
 
         if (stockOps.isNotEmpty()) {
-            allTerminal = syncStockOps(stockOps) && allTerminal
+            allTerminal = syncStockOps(userId, stockOps) && allTerminal
         }
         if (ticks.isNotEmpty()) {
-            allTerminal = syncTicks(ticks) && allTerminal
+            allTerminal = syncTicks(userId, ticks) && allTerminal
         }
 
         for (op in productRequests) {
-            allTerminal = syncProductRequest(op) && allTerminal
+            allTerminal = syncProductRequest(userId, op) && allTerminal
         }
         for (op in barcodeLinks) {
-            allTerminal = syncBarcodeLink(op) && allTerminal
+            allTerminal = syncBarcodeLink(userId, op) && allTerminal
         }
-        for (op in blankQuotations) {
-            allTerminal = syncBlankQuotation(op) && allTerminal
+        for (op in legacyBlankQuotations) {
+            dao.delete(op.clientRequestId)
         }
 
         return allTerminal
@@ -225,50 +236,57 @@ class OutboxRepository @Inject constructor(
     /** Manual retry of a row the server rejected (FAILED → PENDING). */
     suspend fun retry(clientRequestId: String) {
         dao.retry(clientRequestId)
-        // عکسِ همین عملیات هم با آن رد شده بود؛ با هم برمی‌گردند.
         photos.requeueFor(clientRequestId)
     }
 
-    /**
-     * Discard a row the worker no longer wants to send (e.g. wrong shelf scan).
-     *
-     * Any photo captured for it goes too: the server keys photos on this same
-     * clientRequestId, so once the operation is gone its photo can never be
-     * accepted — leaving it queued would retry forever and hold disk space.
-     *
-     * Returns false when the row was already synced and cleared — the operation
-     * is on the server and only a manager can reverse it now, so the caller must
-     * not tell the worker it was undone.
-     */
     suspend fun discard(clientRequestId: String): Boolean {
         val removed = dao.delete(clientRequestId) > 0
         photos.discardFor(clientRequestId)
         return removed
     }
 
-    private suspend fun syncStockOps(ops: List<OutboxEntity>): Boolean {
+    private fun ApiResult.ServerError.isTransient(): Boolean =
+        code in 500..599 || code == 408 || code == 429
+
+    private suspend fun syncStockOps(userId: String, ops: List<OutboxEntity>): Boolean {
         val request = SyncOperationsRequest(ops.map { it.toRequest() })
 
         return when (val result = safeApiCall { api.syncOperations(request) }) {
             is ApiResult.Success -> {
-                ops.forEach { dao.updateStatus(it.clientRequestId, OutboxStatus.SYNCED, it.attemptCount, null) }
-                dao.clearSynced()
+                val byId = result.data.results.associateBy { it.clientRequestId }
+                ops.forEach { op ->
+                    val item = byId[op.clientRequestId]
+                    if (item != null && item.status != "ERROR") {
+                        dao.updateStatus(op.clientRequestId, OutboxStatus.SYNCED, op.attemptCount, null)
+                    } else {
+                        val errorMessage = item?.error?.takeIf { it.isNotBlank() }
+                            ?: item?.message?.takeIf { it.isNotBlank() }
+                            ?: if (item?.status == "ERROR") {
+                                "سرور این عملیات را ثبت نکرد"
+                            } else {
+                                "پاسخی از سرور نیامد"
+                            }
+                        dao.updateStatus(
+                            op.clientRequestId,
+                            OutboxStatus.FAILED,
+                            op.attemptCount + 1,
+                            errorMessage,
+                        )
+                        photos.failFor(op.clientRequestId, "عملیاتِ این عکس ثبت نشد")
+                    }
+                }
+                dao.clearSynced(userId)
                 true
             }
-            // Server can't be reached (offline / not near the LAN server) — keep
-            // PENDING and let WorkManager retry when connectivity returns.
             is ApiResult.NetworkError -> false
-            // A 401 is NOT a rejection of the operation — it means the token
-            // expired (e.g. offline past the sliding-refresh window). The captured
-            // work is valid; losing it would be data loss. Keep it PENDING and
-            // retry: the next request refreshes the token (or the worker re-logs
-            // in), and the same rows sync cleanly. clientRequestId keeps the
-            // eventual replay idempotent.
             ApiResult.Unauthorized -> false
             is ApiResult.ServerError -> {
+                if (result.isTransient()) {
+                    // خطای موقت سرور (5xx/408/429) — صف و عکس‌ها در PENDING می‌مانند تا تلاش بعدی.
+                    return false
+                }
                 ops.forEach {
                     dao.updateStatus(it.clientRequestId, OutboxStatus.FAILED, it.attemptCount + 1, result.message)
-                    // عملیات ثبت نشد ⇒ عکسش هرگز جایی برای نشستن ندارد.
                     photos.failFor(it.clientRequestId, "عملیاتِ این عکس ثبت نشد")
                 }
                 true
@@ -276,20 +294,12 @@ class OutboxRepository @Inject constructor(
         }
     }
 
-    /**
-     * تیک‌های آفلاین را به صورت batch به POST /work-tasks/sync می‌فرستد.
-     *
-     * پاسخ هر قلم مستقل است: OK/ALREADY_DONE یعنی سرور قلم را DONE می‌داند →
-     * ردیف SYNCED و پاک می‌شود. ردهای قطعی (کار لغو/بدون‌دسترسی/قلم نبود) →
-     * FAILED با پیام فارسی تا کارگر در «ردشده‌ها» ببیند. قطعی شبکه → PENDING می‌ماند.
-     */
-    private suspend fun syncTicks(ops: List<OutboxEntity>): Boolean {
+    private suspend fun syncTicks(userId: String, ops: List<OutboxEntity>): Boolean {
         val mutations = ops.mapNotNull { op ->
             val payload = runCatching {
                 Json.decodeFromString(WorkTaskTickPayload.serializer(), op.payload ?: "")
             }.getOrNull()
             if (payload == null) {
-                // payload خراب — علامت FAILED بزن و رد شو.
                 dao.updateStatus(op.clientRequestId, OutboxStatus.FAILED, op.attemptCount + 1, "bad payload")
                 null
             } else {
@@ -320,14 +330,13 @@ class OutboxRepository @Inject constructor(
                             )
                     }
                 }
-                dao.clearSynced()
+                dao.clearSynced(userId)
                 true
             }
-            // قطعی شبکه — تیک‌ها PENDING می‌مانند تا اتصال بعدی.
             is ApiResult.NetworkError -> false
-            // 401 = توکن منقضی، ردِ عملیات نیست — PENDING بماند تا توکن تازه شود.
             ApiResult.Unauthorized -> false
             is ApiResult.ServerError -> {
+                if (result.isTransient()) return false
                 ops.forEach {
                     dao.updateStatus(it.clientRequestId, OutboxStatus.FAILED, it.attemptCount + 1, result.message)
                 }
@@ -342,36 +351,33 @@ class OutboxRepository @Inject constructor(
         "ITEM_NOT_FOUND" -> "قلم در کار پیدا نشد"
         "MISSING_DESTINATION" -> "قفسه‌ی مقصد ثبت نشده بود"
         "DESTINATION_NOT_FOUND" -> "قفسه‌ی مقصد پیدا نشد"
-        // جنس بین ثبت فاکتور و چیدن جای دیگری رفته — کارگر باید دوباره ببیند.
         "TRANSFER_FAILED" -> "انتقال به قفسه انجام نشد؛ دوباره تلاش کنید"
         else -> null
     }
 
-    /**
-     * یک اتصالِ بارکد را می‌فرستد.
-     *
-     * `BARCODE_TAKEN` رَدِّ قطعی است نه خطای گذرا: همان رشته به کالای دیگری وصل
-     * شده و تلاشِ دوباره هیچ‌وقت جواب نمی‌دهد. کارگر باید در «ردشده‌ها» ببیندش و
-     * تصمیم بگیرد — چون یعنی یا جعبه را اشتباه گرفته یا دو کالا یک بارکد دارند.
-     */
-    private suspend fun syncBarcodeLink(op: OutboxEntity): Boolean {
-        val body = runCatching {
+    private suspend fun syncBarcodeLink(userId: String, op: OutboxEntity): Boolean {
+        val rawBody = runCatching {
             Json.decodeFromString(LinkBarcodeRequest.serializer(), op.payload ?: "")
         }.getOrNull() ?: run {
             dao.updateStatus(op.clientRequestId, OutboxStatus.FAILED, op.attemptCount + 1, "bad payload")
             return true
         }
+        val body = if (rawBody.clientRequestId.isNullOrBlank()) {
+            rawBody.copy(clientRequestId = op.clientRequestId)
+        } else {
+            rawBody
+        }
 
         return when (val result = safeApiCall { api.linkBarcode(body) }) {
-            // alreadyLinked هم موفقیت است — کارِ تمام‌شده، نه خطا.
             is ApiResult.Success -> {
                 dao.updateStatus(op.clientRequestId, OutboxStatus.SYNCED, op.attemptCount, null)
-                dao.clearSynced()
+                dao.clearSynced(userId)
                 true
             }
             is ApiResult.NetworkError -> false
             ApiResult.Unauthorized -> false
             is ApiResult.ServerError -> {
+                if (result.isTransient()) return false
                 val message = if (result.code == 400) {
                     "این بارکد به کالای دیگری وصل است"
                 } else {
@@ -388,64 +394,29 @@ class OutboxRepository @Inject constructor(
         }
     }
 
-    /**
-     * یک برگه‌ی سفید را می‌فرستد.
-     *
-     * یک ۴xx ردِ قطعی است: دوباره‌فرستادن همان بدنه هیچ‌وقت جواب نمی‌دهد. پس
-     * FAILED با پیام فارسی می‌شود تا کارگر در «ردشده‌ها» ببیند و برگه‌ی درست را
-     * بسازد — نه اینکه بی‌صدا هر سینک دوباره بفرستد.
-     */
-    private suspend fun syncBlankQuotation(op: OutboxEntity): Boolean {
-        val body = runCatching {
-            Json.decodeFromString(CreateBlankQuotationRequest.serializer(), op.payload ?: "")
-        }.getOrNull() ?: run {
-            dao.updateStatus(op.clientRequestId, OutboxStatus.FAILED, op.attemptCount + 1, "bad payload")
-            return true
-        }
-
-        return when (val result = safeApiCall { api.createBlankQuotation(body) }) {
-            is ApiResult.Success -> {
-                dao.updateStatus(op.clientRequestId, OutboxStatus.SYNCED, op.attemptCount, null)
-                dao.clearSynced()
-                true
-            }
-            // قطعی شبکه — برگه در صف می‌ماند تا برگشت به وای‌فای مغازه.
-            is ApiResult.NetworkError -> false
-            // 401 = توکن منقضی، ردِ برگه نیست — PENDING بماند تا توکن تازه شود.
-            ApiResult.Unauthorized -> false
-            is ApiResult.ServerError -> {
-                val message = when (result.code) {
-                    400 -> "سرور این برگه را نپذیرفت؛ اقلام را بررسی کنید"
-                    404 -> "این مسیر روی سرور نیست — نسخه‌ی سرور را به‌روز کنید"
-                    else -> "ثبت پیش‌فاکتور سفید ناموفق بود"
-                }
-                dao.updateStatus(op.clientRequestId, OutboxStatus.FAILED, op.attemptCount + 1, message)
-                true
-            }
-        }
-    }
-
-    private suspend fun syncProductRequest(op: OutboxEntity): Boolean {
-        val body = runCatching {
+    private suspend fun syncProductRequest(userId: String, op: OutboxEntity): Boolean {
+        val rawBody = runCatching {
             Json.decodeFromString(CreateProductRequestBody.serializer(), op.payload ?: "")
         }.getOrNull() ?: run {
-            // payload خراب — نمی‌شود بفرستیم؛ علامت FAILED بزن و رد شو.
             dao.updateStatus(op.clientRequestId, OutboxStatus.FAILED, op.attemptCount + 1, "bad payload")
             return true
+        }
+        val body = if (rawBody.clientRequestId.isNullOrBlank()) {
+            rawBody.copy(clientRequestId = op.clientRequestId)
+        } else {
+            rawBody
         }
 
         return when (val result = safeApiCall { api.createProductRequest(body) }) {
             is ApiResult.Success -> {
                 dao.updateStatus(op.clientRequestId, OutboxStatus.SYNCED, op.attemptCount, null)
-                dao.clearSynced()
+                dao.clearSynced(userId)
                 true
             }
             is ApiResult.NetworkError -> false
-            // 401 = expired token, not a rejection. Keep PENDING and retry after
-            // the token refreshes (same reasoning as the stock-ops path above);
-            // only a real server answer (4xx/5xx) is terminal FAILED.
             ApiResult.Unauthorized -> false
             is ApiResult.ServerError -> {
+                if (result.isTransient()) return false
                 dao.updateStatus(op.clientRequestId, OutboxStatus.FAILED, op.attemptCount + 1, result.message)
                 true
             }

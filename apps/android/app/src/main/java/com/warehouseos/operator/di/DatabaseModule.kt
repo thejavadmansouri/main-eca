@@ -3,6 +3,7 @@ package com.warehouseos.operator.di
 import android.content.Context
 import androidx.room.Room
 import com.warehouseos.operator.data.local.CatalogDao
+import com.warehouseos.operator.data.local.ChatDao
 import com.warehouseos.operator.data.local.OperatorDatabase
 import com.warehouseos.operator.data.local.OutboxDao
 import com.warehouseos.operator.data.local.PendingPhotoDao
@@ -31,6 +32,8 @@ object DatabaseModule {
                 OperatorDatabase.MIGRATION_3_4,
                 OperatorDatabase.MIGRATION_4_5,
                 OperatorDatabase.MIGRATION_5_6,
+                OperatorDatabase.MIGRATION_6_7,
+                OperatorDatabase.MIGRATION_7_8,
             )
             .build()
 
@@ -45,4 +48,7 @@ object DatabaseModule {
 
     @Provides
     fun providePendingPhotoDao(db: OperatorDatabase): PendingPhotoDao = db.pendingPhotoDao()
+
+    @Provides
+    fun provideChatDao(db: OperatorDatabase): ChatDao = db.chatDao()
 }

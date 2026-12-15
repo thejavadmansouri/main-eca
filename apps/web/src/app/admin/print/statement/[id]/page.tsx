@@ -2,12 +2,14 @@
 
 import { use, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getCustomer, getCustomerFullStatement, getStatement } from "@/lib/api";
+import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
 import { amount, faDate, money, qty, toFa, PAYMENT_LABELS } from "@/lib/format";
 import { JalaliDateInput } from "@/components/jalali-date-input";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { CustomerFullStatement, LedgerEntryType } from "@/lib/types";
 
 import { PrintStyles, type PaperSize } from "../../_components/print-styles";
@@ -155,21 +157,78 @@ export default function StatementPrintPage({
         )}
 
         <label className="ms-3 flex cursor-pointer items-center gap-1.5 text-slate-700">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={withLedger}
-            onChange={(e) => setWithLedger(e.target.checked)}
+            onCheckedChange={(checked) => setWithLedger(Boolean(checked))}
           />
-          گردش حساب
+          <span>گردش حساب</span>
         </label>
 
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="ms-auto rounded-md bg-blue-600 px-4 py-1.5 text-white"
-        >
-          چاپ
-        </button>
+        <div className="ms-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void exportStructuredExcel({
+                filename: `صورت-حساب-${c.fullName}`,
+                sheetName: "گردش حساب",
+                title: `صورت‌حساب مشتری: ${c.fullName}`,
+                meta: [
+                  ["مشتری", c.fullName],
+                  ["تاریخ گزارش", faDate(new Date().toISOString())],
+                ],
+                columns: [
+                  { header: "ردیف", key: "idx", width: 8 },
+                  { header: "تاریخ", key: "date", width: 16 },
+                  { header: "نوع رویداد", key: "type", width: 20 },
+                  { header: "شرح / یادداشت", key: "note", width: 32 },
+                  { header: "بدهکار (تومان)", key: "debit", width: 18 },
+                  { header: "بستانکار (تومان)", key: "credit", width: 18 },
+                  { header: "مانده (تومان)", key: "balance", width: 18 },
+                ],
+                rows: rows.map((e, i) => ({
+                  idx: i + 1,
+                  date: faDate(e.createdAt),
+                  type: LABELS[e.type],
+                  note: e.note ?? "—",
+                  debit: e.amount > 0 ? e.amount : 0,
+                  credit: e.amount < 0 ? Math.abs(e.amount) : 0,
+                  balance: e.balance,
+                })),
+                summaryRows: f
+                  ? [
+                      ["مانده اول دوره", f.totals.openingBalance],
+                      ["جمع خرید", f.totals.purchasedGross],
+                      ["برگشت کالا", f.totals.returned],
+                      ["جمع پرداختی", f.totals.paidTotal],
+                      ["مانده بدهی فعلی", s?.totalDue ?? 0],
+                    ]
+                  : [["مانده بدهی فعلی", s?.totalDue ?? 0]],
+              });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100 transition-colors"
+          >
+            <FileSpreadsheet className="size-4" />
+            <span>خروجی اکسل</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const prev = document.title;
+              document.title = sanitizeExportFilename(`صورت-حساب-${c.fullName}`);
+              try {
+                window.print();
+              } finally {
+                window.setTimeout(() => {
+                  document.title = prev;
+                }, 300);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-700 transition-colors"
+          >
+            <Printer className="size-4" />
+            <span>چاپ / ذخیره PDF</span>
+          </button>
+        </div>
       </div>
 
       <div className={`sheet ${size}`} dir="rtl">

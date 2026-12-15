@@ -1,14 +1,20 @@
 import {
   Controller,
+  Delete,
   Get,
   Post,
   Body,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
   Patch,
   Param,
   Req,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Express } from 'express';
 import { UsersService } from './users.service';
+import { UploadsService } from '../uploads/uploads.service';
 import {
   ChangePasswordDto,
   ChangeRoleDto,
@@ -24,7 +30,10 @@ import { Roles, Role } from '../auth/roles.decorator';
 
 @Controller('users')
 export class UsersController {
-  constructor(private service: UsersService) {}
+  constructor(
+    private service: UsersService,
+    private uploads: UploadsService,
+  ) {}
 
   @UseGuards(JwtAuthGuard)
   @Get('me/profile')
@@ -32,9 +41,38 @@ export class UsersController {
     return this.service.getMyProfile(req.user.userId);
   }
 
-  /** گزینه‌های سبکِ گیرنده (پرسنل فعال) — مدیر و سرپرست، بدون داده‌های حساس. */
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @UseGuards(JwtAuthGuard)
+  @Get('me/capabilities')
+  getMyCapabilities(@Req() req: any) {
+    return this.service.getMyCapabilities(req.user.userId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('me/avatar')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  uploadMyAvatar(
+    @Req() req: any,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.uploads.uploadUserAvatar(req.user.userId, file);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('me/avatar')
+  deleteMyAvatar(@Req() req: any) {
+    return this.uploads.deleteUserAvatar(req.user.userId);
+  }
+
+  /**
+   * دفترچهٔ سبکِ پرسنل فعال (نام کاربری، نام، نقش) — برای انتخاب مخاطب در پیام‌رسان.
+   *
+   * برخلاف گذشته فقط مدیر/سرپرست نیست: هر کاربر وارد‌شده باید بتواند همکارانش را
+   * در پیام‌رسان ببیند و پیام مستقیم بفرستد. این endpoint هیچ دادهٔ حساسی
+   * (تلفن، حقوق، مجوزها) برنمی‌گرداند و فقط پرسنل فعال را می‌دهد.
+   */
+  @UseGuards(JwtAuthGuard)
   @Get('options')
   findOptions() {
     return this.service.findActiveOptions();
@@ -66,8 +104,12 @@ export class UsersController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
   @Patch(':id/role')
-  changeRole(@Param('id') id: string, @Body() body: ChangeRoleDto) {
-    return this.service.changeRole(id, body.role);
+  changeRole(
+    @Param('id') id: string,
+    @Body() body: ChangeRoleDto,
+    @Req() req: any,
+  ) {
+    return this.service.changeRole(id, body.role, req.user?.userId);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -89,15 +131,27 @@ export class UsersController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
   @Patch(':id/permissions')
-  updatePermissions(@Param('id') id: string, @Body() body: UpdatePermissionsDto) {
-    return this.service.updatePermissions(id, body.permissions);
+  updatePermissions(
+    @Param('id') id: string,
+    @Body() body: UpdatePermissionsDto,
+    @Req() req: any,
+  ) {
+    return this.service.updatePermissions(
+      id,
+      body.permissions,
+      req.user?.userId,
+    );
   }
 
   /** فعال/غیرفعال‌سازی وضعیت حساب کاربری — فقط مدیر کل */
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
   @Patch(':id/active')
-  toggleActive(@Param('id') id: string, @Body() body: ToggleActiveDto) {
-    return this.service.toggleActive(id, body.isActive);
+  toggleActive(
+    @Param('id') id: string,
+    @Body() body: ToggleActiveDto,
+    @Req() req: any,
+  ) {
+    return this.service.toggleActive(id, body.isActive, req.user?.userId);
   }
 }

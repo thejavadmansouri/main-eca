@@ -2,10 +2,12 @@
 
 import { use, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getQuotation } from "@/lib/api";
+import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
+import { faDate } from "@/lib/format";
 import type { PaperSize } from "../../_components/print-styles";
 import { QuotationSheet } from "../../_components/quotation-sheet";
 
@@ -65,13 +67,70 @@ export default function QuotationPrintPage({
             {s.toUpperCase()}
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="ms-auto rounded-md bg-blue-600 px-4 py-1.5 text-white"
-        >
-          چاپ
-        </button>
+        <div className="ms-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const q = quotation.data;
+              void exportStructuredExcel({
+                filename: `پیش-فاکتور-${q.number}`,
+                sheetName: "پیش‌فاکتور",
+                title: `پیش‌فاکتور شماره ${q.number}`,
+                meta: [
+                  ["مشتری", q.customerName ?? "—"],
+                  ["تاریخ صدور", faDate(q.createdAt)],
+                  ["معتبر تا", faDate(q.validUntil)],
+                ],
+                columns: [
+                  { header: "ردیف", key: "idx", width: 8 },
+                  { header: "کالا", key: "name", width: 32 },
+                  { header: "کد کالا", key: "sku", width: 16 },
+                  { header: "تعداد", key: "qty", width: 12 },
+                  { header: "واحد", key: "unit", width: 10 },
+                  { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
+                  { header: "تخفیف (تومان)", key: "discount", width: 16 },
+                  { header: "جمع (تومان)", key: "total", width: 20 },
+                ],
+                rows: (q.lines ?? []).map((l, i) => ({
+                  idx: i + 1,
+                  name: l.label?.trim() || l.product.name,
+                  sku: l.product.sku ?? "—",
+                  qty: l.quantity,
+                  unit: l.product.unit ?? "",
+                  unitPrice: l.unitPrice,
+                  discount: l.discount ?? 0,
+                  total: l.quantity * l.unitPrice - (l.discount ?? 0),
+                })),
+                summaryRows: [
+                  ["تخفیف پیش‌فاکتور", q.discount],
+                  ["مبلغ کل (تومان)", q.total],
+                ],
+              });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100 transition-colors"
+          >
+            <FileSpreadsheet className="size-4" />
+            <span>خروجی اکسل</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const prev = document.title;
+              document.title = sanitizeExportFilename(`پیش-فاکتور-${quotation.data.number}`);
+              try {
+                window.print();
+              } finally {
+                window.setTimeout(() => {
+                  document.title = prev;
+                }, 300);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-700 transition-colors"
+          >
+            <Printer className="size-4" />
+            <span>چاپ / ذخیره PDF</span>
+          </button>
+        </div>
       </div>
 
       <QuotationSheet quotation={quotation.data} size={size} />

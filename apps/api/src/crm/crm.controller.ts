@@ -8,8 +8,12 @@ import {
   Param,
   Query,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { CrmService } from './crm.service';
+import { VoiceCrmService } from './voice-crm.service';
 import {
   CreateCrmLeadDto,
   UpdateCrmLeadDto,
@@ -19,6 +23,7 @@ import {
   ReplyTicketDto,
   UpdateTicketStatusDto,
   UpdateTicketDto,
+  VoiceCrmIntakeDto,
 } from './dto/crm.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -34,7 +39,37 @@ interface CrmOperator {
 @UseGuards(JwtAuthGuard, CrmPermissionGuard)
 @Controller('crm')
 export class CrmController {
-  constructor(private readonly crmService: CrmService) {}
+  constructor(
+    private readonly crmService: CrmService,
+    private readonly voiceCrmService: VoiceCrmService,
+  ) {}
+
+  @Get('analytics')
+  @CrmPermission('view')
+  async getAnalytics() {
+    return this.crmService.getAnalytics();
+  }
+
+  @Post('voice-intake')
+  @CrmPermission('manage')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 25 * 1024 * 1024 } }),
+  )
+  async voiceIntake(
+    @Body() dto: VoiceCrmIntakeDto,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @CurrentUser() user: CrmOperator,
+  ) {
+    const autoCreate =
+      dto?.autoCreate === true || dto?.autoCreate === 'true';
+    return this.voiceCrmService.processIntake({
+      transcript: dto?.transcript,
+      file,
+      autoCreate,
+      assignedUserId: dto?.assignedUserId,
+      operatorName: user?.fullName || user?.username,
+    });
+  }
 
   @Get('assignees')
   @CrmPermission('view')

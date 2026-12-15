@@ -1,12 +1,13 @@
-import { Controller, Get, Post, Body, Param, Query, Req } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req } from '@nestjs/common';
 
 import { Role, WorkTaskStatus } from '@prisma/client';
 import { Roles } from '../auth/roles.decorator';
 
 import {
   WorkTasksService,
-  CreateWorkTaskLine,
-  SyncMutation,
+  type CreateWorkTaskLine,
+  type SyncMutation,
+  type UpdateWorkTaskInput,
 } from './work-tasks.service';
 
 @Controller('work-tasks')
@@ -35,8 +36,6 @@ export class WorkTasksController {
     return this.service.create(body, req.user?.userId);
   }
 
-  /** صف کارهای همین کارگر — تخصیصی + بدون‌تخصیص، با پیشرفت. */
-  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES, Role.STAFF)
   /** فهرست کارگرها برای انتخابگرِ گیرنده در صندوق. */
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
   @Get('workers')
@@ -44,6 +43,8 @@ export class WorkTasksController {
     return this.service.listWorkers();
   }
 
+  /** صف کارهای همین کارگر — تخصیصی + بدون‌تخصیص، با پیشرفت. */
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES, Role.STAFF)
   @Get('mine')
   mine(@Req() req: any, @Query('warehouseId') warehouseId?: string) {
     return this.service.findForWorker(req.user.userId, warehouseId);
@@ -85,8 +86,17 @@ export class WorkTasksController {
 
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
   @Post(':id/complete')
-  complete(@Param('id') id: string, @Req() req: any) {
-    return this.service.complete(id, req.user?.userId);
+  complete(
+    @Param('id') id: string,
+    @Req() req: any,
+    @Body()
+    body?: {
+      toLocationId?: string;
+      toLocationBarcode?: string;
+      destinations?: Record<string, string>;
+    },
+  ) {
+    return this.service.complete(id, req.user?.userId ?? req.user?.id, body);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
@@ -102,6 +112,22 @@ export class WorkTasksController {
     @Body() body: { priority: 'NORMAL' | 'URGENT' },
   ) {
     return this.service.updatePriority(id, body?.priority as any);
+  }
+
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @Body() body: UpdateWorkTaskInput,
+    @Req() req: any,
+  ) {
+    return this.service.update(id, body, req.user);
+  }
+
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
+  @Delete(':id')
+  remove(@Param('id') id: string, @Req() req: any) {
+    return this.service.remove(id, req.user);
   }
 
   private isWorkTaskStatus(v: unknown): v is WorkTaskStatus {

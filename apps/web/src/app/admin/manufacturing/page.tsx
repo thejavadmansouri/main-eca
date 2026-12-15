@@ -13,6 +13,7 @@ import {
   Clock,
   ExternalLink,
   Factory,
+  FolderOpen,
   Layers,
   Pencil,
   Play,
@@ -27,6 +28,7 @@ import {
   Wrench,
 } from "lucide-react";
 
+import * as woodApi from "@/lib/api";
 import {
   completeProductionOrder,
   createBom,
@@ -36,20 +38,24 @@ import {
   createProductionOrder,
   createWorkstation,
   getBoms,
+  getLocations,
   getProductionOrders,
   getWorkstations,
   issueProductionMaterials,
   recordProductionQualityCheck,
   startProductionOrder,
   updateProductionOperation,
+  apiFetch,
 } from "@/lib/api";
 import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
   ProductionOrderRow,
   ProductionOrderStatus,
+  WoodOrderDraftSummary,
   WorkstationRow,
 } from "@/lib/types";
+import { useAuthStore } from "@/lib/auth-store";
 
 import { PageHeader } from "@/components/page-header";
 import { LoadingState, ErrorState, EmptyState } from "@/components/states";
@@ -58,6 +64,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -90,19 +97,74 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { WorkstationsManagementDialog } from "@/app/admin/wood-industry/_components/workstations-management-dialog";
 import { ParametricBomDialog } from "@/app/admin/wood-industry/_components/parametric-bom-dialog";
 import { ModernOrderWizard } from "@/components/wood/modern-order-wizard";
+import {
+  OrderDraftsDialog,
+  clearActiveWizardSession,
+  clearLocalEmergencyDraft,
+  readActiveWizardSession,
+  readLocalEmergencyDraft,
+  writeActiveWizardSession,
+  type LocalEmergencyDraftEntry,
+} from "@/components/wood/order-drafts-manager";
+import { StationChip } from "@/components/production";
+
+type RichProductSummary = {
+  id: string;
+  name: string;
+  sku?: string;
+  dimensions?: string | null;
+  material?: string | null;
+  color?: string | null;
+  thicknessMm?: number | null;
+};
+
+function ProductSpecsBadges({ product }: { product?: RichProductSummary | null }) {
+  if (!product) return null;
+  const hasAny =
+    product.dimensions ||
+    product.material ||
+    product.color ||
+    (product.thicknessMm !== undefined && product.thicknessMm !== null);
+  if (!hasAny) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1 mt-1">
+      {product.dimensions && (
+        <Badge variant="outline" className="text-[12px] font-mono px-2 py-0.5">
+          ابعاد: {product.dimensions}
+        </Badge>
+      )}
+      {product.material && (
+        <Badge variant="outline" className="text-[12px] px-2 py-0.5">
+          جنس: {product.material}
+        </Badge>
+      )}
+      {product.color && (
+        <Badge variant="outline" className="text-[12px] px-2 py-0.5">
+          رنگ: {product.color}
+        </Badge>
+      )}
+      {product.thicknessMm !== undefined && product.thicknessMm !== null && (
+        <Badge variant="outline" className="text-[12px] font-mono px-2 py-0.5">
+          {toFa(product.thicknessMm)} میل
+        </Badge>
+      )}
+    </div>
+  );
+}
 
 const STATUS_LABELS: Record<ProductionOrderStatus, { label: string; color: string }> = {
   DRAFT: { label: "پیش‌نویس", color: "border-slate-500/40 text-slate-600 bg-slate-500/5" },
   PLANNED: { label: "برنامه‌ریزی‌شده", color: "border-blue-500/40 text-blue-600 bg-blue-500/5" },
-  IN_PROGRESS: { label: "در حال ساخت (WIP)", color: "border-amber-500/40 text-amber-600 bg-amber-500/5" },
-  QUALITY_CHECK: { label: "کنترل کیفیت (QC)", color: "border-purple-500/40 text-purple-600 bg-purple-500/5" },
+  IN_PROGRESS: { label: "در حال ساخت", color: "border-amber-500/40 text-amber-600 bg-amber-500/5" },
+  QUALITY_CHECK: { label: "کنترل کیفیت", color: "border-purple-500/40 text-purple-600 bg-purple-500/5" },
   COMPLETED: { label: "تکمیل‌شده", color: "border-emerald-500/40 text-emerald-600 bg-emerald-500/5" },
-  CANCELLED: { label: "ابطال‌شده", color: "border-destructive/40 text-destructive bg-destructive/5" },
+  CANCELLED: { label: "لغوشده", color: "border-destructive/40 text-destructive bg-destructive/5" },
 };
 
 export default function ManufacturingPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const currentUser = useAuthStore((s) => s.user);
   const [activeTab, setActiveTab] = usePageTab("orders", ["orders", "boms", "workstations"], { bom: "boms" });
 
   // فیلتر سفارشات
@@ -111,9 +173,50 @@ export default function ManufacturingPage() {
 
   // دیالوگ‌های مدال
   const [newOrderOpen, setNewOrderOpen] = React.useState(false);
+  const [draftsDialogOpen, setDraftsDialogOpen] = React.useState(false);
+  const [resumeDraftId, setResumeDraftId] = React.useState<string | null>(null);
+  const [resumeLocalDraftPayload, setResumeLocalDraftPayload] = React.useState<Record<string, any> | null>(null);
+  const [pendingDeleteDraftId, setPendingDeleteDraftId] = React.useState<string | null>(null);
+  const [pendingDuplicateDraftId, setPendingDuplicateDraftId] = React.useState<string | null>(null);
+  const [pendingMetaDraftId, setPendingMetaDraftId] = React.useState<string | null>(null);
+  const [isBulkDeletingDrafts, setIsBulkDeletingDrafts] = React.useState(false);
+  const [undoDraftState, setUndoDraftState] = React.useState<{
+    label: string;
+    ids: string[];
+  } | null>(null);
+  const [localEmergencyDraft, setLocalEmergencyDraft] = React.useState<LocalEmergencyDraftEntry | null>(null);
   const [newWorkstationOpen, setNewWorkstationOpen] = React.useState(false);
   const [selectedWorkstation, setSelectedWorkstation] = React.useState<WorkstationRow | null>(null);
   const [qcModalOpen, setQcModalOpen] = React.useState(false);
+  const [qcChecklist, setQcChecklist] = React.useState({
+    dimensions: false,
+    edgeFinishing: false,
+    drillingFit: false,
+    packaging: false,
+  });
+  const [qcDefects, setQcDefects] = React.useState("");
+  const [qcInspectorName, setQcInspectorName] = React.useState("");
+  const [completeModalOpen, setCompleteModalOpen] = React.useState(false);
+  const [completeForm, setCompleteForm] = React.useState({
+    completedQuantity: 0,
+    scrapQuantity: 0,
+    targetLocationId: "",
+    laborCost: "",
+    overheadCost: "",
+  });
+
+  function openQcModal(order: ProductionOrderRow) {
+    setSelectedOrder(order);
+    setQcChecklist({
+      dimensions: false,
+      edgeFinishing: false,
+      drillingFit: false,
+      packaging: false,
+    });
+    setQcDefects("");
+    setQcInspectorName(currentUser?.fullName || currentUser?.username || "");
+    setQcModalOpen(true);
+  }
   const [parametricBomOpen, setParametricBomOpen] = React.useState(false);
 
   // وضعیت‌های فرمول ساخت (BOM)
@@ -126,7 +229,7 @@ export default function ManufacturingPage() {
   const [bomCode, setBomCode] = React.useState("");
   const [bomName, setBomName] = React.useState("");
   const [bomProductId, setBomProductId] = React.useState("");
-  const [bomProductObj, setBomProductObj] = React.useState<{ id: string; name: string; sku?: string } | null>(null);
+  const [bomProductObj, setBomProductObj] = React.useState<RichProductSummary | null>(null);
   const [bomQuantity, setBomQuantity] = React.useState<number>(1);
   const [bomUnit, setBomUnit] = React.useState("عدد");
   const [bomLaborCost, setBomLaborCost] = React.useState<number>(0);
@@ -137,7 +240,7 @@ export default function ManufacturingPage() {
   const [bomItems, setBomItems] = React.useState<
     Array<{
       materialId: string;
-      materialObj?: { id: string; name: string; sku?: string } | null;
+      materialObj?: RichProductSummary | null;
       quantity: number;
       unit: string;
       scrapPercentage: number;
@@ -164,6 +267,33 @@ export default function ManufacturingPage() {
     queryFn: () => getWorkstations(),
   });
 
+  const locationsQuery = useQuery({
+    queryKey: ["manufacturing-locations"],
+    queryFn: () => getLocations(),
+    enabled: completeModalOpen,
+  });
+
+  const syncMachineStationsMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{ syncedCount: number }>("/wood-industry/machines/sync-workstations", {
+        method: "POST",
+      }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["manufacturing-workstations"] });
+      queryClient.invalidateQueries({ queryKey: ["wood-workstations"] });
+      toast({
+        title: "همگام‌سازی ایستگاه‌های دستگاه‌ها",
+        description:
+          res.syncedCount > 0
+            ? `${toFa(res.syncedCount)} ایستگاه مستقل برای دستگاه‌های تولیدی ایجاد شد.`
+            : "تمام دستگاه‌های تولیدی دارای ایستگاه کاری مستقل هستند.",
+      });
+    },
+    onError: (err: any) => {
+      toast({ variant: "destructive", title: "خطا", description: err?.message || "همگام‌سازی ناموفق بود." });
+    },
+  });
+
   // میوتیشن‌های سفارش تولید
   const startOrderMutation = useMutation({
     mutationFn: (id: string) => startProductionOrder(id),
@@ -187,10 +317,22 @@ export default function ManufacturingPage() {
   });
 
   const completeOrderMutation = useMutation({
-    mutationFn: ({ id, qty }: { id: string; qty: number }) =>
-      completeProductionOrder(id, { completedQuantity: qty }),
+    mutationFn: ({
+      id,
+      dto,
+    }: {
+      id: string;
+      dto: {
+        completedQuantity: number;
+        scrapQuantity: number;
+        targetLocationId?: string;
+        laborCost?: number;
+        overheadCost?: number;
+      };
+    }) => completeProductionOrder(id, dto),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      setCompleteModalOpen(false);
       setSelectedOrder(null);
       toast({
         title: "تکمیل و رسید انبار",
@@ -202,6 +344,38 @@ export default function ManufacturingPage() {
         variant: "destructive",
         title: "خطا در ثبت تکمیل سفارش",
         description: err?.message || "مشکلی در رسید انبار پیش آمد.",
+      });
+    },
+  });
+
+  const recordQcMutation = useMutation({
+    mutationFn: ({
+      id,
+      dto,
+    }: {
+      id: string;
+      dto: {
+        inspectorName?: string;
+        passed: boolean;
+        checklist: Record<string, boolean>;
+        defects?: string;
+      };
+    }) => recordProductionQualityCheck(id, dto),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
+      setQcModalOpen(false);
+      toast({
+        title: res.passed ? "تأیید کنترل کیفیت" : "ثبت مردودی کنترل کیفیت",
+        description: res.passed
+          ? "نتیجه قبولی ثبت شد و سفارش آماده تکمیل و رسید انبار است."
+          : "عدم انطباق ثبت شد؛ سفارش برای اصلاح در وضعیت در حال انجام باقی ماند.",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "خطا در ثبت بازرسی QC",
+        description: err?.message || "ثبت نتیجه کنترل کیفیت ناموفق بود.",
       });
     },
   });
@@ -233,7 +407,17 @@ export default function ManufacturingPage() {
       setBomName(full.name);
       setBomProductId(full.productId);
       setBomProductObj(
-        full.product ? { id: full.product.id, name: full.product.name, sku: full.product.sku } : null
+        full.product
+          ? {
+              id: full.product.id,
+              name: full.product.name,
+              sku: full.product.sku,
+              dimensions: (full.product as any).dimensions ?? null,
+              material: (full.product as any).material ?? null,
+              color: (full.product as any).color ?? null,
+              thicknessMm: (full.product as any).thicknessMm ?? null,
+            }
+          : null
       );
       setBomQuantity(full.quantity);
       setBomUnit(full.unit || "عدد");
@@ -245,7 +429,15 @@ export default function ManufacturingPage() {
         (full.items || []).map((it) => ({
           materialId: it.materialId,
           materialObj: it.material
-            ? { id: it.material.id, name: it.material.name, sku: it.material.sku }
+            ? {
+                id: it.material.id,
+                name: it.material.name,
+                sku: it.material.sku,
+                dimensions: (it.material as any).dimensions ?? null,
+                material: (it.material as any).material ?? null,
+                color: (it.material as any).color ?? null,
+                thicknessMm: (it.material as any).thicknessMm ?? null,
+              }
             : null,
           quantity: it.quantity,
           unit: it.unit || "عدد",
@@ -369,6 +561,63 @@ export default function ManufacturingPage() {
     },
   });
 
+  const draftsQuery = useQuery({
+    queryKey: ["wood-order-drafts"],
+    queryFn: async () => {
+      try {
+        const fn = (woodApi as any).getWoodOrderDrafts;
+        if (typeof fn !== "function") return [] as WoodOrderDraftSummary[];
+        return (await fn()) as WoodOrderDraftSummary[];
+      } catch {
+        return [] as WoodOrderDraftSummary[];
+      }
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
+
+  React.useEffect(() => {
+    setLocalEmergencyDraft(readLocalEmergencyDraft("new", currentUser?.id));
+  }, [currentUser?.id, newOrderOpen, draftsDialogOpen]);
+
+  const restoredWizardSessionUserRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const userScope = currentUser?.id || "anon";
+    if (restoredWizardSessionUserRef.current === userScope) return;
+    restoredWizardSessionUserRef.current = userScope;
+
+    const session = readActiveWizardSession("manufacturing", currentUser?.id);
+    if (!session?.open || newOrderOpen) return;
+
+    const localDraft = readLocalEmergencyDraft(session.scopeKey || "new", currentUser?.id);
+    const localMatchesSession = Boolean(
+      localDraft &&
+        (session.draftId
+          ? localDraft.payload?.activeDraftId === session.draftId
+          : !localDraft.payload?.activeDraftId),
+    );
+    if (localMatchesSession && localDraft) {
+      setResumeDraftId(null);
+      setResumeLocalDraftPayload(localDraft.payload);
+      setNewOrderOpen(true);
+      return;
+    }
+    if (session.draftId) {
+      setResumeLocalDraftPayload(null);
+      setResumeDraftId(session.draftId);
+      setNewOrderOpen(true);
+      return;
+    }
+    setResumeDraftId(null);
+    setResumeLocalDraftPayload(null);
+    setNewOrderOpen(true);
+  }, [currentUser?.id, newOrderOpen]);
+
+  const serverDrafts = draftsQuery.data ?? [];
+  const totalDraftsCount =
+    serverDrafts.filter((d) => !d.isAutoSave).length +
+    (serverDrafts.some((d) => d.isAutoSave) || Boolean(localEmergencyDraft) ? 1 : 0);
+
   const orders = ordersQuery.data ?? [];
   const boms = bomsQuery.data ?? [];
   const workstations = workstationsQuery.data ?? [];
@@ -384,70 +633,70 @@ export default function ManufacturingPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="مدیریت تولید و مهندسی ساخت"
-        description="فرمول ساخت چندسطحی (BOM)، برنامه‌ریزی کارگاهی، ایستگاه‌های کاری و کنترل کیفیت"
+        title="برنامه‌ریزی و لیست مواد ساخت"
+        description="لیست مواد اولیه، برنامه‌ریزی کارگاه، ایستگاه‌های کاری و کنترل کیفیت"
         icon={Factory}
       />
 
       {/* کارت‌های شاخص‌های کلیدی تولید */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <Card className="p-3 bg-card border shadow-2xs">
-          <div className="flex items-center justify-between text-muted-foreground text-3xs">
-            <span>در حال ساخت (WIP)</span>
+          <div className="flex items-center justify-between text-muted-foreground text-xs">
+            <span>در حال ساخت</span>
             <Play className="h-3.5 w-3.5 text-amber-600" />
           </div>
           <div className="text-xl font-bold font-mono text-foreground mt-1">
             {toFa(activeOrdersCount)}
           </div>
-          <div className="text-3xs text-muted-foreground mt-0.5">سفارش در خطوط کارگاهی</div>
+          <div className="text-xs text-muted-foreground mt-0.5">سفارش در خطوط کارگاهی</div>
         </Card>
 
         <Card className="p-3 bg-card border shadow-2xs">
-          <div className="flex items-center justify-between text-muted-foreground text-3xs">
+          <div className="flex items-center justify-between text-muted-foreground text-xs">
             <span>برنامه‌ریزی‌شده</span>
             <Clock className="h-3.5 w-3.5 text-blue-600" />
           </div>
           <div className="text-xl font-bold font-mono text-foreground mt-1">
             {toFa(plannedOrdersCount)}
           </div>
-          <div className="text-3xs text-muted-foreground mt-0.5">آماده تخصیص مواد اولیه</div>
+          <div className="text-xs text-muted-foreground mt-0.5">آماده تخصیص مواد اولیه</div>
         </Card>
 
         <Card className="p-3 bg-card border shadow-2xs">
-          <div className="flex items-center justify-between text-muted-foreground text-3xs">
-            <span>کنترل کیفیت (QC)</span>
+          <div className="flex items-center justify-between text-muted-foreground text-xs">
+            <span>کنترل کیفیت</span>
             <ShieldCheck className="h-3.5 w-3.5 text-purple-600" />
           </div>
           <div className="text-xl font-bold font-mono text-foreground mt-1">
             {toFa(qcOrdersCount)}
           </div>
-          <div className="text-3xs text-muted-foreground mt-0.5">در انتظار بازرسی نهایی</div>
+          <div className="text-xs text-muted-foreground mt-0.5">در انتظار بازرسی نهایی</div>
         </Card>
 
         <Card className="p-3 bg-card border shadow-2xs">
-          <div className="flex items-center justify-between text-muted-foreground text-3xs">
-            <span>بهای تمام‌شده تولید (COGM)</span>
+          <div className="flex items-center justify-between text-muted-foreground text-xs">
+            <span>هزینه کل ساخت</span>
             <Scale className="h-3.5 w-3.5 text-emerald-600" />
           </div>
           <div className="text-sm font-bold font-mono text-emerald-700 dark:text-emerald-400 mt-1">
             {money(completedCost)}
           </div>
-          <div className="text-3xs text-muted-foreground mt-0.5">مجموع محصولات تکمیل‌شده</div>
+          <div className="text-xs text-muted-foreground mt-0.5">مجموع محصولات تکمیل‌شده</div>
         </Card>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} dir="rtl" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-2">
-          <TabsList className="h-9 justify-start rounded-md border bg-muted/50 p-1">
-            <TabsTrigger value="orders" className="text-xs gap-1.5">
+          <TabsList className="h-10 justify-start rounded-md border bg-muted/50 p-1">
+            <TabsTrigger value="orders" className="text-[13px] gap-1.5">
               <Boxes className="h-3.5 w-3.5" />
-              <span>سفارشات تولید ({toFa(orders.length)})</span>
+              <span>سفارش‌های تولید ({toFa(orders.length)})</span>
             </TabsTrigger>
-            <TabsTrigger value="boms" className="text-xs gap-1.5">
+            <TabsTrigger value="boms" className="text-[13px] gap-1.5">
               <Layers className="h-3.5 w-3.5" />
-              <span>فرمول‌های ساخت / BOM ({toFa(boms.length)})</span>
+              <span>لیست مواد اولیه ({toFa(boms.length)})</span>
             </TabsTrigger>
-            <TabsTrigger value="workstations" className="text-xs gap-1.5">
+            <TabsTrigger value="workstations" className="text-[13px] gap-1.5">
               <Wrench className="h-3.5 w-3.5" />
               <span>ایستگاه‌های کاری ({toFa(workstations.length)})</span>
             </TabsTrigger>
@@ -455,48 +704,90 @@ export default function ManufacturingPage() {
 
           <div className="flex items-center gap-2">
             {activeTab === "orders" && (
-              <Button
-                size="sm"
-                className="h-8 text-xs gap-1.5 bg-primary text-primary-foreground"
-                onClick={() => setNewOrderOpen(true)}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>سفارش تولید جدید</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 text-[13px] gap-1.5"
+                  onClick={() => setDraftsDialogOpen(true)}
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-[#007aff]" />
+                  <span>پیش‌نویس‌ها</span>
+                  <span className="rounded bg-[#007aff]/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#005ecb]">
+                    {toFa(totalDraftsCount)}
+                  </span>
+                </Button>
+                <Button
+                  size="sm"
+                  className="h-9 text-[13px] gap-1.5 bg-primary text-primary-foreground"
+                  onClick={() => {
+                    setResumeDraftId(null);
+                    setResumeLocalDraftPayload(null);
+                    setNewOrderOpen(true);
+                    writeActiveWizardSession(
+                      "manufacturing",
+                      {
+                        open: true,
+                        draftId: null,
+                        scopeKey: "new",
+                        updatedAt: new Date().toISOString(),
+                      },
+                      currentUser?.id,
+                    );
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>سفارش تولید جدید</span>
+                </Button>
+              </div>
             )}
             {activeTab === "boms" && (
               <div className="flex items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  className="h-8 text-xs gap-1.5 border-blue-500/30 text-blue-700 hover:bg-blue-500/5 dark:text-blue-400"
+                  className="h-9 text-[13px] gap-1.5 border-blue-500/30 text-blue-700 hover:bg-blue-500/5 dark:text-blue-400"
                   onClick={() => setParametricBomOpen(true)}
                 >
                   <Calculator className="h-3.5 w-3.5 text-blue-600" />
-                  <span>فرمول پارامتریک و آنالیز کابینت</span>
+                  <span>محاسبه مواد کابینت</span>
                 </Button>
                 <Button
                   size="sm"
-                  className="h-8 text-xs gap-1.5 bg-primary text-primary-foreground"
+                  className="h-9 text-[13px] gap-1.5 bg-primary text-primary-foreground"
                   onClick={handleOpenNewBom}
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span>فرمول ساخت جدید (BOM)</span>
+                  <span>لیست مواد اولیه جدید</span>
                 </Button>
               </div>
             )}
             {activeTab === "workstations" && (
-              <Button
-                size="sm"
-                className="h-8 text-xs gap-1.5 bg-primary text-primary-foreground"
-                onClick={() => {
-                  setSelectedWorkstation(null);
-                  setNewWorkstationOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>ایستگاه کاری جدید</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs gap-1.5"
+                  disabled={syncMachineStationsMutation.isPending}
+                  onClick={() => syncMachineStationsMutation.mutate()}
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", syncMachineStationsMutation.isPending && "animate-spin")} />
+                  <span>همگام‌سازی ایستگاه‌های دستگاه‌ها</span>
+                </Button>
+                <Button
+                  size="sm"
+                  className="h-8 text-xs gap-1.5 bg-primary text-primary-foreground"
+                  onClick={() => {
+                    setSelectedWorkstation(null);
+                    setNewWorkstationOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>ایستگاه کاری جدید</span>
+                </Button>
+              </div>
             )}
           </div>
         </div>
@@ -547,7 +838,7 @@ export default function ManufacturingPage() {
                   <TableRow>
                     <TableHead className="w-24 text-start">کد سفارش</TableHead>
                     <TableHead className="text-start">محصول خروجی</TableHead>
-                    <TableHead className="text-start">فرمول ساخت (BOM)</TableHead>
+                    <TableHead className="text-start">لیست مواد اولیه</TableHead>
                     <TableHead className="w-24 text-center">تیراژ درخواستی</TableHead>
                     <TableHead className="w-24 text-center">ساخته‌شده</TableHead>
                     <TableHead className="w-28 text-center">وضعیت</TableHead>
@@ -573,6 +864,7 @@ export default function ManufacturingPage() {
                               SKU: {o.product.sku}
                             </span>
                           )}
+                          <ProductSpecsBadges product={o.product as RichProductSummary} />
                         </TableCell>
                         <TableCell className="text-muted-foreground text-2xs">
                           {o.bom?.name ?? "—"}
@@ -619,18 +911,15 @@ export default function ManufacturingPage() {
                                 <span>شروع کار</span>
                               </Button>
                             )}
-                            {o.status === "IN_PROGRESS" && (
+                            {(o.status === "IN_PROGRESS" || o.status === "QUALITY_CHECK") && (
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className="h-6 px-2 text-2xs gap-1 border-purple-500/40 text-purple-700 hover:bg-purple-500/10"
-                                onClick={() => {
-                                  setSelectedOrder(o);
-                                  setQcModalOpen(true);
-                                }}
+                                onClick={() => openQcModal(o)}
                               >
                                 <ShieldCheck className="h-3 w-3" />
-                                <span>کنترل QC</span>
+                                <span>{o.status === "QUALITY_CHECK" ? "بازرسی مجدد QC" : "کنترل QC"}</span>
                               </Button>
                             )}
                             {o.status === "QUALITY_CHECK" && (
@@ -638,12 +927,17 @@ export default function ManufacturingPage() {
                                 variant="outline"
                                 size="sm"
                                 className="h-6 px-2 text-2xs gap-1 border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10"
-                                onClick={() =>
-                                  completeOrderMutation.mutate({
-                                    id: o.id,
-                                    qty: o.targetQuantity,
-                                  })
-                                }
+                                onClick={() => {
+                                  setSelectedOrder(o);
+                                  setCompleteForm({
+                                    completedQuantity: o.targetQuantity,
+                                    scrapQuantity: 0,
+                                    targetLocationId: "",
+                                    laborCost: o.totalLaborCost ? String(o.totalLaborCost) : "",
+                                    overheadCost: o.totalOverheadCost ? String(o.totalOverheadCost) : "",
+                                  });
+                                  setCompleteModalOpen(true);
+                                }}
                                 disabled={completeOrderMutation.isPending}
                               >
                                 <CheckCircle2 className="h-3 w-3" />
@@ -670,8 +964,8 @@ export default function ManufacturingPage() {
             <LoadingState label="در حال دریافت فرمول‌های ساخت..." />
           ) : !boms.length ? (
             <EmptyState
-              title="هیچ فرمول ساختی ثبت نشده است"
-              description="فرمول ساخت (BOM) شامل ریز مواد اولیه، درصد ضایعات و مراحل ایستگاه‌های کاری است."
+              title="هیچ لیست موادی ثبت نشده است"
+              description="لیست مواد اولیه شامل ریز مواد مورد نیاز، درصد پرتی و مراحل ایستگاه‌های کاری است."
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -691,6 +985,7 @@ export default function ManufacturingPage() {
                       <p className="text-2xs text-muted-foreground mt-0.5">
                         محصول نهایی: {b.product?.name} (مبنا: {toFa(b.quantity)} {b.unit})
                       </p>
+                      <ProductSpecsBadges product={b.product as RichProductSummary} />
                     </div>
 
                     <Badge
@@ -773,21 +1068,34 @@ export default function ManufacturingPage() {
               {workstations.map((ws) => (
                 <Card key={ws.id} className="p-3 border shadow-2xs space-y-2 flex flex-col justify-between">
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-2xs font-bold text-purple-600 dark:text-purple-400">
-                        {ws.code}
-                      </span>
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5">
+                        <StationChip code={ws.code} size="sm" />
+                        {ws.isDedicatedMachineStation && (
+                          <Badge variant="outline" className="text-[12px] px-2 py-0.5 border-sky-500/40 bg-sky-500/10 text-sky-700">
+                            ایستگاه مستقل دستگاه
+                          </Badge>
+                        )}
+                      </div>
                       <Badge
                         variant="outline"
-                        className="text-3xs border-emerald-500/30 text-emerald-600 bg-emerald-500/5"
+                        className="text-[12px] border-emerald-500/30 text-emerald-600 bg-emerald-500/5"
                       >
-                        {ws.status === "ACTIVE" ? "در حال کار" : "آماده به کار"}
+                        {ws.status === "ACTIVE" ? "در حال کار" : ws.status === "MAINTENANCE" ? "در سرویس/تعمیر" : "آماده به کار"}
                       </Badge>
                     </div>
-                    <h4 className="text-xs font-bold text-foreground">{ws.name}</h4>
+                    <h4 className="text-[13px] font-bold text-foreground">{ws.name}</h4>
+                    {Array.isArray((ws as any).machines) && (ws as any).machines.length > 0 && (
+                      <div className="text-[12px] text-sky-700 dark:text-sky-400">
+                        دستگاه متصل: {(ws as any).machines.map((m: any) => m.name || m.code).join("، ")}
+                      </div>
+                    )}
                     <div className="text-2xs text-muted-foreground space-y-0.5">
                       <div>نرخ ساعتی: {money(ws.hourlyRate)} تومان</div>
                       <div>ظرفیت روزانه: {toFa(Math.round(ws.capacityMinutesPerDay / 60))} ساعت</div>
+                      {(ws as any)._count?.orderOperations !== undefined && (
+                        <div>عملیات زمان‌بندی‌شده: {toFa((ws as any)._count.orderOperations)} مورد</div>
+                      )}
                       {ws.location && <div>موقعیت: {ws.location}</div>}
                     </div>
                   </div>
@@ -831,23 +1139,243 @@ export default function ManufacturingPage() {
                 <div>تعداد بازرسی: <span className="font-mono">{toFa(selectedOrder.targetQuantity)} دستگاه</span></div>
               </div>
 
+              <div className="space-y-1">
+                <Label className="text-xs">نام بازرس کنترل کیفیت</Label>
+                <Input
+                  value={qcInspectorName}
+                  onChange={(e) => setQcInspectorName(e.target.value)}
+                  disabled={currentUser?.role !== "ADMIN"}
+                  placeholder="نام بازرس از حساب کاربری ثبت می‌شود"
+                  className="h-8 text-xs"
+                />
+              </div>
+
               <div className="space-y-2 border-t pt-2">
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" defaultChecked className="h-4 w-4 rounded border-input" />
+                  <Checkbox
+                    checked={qcChecklist.dimensions}
+                    onCheckedChange={(checked) =>
+                      setQcChecklist((prev) => ({ ...prev, dimensions: checked === true }))
+                    }
+                  />
                   <span>انطباق ابعاد برش با نقشه فنی (دقت کمتر از ۰.۵ میلی‌متر)</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" defaultChecked className="h-4 w-4 rounded border-input" />
+                  <Checkbox
+                    checked={qcChecklist.edgeFinishing}
+                    onCheckedChange={(checked) =>
+                      setQcChecklist((prev) => ({ ...prev, edgeFinishing: checked === true }))
+                    }
+                  />
                   <span>کیفیت چسبندگی و یکنواختی نوار لبه ۲ میل بدون لب‌پریدگی</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" defaultChecked className="h-4 w-4 rounded border-input" />
+                  <Checkbox
+                    checked={qcChecklist.drillingFit}
+                    onCheckedChange={(checked) =>
+                      setQcChecklist((prev) => ({ ...prev, drillingFit: checked === true }))
+                    }
+                  />
                   <span>دقت سوراخ‌کاری لولاها و ریل کشو در ایستگاه CNC</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" defaultChecked className="h-4 w-4 rounded border-input" />
+                  <Checkbox
+                    checked={qcChecklist.packaging}
+                    onCheckedChange={(checked) =>
+                      setQcChecklist((prev) => ({ ...prev, packaging: checked === true }))
+                    }
+                  />
                   <span>سلامت فیزیکی روکش MDF و بسته‌بندی نهایی</span>
                 </label>
+              </div>
+
+              <div className="space-y-1 border-t pt-2">
+                <Label className="text-xs">
+                  شرح ایرادات / ملاحظات{" "}
+                  {!Object.values(qcChecklist).every(Boolean) && (
+                    <span className="text-destructive">* (در صورت مردودی الزامی)</span>
+                  )}
+                </Label>
+                <Textarea
+                  value={qcDefects}
+                  onChange={(e) => setQcDefects(e.target.value)}
+                  placeholder="در صورت عدم تأیید هر مورد، شرح دقیق ایراد را وارد کنید..."
+                  className="text-xs min-h-[70px]"
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="flex gap-2 sm:justify-start">
+            {(() => {
+              const allPassed = Object.values(qcChecklist).every(Boolean);
+              const missingDefects = !allPassed && !qcDefects.trim();
+              return (
+                <Button
+                  className={cn(
+                    "text-xs text-white",
+                    allPassed
+                      ? "bg-emerald-600 hover:bg-emerald-700"
+                      : "bg-amber-600 hover:bg-amber-700",
+                  )}
+                  disabled={recordQcMutation.isPending || missingDefects}
+                  onClick={() => {
+                    if (!selectedOrder) return;
+                    recordQcMutation.mutate({
+                      id: selectedOrder.id,
+                      dto: {
+                        inspectorName:
+                          currentUser?.role === "ADMIN"
+                            ? qcInspectorName.trim() || undefined
+                            : undefined,
+                        passed: allPassed,
+                        checklist: qcChecklist,
+                        defects: qcDefects.trim() || undefined,
+                      },
+                    });
+                  }}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 ml-1" />
+                  {recordQcMutation.isPending
+                    ? "در حال ثبت..."
+                    : allPassed
+                      ? "تأیید کیفی و مجوز رسید انبار"
+                      : "ثبت عدم انطباق (مردود)"}
+                </Button>
+              );
+            })()}
+            <Button
+              variant="outline"
+              className="text-xs"
+              disabled={recordQcMutation.isPending}
+              onClick={() => setQcModalOpen(false)}
+            >
+              انصراف
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* مودال تکمیل سفارش تولید و رسید محصول نهایی به انبار (باگ ۳ و ۴) */}
+      <Dialog open={completeModalOpen} onOpenChange={setCompleteModalOpen}>
+        <DialogContent className="sm:max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold">تکمیل سفارش تولید و صدور رسید انبار</DialogTitle>
+            <DialogDescription className="text-xs">
+              تعداد واقعی تولید سالم، ضایعات و قفسه/مکان مقصد انبار را مشخص کنید.
+            </DialogDescription>
+          </DialogHeader>
+
+          {selectedOrder && (
+            <div className="space-y-3 py-2 text-xs">
+              <div className="rounded bg-muted/40 p-2 space-y-1">
+                <div>سفارش: <span className="font-mono font-semibold">{selectedOrder.code}</span></div>
+                <div>محصول: <span className="font-semibold">{selectedOrder.product?.name}</span></div>
+                <div>تعداد برنامه‌ریزی‌شده: <span className="font-mono">{toFa(selectedOrder.targetQuantity)}</span></div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">تعداد تولید سالم *</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={completeForm.completedQuantity}
+                    onChange={(e) =>
+                      setCompleteForm((p) => ({
+                        ...p,
+                        completedQuantity: Math.max(0, Number(e.target.value) || 0),
+                      }))
+                    }
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">تعداد ضایعات</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={completeForm.scrapQuantity}
+                    onChange={(e) =>
+                      setCompleteForm((p) => ({
+                        ...p,
+                        scrapQuantity: Math.max(0, Number(e.target.value) || 0),
+                      }))
+                    }
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">
+                  قفسه / مکان مقصد انبار {completeForm.completedQuantity > 0 && <span className="text-destructive">*</span>}
+                </Label>
+                <Select
+                  value={completeForm.targetLocationId}
+                  onValueChange={(val) =>
+                    setCompleteForm((p) => ({ ...p, targetLocationId: val }))
+                  }
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue
+                      placeholder={
+                        locationsQuery.isLoading
+                          ? "در حال دریافت مکان‌ها..."
+                          : "انتخاب قفسه یا مکان انبار محصول نهایی"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(locationsQuery.data ?? [])
+                      .filter((loc) => loc.isActive !== false)
+                      .map((loc) => (
+                        <SelectItem key={loc.id} value={loc.id} className="text-xs">
+                          {loc.path || loc.name}
+                          {loc.code ? ` (${loc.code})` : ""}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">هزینه دستمزد (اختیاری)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    placeholder="برآورد BOM"
+                    value={completeForm.laborCost}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setCompleteForm((p) => ({
+                        ...p,
+                        laborCost: v === "" ? "" : String(Math.max(0, Number(v) || 0)),
+                      }));
+                    }}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">هزینه سربار (اختیاری)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    placeholder="برآورد BOM"
+                    value={completeForm.overheadCost}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setCompleteForm((p) => ({
+                        ...p,
+                        overheadCost: v === "" ? "" : String(Math.max(0, Number(v) || 0)),
+                      }));
+                    }}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -855,27 +1383,40 @@ export default function ManufacturingPage() {
           <DialogFooter className="flex gap-2 sm:justify-start">
             <Button
               className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-              onClick={async () => {
-                if (selectedOrder) {
-                  await recordProductionQualityCheck(selectedOrder.id, {
-                    inspectorName: "کارشناس تضمین کیفیت",
-                    passed: true,
-                    checklist: {
-                      dimensions: true,
-                      edgeFinishing: true,
-                      drillingFit: true,
-                      packaging: true,
-                    },
-                  });
-                  queryClient.invalidateQueries({ queryKey: ["production-orders"] });
-                  setQcModalOpen(false);
-                }
+              disabled={
+                completeOrderMutation.isPending ||
+                completeForm.completedQuantity + completeForm.scrapQuantity <= 0 ||
+                (completeForm.completedQuantity > 0 && !completeForm.targetLocationId)
+              }
+              onClick={() => {
+                if (!selectedOrder) return;
+                completeOrderMutation.mutate({
+                  id: selectedOrder.id,
+                  dto: {
+                    completedQuantity: completeForm.completedQuantity,
+                    scrapQuantity: completeForm.scrapQuantity,
+                    ...(completeForm.completedQuantity > 0
+                      ? { targetLocationId: completeForm.targetLocationId }
+                      : {}),
+                    ...(completeForm.laborCost.trim() !== ""
+                      ? { laborCost: Number(completeForm.laborCost) }
+                      : {}),
+                    ...(completeForm.overheadCost.trim() !== ""
+                      ? { overheadCost: Number(completeForm.overheadCost) }
+                      : {}),
+                  },
+                });
               }}
             >
               <CheckCircle2 className="h-3.5 w-3.5 ml-1" />
-              تأیید کیفی و مجوز رسید انبار
+              {completeOrderMutation.isPending ? "در حال ثبت..." : "تأیید تکمیل و ثبت موجودی"}
             </Button>
-            <Button variant="outline" className="text-xs" onClick={() => setQcModalOpen(false)}>
+            <Button
+              variant="outline"
+              className="text-xs"
+              disabled={completeOrderMutation.isPending}
+              onClick={() => setCompleteModalOpen(false)}
+            >
               انصراف
             </Button>
           </DialogFooter>
@@ -893,7 +1434,7 @@ export default function ManufacturingPage() {
           <DialogHeader>
             <DialogTitle className="text-base font-bold flex items-center gap-2">
               <Layers className="h-4 w-4 text-primary" />
-              <span>{editingBomId ? "ویرایش فرمول ساخت (BOM)" : "تعریف فرمول ساخت جدید (BOM)"}</span>
+              <span>{editingBomId ? "ویرایش لیست مواد اولیه" : "تعریف لیست مواد اولیه جدید"}</span>
             </DialogTitle>
             <DialogDescription className="text-xs">
               مشخصات محصول خروجی، اقلام مواد اولیه، درصدهای ضایعات و برآورد هزینه‌های ساخت را وارد نمایید.
@@ -934,18 +1475,31 @@ export default function ManufacturingPage() {
                   initialProduct={bomProductObj}
                   onChange={(p) => {
                     setBomProductId(p?.id || "");
-                    setBomProductObj(p ? { id: p.id, name: p.name, sku: p.sku } : null);
+                    setBomProductObj(
+                      p
+                        ? {
+                            id: p.id,
+                            name: p.name,
+                            sku: p.sku,
+                            dimensions: p.dimensions ?? null,
+                            material: p.material ?? null,
+                            color: p.color ?? null,
+                            thicknessMm: p.thicknessMm ?? null,
+                          }
+                        : null,
+                    );
                     if (p?.unit && !bomUnit) {
                       setBomUnit(p.unit);
                     }
                   }}
                   placeholder="جستجو و انتخاب محصول خروجی..."
                 />
+                <ProductSpecsBadges product={bomProductObj} />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1.5">
-                  <Label className="text-2xs font-semibold">تیراژ مبنا</Label>
+                  <Label className="text-[12px] font-semibold">تعداد ساخت مبنا</Label>
                   <Input
                     type="number"
                     min="0.01"
@@ -1018,22 +1572,22 @@ export default function ManufacturingPage() {
               </select>
             </fieldset>}
             <div className="space-y-1.5">
-              <Label className="text-2xs font-semibold">شرح فرآیند و توالی ساخت (Routing Note)</Label>
+              <Label className="text-[12px] font-semibold">شرح مراحل و مسیر ساخت</Label>
               <Textarea
-                className="text-xs resize-none h-16"
+                className="text-[13px] resize-none h-16"
                 placeholder="توضیحات مسیر ایستگاه‌ها، نکات ایمنی و استانداردهای برش و مونتاژ..."
                 value={bomRoutingNote}
                 onChange={(e) => setBomRoutingNote(e.target.value)}
               />
             </div>
 
-            {/* اقلام مواد اولیه مصرفی (BOM Items) */}
+            {/* اقلام مواد اولیه مصرفی */}
             <div className="space-y-2 border-t pt-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <h5 className="text-xs font-bold text-foreground">اقلام مواد اولیه مصرفی (ریز مواد BOM)</h5>
-                  <p className="text-3xs text-muted-foreground">
-                    مواد اولیه، یراق‌آلات، ورق MDF و قطعات موردنیاز به ازای تیراژ مبنا
+                  <h5 className="text-[13px] font-bold text-foreground">اقلام مواد اولیه مصرفی</h5>
+                  <p className="text-[12px] text-muted-foreground">
+                    مواد اولیه، یراق‌آلات، ورق و قطعات موردنیاز به ازای تعداد ساخت مبنا
                   </p>
                 </div>
                 <Button
@@ -1068,12 +1622,23 @@ export default function ManufacturingPage() {
                           onChange={(p) => {
                             handleUpdateBomItem(idx, {
                               materialId: p?.id || "",
-                              materialObj: p ? { id: p.id, name: p.name, sku: p.sku } : null,
+                              materialObj: p
+                                ? {
+                                    id: p.id,
+                                    name: p.name,
+                                    sku: p.sku,
+                                    dimensions: p.dimensions ?? null,
+                                    material: p.material ?? null,
+                                    color: p.color ?? null,
+                                    thicknessMm: p.thicknessMm ?? null,
+                                  }
+                                : null,
                               unit: p?.unit || item.unit || "عدد",
                             });
                           }}
                           placeholder="انتخاب ماده اولیه..."
                         />
+                        <ProductSpecsBadges product={item.materialObj} />
                       </div>
 
                       <div className="sm:col-span-2">
@@ -1165,7 +1730,7 @@ export default function ManufacturingPage() {
         onOpenChange={(v) => {
           if (!v) setDeletingBom(null);
         }}
-        title="حذف فرمول ساخت (BOM)"
+        title="حذف لیست مواد اولیه"
         description={`آیا از حذف فرمول ساخت «${deletingBom?.name}» اطمینان دارید؟ تمام اقلام مواد اولیه و مراحل مرتبط با این فرمول پاک خواهند شد.`}
         confirmText="حذف نهایی"
         destructive
@@ -1198,15 +1763,185 @@ export default function ManufacturingPage() {
         initialStation={selectedWorkstation}
       />
 
-      {/* دیالوگ ویزارد ۵ مرحله‌ای ثبت سفارش ساخت و تولید */}
-      <ModernOrderWizard
-        open={newOrderOpen}
-        onClose={() => setNewOrderOpen(false)}
-        onSuccess={() => {
-          setNewOrderOpen(false);
-          ordersQuery.refetch();
+      {/* دیالوگ مدیریت پیش‌نویس‌ها */}
+      <OrderDraftsDialog
+        open={draftsDialogOpen}
+        onOpenChange={setDraftsDialogOpen}
+        mode="page"
+        drafts={serverDrafts}
+        localEmergencyDraft={localEmergencyDraft}
+        isLoading={draftsQuery.isLoading}
+        currentUserId={currentUser?.id}
+        currentUserName={currentUser?.fullName || currentUser?.username}
+        pendingDeleteId={pendingDeleteDraftId}
+        pendingDuplicateId={pendingDuplicateDraftId}
+        pendingMetaId={pendingMetaDraftId}
+        isBulkDeleting={isBulkDeletingDrafts}
+        undoState={
+          undoDraftState
+            ? {
+                label: undoDraftState.label,
+                onUndo: async () => {
+                  const ids = undoDraftState.ids;
+                  const restoreFn = (woodApi as any).restoreWoodOrderDraft;
+                  const bulkRestoreFn = (woodApi as any).bulkRestoreWoodOrderDrafts;
+                  if (ids.length === 1 && typeof restoreFn === "function") {
+                    await restoreFn(ids[0]!);
+                  } else if (ids.length > 0 && typeof bulkRestoreFn === "function") {
+                    await bulkRestoreFn(ids);
+                  }
+                  setUndoDraftState(null);
+                  await queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
+                  toast({ title: "پیش‌نویس‌ها بازگردانی شدند" });
+                },
+              }
+            : null
+        }
+        onDismissUndo={() => setUndoDraftState(null)}
+        onResumeServerDraft={(draft) => {
+          setResumeLocalDraftPayload(null);
+          setResumeDraftId(draft.id);
+          setDraftsDialogOpen(false);
+          setNewOrderOpen(true);
+          writeActiveWizardSession(
+            "manufacturing",
+            {
+              open: true,
+              draftId: draft.isAutoSave ? null : draft.id,
+              scopeKey: "new",
+              updatedAt: new Date().toISOString(),
+            },
+            currentUser?.id,
+          );
+        }}
+        onResumeLocalDraft={(localDraft) => {
+          setResumeDraftId(null);
+          setResumeLocalDraftPayload(localDraft.payload);
+          setDraftsDialogOpen(false);
+          setNewOrderOpen(true);
+          const linkedId =
+            typeof localDraft.payload?.activeDraftId === "string" &&
+            localDraft.payload.activeDraftId.trim()
+              ? localDraft.payload.activeDraftId.trim()
+              : null;
+          writeActiveWizardSession(
+            "manufacturing",
+            {
+              open: true,
+              draftId: linkedId,
+              scopeKey: localDraft.scopeKey || "new",
+              updatedAt: new Date().toISOString(),
+            },
+            currentUser?.id,
+          );
+        }}
+        onDeleteServerDraft={async (draft) => {
+          const fn = (woodApi as any).deleteWoodOrderDraft;
+          if (typeof fn !== "function") return;
+          setPendingDeleteDraftId(draft.id);
+          try {
+            await fn(draft.id);
+            if (draft.isAutoSave) {
+              clearLocalEmergencyDraft("new", currentUser?.id);
+              setLocalEmergencyDraft(null);
+            } else if (typeof (woodApi as any).restoreWoodOrderDraft === "function") {
+              setUndoDraftState({ label: `پیش‌نویس «${draft.title}» حذف شد.`, ids: [draft.id] });
+            }
+            await queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
+            toast({ title: "پیش‌نویس حذف شد", description: `پیش‌نویس «${draft.title}» حذف شد.` });
+          } catch (err: any) {
+            toast({ variant: "destructive", title: "خطا", description: err?.message || "حذف پیش‌نویس ناموفق بود." });
+          } finally {
+            setPendingDeleteDraftId(null);
+          }
+        }}
+        onUpdateDraftMeta={async (draft, patch) => {
+          const fn = (woodApi as any).updateWoodOrderDraftMeta;
+          if (typeof fn !== "function") return;
+          setPendingMetaDraftId(draft.id);
+          try {
+            const updated = await fn(draft.id, patch);
+            await queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
+            toast({ title: "مشخصات پیش‌نویس ذخیره شد", description: updated.title });
+          } catch (err: any) {
+            toast({ variant: "destructive", title: "خطا", description: err?.message || "ویرایش انجام نشد." });
+          } finally {
+            setPendingMetaDraftId(null);
+          }
+        }}
+        onDuplicateDraft={async (draft) => {
+          const fn = (woodApi as any).duplicateWoodOrderDraft;
+          if (typeof fn !== "function") return;
+          setPendingDuplicateDraftId(draft.id);
+          try {
+            const copy = await fn(draft.id);
+            await queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
+            toast({ title: "پیش‌نویس کپی شد", description: copy.title });
+          } catch (err: any) {
+            toast({ variant: "destructive", title: "خطا", description: err?.message || "کپی انجام نشد." });
+          } finally {
+            setPendingDuplicateDraftId(null);
+          }
+        }}
+        onBulkDeleteDrafts={async (ids) => {
+          const fn = (woodApi as any).bulkDeleteWoodOrderDrafts;
+          if (typeof fn !== "function" || ids.length === 0) return;
+          setIsBulkDeletingDrafts(true);
+          try {
+            const res = await fn(ids);
+            if (res.deletedIds?.length > 0 && typeof (woodApi as any).bulkRestoreWoodOrderDrafts === "function") {
+              setUndoDraftState({ label: `${toFa(res.deletedCount)} پیش‌نویس حذف شدند.`, ids: res.deletedIds });
+            }
+            await queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
+            toast({ title: `${toFa(res.deletedCount)} پیش‌نویس حذف شد.` });
+          } catch (err: any) {
+            toast({ variant: "destructive", title: "خطا", description: err?.message || "حذف گروهی انجام نشد." });
+          } finally {
+            setIsBulkDeletingDrafts(false);
+          }
+        }}
+        onDeleteLocalDraft={(localDraft) => {
+          try { window.localStorage.removeItem(localDraft.storageKey); } catch {}
+          clearLocalEmergencyDraft("new", currentUser?.id);
+          setLocalEmergencyDraft(null);
+          toast({ title: "پیش‌نویس مرورگر حذف شد" });
         }}
       />
+
+      {/* دیالوگ ویزارد ۵ مرحله‌ای ثبت سفارش ساخت و تولید */}
+      {newOrderOpen && (
+        <ModernOrderWizard
+          open={newOrderOpen}
+          initialDraftId={resumeDraftId}
+          initialLocalDraftPayload={resumeLocalDraftPayload}
+          onActiveDraftChange={({ id }) => {
+            writeActiveWizardSession(
+              "manufacturing",
+              {
+                open: true,
+                draftId: id,
+                scopeKey: "new",
+                updatedAt: new Date().toISOString(),
+              },
+              currentUser?.id,
+            );
+          }}
+          onClose={() => {
+            clearActiveWizardSession("manufacturing", currentUser?.id);
+            clearActiveWizardSession("manufacturing", "anon");
+            setNewOrderOpen(false);
+            setResumeDraftId(null);
+            setResumeLocalDraftPayload(null);
+            void draftsQuery.refetch();
+          }}
+          onSuccess={() => {
+            clearActiveWizardSession("manufacturing", currentUser?.id);
+            clearActiveWizardSession("manufacturing", "anon");
+            ordersQuery.refetch();
+            queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
+          }}
+        />
+      )}
     </div>
   );
 }

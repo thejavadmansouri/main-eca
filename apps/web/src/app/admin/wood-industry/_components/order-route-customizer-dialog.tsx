@@ -69,8 +69,11 @@ export function OrderRouteCustomizerDialog({ open, onOpenChange, order }: Props)
   });
 
   const [routeCodes, setRouteCodes] = React.useState<string[]>([]);
+  const [stepDurations, setStepDurations] = React.useState<Record<string, number>>({});
+  const [stepNotes, setStepNotes] = React.useState<Record<string, string>>({});
   const [estimatedMinutes, setEstimatedMinutes] = React.useState<number>(180);
   const [routeNotes, setRouteNotes] = React.useState<string>("");
+  const initializedOrderRef = React.useRef<string | null>(null);
 
   // حالت حذف ایستگاه با قطعات فعال (قاعده ۳: اقدام آگاهانه مدیر)
   const [stationPendingRemoval, setStationPendingRemoval] = React.useState<{
@@ -86,16 +89,46 @@ export function OrderRouteCustomizerDialog({ open, onOpenChange, order }: Props)
   const [pendingTransferReason, setPendingTransferReason] = React.useState<string>("");
 
   React.useEffect(() => {
-    if (order) {
-      const initialRoute = order.customRoute ?? [];
-      setRouteCodes(initialRoute);
-      setEstimatedMinutes(order.estimatedMinutes || initialRoute.length * 35);
-      setRouteNotes("");
-      setStationPendingRemoval(null);
-      setPendingTransferDestination("");
-      setPendingTransferReason("");
+    if (!open || !order) {
+      initializedOrderRef.current = null;
+      return;
     }
-  }, [order, open]);
+    const existingRoute = Array.isArray(order.customRoute) ? order.customRoute.filter(Boolean) : [];
+    if (existingRoute.length > 0) {
+      if (initializedOrderRef.current !== order.id) {
+        setRouteCodes(existingRoute);
+        setEstimatedMinutes(order.estimatedMinutes || existingRoute.length * 35);
+        setRouteNotes((order as any).notes || "");
+        setStepDurations({});
+        setStepNotes({});
+        setStationPendingRemoval(null);
+        setPendingTransferDestination("");
+        setPendingTransferReason("");
+        initializedOrderRef.current = order.id;
+      }
+      return;
+    }
+
+    // وقتی customRoute خالی است: بعد از دریافت ایستگاه‌های فعال کارگاه، توالی پیش‌فرض را پر کن
+    if (!isLoading) {
+      const activeSorted = [...workstations]
+        .filter((w) => w.isActive !== false && !w.isDedicatedMachineStation)
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+        .map((w) => w.code);
+      const fallbackRoute = activeSorted.length > 0 ? activeSorted : ["SAW", "EDGE", "CNC", "ASSM", "QC_PACK"];
+      if (initializedOrderRef.current !== `${order.id}:default`) {
+        setRouteCodes(fallbackRoute);
+        setEstimatedMinutes(order.estimatedMinutes || fallbackRoute.length * 35);
+        setRouteNotes((order as any).notes || "");
+        setStepDurations({});
+        setStepNotes({});
+        setStationPendingRemoval(null);
+        setPendingTransferDestination("");
+        setPendingTransferReason("");
+        initializedOrderRef.current = `${order.id}:default`;
+      }
+    }
+  }, [order, open, isLoading, workstations]);
 
   // پیدا کردن مشخصات ایستگاه بر اساس کد
   const getStationInfo = (code: string): WorkstationRow | undefined => {
@@ -204,10 +237,21 @@ export function OrderRouteCustomizerDialog({ open, onOpenChange, order }: Props)
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!order) return;
+      const stepDetailLines = routeCodes
+        .map((code) => {
+          const mins = stepDurations[code];
+          const note = stepNotes[code]?.trim();
+          if (!mins && !note) return null;
+          return `${code}: ${mins ? `${mins}m` : ""}${mins && note ? " - " : ""}${note || ""}`;
+        })
+        .filter(Boolean);
+      const combinedNotes = [routeNotes.trim(), stepDetailLines.length ? `[مراحل] ${stepDetailLines.join(" | ")}` : ""]
+        .filter(Boolean)
+        .join("\n");
       return updateOrderCustomRoute(order.id, {
         customRoute: routeCodes,
         estimatedMinutes: Number(estimatedMinutes) || routeCodes.length * 35,
-        notes: routeNotes,
+        notes: combinedNotes || undefined,
         expectedUpdatedAt: order.updatedAt,
         expectedRoute: order.customRoute,
         transferDestinationStationCode: pendingTransferDestination || undefined,
@@ -311,6 +355,33 @@ export function OrderRouteCustomizerDialog({ open, onOpenChange, order }: Props)
             </div>
           </div>
 
+          {(routeCodes.includes("VENEER_PRESS") || routeCodes.includes("VACUUM")) &&
+            routeCodes.includes("PAINT") && (
+              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-3 flex items-start justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="size-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">قانون کارگاه: قطعهٔ روکش‌دار به رنگ نمی‌رود</p>
+                    <p className="text-[11px] opacity-90 leading-relaxed mt-0.5">
+                      قطعاتی که از ایستگاه پرس روکش یا وکیوم عبور می‌کنند، به‌طور خودکار به ایستگاه رنگ ارسال نمی‌شوند. اگر این سفارش فقط روکش‌کاری دارد، ایستگاه رنگ را حذف کنید.
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 h-7 text-[11px] border-amber-500/40"
+                  onClick={() => {
+                    const paintIdx = routeCodes.indexOf("PAINT");
+                    if (paintIdx >= 0) removeStation(paintIdx);
+                  }}
+                >
+                  حذف ایستگاه رنگ
+                </Button>
+              </div>
+            )}
+
           {/* لیست توالی کنونی */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs font-bold text-foreground px-1">
@@ -319,6 +390,12 @@ export function OrderRouteCustomizerDialog({ open, onOpenChange, order }: Props)
             </div>
 
             <div className="space-y-2">
+              {isLoading && routeCodes.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed py-10 text-xs text-muted-foreground">
+                  <RefreshCw className="size-4 animate-spin" />
+                  <span>در حال دریافت لیست ایستگاه‌های کارگاه و ساخت مسیر پیش‌فرض...</span>
+                </div>
+              ) : null}
               {routeCodes.map((code, index) => {
                 const info = getStationInfo(code);
                 const isCurrentStage = order?.currentStage === code;
@@ -327,83 +404,110 @@ export function OrderRouteCustomizerDialog({ open, onOpenChange, order }: Props)
                   <Card
                     key={`${code}-${index}`}
                     className={cn(
-                      "p-3 border border-border bg-card shadow-xs flex items-center justify-between gap-3 transition-all",
+                      "p-3 border border-border bg-card shadow-xs flex flex-col gap-2 transition-all",
                       isCurrentStage && "ring-2 ring-primary border-primary bg-primary/5"
                     )}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="size-6 rounded-full bg-muted flex items-center justify-center text-xs font-mono font-bold text-muted-foreground">
-                        {toFa(index + 1)}
-                      </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="size-6 rounded-full bg-muted flex items-center justify-center text-xs font-mono font-bold text-muted-foreground">
+                          {toFa(index + 1)}
+                        </div>
 
-                      <div
-                        className="size-8 rounded-md flex items-center justify-center shrink-0 text-white font-bold text-xs"
-                        style={{ backgroundColor: info?.color || "#3b82f6" }}
-                      >
-                        {code.slice(0, 3)}
-                      </div>
+                        <div
+                          className="size-8 rounded-md flex items-center justify-center shrink-0 text-white font-bold text-xs"
+                          style={{ backgroundColor: info?.color || "#3b82f6" }}
+                        >
+                          {code.slice(0, 3)}
+                        </div>
 
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-foreground">
-                            {info?.name || `ایستگاه ${code}`}
-                          </span>
-                          <Badge variant="outline" className="text-[9px] font-mono px-1 h-3.5">
-                            {code}
-                          </Badge>
-                          {isCurrentStage && (
-                            <Badge className="text-[9px] bg-primary text-primary-foreground h-4">
-                              مرحله فعال کنونی
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-foreground">
+                              {info?.name || `ایستگاه ${code}`}
+                            </span>
+                            <Badge variant="outline" className="text-[9px] font-mono px-1 h-3.5">
+                              {code}
                             </Badge>
-                          )}
-                        </div>
+                            {isCurrentStage && (
+                              <Badge className="text-[9px] bg-primary text-primary-foreground h-4">
+                                مرحله فعال کنونی
+                              </Badge>
+                            )}
+                          </div>
 
-                        <div className="flex items-center gap-3 text-[11px] text-muted-foreground mt-0.5">
-                          <span className="flex items-center gap-1">
-                            <UserCheck className="size-3 text-emerald-600" />
-                            اپراتور: <strong className="text-foreground">{info?.assignedUserName || "عمومی"}</strong>
-                          </span>
-                          <span className="flex items-center gap-1">
-                            <Clock className="size-3 text-muted-foreground" />
-                            نرخ: {info?.hourlyRate ? `${toFa(info.hourlyRate.toLocaleString())} ریال/ساعت` : "پیش‌فرض"}
-                          </span>
+                          <div className="flex items-center gap-3 text-[11px] text-muted-foreground mt-0.5">
+                            <span className="flex items-center gap-1">
+                              <UserCheck className="size-3 text-emerald-600" />
+                              اپراتور: <strong className="text-foreground">{info?.assignedUserName || "عمومی"}</strong>
+                            </span>
+                            <span className="flex items-center gap-1">
+                              <Clock className="size-3 text-muted-foreground" />
+                              نرخ: {info?.hourlyRate ? `${toFa(info.hourlyRate.toLocaleString())} ریال/ساعت` : "پیش‌فرض"}
+                            </span>
+                          </div>
                         </div>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          disabled={index === 0}
+                          onClick={() => moveUp(index)}
+                          className="size-7 text-muted-foreground hover:text-foreground"
+                          title="انتقال به مرحله قبل"
+                        >
+                          <ArrowUp className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          disabled={index === routeCodes.length - 1}
+                          onClick={() => moveDown(index)}
+                          className="size-7 text-muted-foreground hover:text-foreground"
+                          title="انتقال به مرحله بعد"
+                        >
+                          <ArrowDown className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => removeStation(index)}
+                          className="size-7 text-muted-foreground hover:text-destructive"
+                          title="حذف از مسیر این سفارش"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        disabled={index === 0}
-                        onClick={() => moveUp(index)}
-                        className="size-7 text-muted-foreground hover:text-foreground"
-                        title="انتقال به مرحله قبل"
-                      >
-                        <ArrowUp className="size-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        disabled={index === routeCodes.length - 1}
-                        onClick={() => moveDown(index)}
-                        className="size-7 text-muted-foreground hover:text-foreground"
-                        title="انتقال به مرحله بعد"
-                      >
-                        <ArrowDown className="size-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => removeStation(index)}
-                        className="size-7 text-muted-foreground hover:text-destructive"
-                        title="حذف از مسیر این سفارش"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1.5 border-t border-border/50">
+                      <Input
+                        type="number"
+                        min={0}
+                        placeholder="زمان (دقیقه)"
+                        aria-label={`زمان تخمینی ${info?.name || code}`}
+                        value={stepDurations[code] ?? ""}
+                        onChange={(e) => {
+                          const val = e.target.value ? Number(e.target.value) : 0;
+                          const nextDurations = { ...stepDurations, [code]: val };
+                          setStepDurations(nextDurations);
+                          const sum = routeCodes.reduce((acc, c) => acc + (nextDurations[c] || 35), 0);
+                          if (sum > 0) setEstimatedMinutes(sum);
+                        }}
+                        className="h-7 text-[11px] font-mono"
+                      />
+                      <Input
+                        placeholder={`یادداشت فنی مرحله ${info?.name || code}...`}
+                        aria-label={`یادداشت مرحله ${info?.name || code}`}
+                        value={stepNotes[code] ?? ""}
+                        onChange={(e) => setStepNotes((prev) => ({ ...prev, [code]: e.target.value }))}
+                        className="h-7 text-[11px] sm:col-span-3"
+                      />
                     </div>
                   </Card>
                 );

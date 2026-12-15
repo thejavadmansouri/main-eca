@@ -338,6 +338,10 @@ export class HrDocumentsService {
     const startDate = dto.contract.startDate ? new Date(dto.contract.startDate) : new Date();
     const daily = Number(dto.contract.initialDailySalary);
     const contractNumber = `DEC-${employee.personnelCode}`;
+    const latestSetting = await tx.payrollSetting.findFirst({
+      orderBy: { year: 'desc' },
+    });
+    const standardDays = latestSetting?.standardWorkingDaysPerMonth || 30;
 
     return tx.employeeContract.upsert({
       where: { contractNumber },
@@ -350,12 +354,13 @@ export class HrDocumentsService {
         decreeTitle: `حکم استخدام اولیه ${employee.firstName} ${employee.lastName}`,
         startDate,
         baseDailySalary: daily,
-        baseMonthlySalary: daily * 30,
-        housingAllowance: 9000000,
-        groceryAllowance: 14000000,
-        childAllowancePerChild: 7166184,
-        maritalAllowance: 5000000,
-        seniorityAllowance: 0,
+        baseMonthlySalary: Math.round(daily * standardDays),
+        housingAllowance: latestSetting?.housingAllowanceDefault ?? 9000000,
+        groceryAllowance: latestSetting?.groceryAllowanceDefault ?? 14000000,
+        childAllowancePerChild:
+          latestSetting?.childAllowancePerChildDefault ?? 7166184,
+        maritalAllowance: latestSetting?.maritalAllowanceDefault ?? 5000000,
+        seniorityAllowance: latestSetting?.seniorityAllowanceDefault ?? 0,
         responsibilityAllowance: 0,
         specialAllowance: 0,
         notes: dto.contract.notes || 'حکم استخدام اولیه مندرج در پرونده پرسنلی',
@@ -399,7 +404,7 @@ export class HrDocumentsService {
   ) {
     const employee = await tx.employee.findUnique({
       where: { id: employeeId },
-      select: { id: true, userId: true, firstName: true, lastName: true },
+      select: { id: true, userId: true, firstName: true, lastName: true, avatarAssetId: true },
     });
     if (!employee) throw new NotFoundException('پرونده پیدا نشد');
 
@@ -432,7 +437,7 @@ export class HrDocumentsService {
       }
       const free = await tx.user.findUnique({
         where: { id: userId },
-        select: { id: true, username: true, fullName: true, role: true, isActive: true, employee: { select: { id: true } } },
+        select: { id: true, username: true, fullName: true, role: true, isActive: true, avatarAssetId: true, employee: { select: { id: true } } },
       });
       if (!free || !free.isActive || free.employee) {
         throw new ConflictException({
@@ -442,7 +447,21 @@ export class HrDocumentsService {
           section: 'access',
         });
       }
-      await tx.employee.update({ where: { id: employeeId }, data: { userId: free.id } });
+      if (employee.avatarAssetId && !free.avatarAssetId) {
+        await tx.user.update({
+          where: { id: free.id },
+          data: { avatarAssetId: employee.avatarAssetId },
+        });
+      }
+      await tx.employee.update({
+        where: { id: employeeId },
+        data: {
+          userId: free.id,
+          ...(!employee.avatarAssetId && free.avatarAssetId
+            ? { avatarAssetId: free.avatarAssetId }
+            : {}),
+        },
+      });
       return {
         mode: 'LINK' as const,
         linked: true,
@@ -485,6 +504,7 @@ export class HrDocumentsService {
         canManageSite: role === Role.ADMIN || role === Role.MANAGER,
         permissions: [],
         isActive: true,
+        ...(employee.avatarAssetId ? { avatarAssetId: employee.avatarAssetId } : {}),
       },
       select: { id: true, username: true, fullName: true, role: true },
     });

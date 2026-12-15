@@ -266,7 +266,26 @@ describe('TrialBalanceService', () => {
         expect(k.moeins.length).toBeGreaterThan(0);
       }
     }
-    // مپینگ باید شامل تمام ۱۲ حساب ثابت باشد
-    expect(Object.keys(coa.mapping).length).toBe(14);
+    // مپینگ باید شامل تمام ۱۶ حساب ثابت باشد
+    expect(Object.keys(coa.mapping).length).toBe(16);
+  });
+
+  it('#61: فیلتر to به‌صورت تاریخ تنها (YYYY-MM-DD) اسناد همان روز را هم دربرمی‌گیرد', async () => {
+    const tb = await service.getTrialBalance({
+      from: '2026-02-15',
+      to: '2026-02-15',
+    });
+
+    const custMoein = tb.moeins.find(
+      (m) => m.fixedAccount === FixedAccount.CUSTOMERS,
+    );
+    expect(custMoein?.periodCredit).toBe(100000);
+
+    const gl = await service.getGeneralLedger(FixedAccount.CUSTOMERS, {
+      from: '2026-02-15',
+      to: '2026-02-15',
+    });
+    expect(gl.entries).toHaveLength(1);
+    expect(gl.entries[0].credit).toBe(100000);
   });
 });

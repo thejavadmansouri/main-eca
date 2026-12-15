@@ -3,6 +3,7 @@
 import { Trash2 } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { MoneyInput } from "@/components/money-input";
 import { money, parseNum, qty, toFa } from "@/lib/format";
 import { discountToRial, type DiscountInput as DiscountValue } from "../_lib/discount";
@@ -54,6 +55,11 @@ export interface PosLine {
   outstanding?: number;
   /** قیمتِ مؤثرِ هر واحد برای برگشت (پس از سهمِ تخفیفِ فاکتور). */
   effectiveUnitPrice?: number;
+  /** مشخصات فنی کالا برای نمایش سریع در ردیف (متریال، رنگ، ابعاد، ضخامت). */
+  dimensions?: string | null;
+  material?: string | null;
+  color?: string | null;
+  thicknessMm?: number | null;
 }
 
 /**
@@ -312,13 +318,11 @@ export function LineItems({
                       <span className="size-2 rounded-full bg-primary/40" />
                     </div>
                   ) : (
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={l.included}
-                      onChange={(e) => onPatch(i, { included: e.target.checked })}
+                      onCheckedChange={(checked) => onPatch(i, { included: checked === true })}
                       /* کلیک روی چک‌باکس نباید ردیف را هم فعال کند. */
                       onClick={(e) => e.stopPropagation()}
-                      className="size-4 cursor-pointer accent-primary"
                       aria-label={`${l.productName} در فاکتور`}
                     />
                   )}
@@ -416,6 +420,30 @@ export function LineItems({
                       {errorLine === i && (
                         <span className="ms-1 rounded bg-destructive px-1.5 py-0.5 font-medium text-white">
                           {isAdjust ? "نامعتبر" : "موجودی کافی نیست"}
+                        </span>
+                      )}
+                      {(l.material || l.color || l.dimensions || l.thicknessMm != null) && (
+                        <span className="inline-flex flex-wrap items-center gap-1 ms-1">
+                          {l.material && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
+                              {l.material}
+                            </span>
+                          )}
+                          {l.color && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
+                              {l.color}
+                            </span>
+                          )}
+                          {l.dimensions && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" dir="ltr">
+                              {l.dimensions}
+                            </span>
+                          )}
+                          {l.thicknessMm != null && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                              {toFa(l.thicknessMm)} میل
+                            </span>
+                          )}
                         </span>
                       )}
                     </div>

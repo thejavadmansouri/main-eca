@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -42,6 +43,22 @@ export class ProductRequestsService {
     workerId?: string,
     workerRole?: string,
   ) {
+    const clientRequestId = dto.clientRequestId?.trim() || null;
+    if (clientRequestId) {
+      const existing = await this.prisma.productCreationRequest.findUnique({
+        where: { clientRequestId },
+        include: this.reviewInclude,
+      });
+      if (existing) {
+        if (existing.workerId && workerId && existing.workerId !== workerId) {
+          throw new ConflictException(
+            'این شناسه درخواست قبلاً توسط کاربر دیگری ثبت شده است',
+          );
+        }
+        return existing;
+      }
+    }
+
     const location = dto.locationBarcode
       ? await this.prisma.location.findUnique({
           where: { barcode: dto.locationBarcode },
@@ -49,25 +66,45 @@ export class ProductRequestsService {
         })
       : null;
 
-    const created = await this.prisma.productCreationRequest.create({
-      data: {
-        name: dto.name.trim(),
-        brandName: dto.brandName?.trim() || null,
-        categoryId: dto.categoryId || null,
-        vehicles: dto.vehicles?.map((v) => v.trim()).filter(Boolean) ?? [],
-        quantity: dto.quantity ?? 1,
-        unit: dto.unit?.trim() || 'عدد',
-        notes: dto.notes?.trim() || null,
-        voiceText: dto.voiceText ?? null,
-        locationBarcode: dto.locationBarcode ?? null,
-        productBarcode: dto.productBarcode?.trim() || null,
-        warehouseId: location?.warehouseId ?? null,
-        locationId: location?.id ?? null,
-        sessionId: dto.sessionId ?? null,
-        workerId: workerId ?? null,
-      },
-      include: this.reviewInclude,
-    });
+    let created: any;
+    try {
+      created = await this.prisma.productCreationRequest.create({
+        data: {
+          name: dto.name.trim(),
+          brandName: dto.brandName?.trim() || null,
+          categoryId: dto.categoryId || null,
+          vehicles: dto.vehicles?.map((v) => v.trim()).filter(Boolean) ?? [],
+          quantity: dto.quantity ?? 1,
+          unit: dto.unit?.trim() || 'عدد',
+          notes: dto.notes?.trim() || null,
+          voiceText: dto.voiceText ?? null,
+          locationBarcode: dto.locationBarcode ?? null,
+          productBarcode: dto.productBarcode?.trim() || null,
+          warehouseId: location?.warehouseId ?? null,
+          locationId: location?.id ?? null,
+          sessionId: dto.sessionId ?? null,
+          ...(clientRequestId ? { clientRequestId } : {}),
+          workerId: workerId ?? null,
+        },
+        include: this.reviewInclude,
+      });
+    } catch (err: any) {
+      if (clientRequestId && err?.code === 'P2002') {
+        const existing = await this.prisma.productCreationRequest.findUnique({
+          where: { clientRequestId },
+          include: this.reviewInclude,
+        });
+        if (existing) {
+          if (existing.workerId && workerId && existing.workerId !== workerId) {
+            throw new ConflictException(
+              'این شناسه درخواست قبلاً توسط کاربر دیگری ثبت شده است',
+            );
+          }
+          return existing;
+        }
+      }
+      throw err;
+    }
 
     const direct =
       (workerRole === 'ADMIN' || workerRole === 'MANAGER') && !!workerId;
@@ -124,55 +161,86 @@ export class ProductRequestsService {
     edits?: ApproveProductRequestDto,
     options?: { printSource?: string },
   ) {
-    const req = await this.prisma.productCreationRequest.findUnique({
-      where: { id },
-    });
-    if (!req) throw new NotFoundException('درخواست پیدا نشد');
-    if (req.status === 'APPROVED') {
-      return this.prisma.productCreationRequest.findUnique({
+    const txResult = await this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`
+          SELECT "id" FROM "ProductCreationRequest" WHERE "id" = ${id} FOR UPDATE
+        `;
+      }
+      const req = await tx.productCreationRequest.findUnique({
         where: { id },
-        include: this.reviewInclude,
       });
-    }
-    if (req.status === 'REJECTED') {
-      throw new BadRequestException('این درخواست قبلاً رد شده است');
-    }
+      if (!req) throw new NotFoundException('درخواست پیدا نشد');
+      if (req.status === 'APPROVED') {
+        const existing = await tx.productCreationRequest.findUnique({
+          where: { id },
+          include: this.reviewInclude,
+        });
+        return {
+          won: false as const,
+          productId: null as string | null,
+          quantity: 0,
+          locationId: null as string | null,
+          record: existing,
+        };
+      }
+      if (req.status === 'REJECTED') {
+        throw new BadRequestException('این درخواست قبلاً رد شده است');
+      }
 
-    // Effective (possibly manager-corrected) values.
-    const name = (edits?.name ?? req.name).trim();
-    const brandName = (edits?.brandName ?? req.brandName ?? '').trim();
-    const categoryId = edits?.categoryId ?? req.categoryId ?? null;
-    const unit = (edits?.unit ?? req.unit).trim() || 'عدد';
-    const quantity = edits?.quantity ?? req.quantity;
-    const vehicles = edits?.vehicles ?? req.vehicles;
+      // Effective (possibly manager-corrected) values.
+      const name = (edits?.name ?? req.name).trim();
+      if (!name) {
+        throw new BadRequestException('نام کالا نمی‌تواند خالی باشد');
+      }
+      const brandName = (edits?.brandName ?? req.brandName ?? '').trim();
+      const categoryId = edits?.categoryId ?? req.categoryId ?? null;
+      const unit = (edits?.unit ?? req.unit).trim() || 'عدد';
+      const quantity = edits?.quantity ?? req.quantity;
+      if (!Number.isFinite(quantity) || quantity < 0) {
+        throw new BadRequestException('تعداد کالا نمی‌تواند منفی باشد');
+      }
+      const vehicles = edits?.vehicles ?? req.vehicles;
 
-    // Claim PENDING -> APPROVED atomically; only the winner proceeds.
-    const claim = await this.prisma.productCreationRequest.updateMany({
-      where: { id, status: 'PENDING' },
-      data: {
-        status: 'APPROVED',
-        reviewedById: reviewerId ?? null,
-        reviewedAt: new Date(),
-        name,
-        brandName: brandName || null,
-        categoryId,
-        unit,
-        quantity,
-        vehicles,
-      },
-    });
-    if (claim.count === 0) {
-      return this.prisma.productCreationRequest.findUnique({
-        where: { id },
-        include: this.reviewInclude,
+      // Claim PENDING -> APPROVED atomically inside the transaction.
+      const claim = await tx.productCreationRequest.updateMany({
+        where: { id, status: 'PENDING' },
+        data: {
+          status: 'APPROVED',
+          reviewedById: reviewerId ?? null,
+          reviewedAt: new Date(),
+          name,
+          brandName: brandName || null,
+          categoryId,
+          unit,
+          quantity,
+          vehicles,
+        },
       });
-    }
+      if (claim.count === 0) {
+        const existing = await tx.productCreationRequest.findUnique({
+          where: { id },
+          include: this.reviewInclude,
+        });
+        if (!existing) {
+          throw new NotFoundException('درخواست پیدا نشد');
+        }
+        if (existing.status === 'REJECTED') {
+          throw new BadRequestException('این درخواست قبلاً رد شده است');
+        }
+        return {
+          won: false as const,
+          productId: null as string | null,
+          quantity: 0,
+          locationId: null as string | null,
+          record: existing,
+        };
+      }
 
-    try {
       // Resolve brand (find or create — approved master data) and best-effort vehicle.
       let brandId: string | null = null;
       if (brandName) {
-        const brand = await this.prisma.brand.upsert({
+        const brand = await tx.brand.upsert({
           where: { name: brandName },
           update: {},
           create: { name: brandName },
@@ -181,7 +249,7 @@ export class ProductRequestsService {
       }
       const firstVehicle = vehicles[0];
       const vehicle = firstVehicle
-        ? await this.prisma.vehicleModel.findFirst({
+        ? await tx.vehicleModel.findFirst({
             where: {
               OR: [{ name: firstVehicle }, { aliases: { has: firstVehicle } }],
             },
@@ -192,7 +260,7 @@ export class ProductRequestsService {
       // کد کالا = کد حسابداری، عددی و از همان دنباله‌ی کاتالوگ.
       // قبلاً یک کد موقتِ حروف‌دار (REQ-…) ساخته می‌شد که نه در حسابداری
       // معنا داشت و نه به‌عنوان بارکد قابل چاپ بود.
-      const sku = await nextSku(this.prisma);
+      const sku = await nextSku(tx);
 
       // بارکد داخلی + رکوردش در ProductBarcode — وگرنه بارکد کارخانه‌ای برای کالای
       // تأییدشده جایی ثبت نمی‌شد (اسکنر فروش از این جدول هم می‌خواند).
@@ -212,7 +280,7 @@ export class ProductRequestsService {
        */
       const scanned = req.productBarcode?.trim() || null;
       const barcodeIsFree = scanned
-        ? (await this.prisma.productBarcode.findUnique({
+        ? (await tx.productBarcode.findUnique({
             where: { barcode: scanned },
             select: { id: true },
           })) === null
@@ -226,7 +294,7 @@ export class ProductRequestsService {
         barcodesToCreate.push({ barcode: scanned, type: 'FACTORY' });
       }
 
-      const product = await this.prisma.product.create({
+      const product = await tx.product.create({
         data: {
           name,
           sku,
@@ -244,75 +312,92 @@ export class ProductRequestsService {
         },
       });
 
-      // Apply requested stock through the audited ledger, if we have a location.
+      // Apply requested stock through the audited ledger inside the same transaction.
       if (quantity > 0 && req.locationId) {
-        await this.inventoryOperation.execute({
-          type: 'IN',
-          productId: product.id,
-          locationId: req.locationId,
-          quantity,
-          source: 'PRODUCT_REQUEST',
-          userId: reviewerId,
-          note: `ایجاد کالا از درخواست کارگر: ${name}`,
-        });
-      }
-
-      // صف چاپ لیبل — تأیید روی PC؛ تعداد = quantity ورود.
-      if (reviewerId && quantity > 0) {
-        try {
-          await this.printJobs.enqueueProductLabel({
+        await this.inventoryOperation.execute(
+          {
+            type: 'IN',
             productId: product.id,
-            copies: quantity,
-            createdById: reviewerId,
             locationId: req.locationId,
-            source: options?.printSource ?? 'PRODUCT_REQUEST_APPROVE',
-          });
-        } catch (err) {
-          this.logger.warn(
-            `enqueue label print failed for product-request ${id}: ${
-              err instanceof Error ? err.message : err
-            }`,
-          );
-        }
+            quantity,
+            clearNegative: false,
+            source: 'PRODUCT_REQUEST',
+            userId: reviewerId,
+            note: `ایجاد کالا از درخواست کارگر: ${name}`,
+          },
+          tx,
+        );
       }
 
-      return this.prisma.productCreationRequest.update({
+      const updatedReq = await tx.productCreationRequest.update({
         where: { id },
         data: { createdProductId: product.id },
         include: this.reviewInclude,
       });
-    } catch (error) {
-      // Roll the claim back so it can be retried, rather than leaving it APPROVED
-      // without a product.
-      await this.prisma.productCreationRequest.update({
-        where: { id },
-        data: { status: 'PENDING', reviewedById: null, reviewedAt: null },
-      });
-      throw error;
+
+      return {
+        won: true as const,
+        productId: product.id,
+        quantity,
+        locationId: req.locationId,
+        record: updatedReq,
+      };
+    });
+
+    // صف چاپ لیبل فقط پس از commit شدن تراکنش — تأیید روی PC؛ تعداد = quantity ورود.
+    if (
+      txResult.won &&
+      txResult.productId &&
+      reviewerId &&
+      txResult.quantity > 0
+    ) {
+      try {
+        await this.printJobs.enqueueProductLabel({
+          productId: txResult.productId,
+          copies: txResult.quantity,
+          createdById: reviewerId,
+          locationId: txResult.locationId,
+          source: options?.printSource ?? 'PRODUCT_REQUEST_APPROVE',
+        });
+      } catch (err) {
+        this.logger.warn(
+          `enqueue label print failed for product-request ${id}: ${
+            err instanceof Error ? err.message : err
+          }`,
+        );
+      }
     }
+
+    return txResult.record;
   }
 
   async reject(id: string, reviewerId?: string, reviewNote?: string) {
-    const req = await this.prisma.productCreationRequest.findUnique({
-      where: { id },
-    });
-    if (!req) throw new NotFoundException('درخواست پیدا نشد');
-    if (req.status !== 'PENDING') {
-      return this.prisma.productCreationRequest.findUnique({
+    const run = async (tx: any) => {
+      const claim = await tx.productCreationRequest.updateMany({
+        where: { id, status: 'PENDING' },
+        data: {
+          status: 'REJECTED',
+          reviewedById: reviewerId ?? null,
+          reviewedAt: new Date(),
+          reviewNote: reviewNote ?? null,
+        },
+      });
+      const current = await tx.productCreationRequest.findUnique({
         where: { id },
         include: this.reviewInclude,
       });
-    }
+      if (!current) throw new NotFoundException('درخواست پیدا نشد');
+      if (claim.count === 0 && current.status === 'APPROVED') {
+        throw new BadRequestException(
+          'این درخواست قبلاً تأیید شده و قابل رد کردن نیست',
+        );
+      }
+      return current;
+    };
 
-    return this.prisma.productCreationRequest.update({
-      where: { id },
-      data: {
-        status: 'REJECTED',
-        reviewedById: reviewerId ?? null,
-        reviewedAt: new Date(),
-        reviewNote: reviewNote ?? null,
-      },
-      include: this.reviewInclude,
-    });
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return this.prisma.$transaction(run);
+    }
+    return run(this.prisma);
   }
 }

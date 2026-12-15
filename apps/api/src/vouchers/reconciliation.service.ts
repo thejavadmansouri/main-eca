@@ -185,7 +185,7 @@ export class ReconciliationService {
         where: { method: PaymentMethod.CHEQUE },
         select: { cheque: { select: { charge: true } } },
       }),
-      this.prisma.receipt.findMany({ select: { id: true } }),
+      this.prisma.receipt.findMany({ select: { id: true, receiptKind: true } }),
       this.prisma.paymentReversal.findMany({ select: { id: true } }),
       this.prisma.projectContract.findMany({
         select: {
@@ -280,16 +280,15 @@ export class ReconciliationService {
       );
     }
 
-    // SUPPLIERS — هر فاکتور خریدِ confirmed بدهیِ منفی ساخته و ابطالش برگردانده.
-    let supplierDebt = 0; // confirmed → −total
-    let supplierReversed = 0; // cancelled → +total
+    // SUPPLIERS — هر فاکتور خریدِ confirmed بدهیِ منفی ساخته و ابطالش با سند معکوس صفرش کرده؛
+    // بنابراین ردیف CANCELLED خالص صفر دارد و نباید دوباره جمع شود (عین منطق فاکتور فروش).
+    let supplierDebt = 0;
     for (const p of purchases) {
-      if (p.status === PurchaseStatus.CANCELLED) supplierReversed += p.total;
-      else supplierDebt += p.total;
+      if (p.status === PurchaseStatus.CANCELLED) continue;
+      supplierDebt += p.total;
     }
     const suppliersFromOps =
-      supplierReversed -
-      supplierDebt +
+      -supplierDebt +
       payableCheques.reduce((s, c) => s + (c.amount ?? 0), 0) +
       endorsedReceivables.reduce((s, c) => s + (c.amount ?? 0), 0);
 
@@ -388,6 +387,10 @@ export class ReconciliationService {
       INVENTORY:
         'بهای تمام‌شده به تاریخچه‌ی قیمتِ خرید وابسته است — پوششِ سند پاسدارش است',
       COGS: 'بهای تمام‌شده به تاریخچه‌ی قیمتِ خرید وابسته است — پوششِ سند پاسدارش است',
+      STAFF_ADVANCE:
+        'مساعده و تنخواه پرسنل — از دریافت و پرداخت‌های پرسنلی و اسناد دستی ثبت می‌شود',
+      OPERATING_EXPENSE:
+        'هزینه‌های عملیاتی و پرسنلی — از پرداخت‌های پرسنلی و اسناد دستی ثبت می‌شود',
     };
 
     const accounts: AccountBalanceRow[] = (
@@ -472,10 +475,18 @@ export class ReconciliationService {
       (c) => c.amountAdjust !== 0,
     ).length;
 
+    const customerReceiptsCount = receipts.filter(
+      (r) => (r as { receiptKind?: string }).receiptKind !== 'EMPLOYEE',
+    ).length;
+    const employeeReceiptsCount = receipts.filter(
+      (r) => (r as { receiptKind?: string }).receiptKind === 'EMPLOYEE',
+    ).length;
+
     const coveragePlan: [VoucherSourceType, number][] = [
       [VoucherSourceType.SALE_INVOICE, invoices.length],
       [VoucherSourceType.SALE_CANCEL, cancelledInvoices],
-      [VoucherSourceType.RECEIPT, receipts.length],
+      [VoucherSourceType.RECEIPT, customerReceiptsCount],
+      [VoucherSourceType.EMPLOYEE_RECEIPT, employeeReceiptsCount],
       [VoucherSourceType.SALE_RETURN, returns.length],
       [VoucherSourceType.SALE_CORRECTION, effectfulCorrections],
       [VoucherSourceType.PURCHASE_INVOICE, purchases.length],

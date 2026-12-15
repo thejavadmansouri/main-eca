@@ -22,7 +22,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 
 import { createShippingZone, deleteShippingZone, listShippingZones, updateShippingZone } from "@/lib/api";
-import { money, toFa } from "@/lib/format";
+import { fromDisplay, unitLabel } from "@/lib/currency";
+import { rial, toFa } from "@/lib/format";
 import type { ShippingZone } from "@/lib/types";
 
 const TH = "border-b px-3 py-2 text-start text-xs font-bold whitespace-nowrap";
@@ -45,8 +46,8 @@ function ZoneDialog({
     mutationFn: () =>
       createShippingZone({
         name: name.trim(),
-        fee: Number(fee) || 0,
-        freeOver: freeOver ? Number(freeOver) : undefined,
+        fee: fromDisplay(Number(fee) || 0),
+        freeOver: freeOver ? fromDisplay(Number(freeOver) || 0) : undefined,
         sortOrder: sortOrder ? Number(sortOrder) : undefined,
       }),
     onSuccess: () => {
@@ -74,12 +75,12 @@ function ZoneDialog({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label>هزینه‌ی ارسال (ریال)</Label>
-              <Input type="number" value={fee} onChange={(e) => setFee(e.target.value)} />
+              <Label>هزینه ارسال ({unitLabel()})</Label>
+              <Input type="number" dir="ltr" value={fee} onChange={(e) => setFee(e.target.value)} />
             </div>
             <div className="space-y-1.5">
-              <Label>ارسال رایگان از (ریال)</Label>
-              <Input type="number" value={freeOver} onChange={(e) => setFreeOver(e.target.value)} />
+              <Label>ارسال رایگان از ({unitLabel()})</Label>
+              <Input type="number" dir="ltr" value={freeOver} onChange={(e) => setFreeOver(e.target.value)} />
             </div>
           </div>
           <div className="space-y-1.5">
@@ -160,9 +161,9 @@ export default function ShippingZonesPage() {
                 {list.data.map((z) => (
                   <tr key={z.id} className="border-b odd:bg-muted/25">
                     <td className={`${TD} font-medium`}>{z.name}</td>
-                    <td className={`${TD} text-end tabular-nums`}>{money(z.fee)}</td>
+                    <td className={`${TD} text-end tabular-nums`}>{rial(z.fee)}</td>
                     <td className={`${TD} text-end tabular-nums`}>
-                      {z.freeOver ? money(z.freeOver) : "—"}
+                      {z.freeOver ? rial(z.freeOver) : "—"}
                     </td>
                     <td className={`${TD} text-center tabular-nums`}>{toFa(z.sortOrder)}</td>
                     <td className={TD}>

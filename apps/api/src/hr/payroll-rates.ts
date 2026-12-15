@@ -1,9 +1,9 @@
 /**
- * نرخ‌های قانونی حقوق و دستمزد.
+ * نرخ‌ها، ضرایب و قوانین حقوق، دستمزد، بیمه، مالیات، مرخصی و احکام کارگزینی.
  *
  * این اعداد «پیش‌فرض» هستند تا سامانه بدون تنظیم دستی هم کار کند؛ منبعِ
- * رسمی همیشه رکورد `PayrollSetting` همان سال است که ADMIN از صفحهٔ حقوق
- * ویرایش می‌کند. ارقام به ریال‌اند.
+ * رسمی همیشه رکورد `PayrollSetting` همان سال است که مدیر کل / ادمین از صفحهٔ
+ * تنظیمات منابع انسانی یا حقوق ویرایش می‌کند. ارقام ریالی به ریال‌اند.
  */
 
 export interface PayrollTaxBracket {
@@ -15,19 +15,47 @@ export interface PayrollTaxBracket {
 
 export interface PayrollRates {
   minimumDailyWage: number;
+  housingAllowanceDefault: number;
+  groceryAllowanceDefault: number;
+  childAllowancePerChildDefault: number;
+  maritalAllowanceDefault: number;
+  seniorityAllowanceDefault: number;
+  workerInsuranceRate: number;
+  employerInsuranceRate: number;
+  insuranceCeilingMultiplier: number;
+  childAllowanceExemptFromInsurance: boolean;
+  standardWorkingDaysPerMonth: number;
+  monthlyWorkHours: number;
+  dailyWorkHours: number;
+  overtimeMultiplier: number;
+  holidayMultiplier: number;
+  nightShiftMultiplier: number;
+  annualLeaveEntitlementDays: number;
   taxExemptionMonthly: number;
   taxBrackets: PayrollTaxBracket[];
+  taminWorkshopCode?: string | null;
+  taminWorkshopName?: string | null;
 }
 
-/**
- * ۱۴۰۳: حداقل دستمزد روزانه ۲,۳۸۸,۷۲۸ ریال (۷۱,۶۶۱,۸۴۰ ماهانه).
- * ۱۴۰۴ و ۱۴۰۵: ارقام پیش‌فرضِ قابل ویرایش؛ پیش از اجرا با بخشنامهٔ سال
- * تطبیق داده شوند (حداقل دستمزد ۱۴۰۵ هنوز در کد به‌روزرسانی نشده و همان
- * رقم ۱۴۰۴ نگه داشته شده است).
- */
 export const PAYROLL_RATE_DEFAULTS: Record<number, PayrollRates> = {
   1403: {
     minimumDailyWage: 2388728,
+    housingAllowanceDefault: 9000000,
+    groceryAllowanceDefault: 14000000,
+    childAllowancePerChildDefault: 7166184,
+    maritalAllowanceDefault: 5000000,
+    seniorityAllowanceDefault: 2100000,
+    workerInsuranceRate: 0.07,
+    employerInsuranceRate: 0.23,
+    insuranceCeilingMultiplier: 7,
+    childAllowanceExemptFromInsurance: true,
+    standardWorkingDaysPerMonth: 30,
+    monthlyWorkHours: 220,
+    dailyWorkHours: 8,
+    overtimeMultiplier: 1.4,
+    holidayMultiplier: 1.4,
+    nightShiftMultiplier: 0.35,
+    annualLeaveEntitlementDays: 30,
     taxExemptionMonthly: 120000000,
     taxBrackets: [
       { upTo: 10000000, rate: 0.1 },
@@ -38,6 +66,22 @@ export const PAYROLL_RATE_DEFAULTS: Record<number, PayrollRates> = {
   },
   1404: {
     minimumDailyWage: 3850000,
+    housingAllowanceDefault: 12000000,
+    groceryAllowanceDefault: 18000000,
+    childAllowancePerChildDefault: 11550000,
+    maritalAllowanceDefault: 6500000,
+    seniorityAllowanceDefault: 3000000,
+    workerInsuranceRate: 0.07,
+    employerInsuranceRate: 0.23,
+    insuranceCeilingMultiplier: 7,
+    childAllowanceExemptFromInsurance: true,
+    standardWorkingDaysPerMonth: 30,
+    monthlyWorkHours: 220,
+    dailyWorkHours: 8,
+    overtimeMultiplier: 1.4,
+    holidayMultiplier: 1.4,
+    nightShiftMultiplier: 0.35,
+    annualLeaveEntitlementDays: 30,
     taxExemptionMonthly: 144000000,
     taxBrackets: [
       { upTo: 20000000, rate: 0.1 },
@@ -48,6 +92,22 @@ export const PAYROLL_RATE_DEFAULTS: Record<number, PayrollRates> = {
   },
   1405: {
     minimumDailyWage: 3850000,
+    housingAllowanceDefault: 12000000,
+    groceryAllowanceDefault: 18000000,
+    childAllowancePerChildDefault: 11550000,
+    maritalAllowanceDefault: 6500000,
+    seniorityAllowanceDefault: 3000000,
+    workerInsuranceRate: 0.07,
+    employerInsuranceRate: 0.23,
+    insuranceCeilingMultiplier: 7,
+    childAllowanceExemptFromInsurance: true,
+    standardWorkingDaysPerMonth: 30,
+    monthlyWorkHours: 220,
+    dailyWorkHours: 8,
+    overtimeMultiplier: 1.4,
+    holidayMultiplier: 1.4,
+    nightShiftMultiplier: 0.35,
+    annualLeaveEntitlementDays: 30,
     taxExemptionMonthly: 180000000,
     taxBrackets: [
       { upTo: 25000000, rate: 0.1 },

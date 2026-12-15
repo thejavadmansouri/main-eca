@@ -78,16 +78,20 @@ export class LabelsController {
     @Res() res: Response,
   ) {
     const saved = await this.service.getSettings();
-    const html = await this.service.rollLabelsPdf(dto.items ?? null, {
+    const pdf = await this.service.rollLabelsPdf(dto.items ?? null, {
       widthMm: dto.widthMm ?? saved.widthMm,
       heightMm: dto.heightMm ?? saved.heightMm,
-      mediaWidthMm: 104,
+      mediaWidthMm: dto.mediaWidthMm ?? saved.mediaWidthMm,
       showName: dto.showName ?? saved.showName,
       showBarcodeText: dto.showBarcodeText ?? saved.showBarcodeText,
       footerText: dto.footerText ?? saved.footerText ?? undefined,
     });
-    res.set({ 'Content-Type': 'text/html; charset=utf-8' });
-    res.send(html);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'attachment; filename="kardo-roll-labels.pdf"',
+      'Content-Length': String(pdf.length),
+    });
+    res.send(pdf);
   }
 
   // چاپ لیبلِ کل موجودیِ واردشده (هر کالا به تعداد مجموع موجودی‌اش)
@@ -173,8 +177,7 @@ export class LabelsController {
     const pdf = await this.service.rollLocationLabelsPdf(dto.ids ?? [], {
       widthMm: dto.widthMm ?? saved.widthMm,
       heightMm: dto.heightMm ?? saved.heightMm,
-      // مثل 100200_big — عرض تکهٔ رول اثبات‌شده روی مغازه
-      mediaWidthMm: 104,
+      mediaWidthMm: dto.mediaWidthMm ?? saved.mediaWidthMm,
     });
     res.set({
       'Content-Type': 'application/pdf',
@@ -363,6 +366,8 @@ export class LabelsController {
     @Body()
     dto: {
       kind: 'PART_PIECE' | 'PAINT_BATCH' | 'OFFCUT' | 'VENEER_ROLL' | 'CUSTOM' | 'TEST';
+      requestId?: string;
+      qrOnly?: boolean;
       partId?: string;
       pieceIndex?: number;
       paintBatchId?: string;

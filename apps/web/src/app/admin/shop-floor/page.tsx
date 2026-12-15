@@ -1,60 +1,62 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
-  Barcode,
-  CalendarDays,
+  ArrowLeftRight,
   Camera,
   CheckCircle2,
   Clock,
-  ExternalLink,
-  Factory,
-  HardHat,
+  History,
   Image as ImageIcon,
-  Layers,
-  LayoutGrid,
   Maximize2,
   Minimize2,
-  Package,
-  QrCode,
-  Radio,
   RefreshCw,
   ScanLine,
-  Scissors,
-  ShieldCheck,
-  Smartphone,
   User,
   Volume2,
   VolumeX,
-  Wrench,
 } from "lucide-react";
 
-import { getRecentScanLogs, processShopFloorScan } from "@/lib/api";
-import { faDate, money, toFa } from "@/lib/format";
+import { getRecentScanLogs, getWoodWorkstations, processShopFloorScan } from "@/lib/api";
+import { faDate, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { ProductionScanLogRow } from "@/lib/types";
-
-import { PageHeader } from "@/components/page-header";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import {
+  WORKSHOP_STATION_REGISTRY,
+  normalizeWorkshopStationCode,
+  stationLabelFa,
+} from "@/lib/workshop-stations";
+import type { WorkstationRow } from "@/lib/types";
+import {
+  ProdPage,
+  ProdCard,
+  StationChip,
+  BigActionButton,
+  StatPill,
+} from "@/components/production";
 import { Input } from "@/components/ui/input";
 import { MobileBarcodeCameraDialog } from "@/components/wood/mobile-barcode-camera-dialog";
 import { StagePhotoUploadDialog } from "@/components/wood/stage-photo-upload-dialog";
+import { StationHistoryPanel } from "@/components/wood/station-tablet/StationHistoryPanel";
 import { StationToolsStrip } from "./_components/station-tools-strip";
 
-const STATIONS = [
-  { code: "SAW", name: "برش پانل", icon: Scissors, color: "text-amber-500", bg: "bg-amber-500/10 border-amber-500/30", ring: "ring-amber-500/20" },
-  { code: "EDGE", name: "لبه‌چسبان PVC", icon: Layers, color: "text-blue-500", bg: "bg-blue-500/10 border-blue-500/30", ring: "ring-blue-500/20" },
-  { code: "CNC", name: "ماشین‌کاری CNC و سوراخ‌کاری", icon: Wrench, color: "text-purple-500", bg: "bg-purple-500/10 border-purple-500/30", ring: "ring-purple-500/20" },
-  { code: "ASSM", name: "مونتاژ و یراق‌آلات", icon: Factory, color: "text-emerald-500", bg: "bg-emerald-500/10 border-emerald-500/30", ring: "ring-emerald-500/20" },
-  { code: "PACK", name: "بسته‌بندی و کنترل کیفیت", icon: Package, color: "text-indigo-500", bg: "bg-indigo-500/10 border-indigo-500/30", ring: "ring-indigo-500/20" },
-];
+type WorkstationWithMachines = WorkstationRow & {
+  machines?: Array<{ id: string; code: string; name: string; status: string; stationCode?: string | null }>;
+};
 
-/** سنتز صوتی بومی Web Audio API برای بازخورد شنوایی اپراتور کارگاه */
+type ShopFloorStationCard = {
+  code: string;
+  name: string;
+  workstationId?: string;
+  isDedicatedMachineStation?: boolean;
+  queuedOrdersCount?: number;
+  queuedPartsCount?: number;
+  machineCodes?: string[];
+};
+
+/** بازخورد صوتی اسکن بارکد */
 function playScanSound(isSuccess: boolean) {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -66,7 +68,6 @@ function playScanSound(isSuccess: boolean) {
     gain.connect(ctx.destination);
 
     if (isSuccess) {
-      // صدای زنگ شفاف موفقیت
       osc.type = "sine";
       osc.frequency.setValueAtTime(880, ctx.currentTime);
       osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.12);
@@ -75,7 +76,6 @@ function playScanSound(isSuccess: boolean) {
       osc.start();
       osc.stop(ctx.currentTime + 0.15);
     } else {
-      // بوق هشدار خطا
       osc.type = "sawtooth";
       osc.frequency.setValueAtTime(240, ctx.currentTime);
       osc.frequency.linearRampToValueAtTime(160, ctx.currentTime + 0.22);
@@ -85,12 +85,11 @@ function playScanSound(isSuccess: boolean) {
       osc.stop(ctx.currentTime + 0.22);
     }
   } catch {
-    // در صورت عدم اجازه مرورگر
+    // مرورگر اجازه صدا نداد
   }
 }
 
 export default function ShopFloorScanPage() {
-  const router = useRouter();
   const queryClient = useQueryClient();
   const [stationCode, setStationCode] = React.useState("SAW");
   const [operatorName, setOperatorName] = React.useState("اپراتور خط ۱");
@@ -98,9 +97,9 @@ export default function ShopFloorScanPage() {
   const [soundEnabled, setSoundEnabled] = React.useState(true);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
 
-  // وضعیت‌های دیالوگ موبایلی کارگران
   const [isCameraOpen, setIsCameraOpen] = React.useState(false);
   const [isPhotoOpen, setIsPhotoOpen] = React.useState(false);
+  const [feedMode, setFeedMode] = React.useState<"scans" | "history">("scans");
 
   const [lastResult, setLastResult] = React.useState<{
     success: boolean;
@@ -118,12 +117,12 @@ export default function ShopFloorScanPage() {
 
   const barcodeInputRef = React.useRef<HTMLInputElement>(null);
 
-  // نگه داشتن همیشگی فوکوس روی اینپوت بارکد برای بارکدخوان صنعتی
   React.useEffect(() => {
-    if (window.matchMedia("(pointer: fine)").matches) barcodeInputRef.current?.focus({ preventScroll: true });
+    if (window.matchMedia("(pointer: fine)").matches) {
+      barcodeInputRef.current?.focus({ preventScroll: true });
+    }
   }, [stationCode]);
 
-  // بررسی وضعیت تمام‌صفحه
   React.useEffect(() => {
     const handleFsChange = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", handleFsChange);
@@ -138,14 +137,19 @@ export default function ShopFloorScanPage() {
     }
   };
 
-  // دریافت آخرین لاگ‌های اسکن کارگاه
-  const { data: scanLogs = [], isLoading, isError: scansError, refetch } = useQuery({
+  const {
+    data: scanLogs = [],
+    isLoading,
+    isError: scansError,
+    refetch,
+  } = useQuery({
     queryKey: ["shop-floor-scans"],
     queryFn: () => getRecentScanLogs(30),
-    refetchInterval: 4000,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
-  // میوتیشن پردازش اسکن بارکد
   const scanMutation = useMutation({
     mutationFn: (body: { barcode: string; stationCode: string; operatorName: string }) =>
       processShopFloorScan(body),
@@ -153,19 +157,22 @@ export default function ShopFloorScanPage() {
       if (soundEnabled) playScanSound(true);
       setLastResult({
         success: true,
-        title: "اسکن موفقیت‌آمیز قطعه",
+        title: "اسکن قطعه ثبت شد",
         message: data.message,
         partName: data.part?.partName,
-        dimensions: data.part ? `${data.part.lengthMm} × ${data.part.widthMm} mm` : undefined,
+        dimensions: data.part ? `${data.part.lengthMm} × ${data.part.widthMm} میلی‌متر` : undefined,
         orderCode: data.orderCode || data.order?.code,
         designCode: data.part?.designSnapshot?.templateCode,
         designVersion: data.part?.designSnapshot?.templateVersion,
         workFace: data.part?.designSnapshot?.workFace,
-        cncCount: Array.isArray(data.part?.designSnapshot?.cncOps) ? data.part.designSnapshot.cncOps.length : undefined,
+        cncCount: Array.isArray(data.part?.designSnapshot?.cncOps)
+          ? data.part.designSnapshot.cncOps.length
+          : undefined,
         productionReady: data.part?.designSnapshot?.readiness?.production === "PRODUCTION_READY",
       });
       setBarcodeInput("");
       queryClient.invalidateQueries({ queryKey: ["shop-floor-scans"] });
+      queryClient.invalidateQueries({ queryKey: ["wood-station-history"] });
       queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["cutting-list"] });
       barcodeInputRef.current?.focus({ preventScroll: true });
@@ -175,7 +182,7 @@ export default function ShopFloorScanPage() {
       setLastResult({
         success: false,
         title: "خطا در اسکن بارکد",
-        message: err.message || "بارکد در سیستم یافت نشد یا معتبر نیست.",
+        message: err.message || "بارکد در سیستم پیدا نشد یا معتبر نیست.",
       });
       setBarcodeInput("");
       queryClient.invalidateQueries({ queryKey: ["shop-floor-scans"] });
@@ -193,85 +200,138 @@ export default function ShopFloorScanPage() {
     });
   };
 
-  const currentStation = STATIONS.find((s) => s.code === stationCode) || STATIONS[0];
-  const successfulScans = scanLogs.filter((l) => l.isSuccess).length;
+  const workstationsQuery = useQuery({
+    queryKey: ["wood-workstations"],
+    queryFn: getWoodWorkstations,
+    staleTime: 60_000,
+  });
+
+  const stations = React.useMemo<ShopFloorStationCard[]>(() => {
+    const rows = (workstationsQuery.data ?? []) as WorkstationWithMachines[];
+    const activeRows = rows.filter((r) => r.isActive !== false);
+    const byNorm = new Map<string, WorkstationWithMachines>();
+    for (const r of activeRows) {
+      byNorm.set(normalizeWorkshopStationCode(r.code), r);
+    }
+
+    const list: ShopFloorStationCard[] = WORKSHOP_STATION_REGISTRY.map((meta) => {
+      const configured = byNorm.get(meta.code);
+      return {
+        code: configured?.code || meta.code,
+        name: configured?.name || meta.nameFa,
+        workstationId: configured?.id,
+        queuedOrdersCount: configured?.queuedOrdersCount,
+        queuedPartsCount: configured?.queuedPartsCount,
+        machineCodes: configured?.machines?.map((m) => m.code),
+      };
+    });
+
+    const canonicalSet = new Set<string>(WORKSHOP_STATION_REGISTRY.map((m) => m.code));
+    for (const row of activeRows) {
+      const norm = normalizeWorkshopStationCode(row.code);
+      if (canonicalSet.has(norm)) continue;
+      list.push({
+        code: row.code,
+        name: row.name,
+        workstationId: row.id,
+        isDedicatedMachineStation: Boolean(row.isDedicatedMachineStation),
+        queuedOrdersCount: row.queuedOrdersCount,
+        queuedPartsCount: row.queuedPartsCount,
+        machineCodes: row.machines?.map((m) => m.code),
+      });
+    }
+
+    return list;
+  }, [workstationsQuery.data]);
+
+  const currentStation = React.useMemo(
+    () =>
+      stations.find(
+        (s) =>
+          normalizeWorkshopStationCode(s.code) ===
+          normalizeWorkshopStationCode(stationCode),
+      ) ?? stations[0],
+    [stations, stationCode],
+  );
 
   return (
-    <div className="flex flex-col gap-5">
-      <PageHeader
-        title="اسکن قطعات کارگاه"
-        description="ایستگاه کاری را انتخاب کنید و بارکد قطعه را اسکن کنید."
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setSoundEnabled(!soundEnabled)}
-              className="gap-1.5 text-xs h-8"
-              title={soundEnabled ? "غیرفعال‌سازی صدای بیپ" : "فعال‌سازی صدای بیپ"}
-            >
-              {soundEnabled ? (
-                <>
-                  <Volume2 className="size-3.5 text-emerald-600" />
-                  صدای تأیید فعال
-                </>
-              ) : (
-                <>
-                  <VolumeX className="size-3.5 text-muted-foreground" />
-                  صدا غیرفعال
-                </>
-              )}
-            </Button>
+    <ProdPage
+      title="اسکن و ثبت کار قطعات کارگاه"
+      helper="ایستگاه کاری خود را انتخاب کنید و بارکد قطعه را با دستگاه یا دوربین گوشی اسکن کنید."
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSoundEnabled(!soundEnabled)}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-black/[0.12] bg-white px-3 text-[13px] font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] dark:border-white/[0.14] dark:bg-[#2c2c2e] dark:text-white"
+          >
+            {soundEnabled ? (
+              <>
+                <Volume2 className="size-4 text-[#248a3d]" />
+                <span>صدای تأیید فعال</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="size-4 text-[#6e6e73]" />
+                <span>صدا خاموش</span>
+              </>
+            )}
+          </button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={toggleFullScreen}
-              className="gap-1.5 text-xs h-8"
-              title="تمام‌صفحه برای تبلت و کیوسک کارگاهی"
-            >
-              {isFullscreen ? (
-                <>
-                  <Minimize2 className="size-3.5" />
-                  خروج از تمام‌صفحه
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="size-3.5" />
-                  حالت کیوسک (تمام‌صفحه)
-                </>
-              )}
-            </Button>
+          <button
+            type="button"
+            onClick={toggleFullScreen}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-black/[0.12] bg-white px-3 text-[13px] font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] dark:border-white/[0.14] dark:bg-[#2c2c2e] dark:text-white"
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="size-4" />
+                <span>خروج از تمام‌صفحه</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="size-4" />
+                <span>حالت تمام‌صفحه تبلت</span>
+              </>
+            )}
+          </button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => router.push("/worker/leaves")}
-              className="gap-1.5 text-xs h-8 font-bold border-emerald-500/30 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400 cursor-pointer"
-              title="ثبت تقاضای مرخصی روزانه/ساعتی و کاردکس"
-            >
-              <CalendarDays className="size-3.5 text-emerald-600" />
-              <span>تقاضای مرخصی پرسنل</span>
-            </Button>
+          <Link
+            href={`/admin/wood-industry/station?station=${encodeURIComponent(normalizeWorkshopStationCode(stationCode) || "SAW")}`}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] bg-[#007aff] px-3.5 text-[13px] font-semibold text-white hover:bg-[#0066d6]"
+          >
+            <ArrowLeftRight className="size-4" />
+            <span>صف ایستگاه و تحویل قطعه</span>
+          </Link>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              className="gap-1.5 text-xs h-8"
-            >
-              <RefreshCw className={cn("size-3.5", isLoading && "animate-spin")} />
-              تازه‌سازی
-            </Button>
-          </div>
-        }
-      />
+          <Link
+            href={`/admin/wood-industry/station?station=${encodeURIComponent(normalizeWorkshopStationCode(stationCode) || "SAW")}&tab=history`}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-[#007aff]/30 bg-[#007aff]/[0.08] px-3.5 text-[13px] font-semibold text-[#005ecb] hover:bg-[#007aff]/[0.14] dark:text-[#66b0ff]"
+          >
+            <History className="size-4" />
+            <span>تاریخچه ایستگاه</span>
+          </Link>
 
-      {/* ۱. انتخاب ایستگاه کاری با کلیدهای بزرگ مخصوص لمسی / کیوسک */}
-      <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5">
-        {STATIONS.map((st) => {
-          const Icon = st.icon;
-          const isSelected = stationCode === st.code;
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-black/[0.12] bg-white px-3 text-[13px] font-medium text-[#1d1d1f] hover:bg-[#f5f5f7] dark:border-white/[0.14] dark:bg-[#2c2c2e] dark:text-white"
+          >
+            <RefreshCw className={cn("size-4", isLoading && "animate-spin")} />
+            <span>تازه‌سازی</span>
+          </button>
+        </div>
+      }
+    >
+      {/* ۱. انتخاب ایستگاه کاری (همه ۱۵ ایستگاه + ایستگاه‌های اختصاصی دستگاه) */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {stations.map((st) => {
+          const isSelected =
+            normalizeWorkshopStationCode(stationCode) ===
+            normalizeWorkshopStationCode(st.code);
+          const queueParts = st.queuedPartsCount ?? 0;
+          const queueOrders = st.queuedOrdersCount ?? 0;
+
           return (
             <button
               key={st.code}
@@ -284,211 +344,268 @@ export default function ShopFloorScanPage() {
                 setStationCode(st.code);
               }}
               className={cn(
-                "relative flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl border-2 transition-all duration-200 text-center cursor-pointer select-none",
+                "relative flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-[16px] border p-3.5 text-center transition-colors cursor-pointer select-none",
                 isSelected
-                  ? `${st.bg} border-primary shadow-md scale-[1.02] ring-2 ring-primary/20 bg-card`
-                  : "bg-card border-border/80 hover:border-primary/40 hover:-translate-y-0.5 text-muted-foreground shadow-2xs"
+                  ? "border-[#007aff] bg-[#007aff]/[0.06] ring-2 ring-[#007aff]/20 dark:bg-[#007aff]/15"
+                  : "border-black/[0.08] bg-white hover:border-[#007aff]/40 dark:border-white/[0.12] dark:bg-[#1c1c1e]",
               )}
             >
-              {isSelected && (
-                <div className="absolute top-2.5 left-2.5 flex items-center justify-center">
-                  <span className="sr-only">ایستگاه انتخاب‌شده</span><span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-                  <span className="absolute size-2 rounded-full bg-primary" />
-                </div>
+              <StationChip code={st.code} size="md" />
+              <div className="text-[12px] font-medium text-[#6e6e73] dark:text-[#a1a1a6]">
+                {st.isDedicatedMachineStation ? "ایستگاه دستگاه" : st.name}
+              </div>
+              {(queueParts > 0 || queueOrders > 0) && (
+                <span className="rounded-[10px] bg-[#007aff]/10 px-2.5 py-0.5 text-[12px] font-semibold text-[#005ecb] dark:text-[#66b0ff]">
+                  صف: {toFa(queueParts || queueOrders)} {queueParts > 0 ? "قطعه" : "سفارش"}
+                </span>
               )}
-              <div className={cn("p-2.5 rounded-xl transition-all shadow-2xs", isSelected ? `${st.color} bg-background ring-1 ring-border/50` : "bg-muted/70 text-muted-foreground")}>
-                <Icon className="size-6" />
-              </div>
-              <div>
-                <div className={cn("text-xs font-black", isSelected ? "text-foreground" : "text-muted-foreground")}>{st.name}</div>
-                <div className="font-mono text-[10px] text-muted-foreground/80 mt-0.5 font-bold">کد: [{st.code}]</div>
-              </div>
             </button>
           );
         })}
       </div>
 
-      {/* ۱.۵ نوار ابزار ایستگاه — کنتور استهلاک و تیزکاری همان ایستگاه */}
-      <StationToolsStrip stationCode={stationCode} />
+      {/* نوار ابزار ایستگاه */}
+      <StationToolsStrip
+        stationCode={stationCode}
+        workstationId={currentStation?.workstationId}
+        machineCodes={currentStation?.machineCodes}
+      />
 
-      {/* ۲. پنل اصلی اسکنر کارگاهی */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* ستون راست: فیلد ورودی بارکدخوان و نمایش نتیجه آنی */}
+      {/* ۲. پنل اسکنر و فید زنده */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="lg:col-span-7 flex flex-col gap-4">
-          <Card className="p-4 sm:p-6 border-2 border-primary/25 bg-gradient-to-br from-card via-card to-primary/5 shadow-md">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-3.5">
+          <ProdCard padding="lg" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.08] pb-3.5 dark:border-white/[0.12]">
               <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-primary/10 text-primary shadow-2xs">
+                <div className="flex size-10 items-center justify-center rounded-[12px] bg-[#007aff]/10 text-[#007aff]">
                   <ScanLine className="size-5" />
                 </div>
                 <div>
-                  <span className="font-black text-sm text-foreground">ثبت عملیات قطعه</span>
-                  <div className="text-[11px] text-muted-foreground">بارکدخوان دستی لیزری، بلوتوثی یا پورت USB</div>
+                  <span className="text-[15px] font-semibold text-[#1d1d1f] dark:text-white">
+                    ثبت عملیات قطعه
+                  </span>
+                  <div className="text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                    اسکن با بارکدخوان دستی یا دوربین گوشی
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 bg-muted/60 px-2.5 py-1 rounded-xl border border-border/60">
-                <User className="size-3.5 text-muted-foreground" />
+
+              <div className="flex items-center gap-2 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7] px-3 py-1.5 dark:border-white/[0.12] dark:bg-[#2c2c2e]">
+                <User className="size-4 text-[#6e6e73]" />
                 <input
                   type="text"
                   value={operatorName}
                   onChange={(e) => setOperatorName(e.target.value)}
                   aria-label="نام اپراتور"
-                  placeholder="نام اپراتور"
-                  className="h-6 w-28 text-xs bg-transparent text-foreground focus:outline-none font-bold"
+                  placeholder="نام همکار"
+                  className="h-7 w-32 bg-transparent text-[13px] font-semibold text-[#1d1d1f] focus:outline-none dark:text-white"
                 />
               </div>
             </div>
 
-            <form onSubmit={handleBarcodeSubmit} className="mt-4 flex flex-col gap-3.5">
-              <div className="relative group">
-                <Input
-                  ref={barcodeInputRef}
-                  value={barcodeInput}
-                  onChange={(e) => setBarcodeInput(e.target.value)}
-                  aria-label="بارکد قطعه یا سفارش"
-                  placeholder="بارکد قطعه یا سفارش"
-                  className="h-16 text-lg font-mono font-black tracking-widest text-center border-2 border-primary/50 focus:border-primary focus:ring-4 focus:ring-primary/20 bg-background rounded-xl shadow-inner transition-all"
-                />
-              </div>
+            <form onSubmit={handleBarcodeSubmit} className="space-y-3.5">
+              <Input
+                ref={barcodeInputRef}
+                value={barcodeInput}
+                onChange={(e) => setBarcodeInput(e.target.value)}
+                aria-label="بارکد قطعه یا سفارش"
+                placeholder="بارکد قطعه را اسکن یا وارد کنید"
+                className="h-16 rounded-[12px] border-2 border-[#007aff]/40 bg-[#f5f5f7] text-center font-mono text-[18px] font-bold tracking-wider focus:border-[#007aff] dark:bg-[#2c2c2e]"
+              />
 
-              {/* ابزارهای مخصوص کار با گوشی موبایل و تبلت برای کارگران کارگاه */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <Button
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <BigActionButton
                   type="button"
-                  variant="outline"
+                  variant="success"
                   onClick={() => setIsCameraOpen(true)}
-                  className="h-11 gap-2 rounded-xl border-2 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-black text-xs hover:bg-emerald-500/20 shadow-xs cursor-pointer"
+                  className="w-full"
                 >
-                  <Camera className="size-4.5" />
+                  <Camera className="size-4" />
                   <span>اسکن با دوربین</span>
-                </Button>
+                </BigActionButton>
 
-                <Button
+                <BigActionButton
                   type="button"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() => setIsPhotoOpen(true)}
-                  className="h-11 gap-2 rounded-xl border-2 border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400 font-black text-xs hover:bg-blue-500/20 shadow-xs cursor-pointer"
+                  className="w-full"
                 >
-                  <ImageIcon className="size-4.5" />
+                  <ImageIcon className="size-4 text-[#007aff]" />
                   <span>ثبت عکس قطعه</span>
-                </Button>
+                </BigActionButton>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
-                  <span className="inline-block size-2.5 rounded-full bg-emerald-500 animate-pulse shadow-xs" />
-                  ایستگاه فعال: <strong className="text-foreground font-black px-2 py-0.5 rounded bg-muted/80">{currentStation.name}</strong>
+                <div className="flex items-center gap-2 text-[13px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                  <span>ایستگاه انتخاب‌شده:</span>
+                  <StationChip code={currentStation?.code || stationCode} size="sm" />
                 </div>
-                <Button
+                <BigActionButton
                   type="submit"
-                  size="sm"
+                  variant="primary"
                   disabled={!barcodeInput.trim() || scanMutation.isPending}
-                  className="gap-2 px-6 h-11 text-xs font-bold rounded-xl shadow-xs"
                 >
                   {scanMutation.isPending ? "در حال ثبت..." : "تأیید اسکن دستی"}
-                </Button>
+                </BigActionButton>
               </div>
             </form>
+          </ProdCard>
 
-          </Card>
-
-          {/* فیدبک بصری فوری نتیجه اسکن */}
           {lastResult && (
-            <div role={lastResult.success ? "status" : "alert"}
+            <ProdCard
+              role={lastResult.success ? "status" : "alert"}
+              padding="md"
               className={cn(
-                "p-4.5 rounded-2xl border-2 transition-all duration-300 animate-in fade-in-50 shadow-sm",
                 lastResult.success
-                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-950 dark:text-emerald-100"
-                  : "bg-red-500/10 border-red-500/30 text-red-950 dark:text-red-100"
+                  ? "border-[#248a3d]/30 bg-[#248a3d]/10 text-[#1d7232] dark:text-[#4cd964]"
+                  : "border-[#d70015]/30 bg-[#d70015]/10 text-[#b80012] dark:text-[#ff6961]",
               )}
             >
-              <div className="flex items-start gap-3.5">
-                {lastResult.success ? (
-                  <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-600 shrink-0">
+              <div className="flex items-start gap-3">
+                <div className="shrink-0 pt-0.5">
+                  {lastResult.success ? (
                     <CheckCircle2 className="size-6" />
-                  </div>
-                ) : (
-                  <div className="p-2 rounded-xl bg-red-500/20 text-red-600 shrink-0">
+                  ) : (
                     <AlertCircle className="size-6" />
-                  </div>
-                )}
-                <div className="flex flex-col gap-1 w-full">
-                  <div className="font-black text-sm">{lastResult.title}</div>
-                  <div className="text-xs leading-relaxed">{lastResult.message}</div>
+                  )}
+                </div>
+                <div className="w-full space-y-1">
+                  <div className="text-[14px] font-semibold">{lastResult.title}</div>
+                  <div className="text-[13px] leading-relaxed">{lastResult.message}</div>
                   {lastResult.partName && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-3 pt-2.5 border-t border-emerald-500/20 text-xs">
-                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 font-bold">قطعه: {lastResult.partName}</span>
-                      {lastResult.dimensions && <span className="font-mono px-2 py-0.5 rounded-md bg-muted">ابعاد: {lastResult.dimensions}</span>}
-                      {lastResult.orderCode && <span className="font-mono px-2 py-0.5 rounded-md bg-muted">سفارش: {lastResult.orderCode}</span>}
-                      {lastResult.designCode && <span className="font-mono px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-700">طرح: {lastResult.designCode} · v{lastResult.designVersion}</span>}
-                      {lastResult.workFace && <span className="px-2 py-0.5 rounded-md bg-muted">وجه کار: {lastResult.workFace === "FRONT" ? "رو" : lastResult.workFace === "BACK" ? "پشت" : "لبه"}</span>}
-                      {typeof lastResult.cncCount === "number" && <span className="px-2 py-0.5 rounded-md bg-muted">{lastResult.cncCount ? `${lastResult.cncCount} عملیات CNC` : "بدون CNC"}</span>}
-                      {lastResult.productionReady === false && <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 font-bold">CNC قفل است</span>}
+                    <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-black/[0.08] pt-2 text-[12px]">
+                      <span className="rounded-[8px] bg-white px-2.5 py-1 font-semibold text-[#1d1d1f]">
+                        قطعه: {lastResult.partName}
+                      </span>
+                      {lastResult.dimensions && (
+                        <span className="rounded-[8px] bg-white px-2.5 py-1 font-mono text-[#1d1d1f]">
+                          ابعاد: {lastResult.dimensions}
+                        </span>
+                      )}
+                      {lastResult.orderCode && (
+                        <span className="rounded-[8px] bg-white px-2.5 py-1 font-mono text-[#1d1d1f]">
+                          سفارش: {lastResult.orderCode}
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
               </div>
-            </div>
+            </ProdCard>
           )}
         </div>
 
-        {/* ستون چپ: فید زنده لاگ‌های اسکن کارگاه */}
         <div className="lg:col-span-5">
-          <div className="kardo-card p-0 overflow-hidden border border-border/80 shadow-xs h-full flex flex-col">
-            <div className="flex items-center justify-between border-b border-border/80 bg-muted/50 p-3.5">
-              <div className="flex items-center gap-2">
-                <Clock className="size-4 text-primary" />
-                <span className="text-xs font-black text-foreground">آخرین اسکن‌های کارگاه</span>
+          <ProdCard padding="none" className="h-full overflow-hidden flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#f5f5f7] px-4 py-3 dark:border-white/[0.12] dark:bg-[#2c2c2e]">
+              <div
+                role="tablist"
+                aria-label="نمای فید کارگاه"
+                className="inline-flex rounded-[10px] bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={feedMode === "scans"}
+                  onClick={() => setFeedMode("scans")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12.5px] font-semibold transition-all",
+                    feedMode === "scans"
+                      ? "bg-white text-[#1d1d1f] shadow-xs dark:bg-[#1c1c1e] dark:text-white"
+                      : "text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#a1a1a6] dark:hover:text-white",
+                  )}
+                >
+                  <Clock className="size-3.5 text-[#007aff]" />
+                  <span>اسکن‌های زنده</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={feedMode === "history"}
+                  onClick={() => setFeedMode("history")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12.5px] font-semibold transition-all",
+                    feedMode === "history"
+                      ? "bg-white text-[#1d1d1f] shadow-xs dark:bg-[#1c1c1e] dark:text-white"
+                      : "text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#a1a1a6] dark:hover:text-white",
+                  )}
+                >
+                  <History className="size-3.5 text-[#248a3d]" />
+                  <span>تاریخچه {currentStation?.name || stationLabelFa(stationCode)}</span>
+                </button>
               </div>
-              <Badge variant="outline" className="text-[10px] font-mono font-bold bg-background">
-                {toFa(scanLogs.length)} رویداد
-              </Badge>
+              {feedMode === "scans" && (
+                <StatPill label="رویداد" value={toFa(scanLogs.length)} tone="neutral" />
+              )}
             </div>
 
-            <div className="overflow-y-auto max-h-[500px] divide-y divide-border/60 scroll-thin">
-              {isLoading || scansError ? <p className="p-4 text-sm" role="status">{scansError ? "دریافت رویدادها ممکن نشد. دوباره تازه‌سازی کنید." : "در حال دریافت رویدادها…"}</p> : scanLogs.length === 0 ? (
-                <div className="py-14 text-center text-xs text-muted-foreground flex flex-col items-center justify-center gap-2">
-                  <ScanLine className="size-8 text-muted-foreground/40 stroke-1" />
-                  <span>هنوز اسکن جدیدی در خط ثبت نشده است.</span>
+            {feedMode === "history" ? (
+              <div className="max-h-[560px] overflow-y-auto p-3">
+                <StationHistoryPanel
+                  stationCode={normalizeWorkshopStationCode(stationCode) || stationCode}
+                  stationName={currentStation?.name || stationLabelFa(stationCode)}
+                  compact
+                />
+              </div>
+            ) : (
+            <div className="max-h-[500px] divide-y divide-black/[0.06] overflow-y-auto dark:divide-white/[0.08]">
+              {isLoading || scansError ? (
+                <p className="p-5 text-[13px] text-[#6e6e73]" role="status">
+                  {scansError
+                    ? "دریافت رویدادها ممکن نشد. دوباره تازه‌سازی کنید."
+                    : "در حال دریافت رویدادها..."}
+                </p>
+              ) : scanLogs.length === 0 ? (
+                <div className="py-14 text-center text-[13px] text-[#6e6e73] flex flex-col items-center gap-2">
+                  <ScanLine className="size-8 opacity-40" />
+                  <span>هنوز اسکن جدیدی در کارگاه ثبت نشده است.</span>
                 </div>
               ) : (
                 scanLogs.map((log) => (
-                  <div key={log.id} className="p-3 text-xs flex flex-col gap-1.5 hover:bg-muted/40 transition-colors">
-                    <div className="flex items-center justify-between">
+                  <div
+                    key={log.id}
+                    className="p-3.5 text-[13px] space-y-1.5 hover:bg-[#f5f5f7]/60 dark:hover:bg-[#2c2c2e]/60"
+                  >
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-black text-primary bg-primary/10 px-2 py-0.5 rounded text-[11px] border border-primary/20">
+                        <span className="rounded-[8px] bg-[#007aff]/10 px-2 py-0.5 font-mono text-[12px] font-semibold text-[#005ecb]">
                           {log.barcode}
                         </span>
-                        <Badge variant="secondary" className="text-[10px] font-mono font-bold">
-                          {log.stationCode}
-                        </Badge>
+                        <StationChip code={log.stationCode} size="sm" short />
                       </div>
-                      <span className="font-mono text-[10px] text-muted-foreground">
+                      <span className="font-mono text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
                         {faDate(log.scannedAt)}
                       </span>
                     </div>
-                    <div className="text-foreground text-[11px] font-medium leading-relaxed">
+                    <div className="text-[13px] font-medium text-[#1d1d1f] dark:text-white">
                       {log.action}
                     </div>
-                    <div className="flex items-center justify-between text-[10px] text-muted-foreground pt-1 border-t border-border/30">
-                      <span>اپراتور: <strong className="text-foreground font-semibold">{log.operatorName}</strong></span>
+                    <div className="flex items-center justify-between border-t border-black/[0.05] pt-1.5 text-[12px] text-[#6e6e73] dark:border-white/[0.06] dark:text-[#a1a1a6]">
+                      <span>
+                        همکار:{" "}
+                        <strong className="text-[#1d1d1f] dark:text-white">
+                          {log.operatorName}
+                        </strong>
+                      </span>
                       {log.productionOrder?.code && (
-                        <span>سفارش: <strong className="font-mono text-foreground font-bold">{log.productionOrder.code}</strong></span>
+                        <span className="font-mono">
+                          سفارش: {log.productionOrder.code}
+                        </span>
                       )}
                     </div>
                   </div>
                 ))
               )}
             </div>
-          </div>
+            )}
+          </ProdCard>
         </div>
       </div>
 
-      {/* دیالوگ اسکن با دوربین گوشی */}
       <MobileBarcodeCameraDialog
         open={isCameraOpen}
         onOpenChange={setIsCameraOpen}
-        stationName={currentStation.name}
+        stationName={stationLabelFa(currentStation?.code || stationCode)}
         onScan={(scannedCode) => {
           setBarcodeInput(scannedCode);
           scanMutation.mutate({
@@ -499,13 +616,12 @@ export default function ShopFloorScanPage() {
         }}
       />
 
-      {/* دیالوگ عکاسی و ثبت کنترل کیفی مرحله کارگاهی */}
       <StagePhotoUploadDialog
         open={isPhotoOpen}
         onOpenChange={setIsPhotoOpen}
-        stationName={currentStation.name}
+        stationName={stationLabelFa(currentStation?.code || stationCode)}
         orderCode={lastResult?.orderCode}
       />
-    </div>
+    </ProdPage>
   );
 }

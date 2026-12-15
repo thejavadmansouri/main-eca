@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import { Role } from '@prisma/client';
 
@@ -61,16 +62,28 @@ export class RepairsController {
   async addRepairItem(
     @Param('id') id: string,
     @Body() dto: AddRepairItemDto,
+    @Req() req: any,
   ) {
-    return this.repairsService.addRepairItem(id, dto);
+    return this.repairsService.addRepairItem(
+      id,
+      dto,
+      req?.user?.userId ?? req?.user?.id,
+    );
   }
 
   @Delete(':id/items/:itemId')
   async removeRepairItem(
     @Param('id') id: string,
     @Param('itemId') itemId: string,
+    @Query('locationId') locationId?: string,
+    @Req() req?: any,
   ) {
-    return this.repairsService.removeRepairItem(id, itemId);
+    return this.repairsService.removeRepairItem(
+      id,
+      itemId,
+      req?.user?.userId ?? req?.user?.id,
+      locationId,
+    );
   }
 
   @Patch(':id/settle')

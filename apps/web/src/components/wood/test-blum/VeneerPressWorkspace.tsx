@@ -22,6 +22,7 @@ export function VeneerPressWorkspace({ pieces, orderName, sawUnplaced = [] }: {
 }) {
   const [bed, setBed] = React.useState(defaults);
   const [ready, setReady] = React.useState(false);
+  const [isPrinting, setIsPrinting] = React.useState(false);
   React.useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
@@ -34,6 +35,15 @@ export function VeneerPressWorkspace({ pieces, orderName, sawUnplaced = [] }: {
       try { localStorage.setItem(storageKey, JSON.stringify(bed)); } catch { /* Optional storage. */ }
     }
   }, [bed, ready]);
+  React.useEffect(() => {
+    if (!isPrinting) return;
+    const handleAfterPrint = () => setIsPrinting(false);
+    window.addEventListener("afterprint", handleAfterPrint);
+    window.print();
+    return () => {
+      window.removeEventListener("afterprint", handleAfterPrint);
+    };
+  }, [isPrinting]);
   const result = React.useMemo(() => planVeneer(pieces, bed), [pieces, bed]);
   const byId = React.useMemo(() => new Map(pieces.map((piece, i) => [piece.id, { ...piece, number: i + 1 }])), [pieces]);
   const report = <div dir="rtl" className="space-y-4">
@@ -67,10 +77,10 @@ export function VeneerPressWorkspace({ pieces, orderName, sawUnplaced = [] }: {
         setBed(prev => ({ ...prev, [key]: value }));
       }} className="w-28 rounded-md border bg-background p-2" />
     </label>)}
-      <button type="button" className="rounded-md border px-3 py-2 text-sm" disabled={!valid(bed) || !pieces.length} onClick={() => window.print()}>چاپ نقشه پرس</button>
+      <button type="button" className="rounded-md border px-3 py-2 text-sm" disabled={!valid(bed) || !pieces.length} onClick={() => setIsPrinting(true)}>چاپ نقشه پرس</button>
     </div>
     {valid(bed) ? report : <p role="alert">ابعاد بستر و حاشیه را طوری وارد کنید که فضای قابل استفاده باقی بماند. فاصله باید صفر یا بیشتر باشد.</p>}
-    {ready && valid(bed) && createPortal(<div className="kardo-press-print" hidden>
+    {ready && isPrinting && valid(bed) && pieces.length > 0 && createPortal(<div className="kardo-press-print" hidden>
       <style>{`@media print { body:has(> .kardo-press-print) > :not(.kardo-press-print) { display:none!important } .kardo-press-print[hidden] { display:block!important; color:#111; background:white } }`}</style>
       {report}
     </div>, document.body)}

@@ -140,6 +140,21 @@ class WorkshopLabelPrinter @Inject constructor(
             }
         }
 
+        /** تبدیل ارقام فارسی/عربی و ممیز اعشار (`٫`، `/`، `,`) برای ورودی‌های عددی. */
+        fun normalizeNumberInput(raw: String): String =
+            normalizeDigits(raw)
+                .trim()
+                .replace("٬", "")
+                .replace('٫', '.')
+                .replace('/', '.')
+                .replace(',', '.')
+
+        fun parseNormalizedDouble(raw: String): Double? =
+            normalizeNumberInput(raw).toDoubleOrNull()?.takeIf { it.isFinite() }
+
+        fun parseNormalizedInt(raw: String): Int? =
+            normalizeNumberInput(raw).toIntOrNull()
+
         fun parseHostPort(input: String?, defaultPort: Int = 9100): HostPort? {
             val clean = normalizeDigits(input.orEmpty())
                 .trim()

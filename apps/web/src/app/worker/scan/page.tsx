@@ -127,6 +127,17 @@ export default function WorkerScanPage() {
     setResolveError(null);
     try {
       const loc = await resolveLocationByBarcode(code);
+      if (
+        !loc ||
+        typeof loc !== "object" ||
+        !loc.id ||
+        (!loc.code && !loc.barcode)
+      ) {
+        setLocation(null);
+        setResolveError("بارکد قفسه پیدا نشد");
+        beep("error");
+        return;
+      }
       setLocation(loc);
       setStep("ready");
       beep("success");
@@ -135,8 +146,9 @@ export default function WorkerScanPage() {
         description: loc.name,
       });
     } catch (e) {
+      setLocation(null);
       if (e instanceof ApiException && e.status === 404) {
-        setResolveError("قفسه با این بارکد پیدا نشد. دوباره اسکن کنید.");
+        setResolveError("بارکد قفسه پیدا نشد");
       } else {
         const msg =
           e instanceof ApiException ? e.message : "خطا در شناسایی قفسه";

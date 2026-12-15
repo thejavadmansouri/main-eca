@@ -1,5 +1,8 @@
 package com.warehouseos.operator.data.remote.dto
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -123,6 +126,7 @@ data class VeneerLayoutPlanDto(
     val sameColorAlternatives: List<VeneerStockItemDto> = emptyList(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ConsumeVeneerRequest(
     val requestId: String? = null,
@@ -133,6 +137,7 @@ data class ConsumeVeneerRequest(
     val partsCount: Int = 0,
     val netPiecesAreaSqM: Double = 0.0,
     val notes: String? = null,
+    @EncodeDefault val autoPrintLabel: Boolean = true,
 )
 
 @Serializable
@@ -147,4 +152,6 @@ data class VeneerConsumptionLogDto(
     val costAmount: Double = 0.0,
     val createdAt: String = "",
     val veneerStock: VeneerStockItemDto? = null,
+    @SerialName("autoLabelPrinted") val labelPrinted: Boolean? = null,
+    val labelPrintError: String? = null,
 )

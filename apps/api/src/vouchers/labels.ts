@@ -16,6 +16,8 @@ export const ACCOUNT_LABELS: Record<FixedAccount, string> = {
   INVENTORY: 'موجودی انبار',
   COGS: 'بهای تمام‌شده',
   FINANCE_CHARGE: 'درآمد فروش مدت‌دار',
+  STAFF_ADVANCE: 'مساعده و تنخواه پرسنل',
+  OPERATING_EXPENSE: 'هزینه‌های عملیاتی و پرسنلی',
 };
 
 export const SOURCE_LABELS: Record<VoucherSourceType, string> = {
@@ -37,4 +39,6 @@ export const SOURCE_LABELS: Record<VoucherSourceType, string> = {
   TREASURY_OPENING: 'ماندهٔ افتتاحیهٔ خزانه',
   PROJECT_PAYMENT: 'دریافت وجه قرارداد پروژه',
   PROJECT_CONTRACT: 'قرارداد پروژه',
+  MANUAL: 'سند حسابداری دستی',
+  EMPLOYEE_RECEIPT: 'دریافت / پرداخت وجه پرسنلی',
 };

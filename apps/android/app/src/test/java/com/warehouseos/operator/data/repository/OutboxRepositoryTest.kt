@@ -2,13 +2,13 @@ package com.warehouseos.operator.data.repository
 
 import com.warehouseos.operator.data.FakeOutboxDao
 import com.warehouseos.operator.data.FakePhotoQueue
+import com.warehouseos.operator.data.FakeTokenProvider
 import com.warehouseos.operator.data.local.OutboxEntity
 import com.warehouseos.operator.data.local.OutboxStatus
 import com.warehouseos.operator.data.local.OutboxType
 import com.warehouseos.operator.data.remote.ApiService
-import com.warehouseos.operator.data.remote.dto.BlankQuotationLineRequest
-import com.warehouseos.operator.data.remote.dto.CreateBlankQuotationRequest
 import com.warehouseos.operator.data.remote.dto.CreateProductRequestBody
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -37,6 +37,7 @@ class OutboxRepositoryTest {
 
     private lateinit var server: MockWebServer
     private lateinit var dao: FakeOutboxDao
+    private lateinit var tokenProvider: FakeTokenProvider
     private lateinit var repo: OutboxRepository
 
     private lateinit var photos: FakePhotoQueue
@@ -58,7 +59,8 @@ class OutboxRepositoryTest {
             .create(ApiService::class.java)
         dao = FakeOutboxDao()
         photos = FakePhotoQueue()
-        repo = OutboxRepository(dao, api, photos)
+        tokenProvider = FakeTokenProvider(initialUserId = "u1")
+        repo = OutboxRepository(dao, api, photos, tokenProvider)
     }
 
     @After
@@ -67,7 +69,7 @@ class OutboxRepositoryTest {
     }
 
     private suspend fun enqueueIn(locationBarcode: String = "SHELF-1"): OutboxEntity {
-        repo.enqueue(
+        val id = repo.enqueue(
             type = OutboxType.IN,
             locationBarcode = locationBarcode,
             voiceText = null,
@@ -75,7 +77,7 @@ class OutboxRepositoryTest {
             quantity = 3,
             unit = "عدد",
         )
-        return dao.all().single()
+        return dao.all().first { it.clientRequestId == id }
     }
 
     @Test
@@ -124,105 +126,25 @@ class OutboxRepositoryTest {
         assertTrue(dao.all().isEmpty())
     }
 
-    /**
-     * برگه‌ی سفید مسیر خودش را دارد: `mobile/blank-quotations` و نه batchِ
-     * `sync/operations`. رفتن از مسیر batch یعنی برگه به‌عنوان «عملیات در انتظار
-     * تأیید مدیر» می‌نشست، در حالی که اینجا مدیر باید *قیمت بگذارد*، نه تأیید کند.
-     */
     @Test
-    fun `blank quotation posts to its own mobile endpoint and is cleared on success`() = runTest {
-        repo.enqueueBlankQuotation(
-            CreateBlankQuotationRequest(
-                clientRequestId = "bq-1",
-                customerName = "محسن",
-                lines = listOf(BlankQuotationLineRequest("لنت پراید", 3, 200_000)),
-            ),
-        )
-        assertEquals(OutboxType.BLANK_QUOTATION, dao.all().single().type)
-
-        server.enqueue(MockResponse().setBody("""{"id":"q1","number":12,"status":"OPEN"}"""))
-        assertTrue(repo.sync())
-
-        val request = server.takeRequest()
-        assertEquals("/mobile/blank-quotations", request.path)
-        val body = request.body.readUtf8()
-        assertTrue(body.contains("\"clientRequestId\":\"bq-1\""))
-        assertTrue(body.contains("لنت پراید"))
-        assertTrue(body.contains("\"suggestedPrice\":200000"))
-        assertTrue(body.contains("محسن"))
-        // موجودی هیچ‌وقت اینجا لمس نمی‌شود؛ فقط برگه ساخته شد.
-        assertTrue(dao.all().isEmpty())
-    }
-
-    @Test
-    fun `blank quotation network failure keeps it PENDING`() = runTest {
-        repo.enqueueBlankQuotation(
-            CreateBlankQuotationRequest(
-                clientRequestId = "bq-2",
-                lines = listOf(BlankQuotationLineRequest("لنت پراید", 1)),
-            ),
-        )
-        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
-
-        assertFalse(repo.sync())
-        val row = dao.all().single()
-        assertEquals(OutboxStatus.PENDING, row.status)
-        assertEquals(OutboxType.BLANK_QUOTATION, row.type)
-    }
-
-    @Test
-    fun `blank quotation rejected with 401 stays PENDING`() = runTest {
-        repo.enqueueBlankQuotation(
-            CreateBlankQuotationRequest(
-                clientRequestId = "bq-3",
-                lines = listOf(BlankQuotationLineRequest("لنت پراید", 1)),
-            ),
-        )
-        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"message":"unauthorized"}"""))
-
-        // ۴۰۱ یعنی توکن منقضی، نه ردِ برگه — کارِ ثبت‌شده نباید گم شود.
-        assertFalse(repo.sync())
-        assertEquals(OutboxStatus.PENDING, dao.all().single().status)
-    }
-
-    @Test
-    fun `blank quotation rejected by the server is FAILED with a persian message`() = runTest {
-        repo.enqueueBlankQuotation(
-            CreateBlankQuotationRequest(
-                clientRequestId = "bq-4",
-                lines = listOf(BlankQuotationLineRequest("   ", 1)),
-            ),
-        )
-        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"message":"EMPTY_TEXT"}"""))
-
-        assertTrue(repo.sync())
-        val row = dao.all().single()
-        assertEquals(OutboxStatus.FAILED, row.status)
-        assertEquals("سرور این برگه را نپذیرفت؛ اقلام را بررسی کنید", row.lastError)
-
-        // ردشده دوباره فرستاده نمی‌شود.
-        assertTrue(repo.sync())
-        assertEquals(1, server.requestCount)
-    }
-
-    @Test
-    fun `blank quotation with corrupt payload is marked FAILED locally`() = runTest {
+    fun `legacy blank quotation rows in outbox are safely discarded on sync`() = runTest {
         dao.insert(
             OutboxEntity(
-                clientRequestId = "bq-corrupt",
-                type = OutboxType.BLANK_QUOTATION,
+                clientRequestId = "bq-legacy",
+                type = OutboxType.LEGACY_BLANK_QUOTATION,
                 locationBarcode = "",
                 voiceText = null,
                 productId = null,
                 quantity = 1,
                 unit = null,
                 status = OutboxStatus.PENDING,
-                payload = "{not json",
+                payload = "{}",
+                userId = "u1",
             ),
         )
 
         assertTrue(repo.sync())
-        assertEquals("bad payload", dao.all().single().lastError)
+        assertTrue(dao.all().isEmpty())
         assertEquals(0, server.requestCount)
     }
 
@@ -270,8 +192,11 @@ class OutboxRepositoryTest {
         repo.retry(dao.all().single().clientRequestId)
         assertEquals(OutboxStatus.PENDING, dao.all().single().status)
 
+        val retriedId = dao.all().single().clientRequestId
         server.enqueue(
-            MockResponse().setBody("""{"synced":1,"results":[]}"""),
+            MockResponse().setBody(
+                """{"synced":1,"results":[{"clientRequestId":"$retriedId","id":"op1","status":"PENDING"}]}""",
+            ),
         )
         assertTrue(repo.sync())
         // ارسال موفق = ردیف از صف پاک شده.
@@ -361,6 +286,7 @@ class OutboxRepositoryTest {
                 unit = null,
                 status = OutboxStatus.PENDING,
                 payload = "{not json",
+                userId = "u1",
             ),
         )
 
@@ -385,6 +311,7 @@ class OutboxRepositoryTest {
                 unit = "عدد",
                 status = OutboxStatus.PENDING,
                 payload = "{not json",
+                userId = "u1",
             ),
         )
 
@@ -419,6 +346,132 @@ class OutboxRepositoryTest {
         repo.retry(id)
 
         assertEquals(listOf(id), photos.requeued)
+    }
+
+    @Test
+    fun `stock op with server ERROR status in batch stays FAILED and fails its photo without deleting data`() = runTest {
+        val okOp = enqueueIn("SHELF-OK")
+        val errOp = enqueueIn("SHELF-BAD")
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "synced": 1,
+                  "results": [
+                    {"clientRequestId": "${okOp.clientRequestId}", "id": "srv-1", "status": "PENDING"},
+                    {"clientRequestId": "${errOp.clientRequestId}", "id": "", "status": "ERROR", "message": "موجودی کافی نیست"}
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        assertTrue(repo.sync())
+
+        val remaining = dao.all()
+        assertEquals(1, remaining.size)
+        val failed = remaining.single()
+        assertEquals(errOp.clientRequestId, failed.clientRequestId)
+        assertEquals(OutboxStatus.FAILED, failed.status)
+        assertEquals("موجودی کافی نیست", failed.lastError)
+        assertEquals(listOf(errOp.clientRequestId), photos.failed)
+    }
+
+    @Test
+    fun `stock op missing from server results is marked FAILED and fails its photo`() = runTest {
+        val op = enqueueIn("SHELF-MISSING")
+        server.enqueue(
+            MockResponse().setBody("""{"synced":0,"results":[]}"""),
+        )
+
+        assertTrue(repo.sync())
+
+        val row = dao.all().single()
+        assertEquals(op.clientRequestId, row.clientRequestId)
+        assertEquals(OutboxStatus.FAILED, row.status)
+        assertEquals("پاسخی از سرور نیامد", row.lastError)
+        assertEquals(listOf(op.clientRequestId), photos.failed)
+    }
+
+    @Test
+    fun `transient 502 and 503 server errors keep outbox rows PENDING and do not fail attached photos`() = runTest {
+        val op = enqueueIn("SHELF-503")
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"message":"Service Unavailable"}"""))
+
+        assertFalse(repo.sync())
+        val row = dao.all().single()
+        assertEquals(OutboxStatus.PENDING, row.status)
+        assertTrue(photos.failed.isEmpty())
+
+        // اتصال برگشت و ۲xx رسید -> همان ردیف بدون تکرار ارسال و پاک می‌شود
+        server.enqueue(
+            MockResponse().setBody(
+                """{"synced":1,"results":[{"clientRequestId":"${op.clientRequestId}","id":"op1","status":"PENDING"}]}""",
+            ),
+        )
+        assertTrue(repo.sync())
+        assertTrue(dao.all().isEmpty())
+    }
+
+    @Test
+    fun `401 unauthorized keeps rows PENDING and does not lose captured work`() = runTest {
+        enqueueIn("SHELF-401")
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        assertFalse(repo.sync())
+        assertEquals(OutboxStatus.PENDING, dao.all().single().status)
+        assertTrue(photos.failed.isEmpty())
+    }
+
+    @Test
+    fun `product request and barcode link send clientRequestId for idempotency`() = runTest {
+        repo.enqueueProductRequest(
+            CreateProductRequestBody(name = "فیلتر هوا", quantity = 1),
+        )
+        repo.enqueueBarcodeLink(productId = "p-1", barcode = "6260000123456")
+
+        val prOp = dao.all().first { it.type == OutboxType.NEW_PRODUCT_REQUEST }
+        val bcOp = dao.all().first { it.type == OutboxType.BARCODE_LINK }
+
+        server.enqueue(MockResponse().setBody("""{"id":"req-1","status":"PENDING"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"bc-1","barcode":"6260000123456","productId":"p-1","alreadyLinked":false}"""))
+
+        assertTrue(repo.sync())
+
+        val req1 = server.takeRequest()
+        assertEquals("/product-requests", req1.path)
+        assertTrue(req1.body.readUtf8().contains("\"clientRequestId\":\"${prOp.clientRequestId}\""))
+
+        val req2 = server.takeRequest()
+        assertEquals("/barcode/link", req2.path)
+        assertTrue(req2.body.readUtf8().contains("\"clientRequestId\":\"${bcOp.clientRequestId}\""))
+    }
+
+    @Test
+    fun `shared tablet user switch isolates outbox rows so user B never sees or syncs user A work`() = runTest {
+        val opA = enqueueIn("SHELF-A")
+        assertEquals(1, repo.unsyncedCount.first())
+
+        // خروج کاربر A و ورود کاربر B روی همان تبلت
+        tokenProvider.switchUser("u2")
+        assertEquals(0, repo.unsyncedCount.first())
+        assertTrue(repo.sync())
+        assertEquals(0, server.requestCount)
+        // ردیف کاربر A همچنان دست‌نخورده و PENDING باقی مانده است
+        assertEquals(1, dao.all().size)
+        assertEquals("u1", dao.all().single().userId)
+
+        // بازگشت کاربر A -> صف خودش به‌سلامت ارسال می‌شود
+        tokenProvider.switchUser("u1")
+        assertEquals(1, repo.unsyncedCount.first())
+        server.enqueue(
+            MockResponse().setBody(
+                """{"synced":1,"results":[{"clientRequestId":"${opA.clientRequestId}","id":"op-a","status":"PENDING"}]}""",
+            ),
+        )
+        assertTrue(repo.sync())
+        assertEquals(1, server.requestCount)
+        assertTrue(dao.all().isEmpty())
     }
 
 }

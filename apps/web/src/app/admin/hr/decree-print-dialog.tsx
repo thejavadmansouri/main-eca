@@ -1,8 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { Printer, X, FileCheck2, Building2, Stamp, Calendar, User, Award } from "lucide-react";
-import type { EmployeeContractRow } from "@/lib/types";
+import { useQuery } from "@tanstack/react-query";
+import { Printer, FileCheck2, FileSpreadsheet, FileText } from "lucide-react";
+import { toast } from "sonner";
+import { getHrRulingTypes, getShopSettings } from "@/lib/api";
+import { exportStructuredExcel, printElementAsPdf } from "@/lib/document-export";
+import type { EmployeeContractRow, HrRulingTypeRow } from "@/lib/types";
 import { money, toFa, faDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,57 +32,169 @@ const DECREE_TYPE_LABELS: Record<string, string> = {
   TERMINATION: "حکم خاتمه خدمت و قطع همکاری",
 };
 
+const CONTRACT_TYPE_LABELS: Record<string, string> = {
+  FIXED_TERM: "قرارداد کار معین / مدت موقت",
+  PERMANENT: "استخدام رسمی / دائم",
+  PROBATION: "دوره آزمایشی",
+  CONTRACTOR: "پیمانکاری / پروژه‌ای",
+};
+
 export function DecreePrintDialog({ decree, open, onOpenChange }: DecreePrintDialogProps) {
+  const printRef = React.useRef<HTMLDivElement>(null);
+  const { data: rulingTypes = [] } = useQuery<HrRulingTypeRow[]>({
+    queryKey: ["hr-ruling-types"],
+    queryFn: () => getHrRulingTypes(),
+    enabled: open,
+  });
+  const { data: shopSettings } = useQuery({
+    queryKey: ["shop-settings"],
+    queryFn: getShopSettings,
+    enabled: open,
+  });
+
   if (!decree) return null;
 
   const emp = decree.employee;
+  const shopName = shopSettings?.name?.trim() || "کاردو سیستم (Warehouse OS)";
+  const isMarried = emp?.maritalStatus === "MARRIED";
+  const childCount = emp?.childrenCount || 0;
+  const childAllowance = childCount > 0 ? decree.childAllowancePerChild * childCount : 0;
+  const maritalAllowance = isMarried ? decree.maritalAllowance : 0;
   const totalGross =
     decree.baseMonthlySalary +
     decree.housingAllowance +
     decree.groceryAllowance +
-    decree.maritalAllowance +
+    maritalAllowance +
     (decree.seniorityAllowance || 0) +
     (decree.responsibilityAllowance || 0) +
     decree.specialAllowance +
-    (emp && emp.childrenCount > 0 ? decree.childAllowancePerChild * emp.childrenCount : 0);
+    childAllowance;
+
+  const dynamicDecree = rulingTypes.find(
+    (r) => r.category === "DECREE" && r.code === decree.decreeType,
+  );
+  const dynamicContract = rulingTypes.find(
+    (r) => r.category === "CONTRACT" && r.code === decree.contractType,
+  );
 
   const decreeTypeLabel =
-    (decree.decreeType && DECREE_TYPE_LABELS[decree.decreeType]) || "حکم کارگزینی";
+    decree.customDecreeLabel ||
+    dynamicDecree?.label ||
+    (decree.decreeType && DECREE_TYPE_LABELS[decree.decreeType]) ||
+    "حکم کارگزینی";
+  const contractTypeLabel =
+    decree.customContractLabel ||
+    dynamicContract?.label ||
+    CONTRACT_TYPE_LABELS[decree.contractType] ||
+    decree.contractType;
+
+  const handlePrintPdf = async () => {
+    await printElementAsPdf(printRef.current, {
+      title: `حکم-کارگزینی-${decree.contractNumber}`,
+      pageSize: "A4",
+      orientation: "portrait",
+      marginMm: 10,
+    });
+  };
+
+  const handleExportExcel = async () => {
+    try {
+      await exportStructuredExcel({
+        filename: `حکم-کارگزینی-${decree.contractNumber}`,
+        sheetName: "حکم کارگزینی",
+        title: `${decree.decreeTitle || decreeTypeLabel} — ${shopName}`,
+        subtitle: `نوع حکم: ${decreeTypeLabel} | نوع قرارداد: ${contractTypeLabel}`,
+        meta: [
+          ["شماره حکم", decree.contractNumber],
+          ["تاریخ صدور", decree.issueDate ? faDate(decree.issueDate) : faDate(decree.createdAt)],
+          ["تاریخ اجرا", faDate(decree.startDate)],
+          ["نام و نام خانوادگی", emp ? `${emp.firstName} ${emp.lastName}` : "—"],
+          ["کد پرسنلی", emp?.personnelCode || "—"],
+          ["کد ملی", emp?.nationalId || "—"],
+          ["واحد سازمانی", emp?.department?.name || "ستاد مرکزی"],
+          ["سمت سازمانی", emp?.jobTitle || "—"],
+          ["شماره بیمه", emp?.insuranceNumber || "فاقد بیمه"],
+          ["وضعیت تأهل", isMarried ? "متأهل" : "مجرد"],
+          ["تعداد اولاد مشمول", childCount],
+        ],
+        columns: [
+          { header: "ردیف", key: "row", width: 8 },
+          { header: "شرح قلم حقوقی / مزایا", key: "title", width: 34 },
+          { header: "مبنای قانونی / ضوابط", key: "basis", width: 34 },
+          { header: "مبلغ ماهانه (ریال)", key: "amount", width: 20 },
+        ],
+        rows: [
+          { row: 1, title: "دستمزد پایه ماهانه (۳۰ روزه)", basis: `مزد روزانه ${money(decree.baseDailySalary)} ریال × ۳۰`, amount: decree.baseMonthlySalary },
+          { row: 2, title: "کمک هزینه مسکن (حق مسکن)", basis: "مصوب هیئت وزیران و شورای عالی کار", amount: decree.housingAllowance },
+          { row: 3, title: "کمک هزینه اقلام مصرفی خانوار (بن خواربار)", basis: "مصوب سالانه شورای عالی کار", amount: decree.groceryAllowance },
+          { row: 4, title: "حق اولاد", basis: childCount ? `${toFa(childCount)} فرزند مشمول` : "فاقد فرزند مشمول", amount: childAllowance },
+          { row: 5, title: "حق عائله‌مندی (تأهل)", basis: isMarried ? "شامل حق تأهل قانون کار" : "فاقد شمول", amount: maritalAllowance },
+          { row: 6, title: "پایه سنوات تجمیعی", basis: "بر اساس سابقه کار", amount: decree.seniorityAllowance || 0 },
+          { row: 7, title: "حق مسئولیت و مدیریت", basis: "متناسب با پست سازمانی", amount: decree.responsibilityAllowance || 0 },
+          { row: 8, title: "فوق‌العاده شغل و تخصص", basis: "مهارت‌های فنی و تخصصی", amount: decree.specialAllowance || 0 },
+        ],
+        summaryRows: [
+          ["مجموع ناخالص مستمر ماهانه (ریال)", totalGross],
+          ["توضیحات حکم", decree.notes || "مطابق ضوابط و مقررات کارگاه"],
+        ],
+      });
+      toast.success("فایل اکسل حکم کارگزینی دانلود شد");
+    } catch {
+      toast.error("خطا در ساخت فایل اکسل حکم");
+    }
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto p-6 font-sans">
-        <DialogHeader className="flex flex-row items-center justify-between border-b pb-3 no-print">
+      <DialogContent className="w-[96vw] max-w-4xl max-h-[92dvh] flex flex-col p-0 overflow-hidden font-sans">
+        <DialogHeader className="shrink-0 flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-card px-6 py-4 pe-12 no-print">
           <DialogTitle className="flex items-center gap-2 text-base">
             <FileCheck2 className="size-5 text-primary" />
             پیش‌نمایش برگ رسمی حکم کارگزینی پرسنل
           </DialogTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
+              type="button"
               size="sm"
-              onClick={() => window.print()}
+              variant="outline"
+              onClick={() => void handleExportExcel()}
+              className="gap-1.5 h-8 text-xs font-bold border-emerald-600/30 text-emerald-700 hover:bg-emerald-500/10"
+            >
+              <FileSpreadsheet className="size-3.5" />
+              خروجی اکسل (.xlsx)
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void handlePrintPdf()}
               className="gap-1.5 bg-primary text-primary-foreground h-8 text-xs font-bold"
             >
+              <FileText className="size-3.5" />
               <Printer className="size-3.5" />
-              چاپ برگ حکم (A4)
+              چاپ / ذخیره PDF (A4)
             </Button>
           </div>
         </DialogHeader>
 
-        {/* برگ رسمی حکم کارگزینی — فرمت استاندارد A4 پرینت */}
-        <div className="border-2 border-zinc-800 dark:border-zinc-300 rounded-xl p-8 bg-card text-foreground flex flex-col gap-5 print:border-black print:p-0 print:m-0 print:shadow-none">
-          {/* هدر رسمی شرکت */}
-          <div className="flex items-start justify-between border-b-2 border-zinc-800 dark:border-zinc-300 pb-4">
-            <div className="flex flex-col gap-1">
-              <div className="text-xl font-black text-primary tracking-tight">شرکت کاردو سیستم (Warehouse OS)</div>
-              <div className="text-xs text-muted-foreground font-semibold">سامانه جامع مدیریت منابع انسانی، کارگزینی و حقوق و دستمزد</div>
-            </div>
+        {/* بدنه قابل اسکرول روان برای نمایش کل فرم حکم */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 bg-muted/20">
+          {/* برگ رسمی حکم کارگزینی — فرمت استاندارد A4 پرینت */}
+          <div
+            ref={printRef}
+            className="printable-doc border-2 border-zinc-800 dark:border-zinc-300 rounded-xl p-6 sm:p-8 bg-card text-foreground flex flex-col gap-5 print:border-black print:p-0 print:m-0 print:shadow-none"
+          >
+            {/* هدر رسمی شرکت */}
+            <div className="flex items-start justify-between border-b-2 border-zinc-800 dark:border-zinc-300 pb-4">
+              <div className="flex flex-col gap-1">
+                <div className="text-xl font-black text-primary tracking-tight">{shopName}</div>
+                <div className="text-xs text-muted-foreground font-semibold">سامانه جامع مدیریت منابع انسانی، کارگزینی و حقوق و دستمزد</div>
+              </div>
             <div className="text-center">
               <div className="text-lg font-black tracking-wide border-b-2 border-primary pb-1 px-4">
                 {decree.decreeTitle || decreeTypeLabel}
               </div>
               <span className="text-[10px] text-muted-foreground mt-1 block font-mono">
-                نوع حکم: {decreeTypeLabel}
+                نوع حکم: {decreeTypeLabel} · نوع قرارداد: {contractTypeLabel}
               </span>
             </div>
             <div className="flex flex-col items-end gap-1 text-xs font-mono">
@@ -280,6 +396,7 @@ export function DecreePrintDialog({ decree, open, onOpenChange }: DecreePrintDia
               <div className="text-[10px] text-muted-foreground">رویت و مورد تأیید است</div>
             </div>
           </div>
+        </div>
         </div>
       </DialogContent>
     </Dialog>

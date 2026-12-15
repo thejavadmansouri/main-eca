@@ -32,6 +32,7 @@ import { ModernOrderWizard } from "@/components/wood/modern-order-wizard";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { JalaliDateInput } from "@/components/jalali-date-input";
 import { getWoodOrders, generateTrackingToken, updateOrderProgress, addStageUpdate } from "@/lib/api";
@@ -639,12 +640,10 @@ export function CustomerWoodTab({ customerName, customerId, customerPhone, custo
             </div>
 
             <div className="flex items-center gap-2 pt-1">
-              <input
-                type="checkbox"
+              <Checkbox
                 id="advanceStage"
                 checked={advanceStageCheck}
-                onChange={(e) => setAdvanceStageCheck(e.target.checked)}
-                className="h-4 w-4 rounded accent-primary cursor-pointer"
+                onCheckedChange={(checked) => setAdvanceStageCheck(checked === true)}
               />
               <label htmlFor="advanceStage" className="text-xs cursor-pointer select-none">
                 وضعیت کلی سفارش هم به این مرحله ارتقا یابد
@@ -876,20 +875,21 @@ export function CustomerWoodTab({ customerName, customerId, customerPhone, custo
         </DialogContent>
       </Dialog>
       {/* ویزارد ثبت سفارش ساخت چوب متصل به مشتری */}
-      <ModernOrderWizard
-        open={wizardOpen}
-        onClose={() => setWizardOpen(false)}
-        onSuccess={() => {
-          setWizardOpen(false);
-          queryClient.invalidateQueries({ queryKey: ["customer-wood-orders"] });
-        }}
-        initialCustomer={{
-          id: customerId,
-          fullName: customerName,
-          phone: customerPhone,
-          address: customerAddress,
-        }}
-      />
+      {wizardOpen && (
+        <ModernOrderWizard
+          open={wizardOpen}
+          onClose={() => setWizardOpen(false)}
+          onSuccess={() => {
+            queryClient.invalidateQueries({ queryKey: ["customer-wood-orders"] });
+          }}
+          initialCustomer={{
+            id: customerId,
+            fullName: customerName,
+            phone: customerPhone,
+            address: customerAddress,
+          }}
+        />
+      )}
     </div>
   );
 }

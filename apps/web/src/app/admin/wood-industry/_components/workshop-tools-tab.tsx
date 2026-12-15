@@ -22,9 +22,11 @@ import {
 import {
   getWorkshopTools,
   createWorkshopTool,
+  updateWorkshopTool,
   recordToolUsage,
   sendToolToSharpening,
   returnToolFromSharpening,
+  getMachines,
 } from "@/lib/api";
 import { toFa } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -47,7 +49,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import type { WorkshopToolRow } from "@/lib/types";
+import type { CreateWorkshopToolDto, WorkshopToolRow } from "@/lib/types";
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
   ACTIVE: "آماده کار",
@@ -63,12 +65,20 @@ export function WorkshopToolsTab() {
   const [isAddOpen, setIsAddOpen] = React.useState(false);
   const [usageTarget, setUsageTarget] = React.useState<WorkshopToolRow | null>(null);
   const [addedUsage, setAddedUsage] = React.useState<number>(150);
+  const [typeFilter, setTypeFilter] = React.useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
+  const [searchTerm, setSearchTerm] = React.useState<string>("");
 
   // New Tool Form
   const [code, setCode] = React.useState("");
   const [name, setName] = React.useState("");
   const [toolType, setToolType] = React.useState<"MAIN_SAW" | "SCORER_SAW" | "CNC_BIT" | "ROUTER_BIT">("MAIN_SAW");
+  const [machineId, setMachineId] = React.useState<string>("NONE");
   const [machineName, setMachineName] = React.useState("پانل‌بر کاتینگ پایون");
+  const [unit, setUnit] = React.useState<"METERS" | "HOURS">("METERS");
+  const [brand, setBrand] = React.useState("");
+  const [serialNumber, setSerialNumber] = React.useState("");
+  const [location, setLocation] = React.useState("");
   const [maxThreshold, setMaxThreshold] = React.useState(1500);
   const [notes, setNotes] = React.useState("");
 
@@ -76,6 +86,11 @@ export function WorkshopToolsTab() {
   const { data: tools = [], isLoading, refetch } = useQuery({
     queryKey: ["workshop-tools"],
     queryFn: () => getWorkshopTools(),
+  });
+
+  const { data: machines = [] } = useQuery({
+    queryKey: ["machines"],
+    queryFn: () => getMachines(),
   });
 
   // Mutations
@@ -87,6 +102,10 @@ export function WorkshopToolsTab() {
       setIsAddOpen(false);
       setCode("");
       setName("");
+      setBrand("");
+      setSerialNumber("");
+      setLocation("");
+      setNotes("");
     },
     onError: (err: any) => {
       toast({ title: "خطا", description: err.message, variant: "destructive" });
@@ -122,7 +141,30 @@ export function WorkshopToolsTab() {
     },
   });
 
+  const toggleRetireMutation = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: "ACTIVE" | "RETIRED" }) =>
+      updateWorkshopTool(id, { status }),
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["workshop-tools"] });
+      toast({
+        title: vars.status === "RETIRED" ? "بازنشسته شد" : "بازگشت به سرویس",
+        description: vars.status === "RETIRED" ? "ابزار از چرخه فعال خارج شد." : "ابزار دوباره فعال شد.",
+      });
+    },
+  });
+
   const criticalTools = tools.filter((t) => t.healthStatus === "CRITICAL_SHARPEN" || t.status === "NEEDS_SHARPENING");
+  const filteredTools = React.useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return tools.filter((t) => {
+      if (typeFilter !== "ALL" && t.toolType !== typeFilter) return false;
+      if (statusFilter !== "ALL" && t.status !== statusFilter) return false;
+      if (q && !`${t.code} ${t.name} ${t.brand ?? ""} ${t.machineName ?? ""}`.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [tools, typeFilter, statusFilter, searchTerm]);
 
   return (
     <div className="space-y-4">
@@ -166,12 +208,46 @@ export function WorkshopToolsTab() {
         </Card>
       </div>
 
+      {/* فیلتر نوع، وضعیت و جستجو */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2.5">
+        <Input
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="جستجوی کد، نام ابزار، برند یا دستگاه..."
+          className="h-8 flex-1 min-w-[180px] text-xs"
+        />
+        <select
+          aria-label="فیلتر نوع ابزار"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value)}
+          className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium"
+        >
+          <option value="ALL">همه انواع ابزار</option>
+          <option value="MAIN_SAW">تیغ‌اره اصلی</option>
+          <option value="SCORER_SAW">تیغ‌اره خط‌زن</option>
+          <option value="CNC_BIT">مته و فرز CNC</option>
+          <option value="ROUTER_BIT">مته گازور / فرز نجاری</option>
+        </select>
+        <select
+          aria-label="فیلتر وضعیت ابزار"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium"
+        >
+          <option value="ALL">همه وضعیت‌ها</option>
+          <option value="ACTIVE">آماده کار</option>
+          <option value="NEEDS_SHARPENING">تیزکاری الزامی</option>
+          <option value="IN_SHARPENING">در کارگاه تیزکنی</option>
+          <option value="RETIRED">بازنشسته</option>
+        </select>
+      </div>
+
       {/* لیست کارت‌های ابزارآلات کارگاهی */}
       {isLoading ? (
         <div className="py-12 text-center text-xs text-muted-foreground">در حال خواندن کارنامه ابزارآلات...</div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {tools.map((tool) => {
+          {filteredTools.map((tool) => {
             const isSharpening = tool.status === "IN_SHARPENING";
             const isCritical = tool.healthStatus === "CRITICAL_SHARPEN" || tool.status === "NEEDS_SHARPENING";
             const isWarning = tool.healthStatus === "WARNING_80";
@@ -261,7 +337,18 @@ export function WorkshopToolsTab() {
 
                 {/* دکمه‌های عملیاتی */}
                 <div className="flex items-center gap-2 pt-2 border-t border-border/60">
-                  {!isSharpening ? (
+                  {tool.status === "RETIRED" ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full text-[11px] h-7 gap-1"
+                      disabled={toggleRetireMutation.isPending}
+                      onClick={() => toggleRetireMutation.mutate({ id: tool.id, status: "ACTIVE" })}
+                    >
+                      <RotateCcw className="size-3" />
+                      بازگرداندن به سرویس فعال
+                    </Button>
+                  ) : !isSharpening ? (
                     <>
                       <Button
                         size="sm"
@@ -285,6 +372,17 @@ export function WorkshopToolsTab() {
                       >
                         <Send className="size-3" />
                         ارسال به تیزکنی
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-[11px] h-7 px-2 text-muted-foreground hover:text-destructive"
+                        disabled={toggleRetireMutation.isPending}
+                        onClick={() => toggleRetireMutation.mutate({ id: tool.id, status: "RETIRED" })}
+                        title="بازنشستگی ابزار"
+                      >
+                        بازنشسته
                       </Button>
                     </>
                   ) : (
@@ -393,7 +491,13 @@ export function WorkshopToolsTab() {
               </div>
               <div>
                 <label className="text-[11px] font-bold text-foreground">نوع ابزار *</label>
-                <Select value={toolType} onValueChange={(val: any) => setToolType(val)}>
+                <Select
+                  value={toolType}
+                  onValueChange={(val: any) => {
+                    setToolType(val);
+                    setUnit(val === "CNC_BIT" || val === "ROUTER_BIT" ? "HOURS" : "METERS");
+                  }}
+                >
                   <SelectTrigger className="w-full mt-1.5 h-9 text-xs">
                     <SelectValue />
                   </SelectTrigger>
@@ -419,6 +523,29 @@ export function WorkshopToolsTab() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">اتصال به دستگاه</label>
+                <Select
+                  value={machineId}
+                  onValueChange={(val) => {
+                    setMachineId(val);
+                    const found = machines.find((m) => m.id === val);
+                    if (found) setMachineName(found.name);
+                  }}
+                >
+                  <SelectTrigger className="w-full mt-1.5 h-9 text-xs">
+                    <SelectValue placeholder="انتخاب دستگاه..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">ثبت دستی نام دستگاه</SelectItem>
+                    {machines.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.code} — {m.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">نام دستگاه مستقر</label>
                 <Input
                   value={machineName}
@@ -428,13 +555,33 @@ export function WorkshopToolsTab() {
                 />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">آستانه تیزکاری (متر/ساعت)</label>
+                <label className="text-[11px] font-semibold text-muted-foreground">واحد کنتور کارکرد</label>
+                <Select value={unit} onValueChange={(v) => setUnit(v as "METERS" | "HOURS")}>
+                  <SelectTrigger className="w-full mt-1.5 h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="METERS">متر طول برش</SelectItem>
+                    <SelectItem value="HOURS">ساعت کارکرد اسپیندل</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">آستانه تیزکاری ({unit === "HOURS" ? "ساعت" : "متر"})</label>
                 <Input
                   type="number"
                   value={maxThreshold}
                   onChange={(e) => setMaxThreshold(Number(e.target.value))}
                   className="mt-1.5 h-9 text-xs font-mono"
                 />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">برند سازنده</label>
+                <Input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="فرود / لایتز" className="mt-1.5 h-9 text-xs" />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">مکان نگهداری / شماره سریال</label>
+                <Input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="قفسه ابزار کارگاه ۱" className="mt-1.5 h-9 text-xs" />
               </div>
             </div>
 
@@ -462,10 +609,15 @@ export function WorkshopToolsTab() {
                   code,
                   name,
                   toolType,
+                  machineId: machineId !== "NONE" ? machineId : undefined,
                   machineName,
+                  unit,
+                  brand: brand.trim() || undefined,
+                  serialNumber: serialNumber.trim() || undefined,
+                  location: location.trim() || undefined,
                   maxThreshold,
                   notes,
-                });
+                } as CreateWorkshopToolDto);
               }}
               className="gap-2 text-xs font-bold"
             >

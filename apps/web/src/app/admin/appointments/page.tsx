@@ -13,10 +13,10 @@ import {
   Filter,
   LayoutGrid,
   List,
+  Mic,
   Plus,
   RefreshCw,
   Settings2,
-  Table2,
   Users,
 } from "lucide-react";
 
@@ -49,11 +49,13 @@ import {
   updateAppointment,
 } from "@/lib/appointments";
 import {
-  addDays,
+  addDays, addJalaliMonths,
   appointmentsForDay,
+  dateKey,
   findConflicts,
   jalaliFullDate,
   jalaliMonthLabel,
+  jalaliRangeLabel,
   monthGridDays,
   sameDay,
   startOfDay,
@@ -61,26 +63,28 @@ import {
   weekDays,
 } from "@/lib/appointments-calendar";
 import { useAuthStore } from "@/lib/auth-store";
-import { getMyProfile } from "@/lib/api";
+import { getMyProfile, getUnifiedCalendarFeed } from "@/lib/api";
 import {
   isNewAppointmentLaunch,
   parseAppointmentLaunch,
 } from "@/lib/appointment-launch";
 import { useInstallationModules } from "@/lib/installation-modules";
+import { useFallbackPoll } from "@/lib/use-live-events";
 import { cn } from "@/lib/utils";
 
 import { PageHeader } from "@/components/page-header";
 import { ErrorState, LoadingState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   AppointmentFormDialog,
   type AppointmentFormDefaults,
 } from "./_components/appointment-form";
 import { AppointmentDetailDialog } from "./_components/appointment-detail";
 import { AppointmentsSettingsDialog } from "./_components/appointments-settings";
+import { VoiceAppointmentDialog } from "./_components/voice-appointment-dialog";
 import {
-  CalendarRangeLabel,
   ListCalendar,
   MonthCalendar,
   StaffSchedule,
@@ -94,7 +98,7 @@ const VIEWS: { key: ViewMode; label: string; icon: React.ComponentType<{ classNa
   { key: "day", label: "روز", icon: CalendarDays },
   { key: "month", label: "ماه", icon: Calendar },
   { key: "list", label: "فهرست", icon: List },
-  { key: "staff", label: "برنامهٔ نیروها", icon: Users },
+  { key: "staff", label: "نیروها", icon: Users },
 ];
 
 function rangeFor(view: ViewMode, anchor: Date): { from: Date; to: Date; days: ReturnType<typeof weekDays> } {
@@ -163,6 +167,7 @@ export default function AppointmentsPage() {
   const [selected, setSelected] = React.useState<AppointmentRow | null>(null);
   const [detailOpen, setDetailOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [voiceOpen, setVoiceOpen] = React.useState(false);
   const handledNew = React.useRef(false);
   const handledOpen = React.useRef(false);
 
@@ -170,6 +175,7 @@ export default function AppointmentsPage() {
   const fromIso = range.from.toISOString();
   const toIso = range.to.toISOString();
 
+  const fallbackPoll = useFallbackPoll(60_000);
   const appointmentsQuery = useQuery({
     queryKey: ["appointments", fromIso, toIso, status, source, scope, resourceFilter, user?.id, myTeamId],
     queryFn: () =>
@@ -182,24 +188,29 @@ export default function AppointmentsPage() {
         teamId: scope === "TEAM" ? myTeamId ?? undefined : undefined,
         resourceId: resourceFilter === "ALL" ? undefined : resourceFilter,
       }),
-    refetchInterval: 60_000,
+    refetchInterval: fallbackPoll,
+    refetchIntervalInBackground: false,
   });
 
   const typesQuery = useQuery({
     queryKey: ["appointment-types"],
     queryFn: getAppointmentTypes,
+    staleTime: 5 * 60_000,
   });
   const resourcesQuery = useQuery({
     queryKey: ["appointment-resources"],
     queryFn: getAppointmentResources,
+    staleTime: 5 * 60_000,
   });
   const settingsQuery = useQuery({
     queryKey: ["appointment-settings"],
     queryFn: getAppointmentSettings,
+    staleTime: 5 * 60_000,
   });
   const googleQuery = useQuery({
     queryKey: ["appointment-google-connections"],
     queryFn: getGoogleConnections,
+    staleTime: 2 * 60_000,
   });
 
   const types = typesQuery.data ?? [];
@@ -207,7 +218,7 @@ export default function AppointmentsPage() {
   const settings = settingsQuery.data ?? DEFAULT_APPOINTMENT_SETTINGS;
   const connections = googleQuery.data ?? [];
   const appointments = appointmentsQuery.data ?? [];
-  const now = new Date();
+  const todayKey = dateKey(new Date());
   const launchDefaults = React.useMemo(
     () => parseAppointmentLaunch(searchParams),
     [searchParams],
@@ -306,6 +317,7 @@ export default function AppointmentsPage() {
         noShow: boolean;
         nextFollowUpAt: string | null;
         nextFollowUpOwnerId: string | null;
+        syncCrmFollowUp?: boolean;
       };
     }) =>
       recordAppointmentOutcome(row.id, {
@@ -314,6 +326,7 @@ export default function AppointmentsPage() {
         noShow: input.noShow,
         nextFollowUpAt: input.nextFollowUpAt,
         nextFollowUpOwnerId: input.nextFollowUpOwnerId,
+        syncCrmFollowUp: input.syncCrmFollowUp,
       }),
     onSuccess: () => {
       invalidateAll();
@@ -359,12 +372,15 @@ export default function AppointmentsPage() {
       input,
       id,
     }: {
-      input: Partial<AppointmentTypeRow> & { code: string; title: string };
+      input: Partial<AppointmentTypeRow> & { code?: string; title?: string };
       id?: string;
     }) => saveAppointmentType(input, id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["appointment-types"] });
       toast.success("نوع قرار ذخیره شد.");
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "ذخیرهٔ نوع قرار انجام نشد.");
     },
   });
 
@@ -426,21 +442,22 @@ export default function AppointmentsPage() {
   const navigate = (direction: -1 | 1) => {
     setAnchor((current) => {
       if (view === "day") return addDays(current, direction);
-      if (view === "month") return new Date(current.getFullYear(), current.getMonth() + direction, 1);
+      if (view === "month") return addJalaliMonths(current, direction);
       if (view === "list") return addDays(current, direction * 30);
       return addDays(current, direction * 7);
     });
   };
 
   const counts = React.useMemo(() => {
-    const today = appointmentsForDay(appointments, now);
+    const todayDate = new Date(`${todayKey}T12:00:00`);
+    const today = appointmentsForDay(appointments, todayDate);
     return {
       today: today.length,
       scheduled: appointments.filter((row) => row.status === "SCHEDULED" || row.status === "CONFIRMED").length,
       needsAttention: appointments.filter((row) => row.status === "NEEDS_ATTENTION").length,
       cancelled: appointments.filter((row) => row.status === "CANCELLED").length,
     };
-  }, [appointments, now]);
+  }, [appointments, todayKey]);
 
   const selectedFresh =
     appointments.find((row) => row.id === selected?.id) ?? selected;
@@ -470,6 +487,9 @@ export default function AppointmentsPage() {
             <Button variant="outline" onClick={() => setSettingsOpen(true)}>
               <Settings2 className="me-1.5 size-4" /> تنظیمات
             </Button>
+            <Button variant="outline" onClick={() => setVoiceOpen(true)}>
+              <Mic className="me-1.5 size-4 text-primary" /> ثبت صوتی
+            </Button>
             <Button onClick={() => openCreate()}>
               <Plus className="me-1.5 size-4" /> قرار جدید
             </Button>
@@ -477,35 +497,39 @@ export default function AppointmentsPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-2">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-2.5 py-2">
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="icon" onClick={() => navigate(-1)} aria-label="بازهٔ قبل">
+          <Button variant="ghost" size="icon" className="size-8" onClick={() => navigate(-1)} aria-label="بازهٔ قبل">
             <ChevronRight className="size-4" />
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setAnchor(new Date())}>
+          <Button variant="outline" size="sm" className="h-8" onClick={() => setAnchor(new Date())}>
             امروز
           </Button>
-          <Button variant="ghost" size="icon" onClick={() => navigate(1)} aria-label="بازهٔ بعد">
+          <Button variant="ghost" size="icon" className="size-8" onClick={() => navigate(1)} aria-label="بازهٔ بعد">
             <ChevronLeft className="size-4" />
           </Button>
         </div>
 
-        <div className="text-sm font-semibold">
-          {view === "month" ? jalaliMonthLabel(anchor) : view === "day" ? jalaliFullDate(anchor) : `${jalaliFullDate(range.from)} تا ${jalaliFullDate(addDays(range.to, -1))}`}
+        <div className="min-w-0 text-sm font-semibold">
+          {view === "month"
+            ? jalaliMonthLabel(anchor)
+            : view === "day"
+              ? jalaliRangeLabel(anchor, anchor)
+              : jalaliRangeLabel(range.from, addDays(range.to, -1))}
         </div>
 
-        <div className="mx-1 h-6 w-px bg-border" />
-
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="inline-flex flex-wrap items-center rounded-lg bg-muted/60 p-0.5">
           {VIEWS.map((item) => {
             const Icon = item.icon;
+            const active = view === item.key;
             return (
               <Button
                 key={item.key}
-                variant={view === item.key ? "default" : "ghost"}
+                variant={active ? "secondary" : "ghost"}
                 size="sm"
+                className={cn("h-7 px-2.5 text-xs", active && "bg-card shadow-xs")}
                 onClick={() => setView(item.key)}
-                aria-pressed={view === item.key}
+                aria-pressed={active}
               >
                 <Icon className="me-1 size-3.5" /> {item.label}
               </Button>
@@ -513,87 +537,169 @@ export default function AppointmentsPage() {
           })}
         </div>
 
-        <div className="ms-auto flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-            <Filter className="size-3.5" /> فیلتر
-          </span>
-          <select
-            value={scope}
-            onChange={(event) => setScope(event.target.value as typeof scope)}
-            className="h-8 rounded-lg border bg-card px-2 text-xs"
-            aria-label="دامنهٔ دید"
-          >
-            <option value="ALL">همهٔ کارگاه</option>
-            <option value="TEAM" disabled={!myTeamId}>
-              تیم من
-            </option>
-            <option value="ME">من</option>
-          </select>
-          <select
-            value={status}
-            onChange={(event) => setStatus(event.target.value as typeof status)}
-            className="h-8 rounded-lg border bg-card px-2 text-xs"
-            aria-label="وضعیت"
-          >
-            <option value="ALL">همهٔ وضعیت‌ها</option>
-            <option value="SCHEDULED">برنامه‌ریزی‌شده</option>
-            <option value="CONFIRMED">تأییدشده</option>
-            <option value="IN_PROGRESS">در حال انجام</option>
-            <option value="COMPLETED">انجام‌شده</option>
-            <option value="NO_SHOW">عدم حضور</option>
-            <option value="NEEDS_ATTENTION">نیازمند رسیدگی</option>
-            <option value="CANCELLED">لغوشده</option>
-          </select>
-          <select
-            value={source}
-            onChange={(event) => setSource(event.target.value as typeof source)}
-            className="h-8 rounded-lg border bg-card px-2 text-xs"
-            aria-label="منبع رزرو"
-          >
-            <option value="ALL">همهٔ منابع</option>
-            <option value="INTERNAL">داخلی</option>
-            <option value="PUBLIC">رزرو مشتری</option>
-            <option value="GOOGLE">گوگل کلندر</option>
-          </select>
-          <select
-            value={resourceFilter}
-            onChange={(event) => setResourceFilter(event.target.value)}
-            className="h-8 max-w-40 rounded-lg border bg-card px-2 text-xs"
-            aria-label="نیرو یا منبع"
-          >
-            <option value="ALL">همهٔ نیروها و منابع</option>
-            {resources.map((resource) => (
-              <option key={resource.id} value={resource.id}>
-                {resource.name}
-              </option>
-            ))}
-          </select>
-          <Button variant="ghost" size="icon" onClick={() => appointmentsQuery.refetch()} aria-label="تازه‌سازی">
+        <div className="ms-auto flex items-center gap-1.5">
+          {(() => {
+            const activeFilterCount =
+              Number(scope !== "ALL") +
+              Number(status !== "ALL") +
+              Number(source !== "ALL") +
+              Number(resourceFilter !== "ALL");
+            return (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+                    <Filter className="size-3.5" />
+                    فیلتر
+                    {activeFilterCount > 0 && (
+                      <Badge variant="secondary" className="h-4 min-w-4 px-1 text-[10px]">
+                        {activeFilterCount.toLocaleString("fa-IR")}
+                      </Badge>
+                    )}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-72 space-y-2.5 p-3" dir="rtl">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold">فیلترهای تقویم</span>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScope("ALL");
+                          setStatus("ALL");
+                          setSource("ALL");
+                          setResourceFilter("ALL");
+                        }}
+                        className="text-[11px] text-primary hover:underline"
+                      >
+                        پاک کردن همه
+                      </button>
+                    )}
+                  </div>
+                  <label className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-muted-foreground">دامنهٔ دید</span>
+                    <select
+                      value={scope}
+                      onChange={(event) => setScope(event.target.value as typeof scope)}
+                      className="h-8 rounded-lg border bg-card px-2 text-xs"
+                      aria-label="دامنهٔ دید"
+                    >
+                      <option value="ALL">همهٔ کارگاه</option>
+                      <option value="TEAM" disabled={!myTeamId}>
+                        تیم من
+                      </option>
+                      <option value="ME">من</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-muted-foreground">وضعیت</span>
+                    <select
+                      value={status}
+                      onChange={(event) => setStatus(event.target.value as typeof status)}
+                      className="h-8 rounded-lg border bg-card px-2 text-xs"
+                      aria-label="وضعیت"
+                    >
+                      <option value="ALL">همهٔ وضعیت‌ها</option>
+                      <option value="SCHEDULED">برنامه‌ریزی‌شده</option>
+                      <option value="CONFIRMED">تأییدشده</option>
+                      <option value="IN_PROGRESS">در حال انجام</option>
+                      <option value="COMPLETED">انجام‌شده</option>
+                      <option value="NO_SHOW">عدم حضور</option>
+                      <option value="NEEDS_ATTENTION">نیازمند رسیدگی</option>
+                      <option value="CANCELLED">لغوشده</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-muted-foreground">منبع رزرو</span>
+                    <select
+                      value={source}
+                      onChange={(event) => setSource(event.target.value as typeof source)}
+                      className="h-8 rounded-lg border bg-card px-2 text-xs"
+                      aria-label="منبع رزرو"
+                    >
+                      <option value="ALL">همهٔ منابع</option>
+                      <option value="INTERNAL">داخلی</option>
+                      <option value="PUBLIC">رزرو مشتری</option>
+                      <option value="GOOGLE">گوگل کلندر</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-muted-foreground">نیرو یا منبع</span>
+                    <select
+                      value={resourceFilter}
+                      onChange={(event) => setResourceFilter(event.target.value)}
+                      className="h-8 rounded-lg border bg-card px-2 text-xs"
+                      aria-label="نیرو یا منبع"
+                    >
+                      <option value="ALL">همهٔ نیروها و منابع</option>
+                      {resources.map((resource) => (
+                        <option key={resource.id} value={resource.id}>
+                          {resource.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </PopoverContent>
+              </Popover>
+            );
+          })()}
+
+          <Button variant="ghost" size="icon" className="size-8" onClick={() => appointmentsQuery.refetch()} aria-label="تازه‌سازی">
             <RefreshCw className={cn("size-4", appointmentsQuery.isFetching && "animate-spin")} />
           </Button>
         </div>
       </div>
 
-      <div className="grid gap-2 sm:grid-cols-4">
-        {[
-          { label: "امروز", value: counts.today, icon: CalendarDays },
-          { label: "در جریان", value: counts.scheduled, icon: Table2 },
-          { label: "نیازمند رسیدگی", value: counts.needsAttention, icon: AlertTriangle },
-          { label: "لغوشده", value: counts.cancelled, icon: Calendar },
-        ].map((item) => {
-          const Icon = item.icon;
-          return (
-            <div key={item.label} className="flex items-center gap-2 rounded-xl border bg-card px-3 py-2">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-muted">
-                <Icon className="size-4 text-muted-foreground" />
-              </span>
-              <span>
-                <span className="block text-[11px] text-muted-foreground">{item.label}</span>
-                <span className="block text-lg font-bold leading-none">{item.value.toLocaleString("fa-IR")}</span>
-              </span>
-            </div>
-          );
-        })}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setAnchor(new Date());
+            setStatus("ALL");
+          }}
+          className="inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1 transition-colors hover:bg-muted/60"
+        >
+          <span className="size-2 rounded-full bg-primary" />
+          <span className="text-muted-foreground">امروز:</span>
+          <span className="font-bold">{counts.today.toLocaleString("fa-IR")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setStatus(status === "SCHEDULED" ? "ALL" : "SCHEDULED")}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 transition-colors",
+            status === "SCHEDULED" ? "border-sky-500/50 bg-sky-500/10" : "bg-card hover:bg-muted/60",
+          )}
+        >
+          <span className="size-2 rounded-full bg-sky-500" />
+          <span className="text-muted-foreground">در جریان:</span>
+          <span className="font-bold">{counts.scheduled.toLocaleString("fa-IR")}</span>
+        </button>
+        {counts.needsAttention > 0 && (
+          <button
+            type="button"
+            onClick={() => setStatus(status === "NEEDS_ATTENTION" ? "ALL" : "NEEDS_ATTENTION")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 transition-colors",
+              status === "NEEDS_ATTENTION" ? "border-amber-500/50 bg-amber-500/15" : "border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/10",
+            )}
+          >
+            <AlertTriangle className="size-3.5 text-amber-600" />
+            <span className="text-amber-800 dark:text-amber-200">نیازمند رسیدگی:</span>
+            <span className="font-bold text-amber-800 dark:text-amber-200">{counts.needsAttention.toLocaleString("fa-IR")}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setStatus(status === "CANCELLED" ? "ALL" : "CANCELLED")}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 transition-colors",
+            status === "CANCELLED" ? "border-rose-500/50 bg-rose-500/10" : "bg-card hover:bg-muted/60",
+          )}
+        >
+          <span className="size-2 rounded-full bg-rose-500" />
+          <span className="text-muted-foreground">لغوشده:</span>
+          <span className="font-bold">{counts.cancelled.toLocaleString("fa-IR")}</span>
+        </button>
       </div>
 
       {appointmentsQuery.isLoading ? (
@@ -606,7 +712,7 @@ export default function AppointmentsPage() {
       ) : (
         <>
           {view === "week" || view === "day" ? (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <TimeGridCalendar
                 days={range.days}
                 appointments={appointments}
@@ -622,7 +728,7 @@ export default function AppointmentsPage() {
                 onQuickChange={quickChange}
               />
               <p className="text-[11px] text-muted-foreground">
-                کلیک روی خانهٔ خالی قرار می‌سازد. با فوکوس روی قرار: Alt + ←/→ جابه‌جایی ۱۵ دقیقه‌ای و Alt + ↑/↓ تغییر مدت.
+                کلیک روی خانهٔ خالی قرار می‌سازد · با فوکوس روی قرار: Alt + ←/→ جابه‌جایی ۱۵ دقیقه‌ای و Alt + ↑/↓ تغییر مدت
               </p>
             </div>
           ) : view === "month" ? (
@@ -660,16 +766,14 @@ export default function AppointmentsPage() {
               }}
             />
           )}
+          <UnifiedCalendarProjectionStrip
+            fromIso={range.from.toISOString()}
+            toIso={range.to.toISOString()}
+          />
         </>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-        <CalendarRangeLabel anchor={anchor} view={view} />
-        {modules === null || modules === undefined ? null : (
-          <span>مجوز فعال: {modules.includes("appointments") ? "تقویم و قرارها" : "بدون مجوز"}</span>
-        )}
-      </div>
-
+      {formOpen && (
       <AppointmentFormDialog
         open={formOpen}
         onOpenChange={(open) => {
@@ -689,7 +793,9 @@ export default function AppointmentsPage() {
           await saveMutation.mutateAsync({ input, id });
         }}
       />
+      )}
 
+      {detailOpen && selectedFresh && (
       <AppointmentDetailDialog
         appointment={selectedFresh}
         open={detailOpen}
@@ -712,7 +818,24 @@ export default function AppointmentsPage() {
           await revokeMutation.mutateAsync(link);
         }}
       />
+      )}
 
+      {voiceOpen && (
+      <VoiceAppointmentDialog
+        open={voiceOpen}
+        onOpenChange={setVoiceOpen}
+        types={types}
+        settings={settings}
+        onConfirm={(defaults) => {
+          setEditing(null);
+          setFormDefaults(defaults);
+          setVoiceOpen(false);
+          setFormOpen(true);
+        }}
+      />
+      )}
+
+      {settingsOpen && (
       <AppointmentsSettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
@@ -730,6 +853,72 @@ export default function AppointmentsPage() {
           await disconnectMutation.mutateAsync(connectionId);
         }}
       />
+      )}
+    </div>
+  );
+}
+
+function UnifiedCalendarProjectionStrip({
+  fromIso,
+  toIso,
+}: {
+  fromIso: string;
+  toIso: string;
+}) {
+  const feedQ = useQuery({
+    queryKey: ["unified-calendar-feed", fromIso, toIso],
+    queryFn: () =>
+      getUnifiedCalendarFeed({
+        from: fromIso,
+        to: toIso,
+        includeLeaves: true,
+        includeShifts: true,
+        includeInstallations: true,
+        includeAppointments: false,
+      }),
+    retry: false,
+  });
+
+  const items = feedQ.data?.items ?? [];
+  if (feedQ.isLoading || feedQ.isError || items.length === 0) return null;
+
+  const KIND_LABELS: Record<string, string> = {
+    LEAVE: "عدم حضور / مرخصی",
+    SHIFT: "تحویل شیفت",
+    INSTALLATION: "نصب پروژه",
+  };
+
+  return (
+    <div
+      dir="rtl"
+      className="mt-4 rounded-xl border border-border/80 bg-card/70 p-3.5 space-y-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-bold text-foreground">
+          لایهٔ تقویم یکپارچه سازمان (فقط‌خواندنی — بدون افشای داده‌های محرمانه)
+        </span>
+        <Badge variant="secondary" className="text-[10.5px]">
+          {items.length.toLocaleString("fa-IR")} رویداد در بازه
+        </Badge>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        {items.slice(0, 12).map((item) => (
+          <div
+            key={item.id}
+            className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-3 py-2 text-xs"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-semibold text-foreground">{item.title}</div>
+              <div className="text-[10.5px] text-muted-foreground">
+                {jalaliFullDate(new Date(item.startTime))}
+              </div>
+            </div>
+            <Badge variant="outline" className="shrink-0 text-[10px]">
+              {KIND_LABELS[item.kind] || item.kind}
+            </Badge>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

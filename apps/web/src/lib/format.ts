@@ -16,7 +16,7 @@ export function formatDate(iso?: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("fa-IR", {
+  return new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-arabext", {
     year: "numeric",
     month: "long",
     day: "numeric",
@@ -27,7 +27,7 @@ export function formatDateTime(iso?: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("fa-IR", {
+  return new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-arabext", {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -73,6 +73,29 @@ const FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 export function toFa(input: string | number | null | undefined): string {
   if (input === null || input === undefined) return "—";
   return String(input).replace(/\d/g, (d) => FA_DIGITS[Number(d)]);
+}
+
+/**
+ * قالب‌بندی خوانای شماره تماس به ارقام فارسی (مثل `۰۹۱۲ ۳۴۵ ۶۷۸۹`).
+ * برای حفظ ترتیب ارقام در RTL، خروجی را داخل `span` با `dir="ltr"` رندر کنید.
+ */
+export function formatPhoneFa(phone?: string | null): string {
+  if (!phone) return "—";
+  const trimmed = phone.trim();
+  if (!trimmed) return "—";
+  const en = faToEn(trimmed);
+  const clean = en.replace(/[\s\-()]/g, "");
+
+  if (/^09\d{9}$/.test(clean)) {
+    return toFa(`${clean.slice(0, 4)} ${clean.slice(4, 7)} ${clean.slice(7)}`);
+  }
+  if (/^\+989\d{9}$/.test(clean)) {
+    return toFa(`+98 ${clean.slice(3, 6)} ${clean.slice(6, 9)} ${clean.slice(9)}`);
+  }
+  if (/^0\d{10}$/.test(clean)) {
+    return toFa(`${clean.slice(0, 3)} ${clean.slice(3, 7)} ${clean.slice(7)}`);
+  }
+  return toFa(trimmed);
 }
 
 /**
@@ -191,7 +214,7 @@ export function faDate(iso?: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("fa-IR-u-nu-arabext", {
+  return new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-arabext", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",

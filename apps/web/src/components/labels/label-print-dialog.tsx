@@ -609,7 +609,7 @@ export function LabelPrintDialog({
       ? { w: s.widthMm, h: s.heightMm, gap: s.gapMm }
       : { w: 30, h: 20, gap: 2 };
   }, [settingsQ.data]);
-  const locMediaMm = ROLL_MEDIA_WIDTH_MM;
+  const locMediaMm = settingsQ.data?.mediaWidthMm ?? ROLL_MEDIA_WIDTH_MM;
   const locCols = rollColumns(locSize.w, locMediaMm);
   const locPresetLabel =
     matchRollPreset(locSize.w, locSize.h)?.label ??
@@ -815,7 +815,7 @@ export function LabelPrintDialog({
       if (!settings) throw new Error("تنظیمات چاپ در دسترس نیست");
       const w = settings.widthMm;
       const h = settings.heightMm;
-      const media = ROLL_MEDIA_WIDTH_MM;
+      const media = settings.mediaWidthMm ?? ROLL_MEDIA_WIDTH_MM;
       const cols = rollColumns(w, media);
       const opts = {
         widthMm: w,
@@ -825,14 +825,19 @@ export function LabelPrintDialog({
         showBarcodeText,
         footerText: settings.footerText ?? undefined,
       };
-      if (isAllStock || perItem) {
-        // کل موجودی یا تعدادِ هر ردیف — سرور خودش می‌شمارد
+      if (isAllStock) {
+        // کل موجودی — items ارسال نمی‌شود تا سرور خودش جمع بزند
         await downloadRollLabelsPdf(opts, `kardo-roll-${w}x${h}-on-${media}mm.pdf`);
       } else {
-        const printItems = stableIds.map((id) => ({
-          productId: id,
-          quantity: Math.max(1, Math.min(500, Math.floor(copies) || 1)),
-        }));
+        const printItems = perItem
+          ? (items ?? []).map((i) => ({
+              productId: i.productId,
+              quantity: Math.max(1, Math.min(500, Math.floor(i.quantity) || 1)),
+            }))
+          : stableIds.map((id) => ({
+              productId: id,
+              quantity: Math.max(1, Math.min(500, Math.floor(copies) || 1)),
+            }));
         await downloadRollLabelsPdf(
           { ...opts, items: printItems },
           `kardo-roll-${w}x${h}-on-${media}mm.pdf`,

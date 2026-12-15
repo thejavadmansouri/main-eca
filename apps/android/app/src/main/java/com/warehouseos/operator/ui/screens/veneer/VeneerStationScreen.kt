@@ -69,6 +69,7 @@ import com.warehouseos.operator.ui.components.LoadingState
 import com.warehouseos.operator.ui.components.PrimaryButton
 import com.warehouseos.operator.ui.components.faNum
 import com.warehouseos.operator.ui.screens.scan.BarcodeScanner
+import com.warehouseos.operator.ui.screens.workshop.FinishSwatchBanner
 import kotlin.math.roundToInt
 
 private val PART_COLORS = listOf(
@@ -177,14 +178,32 @@ fun VeneerStationScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // بنر گرافیکی رنگ رول انتخاب‌شده (فقط بر اساس متراژ — بدون وزن)
+                state.selectedRoll?.let { roll ->
+                    item {
+                        val consumedOnRollMm = (roll.initialLengthMm - roll.remainingLengthMm).coerceAtLeast(0.0)
+                        FinishSwatchBanner(
+                            colorCode = roll.colorCode,
+                            colorName = roll.colorName ?: roll.name,
+                            finishType = roll.finishType ?: roll.stockKind,
+                            subtitle = "رول ${roll.barcode} • عرض ${faNum(roll.widthMm.roundToInt())} mm • قفسه: ${roll.shelfLocation ?: "انبار روکش"}",
+                            stationBadge = "روکش / ممبران (متراژ)",
+                            metricPrimaryLabel = "مصرف‌شده از این رول",
+                            metricPrimaryValue = "${faNum(VeneerStationViewModel.formatMeters(consumedOnRollMm))} متر",
+                            metricSecondaryLabel = "مانده رول",
+                            metricSecondaryValue = "${faNum(VeneerStationViewModel.formatMeters(roll.remainingLengthMm))} متر",
+                        )
+                    }
+                }
+
                 // جستجو و انتخاب رول روکش + خلاصه رنگ‌ها
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Layers, null, Modifier.size(18.dp), tint = Color(0xFF0EA5E9))
+                                Icon(Icons.Filled.Layers, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(6.dp))
-                                Text("۱. انتخاب رول روکش / ممبران وکیوم", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("۱. انتخاب رول روکش / ممبران وکیوم (فقط متراژ)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                             OutlinedTextField(
                                 value = state.colorQuery,
@@ -212,8 +231,8 @@ fun VeneerStationScreen(
                                             )
                                         },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = Color(0xFF0EA5E9).copy(alpha = 0.16f),
-                                            selectedLabelColor = Color(0xFF0369A1),
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                         ),
                                     )
                                 }
@@ -322,7 +341,12 @@ fun VeneerStationScreen(
                                 }
 
                                 if (plan.beds.size > 1) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         plan.beds.forEachIndexed { idx, bed ->
                                             FilterChip(
                                                 selected = idx == state.activeBedIndex,
@@ -375,12 +399,25 @@ fun VeneerStationScreen(
                                 }
 
                                 PrimaryButton(
-                                    text = if (state.isConsuming) "در حال ثبت…" else "تأیید برش و کسر ${faNum(plan.requiredMeters.toString())} متر از رول",
+                                    text = if (state.isConsuming) "در حال ثبت و چاپ لیبل…" else "تأیید برش و کسر ${faNum(plan.requiredMeters.toString())} متر از رول",
                                     onClick = viewModel::confirmCutAndConsume,
                                     enabled = plan.isEnoughInRoll && !state.isConsuming,
                                     loading = state.isConsuming,
                                     icon = Icons.Filled.ContentCut,
                                 )
+                                OutlinedButton(
+                                    onClick = viewModel::printRollLabel,
+                                    enabled = !state.isPrinting && state.selectedRollId.isNotBlank(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (state.isPrinting) "در حال ارسال به پرینتر…" else "چاپ دستی / مجدد لیبل رول (پرینتر کارگاه)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
                             }
                         }
                     }

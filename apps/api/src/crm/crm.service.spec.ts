@@ -14,6 +14,7 @@ function makePrismaMock() {
   const prisma: any = {
     crmLead: {
       findUnique: jest.fn(),
+      findMany: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
     },
@@ -296,6 +297,139 @@ describe('CrmService', () => {
         prisma.customerTicketMessage.create.mock.calls[0][0].data,
       ).toMatchObject({
         isInternal: true,
+      });
+    });
+
+    it('پاسخ علنی به تیکت CLOSED رد می‌شود، یادداشت داخلی مجاز است و پاسخ به تیکت RESOLVED مهرهای پایان را پاک می‌کند (باگ ۳۶)', async () => {
+      prisma.customerTicket.findUnique.mockResolvedValueOnce({
+        id: 'ticket-closed',
+        status: 'CLOSED',
+        closedAt: new Date('2026-01-05'),
+        resolvedAt: new Date('2026-01-05'),
+      });
+      await expect(
+        service.replyTicket('ticket-closed', {
+          senderType: 'STAFF',
+          senderName: 'کارشناس',
+          message: 'پاسخ روی تیکت بسته',
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      // یادداشت داخلی روی تیکت بسته مجاز است و وضعیت/تاریخ را تغییر نمی‌دهد
+      prisma.customerTicket.findUnique.mockResolvedValueOnce({
+        id: 'ticket-closed',
+        status: 'CLOSED',
+      });
+      prisma.customerTicketMessage.create.mockResolvedValueOnce({ id: 'm-int' });
+      prisma.customerTicket.update.mockResolvedValueOnce({ id: 'ticket-closed' });
+      await service.replyTicket('ticket-closed', {
+        senderType: 'STAFF',
+        senderName: 'کارشناس',
+        message: 'یادداشت داخلی پیگیری',
+        isInternal: true,
+      });
+      expect(prisma.customerTicket.update.mock.calls[0][0].data).toEqual({});
+
+      // پاسخ کارشناس به تیکت RESOLVED باید resolvedAt و closedAt را پاک کند
+      prisma.customerTicket.findUnique.mockResolvedValueOnce({
+        id: 'ticket-res',
+        status: 'RESOLVED',
+        resolvedAt: new Date('2026-01-04'),
+        closedAt: new Date('2026-01-04'),
+        firstResponseAt: new Date('2026-01-02'),
+      });
+      prisma.customerTicketMessage.create.mockResolvedValueOnce({ id: 'm-reopen' });
+      prisma.customerTicket.update.mockResolvedValueOnce({ id: 'ticket-res' });
+      await service.replyTicket('ticket-res', {
+        senderType: 'STAFF',
+        senderName: 'کارشناس',
+        message: 'بررسی مجدد انجام شد',
+      });
+      expect(prisma.customerTicket.update.mock.calls[1][0].data).toMatchObject({
+        status: 'WAITING_CUSTOMER',
+        resolvedAt: null,
+        closedAt: null,
+      });
+    });
+  });
+
+  describe('createLead — ذخیرهٔ متن صوتی (sourceTranscript)', () => {
+    it('sourceTranscript را ذخیره می‌کند و در صورت نبود منبع، منبع را VOICE می‌گذارد', async () => {
+      prisma.crmLead.create.mockResolvedValue({ id: 'lead-voice-1' });
+
+      await service.createLead({
+        title: 'کابینت مدرن — آقای رضایی',
+        contactName: 'آقای رضایی',
+        contactPhone: '09123456789',
+        sourceTranscript: '  تماس صوتی با آقای رضایی برای کابینت  ',
+      });
+
+      expect(prisma.crmLead.create.mock.calls[0][0].data).toMatchObject({
+        source: 'VOICE',
+        sourceTranscript: 'تماس صوتی با آقای رضایی برای کابینت',
+      });
+    });
+  });
+
+  describe('getAnalytics — قیف فروش، پیش‌بینی وزنی و پیگیری‌ها', () => {
+    it('نرخ تبدیل، ارزش وزنی، و تعداد پیگیری‌های سررسید را دقیق محاسبه می‌کند', async () => {
+      const now = new Date('2026-06-15T10:00:00.000Z');
+      const yesterday = new Date('2026-06-14T10:00:00.000Z');
+      const todayAfternoon = new Date('2026-06-15T14:00:00.000Z');
+      const nextWeek = new Date('2026-06-22T10:00:00.000Z');
+
+      prisma.crmLead.findMany.mockResolvedValue([
+        {
+          id: '1',
+          stage: 'LEAD',
+          estimatedValue: 1_000_000_000,
+          probability: 20,
+          nextFollowUp: yesterday,
+        },
+        {
+          id: '2',
+          stage: 'QUOTATION',
+          estimatedValue: 2_000_000_000,
+          probability: 50,
+          nextFollowUp: todayAfternoon,
+        },
+        {
+          id: '3',
+          stage: 'WON',
+          estimatedValue: 3_000_000_000,
+          probability: 100,
+          nextFollowUp: nextWeek,
+        },
+        {
+          id: '4',
+          stage: 'LOST',
+          estimatedValue: 500_000_000,
+          probability: 0,
+          nextFollowUp: yesterday,
+        },
+      ]);
+
+      const analytics = await service.getAnalytics(now);
+
+      expect(analytics.totalLeads).toBe(4);
+      expect(analytics.activeLeads).toBe(2);
+      expect(analytics.wonLeads).toBe(1);
+      expect(analytics.lostLeads).toBe(1);
+      expect(analytics.winRatePercent).toBe(50);
+      expect(analytics.totalPipelineValue).toBe(6_000_000_000);
+      // 1B*0.2 + 2B*0.5 + 3B*1.0 = 0.2B + 1.0B + 3.0B = 4.2B
+      expect(analytics.weightedForecastValue).toBe(4_200_000_000);
+      expect(analytics.followUpsOverdue).toBe(1);
+      expect(analytics.followUpsDueToday).toBe(1);
+      expect(analytics.followUpsDueCount).toBe(2);
+
+      const quotationStage = analytics.byStage.find(
+        (s) => s.stage === 'QUOTATION',
+      );
+      expect(quotationStage).toMatchObject({
+        count: 1,
+        totalValue: 2_000_000_000,
+        weightedValue: 1_000_000_000,
       });
     });
   });

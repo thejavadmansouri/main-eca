@@ -32,7 +32,8 @@ import {
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { useToast } from "@/hooks/use-toast";
-import { formatPrice, toFa } from "@/lib/format";
+import { money, toFa } from "@/lib/format";
+import { toDisplay, unitLabel } from "@/lib/currency";
 
 import { PageHeader } from "@/components/page-header";
 import { TableExportMenu } from "@/components/table-export-menu";
@@ -72,6 +73,10 @@ import {
 import type { Product } from "@/lib/types";
 
 type SortKey = "name" | "sku" | "salePrice" | "updatedAt";
+
+function productSalePrice(p: Product): number | null {
+  return p.prices?.[0]?.salePrice ?? p.salePrice ?? null;
+}
 
 export default function ProductsListPage() {
   const user = useAuthStore((s) => s.user);
@@ -167,7 +172,7 @@ export default function ProductsListPage() {
         case "sku":
           return (a.sku ?? "").localeCompare(b.sku ?? "", "en");
         case "salePrice":
-          return (a.salePrice ?? 0) - (b.salePrice ?? 0);
+          return (productSalePrice(a) ?? 0) - (productSalePrice(b) ?? 0);
         case "updatedAt":
         default: {
           const ta = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
@@ -177,7 +182,7 @@ export default function ProductsListPage() {
       }
     });
     return list;
-  }, [rawProducts, sortKey, activeFilter]);
+  }, [rawProducts, sortKey, activeFilter, categoryFilter]);
 
   // --- export CSV ---
   const exportM = useMutation({
@@ -331,6 +336,15 @@ export default function ProductsListPage() {
       onRemove: () => setActiveFilter("all"),
     });
   }
+  if (categoryFilter !== "all") {
+    const catName =
+      categories.find((c) => c.id === categoryFilter)?.name ?? categoryFilter;
+    activeFilterChips.push({
+      key: "category",
+      label: `دسته‌بندی: ${catName}`,
+      onRemove: () => setCategoryFilter("all"),
+    });
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -380,18 +394,21 @@ export default function ProductsListPage() {
                   { header: "کد فنی", key: "partNumber" },
                   { header: "دسته‌بندی", key: "category" },
                   { header: "برند", key: "brand" },
-                  { header: "قیمت فروش (تومان)", key: "price" },
+                  { header: `قیمت فروش (${unitLabel()})`, key: "price" },
                   { header: "وضعیت", key: "status" },
                 ]}
-                data={products.map((p) => ({
-                  name: p.name,
-                  sku: p.sku,
-                  partNumber: p.partNumber || "—",
-                  category: p.category?.name || "—",
-                  brand: p.brand?.name || "—",
-                  price: p.salePrice,
-                  status: p.isActive ? "فعال" : "غیرفعال",
-                }))}
+                data={products.map((p) => {
+                  const sp = productSalePrice(p);
+                  return {
+                    name: p.name,
+                    sku: p.sku,
+                    partNumber: p.partNumber || "—",
+                    category: p.category?.name || "—",
+                    brand: p.brand?.name || "—",
+                    price: sp != null ? toDisplay(sp) : "—",
+                    status: p.isActive ? "فعال" : "غیرفعال",
+                  };
+                })}
               />
             </>
           }
@@ -469,6 +486,7 @@ export default function ProductsListPage() {
           onClearAll={() => {
             setSearchInput("");
             setActiveFilter("all");
+            setCategoryFilter("all");
           }}
         />
       </div>
@@ -577,7 +595,7 @@ export default function ProductsListPage() {
                   </TableHead>
                   <TableHead>محصول و دسته‌بندی</TableHead>
                   <TableHead className="w-36">شناسه فنی و SKU</TableHead>
-                  <TableHead className="w-40 text-end">قیمت فروش (تومان)</TableHead>
+                  <TableHead className="w-40 text-end">قیمت فروش ({unitLabel()})</TableHead>
                   <TableHead className="w-28 text-center">وضعیت</TableHead>
                   <TableHead className="w-24 text-center">عملیات</TableHead>
                 </TableRow>
@@ -623,7 +641,7 @@ export default function ProductsListPage() {
                           >
                             {p.name}
                           </Link>
-                          <div className="flex items-center gap-1.5 mt-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                             {p.category?.name && (
                               <Badge variant="outline" className="text-[10px] bg-primary/5 text-primary border-primary/20">
                                 {p.category.name}
@@ -631,6 +649,18 @@ export default function ProductsListPage() {
                             )}
                             {p.brand?.name && (
                               <span className="text-[11px] text-muted-foreground">• {p.brand.name}</span>
+                            )}
+                            {p.thicknessMm != null && (
+                              <span className="text-[11px] text-muted-foreground">• {toFa(p.thicknessMm)} میل</span>
+                            )}
+                            {p.material && (
+                              <span className="text-[11px] text-muted-foreground">• {p.material}</span>
+                            )}
+                            {p.color && (
+                              <span className="text-[11px] text-muted-foreground">• {p.color}</span>
+                            )}
+                            {p.dimensions && (
+                              <span className="text-[11px] text-muted-foreground font-mono">• {p.dimensions}</span>
                             )}
                           </div>
                         </div>
@@ -651,7 +681,7 @@ export default function ProductsListPage() {
                         dir="ltr"
                         className="inline-block font-mono text-sm font-bold tabular-nums tracking-tight text-foreground"
                       >
-                        {formatPrice(p.salePrice)}
+                        {money(productSalePrice(p))}
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
@@ -753,13 +783,11 @@ export default function ProductsListPage() {
         title="حذف محصول"
         description={
           <>
-            آیا از حذف محصول{" "}
+            آیا از غیرفعال‌سازی محصول{" "}
             <span className="font-semibold text-foreground">
               {deleteTarget?.name}
             </span>{" "}
-            مطمئن هستید؟ محصول غیرفعال می‌شود و از فروش خارج می‌شود؛ سابقه‌ی
-            خرید، فروش و موجودی آن پاک نمی‌شود و بعداً می‌توانید دوباره
-            فعالش کنید.
+            اطمینان دارید. با تأیید این عملیات، محصول از فروش خارج می‌شود و سابقه‌ی خرید، فروش و موجودی آن حفظ خواهد شد.
           </>
         }
         confirmText="حذف"

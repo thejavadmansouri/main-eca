@@ -7,11 +7,25 @@
  *  - تولید خودکار مسیر ایستگاه‌های کارگاه (SAW -> CNC -> SANDING -> GLUE -> VACUUM / PAINT -> QC_PACK)
  */
 
-import { snapshotFromImportedPart } from "@/lib/design-library/imported";
+import {
+  attachRouteStepsToSnapshot,
+  routeContainsCnc,
+  snapshotFromImportedPart,
+} from "@/lib/design-library/imported";
 import type { CrossSectionSpec, GeomPrimitive, RouteKind, RouteStep } from "@/lib/design-library/types";
+import { toFa } from "@/lib/format";
 import { parseBlumDxf, parseDxfGroupCodes } from "./dxf-importer";
 import type { RawPartItem } from "./edge-deduction";
 import type { WorkflowStep } from "./workflow-generator";
+import { hasAnyEdgeBanding } from "@/lib/piece-routing";
+import { CANONICAL_STATION_ORDER } from "@/lib/workshop-stations";
+
+let workshopBatchCounter = 0;
+
+function nextWorkshopBatchId(): string {
+  workshopBatchCounter += 1;
+  return `${Date.now().toString(36)}-${workshopBatchCounter}`;
+}
 
 export type WorkshopFinishMode = "VACUUM_MEMBRANE" | "POLYURETHANE_PAINT" | "WOOD_VENEER";
 
@@ -75,6 +89,7 @@ export interface ImportedWorkshopPart extends RawPartItem {
   isRevisionOrTest: boolean;
   productionRoute: WorkshopProductionStageNode[];
   customWorkflowSteps: WorkflowStep[];
+  designRouteSteps?: RouteStep[];
 }
 
 export interface WorkshopCustomerImportResult {
@@ -306,7 +321,11 @@ export function parseWorkshopFileSemantics(
   const hasMiter45 = /\bfarsi\b|فارسی/i.test(lower);
   const isGrooved = /shiar|شیار|jagilasi|جاگیلاسی/i.test(lower);
   const isFlutedLouver = /rah\s*rah|rahrah|راه‌راه|لوور/i.test(lower);
-  const isRevisionOrTest = /(^|[\s_-])(test\d*|eslah|eslahi|es|kasri)([\s_-]|$)/i.test(lower);
+  const isRukeshChoobPath = /rukesh\s*choob/i.test(`${folderPath} ${fileName}`);
+  const isRevisionOrTest =
+    !isRukeshChoobPath &&
+    (/(^|[\s_-])(test\d*|kasri)([\s_-]|$)/i.test(lower) ||
+      /[_-]es(?=$|[\s_.-])/i.test(lower));
 
   let roleFa = "قطعه کارگاهی CNC";
   if (hasGlassCutout) roleFa = "درب شیشه‌خور";
@@ -902,23 +921,43 @@ export function parseArtcamHierarchicalDxf(
   let tempPoints: Array<[number, number]> = [];
   let tempX: number | null = null;
 
+  let activePolyline: {
+    headerPoints: Array<[number, number]>;
+    vertices: Array<[number, number]>;
+    hasVertices: boolean;
+    inVertex: boolean;
+  } | null = null;
+
+  const pushPolylinePoints = (pts: Array<[number, number]>) => {
+    if (pts.length < 3) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [x, y] of pts) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    const w = Math.round(maxX - minX);
+    const h = Math.round(maxY - minY);
+    if (w >= 40 && h >= 40 && Math.max(w, h) <= 3100) {
+      polylines.push({ points: [...pts], minX, minY, maxX, maxY, w, h });
+    }
+  };
+
+  const flushActivePolyline = () => {
+    if (!activePolyline) return;
+    const pts = activePolyline.hasVertices ? activePolyline.vertices : activePolyline.headerPoints;
+    pushPolylinePoints(pts);
+    activePolyline = null;
+    tempX = null;
+  };
+
   const flushPoly = () => {
-    if ((currentEntity === "LWPOLYLINE" || currentEntity === "POLYLINE") && tempPoints.length >= 3) {
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const [x, y] of tempPoints) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
-      }
-      const w = Math.round(maxX - minX);
-      const h = Math.round(maxY - minY);
-      if (w >= 40 && h >= 40 && Math.max(w, h) <= 3100) {
-        polylines.push({ points: [...tempPoints], minX, minY, maxX, maxY, w, h });
-      }
+    if (currentEntity === "LWPOLYLINE" && tempPoints.length >= 3) {
+      pushPolylinePoints(tempPoints);
     }
     tempPoints = [];
     tempX = null;
@@ -933,17 +972,65 @@ export function parseArtcamHierarchicalDxf(
       continue;
     }
     if (code === 0 && value === "ENDSEC") {
+      flushActivePolyline();
       flushPoly();
       inEntities = false;
+      currentEntity = null;
       continue;
     }
     if (!inEntities) continue;
     if (code === 0) {
+      if (activePolyline) {
+        if (value === "VERTEX") {
+          tempX = null;
+          currentEntity = "VERTEX";
+          activePolyline.inVertex = true;
+          activePolyline.hasVertices = true;
+          continue;
+        }
+        if (value === "SEQEND") {
+          flushActivePolyline();
+          currentEntity = null;
+          continue;
+        }
+        flushActivePolyline();
+      }
+
       flushPoly();
       currentEntity = value;
+      if (value === "POLYLINE") {
+        activePolyline = {
+          headerPoints: [],
+          vertices: [],
+          hasVertices: false,
+          inVertex: false,
+        };
+      }
       continue;
     }
-    if (currentEntity === "LWPOLYLINE" || currentEntity === "POLYLINE") {
+    if (activePolyline && activePolyline.inVertex) {
+      if (code === 10) tempX = Number(value);
+      if (code === 20 && tempX != null && Number.isFinite(tempX)) {
+        const y = Number(value);
+        if (Number.isFinite(y)) {
+          activePolyline.vertices.push([tempX, y]);
+          tempX = null;
+        }
+      }
+      continue;
+    }
+    if (activePolyline && currentEntity === "POLYLINE") {
+      if (code === 10) tempX = Number(value);
+      if (code === 20 && tempX != null && Number.isFinite(tempX)) {
+        const y = Number(value);
+        if (Number.isFinite(y)) {
+          activePolyline.headerPoints.push([tempX, y]);
+          tempX = null;
+        }
+      }
+      continue;
+    }
+    if (currentEntity === "LWPOLYLINE") {
       if (code === 10) tempX = Number(value);
       if (code === 20 && tempX != null && Number.isFinite(tempX)) {
         const y = Number(value);
@@ -954,6 +1041,7 @@ export function parseArtcamHierarchicalDxf(
       }
     }
   }
+  flushActivePolyline();
   flushPoly();
 
   // ریشه‌ها: پلی‌لاین‌هایی که داخل هیچ پلی‌لاین کوچکتر از شیت نیستند (احتمال زیاد کادر قطعه یا فریم بیرونی قاب هستند)
@@ -1059,6 +1147,7 @@ export function parseArtcamHierarchicalDxf(
     });
   }
 
+  const batchId = nextWorkshopBatchId();
   const parts: ImportedWorkshopPart[] = [];
   let idx = 1;
   for (const g of grouped.values()) {
@@ -1076,8 +1165,10 @@ export function parseArtcamHierarchicalDxf(
       hasGlassCutout: false,
     });
 
+    const partId = `artcam-dxf-${batchId}-${idx}`;
+    const hasCncRoute = routeContainsCnc(designRouteSteps);
     const snapshot = snapshotFromImportedPart({
-      id: `artcam-dxf-${idx}`,
+      id: partId,
       name,
       lengthMm,
       widthMm,
@@ -1091,15 +1182,25 @@ export function parseArtcamHierarchicalDxf(
       designSource: "DXF",
       templateCode: "ARTCAM-DXF",
       templateLabel: fileName.replace(/\.dxf$/i, ""),
+      routeSteps: designRouteSteps,
+      cncOps: hasCncRoute
+        ? [
+            {
+              id: `${partId}-cnc-1`,
+              type: "GROOVE",
+              label: isDoor ? "عملیات CNC درب/نمای DXF" : "عملیات CNC نقشه DXF",
+              depthMm: 0,
+              depthSource: "UNSET",
+              toolFamily: "",
+            },
+          ]
+        : [],
     });
-    if (snapshot?.route) {
-      snapshot.route.steps = designRouteSteps;
-    }
 
     parts.push({
-      id: `artcam-dxf-${idx}`,
-      baseId: `artcam-dxf-${idx}`,
-      barcode: `CAD-${idx}`,
+      id: partId,
+      baseId: partId,
+      barcode: `CAD-${batchId}-${idx}`,
       name,
       count: g.count,
       quantity: g.count,
@@ -1117,10 +1218,11 @@ export function parseArtcamHierarchicalDxf(
       roleFa: isDoor ? "درب / نمای CNC (DXF)" : "قطعه برش (DXF)",
       toolSlots: [],
       matchedBits: [],
-      maxCutDepthMm: isCnc ? 5.5 : 0,
+      maxCutDepthMm: 0,
       isRevisionOrTest: false,
       productionRoute: route,
       customWorkflowSteps: workflowSteps,
+      designRouteSteps,
     });
     idx++;
   }
@@ -1137,6 +1239,7 @@ export function parseArtcamHierarchicalDxf(
  */
 const STATION_META: Record<string, { workflowId: string; badge: string; kind: RouteKind }> = {
   SAW: { workflowId: "cut", badge: "۱: برش", kind: "CUT" },
+  VENEER_PRESS: { workflowId: "veneer_press", badge: "۲: پرس روکش", kind: "FINISH" },
   MITER: { workflowId: "miter", badge: "۲: ۴۵°", kind: "CNC" },
   CNC: { workflowId: "cnc", badge: "۲: CNC", kind: "CNC" },
   EDGE: { workflowId: "pvc", badge: "۲: PVC", kind: "EDGE" },
@@ -1144,6 +1247,7 @@ const STATION_META: Record<string, { workflowId: string; badge: string; kind: Ro
   GLUE: { workflowId: "glue", badge: "۵: چسب وکیوم", kind: "FINISH" },
   VACUUM: { workflowId: "vacuum", badge: "۵: پرس وکیوم", kind: "FINISH" },
   PAINT: { workflowId: "paint", badge: "۶: رنگ‌آمیزی", kind: "FINISH" },
+  GLASS: { workflowId: "glass", badge: "۷: شیشه و آلومینیوم", kind: "GLASS" },
   ASSM: { workflowId: "assm", badge: "۷: مونتاژ", kind: "ASSEMBLY" },
   QC_PACK: { workflowId: "qc", badge: "۸: کنترل کیفیت", kind: "PACK" },
 };
@@ -1187,6 +1291,9 @@ export function buildProductionRouteForPart(opts: {
   finishMode: WorkshopFinishMode;
   matchedBits?: string[];
   maxDepthMm?: number;
+  thicknessMm?: number;
+  hasEdges?: boolean;
+  cncReasons?: string[];
 }): {
   route: WorkshopProductionStageNode[];
   workflowSteps: WorkflowStep[];
@@ -1194,15 +1301,21 @@ export function buildProductionRouteForPart(opts: {
   materialName: string;
   thicknessMm: number;
 } {
-  const thicknessMm = opts.isCnc ? 18 : 16;
+  const thicknessMm =
+    typeof opts.thicknessMm === "number" && Number.isFinite(opts.thicknessMm) && opts.thicknessMm > 0
+      ? opts.thicknessMm
+      : opts.isCnc
+        ? 18
+        : 16;
+  const thickText = `${toFa(thicknessMm)} میل`;
   const materialName =
     opts.finishMode === "VACUUM_MEMBRANE"
       ? opts.isCnc
-        ? "ام‌دی‌اف خام ممبران‌پذیر ۱۸ میل"
-        : "ام‌دی‌اف سفید ۱۶ میل"
+        ? `ام‌دی‌اف خام ممبران‌پذیر ${thickText}`
+        : `ام‌دی‌اف سفید ${thickText}`
       : opts.finishMode === "WOOD_VENEER"
-        ? "ام‌دی‌اف روکش چوب طبیعی ۱۸ میل"
-        : "ام‌دی‌اف خام رنگ‌پذیر ۱۸ میل";
+        ? `ام‌دی‌اف روکش چوب طبیعی ${thickText}`
+        : `ام‌دی‌اف خام رنگ‌پذیر ${thickText}`;
 
   const route: WorkshopProductionStageNode[] = [
     {
@@ -1223,14 +1336,15 @@ export function buildProductionRouteForPart(opts: {
   if (opts.isCnc) {
     const bitInfo = opts.matchedBits?.length ? ` (تیغ‌ها: ${opts.matchedBits.join("، ")})` : "";
     const depthInfo = opts.maxDepthMm ? ` تا عمق ${opts.maxDepthMm}mm` : "";
+    const reasonsInfo = opts.cncReasons?.length ? opts.cncReasons.join(" • ") : `اجرای فایل G-Code روی صفحه${bitInfo}`;
     route.push({
       stationCode: "CNC",
       titleFa: `ماشین‌کاری CNC و ابزارزنی${depthInfo}`,
-      reason: `اجرای فایل G-Code روی صفحه${bitInfo}`,
+      reason: reasonsInfo,
     });
   }
 
-  if (!opts.isCnc && opts.finishMode !== "WOOD_VENEER") {
+  if (opts.hasEdges !== false && !opts.isCnc && opts.finishMode !== "WOOD_VENEER") {
     route.push({
       stationCode: "EDGE",
       titleFa: "نوار لبه PVC",
@@ -1259,11 +1373,25 @@ export function buildProductionRouteForPart(opts: {
         reason: "روکش‌کشی با رول عریض ممبران PVC تحت حرارت و خلأ + کسر متراژ رول",
       },
     );
-  } else if (opts.finishMode === "POLYURETHANE_PAINT" || opts.finishMode === "WOOD_VENEER") {
+  } else if (opts.finishMode === "WOOD_VENEER") {
+    route.push({
+      stationCode: "VENEER_PRESS",
+      titleFa: "پرس روکش چوب طبیعی",
+      reason: "پرس روکش روی مغزی خام (بدون نیاز به سالن رنگ)",
+    });
+  } else if (opts.finishMode === "POLYURETHANE_PAINT") {
     route.push({
       stationCode: "PAINT",
       titleFa: "سالن رنگ و پوشش (توزین بچ با ترازو)",
       reason: "پاشش آستر، سیلر/کیلر یا پلی‌اورتان و کسر گرمی از انبار رنگ",
+    });
+  }
+
+  if (opts.hasGlassCutout) {
+    route.push({
+      stationCode: "GLASS",
+      titleFa: "شیشه و آلومینیوم",
+      reason: "آماده‌سازی و نصب شیشه روی قاب درب شیشه‌خور",
     });
   }
 
@@ -1281,12 +1409,29 @@ export function buildProductionRouteForPart(opts: {
     reason: "بررسی نهایی، لیبل بارکد و ورود به انبار محصول آماده",
   });
 
-  const workflowSteps = route.map((node) => routeNodeToWorkflowStep(node));
-  const designRouteSteps = route.map((node, idx) =>
-    routeNodeToDesignRouteStep(node, idx, route[idx + 1]?.stationCode),
+  const canonicalOrder = CANONICAL_STATION_ORDER as readonly string[];
+  const dedupedRoute: WorkshopProductionStageNode[] = [];
+  const seenCodes = new Set<string>();
+  for (const node of route) {
+    if (seenCodes.has(node.stationCode)) continue;
+    seenCodes.add(node.stationCode);
+    dedupedRoute.push(node);
+  }
+  dedupedRoute.sort((a, b) => {
+    const idxA = canonicalOrder.indexOf(a.stationCode);
+    const idxB = canonicalOrder.indexOf(b.stationCode);
+    if (idxA === -1 && idxB === -1) return 0;
+    if (idxA === -1) return 1;
+    if (idxB === -1) return -1;
+    return idxA - idxB;
+  });
+
+  const workflowSteps = dedupedRoute.map((node) => routeNodeToWorkflowStep(node));
+  const designRouteSteps = dedupedRoute.map((node, idx) =>
+    routeNodeToDesignRouteStep(node, idx, dedupedRoute[idx + 1]?.stationCode),
   );
 
-  return { route, workflowSteps, designRouteSteps, materialName, thicknessMm };
+  return { route: dedupedRoute, workflowSteps, designRouteSteps, materialName, thicknessMm };
 }
 
 function matchToolSlotToBits(
@@ -1334,6 +1479,12 @@ function matchToolSlotToBits(
     );
   }
   return projectBits[0] ?? null;
+}
+
+function formatGCodeToolFamily(matchedBits: string[], toolSlots: number[]): string {
+  if (matchedBits.length > 0) return matchedBits.join("، ");
+  if (toolSlots.length > 0) return toolSlots.map((slot) => `T${slot}`).join("، ");
+  return "";
 }
 
 function groupWorkshopBlanks(parsed: ReturnType<typeof parseWorkshopGCodeFile>) {
@@ -1393,6 +1544,7 @@ export function importWorkshopCustomerFiles(
       ? "WOOD_VENEER"
       : "VACUUM_MEMBRANE");
 
+  const batchId = nextWorkshopBatchId();
   const gcFiles = files.filter((f) => /\.(gc|nc|tap|mmg)$/i.test(f.name) && typeof f.text === "string");
   const dxfFiles = files.filter((f) => /\.dxf$/i.test(f.name) && typeof f.text === "string");
 
@@ -1494,9 +1646,13 @@ export function importWorkshopCustomerFiles(
           });
         }
 
+        const partId = `gc-part-${batchId}-${partSeq}`;
         const partName = `${parsed.semantics.roleFa} (${lengthMm}×${widthMm})${parsed.semantics.isRevisionOrTest ? " [تست/اصلاحی]" : ""}`;
+        const hasCncRoute = routeContainsCnc(designRouteSteps);
+        const hasDepth = Number.isFinite(cluster.maxDepthMm) && cluster.maxDepthMm > 0;
+        const toolFamily = formatGCodeToolFamily(matchedBits, cluster.toolSlots);
         const snapshot = snapshotFromImportedPart({
-          id: `gc-part-${partSeq}`,
+          id: partId,
           name: partName,
           lengthMm,
           widthMm,
@@ -1511,13 +1667,24 @@ export function importWorkshopCustomerFiles(
           templateCode: designModelCode || "ARTCAM-GC",
           templateLabel: `${projectName} · ${f.name}`,
           notes: matchedBits.join(" | "),
+          routeSteps: designRouteSteps,
+          cncOps: hasCncRoute
+            ? [
+                {
+                  id: `${partId}-cnc-1`,
+                  label: matchedBits.length
+                    ? `عملیات CNC (${matchedBits.join("، ")})`
+                    : "عملیات CNC فایل G-Code",
+                  depthMm: hasDepth ? cluster.maxDepthMm : 0,
+                  depthSource: hasDepth ? "SOURCE_FILE" : "UNSET",
+                  toolFamily,
+                },
+              ]
+            : [],
         });
 
         if (snapshot && crossSections.length > 0) {
           snapshot.geometry.crossSections = crossSections;
-        }
-        if (snapshot?.route) {
-          snapshot.route.steps = designRouteSteps;
         }
 
         if (parsed.semantics.isRevisionOrTest) {
@@ -1525,9 +1692,9 @@ export function importWorkshopCustomerFiles(
         }
 
         parts.push({
-          id: `gc-part-${partSeq}`,
-          baseId: `gc-part-${partSeq}`,
-          barcode: `GC-${partSeq}`,
+          id: partId,
+          baseId: partId,
+          barcode: `GC-${batchId}-${partSeq}`,
           name: partName,
           count,
           quantity: count,
@@ -1549,6 +1716,7 @@ export function importWorkshopCustomerFiles(
           isRevisionOrTest: parsed.semantics.isRevisionOrTest,
           productionRoute: route,
           customWorkflowSteps: workflowSteps,
+          designRouteSteps,
         });
         partSeq++;
       }
@@ -1572,20 +1740,44 @@ export function importWorkshopCustomerFiles(
         blum.parts.forEach((bp, idx) => {
           const isCnc = Boolean(bp.isCnc);
           const isDoor = Boolean(bp.isDoor);
-          const { route, workflowSteps, designRouteSteps } = buildProductionRouteForPart({
-            isCnc,
-            isDoor,
-            hasMiter45: false,
-            hasGlassCutout: false,
-            finishMode: isCnc ? inferredFinish : "POLYURETHANE_PAINT",
-          });
+          const hasEdges = hasAnyEdgeBanding(bp);
+          const dxfSteps = bp.customWorkflowSteps;
+          let route: WorkshopProductionStageNode[];
+          let workflowSteps: WorkflowStep[];
+          let designRouteSteps: RouteStep[];
+
+          if (Array.isArray(dxfSteps) && dxfSteps.length > 0) {
+            route = dxfSteps.map((step) => ({
+              stationCode: step.stationCode,
+              titleFa: step.title,
+              reason: step.reason || step.note || step.title,
+            }));
+            workflowSteps = dxfSteps.map((step) => ({ ...step }));
+            designRouteSteps = route.map((node, stepIdx) =>
+              routeNodeToDesignRouteStep(node, stepIdx, route[stepIdx + 1]?.stationCode),
+            );
+          } else {
+            const built = buildProductionRouteForPart({
+              isCnc,
+              isDoor,
+              hasMiter45: false,
+              hasGlassCutout: false,
+              finishMode: isCnc ? inferredFinish : "POLYURETHANE_PAINT",
+              thicknessMm: bp.thickness,
+              hasEdges,
+              cncReasons: bp.cncReasons,
+            });
+            route = built.route;
+            workflowSteps = built.workflowSteps;
+            designRouteSteps = built.designRouteSteps;
+          }
+
           const syncedSnapshot = bp.designSnapshot
-            ? {
-                ...bp.designSnapshot,
-                ...(bp.designSnapshot.route
-                  ? { route: { ...bp.designSnapshot.route, steps: designRouteSteps } }
-                  : {}),
-              }
+            ? attachRouteStepsToSnapshot(
+                bp.designSnapshot,
+                designRouteSteps,
+                isDoor ? "FRONT" : "CARCASS",
+              )
             : bp.designSnapshot;
           parts.push({
             ...bp,
@@ -1594,17 +1786,18 @@ export function importWorkshopCustomerFiles(
             roleFa: isDoor ? "درب (Blum DXF)" : "قطعه یونیت (Blum DXF)",
             toolSlots: [],
             matchedBits: [],
-            maxCutDepthMm: isCnc ? 12 : 0,
+            maxCutDepthMm: 0,
             isRevisionOrTest: false,
             productionRoute: route,
             customWorkflowSteps: workflowSteps,
+            designRouteSteps,
           });
           if (idx === 0) {
             sheetFilesSummary.push({
               fileName: df.name,
               islandsCount: blum.parts.length,
               toolSlots: [],
-              maxDepthMm: 12,
+              maxDepthMm: 0,
               isRevisionOrTest: false,
             });
           }
@@ -1616,7 +1809,7 @@ export function importWorkshopCustomerFiles(
           fileName: df.name,
           islandsCount: hierarchical.parts.length,
           toolSlots: [],
-          maxDepthMm: 5.5,
+          maxDepthMm: 0,
           isRevisionOrTest: false,
         });
       }

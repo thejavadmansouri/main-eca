@@ -73,6 +73,7 @@ import {
   getShortages,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { DashboardOnboardingBanner } from "./onboarding/_components/dashboard-onboarding-banner";
@@ -437,50 +438,27 @@ export default function AdminHome() {
     return () => window.removeEventListener("keydown", onKey);
   }, [currentTiles, router]);
 
+  const cockpitIcon =
+    activeCockpit === "EXECUTIVE"
+      ? Crown
+      : activeCockpit === "SALES"
+        ? ShoppingCart
+        : activeCockpit === "SHOPFLOOR"
+          ? HardHat
+          : Boxes;
+
   return (
     <div className="flex min-h-[calc(100vh-4.5rem)] flex-col gap-4 font-sans bg-background text-foreground overflow-x-hidden" dir="rtl">
-      {/* ───────────────────────── نوار هویت، خوش‌آمدگویی، فیلتر زمانی و سوئیچر نقش‌ها ───────────────────────── */}
-      <header className="flex flex-col gap-3 rounded-2xl border border-border/80 bg-card p-4 sm:p-5 shadow-xs transition-colors">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3.5">
-            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary font-bold shadow-2xs border border-primary/20">
-              {activeCockpit === "EXECUTIVE" ? (
-                <Crown className="size-6 text-amber-500" />
-              ) : activeCockpit === "SALES" ? (
-                <ShoppingCart className="size-6 text-blue-500" />
-              ) : activeCockpit === "SHOPFLOOR" ? (
-                <HardHat className="size-6 text-emerald-500" />
-              ) : (
-                <Boxes className="size-6 text-purple-500" />
-              )}
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-base font-bold text-foreground">
-                  خوش آمدید، {user?.fullName || "مدیر گرامی"}
-                </h1>
-                <span className="rounded-full bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 text-xs font-bold">
-                  {role ? ROLE_LABELS[role] : "مدیریت"}
-                </span>
-                <span className="text-xs text-muted-foreground hidden sm:inline">
-                  • پیشخوان تخصصی {
-                    activeCockpit === "EXECUTIVE"
-                      ? "مدیریت ارشد کاردو"
-                      : activeCockpit === "SALES"
-                      ? "فروش و بازرگانی"
-                      : activeCockpit === "SHOPFLOOR"
-                      ? "کارگاه و خط تولید"
-                      : "انبار و لجستیک"
-                  }
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                وضعیت کارگاه MDF، جریان فروش و سفارشات فعال • تصمیم‌گیری سریع با کلیدهای میانبر ۱ تا ۹
-              </p>
-            </div>
-          </div>
-
-          {/* کلید شخصی‌سازی پیشخوان و سوئیچر نما */}
+      <PageHeader
+        title={`خوش آمدید، ${user?.fullName || "مدیر گرامی"}`}
+        description="نمای زنده شاخص‌های فروش، خطوط تولید کارگاه، موجودی انبار و گردش مالی سازمان"
+        icon={cockpitIcon}
+        badge={
+          <span className="rounded-full border border-primary/20 bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">
+            {role ? ROLE_LABELS[role] : "مدیریت"}
+          </span>
+        }
+        actions={
           <div className="flex items-center gap-2 flex-wrap">
             {activeCockpit === "EXECUTIVE" && (
               <Button
@@ -497,18 +475,17 @@ export default function AdminHome() {
               </Button>
             )}
 
-            {/* سوئیچر حالت پیشخوان (ویژه مدیران جهت سرکشی به تمام دپارتمان‌ها) */}
             {isManager && (
-              <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-xl border border-border/70 overflow-x-auto">
+              <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-[10px] border border-border/70 overflow-x-auto">
                 <button
                   type="button"
                   aria-pressed={activeCockpit === "EXECUTIVE"}
                   onClick={() => setActiveCockpit("EXECUTIVE")}
                   className={cn(
-                    "px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
+                    "px-2.5 py-1 rounded-[8px] text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
                     activeCockpit === "EXECUTIVE"
                       ? "bg-card text-foreground shadow-2xs border border-border"
-                      : "text-muted-foreground hover:text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <Crown className="size-3.5 text-amber-500" />
@@ -519,10 +496,10 @@ export default function AdminHome() {
                   aria-pressed={activeCockpit === "SALES"}
                   onClick={() => setActiveCockpit("SALES")}
                   className={cn(
-                    "px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
+                    "px-2.5 py-1 rounded-[8px] text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
                     activeCockpit === "SALES"
                       ? "bg-card text-foreground shadow-2xs border border-border"
-                      : "text-muted-foreground hover:text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <ShoppingCart className="size-3.5 text-blue-500" />
@@ -533,10 +510,10 @@ export default function AdminHome() {
                   aria-pressed={activeCockpit === "SHOPFLOOR"}
                   onClick={() => setActiveCockpit("SHOPFLOOR")}
                   className={cn(
-                    "px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
+                    "px-2.5 py-1 rounded-[8px] text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
                     activeCockpit === "SHOPFLOOR"
                       ? "bg-card text-foreground shadow-2xs border border-border"
-                      : "text-muted-foreground hover:text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <HardHat className="size-3.5 text-emerald-500" />
@@ -547,10 +524,10 @@ export default function AdminHome() {
                   aria-pressed={activeCockpit === "WAREHOUSE"}
                   onClick={() => setActiveCockpit("WAREHOUSE")}
                   className={cn(
-                    "px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
+                    "px-2.5 py-1 rounded-[8px] text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
                     activeCockpit === "WAREHOUSE"
                       ? "bg-card text-foreground shadow-2xs border border-border"
-                      : "text-muted-foreground hover:text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <Boxes className="size-3.5 text-purple-500" />
@@ -559,58 +536,57 @@ export default function AdminHome() {
               </div>
             )}
           </div>
-        </div>
+        }
+        subnav={
+          activeCockpit === "EXECUTIVE" ? (
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Calendar className="size-4 text-primary" />
+                <span className="text-xs font-bold text-foreground">بازه آماری:</span>
+              </div>
 
-        {/* فیلتر بازه زمانی برای فروش و سود در پیشخوان مدیریت */}
-        {activeCockpit === "EXECUTIVE" && (
-          <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-border/60 flex-wrap">
-            <div className="flex items-center gap-2">
-              <Calendar className="size-4 text-primary" />
-              <span className="text-xs font-bold text-foreground">بازه آماری عملکرد مالی:</span>
-              <span className="text-xs text-muted-foreground">فروش، درآمد و سود بر اساس این بازه محاسبه می‌شوند</span>
+              <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-lg border border-border/70">
+                <button
+                  type="button"
+                  onClick={() => setTimeRange("today")}
+                  className={cn(
+                    "px-3 py-1 text-xs rounded-md font-bold transition-all cursor-pointer",
+                    timeRange === "today"
+                      ? "bg-card text-primary shadow-2xs border border-border font-black"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  امروز
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimeRange("week")}
+                  className={cn(
+                    "px-3 py-1 text-xs rounded-md font-bold transition-all cursor-pointer",
+                    timeRange === "week"
+                      ? "bg-card text-primary shadow-2xs border border-border font-black"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  این هفته (۷ روز)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimeRange("month")}
+                  className={cn(
+                    "px-3 py-1 text-xs rounded-md font-bold transition-all cursor-pointer",
+                    timeRange === "month"
+                      ? "bg-card text-primary shadow-2xs border border-border font-black"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  این ماه (۳۰ روز)
+                </button>
+              </div>
             </div>
-
-            <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-lg border border-border/70">
-              <button
-                type="button"
-                onClick={() => setTimeRange("today")}
-                className={cn(
-                  "px-3 py-1 text-xs rounded-md font-bold transition-all cursor-pointer",
-                  timeRange === "today"
-                    ? "bg-card text-primary shadow-2xs border border-border font-black"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                امروز
-              </button>
-              <button
-                type="button"
-                onClick={() => setTimeRange("week")}
-                className={cn(
-                  "px-3 py-1 text-xs rounded-md font-bold transition-all cursor-pointer",
-                  timeRange === "week"
-                    ? "bg-card text-primary shadow-2xs border border-border font-black"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                این هفته (۷ روز)
-              </button>
-              <button
-                type="button"
-                onClick={() => setTimeRange("month")}
-                className={cn(
-                  "px-3 py-1 text-xs rounded-md font-bold transition-all cursor-pointer",
-                  timeRange === "month"
-                    ? "bg-card text-primary shadow-2xs border border-border font-black"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                این ماه (۳۰ روز)
-              </button>
-            </div>
-          </div>
-        )}
-      </header>
+          ) : undefined
+        }
+      />
 
       {isManager && <LiveOpsCard />}
 
@@ -1446,10 +1422,7 @@ export default function AdminHome() {
                         <div className="flex items-center gap-2">
                           <Crown className="size-4 text-primary" />
                           <span className="text-xs font-bold text-foreground">
-                            کلیدهای دسترسی سریع کیبورد (۱ تا ۹)
-                          </span>
-                          <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                            فشردن هر کلید عددی روی صفحه کلید، ماژول مربوطه را مستقیماً باز می‌کند
+                            دسترسی سریع ماژول‌ها (۱ تا ۹)
                           </span>
                         </div>
 
@@ -1743,11 +1716,8 @@ export default function AdminHome() {
       {activeCockpit !== "EXECUTIVE" && (
         <div className="space-y-2 mt-2">
           <div className="flex items-center justify-between px-1">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-              <span>کلیدهای دسترسی سریع کیبورد (۱ تا ۹)</span>
-              <span className="text-[10px] bg-muted px-2 py-0.5 rounded font-normal text-muted-foreground">
-                فشردن کلید عدد روی کیبورد صفحه را باز می‌کند
-              </span>
+            <h2 className="text-xs font-bold text-muted-foreground">
+              دسترسی سریع ماژول‌ها (۱ تا ۹)
             </h2>
           </div>
 
@@ -1793,7 +1763,7 @@ export default function AdminHome() {
 
       {/* ───────────────────────── دیالوگ شخصی‌سازی پیشخوان مدیریت ارشد ───────────────────────── */}
       <Dialog open={customizerOpen} onOpenChange={setCustomizerOpen}>
-        <DialogContent className="sm:max-w-md max-h-[85vh] overflow-y-auto" dir="rtl">
+        <DialogContent className="sm:max-w-xl" dir="rtl">
           <DialogHeader className="text-right">
             <div className="flex items-center justify-between">
               <DialogTitle className="text-sm font-bold flex items-center gap-2">

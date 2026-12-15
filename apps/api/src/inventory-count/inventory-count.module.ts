@@ -4,9 +4,10 @@ import { InventoryCountService } from './inventory-count.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { InventoryOperationModule } from '../inventory-operation/inventory-operation.module';
 import { InventoryModule } from '../inventory/inventory.module';
+import { WarehousesModule } from '../warehouses/warehouses.module';
 
 @Module({
-  imports: [PrismaModule, InventoryOperationModule, InventoryModule],
+  imports: [PrismaModule, InventoryOperationModule, InventoryModule, WarehousesModule],
   controllers: [InventoryCountController],
   providers: [InventoryCountService],
 })

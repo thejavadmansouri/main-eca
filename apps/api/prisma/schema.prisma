@@ -34,8 +34,10 @@ model User {
   /// هر ورود مقدار تازه‌ای می‌گذارد؛ توکن‌های قبلی از همان لحظه بی‌اعتبار می‌شوند.
   /// null یعنی هیچ نشست فعالی نیست (خروج یا هرگز وارد نشده).
   activeSessionId              String?
+  avatarAssetId                String?
   createdAt                    DateTime                   @default(now())
   updatedAt                    DateTime                   @updatedAt
+  avatarAsset                  Asset?                     @relation("UserAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
   auditLogs                    AuditLog[]
   inventoryCounts              InventoryCount[]
   inventoryLogs                InventoryLog[]
@@ -91,6 +93,54 @@ model User {
   appointmentParticipants      AppointmentParticipant[]
   appointmentHistories         AppointmentHistory[]       @relation("AppointmentHistoryActor")
   appointmentGoogleConnections GoogleCalendarConnection[] @relation("GoogleConnectionUser")
+  chatReadStates               ChatReadState[]            @relation("ChatReadStates")
+  chatAttachments              ChatAttachment[]           @relation("ChatAttachments")
+  chatGroupsCreated            ChatGroup[]                @relation("ChatGroupsCreated")
+  chatGroupMembers             ChatGroupMember[]
+  chatReactions                ChatMessageReaction[]      @relation("ChatMessageReactions")
+  chatPins                     ChatMessagePin[]           @relation("ChatMessagePins")
+  chatBookmarks                ChatMessageBookmark[]      @relation("ChatMessageBookmarks")
+  notificationPreference       UserNotificationPreference?
+  woodOrderDraftsCreated       WoodOrderDraft[]           @relation("UserWoodOrderDraftsCreated")
+  woodOrderDraftsUpdated       WoodOrderDraft[]           @relation("UserWoodOrderDraftsUpdated")
+  woodOrderDraftsEditing       WoodOrderDraft[]           @relation("UserWoodOrderDraftsEditing")
+  studioTemplates              StudioTemplate[]           @relation("UserStudioTemplates")
+  managedDepartments           Department[]               @relation("DepartmentManager")
+  supervisedEmployees          Employee[]                 @relation("EmployeeSupervisor")
+  uploadedAssets               Asset[]                    @relation("UploadedAssets")
+  bulletinsCreated             NotificationBulletin[]     @relation("BulletinsCreated")
+  bulletinsUpdated             NotificationBulletin[]     @relation("BulletinsUpdated")
+  bulletinsRetracted           NotificationBulletin[]     @relation("BulletinsRetracted")
+  bulletinsRestored            NotificationBulletin[]     @relation("BulletinsRestored")
+  bulletinRevisions            NotificationBulletinRevision[] @relation("BulletinRevisionActors")
+  bulletinRecipients           NotificationBulletinRecipient[] @relation("BulletinRecipients")
+  bulletinCommentsAuthored     NotificationBulletinComment[] @relation("BulletinCommentsAuthored")
+  bulletinCommentsDeleted      NotificationBulletinComment[] @relation("BulletinCommentsDeleted")
+  systemAlertStatesActed       SystemAlertState[]         @relation("SystemAlertStateActors")
+  workflowTemplatesCreated     WorkflowTemplate[]         @relation("WorkflowTemplatesCreated")
+  workflowStepApprovals        WorkflowStepTemplate[]     @relation("WorkflowStepApproverUser")
+  adminRequestsSubmitted       AdminRequest[]             @relation("AdminRequestRequester")
+  adminRequestStepsAssigned    AdminRequestStep[]         @relation("AdminStepApproverUser")
+  adminRequestStepsDelegated   AdminRequestStep[]         @relation("AdminStepDelegatedUser")
+  adminRequestStepsDecided     AdminRequestStep[]         @relation("AdminStepDecidedBy")
+  adminRequestHistories        AdminRequestHistory[]      @relation("AdminHistoryActor")
+  correspondencesCreated       Correspondence[]           @relation("CorrespondenceCreator")
+  correspondencesSent          Correspondence[]           @relation("CorrespondenceSenderUser")
+  correspondencesArchived      Correspondence[]           @relation("CorrespondenceArchiver")
+  correspondenceReferralsFrom  CorrespondenceReferral[]   @relation("CorrespondenceReferralFrom")
+  correspondenceReferralsTo    CorrespondenceReferral[]   @relation("CorrespondenceReferralTo")
+  advancesPaid                 SalaryAdvance[]            @relation("AdvancePayer")
+  attendancesRecorded          EmployeeAttendance[]       @relation("AttendanceRecorder")
+  employeeRecordsAuthored      EmployeeProfileRecord[]    @relation("EmployeeRecordRecorder")
+  defectsReported              DefectDossier[]            @relation("DefectReporter")
+  defectsExecuted              DefectDossier[]            @relation("DefectExecutor")
+  defectsReviewed              DefectDossier[]            @relation("DefectReviewer")
+  defectsResponsible           DefectDossier[]            @relation("DefectResponsible")
+  defectEventsActed            DefectDossierEvent[]       @relation("DefectEventActor")
+  shiftHandoversOutgoing       StationShiftHandover[]     @relation("ShiftHandoverOutgoing")
+  shiftHandoversIncoming       StationShiftHandover[]     @relation("ShiftHandoverIncoming")
+  shiftHandoversAcknowledged   StationShiftHandover[]     @relation("ShiftHandoverAck")
+  stationMemoryNotesAuthored   StationMemoryNote[]        @relation("StationMemoryAuthor")
 }
 
 model Warehouse {
@@ -371,6 +421,11 @@ model Product {
   description         String?
   unit                String                    @default("عدد")
   weight              Float?
+  dimensions          String?
+  material            String?
+  color               String?
+  thicknessMm         Float?
+  attributes          Json?
   minStock            Int                       @default(0)
   categoryId          String?
   brandId             String?
@@ -536,10 +591,16 @@ model Asset {
   machineId            String?
   machine              Machine?              @relation(fields: [machineId], references: [id], onDelete: SetNull)
   machineServiceRun    MachineServiceRun?
+  userAvatars          User[]                @relation("UserAvatar")
+  employeeAvatars      Employee[]            @relation("EmployeeAvatar")
+  /// کاربر آپلودکننده برای کنترل دسترسی افقی روی مدارک پزشکی و تصاویر کارگاه
+  uploadedByUserId     String?
+  uploadedBy           User?                 @relation("UploadedAssets", fields: [uploadedByUserId], references: [id], onDelete: SetNull)
 
   @@index([pendingOperationId])
   @@index([workshopToolId])
   @@index([machineId])
+  @@index([uploadedByUserId])
 }
 
 model Inventory {
@@ -815,6 +876,8 @@ enum FixedAccount {
   INVENTORY // موجودی انبار (به بهای خرید)
   COGS // بهای تمام‌شده
   FINANCE_CHARGE // درآمدِ تفاوتِ فروشِ مدت‌دار
+  STAFF_ADVANCE // مساعده و تنخواه پرسنل
+  OPERATING_EXPENSE // هزینه‌های عملیاتی و پرسنلی
 }
 
 /// نوعِ سندِ مبدأ — لینک «چی به چی» از هر سند به فاکتور/رسید/مرجوعیِ سازنده‌اش.
@@ -837,6 +900,8 @@ enum VoucherSourceType {
   TREASURY_OPENING // ماندهٔ افتتاحیهٔ حساب خزانه
   PROJECT_PAYMENT // دریافت وجه قرارداد پروژه
   PROJECT_CONTRACT // ثبت/ویرایش قرارداد پروژه (درآمد و بدهی)
+  MANUAL // سند حسابداری دستی
+  EMPLOYEE_RECEIPT // دریافت / پرداخت وجه پرسنلی
 }
 
 model Voucher {
@@ -1129,6 +1194,8 @@ model ProductCreationRequest {
   warehouseId      String?
   locationId       String?
   sessionId        String?
+  /// کلید یکتای آفلاین برای جلوگیری از ثبت تکراری هنگام قطع‌ووصل شبکه در اپ اندروید
+  clientRequestId  String?   @unique
   workerId         String?
   reviewedById     String?
   reviewedAt       DateTime?
@@ -1334,20 +1401,38 @@ enum SmsStatus {
 /// مدیر از UI پر می‌کند تا نیازی به ویرایش .env نباشد.
 /// SmsSender اول اینجا را نگاه می‌کند و اگر خالی بود به env var برمی‌گردد.
 model SmsConfig {
-  id          String   @id @default(uuid())
+  id                String   @id @default(uuid())
   /// کاوه‌نگار، ملی‌پیامک، فراز و… — فعلاً فقط kavenegar پیاده شده.
-  provider    String   @default("kavenegar")
-  apiKey      String   @default("")
+  provider          String   @default("kavenegar")
+  apiKey            String   @default("")
+  apiUrl            String?
+  username          String?
+  passwordEncrypted String?
+  patternCode       String?
+  extraConfig       Json?
   /// شماره اختصاصی ارسال‌کننده (مثلاً خطّ ۱۰۰۰… یا ۳۰۰۰…).
-  sender      String   @default("")
+  sender            String   @default("")
   /// نام قالب ثبت‌شده در پنل پیامک برای OTP (کد ورود).
-  otpTemplate String   @default("")
+  otpTemplate       String   @default("")
   /// سقف روزانه. صفر = بدون سقف.
-  dailyCap    Int      @default(200)
+  dailyCap          Int      @default(200)
   /// اگر false، همه‌ی پیامک‌ها فقط لاگ می‌شوند (حالت console).
-  isActive    Boolean  @default(false)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  isActive          Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model UserNotificationPreference {
+  id                 String   @id @default(uuid())
+  userId             String   @unique
+  inAppEnabled       Boolean  @default(true)
+  soundEnabled       Boolean  @default(true)
+  browserPushEnabled Boolean  @default(false)
+  smsAlertsEnabled   Boolean  @default(false)
+  mutedTypes         String[] @default([])
+  updatedAt          DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 /// «کار برداشت» — فروشنده پشت پیشخوان لوکیشن دقیق کالا را برای کارگر انبار
@@ -1745,6 +1830,7 @@ model Cheque {
   receiptPaymentId String?      @unique
   number           String // شماره چک
   sayadId          String? // شناسه ۱۶ رقمی صیادی
+  sayadStatus      String       @default("UNREGISTERED")
   chequeType       String       @default("RECEIVABLE") // RECEIVABLE (دریافتی), PAYABLE (پرداختی)
   amount           Float? // مبلغ ریالی چک
   bankName         String?
@@ -1796,7 +1882,11 @@ model Cheque {
 model Receipt {
   id             String        @id @default(uuid())
   number         Int           @unique @default(autoincrement())
-  customerId     String
+  customerId     String?
+  employeeId     String?
+  receiptKind    String        @default("CUSTOMER")
+  direction      String        @default("IN")
+  reason         String?
   userId         String? // دریافت‌کننده
   amount         Float // ریال — جمعِ سطرهای پرداخت
   /// روشِ نخستینِ سطر پرداخت — برای سازگاریِ گزارش‌های قدیمی. تفکیک کامل در
@@ -1808,13 +1898,15 @@ model Receipt {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  customer    Customer            @relation(fields: [customerId], references: [id])
+  customer    Customer?           @relation(fields: [customerId], references: [id])
+  employee    Employee?           @relation("EmployeeReceipts", fields: [employeeId], references: [id], onDelete: SetNull)
   user        User?               @relation("ReceiptTaker", fields: [userId], references: [id])
   payments    ReceiptPayment[]
   allocations ReceiptAllocation[]
   ledger      CustomerLedger[]
 
   @@index([customerId, createdAt])
+  @@index([employeeId, createdAt])
 }
 
 /// یک سطر پرداختِ یک رسید — مثل Payment روی فاکتور.
@@ -3114,6 +3206,16 @@ enum ProductionOrderStatus {
   CANCELLED
 }
 
+enum IntakeStage {
+  AWAITING_MEASUREMENT
+  ESTIMATE
+  READY_TO_QUOTE
+  QUOTED
+  CONFIRMED
+  RELEASED
+  LOST
+}
+
 enum WorkstationStatus {
   IDLE
   ACTIVE
@@ -3173,11 +3275,12 @@ model Workstation {
   assignedUserName      String?
   color                 String?           @default("#3b82f6") // رنگ نمایشی در ماتریس
   icon                  String?           @default("Scissors") // نام آیکون Lucide
-  sortOrder             Int               @default(0)
-  isActive              Boolean           @default(true)
-  requiresInspection    Boolean           @default(true) // آیا نیاز به تایید تحویل و بررسی کیفی دارد؟
-  createdAt             DateTime          @default(now())
-  updatedAt             DateTime          @updatedAt
+  sortOrder                   Int               @default(0)
+  isActive                    Boolean           @default(true)
+  requiresInspection          Boolean           @default(true) // آیا نیاز به تایید تحویل و بررسی کیفی دارد؟
+  isDedicatedMachineStation   Boolean           @default(false)
+  createdAt                   DateTime          @default(now())
+  updatedAt                   DateTime          @updatedAt
 
   bomOperations    BomOperation[]
   orderOperations  ProductionOrderOperation[]
@@ -3185,6 +3288,7 @@ model Workstation {
   assignedUser     User?                      @relation("WorkstationAssignedUser", fields: [assignedUserId], references: [id], onDelete: SetNull)
   handoverLogsFrom StationHandoverLog[]       @relation("HandoverFromStation")
   handoverLogsTo   StationHandoverLog[]       @relation("HandoverToStation")
+  machines         Machine[]                  @relation("WorkstationMachines")
 
   @@index([status])
   @@index([isActive])
@@ -3213,12 +3317,18 @@ model ProductionOrder {
   id                String                 @id @default(uuid())
   orderNumber       Int                    @default(autoincrement())
   code              String                 @unique
+  lastPieceNumber   Int                    @default(0)
   bomId             String
   productId         String
   targetQuantity    Float // تعداد درخواستی
   completedQuantity Float                  @default(0)
   scrapQuantity     Float                  @default(0)
   status            ProductionOrderStatus  @default(DRAFT)
+  intakeStage       IntakeStage?
+  isProforma        Boolean                @default(false)
+  quoteValidUntil   DateTime?
+  clientRequestId   String?                @unique
+  lostReason        String?
   priority          Int                    @default(1) // 1=عادی، 2=فوری، 3=اضطراری
   startDate         DateTime?
   dueDate           DateTime?
@@ -3237,6 +3347,7 @@ model ProductionOrder {
   // مشخصات خدمات، مقصد تحویل و متریال اولیه (مراحل ORD-02 و ORD-03)
   deliveryDestination String?  @default("NOT_SPECIFIED") // WORKSHOP (تحویل کارگاه), PROJECT_ADDRESS (آدرس پروژه), NOT_SPECIFIED (هنوز مشخص نیست)
   deliveryAddress     String? // نشانی دقیق محل تحویل (فقط در صورت انتخاب PROJECT_ADDRESS)
+  hardwareScope       String   @default("WORKSHOP") // NONE | WORKSHOP | ON_SITE
   requiredServices    String[] @default([]) // CUTTING, EDGE_BANDING, CNC, ASSEMBLY, FINISHING, INSTALLATION
   initialMaterials    Json? // نیاز اولیه MDF و ورق قبل از ابعاد قطعی
 
@@ -3257,6 +3368,10 @@ model ProductionOrder {
 
   // توالی سفارشی ایستگاه‌ها، زمان‌بندی و پایش تأخیر کارگاه
   customRoute             String[]  @default([]) // توالی کدهای ایستگاه‌های سفارشی
+  engineSnapshot          Json?
+  engineSchemaVersion     Int?
+  currentRevisionNumber   Int       @default(0)
+  activeRevisionId        String?
   estimatedMinutes        Float     @default(0) // زمان برآوردی تولید (دقیقه)
   actualMinutes           Float     @default(0) // زمان واقعی صرف‌شده (دقیقه)
   currentStationStartedAt DateTime? // زمان ورود به ایستگاه جاری
@@ -3266,12 +3381,14 @@ model ProductionOrder {
   pauseReason             String?
   delayMinutes            Float     @default(0)
 
-  // هزینه‌ها و بهای تمام‌شده تولید (COGM)
-  totalMaterialCost Float @default(0)
-  totalLaborCost    Float @default(0)
-  totalOverheadCost Float @default(0)
-  totalCost         Float @default(0)
-  unitCost          Float @default(0)
+  // هزینه‌ها و بهای تمام‌شده تولید (COGM) و مبلغ فروش سفارش
+  totalMaterialCost Float  @default(0)
+  totalLaborCost    Float  @default(0)
+  totalOverheadCost Float  @default(0)
+  totalCost         Float  @default(0)
+  unitCost          Float  @default(0)
+  salePrice         Float?
+  depositRequired   Float?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3289,6 +3406,7 @@ model ProductionOrder {
   materials          ProductionMaterialIssue[]
   qualityChecks      QualityCheck[]
   cuttingListItems   CuttingListItem[]
+  assemblyBindings   AssemblyPieceBinding[]
   scanLogs           ProductionScanLog[]
   stageUpdates       ProductionStageUpdate[]
   installationOrders InstallationOrder[]
@@ -3302,8 +3420,13 @@ model ProductionOrder {
   workSessions         OperatorWorkSession[]
   stationCollaborators StationCollaborator[]      @relation("OrderStationCollaborators")
   veneerConsumptions   VeneerConsumptionLog[]     @relation("OrderVeneerConsumptions")
+  chatGroup            ChatGroup?                 @relation("OrderChatGroup")
+  revisions            ProductionOrderRevision[]
+  defectDossiers       DefectDossier[]
+  stationMemoryNotes   StationMemoryNote[]
 
   @@index([status])
+  @@index([intakeStage])
   @@index([productId])
   @@index([bomId])
   @@index([companyId])
@@ -3392,14 +3515,19 @@ model Department {
   id          String     @id @default(uuid())
   name        String     @unique
   code        String     @unique
-  description String?
-  managerName String?
-  isActive    Boolean    @default(true)
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
-  employees   Employee[]
+  description   String?
+  managerName   String?
+  managerUserId String?
+  isActive      Boolean    @default(true)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  managerUser     User?            @relation("DepartmentManager", fields: [managerUserId], references: [id], onDelete: SetNull)
+  employees       Employee[]
+  adminRequests   AdminRequest[]
+  correspondences Correspondence[]
 
   @@index([code])
+  @@index([managerUserId])
 }
 
 model Employee {
@@ -3428,6 +3556,11 @@ model Employee {
   jobTitle         String
   departmentId     String?
   userId           String?   @unique
+  /// سرپرست مستقیم کارمند (حساب کاربری)
+  supervisorUserId String?
+  /// هش Argon2 پین کوتاه اپراتور برای انتخاب سریع روی تبلت مشترک کارگاه (DEC-02)
+  kioskPinHash     String?
+  avatarAssetId    String?
   notes            String? // توضیحات و ملاحظات پرونده کارگزینی
   workshopTools    WorkshopTool[] // ابزارهای تحویل‌گرفتهٔ فعلی
   machineServicePlans MachineServicePlan[] // برنامه‌های نگهداری که مسئولش هستند
@@ -3437,6 +3570,8 @@ model Employee {
 
   department              Department?              @relation(fields: [departmentId], references: [id])
   user                    User?                    @relation(fields: [userId], references: [id])
+  supervisorUser          User?                    @relation("EmployeeSupervisor", fields: [supervisorUserId], references: [id], onDelete: SetNull)
+  avatarAsset             Asset?                   @relation("EmployeeAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
   contracts               EmployeeContract[]
   payrollSlips            PayrollSlip[]
   leaves                  EmployeeLeave[]
@@ -3445,10 +3580,15 @@ model Employee {
   onboardingRequests      HrOnboardingRequest[]
   appointmentResource     AppointmentResource?
   appointmentParticipants AppointmentParticipant[]
+  receipts                Receipt[]                @relation("EmployeeReceipts")
+  adminRequestsSubject    AdminRequest[]           @relation("AdminRequestSubjectEmployee")
+  attendances             EmployeeAttendance[]
+  profileRecords          EmployeeProfileRecord[]
 
   @@index([personnelCode])
   @@index([nationalId])
   @@index([departmentId])
+  @@index([supervisorUserId])
   @@index([isActive])
 }
 
@@ -3518,6 +3658,8 @@ model EmployeeContract {
   contractType            String    @default("FIXED_TERM") // PERMANENT, FIXED_TERM, PROBATION, CONTRACTOR
   decreeType              String    @default("INITIAL") // INITIAL, ANNUAL_INCREASE, PROMOTION, TITLE_CHANGE, TRANSFER, RENEWAL, TERMINATION
   decreeTitle             String? // عنوان حکم (مثلاً: حکم کارگزینی برقراری حقوق سالانه ۱۴۰۴)
+  customDecreeLabel       String?
+  customContractLabel     String?
   startDate               DateTime
   endDate                 DateTime?
   issueDate               DateTime  @default(now()) // تاریخ صدور حکم
@@ -3536,10 +3678,25 @@ model EmployeeContract {
   createdAt               DateTime  @default(now())
   updatedAt               DateTime  @updatedAt
 
-  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employee     Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  payrollSlips PayrollSlip[]
 
   @@index([employeeId])
   @@index([isActive])
+}
+
+model HrRulingType {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  label     String
+  category  String   @default("DECREE") // DECREE | CONTRACT
+  isSystem  Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([category, isActive])
 }
 
 model PayrollPeriod {
@@ -3563,31 +3720,77 @@ model PayrollPeriod {
   @@index([year, month])
 }
 
-/// نرخ‌های قانونی حقوق و دستمزد برای هر سال شمسی.
-/// ADMIN از صفحهٔ حقوق ویرایش می‌کند؛ اگر برای سالی رکورد نباشد، پیش‌فرض‌های
-/// `payroll-rates.constants.ts` استفاده می‌شوند.
+/// نرخ‌ها، ضرایب و قوانین حقوق، دستمزد، بیمه، مالیات، مرخصی و احکام برای هر سال شمسی.
+/// مدیر کل / ادمین از صفحهٔ تنظیمات یا حقوق ویرایش می‌کند؛ اگر برای سالی رکورد نباشد،
+/// پیش‌فرض‌های `payroll-rates.ts` استفاده می‌شوند.
 model PayrollSetting {
-  id                  String   @id @default(uuid())
-  year                Int      @unique
+  id                                String   @id @default(uuid())
+  year                              Int      @unique
   /// حداقل دستمزد روزانهٔ مصوب شورای عالی کار (ریال)
-  minimumDailyWage    Float
+  minimumDailyWage                  Float
+  /// کمک‌هزینه مسکن ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  housingAllowanceDefault           Float    @default(12000000)
+  /// بن خواربار و اقلام مصرفی ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  groceryAllowanceDefault           Float    @default(18000000)
+  /// حق اولاد ماهانه به ازای هر فرزند مشمول (پیش‌فرض صدور حکم، ریال)
+  childAllowancePerChildDefault     Float    @default(11550000)
+  /// حق عائله‌مندی / تأهل ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  maritalAllowanceDefault           Float    @default(6500000)
+  /// پایه سنوات ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  seniorityAllowanceDefault         Float    @default(3000000)
+  /// نرخ بیمه تأمین اجتماعی سهم کارمند / کارگر (بین ۰ و ۱، مثلاً 0.07 برای ۷٪)
+  workerInsuranceRate               Float    @default(0.07)
+  /// نرخ بیمه تأمین اجتماعی سهم کارفرما شامل عادی و بیکاری (بین ۰ و ۱، مثلاً 0.23 برای ۲۳٪)
+  employerInsuranceRate             Float    @default(0.23)
+  /// ضریب سقف دستمزد مشمول بیمه نسبت به حداقل دستمزد (مثلاً ۷ برابر؛ ۰ = بدون سقف)
+  insuranceCeilingMultiplier        Float    @default(7)
+  /// آیا حق اولاد از بیمه تأمین اجتماعی معاف است؟ (ماده ۸۶)
+  childAllowanceExemptFromInsurance Boolean  @default(true)
+  /// تعداد روز مبنای ماه حقوقی (پیش‌فرض ۳۰ روز)
+  standardWorkingDaysPerMonth       Float    @default(30)
+  /// ساعات کار موظفی ماهانه برای محاسبه نرخ ساعتی پایه (پیش‌فرض ۲۲۰ ساعت)
+  monthlyWorkHours                  Float    @default(220)
+  /// ساعات کار موظفی روزانه برای تبدیل مرخصی ساعتی به روز (پیش‌فرض ۸ ساعت)
+  dailyWorkHours                    Float    @default(8)
+  /// ضریب نرخ ساعت اضافه‌کاری نسبت به مزد ساعتی پایه (مثلاً 1.4 معادل ۱۴۰٪)
+  overtimeMultiplier                Float    @default(1.4)
+  /// ضریب نرخ ساعت تعطیل‌کاری / جمعه‌کاری نسبت به مزد ساعتی پایه (مثلاً 1.4 معادل ۱۴۰٪)
+  holidayMultiplier                 Float    @default(1.4)
+  /// ضریب فوق‌العاده شب‌کاری / نوبت‌کاری نسبت به مزد ساعتی پایه (مثلاً 0.35 معادل ۳۵٪)
+  nightShiftMultiplier              Float    @default(0.35)
+  /// سهمیه مرخصی استحقاقی سالانه با حقوق (روز در سال، پیش‌فرض ۳۰ روز)
+  annualLeaveEntitlementDays        Float    @default(30)
   /// سقف معافیت ماهانهٔ مالیات بر درآمد حقوق (ریال)
-  taxExemptionMonthly Float
+  taxExemptionMonthly               Float
   /// پله‌های مالیات تصاعدی: [{ upTo: number | null, rate: number }]
-  taxBrackets         Json
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  taxBrackets                       Json
+  /// کد کارگاه ۱۰ رقمی تأمین اجتماعی جهت صدور دیسکت بیمه
+  taminWorkshopCode                 String?
+  /// نام کارگاه جهت درج در دیسکت بیمه تأمین اجتماعی
+  taminWorkshopName                 String?
+  /// آستانهٔ تعریف مرخصی بلندمدت به روز (قابل تنظیم در تنظیمات سازمان — فاز ۶)
+  longTermLeaveThresholdDays        Int      @default(5)
+  /// سقف ساعات مرخصی ساعتی در یک روز پیش از تبدیل به مرخصی روزانه (فاز ۶)
+  maxHourlyLeaveHoursPerDay         Float    @default(4)
+  /// تعریف قابل تنظیم شیفت‌های سازمان/کارگاه (فاز ۷ و ۹)
+  shiftDefinitions                  Json?
+  createdAt                         DateTime @default(now())
+  updatedAt                         DateTime @updatedAt
 }
 
 model PayrollSlip {
-  id            String @id @default(uuid())
-  periodId      String
-  employeeId    String
-  workingDays   Int    @default(30)
-  overtimeHours Float  @default(0)
-  delayHours    Float  @default(0) // کسر کار
-  leaveDays     Float  @default(0) // مرخصی
-  absenceDays   Int    @default(0) // غیبت
+  id               String  @id @default(uuid())
+  periodId         String
+  employeeId       String
+  contractId       String?
+  workingDays      Int     @default(30)
+  overtimeHours    Float   @default(0)
+  holidayHours     Float   @default(0)
+  nightShiftHours  Float   @default(0)
+  delayHours       Float   @default(0) // کسر کار
+  leaveDays        Float   @default(0) // مرخصی
+  unpaidLeaveDays  Float   @default(0) // مرخصی بدون حقوق
+  absenceDays      Int     @default(0) // غیبت
 
   baseSalaryEarned Float @default(0)
   housingAllowance Float @default(0)
@@ -3595,6 +3798,9 @@ model PayrollSlip {
   childAllowance   Float @default(0)
   maritalAllowance Float @default(0)
   overtimePay      Float @default(0)
+  holidayPay       Float @default(0)
+  nightShiftPay    Float @default(0)
+  missionAllowance Float @default(0)
   bonusAndPerks    Float @default(0)
   totalGrossSalary Float @default(0) // جمع ناخالص
 
@@ -3603,10 +3809,12 @@ model PayrollSlip {
   incomeTax         Float @default(0) // مالیات حقوق
   loanDeductions    Float @default(0) // وام و مساعده
   otherDeductions   Float @default(0) // سایر کسورات
+  delayDeduction    Float @default(0) // کسر کار و تأخیر
   totalDeductions   Float @default(0) // جمع کسورات
 
-  netPayable        Float @default(0) // خالص پرداختی
-  totalEmployerCost Float @default(0) // هزینه کل برای کارفرما (ناخالص + ۲۳٪ بیمه)
+  netPayable        Float   @default(0) // خالص پرداختی
+  totalEmployerCost Float   @default(0) // هزینه کل برای کارفرما (ناخالص + ۲۳٪ بیمه)
+  isManuallyEdited  Boolean @default(false)
 
   status           String    @default("DRAFT") // DRAFT, CONFIRMED, PAID
   paidAt           DateTime?
@@ -3615,13 +3823,15 @@ model PayrollSlip {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
-  period   PayrollPeriod   @relation(fields: [periodId], references: [id], onDelete: Cascade)
-  employee Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  period   PayrollPeriod     @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  employee Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  contract EmployeeContract? @relation(fields: [contractId], references: [id], onDelete: SetNull)
   advances SalaryAdvance[]
 
   @@unique([periodId, employeeId])
   @@index([periodId])
   @@index([employeeId])
+  @@index([contractId])
   @@index([status])
 }
 
@@ -3637,6 +3847,10 @@ model EmployeeLeave {
   endDate        DateTime
   hours          Float     @default(0) // ساعت مرخصی (برای مرخصی ساعتی)
   days           Float     @default(1) // تعداد روز مرخصی (برای ساعتی مثلا ۰.۲۵ روز)
+  startTime      String? // ساعت شروع مرخصی ساعتی (مثلاً 09:00)
+  endTime        String? // ساعت پایان مرخصی ساعتی (مثلاً 12:00)
+  isLongTerm     Boolean   @default(false) // براساس longTermLeaveThresholdDays سازمان
+  adminRequestId String?   @unique // پیوند ۱:۱ با درخواست اداری فاز ۵ (بدون دوگانه‌شماری)
   reason         String? // علت مرخصی / توضیحات
   medicalCertUrl String? // پیوست گواهی پزشکی در مرخصی استعلاجی
   status         String    @default("PENDING") // PENDING, APPROVED, REJECTED
@@ -3670,19 +3884,74 @@ model SalaryAdvance {
   paymentMethod String    @default("TRANSFER") // CASH, TRANSFER
   trackingCode  String? // شماره پیگیری یا فیش بانکی
   status        String    @default("APPROVED") // PENDING, APPROVED, DEDUCTED, REJECTED
-  approvedById  String?
-  approvedAt    DateTime?
-  payrollSlipId String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  approvedById   String?
+  approvedAt     DateTime?
+  paidById       String? // عامل پرداخت واقعی در خزانه/مالی (مجزا از تأیید)
+  managerNotes   String?
+  adminRequestId String?   @unique // پیوند ۱:۱ با درخواست اداری فاز ۵
+  payrollSlipId  String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   employee    Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   approvedBy  User?        @relation("AdvanceApprover", fields: [approvedById], references: [id])
+  paidBy      User?        @relation("AdvancePayer", fields: [paidById], references: [id], onDelete: SetNull)
   payrollSlip PayrollSlip? @relation(fields: [payrollSlipId], references: [id])
 
   @@index([employeeId])
   @@index([periodYear, periodMonth])
   @@index([status])
+}
+
+/// ثبت رسمی حضور و غیاب روزانه (مجزا از زمان فعالیت ایستگاه‌های کارگاه — فاز ۶).
+model EmployeeAttendance {
+  id              String    @id @default(uuid())
+  employeeId      String
+  workDate        DateTime
+  /// PRESENT | LATE | EARLY_LEAVE | LEAVE | UNPAID_LEAVE | UNAUTHORIZED_ABSENCE | HOLIDAY | OFF
+  status          String    @default("PRESENT")
+  checkInAt       DateTime?
+  checkOutAt      DateTime?
+  workedMinutes   Int       @default(0)
+  delayMinutes    Int       @default(0)
+  overtimeMinutes Int       @default(0)
+  /// MANUAL | DEVICE | LEAVE_SYNC
+  source          String    @default("MANUAL")
+  notes           String?
+  recordedById    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  recordedBy User?    @relation("AttendanceRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@unique([employeeId, workDate])
+  @@index([workDate])
+  @@index([status])
+}
+
+/// سوابق مثبت، مهارت‌ها، دوره‌های آموزشی و یادداشت‌های ساختاریافتهٔ پروندهٔ کارمند (فاز ۶).
+model EmployeeProfileRecord {
+  id             String    @id @default(uuid())
+  employeeId     String
+  /// POSITIVE | SKILL | TRAINING | NOTE
+  kind           String
+  title          String
+  description    String?
+  stationCode    String?
+  level          String? // BEGINNER | INTERMEDIATE | EXPERT یا سطح دوره
+  eventDate      DateTime?
+  expiresAt      DateTime?
+  isConfidential Boolean   @default(false)
+  recordedById   String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  recordedBy User?    @relation("EmployeeRecordRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, kind])
+  @@index([eventDate])
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -3826,12 +4095,24 @@ model CuttingListItem {
   edgeW2 String? // نوار عرض ۲
 
   barcode     String  @unique // بارکد یکتای قطعه جهت اسکن در خط تولید (CUT-00123)
+  pieceStartSeq Int?
+  pieceEndSeq   Int?
+  pieceBarcodes String[] @default([])
   status      String  @default("PENDING") // PENDING, CUT, EDGED, CNC_DONE, ASSEMBLED
   isCut       Boolean @default(false)
   isEdged     Boolean @default(false)
   isCncDone   Boolean @default(false)
   isAssembled Boolean @default(false)
   notes       String?
+
+  // 1B.3 Physical-piece SUB_ASSEMBLY & remake lineage
+  partKind             String  @default("COMPONENT") // COMPONENT | SUB_ASSEMBLY
+  materialRole         String? // VISIBLE_FACADE | HIDDEN_SUBSTRUCTURE | LAMINATION_CORE
+  sheetNestable        Boolean @default(true)
+  materialCostExempt   Boolean @default(false)
+  replacesPieceBarcode String?
+  partIdKey            String?
+  studioRowId          String?
 
   // ایستگاه فعلی، گردش کار سفارشی و لاگ چاپ بارکد
   currentStationCode String?  @default("SAW")
@@ -3847,15 +4128,82 @@ model CuttingListItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  productionOrder  ProductionOrder       @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
-  barcodePrintLogs PartBarcodePrintLog[]
-  handoverLogs     StationHandoverLog[]
-  workSessions     OperatorWorkSession[]
+  productionOrder        ProductionOrder        @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  barcodePrintLogs       PartBarcodePrintLog[]
+  handoverLogs           StationHandoverLog[]
+  workSessions           OperatorWorkSession[]
+  parentAssemblyBindings AssemblyPieceBinding[] @relation("ParentAssemblyItem")
+  childAssemblyBindings  AssemblyPieceBinding[] @relation("ChildAssemblyItem")
+  defectDossiers         DefectDossier[]
 
   @@index([productionOrderId])
   @@index([barcode])
+  @@index([pieceBarcodes], type: Gin)
   @@index([status])
   @@index([currentStationCode])
+  @@index([partKind])
+  @@index([productionOrderId, studioRowId])
+  @@index([productionOrderId, partIdKey])
+}
+
+model ProductionOrderRevision {
+  id                        String                    @id @default(uuid())
+  productionOrderId         String
+  revisionNumber            Int
+  idempotencyKey            String?
+  payloadHash               String
+  engineSnapshot            Json
+  engineSchemaVersion       Int                       @default(2)
+  engineVersion             String
+  workshopStandardsSnapshot Json
+  responsePayload           Json?
+  dfmStatus                 String                    @default("OK")
+  warningAcknowledged       Boolean                   @default(false)
+  warningAcknowledgedBy     String?
+  warningAcknowledgmentNote String?
+  acknowledgedWarningCodes  String[]                  @default([])
+  changedBy                 String?
+  changedAt                 DateTime                  @default(now())
+  reason                    String
+  previousRevisionId        String?
+
+  productionOrder           ProductionOrder           @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  previousRevision          ProductionOrderRevision?  @relation("RevisionChain", fields: [previousRevisionId], references: [id], onDelete: SetNull)
+  nextRevisions             ProductionOrderRevision[] @relation("RevisionChain")
+
+  @@unique([productionOrderId, revisionNumber])
+  @@unique([productionOrderId, idempotencyKey])
+  @@index([productionOrderId, changedAt])
+  @@index([previousRevisionId])
+}
+
+model AssemblyPieceBinding {
+  id                   String    @id @default(uuid())
+  productionOrderId    String
+  parentItemId         String
+  parentPieceIndex     Int
+  parentPieceBarcode   String
+  childItemId          String?
+  childPieceIndex      Int?
+  childPieceBarcode    String?
+  bindingMode          String    @default("STRICT_SLOT_BINDING") // STRICT_SLOT_BINDING | DYNAMIC_POOL_BINDING
+  slotId               String?
+  status               String    @default("RESERVED") // RESERVED | CONSUMED_IN_ASSEMBLY | REPLACED | DETACHED
+  replacesPieceBarcode String?
+  boundAt              DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  productionOrder ProductionOrder  @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  parentItem      CuttingListItem  @relation("ParentAssemblyItem", fields: [parentItemId], references: [id], onDelete: Cascade)
+  childItem       CuttingListItem? @relation("ChildAssemblyItem", fields: [childItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionOrderId])
+  @@index([parentItemId, parentPieceIndex])
+  @@index([parentPieceBarcode])
+  @@index([childItemId, childPieceIndex])
+  @@index([childPieceBarcode])
+  @@index([status])
 }
 
 model WoodOrderProfile {
@@ -4145,6 +4493,7 @@ model StaffNotification {
   id          String    @id @default(uuid())
   recipientId String // شناسه کاربری گیرنده
   senderId    String? // شناسه فرستنده (در صورت ارسال توسط مدیر)
+  bulletinId  String? // پیوند اختیاری به ابلاغ مرکزی (فاز ۴) بدون دوگانه‌شماری
   title       String // عنوان اعلان (مثلاً: «ماموریت جدید»، «تسک ارجاعی»، «هشدار تسویه»)
   message     String // متن پیام یا توضیحات
   type        String    @default("INFO") // INFO, TASK, WARNING, ANNOUNCEMENT, URGENT
@@ -4153,10 +4502,499 @@ model StaffNotification {
   readAt      DateTime?
   createdAt   DateTime  @default(now())
 
-  recipient User  @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  sender    User? @relation("NotificationSender", fields: [senderId], references: [id], onDelete: SetNull)
+  recipient User                  @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  sender    User?                 @relation("NotificationSender", fields: [senderId], references: [id], onDelete: SetNull)
+  bulletin  NotificationBulletin? @relation(fields: [bulletinId], references: [id], onDelete: SetNull)
 
   @@index([recipientId, isRead])
+  @@index([createdAt])
+  @@index([bulletinId])
+}
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════════
+// مدیریت مرکزی ابلاغ‌ها، نسخه‌بندی، نظرات و سیاست هشدارهای محاسبه‌شده (فاز ۴)
+// ══════════════════════════════════════════════════════════════════════════════════════════════════
+
+/// محتوای مرکزی ابلاغ/اعلان دستی با نسخه‌بندی، مخاطبان هدفمند و چرخهٔ پس‌گرفتن/بازیابی.
+model NotificationBulletin {
+  id                  String    @id @default(uuid())
+  title               String
+  message             String
+  type                String    @default("ANNOUNCEMENT") // INFO | TASK | WARNING | URGENT | ANNOUNCEMENT
+  linkUrl             String?
+  sourceType          String? // ارجاع پایدار به سند مبدأ بدون کپی متن
+  sourceId            String?
+  status              String    @default("PUBLISHED") // PUBLISHED | RETRACTED
+  currentVersion      Int       @default(1)
+  audienceScope       String    @default("ALL") // ALL | TARGETED
+  targetDepartmentIds String[]  @default([])
+  targetRoles         String[]  @default([])
+  targetUserIds       String[]  @default([])
+  requiresAck         Boolean   @default(false)
+  allowComments       Boolean   @default(true)
+  isPinned            Boolean   @default(false)
+  createdById         String
+  updatedById         String?
+  retractedAt         DateTime?
+  retractedById       String?
+  retractReason       String?
+  restoredAt          DateTime?
+  restoredById        String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  createdBy          User                           @relation("BulletinsCreated", fields: [createdById], references: [id], onDelete: Cascade)
+  updatedBy          User?                          @relation("BulletinsUpdated", fields: [updatedById], references: [id], onDelete: SetNull)
+  retractedBy        User?                          @relation("BulletinsRetracted", fields: [retractedById], references: [id], onDelete: SetNull)
+  restoredBy         User?                          @relation("BulletinsRestored", fields: [restoredById], references: [id], onDelete: SetNull)
+  revisions          NotificationBulletinRevision[]
+  recipients         NotificationBulletinRecipient[]
+  comments           NotificationBulletinComment[]
+  staffNotifications StaffNotification[]
+
+  @@index([status, createdAt])
+  @@index([isPinned, updatedAt])
+  @@index([sourceType, sourceId])
+}
+
+/// سابقهٔ تغییرناپذیر نسخه‌های هر ابلاغ (انتشار، ویرایش، تغییر مخاطب، پس‌گرفتن، بازیابی).
+model NotificationBulletinRevision {
+  id               String   @id @default(uuid())
+  bulletinId       String
+  version          Int
+  action           String // PUBLISHED | EDITED | AUDIENCE_CHANGED | RETRACTED | RESTORED
+  title            String
+  message          String
+  type             String
+  linkUrl          String?
+  audienceSnapshot Json?
+  reason           String?
+  actorUserId      String
+  createdAt        DateTime @default(now())
+
+  bulletin NotificationBulletin @relation(fields: [bulletinId], references: [id], onDelete: Cascade)
+  actor    User                 @relation("BulletinRevisionActors", fields: [actorUserId], references: [id], onDelete: Cascade)
+
+  @@unique([bulletinId, version])
+  @@index([bulletinId, createdAt])
+}
+
+/// وضعیت مستقل مطالعه و تأیید هر گیرنده به تفکیک نسخهٔ ابلاغ.
+model NotificationBulletinRecipient {
+  id                  String    @id @default(uuid())
+  bulletinId          String
+  userId              String
+  isActive            Boolean   @default(true)
+  deliveredAt         DateTime  @default(now())
+  readAt              DateTime?
+  readVersion         Int       @default(0)
+  acknowledgedAt      DateTime?
+  acknowledgedVersion Int       @default(0)
+  dismissedAt         DateTime?
+  updatedAt           DateTime  @updatedAt
+
+  bulletin NotificationBulletin @relation(fields: [bulletinId], references: [id], onDelete: Cascade)
+  user     User                 @relation("BulletinRecipients", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([bulletinId, userId])
+  @@index([userId, isActive])
+  @@index([bulletinId, isActive])
+}
+
+/// نظرات و پرسش‌های ثبت‌شده ذیل ابلاغ مرکزی با ممیزی حذف نرم.
+model NotificationBulletinComment {
+  id              String    @id @default(uuid())
+  bulletinId      String
+  authorId        String
+  content         String
+  bulletinVersion Int       @default(1)
+  isDeleted       Boolean   @default(false)
+  deletedAt       DateTime?
+  deletedById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  bulletin  NotificationBulletin @relation(fields: [bulletinId], references: [id], onDelete: Cascade)
+  author    User                 @relation("BulletinCommentsAuthored", fields: [authorId], references: [id], onDelete: Cascade)
+  deletedBy User?                @relation("BulletinCommentsDeleted", fields: [deletedById], references: [id], onDelete: SetNull)
+
+  @@index([bulletinId, createdAt])
+  @@index([authorId])
+}
+
+/// سیاست پایدار هشدارهای محاسبه‌شده (پنهان‌سازی سراسری یا فردی بدون تغییر سند مبدأ).
+model SystemAlertState {
+  id          String    @id @default(uuid())
+  alertKey    String // شناسهٔ پایدار رخداد، مثلاً shortage:<id> یا low-stock:<productId>
+  scope       String    @default("GLOBAL") // GLOBAL | USER
+  userId      String    @default("") // "" برای سراسری، شناسه کاربر برای فردی
+  route       String?
+  title       String?
+  status      String    @default("HIDDEN") // HIDDEN | RESOLVED | ACTIVE
+  fingerprint String?
+  reason      String?
+  actorUserId String?
+  hiddenAt    DateTime?
+  restoredAt  DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  actor User? @relation("SystemAlertStateActors", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@unique([alertKey, scope, userId])
+  @@index([scope, status])
+  @@index([userId, status])
+  @@index([route, scope, status])
+}
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════════
+// فاز ۵: فرم‌های قابل تنظیم، گردش تأیید، دبیرخانه و کارتابل اداری (مستقل از انبار)
+// ══════════════════════════════════════════════════════════════════════════════════════════════════
+
+/// قالب قابل تنظیم فرم و زنجیرهٔ تأیید (بدون وابستگی به انبار ساختگی).
+model WorkflowTemplate {
+  id              String   @id @default(uuid())
+  code            String   @unique
+  name            String
+  description     String?
+  category        String   @default("GENERAL") // GENERAL | HR_LEAVE | HR_ADVANCE | PURCHASE | MAINTENANCE | CORRESPONDENCE
+  confidentiality String   @default("NORMAL") // NORMAL | RESTRICTED | CONFIDENTIAL
+  /// تعریف فیلدهای فرم (آرایهٔ JSON: key, label, type, required, options)
+  fieldSchema     Json?
+  isActive        Boolean  @default(true)
+  createdById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  createdBy User?                  @relation("WorkflowTemplatesCreated", fields: [createdById], references: [id], onDelete: SetNull)
+  steps     WorkflowStepTemplate[]
+  requests  AdminRequest[]
+
+  @@index([category, isActive])
+}
+
+/// مرحلهٔ قابل تنظیم در زنجیرهٔ تأیید یک قالب فرم.
+model WorkflowStepTemplate {
+  id                 String  @id @default(uuid())
+  templateId         String
+  stepOrder          Int
+  title              String
+  /// SUPERVISOR | DEPARTMENT_MANAGER | ROLE | PERMISSION | USER
+  approverKind       String
+  approverRole       String?
+  approverPermission String?
+  approverUserId     String?
+  slaHours           Int?
+  allowDelegate      Boolean @default(true)
+
+  template     WorkflowTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  approverUser User?            @relation("WorkflowStepApproverUser", fields: [approverUserId], references: [id], onDelete: SetNull)
+
+  @@unique([templateId, stepOrder])
+  @@index([templateId])
+}
+
+/// درخواست اداری — صاحب مسیر بررسی و مستقل از WorkTask انبار.
+/// سند تخصصی (مثل مرخصی/مساعده HR) از طریق sourceType/sourceId متصل می‌شود و صاحب مانده/پرداخت می‌ماند.
+model AdminRequest {
+  id                String    @id @default(uuid())
+  requestNumber     String    @unique // REQ-1405-0001
+  templateId        String?
+  category          String    @default("GENERAL")
+  title             String
+  description       String?
+  formData          Json?
+  confidentiality   String    @default("NORMAL") // NORMAL | RESTRICTED | CONFIDENTIAL
+  priority          String    @default("NORMAL") // NORMAL | HIGH | URGENT
+  /// DRAFT | PENDING | IN_REVIEW | APPROVED | REJECTED | RETURNED | CANCELLED
+  status            String    @default("PENDING")
+  currentStepOrder  Int       @default(1)
+  /// قفل خوش‌بینانه جهت تضمین اعمال یک‌بارهٔ هر انتقال وضعیت
+  version           Int       @default(1)
+  requesterUserId   String
+  subjectEmployeeId String?
+  departmentId      String?
+  sourceType        String? // employee_leave | salary_advance | correspondence | production_order
+  sourceId          String?
+  idempotencyKey    String?   @unique
+  submittedAt       DateTime  @default(now())
+  decidedAt         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  template        WorkflowTemplate?     @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  requester       User                  @relation("AdminRequestRequester", fields: [requesterUserId], references: [id], onDelete: Cascade)
+  subjectEmployee Employee?             @relation("AdminRequestSubjectEmployee", fields: [subjectEmployeeId], references: [id], onDelete: SetNull)
+  department      Department?           @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  steps           AdminRequestStep[]
+  history         AdminRequestHistory[]
+  correspondences Correspondence[]
+
+  @@index([status, createdAt])
+  @@index([requesterUserId, status])
+  @@index([sourceType, sourceId])
+  @@index([departmentId])
+}
+
+/// مراحل اجرایی و تأییدکنندگان مشخص هر درخواست اداری.
+model AdminRequestStep {
+  id                 String    @id @default(uuid())
+  requestId          String
+  stepOrder          Int
+  title              String
+  approverKind       String
+  approverUserId     String?
+  approverRole       String?
+  approverPermission String?
+  delegatedToUserId  String?
+  /// WAITING | PENDING | APPROVED | REJECTED | RETURNED | SKIPPED
+  status             String    @default("WAITING")
+  decidedById        String?
+  decidedAt          DateTime?
+  comment            String?
+  dueAt              DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  request         AdminRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  approverUser    User?        @relation("AdminStepApproverUser", fields: [approverUserId], references: [id], onDelete: SetNull)
+  delegatedToUser User?        @relation("AdminStepDelegatedUser", fields: [delegatedToUserId], references: [id], onDelete: SetNull)
+  decidedBy       User?        @relation("AdminStepDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@unique([requestId, stepOrder])
+  @@index([status, approverUserId])
+  @@index([status, delegatedToUserId])
+  @@index([status, approverRole])
+}
+
+/// سابقهٔ تغییرناپذیر تمام رویدادها و انتقال‌های وضعیت درخواست اداری.
+model AdminRequestHistory {
+  id          String   @id @default(uuid())
+  requestId   String
+  actorUserId String
+  action      String // SUBMITTED | APPROVED | REJECTED | RETURNED | RESUBMITTED | DELEGATED | CANCELLED | COMMENTED
+  stepOrder   Int?
+  fromStatus  String?
+  toStatus    String?
+  reason      String?
+  meta        Json?
+  createdAt   DateTime @default(now())
+
+  request AdminRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  actor   User         @relation("AdminHistoryActor", fields: [actorUserId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
+}
+
+/// مکاتبات دبیرخانه (داخلی، وارده، صادره) با شماره ثبت یکتا، پاسخ زنجیره‌ای و بایگانی.
+model Correspondence {
+  id              String    @id @default(uuid())
+  registryNumber  String    @unique // SEC-1405-0001
+  direction       String    @default("INTERNAL") // INTERNAL | INCOMING | OUTGOING
+  subject         String
+  body            String
+  confidentiality String    @default("NORMAL") // NORMAL | RESTRICTED | CONFIDENTIAL
+  priority        String    @default("NORMAL") // NORMAL | HIGH | URGENT
+  status          String    @default("REGISTERED") // REGISTERED | IN_PROGRESS | ANSWERED | ARCHIVED
+  senderName      String?
+  senderUserId    String?
+  recipientName   String?
+  departmentId    String?
+  parentId        String? // پاسخ به مکاتبهٔ مبدأ
+  linkedRequestId String?
+  sourceType      String?
+  sourceId        String?
+  archiveCode     String?
+  archivedAt      DateTime?
+  archivedById    String?
+  createdById     String
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  senderUser    User?                    @relation("CorrespondenceSenderUser", fields: [senderUserId], references: [id], onDelete: SetNull)
+  department    Department?              @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  parent        Correspondence?          @relation("CorrespondenceThread", fields: [parentId], references: [id], onDelete: SetNull)
+  replies       Correspondence[]         @relation("CorrespondenceThread")
+  linkedRequest AdminRequest?            @relation(fields: [linkedRequestId], references: [id], onDelete: SetNull)
+  archivedBy    User?                    @relation("CorrespondenceArchiver", fields: [archivedById], references: [id], onDelete: SetNull)
+  createdBy     User                     @relation("CorrespondenceCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  referrals     CorrespondenceReferral[]
+
+  @@index([status, createdAt])
+  @@index([direction, createdAt])
+  @@index([parentId])
+  @@index([departmentId])
+}
+
+/// ارجاع و هامش نامه‌های دبیرخانه در کارتابل مخاطب.
+model CorrespondenceReferral {
+  id               String    @id @default(uuid())
+  correspondenceId String
+  fromUserId       String
+  toUserId         String
+  instruction      String // هامش / دستور ارجاع
+  dueAt            DateTime?
+  status           String    @default("OPEN") // OPEN | SEEN | DONE
+  seenAt           DateTime?
+  doneAt           DateTime?
+  responseNote     String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  correspondence Correspondence @relation(fields: [correspondenceId], references: [id], onDelete: Cascade)
+  fromUser       User           @relation("CorrespondenceReferralFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUser         User           @relation("CorrespondenceReferralTo", fields: [toUserId], references: [id], onDelete: Cascade)
+
+  @@index([toUserId, status])
+  @@index([correspondenceId, createdAt])
+}
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════════
+// فاز ۷ و ۸: پروندهٔ مشترک خرابی، شناسنامهٔ قطعه، تحویل شیفت، حافظهٔ ایستگاه و هزینهٔ کیفیت
+// ══════════════════════════════════════════════════════════════════════════════════════════════════
+
+/// پروندهٔ مشترک خرابی بین ایستگاه، قطعه، سفارش و افراد مرتبط.
+/// گزارش اولیه هیچ اثر خودکار بر حقوق یا امتیاز ندارد و مسئول تأییدشده تنها پس از بررسی مستند ثبت می‌شود.
+model DefectDossier {
+  id                      String    @id @default(uuid())
+  dossierNumber           String    @unique // DEF-1405-0001
+  productionOrderId       String
+  partId                  String?
+  pieceIndex              Int?
+  pieceBarcode            String?
+  /// ایستگاه محل کشف عیب (مثلاً ASSEMBLY)
+  discoveryStationCode    String
+  /// ایستگاه محل ایجاد عیب (مثلاً CUTTING — قابل اصلاح پس از بررسی)
+  originStationCode       String?
+  reworkTargetStationCode String?
+  /// SAW_CHIP | DIMENSION_ERROR | PVC_DEFECT | CNC_OFFSET | PAINT_DEFECT | SCRATCH_WARP | GRAIN_WRONG | ASSEMBLY_FIT | OTHER
+  symptomCode             String
+  /// WORKMANSHIP | MACHINE | DESIGN | MATERIAL | TOOL_WEAR | HANDLING | SUPPLIER | UNKNOWN
+  rootCause               String    @default("UNKNOWN")
+  severity                String    @default("MEDIUM") // LOW | MEDIUM | HIGH | CRITICAL
+  /// REPORTED | UNDER_REVIEW | CONFIRMED | DISMISSED | RESOLVED | CLOSED
+  status                  String    @default("REPORTED")
+  /// UNCONFIRMED | CONFIRMED | NO_INDIVIDUAL_FAULT
+  attributionStatus       String    @default("UNCONFIRMED")
+  /// تفکیک ۵ نقش: گزارش‌دهنده، مجری ایستگاه مبدأ، همکاران، بررسی‌کننده و فرد دارای مسئولیت تأییدشده
+  reporterUserId          String
+  executorUserId          String?
+  collaboratorUserIds     String[]  @default([])
+  reviewerUserId          String?
+  responsibleUserId       String?
+  description             String
+  evidencePhotos          String[]  @default([])
+  evidenceSummary         String?
+  resolutionNote          String?
+  /// REWORK | SCRAP_REMAKE | ACCEPT_AS_IS | DISMISSED
+  disposition             String?
+  /// هزینهٔ تفکیک‌شدهٔ دوباره‌کاری و ضایعات (ریال) — جدا از حقوق/مرخصی
+  reworkMinutes           Int       @default(0)
+  materialScrapCost       Float     @default(0)
+  reworkLaborCost         Float     @default(0)
+  overheadCost            Float     @default(0)
+  totalDefectCost         Float     @default(0)
+  costCurrency            String    @default("RIAL")
+  /// سابقهٔ قدیمی بدون مدرک به فرد منتسب نشود
+  hasEvidence             Boolean   @default(false)
+  linkedHandoverLogId     String?
+  reviewedAt              DateTime?
+  resolvedAt              DateTime?
+  version                 Int       @default(1)
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  productionOrder ProductionOrder      @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  part            CuttingListItem?     @relation(fields: [partId], references: [id], onDelete: SetNull)
+  reporter        User                 @relation("DefectReporter", fields: [reporterUserId], references: [id], onDelete: Cascade)
+  executor        User?                @relation("DefectExecutor", fields: [executorUserId], references: [id], onDelete: SetNull)
+  reviewer        User?                @relation("DefectReviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+  responsible     User?                @relation("DefectResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+  events          DefectDossierEvent[]
+
+  @@index([productionOrderId, status])
+  @@index([discoveryStationCode])
+  @@index([originStationCode])
+  @@index([responsibleUserId, attributionStatus])
+  @@index([pieceBarcode])
+  @@index([createdAt])
+}
+
+/// سابقهٔ تغییرناپذیر گزارش، بررسی، اصلاح تصمیم و تکمیل پروندهٔ خرابی.
+model DefectDossierEvent {
+  id                        String   @id @default(uuid())
+  dossierId                 String
+  actorUserId               String
+  /// REPORTED | REVIEWED | DECISION_REVISED | COST_UPDATED | RESOLVED | REOPENED | COMMENTED
+  action                    String
+  fromStatus                String?
+  toStatus                  String?
+  previousResponsibleUserId String?
+  newResponsibleUserId      String?
+  previousRootCause         String?
+  newRootCause              String?
+  note                      String?
+  meta                      Json?
+  createdAt                 DateTime @default(now())
+
+  dossier DefectDossier @relation(fields: [dossierId], references: [id], onDelete: Cascade)
+  actor   User          @relation("DefectEventActor", fields: [actorUserId], references: [id], onDelete: Cascade)
+
+  @@index([dossierId, createdAt])
+}
+
+/// تحویل شیفت ایستگاه با خلاصه کار در جریان، توقف، راه‌حل و تأیید تحویل‌گیرنده (فاز ۷).
+model StationShiftHandover {
+  id               String    @id @default(uuid())
+  stationCode      String
+  shiftDate        DateTime
+  shiftCode        String    @default("MORNING") // MORNING | EVENING | NIGHT | CUSTOM
+  outgoingUserId   String
+  incomingUserId   String?
+  wipSummary       String?
+  downtimeMinutes  Int       @default(0)
+  downtimeReason   String?
+  issuesNote       String?
+  solutionNote     String?
+  mediaUrls        String[]  @default([])
+  tags             String[]  @default([])
+  status           String    @default("SUBMITTED") // SUBMITTED | ACKNOWLEDGED
+  acknowledgedAt   DateTime?
+  acknowledgedById String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  outgoingUser   User  @relation("ShiftHandoverOutgoing", fields: [outgoingUserId], references: [id], onDelete: Cascade)
+  incomingUser   User? @relation("ShiftHandoverIncoming", fields: [incomingUserId], references: [id], onDelete: SetNull)
+  acknowledgedBy User? @relation("ShiftHandoverAck", fields: [acknowledgedById], references: [id], onDelete: SetNull)
+
+  @@index([stationCode, shiftDate])
+  @@index([status])
+}
+
+/// حافظهٔ قابل جستجوی ایستگاه: تجربه، راه‌حل، توقف و نکتهٔ فنی/ایمنی (فاز ۷).
+model StationMemoryNote {
+  id                String   @id @default(uuid())
+  stationCode       String
+  /// EXPERIENCE | SOLUTION | DOWNTIME | MACHINE_TIP | SAFETY
+  entryType         String   @default("EXPERIENCE")
+  title             String
+  content           String
+  productionOrderId String?
+  machineId         String?
+  downtimeMinutes   Int      @default(0)
+  mediaUrls         String[] @default([])
+  tags              String[] @default([])
+  isPinned          Boolean  @default(false)
+  authorUserId      String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  productionOrder ProductionOrder? @relation(fields: [productionOrderId], references: [id], onDelete: SetNull)
+  author          User             @relation("StationMemoryAuthor", fields: [authorUserId], references: [id], onDelete: Cascade)
+
+  @@index([stationCode, entryType])
   @@index([createdAt])
 }
 
@@ -4165,20 +5003,155 @@ model StaffNotification {
 // ══════════════════════════════════════════════════════════════════════════════════════════════════
 
 model InternalMessage {
-  id          String   @id @default(uuid())
-  senderId    String
-  recipientId String? // null = پیام عمومی در کانال گروهی
-  channelId   String?  @default("general") // general, sales, workshop, warehouse, logistics
-  content     String
-  attachments Json?
-  isRead      Boolean  @default(false)
-  createdAt   DateTime @default(now())
+  id              String    @id @default(uuid())
+  senderId        String
+  recipientId     String? // null = پیام عمومی در کانال گروهی
+  channelId       String?   @default("general") // general, sales, workshop, warehouse, logistics
+  content         String
+  attachments     Json?
+  /// کلید یکتای آفلاین کلاینت برای جلوگیری از پیام تکراری هنگام قطع‌ووصل شبکه (فاز ۲)
+  clientMessageId String?   @unique
+  /// ارجاع ساختاری به پیام مبدأ برای پاسخ و رشته گفتگو
+  replyToId       String?
+  isRead          Boolean   @default(false)
+  readAt          DateTime?
+  createdAt       DateTime  @default(now())
 
-  sender    User  @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
-  recipient User? @relation("ReceivedMessages", fields: [recipientId], references: [id], onDelete: Cascade)
+  sender    User                  @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient User?                 @relation("ReceivedMessages", fields: [recipientId], references: [id], onDelete: Cascade)
+  replyTo   InternalMessage?      @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   InternalMessage[]     @relation("MessageReplies")
+  reactions ChatMessageReaction[]
+  pins      ChatMessagePin[]
+  bookmarks ChatMessageBookmark[]
 
   @@index([senderId, recipientId])
   @@index([channelId, createdAt])
+  @@index([recipientId, isRead])
+  @@index([replyToId])
+}
+
+/// آخرین لحظه‌ای که کاربر یک کانال عمومی را خوانده است (+ وضعیت تحویل و بی‌صدا کردن).
+model ChatReadState {
+  id              String    @id @default(uuid())
+  userId          String
+  channelId       String
+  lastReadAt      DateTime  @default(now())
+  /// آخرین زمان دریافت/بارگذاری پیام‌ها برای تفکیک بارگیری از مطالعه
+  lastDeliveredAt DateTime?
+  /// تا این زمان اعلان/زنگ این گفتگو برای کاربر بی‌صداست (null = فعال)
+  mutedUntil      DateTime?
+  updatedAt       DateTime  @updatedAt
+
+  user User @relation("ChatReadStates", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channelId])
+  @@index([userId])
+}
+
+/// واکنش‌های ایموجی سمت سرور روی پیام‌های پیام‌رسان (جایگزین localStorage).
+model ChatMessageReaction {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message InternalMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User            @relation("ChatMessageReactions", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+  @@index([userId])
+}
+
+/// پیام‌های سنجاق‌شده سمت سرور برای هر کانال، گروه یا گفتگوی مستقیم.
+model ChatMessagePin {
+  id              String   @id @default(uuid())
+  /// کلید یکتای گفتگو: نام کانال (مثلاً general یا group:<id>) یا dm:<minUid>:<maxUid>
+  conversationKey String
+  messageId       String
+  pinnedById      String
+  createdAt       DateTime @default(now())
+
+  message  InternalMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  pinnedBy User            @relation("ChatMessagePins", fields: [pinnedById], references: [id], onDelete: Cascade)
+
+  @@unique([conversationKey, messageId])
+  @@index([conversationKey, createdAt])
+  @@index([messageId])
+}
+
+/// پیام‌های ذخیره‌شده (نشانک) شخصی هر کاربر سمت سرور.
+model ChatMessageBookmark {
+  id        String   @id @default(uuid())
+  userId    String
+  messageId String
+  note      String?
+  createdAt DateTime @default(now())
+
+  user    User            @relation("ChatMessageBookmarks", fields: [userId], references: [id], onDelete: Cascade)
+  message InternalMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, messageId])
+  @@index([userId, createdAt])
+  @@index([messageId])
+}
+
+/// پیوست آپلودشدهٔ پیام‌رسان داخلی.
+///
+/// چرا جدول جدا؟ قبلاً عکس/فایل به‌صورت base64 داخل ستون JSON پیام ذخیره می‌شد؛
+/// یعنی دیتابیس با هر عکس متورم می‌شد و سقف ~۱۰۰KB بدنهٔ JSON عملاً آپلود را
+/// محدود می‌کرد. فایل روی دیسک (`storage/chat`) می‌نشیند و فقط متادیتا اینجاست.
+/// فایل پشت JWT از `/notifications/messages/attachments/:id` سرو می‌شود، نه
+/// به‌صورت عمومی.
+model ChatAttachment {
+  id          String   @id @default(uuid())
+  uploaderId  String
+  kind        String // image | file | audio
+  fileName    String
+  mimeType    String
+  bytes       Int
+  storagePath String // مسیر نسبیِ امن روی دیسک، مثلاً storage/chat/<id>.jpg
+  createdAt   DateTime @default(now())
+
+  uploader User @relation("ChatAttachments", fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([uploaderId])
+  @@index([createdAt])
+}
+
+/// گروه کاری سفارشی پیام‌رسان (به‌جای localStorage).
+///
+/// پیام‌های گروه با `InternalMessage.channelId = "group:<id>"` ذخیره می‌شوند؛
+/// عضویت در `ChatGroupMember` است و فقط اعضا مجاز به خواندن/نوشتن‌اند.
+model ChatGroup {
+  id                String   @id @default(uuid())
+  name              String
+  description       String?
+  icon              String   @default("👥")
+  createdById       String
+  productionOrderId String?  @unique
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  createdBy       User              @relation("ChatGroupsCreated", fields: [createdById], references: [id], onDelete: Cascade)
+  productionOrder ProductionOrder?  @relation("OrderChatGroup", fields: [productionOrderId], references: [id], onDelete: Cascade)
+  members         ChatGroupMember[]
+
+  @@index([createdById])
+}
+
+model ChatGroupMember {
+  groupId  String
+  userId   String
+  joinedAt DateTime @default(now())
+
+  group ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, userId])
+  @@index([userId])
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -4271,7 +5244,11 @@ model WoodOffcut {
   grainDirection    String                @default("NONE") // NONE, LENGTHWISE, WIDTHWISE
   lengthMm          Float // طول قطعه پرتی
   widthMm           Float // عرض قطعه پرتی
-  thicknessMm       Float                 @default(16)
+  thicknessMm         Float?
+  nominalThicknessMm  Float?
+  measuredThicknessMm Float?
+  measurementStatus   String                @default("NOMINAL_ONLY") // UNVERIFIED | NOMINAL_ONLY | CALIPER_VERIFIED
+  isBendable          Boolean               @default(false)
   areaSqM           Float // مساحت به متر مربع جهت محاسبه بهای مصرفی
   estimatedValue    Float                 @default(0) // ارزش ریالی برآوردی قطعه پرتی
   status            String                @default("AVAILABLE") // AVAILABLE (موجود در انبار), RESERVED (رزرو سفارش), CONSUMED (مصرف‌شده), SCRAPPED (ضایعات غیرقابل مصرف)
@@ -4430,46 +5407,52 @@ model ToolMaintenance {
 
 /// خود دستگاه (پانل‌بر، CNC، لبه‌چسبان، ...) — جدا از تیغ/مته
 model Machine {
-  id            String    @id @default(uuid())
-  code          String    @unique // MCH-01
-  name          String // «پانل‌بر کاتینگ پایون ۱»
-  stationCode   String? // ایستگاه مستقر: SAW | EDGE | CNC | ASSM | PACK | PAINT | INST ...
-  status        String    @default("ACTIVE") // ACTIVE, DOWN (خراب), MAINTENANCE, RETIRED
-  brand         String?
-  serialNumber  String?
-  location      String?
-  supplier      String?
-  purchasePrice Float?
-  purchaseDate  DateTime?
+  id                String    @id @default(uuid())
+  code              String    @unique // MCH-01
+  name              String // «پانل‌بر کاتینگ پایون ۱»
+  stationCode       String? // ایستگاه مستقر: SAW | EDGE | CNC | ASSM | PACK | PAINT | INST ...
+  workstationId     String?
+  hasOwnWorkstation Boolean   @default(true)
+  status            String    @default("ACTIVE") // ACTIVE, DOWN (خراب), MAINTENANCE, RETIRED
+  brand             String?
+  serialNumber      String?
+  location          String?
+  supplier          String?
+  purchasePrice     Float?
+  purchaseDate      DateTime?
   // کنتور کارکرد دستگاه (ساعت اسپیندل/کارکرد) — مبنای سرویس‌های USAGE
-  currentUsage  Float     @default(0)
-  usageUnit     String    @default("HOURS") // HOURS | METERS
-  notes         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  currentUsage      Float     @default(0)
+  usageUnit         String    @default("HOURS") // HOURS | METERS
+  notes             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
-  tools           WorkshopTool[]
-  assets      Asset[]
+  workstation  Workstation?         @relation("WorkstationMachines", fields: [workstationId], references: [id], onDelete: SetNull)
+  tools        WorkshopTool[]
+  assets       Asset[]
   servicePlans MachineServicePlan[]
   serviceRuns  MachineServiceRun[]
-  events      MachineEvent[]
-  workOrders  MachineWorkOrder[]
+  events       MachineEvent[]
+  workOrders   MachineWorkOrder[]
 
   @@index([code])
   @@index([stationCode])
+  @@index([workstationId])
   @@index([status])
 }
 
 /// برنامهٔ سرویس دوره‌ای دستگاه — روغن‌کاری، بازدید، کالیبراسیون و…
 model MachineServicePlan {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   machineId      String
   title          String // «روغن‌کاری ریل‌ها»، «تعویض فیلتر»، «کالیبراسیون»
-  kind           String   @default("OTHER") // LUBRICATION (روغن‌کاری), INSPECTION, CALIBRATION, PARTS (تعویض قطعه), CLEANING, OTHER
+  kind           String    @default("OTHER") // LUBRICATION (روغن‌کاری), INSPECTION, CALIBRATION, PARTS (تعویض قطعه), CLEANING, OTHER
   intervalType   String // USAGE (هر N ساعت/متر کارکرد) | DAYS (هر N روز)
   intervalAmount Float
   /// چک‌لیست مراحل انجام — [{ "text": "..." }]
   checklist      Json?
+  oilSpec        String?
+  partsToReplace Json?
   responsibleId  String? // پرسنل مسئول نگهداری
   note           String?
   lastDoneAt     DateTime?
@@ -4699,6 +5682,7 @@ model CrmLead {
   notes          String?
   /// منبع ورود سرنخ — SITE, PHONE, REFERRAL, SOCIAL, CAMPAIGN, WALK_IN, OTHER
   source            String?
+  sourceTranscript  String?
   /// اولویت پیگیری — LOW, NORMAL, HIGH, URGENT
   priority          String    @default("NORMAL")
   /// تاریخ تخمینی بستن معامله
@@ -4983,6 +5967,12 @@ model Appointment {
   nextFollowUpAt      DateTime?
   nextFollowUpOwnerId String?
 
+  // ثبت صوتی اختیاری
+  sourceTranscript    String?
+  voiceAudioPath      String?
+  voiceAudioMime      String?
+  voiceAudioExpiresAt DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -5103,6 +6093,8 @@ model AppointmentSettings {
   /// تعطیلی‌ها به‌شکل YYYY-MM-DD (تقویم شمسی)
   holidays                   String[] @default([])
   bookingLeadMinutes         Int      @default(15)
+  voiceAudioRetentionDays    Int      @default(30)
+  voiceAudioStorageEnabled   Boolean  @default(true)
   createdAt                  DateTime @default(now())
   updatedAt                  DateTime @updatedAt
 }
@@ -5299,4 +6291,57 @@ model VeneerConsumptionLog {
 
   @@index([veneerStockId, createdAt])
   @@index([productionOrderId])
+}
+
+model WoodOrderDraft {
+  id              String    @id @default(uuid())
+  title           String
+  currentStep     Int       @default(1)
+  customerName    String?
+  customerPhone   String?
+  projectTitle    String?
+  productType     String?
+  partsCount      Int       @default(0)
+  handoverNote    String?
+  estimatedTotal  Float?
+  hasCustomerInfo Boolean   @default(false)
+  hasSpecsInfo    Boolean   @default(false)
+  hasPricingInfo  Boolean   @default(false)
+  isAutoSave      Boolean   @default(false)
+  scopeKey        String    @default("new")
+  payload             Json
+  engineSnapshot      Json?
+  engineSchemaVersion Int?
+  createdById     String
+  createdBy       User      @relation("UserWoodOrderDraftsCreated", fields: [createdById], references: [id], onDelete: Cascade)
+  updatedById     String?
+  updatedBy       User?     @relation("UserWoodOrderDraftsUpdated", fields: [updatedById], references: [id], onDelete: SetNull)
+  editingById     String?
+  editingBy       User?     @relation("UserWoodOrderDraftsEditing", fields: [editingById], references: [id], onDelete: SetNull)
+  editingAt       DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([createdById, isAutoSave, scopeKey])
+  @@index([isAutoSave, deletedAt, updatedAt])
+}
+
+model StudioTemplate {
+  id            String   @id @default(uuid())
+  code          String   @unique
+  nameFa        String
+  descriptionFa String?
+  level         String
+  category      String
+  schemaVersion Int      @default(1)
+  payload       Json
+  ownerUserId   String?
+  ownerUser     User?    @relation("UserStudioTemplates", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([level, category, isActive])
+  @@index([ownerUserId])
 }

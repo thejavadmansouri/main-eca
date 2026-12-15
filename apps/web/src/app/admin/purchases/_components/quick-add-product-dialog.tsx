@@ -14,11 +14,12 @@
  */
 
 import * as React from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
-import { createProduct } from "@/lib/api";
+import { createProduct, getCategories } from "@/lib/api";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiException } from "@/lib/api-error-messages";
 import type { Product } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -62,27 +63,41 @@ export function QuickAddProductDialog({
   const qc = useQueryClient();
   const [name, setName] = React.useState("");
   const [unit, setUnit] = React.useState("عدد");
+  const [categoryId, setCategoryId] = React.useState("");
   const [barcodeValue, setBarcodeValue] = React.useState("");
   const [purchasePrice, setPurchasePrice] = React.useState(0);
   const [salePrice, setSalePrice] = React.useState(0);
   const [purchasePriceAt, setPurchasePriceAt] = React.useState(todayIsoDate);
+
+  const categoriesQ = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => getCategories(),
+    enabled: open,
+  });
+  const categories = categoriesQ.data ?? [];
+  const defaultGeneralCategoryId = React.useMemo(() => {
+    const g = categories.find((c) => c.name === "عمومی" || c.code === "GENERAL");
+    return g?.id ?? categories[0]?.id ?? "";
+  }, [categories]);
 
   // هر بار باز شدن، فیلدها از زمینه‌ی فرم خرید پر می‌شوند — نه از رندر قبلی.
   React.useEffect(() => {
     if (!open) return;
     setName(suggestedName ?? "");
     setUnit("عدد");
+    setCategoryId(defaultGeneralCategoryId);
     setBarcodeValue(barcode ?? "");
     setPurchasePrice(defaultPurchasePrice ?? 0);
     setSalePrice(0);
     setPurchasePriceAt(todayIsoDate());
-  }, [open, suggestedName, barcode, defaultPurchasePrice]);
+  }, [open, suggestedName, barcode, defaultPurchasePrice, defaultGeneralCategoryId]);
 
   const createM = useMutation({
     mutationFn: () => {
       const dto: Record<string, unknown> = {
         name: name.trim(),
         unit: unit.trim() || undefined,
+        categoryId: categoryId || defaultGeneralCategoryId || undefined,
         isActive: true,
       };
       if (barcodeValue.trim()) dto.internalBarcode = barcodeValue.trim();
@@ -125,9 +140,25 @@ export function QuickAddProductDialog({
               id="qa-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="لنت جلو پراید"
+              placeholder="ورق MDF مغز سبز ۶ میل"
               autoFocus
             />
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label htmlFor="qa-category">دسته‌بندی *</Label>
+            <Select value={categoryId || defaultGeneralCategoryId} onValueChange={setCategoryId}>
+              <SelectTrigger id="qa-category">
+                <SelectValue placeholder="انتخاب دسته‌بندی (پیش‌فرض: عمومی)" />
+              </SelectTrigger>
+              <SelectContent>
+                {categories.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name} {c.code ? `(${c.code})` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

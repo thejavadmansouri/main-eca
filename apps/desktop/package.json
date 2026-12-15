@@ -2,7 +2,7 @@
   "name": "@warehouse-os/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "قاب دسکتاپ ویندوز برای اپ فروشنده — Tauri v2",
+  "description": "کاردو دسکتاپ — مدیریت، انبار، کارگاه و استودیوی طراحی",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",

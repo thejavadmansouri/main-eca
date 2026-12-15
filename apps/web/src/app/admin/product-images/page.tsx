@@ -56,11 +56,16 @@ import {
   bulkApproveImages,
   bulkRejectImages,
   searchAgain,
+  uploadProductImage,
   apiUrl,
   type ImageCandidate,
   type CandidateFilter,
   type ImageStats,
 } from "@/lib/api";
+import { ApiException } from "@/lib/api-error-messages";
+import { useAuthStore } from "@/lib/auth-store";
+import { ProductSearchSelect } from "@/components/product-search-select";
+import type { Product } from "@/lib/types";
 import { toFa, formatNumber } from "@/lib/format";
 
 // ═══════════════════════════════════════════════════════════════
@@ -151,17 +156,132 @@ function StatusBadge({ status }: { status: string }) {
 // Image URL helper
 // ═══════════════════════════════════════════════════════════════
 
-function imageUrl(path: string | null): string | null {
+function resolveImageRequest(path: string | null): { url: string; protected: boolean } | null {
   if (!path) return null;
-  // If it's a staging path (relative), serve through authenticated endpoint
-  if (path.startsWith("storage/")) {
-    return `${apiUrl()}/admin/product-images/file/${path}`;
+  const normalized = path.replace(/\\/g, "/");
+  // Protected staging / product-images file endpoint
+  if (normalized.startsWith("/admin/product-images/file/")) {
+    return { url: `${apiUrl()}${normalized}`, protected: true };
   }
-  // If it starts with /storage/, it's a public static file
-  if (path.startsWith("/storage/")) {
-    return `${apiUrl()}${path}`;
+  if (normalized.startsWith("/storage/staging/")) {
+    return {
+      url: `${apiUrl()}/admin/product-images/file/${normalized.slice(1)}`,
+      protected: true,
+    };
   }
-  return path;
+  if (normalized.startsWith("storage/staging/") || normalized.startsWith("storage/")) {
+    // Relative storage/... paths (e.g. storage/staging/...) go through protected endpoint
+    if (normalized.startsWith("storage/products/")) {
+      return { url: `${apiUrl()}/${normalized}`, protected: false };
+    }
+    return {
+      url: `${apiUrl()}/admin/product-images/file/${normalized}`,
+      protected: true,
+    };
+  }
+  if (normalized.startsWith("product-images/")) {
+    return {
+      url: `${apiUrl()}/admin/product-images/file/storage/staging/${normalized}`,
+      protected: true,
+    };
+  }
+  // Public static file (/storage/products/...)
+  if (normalized.startsWith("/storage/")) {
+    return { url: `${apiUrl()}${normalized}`, protected: false };
+  }
+  return { url: normalized, protected: false };
+}
+
+function AuthPreviewImage({
+  path,
+  alt,
+  className,
+  fallbackClassName,
+  onClick,
+}: {
+  path: string | null;
+  alt: string;
+  className?: string;
+  fallbackClassName?: string;
+  onClick?: () => void;
+}) {
+  const token = useAuthStore((s) => s.token);
+  const resolved = React.useMemo(() => resolveImageRequest(path), [path]);
+  const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
+  const [failed, setFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setFailed(false);
+    if (!resolved || !resolved.protected) {
+      setBlobUrl(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    let createdUrl: string | null = null;
+
+    fetch(resolved.url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: "include",
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.blob();
+      })
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        createdUrl = URL.createObjectURL(blob);
+        setBlobUrl(createdUrl);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || err?.name === "AbortError") return;
+        setFailed(true);
+      });
+
+    return () => {
+      controller.abort();
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [resolved, token]);
+
+  if (!resolved || failed) {
+    return (
+      <div
+        className={
+          fallbackClassName ??
+          "flex items-center justify-center rounded-lg border border-dashed bg-muted/50"
+        }
+      >
+        <ImageOff className="h-8 w-8 text-muted-foreground/40" />
+      </div>
+    );
+  }
+
+  const src = resolved.protected ? blobUrl : resolved.url;
+  if (!src) {
+    return (
+      <div
+        className={
+          fallbackClassName ??
+          "flex items-center justify-center rounded-lg border bg-muted/40 animate-pulse"
+        }
+      >
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground/50" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      className={className}
+      loading="lazy"
+      onClick={onClick}
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -189,8 +309,8 @@ function CandidateCard({
   approving: boolean;
   rejecting: boolean;
 }) {
-  const originalUrl = imageUrl(candidate.localPath);
-  const processedUrl = imageUrl(candidate.processedPath);
+  const hasOriginal = !!candidate.localPath;
+  const hasProcessed = !!candidate.processedPath;
   const isPending = candidate.status === "PENDING";
 
   return (
@@ -211,33 +331,33 @@ function CandidateCard({
 
           {/* Images */}
           <div className="flex gap-3 mb-3">
-            {originalUrl && (
+            {hasOriginal && (
               <div className="relative group">
-                <img
-                  src={originalUrl}
+                <AuthPreviewImage
+                  path={candidate.localPath}
                   alt="Original"
                   className="h-28 w-28 object-contain rounded-lg border bg-white"
-                  loading="lazy"
+                  fallbackClassName="h-28 w-28 flex items-center justify-center rounded-lg border border-dashed bg-muted/50"
                 />
                 <span className="absolute bottom-1 right-1 text-[10px] bg-black/60 text-white px-1 rounded">
                   اصلی
                 </span>
               </div>
             )}
-            {processedUrl && (
+            {hasProcessed && (
               <div className="relative group">
-                <img
-                  src={processedUrl}
+                <AuthPreviewImage
+                  path={candidate.processedPath}
                   alt="Processed"
                   className="h-28 w-28 object-contain rounded-lg border bg-white"
-                  loading="lazy"
+                  fallbackClassName="h-28 w-28 flex items-center justify-center rounded-lg border border-dashed bg-muted/50"
                 />
                 <span className="absolute bottom-1 right-1 text-[10px] bg-black/60 text-white px-1 rounded">
                   پردازش‌شده
                 </span>
               </div>
             )}
-            {!originalUrl && !processedUrl && (
+            {!hasOriginal && !hasProcessed && (
               <div className="h-28 w-28 flex items-center justify-center rounded-lg border border-dashed bg-muted/50">
                 <ImageOff className="h-8 w-8 text-muted-foreground/40" />
               </div>
@@ -321,11 +441,8 @@ function DetailDialog({
   approving: boolean;
   rejecting: boolean;
 }) {
-  const [zoomSrc, setZoomSrc] = React.useState<string | null>(null);
+  const [zoomPath, setZoomPath] = React.useState<string | null>(null);
   if (!candidate) return null;
-
-  const originalUrl = imageUrl(candidate.localPath);
-  const processedUrl = imageUrl(candidate.processedPath);
 
   return (
     <>
@@ -373,12 +490,13 @@ function DetailDialog({
             <div className="space-y-4">
               <div>
                 <h4 className="font-medium text-sm text-muted-foreground mb-2">تصویر اصلی</h4>
-                {originalUrl ? (
-                  <img
-                    src={originalUrl}
+                {candidate.localPath ? (
+                  <AuthPreviewImage
+                    path={candidate.localPath}
                     alt="Original"
                     className="w-full rounded-lg border bg-white cursor-zoom-in"
-                    onClick={() => setZoomSrc(originalUrl!)}
+                    fallbackClassName="h-48 flex items-center justify-center rounded-lg border border-dashed bg-muted/50"
+                    onClick={() => setZoomPath(candidate.localPath)}
                   />
                 ) : (
                   <div className="h-48 flex items-center justify-center rounded-lg border border-dashed bg-muted/50">
@@ -388,12 +506,13 @@ function DetailDialog({
               </div>
               <div>
                 <h4 className="font-medium text-sm text-muted-foreground mb-2">تصویر پردازش‌شده</h4>
-                {processedUrl ? (
-                  <img
-                    src={processedUrl}
+                {candidate.processedPath ? (
+                  <AuthPreviewImage
+                    path={candidate.processedPath}
                     alt="Processed"
                     className="w-full rounded-lg border bg-white cursor-zoom-in"
-                    onClick={() => setZoomSrc(processedUrl!)}
+                    fallbackClassName="h-48 flex items-center justify-center rounded-lg border border-dashed bg-muted/50"
+                    onClick={() => setZoomPath(candidate.processedPath)}
                   />
                 ) : (
                   <div className="h-48 flex items-center justify-center rounded-lg border border-dashed bg-muted/50">
@@ -431,14 +550,180 @@ function DetailDialog({
       </Dialog>
 
       {/* Zoom Dialog */}
-      {zoomSrc && (
-        <Dialog open onOpenChange={(v) => !v && setZoomSrc(null)}>
+      {zoomPath && (
+        <Dialog open onOpenChange={(v) => !v && setZoomPath(null)}>
           <DialogContent className="sm:max-w-[90vw] max-h-[90vh] p-2">
-            <img src={zoomSrc} alt="Zoomed" className="w-full h-full object-contain" />
+            <AuthPreviewImage
+              path={zoomPath}
+              alt="Zoomed"
+              className="w-full h-full object-contain"
+              fallbackClassName="h-64 flex items-center justify-center rounded-lg border border-dashed bg-muted/50"
+            />
           </DialogContent>
         </Dialog>
       )}
     </>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════
+// Manual Upload Dialog
+// ═══════════════════════════════════════════════════════════════
+
+function ManualUploadDialog({
+  open,
+  onOpenChange,
+  onUploaded,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onUploaded: (productId: string) => void;
+}) {
+  const [selectedProduct, setSelectedProduct] = React.useState<Product | null>(null);
+  const [file, setFile] = React.useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      setSelectedProduct(null);
+      setFile(null);
+      setPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+    }
+  }, [open]);
+
+  React.useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  const uploadMut = useMutation({
+    mutationFn: ({ productId, imageFile }: { productId: string; imageFile: File }) =>
+      uploadProductImage(productId, imageFile),
+    onSuccess: (_res, vars) => {
+      toast.success("تصویر محصول با موفقیت آپلود و ثبت شد");
+      onUploaded(vars.productId);
+      onOpenChange(false);
+    },
+    onError: (e: unknown) => {
+      toast.error(e instanceof ApiException ? e.message : "خطا در آپلود تصویر محصول");
+    },
+  });
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0];
+    if (!picked) return;
+    if (!picked.type.startsWith("image/")) {
+      toast.error("لطفاً یک فایل تصویری معتبر انتخاب کنید");
+      e.target.value = "";
+      return;
+    }
+    if (picked.size > 5 * 1024 * 1024) {
+      toast.error("حداکثر حجم مجاز تصویر ۵ مگابایت است");
+      e.target.value = "";
+      return;
+    }
+    setFile(picked);
+    setPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(picked);
+    });
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md" dir="rtl">
+        <DialogHeader>
+          <DialogTitle>آپلود دستی تصویر محصول</DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-foreground">انتخاب کالا *</label>
+            <ProductSearchSelect
+              value={selectedProduct?.id}
+              onChange={(p) => setSelectedProduct(p)}
+              initialProduct={selectedProduct}
+              placeholder="جستجو و انتخاب کالا..."
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-foreground">فایل تصویر *</label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={handleFileChange}
+            />
+            <div className="flex items-center gap-3 rounded-lg border border-dashed p-3">
+              {previewUrl ? (
+                <img
+                  src={previewUrl}
+                  alt="پیش‌نمایش"
+                  className="h-16 w-16 rounded-md border object-cover shrink-0 bg-white"
+                />
+              ) : (
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
+                  <Image className="h-6 w-6" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="gap-1.5 text-xs"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadMut.isPending}
+                >
+                  <Upload className="size-3.5" />
+                  {file ? "تغییر فایل" : "انتخاب تصویر"}
+                </Button>
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {file ? file.name : "حداکثر ۵ مگابایت (JPG, PNG, WebP)"}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter className="gap-2 mt-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+            disabled={uploadMut.isPending}
+          >
+            انصراف
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!selectedProduct || !file || uploadMut.isPending}
+            onClick={() => {
+              if (selectedProduct && file) {
+                uploadMut.mutate({ productId: selectedProduct.id, imageFile: file });
+              }
+            }}
+            className="gap-1.5"
+          >
+            {uploadMut.isPending ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Upload className="size-3.5" />
+            )}
+            آپلود و ثبت
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -453,6 +738,7 @@ export default function ProductImagesPage() {
   const [page, setPage] = React.useState(1);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [detailCandidate, setDetailCandidate] = React.useState<ImageCandidate | null>(null);
+  const [uploadDialogOpen, setUploadDialogOpen] = React.useState(false);
   const [showStats, setShowStats] = React.useState(false);
 
   const LIMIT = 20;
@@ -634,25 +920,15 @@ export default function ProductImagesPage() {
             />
           </div>
 
-          <label className="cursor-pointer">
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  toast.success(`فایل «${file.name}» با موفقیت برای بارگذاری انتخاب شد.`);
-                }
-              }}
-            />
-            <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs font-bold h-9">
-              <span>
-                <Upload className="size-3.5" />
-                آپلود دستی تصویر
-              </span>
-            </Button>
-          </label>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 text-xs font-bold h-9"
+            onClick={() => setUploadDialogOpen(true)}
+          >
+            <Upload className="size-3.5" />
+            آپلود دستی تصویر
+          </Button>
 
           <Button
             size="sm"
@@ -838,6 +1114,18 @@ export default function ProductImagesPage() {
         }}
         approving={approveMut.isPending}
         rejecting={rejectMut.isPending}
+      />
+
+      <ManualUploadDialog
+        open={uploadDialogOpen}
+        onOpenChange={setUploadDialogOpen}
+        onUploaded={(productId) => {
+          qc.invalidateQueries({ queryKey: ["image-candidates"] });
+          qc.invalidateQueries({ queryKey: ["image-stats"] });
+          qc.invalidateQueries({ queryKey: ["products"] });
+          qc.invalidateQueries({ queryKey: ["product", productId] });
+          qc.invalidateQueries({ queryKey: ["site-ready-products"] });
+        }}
       />
     </div>
   );

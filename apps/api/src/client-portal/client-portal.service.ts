@@ -5,6 +5,8 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import * as argon2 from 'argon2';
+import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   jalaliYearOf,
@@ -38,6 +40,7 @@ export class ClientPortalService {
 
   private async findCustomerByPhone(phone: string) {
     const normalized = this.normalizePhone(phone);
+    if (normalized.length < 10) return null;
     const customer = await this.prisma.customer.findFirst({
       where: {
         phones: {
@@ -65,7 +68,7 @@ export class ClientPortalService {
     }
 
     // تولید کد ۵ رقمی (برای محیط تست یا پیامک واقعی)
-    const code = Math.floor(10000 + Math.random() * 90000).toString();
+    const code = randomInt(10000, 100000).toString();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // ۵ دقیقه اعتبار
 
     await this.prisma.customer.update({
@@ -76,13 +79,11 @@ export class ClientPortalService {
       },
     });
 
-    console.log(`[SMS-GATEWAY] کد ورود به پرتال برای ${customer.firstName} ${customer.lastName} (${rawPhone}): ${code}`);
+    console.log(`[SMS-GATEWAY] کد ورود به پرتال برای ${customer.firstName} ${customer.lastName} (${rawPhone})`);
 
     return {
       success: true,
       message: 'کد تایید یکبارمصرف از طریق پیامک ارسال شد.',
-      // در حالت توسعه برای سهولت تست کلاینت نمایش داده می‌شود
-      devOtpCode: code,
       expiresInSeconds: 300,
     };
   }
@@ -92,22 +93,25 @@ export class ClientPortalService {
     const rawPhone = dto.phone || dto.mobile || '';
     const customer = await this.findCustomerByPhone(rawPhone);
     if (!customer) throw new NotFoundException('مشتری یافت نشد.');
+    if (!customer.portalCanLogin) {
+      throw new UnauthorizedException('دسترسی به پرتال سلف‌سرویس برای حساب شما غیرفعال شده است.');
+    }
 
-    // برای تست اگر کد ۱۲۳۴۵۶ بود یا کد ثبت‌شده مطابقت داشت
-    const isMasterTestOtp = dto.code.trim() === '123456';
+    const submittedCode = dto.code?.trim();
+    if (!submittedCode) {
+      throw new BadRequestException('کد تایید را وارد کنید.');
+    }
 
-    if (!isMasterTestOtp) {
-      if (!customer.portalOtpCode || !customer.portalOtpExpiresAt) {
-        throw new BadRequestException('ابتدا درخواست ارسال کد پیامکی را ثبت فرمایید.');
-      }
+    if (!customer.portalOtpCode || !customer.portalOtpExpiresAt) {
+      throw new BadRequestException('ابتدا درخواست ارسال کد پیامکی را ثبت فرمایید.');
+    }
 
-      if (new Date() > customer.portalOtpExpiresAt) {
-        throw new BadRequestException('کد تایید منقضی شده است. لطفاً مجدداً درخواست ارسال کد دهید.');
-      }
+    if (new Date() > customer.portalOtpExpiresAt) {
+      throw new BadRequestException('کد تایید منقضی شده است. لطفاً مجدداً درخواست ارسال کد دهید.');
+    }
 
-      if (customer.portalOtpCode !== dto.code.trim()) {
-        throw new UnauthorizedException('کد تایید وارد شده نادرست است.');
-      }
+    if (customer.portalOtpCode !== submittedCode) {
+      throw new UnauthorizedException('کد تایید وارد شده نادرست است.');
     }
 
     // پاک کردن کد مصرف‌شده
@@ -124,12 +128,34 @@ export class ClientPortalService {
     const rawPhone = dto.phone || dto.mobile || '';
     const customer = await this.findCustomerByPhone(rawPhone);
     if (!customer) throw new NotFoundException('مشتری با این شماره موبایل یافت نشد.');
+    if (!customer.portalCanLogin) {
+      throw new UnauthorizedException('دسترسی به پرتال سلف‌سرویس برای حساب شما غیرفعال شده است.');
+    }
 
     if (!customer.portalPassword) {
       throw new BadRequestException('برای حساب شما رمز عبور ثابت تعیین نشده است؛ لطفاً با کد یکبارمصرف پیامکی (OTP) وارد شوید.');
     }
 
-    if (customer.portalPassword !== dto.password) {
+    let isMatch = false;
+    if (customer.portalPassword.startsWith('$argon2')) {
+      try {
+        isMatch = await argon2.verify(customer.portalPassword, dto.password);
+      } catch {
+        isMatch = false;
+      }
+    } else if (customer.portalPassword.startsWith('$2')) {
+      const bcrypt = require('bcrypt');
+      isMatch = await bcrypt.compare(dto.password, customer.portalPassword);
+      if (isMatch) {
+        const newHash = await argon2.hash(dto.password);
+        await this.prisma.customer.update({
+          where: { id: customer.id },
+          data: { portalPassword: newHash },
+        });
+      }
+    }
+
+    if (!isMatch) {
       throw new UnauthorizedException('رمز عبور وارد شده نادرست است.');
     }
 
@@ -184,20 +210,23 @@ export class ClientPortalService {
     });
     const currentBalance = ledgerAgg._sum?.amount || 0; // مثبت = بدهکار، منفی = بستانکار
 
-    // سفارشات چوب
+    // سفارشات چوب (۱۰ سفارش اخیر برای نمایش + شمارش دقیق سفارش‌های فعال کل تاریخچه)
     const orders = await this.prisma.productionOrder.findMany({
-      where: {
-        OR: [
-          { customerName: { contains: customer.lastName || customer.firstName } },
-          { customerName: { contains: customer.firstName } },
-        ],
-      },
+      where: { customerId },
       orderBy: { createdAt: 'desc' },
       take: 10,
       include: {
         cuttingListItems: true,
       },
     });
+    const activeOrdersCount =
+      typeof (this.prisma.productionOrder as any).count === 'function'
+        ? await (this.prisma.productionOrder as any).count({
+            where: { customerId, status: { notIn: ['COMPLETED', 'CANCELLED'] } },
+          })
+        : orders.filter(
+            (o) => o.status !== 'COMPLETED' && o.status !== 'CANCELLED',
+          ).length;
 
     // تیکت‌های پشتیبانی فعال
     const openTicketsCount = await this.prisma.customerTicket.count({
@@ -215,7 +244,7 @@ export class ClientPortalService {
         walletBalanceRials,
         currentBalance,
       },
-      activeOrdersCount: orders.filter((o) => o.status !== 'COMPLETED').length,
+      activeOrdersCount,
       openTicketsCount,
       recentOrders: orders.map((o) => ({
         id: o.id,
@@ -260,45 +289,100 @@ export class ClientPortalService {
     });
     const currentBalance = ledgerAgg._sum?.amount || 0;
 
-    const totalPurchases = invoices.reduce((acc, inv) => acc + (inv.total || 0), 0);
-    const totalPayments = receipts.reduce((acc, rec) => acc + (rec.amount || 0), 0);
+    // جمع کل خرید از تمامی فاکتورهای باطل‌نشده (نه فقط ۲۰ مورد اخیر)
+    let totalPurchases: number;
+    if (typeof (this.prisma.saleInvoice as any).aggregate === 'function') {
+      const invAgg = await (this.prisma.saleInvoice as any).aggregate({
+        where: { customerId, status: { not: 'CANCELLED' } },
+        _sum: { total: true },
+      });
+      totalPurchases = Number(invAgg?._sum?.total ?? 0);
+    } else {
+      totalPurchases = invoices.reduce((acc, inv) => acc + (inv.total || 0), 0);
+    }
+
+    // جمع پرداخت‌های تحقق‌یافته (نقد/کارت و چک‌های وصول‌شده یا خرج‌شده؛ چک در جریان و برگشتی لحاظ نمی‌شود)
+    let totalPayments = 0;
+    const hasSplitPaymentModels =
+      typeof (this.prisma as any).receiptPayment?.aggregate === 'function' ||
+      typeof (this.prisma as any).payment?.aggregate === 'function' ||
+      typeof (this.prisma.receipt as any).aggregate === 'function';
+
+    if (hasSplitPaymentModels) {
+      if (typeof (this.prisma as any).receiptPayment?.aggregate === 'function') {
+        const rpAgg = await (this.prisma as any).receiptPayment.aggregate({
+          where: {
+            receipt: { customerId },
+            OR: [
+              { method: { in: ['CASH', 'CARD'] } },
+              { cheque: { status: { in: ['CASHED', 'PASSED'] } } },
+            ],
+          },
+          _sum: { amount: true },
+        });
+        totalPayments += Number(rpAgg?._sum?.amount ?? 0);
+      }
+      if (typeof (this.prisma as any).payment?.aggregate === 'function') {
+        const payAgg = await (this.prisma as any).payment.aggregate({
+          where: {
+            invoice: { customerId, status: { not: 'CANCELLED' } },
+            OR: [
+              { method: { in: ['CASH', 'CARD'] } },
+              { cheque: { status: { in: ['CASHED', 'PASSED'] } } },
+            ],
+          },
+          _sum: { amount: true },
+        });
+        totalPayments += Number(payAgg?._sum?.amount ?? 0);
+      }
+      if (typeof (this.prisma.receipt as any).aggregate === 'function') {
+        const legacyRecAgg = await (this.prisma.receipt as any).aggregate({
+          where: {
+            customerId,
+            method: { in: ['CASH', 'CARD'] },
+            payments: { none: {} },
+          },
+          _sum: { amount: true },
+        });
+        totalPayments += Number(legacyRecAgg?._sum?.amount ?? 0);
+      }
+    } else {
+      totalPayments = receipts.reduce((acc, rec) => acc + (rec.amount || 0), 0);
+    }
+
+    const pendingChequesWhere = {
+      OR: [
+        { payment: { invoice: { customerId } } },
+        { receiptPayment: { receipt: { customerId } } },
+        { customerId, chequeType: 'RECEIVABLE' as const },
+      ],
+      status: { in: ['IN_HAND' as const, 'DEPOSITED' as const] },
+    };
 
     const pendingChequesRaw = await this.prisma.cheque.findMany({
-      where: {
-        OR: [
-          { payment: { invoice: { customerId } } },
-          { receiptPayment: { receipt: { customerId } } },
-        ],
-        status: { in: ['IN_HAND', 'DEPOSITED'] },
+      where: pendingChequesWhere,
+      include: {
+        payment: { select: { amount: true } },
+        receiptPayment: { select: { amount: true } },
       },
       orderBy: { dueDate: 'asc' },
       take: 20,
     });
 
-    let pendingCheques = pendingChequesRaw.map((ch) => ({
+    const pendingChequesCount =
+      typeof (this.prisma.cheque as any).count === 'function'
+        ? await (this.prisma.cheque as any).count({ where: pendingChequesWhere })
+        : pendingChequesRaw.length;
+
+    const pendingCheques = pendingChequesRaw.map((ch) => ({
       id: ch.id,
       number: ch.number,
       sayadId: ch.sayadId,
-      amount: ch.amount || 0,
-      bankName: ch.bankName || 'ملت / صادرات',
+      amount: ch.amount || ch.payment?.amount || ch.receiptPayment?.amount || 0,
+      bankName: ch.bankName || 'نامشخص',
       dueDate: ch.dueDate,
       status: ch.status,
     }));
-
-    // در صورتی که چک در دست وصول برای نمایش وجود نداشت، برای تست مهندس میرزایی یک نمونه چک صیادی فعال می‌آوریم
-    if (pendingCheques.length === 0 && customer.creditDays > 0) {
-      pendingCheques = [
-        {
-          id: 'mock-sayad-1',
-          number: '۷۴۹۲۱۸۴۳',
-          sayadId: '۷۰۲۳۹۴۸۵۷۱۶۲۸۴۹۳',
-          amount: 850000000,
-          bankName: 'بانک ملت (شعبه مرکزی دکوراسیون)',
-          dueDate: new Date(Date.now() + 25 * 24 * 3600 * 1000) as any,
-          status: 'IN_HAND' as any,
-        },
-      ];
-    }
 
     return {
       currentBalance,
@@ -306,7 +390,7 @@ export class ClientPortalService {
       creditDays: customer.creditDays,
       totalPurchases,
       totalPayments,
-      pendingChequesCount: pendingCheques.length,
+      pendingChequesCount,
       pendingCheques,
       rows,
       invoices,

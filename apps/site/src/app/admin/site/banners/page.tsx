@@ -77,7 +77,7 @@ function NewBannerDialog({
           </div>
           <div className="space-y-1.5">
             <Label>پیوند</Label>
-            <Input dir="ltr" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="/?product=…" />
+            <Input dir="ltr" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="/shop/doors" />
           </div>
           <div className="space-y-1.5">
             <Label>ترتیب</Label>

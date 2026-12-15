@@ -64,6 +64,7 @@ import com.warehouseos.operator.data.remote.dto.PaintWarehouseItemDto
 import com.warehouseos.operator.ui.components.LoadingState
 import com.warehouseos.operator.ui.components.PrimaryButton
 import com.warehouseos.operator.ui.components.faNum
+import com.warehouseos.operator.ui.screens.workshop.FinishSwatchBanner
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,6 +126,23 @@ fun PaintStationScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // بنر بصری رنگ انتخابی + آمار وزنی (مبتنی بر وزن/گرم)
+                item {
+                    val selectedOrder = state.orders.firstOrNull { it.id == state.selectedOrderId }
+                    FinishSwatchBanner(
+                        colorCode = state.colorCode,
+                        colorName = state.colorCode.ifBlank { "رنگ سفارشی" },
+                        finishType = state.coatingType.labelFa,
+                        subtitle = selectedOrder?.let { "سفارش ${it.code} • ${it.title}" }
+                            ?: "توزین دقیق پایه، هاردنر و تینر با ترازوی دیجیتال",
+                        stationBadge = "سالن رنگ (وزنی)",
+                        metricPrimaryLabel = "وزن مصرفی این بچ",
+                        metricPrimaryValue = "${faNum(state.actualTotalWeightGrams)} گرم",
+                        metricSecondaryLabel = if (state.baseStock != null) "مانده رنگ پایه پس از کسر" else "موجودی کل انبار رنگ",
+                        metricSecondaryValue = "${faNum(state.remainingStockWeightGrams)} گرم",
+                    )
+                }
+
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -223,7 +241,7 @@ fun PaintStationScreen(
                                 Text(
                                     "وزن ظرف پارسنگ‌شده: ${faNum(state.tareBaselineGrams.roundToInt())} گرم",
                                     fontSize = 11.sp,
-                                    color = Color(0xFF007AFF),
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }

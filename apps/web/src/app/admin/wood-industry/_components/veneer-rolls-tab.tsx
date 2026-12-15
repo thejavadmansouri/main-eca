@@ -71,6 +71,12 @@ export function VeneerRollsTab() {
   const [selectedOrderId, setSelectedOrderId] = React.useState("");
   const [selectedRollId, setSelectedRollId] = React.useState("");
   const [allowRotation, setAllowRotation] = React.useState(false);
+  const [autoPrintLabel, setAutoPrintLabel] = React.useState(true);
+  const [labelPrintWarning, setLabelPrintWarning] = React.useState<{
+    veneerRollId: string;
+    barcode?: string;
+    error: string;
+  } | null>(null);
   const [edgeAllowanceMm, setEdgeAllowanceMm] = React.useState<number>(30);
   const [partGapMm, setPartGapMm] = React.useState<number>(50);
   const [activeBedIdx, setActiveBedIdx] = React.useState<number>(0);
@@ -129,15 +135,16 @@ export function VeneerRollsTab() {
     }
   }, [selectedRoll]);
 
+  type VeneerPlanRequest = {
+    veneerStockId?: string;
+    productionOrderId?: string;
+    edgeAllowanceMm: number;
+    partGapMm: number;
+    allowGrainRotation: boolean;
+  };
+
   const planMutation = useMutation({
-    mutationFn: () =>
-      planVeneerRollLayout({
-        veneerStockId: selectedRollId || undefined,
-        productionOrderId: selectedOrderId || undefined,
-        edgeAllowanceMm,
-        partGapMm,
-        allowGrainRotation: allowRotation,
-      }),
+    mutationFn: (vars: VeneerPlanRequest) => planVeneerRollLayout(vars),
     onSuccess: () => {
       setActiveBedIdx(0);
     },
@@ -145,6 +152,12 @@ export function VeneerRollsTab() {
       toast({ title: "خطا در محاسبه چیدمان", description: err.message, variant: "destructive" });
     },
   });
+
+  const resetPlanRef = React.useRef(planMutation.reset);
+  resetPlanRef.current = planMutation.reset;
+  React.useEffect(() => {
+    resetPlanRef.current();
+  }, [selectedRollId, selectedOrderId, edgeAllowanceMm, partGapMm, allowRotation]);
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -178,17 +191,29 @@ export function VeneerRollsTab() {
 
   const consumeMutation = useMutation({
     mutationFn: () => {
-      const plan = planMutation.data;
-      if (!plan || !selectedRollId) throw new Error("ابتدا رول و چیدمان را محاسبه کنید.");
+      const currentPlan = planMutation.data;
+      const currentPlanOrderId = (
+        currentPlan as (typeof currentPlan & { productionOrderId?: string | null }) | undefined
+      )?.productionOrderId;
+      if (
+        !currentPlan ||
+        !selectedRollId ||
+        !selectedOrderId ||
+        currentPlan.veneerStock?.id !== selectedRollId ||
+        (currentPlanOrderId && currentPlanOrderId !== selectedOrderId)
+      ) {
+        throw new Error("ابتدا رول و چیدمان را برای سفارش و رول فعلی محاسبه کنید.");
+      }
       return consumeVeneerStock({
         requestId: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `vnr-${Date.now()}`,
         veneerStockId: selectedRollId,
         productionOrderId: selectedOrderId || undefined,
-        usedLengthMm: plan.requiredLengthMm,
-        usedLeaves: plan.leavesNeeded ?? undefined,
-        partsCount: plan.placedPiecesCount,
-        netPiecesAreaSqM: plan.netPiecesAreaSqM,
-        layoutSnapshot: { beds: plan.beds },
+        usedLengthMm: currentPlan.requiredLengthMm,
+        usedLeaves: currentPlan.leavesNeeded ?? undefined,
+        partsCount: currentPlan.placedPiecesCount,
+        netPiecesAreaSqM: currentPlan.netPiecesAreaSqM,
+        layoutSnapshot: { beds: currentPlan.beds },
+        autoPrintLabel,
       });
     },
     onSuccess: (log) => {
@@ -196,10 +221,32 @@ export function VeneerRollsTab() {
       queryClient.invalidateQueries({ queryKey: ["veneer-summary"] });
       queryClient.invalidateQueries({ queryKey: ["veneer-consumptions"] });
       queryClient.invalidateQueries({ queryKey: ["order-costing"] });
-      toast({
-        title: "مصرف از انبار روکش ثبت شد",
-        description: `${toFa((log.usedLengthMm / 1000).toFixed(2))} متر کسر شد • مانده رول: ${toFa((log.remainingAfterMm / 1000).toFixed(2))} متر`,
-      });
+      const usedMetersStr = toFa((log.usedLengthMm / 1000).toFixed(2));
+      const remMetersStr = toFa((log.remainingAfterMm / 1000).toFixed(2));
+
+      if (log.labelPrintError) {
+        setLabelPrintWarning({
+          veneerRollId: log.veneerStockId,
+          barcode: log.veneerStock?.barcode || selectedRoll?.barcode,
+          error: log.labelPrintError,
+        });
+        toast({
+          title: "مصرف ثبت شد (خطا در چاپ خودکار لیبل ته‌رول)",
+          description: `${usedMetersStr} متر کسر شد • مانده ته‌رول: ${remMetersStr} متر • چاپ خودکار انجام نشد: ${log.labelPrintError}`,
+        });
+      } else if (log.autoLabelPrinted) {
+        setLabelPrintWarning(null);
+        toast({
+          title: "مصرف ثبت شد و لیبل ته‌رول چاپ گردید",
+          description: `${usedMetersStr} متر کسر شد • مانده ته‌رول: ${remMetersStr} متر • لیبل ته‌رول به‌صورت خودکار چاپ شد.`,
+        });
+      } else {
+        setLabelPrintWarning(null);
+        toast({
+          title: "مصرف از انبار روکش ثبت شد",
+          description: `${usedMetersStr} متر کسر شد • مانده ته‌رول: ${remMetersStr} متر`,
+        });
+      }
     },
     onError: (err: any) => {
       toast({ title: "خطا در ثبت مصرف", description: err.message, variant: "destructive" });
@@ -210,8 +257,9 @@ export function VeneerRollsTab() {
     mutationFn: (veneerRollId: string) =>
       printWorkshopLabelDirect({ kind: "VENEER_ROLL", veneerRollId }),
     onSuccess: (res) => {
+      setLabelPrintWarning(null);
       toast({
-        title: "لیبل رول روکش ارسال شد",
+        title: "لیبل ته‌رول روکش ارسال شد",
         description: `بارکد ${res.label.barcode} روی ${res.target || "لیبل‌پرینتر"} چاپ شد.`,
       });
     },
@@ -220,7 +268,24 @@ export function VeneerRollsTab() {
     },
   });
 
-  const plan = planMutation.data;
+  const rawPlan = planMutation.data;
+  const planOrderId = (
+    rawPlan as (typeof rawPlan & { productionOrderId?: string | null }) | undefined
+  )?.productionOrderId;
+  const isPlanMatchingSelection = Boolean(
+    rawPlan &&
+      selectedRollId &&
+      selectedOrderId &&
+      rawPlan.veneerStock?.id === selectedRollId &&
+      (!planOrderId || planOrderId === selectedOrderId) &&
+      (!planMutation.variables ||
+        (planMutation.variables.veneerStockId === selectedRollId &&
+          planMutation.variables.productionOrderId === selectedOrderId &&
+          planMutation.variables.edgeAllowanceMm === edgeAllowanceMm &&
+          planMutation.variables.partGapMm === partGapMm &&
+          planMutation.variables.allowGrainRotation === allowRotation)),
+  );
+  const plan = isPlanMatchingSelection ? rawPlan : undefined;
   const activeBed = plan?.beds?.[activeBedIdx] ?? plan?.beds?.[0] ?? null;
 
   return (
@@ -334,7 +399,15 @@ export function VeneerRollsTab() {
             <Button
               size="sm"
               disabled={!selectedRollId || !selectedOrderId || planMutation.isPending}
-              onClick={() => planMutation.mutate()}
+              onClick={() =>
+                planMutation.mutate({
+                  veneerStockId: selectedRollId || undefined,
+                  productionOrderId: selectedOrderId || undefined,
+                  edgeAllowanceMm,
+                  partGapMm,
+                  allowGrainRotation: allowRotation,
+                })
+              }
               className="h-8 text-xs gap-1.5 bg-sky-600 hover:bg-sky-700 text-white"
             >
               <Scissors className="size-3.5" />
@@ -343,15 +416,78 @@ export function VeneerRollsTab() {
           </div>
         </div>
 
+        {selectedRoll && (
+          <div className="grid grid-cols-3 gap-2.5 rounded-xl border border-border/70 bg-muted/25 p-2.5 text-center text-xs">
+            <div>
+              <div className="text-[10px] text-muted-foreground">متراژ اولیه رول</div>
+              <div className="font-mono font-bold mt-0.5">
+                {toFa((selectedRoll.initialLengthMm / 1000).toFixed(2))} متر
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-muted-foreground">متراژ مصرف‌شده</div>
+              <div className="font-mono font-bold text-rose-600 mt-0.5">
+                {toFa((Math.max(0, selectedRoll.initialLengthMm - selectedRoll.remainingLengthMm) / 1000).toFixed(2))} متر
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-muted-foreground">مانده ته‌رول (متر)</div>
+              <div className="font-mono font-black text-emerald-600 mt-0.5">
+                {toFa((selectedRoll.remainingLengthMm / 1000).toFixed(2))} متر
+              </div>
+            </div>
+          </div>
+        )}
+
+        {labelPrintWarning && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-4 text-amber-600 shrink-0" />
+              <span>
+                مصرف رول ثبت شد، اما چاپ خودکار لیبل ته‌رول انجام نشد:{" "}
+                <strong>{labelPrintWarning.error}</strong>
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={printRollMutation.isPending}
+              onClick={() => printRollMutation.mutate(labelPrintWarning.veneerRollId)}
+              className="h-7 px-2.5 text-xs gap-1.5 border-amber-600/40 bg-background"
+            >
+              <Printer className="size-3.5" />
+              چاپ دستی لیبل ته‌رول
+            </Button>
+          </div>
+        )}
+
         {plan && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-2">
             {/* آمار و اقدام کسر مصرف */}
             <div className="lg:col-span-4 space-y-3">
               <div className="p-3 rounded-xl border bg-muted/25 space-y-2 text-xs">
+                {selectedRoll && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">متراژ اولیه رول:</span>
+                    <strong className="font-mono">
+                      {toFa((selectedRoll.initialLengthMm / 1000).toFixed(2))} متر
+                    </strong>
+                  </div>
+                )}
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">طول برش موردنیاز از رول:</span>
+                  <span className="text-muted-foreground">متراژ مصرف‌شده این برش:</span>
                   <strong className="font-mono text-sm text-sky-600">
                     {toFa(plan.requiredMeters)} متر ({toFa(plan.requiredLengthMm)} mm)
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">مانده ته‌رول پس از کسر (متر):</span>
+                  <strong className="font-mono text-emerald-600">
+                    {toFa((Math.max(0, plan.remainingAfterMm) / 1000).toFixed(2))} متر
                   </strong>
                 </div>
                 <div className="flex justify-between">
@@ -393,14 +529,26 @@ export function VeneerRollsTab() {
                 <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2">
                   <CheckCircle2 className="size-4 shrink-0" />
                   <span>
-                    موجودی رول کافی است — پس از برش {toFa((plan.remainingAfterMm / 1000).toFixed(2))} متر باقی می‌ماند.
+                    موجودی رول کافی است — مانده ته‌رول پس از برش: {toFa((plan.remainingAfterMm / 1000).toFixed(2))} متر.
                   </span>
                 </div>
               )}
 
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+                <label htmlFor="veneer-auto-print-remnant" className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                  <Printer className="size-3.5 text-sky-600" />
+                  <span>چاپ خودکار لیبل ته‌رول پس از کسر</span>
+                </label>
+                <Switch
+                  id="veneer-auto-print-remnant"
+                  checked={autoPrintLabel}
+                  onCheckedChange={setAutoPrintLabel}
+                />
+              </div>
+
               <Button
                 className="w-full h-9 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
-                disabled={!plan.isEnoughInRoll || consumeMutation.isPending}
+                disabled={!isPlanMatchingSelection || !plan.isEnoughInRoll || consumeMutation.isPending}
                 onClick={() => consumeMutation.mutate()}
               >
                 <PackageCheck className="size-4" />
@@ -534,21 +682,25 @@ export function VeneerRollsTab() {
                 <th className="py-2 px-3">نام / کد رنگ</th>
                 <th className="py-2 px-3">نوع</th>
                 <th className="py-2 px-3 text-center">عرض رول</th>
-                <th className="py-2 px-3 text-center">مانده / اولیه</th>
+                <th className="py-2 px-3 text-center">متراژ اولیه (متر)</th>
+                <th className="py-2 px-3 text-center">متراژ مصرف‌شده (متر)</th>
+                <th className="py-2 px-3 text-center">مانده ته‌رول (متر)</th>
                 <th className="py-2 px-3 text-center">قفسه</th>
                 <th className="py-2 px-3 text-center">وضعیت</th>
-                <th className="py-2 px-3 text-center">لیبل</th>
+                <th className="py-2 px-3 text-center">لیبل ته‌رول</th>
               </tr>
             </thead>
             <tbody className="divide-y">
               {stock.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-muted-foreground">
+                  <td colSpan={10} className="py-8 text-center text-muted-foreground">
                     هنوز رول روکش یا ممبرانی ثبت نشده است. با دکمه «ثبت رول جدید روکش» موجودی را وارد کنید.
                   </td>
                 </tr>
               ) : (
-                stock.map((item) => (
+                stock.map((item) => {
+                  const consumedMeters = Math.max(0, (item.initialLengthMm - item.remainingLengthMm) / 1000);
+                  return (
                   <tr key={item.id} className="hover:bg-muted/30">
                     <td className="py-2 px-3 font-mono font-bold text-sky-700">{item.barcode}</td>
                     <td className="py-2 px-3">
@@ -557,8 +709,14 @@ export function VeneerRollsTab() {
                     </td>
                     <td className="py-2 px-3 text-[11px]">{STOCK_KIND_LABELS[item.stockKind] || item.stockKind}</td>
                     <td className="py-2 px-3 text-center font-mono">{toFa(item.widthMm)} mm</td>
-                    <td className="py-2 px-3 text-center font-mono font-bold">
-                      {toFa((item.remainingLengthMm / 1000).toFixed(2))} / {toFa((item.initialLengthMm / 1000).toFixed(1))} م
+                    <td className="py-2 px-3 text-center font-mono">
+                      {toFa((item.initialLengthMm / 1000).toFixed(2))} متر
+                    </td>
+                    <td className="py-2 px-3 text-center font-mono text-rose-600">
+                      {toFa(consumedMeters.toFixed(2))} متر
+                    </td>
+                    <td className="py-2 px-3 text-center font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                      {toFa((item.remainingLengthMm / 1000).toFixed(2))} متر
                     </td>
                     <td className="py-2 px-3 text-center text-muted-foreground">{item.shelfLocation || "—"}</td>
                     <td className="py-2 px-3 text-center">
@@ -583,13 +741,14 @@ export function VeneerRollsTab() {
                         disabled={printRollMutation.isPending}
                         onClick={() => printRollMutation.mutate(item.id)}
                         className="size-7 text-sky-600"
-                        title="چاپ لیبل رول روی پرینتر شبکه"
+                        title="چاپ لیبل ته‌رول روی پرینتر شبکه"
                       >
                         <Printer className="size-3.5" />
                       </Button>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -606,10 +765,11 @@ export function VeneerRollsTab() {
                 <tr>
                   <th className="py-2 px-3">رول / رنگ</th>
                   <th className="py-2 px-3">سفارش</th>
-                  <th className="py-2 px-3 text-center">مصرف (متر)</th>
-                  <th className="py-2 px-3 text-center">مانده رول</th>
+                  <th className="py-2 px-3 text-center">متراژ مصرف‌شده (متر)</th>
+                  <th className="py-2 px-3 text-center">مانده ته‌رول (متر)</th>
                   <th className="py-2 px-3 text-center">هزینه</th>
                   <th className="py-2 px-3 text-center">اپراتور</th>
+                  <th className="py-2 px-3 text-center">لیبل ته‌رول</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -620,13 +780,26 @@ export function VeneerRollsTab() {
                     </td>
                     <td className="py-2 px-3">{log.productionOrder?.code || "—"}</td>
                     <td className="py-2 px-3 text-center font-mono font-bold text-rose-600">
-                      {toFa((log.usedLengthMm / 1000).toFixed(2))} م
+                      {toFa((log.usedLengthMm / 1000).toFixed(2))} متر
                     </td>
-                    <td className="py-2 px-3 text-center font-mono">
-                      {toFa((log.remainingAfterMm / 1000).toFixed(2))} م
+                    <td className="py-2 px-3 text-center font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                      {toFa((log.remainingAfterMm / 1000).toFixed(2))} متر
                     </td>
                     <td className="py-2 px-3 text-center font-mono">{money(log.costAmount)}</td>
                     <td className="py-2 px-3 text-center text-muted-foreground">{log.operatorName}</td>
+                    <td className="py-2 px-3 text-center">
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        disabled={printRollMutation.isPending}
+                        onClick={() => printRollMutation.mutate(log.veneerStockId)}
+                        className="size-7 text-sky-600"
+                        title="چاپ مجدد لیبل ته‌رول"
+                      >
+                        <Printer className="size-3.5" />
+                      </Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -2,10 +2,10 @@
 
 import * as React from "react";
 import {
+  AlertTriangle,
   FileCode,
   Upload,
   CheckCircle2,
-  Sparkles,
   ArrowRight,
   Wrench,
   RotateCcw,
@@ -16,11 +16,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import { toFa } from "@/lib/format";
 import { DesignPreview } from "@/components/wood/design-preview";
-import { getBlumSampleDxfContent } from "./dxf-importer";
 import type { RawPartItem } from "./edge-deduction";
+import { attachRouteStepsToSnapshot } from "@/lib/design-library/imported";
+import {
+  analyzePieceCncRequirement,
+  getStationShortLabelFa,
+  hasAnyEdgeBanding,
+} from "@/lib/piece-routing";
 import {
   buildProductionRouteForPart,
   importWorkshopCustomerFiles,
@@ -30,20 +36,81 @@ import {
   type WorkshopFinishMode,
 } from "./workshop-cnc-importer";
 
-interface DxfImportCardProps {
+export interface DxfImportCardProps {
   onImport: (parts: RawPartItem[], projectName?: string) => void;
+  onAppend?: (parts: RawPartItem[]) => void;
+  existingPartsCount?: number;
   onCancel?: () => void;
+  onPreviewChange?: (parts: RawPartItem[] | null) => void;
 }
 
 const FINISH_LABELS: Record<WorkshopFinishMode, string> = {
   VACUUM_MEMBRANE: "روکش ممبران / وکیوم PVC",
   POLYURETHANE_PAINT: "رنگ پلی‌اورتان",
-  WOOD_VENEER: "روکش چوب طبیعی + رنگ",
+  WOOD_VENEER: "روکش چوب طبیعی (پرس روکش)",
 };
 
 const VALID_EXT_REGEX = /\.(dxf|gc|nc|tap|mmg|tpl|art|tdb)$/i;
 
-export function DxfImportCard({ onImport }: DxfImportCardProps) {
+/**
+ * رمزگشایی هوشمند فایل‌های متنی کارگاهی (DXF / GC):
+ * پشتیبانی از BOMهای UTF-16LE/BE، تشخیص UTF-16 بدون BOM و بازگشت به Windows-1256 هنگام وجود `\uFFFD` در UTF-8.
+ */
+export function decodeWorkshopTextBytes(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le", { fatal: false }).decode(bytes);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be", { fatal: false }).decode(bytes);
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  }
+
+  // تشخیص احتمالی UTF-16 بدون BOM از روی بایت‌های صفر متناوب
+  const sampleLen = Math.min(bytes.length, 200);
+  if (sampleLen >= 4) {
+    let evenZeros = 0;
+    let oddZeros = 0;
+    const pairs = Math.floor(sampleLen / 2);
+    for (let i = 0; i + 1 < sampleLen; i += 2) {
+      if (bytes[i] === 0) evenZeros += 1;
+      if (bytes[i + 1] === 0) oddZeros += 1;
+    }
+    if (oddZeros >= pairs * 0.4 && evenZeros <= pairs * 0.1) {
+      return new TextDecoder("utf-16le", { fatal: false }).decode(bytes);
+    }
+    if (evenZeros >= pairs * 0.4 && oddZeros <= pairs * 0.1) {
+      return new TextDecoder("utf-16be", { fatal: false }).decode(bytes);
+    }
+  }
+
+  const utf8Text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  if (utf8Text.includes("\uFFFD")) {
+    try {
+      const win1256Text = new TextDecoder("windows-1256", { fatal: false }).decode(bytes);
+      if (win1256Text && !win1256Text.includes("\uFFFD")) {
+        return win1256Text;
+      }
+      // حتی اگر یکی دو کاراکتر نامعتبر داشت، اگر تعداد کاراکتر جایگزینی کمتر باشد ارجح است
+      const utf8Bad = (utf8Text.match(/\uFFFD/g) ?? []).length;
+      const winBad = (win1256Text.match(/\uFFFD/g) ?? []).length;
+      if (winBad < utf8Bad) return win1256Text;
+    } catch {
+      // اگر محیط رمزگشای windows-1256 نداشته باشد، همان UTF-8 بازگردانده می‌شود
+    }
+  }
+  return utf8Text;
+}
+
+export function DxfImportCard({
+  onImport,
+  onAppend,
+  existingPartsCount = 0,
+  onCancel,
+  onPreviewChange,
+}: DxfImportCardProps) {
   const [isDragging, setIsDragging] = React.useState(false);
   const [importResult, setImportResult] = React.useState<WorkshopCustomerImportResult | null>(null);
   const [selectedPartIdx, setSelectedPartIdx] = React.useState<number>(0);
@@ -67,6 +134,10 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
         if (/\.(tpl|art|tdb)$/i.test(file.name)) {
           const buf = new Uint8Array(await file.arrayBuffer());
           inputs.push({ name: file.name, path, bytes: buf });
+        } else if (typeof file.arrayBuffer === "function") {
+          const buf = new Uint8Array(await file.arrayBuffer());
+          const text = buf.length > 0 ? decodeWorkshopTextBytes(buf) : await file.text();
+          inputs.push({ name: file.name, path, text });
         } else {
           const text = await file.text();
           inputs.push({ name: file.name, path, text });
@@ -104,47 +175,43 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
     }
   };
 
-  const handleLoadSample = () => {
-    setIsProcessing(true);
-    try {
-      const sampleContent = getBlumSampleDxfContent();
-      const res = importWorkshopCustomerFiles([
-        { name: "sample-blum-cabinet.dxf", text: sampleContent },
-      ]);
-      setImportResult(res);
-      setSelectedPartIdx(0);
-      toast.success("پروژه استاندارد تست بلوم بارگذاری شد.");
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
   const handleChangeFinishMode = (nextMode: WorkshopFinishMode) => {
     setImportResult((prev) => {
       if (!prev) return prev;
       const updatedParts: ImportedWorkshopPart[] = prev.parts.map((part) => {
+        const preservedThickness =
+          typeof part.thickness === "number" && Number.isFinite(part.thickness) && part.thickness > 0
+            ? part.thickness
+            : part.designSnapshot?.material?.thicknessMm;
         const { route, workflowSteps, designRouteSteps, materialName, thicknessMm } = buildProductionRouteForPart({
           isCnc: Boolean(part.isCnc),
           isDoor: Boolean(part.isDoor),
           hasMiter45: part.productionRoute.some((r) => r.stationCode === "MITER"),
-          hasGlassCutout: part.name.includes("شیشه"),
+          hasGlassCutout: part.name.includes("شیشه") || part.productionRoute.some((r) => r.stationCode === "GLASS"),
           finishMode: nextMode,
           matchedBits: part.matchedBits,
           maxDepthMm: part.maxCutDepthMm,
+          thicknessMm: preservedThickness,
+          hasEdges: hasAnyEdgeBanding(part),
+          cncReasons: part.cncReasons,
         });
-        const nextSnapshot = part.designSnapshot
+        const syncedSnapshot = part.designSnapshot
+          ? attachRouteStepsToSnapshot(
+              part.designSnapshot,
+              designRouteSteps,
+              part.isDoor ? "FRONT" : "CARCASS",
+            )
+          : part.designSnapshot;
+        const nextSnapshot = syncedSnapshot
           ? {
-              ...part.designSnapshot,
+              ...syncedSnapshot,
               material: {
-                ...part.designSnapshot.material,
-                name: materialName,
+                ...syncedSnapshot.material,
+                finish: materialName,
                 thicknessMm,
               },
-              ...(part.designSnapshot.route
-                ? { route: { ...part.designSnapshot.route, steps: designRouteSteps } }
-                : {}),
             }
-          : part.designSnapshot;
+          : syncedSnapshot;
         return {
           ...part,
           material: materialName,
@@ -152,6 +219,7 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
           designSnapshot: nextSnapshot,
           productionRoute: route,
           customWorkflowSteps: workflowSteps,
+          designRouteSteps,
         };
       });
       return { ...prev, finishMode: nextMode, parts: updatedParts };
@@ -165,11 +233,54 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
       : importResult.parts.filter((p) => !p.isRevisionOrTest);
   }, [importResult, includeTestFiles]);
 
-  const activePart = visibleParts[selectedPartIdx] ?? visibleParts[0] ?? importResult?.parts[0] ?? null;
+  const hiddenRevisionStats = React.useMemo(() => {
+    if (!importResult || includeTestFiles) {
+      return { filesCount: 0, piecesCount: 0 };
+    }
+    const hiddenParts = importResult.parts.filter((p) => p.isRevisionOrTest);
+    if (hiddenParts.length === 0) {
+      return { filesCount: 0, piecesCount: 0 };
+    }
+    const hiddenFiles = new Set<string>();
+    let piecesCount = 0;
+    for (const part of hiddenParts) {
+      piecesCount += Number(part.count || 1);
+      if (Array.isArray(part.sourceFiles) && part.sourceFiles.length > 0) {
+        part.sourceFiles.forEach((file) => hiddenFiles.add(file));
+      } else {
+        hiddenFiles.add(part.id || part.name || String(piecesCount));
+      }
+    }
+    return {
+      filesCount: hiddenFiles.size || hiddenParts.length,
+      piecesCount,
+    };
+  }, [importResult, includeTestFiles]);
+
+  React.useEffect(() => {
+    if (visibleParts.length === 0) {
+      if (selectedPartIdx !== 0) setSelectedPartIdx(0);
+    } else if (selectedPartIdx >= visibleParts.length) {
+      setSelectedPartIdx(Math.max(0, visibleParts.length - 1));
+    }
+  }, [visibleParts.length, selectedPartIdx]);
+
+  React.useEffect(() => {
+    onPreviewChange?.(visibleParts.length > 0 ? visibleParts : null);
+    return () => onPreviewChange?.(null);
+  }, [visibleParts, onPreviewChange]);
+
+  const clampedIdx = visibleParts.length > 0 ? Math.min(selectedPartIdx, visibleParts.length - 1) : 0;
+  const activePart = visibleParts[clampedIdx] ?? visibleParts[0] ?? importResult?.parts[0] ?? null;
 
   const handleConfirmImport = () => {
     if (!importResult || visibleParts.length === 0) return;
     onImport(visibleParts, importResult.projectName);
+  };
+
+  const handleConfirmAppend = () => {
+    if (!importResult || visibleParts.length === 0 || !onAppend) return;
+    onAppend(visibleParts);
   };
 
   return (
@@ -182,10 +293,10 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className={`relative p-8 sm:p-12 text-center rounded-3xl border-2 border-dashed transition-all cursor-pointer ${
+          className={`relative p-6 text-center rounded-[14px] border border-dashed transition-colors cursor-pointer ${
             isDragging
-              ? "border-primary bg-primary/5 scale-[1.01]"
-              : "border-border/80 bg-card hover:border-primary/50"
+              ? "border-primary bg-primary/5"
+              : "border-[var(--separator-strong)] bg-card hover:border-foreground/30"
           }`}
           onClick={() => fileInputRef.current?.click()}
         >
@@ -212,46 +323,29 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
             }}
           />
 
-          <div className="max-w-lg mx-auto space-y-4">
-            <div className="size-16 rounded-3xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto shadow-xs">
-              <FileCode className="size-8" />
+          <div className="max-w-md mx-auto space-y-3">
+            <div className="size-10 rounded-xl bg-muted/70 text-foreground flex items-center justify-center mx-auto">
+              <FileCode className="size-5" />
             </div>
 
-            <div className="space-y-1.5">
-              <h3 className="text-base font-black text-foreground">
-                ورود پوشه سفارش مشتری (ArtCAM .GC / .TPL / .ART و .DXF)
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-foreground">
+                ورود نقشه و پوشه سفارش (DXF / ArtCAM .GC / .TPL)
               </h3>
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                پوشه مشتری یا فایل‌های <strong>.GC</strong> (جی‌کد ابزارزنی CNC)،{" "}
-                <strong>.TPL/.ART</strong> (لیست تیغ‌ها و کد طرح) و <strong>.DXF</strong>{" "}
-                (نقشه بلوم و اتوکد) را بکشید تا شکل واقعی قطعات، نوع تیغ و مراحل تولید به‌صورت خودکار استخراج شوند.
+              <p className="text-xs text-muted-foreground">
+                فایل یا پوشه طراحی مشتری را بکشید و رها کنید یا انتخاب نمایید.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <Button
                 type="button"
                 size="sm"
-                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs rounded-xl shadow-xs gap-1.5"
+                className="font-semibold text-xs rounded-[8px] gap-1.5"
                 disabled={isProcessing}
               >
-                <Upload className="size-4" />
-                <span>{isProcessing ? "در حال تحلیل..." : "انتخاب فایل‌های طراحی / G-Code"}</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  folderInputRef.current?.click();
-                }}
-                disabled={isProcessing}
-                className="font-bold text-xs rounded-xl gap-1.5"
-              >
-                <FolderOpen className="size-4" />
-                <span>انتخاب کل پوشه مشتری</span>
+                <Upload className="size-3.5" />
+                <span>{isProcessing ? "در حال تحلیل..." : "انتخاب فایل نقشه"}</span>
               </Button>
 
               <Button
@@ -260,12 +354,13 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
                 size="sm"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleLoadSample();
+                  folderInputRef.current?.click();
                 }}
-                className="border-primary/40 text-primary hover:bg-primary/10 font-bold text-xs rounded-xl gap-1.5"
+                disabled={isProcessing}
+                className="font-medium text-xs rounded-[8px] gap-1.5"
               >
-                <Sparkles className="size-4" />
-                <span>نمونه استاندارد بلوم</span>
+                <FolderOpen className="size-3.5" />
+                <span>انتخاب پوشه مشتری</span>
               </Button>
             </div>
           </div>
@@ -318,16 +413,55 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
                   <RotateCcw className="size-3.5 ml-1" />
                   انتخاب پوشه دیگر
                 </Button>
+                {onCancel && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={onCancel}
+                    className="rounded-xl text-xs font-bold"
+                  >
+                    بازگشت
+                  </Button>
+                )}
 
-                <Button
-                  type="button"
-                  onClick={handleConfirmImport}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs gap-1.5"
-                >
-                  <CheckCircle2 className="size-4" />
-                  <span>تأیید و ورود مستقیم به چیدمان Kardo AI</span>
-                  <ArrowRight className="size-4 rotate-180" />
-                </Button>
+                {existingPartsCount > 0 ? (
+                  <>
+                    {onAppend && (
+                      <Button
+                        type="button"
+                        onClick={handleConfirmAppend}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-4 py-2.5 rounded-xl shadow-xs gap-1.5"
+                      >
+                        <CheckCircle2 className="size-4" />
+                        <span>افزودن به قطعات فعلی</span>
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant={onAppend ? "outline" : "default"}
+                      onClick={handleConfirmImport}
+                      className={
+                        onAppend
+                          ? "font-black text-xs px-4 py-2.5 rounded-xl border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 gap-1.5"
+                          : "bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs gap-1.5"
+                      }
+                    >
+                      <span>جایگزینی کل لیست</span>
+                      <ArrowRight className="size-4 rotate-180" />
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    onClick={handleConfirmImport}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs gap-1.5"
+                  >
+                    <CheckCircle2 className="size-4" />
+                    <span>تأیید و ورود مستقیم به چیدمان Kardo AI</span>
+                    <ArrowRight className="size-4 rotate-180" />
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -353,14 +487,38 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
                   ))}
                 </div>
                 {importResult.testOrRevisionPartsCount > 0 && (
-                  <label className="flex items-center gap-2 pt-1 text-[11px] text-amber-700 dark:text-amber-400 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeTestFiles}
-                      onChange={(e) => setIncludeTestFiles(e.target.checked)}
-                    />
-                    نمایش و ورود فایل‌های تست / اصلاحی کارگاه ({toFa(importResult.testOrRevisionPartsCount)} مورد)
-                  </label>
+                  <div className="space-y-1.5 pt-1">
+                    <label className="flex items-center gap-2 text-[12px] text-[#9c4500] dark:text-[#ffb340] cursor-pointer">
+                      <Checkbox
+                        checked={includeTestFiles}
+                        onCheckedChange={(checked) => {
+                          const nextInclude = Boolean(checked);
+                          setIncludeTestFiles(nextInclude);
+                          if (importResult) {
+                            const nextCount = nextInclude
+                              ? importResult.parts.length
+                              : importResult.parts.filter((p) => !p.isRevisionOrTest).length;
+                            setSelectedPartIdx((prevIdx) =>
+                              nextCount > 0 ? Math.min(prevIdx, nextCount - 1) : 0,
+                            );
+                          }
+                        }}
+                      />
+                      <span>نمایش و ورود فایل‌های اصلاحی کارگاه ({toFa(importResult.testOrRevisionPartsCount)} مورد)</span>
+                    </label>
+                    {!includeTestFiles && hiddenRevisionStats.piecesCount > 0 && (
+                      <div
+                        role="status"
+                        data-testid="hidden-revision-files-warning"
+                        className="flex items-center gap-1.5 rounded-[10px] border border-[#b25000]/30 bg-[#b25000]/10 px-2.5 py-1.5 text-[12px] font-medium text-[#9c4500] dark:border-[#b25000]/40 dark:bg-[#b25000]/20 dark:text-[#ffb340]"
+                      >
+                        <AlertTriangle className="size-3.5 shrink-0" />
+                        <span>
+                          {toFa(hiddenRevisionStats.filesCount)} فایل ({toFa(hiddenRevisionStats.piecesCount)} قطعه) اصلاحی کارگاه در این فهرست مخفی است
+                        </span>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -414,8 +572,22 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
                 </div>
 
                 <div className="lg:col-span-7 space-y-2.5">
-                  <div className="text-xs font-bold">
-                    مراحل تولید کارگاهی برای قطعه انتخابی ({toFa(activePart.productionRoute.length)} ایستگاه):
+                  <div className="text-xs font-bold flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      مراحل تولید کارگاهی برای قطعه انتخابی ({toFa(activePart.productionRoute.length)} ایستگاه):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                      {activePart.productionRoute.map((step, i) => (
+                        <React.Fragment key={`${step.stationCode}-pill-${i}`}>
+                          <Badge variant="secondary" className="text-[10px] font-bold">
+                            {getStationShortLabelFa(step.stationCode)}
+                          </Badge>
+                          {i < activePart.productionRoute.length - 1 && (
+                            <span className="text-muted-foreground">←</span>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {activePart.productionRoute.map((step, i) => (
@@ -431,6 +603,42 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
                       </div>
                     ))}
                   </div>
+                  {(() => {
+                    const activeCncReasons =
+                      activePart.cncReasons && activePart.cncReasons.length > 0
+                        ? activePart.cncReasons
+                        : analyzePieceCncRequirement(activePart).reasons;
+                    if (activePart.designSnapshot.cncOps.length > 0 || activeCncReasons.length > 0) {
+                      return (
+                        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] font-bold text-amber-900 dark:text-amber-200 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>نیازمند تأیید فنی CNC پس از ثبت سفارش</span>
+                            <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-800 dark:text-amber-300">
+                              {toFa(activePart.designSnapshot.cncOps.length)} عملیات
+                            </Badge>
+                          </div>
+                          {activeCncReasons.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {activeCncReasons.map((reason, rIdx) => (
+                                <Badge
+                                  key={rIdx}
+                                  variant="outline"
+                                  className="text-[10px] bg-background/80 border-amber-500/40 text-amber-900 dark:text-amber-200"
+                                >
+                                  {reason}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                        ✓ بدون نیاز به CNC (برش مستقیم{hasAnyEdgeBanding(activePart) ? " + نوارکاری" : " بدون نوارکاری"})
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -450,7 +658,7 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
                 </thead>
                 <tbody className="divide-y divide-border/60">
                   {visibleParts.map((p, idx) => {
-                    const isSelected = idx === selectedPartIdx;
+                    const isSelected = idx === clampedIdx;
                     return (
                       <tr
                         key={p.id || idx}
@@ -477,19 +685,63 @@ export function DxfImportCard({ onImport }: DxfImportCardProps) {
                         <td className="p-2.5 font-mono text-center dir-ltr">
                           {p.length} × {p.width} × {p.thickness || 18}
                         </td>
-                        <td className="p-2.5 text-[11px] text-muted-foreground">
-                          {p.matchedBits.length > 0
-                            ? `${p.matchedBits.join(" • ")} (${p.maxCutDepthMm}mm)`
-                            : p.isCnc
-                              ? `عمق ${p.maxCutDepthMm}mm`
-                              : "فقط برش / نوار"}
+                        <td className="p-2.5 text-[11px] text-muted-foreground space-y-1">
+                          {(() => {
+                            const cncOps = p.designSnapshot?.cncOps ?? [];
+                            const rowReasons =
+                              p.cncReasons && p.cncReasons.length > 0
+                                ? p.cncReasons
+                                : analyzePieceCncRequirement(p).reasons;
+                            if (cncOps.length === 0 && rowReasons.length === 0) {
+                              return (
+                                <div className="space-y-0.5">
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold"
+                                  >
+                                    بدون نیاز به CNC
+                                  </Badge>
+                                  <div className="text-[10px] text-muted-foreground">
+                                    {hasAnyEdgeBanding(p) ? "فقط برش / نوار" : "فقط برش"}
+                                  </div>
+                                </div>
+                              );
+                            }
+                            const hasSourceDepth = cncOps.some(
+                              (op) => op.depthSource === "SOURCE_FILE" && typeof op.depthMm === "number" && op.depthMm > 0,
+                            );
+                            return (
+                              <>
+                                <div>
+                                  {p.matchedBits.length > 0
+                                    ? `${p.matchedBits.join(" • ")}${hasSourceDepth ? ` (${toFa(p.maxCutDepthMm)}mm)` : ""}`
+                                    : rowReasons.length > 0
+                                      ? rowReasons.join(" • ")
+                                      : hasSourceDepth
+                                        ? `عمق فایل ${toFa(p.maxCutDepthMm)}mm`
+                                        : "عمق تعیین‌نشده (نیازمند تعیین توسط مسئول فنی)"}
+                                </div>
+                                {cncOps.length > 0 && (
+                                  <div className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                                    <span>نیازمند تأیید فنی CNC پس از ثبت سفارش</span>
+                                    <span>({toFa(cncOps.length)} عملیات)</span>
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="p-2.5">
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
                             {p.productionRoute.map((r, ri) => (
-                              <Badge key={ri} variant="outline" className="text-[9px] font-mono">
-                                {r.stationCode}
-                              </Badge>
+                              <React.Fragment key={`${r.stationCode}-${ri}`}>
+                                <Badge variant="outline" className="text-[9px] font-bold" title={r.stationCode}>
+                                  {getStationShortLabelFa(r.stationCode)}
+                                </Badge>
+                                {ri < p.productionRoute.length - 1 && (
+                                  <span className="text-[10px] text-muted-foreground">←</span>
+                                )}
+                              </React.Fragment>
                             ))}
                           </div>
                         </td>

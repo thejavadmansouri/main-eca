@@ -6,7 +6,9 @@ import com.warehouseos.operator.data.remote.ApiService
 import com.warehouseos.operator.data.remote.dto.LoginRequest
 import com.warehouseos.operator.data.remote.safeApiCall
 import com.warehouseos.operator.data.session.AuthUser
+import com.warehouseos.operator.data.session.NoOpSessionCleanup
 import com.warehouseos.operator.data.session.SecureTokenStore
+import com.warehouseos.operator.data.session.SessionCleanup
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +26,7 @@ class AuthRepository @Inject constructor(
     private val api: ApiService,
     private val tokenStore: SecureTokenStore,
     private val watcher: WorkTaskWatcher,
+    private val sessionCleanup: SessionCleanup = NoOpSessionCleanup,
 ) {
 
     fun cachedUser(): AuthUser? = tokenStore.cachedUser()
@@ -43,9 +46,11 @@ class AuthRepository @Inject constructor(
      * spinner. [LOGOUT_TIMEOUT_MS] bounds that; the local session is gone either way.
      */
     suspend fun logout() {
+        val previousUserId = tokenStore.currentUserId()
         watcher.stop()
         runCatching { withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { api.logout() } }
         tokenStore.clear()
+        sessionCleanup.onSessionEnded(previousUserId)
     }
 
     /**
@@ -86,7 +91,9 @@ class AuthRepository @Inject constructor(
         return when (safeApiCall { api.me() }) {
             is ApiResult.Success -> StartupDestination.SHIFT_HOME
             ApiResult.Unauthorized -> {
+                val previousUserId = tokenStore.currentUserId()
                 tokenStore.clear()
+                sessionCleanup.onSessionEnded(previousUserId)
                 StartupDestination.LOGIN
             }
             is ApiResult.NetworkError, is ApiResult.ServerError -> StartupDestination.SHIFT_HOME

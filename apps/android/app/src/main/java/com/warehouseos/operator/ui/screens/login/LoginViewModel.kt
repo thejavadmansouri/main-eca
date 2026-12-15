@@ -6,6 +6,7 @@ import com.warehouseos.operator.data.notifications.WorkTaskWatcher
 import com.warehouseos.operator.data.remote.ApiResult
 import com.warehouseos.operator.data.repository.AuthRepository
 import com.warehouseos.operator.data.settings.AppSettings
+import com.warehouseos.operator.data.settings.SettingsStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,7 @@ data class LoginUiState(
     val username: String = "",
     val password: String = "",
     val serverUrl: String = "",
+    val serverUrlError: String? = null,
     val isSubmitting: Boolean = false,
     val error: String? = null,
     val loggedIn: Boolean = false,
@@ -42,14 +44,23 @@ class LoginViewModel @Inject constructor(
 
     /** Persisted immediately so the OkHttp interceptor uses it on the next request. */
     fun onServerUrlChange(value: String) {
-        settings.setBaseUrl(value)
-        _state.update { it.copy(serverUrl = value, error = null) }
+        val urlError = SettingsStore.validateBaseUrl(value)
+        if (urlError == null) {
+            settings.setBaseUrl(value)
+        }
+        _state.update { it.copy(serverUrl = value, serverUrlError = urlError, error = null) }
     }
 
     fun login() {
         val current = _state.value
         if (!current.canSubmit) return
-        _state.update { it.copy(isSubmitting = true, error = null) }
+        val urlError = SettingsStore.validateBaseUrl(current.serverUrl)
+        if (urlError != null) {
+            _state.update { it.copy(serverUrlError = urlError, error = urlError) }
+            return
+        }
+        settings.setBaseUrl(current.serverUrl)
+        _state.update { it.copy(isSubmitting = true, serverUrlError = null, error = null) }
 
         viewModelScope.launch {
             when (val result = authRepository.login(current.username, current.password)) {

@@ -24,8 +24,8 @@ data class MachinesUiState(
     val scanError: String? = null,
     val busyMachineId: String? = null,
     val successMessage: String? = null,
-    /** چک‌لیست در حال تیک — ایندکس مراحل */
-    val checkedSteps: Set<Int> = emptySet(),
+    /** چک‌لیست در حال تیک به تفکیک شناسهٔ برنامهٔ سرویس */
+    val checkedStepsByPlan: Map<String, Set<Int>> = emptyMap(),
     /** عکس لحظهٔ سرویس — فایل فشردهٔ آمادهٔ آپلود */
     val runPhotoFile: File? = null,
 )
@@ -84,14 +84,17 @@ class MachinesViewModel @Inject constructor(
         }
     }
 
-    fun dismissScannedMachine() = _uiState.update { it.copy(scannedMachine = null, scanError = null, checkedSteps = emptySet(), runPhotoFile = null) }
+    fun dismissScannedMachine() = _uiState.update {
+        it.copy(scannedMachine = null, scanError = null, checkedStepsByPlan = emptyMap(), runPhotoFile = null)
+    }
 
     fun clearMessages() = _uiState.update { it.copy(successMessage = null, error = null) }
 
-    fun toggleStep(index: Int) {
+    fun toggleStep(planId: String, index: Int) {
         _uiState.update { s ->
-            val next = if (index in s.checkedSteps) s.checkedSteps - index else s.checkedSteps + index
-            s.copy(checkedSteps = next)
+            val current = s.checkedStepsByPlan[planId].orEmpty()
+            val next = if (index in current) current - index else current + index
+            s.copy(checkedStepsByPlan = s.checkedStepsByPlan + (planId to next))
         }
     }
 
@@ -138,6 +141,7 @@ class MachinesViewModel @Inject constructor(
                 }
             }
 
+            val checked = planId?.let { _uiState.value.checkedStepsByPlan[it] }.orEmpty().toList()
             when (
                 val result = machineRepository.completeService(
                     machineId,
@@ -145,7 +149,7 @@ class MachinesViewModel @Inject constructor(
                     cost,
                     technician,
                     note,
-                    _uiState.value.checkedSteps.toList(),
+                    checked,
                     photoAssetId,
                     null,
                 )
@@ -155,7 +159,7 @@ class MachinesViewModel @Inject constructor(
                         s.copy(
                             busyMachineId = null,
                             scannedMachine = null,
-                            checkedSteps = emptySet(),
+                            checkedStepsByPlan = emptyMap(),
                             runPhotoFile = null,
                             successMessage = "سرویس ثبت شد — در پروندهٔ دستگاه درج گردید",
                         )

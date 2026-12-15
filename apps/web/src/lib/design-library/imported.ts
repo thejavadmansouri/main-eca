@@ -1,5 +1,5 @@
 /**
- * تبدیل قطعات واردشده از تست بلوم (DXF/پارامتریک/اکسل) به شناسنامهٔ طراحی.
+ * تبدیل قطعات واردشده (DXF/پارامتریک/اکسل) به شناسنامهٔ طراحی.
  *
  * هندسهٔ واقعی هر قطعه همان است که از فایل یا مدل پارامتریک آمده؛ این ماژول
  * هیچ کانتور حدسی نمی‌سازد. فقط وقتی هندسه‌ای در ورودی نباشد و
@@ -8,6 +8,8 @@
  * نمی‌کند.
  */
 
+import type { WorkflowStep } from "@/components/wood/test-blum/workflow-generator";
+import { normalizeEdgeBand, normalizeStationCode } from "@/lib/piece-label";
 import {
   computeParamsSignature,
   defaultMaterial,
@@ -19,6 +21,8 @@ import {
 } from "./engine";
 import type {
   CncOperation,
+  CncOperationType,
+  DepthSource,
   DesignBuild,
   DesignPart,
   DesignPartSnapshot,
@@ -28,10 +32,24 @@ import type {
   PartCategory,
   PartInstallMeta,
   ProductFamily,
+  RouteKind,
+  RouteStep,
   TemplateSource,
 } from "./types";
 
 export type ImportedDesignSource = "DXF" | "PARAMETRIC" | "EXCEL";
+
+export interface ImportedCncOpSpec {
+  id?: string;
+  label?: string;
+  type?: CncOperationType;
+  face?: "FRONT" | "BACK" | "EDGE";
+  depthMm?: number | null;
+  depthSource?: DepthSource;
+  toolFamily?: string | null;
+  geometryIds?: string[];
+  widthMm?: number;
+}
 
 export interface ImportedPartSnapshotInput {
   id?: string;
@@ -61,6 +79,10 @@ export interface ImportedPartSnapshotInput {
   notes?: string;
   /** فقط برای ورودی‌هایی که هندسه ندارند و باید محیط سادهٔ قطعه ساخته شود. */
   allowOutlineFallback?: boolean;
+  /** مسیر تولید صریح (در صورت استخراج از ایمپورتر یا ویرایش کاربر) */
+  routeSteps?: RouteStep[];
+  /** عملیات CNC استخراج‌شده از فایل (هرگز نباید TECH_APPROVED باشد) */
+  cncOps?: ImportedCncOpSpec[];
 }
 
 const SOURCE_DEFAULTS: Record<
@@ -68,9 +90,9 @@ const SOURCE_DEFAULTS: Record<
   { templateCode: string; templateLabel: string; source: TemplateSource }
 > = {
   DXF: {
-    templateCode: "BLUM-DXF",
-    templateLabel: "نقشهٔ DXF تست بلوم",
-    source: makeSource("GEOMETRY_FILE", "فایل هندسی DXF تست بلوم", "فایل مشتری — فقط برای همین سفارش"),
+    templateCode: "KARDO-DXF",
+    templateLabel: "نقشهٔ DXF واردشده",
+    source: makeSource("GEOMETRY_FILE", "فایل هندسی DXF واردشده", "فایل مشتری — فقط برای همین سفارش"),
   },
   PARAMETRIC: {
     templateCode: "KARDO-PARAMETRIC",
@@ -83,9 +105,9 @@ const SOURCE_DEFAULTS: Record<
     ),
   },
   EXCEL: {
-    templateCode: "BLUM-XLSX",
-    templateLabel: "فهرست برش اکسل تست بلوم",
-    source: makeSource("FABRICATION_FILE", "فهرست برش اکسل تست بلوم", "فایل کارگاهی — فقط برای همین سفارش"),
+    templateCode: "KARDO-XLSX",
+    templateLabel: "فهرست برش اکسل",
+    source: makeSource("FABRICATION_FILE", "فهرست برش اکسل کارگاهی", "فایل کارگاهی — فقط برای همین سفارش"),
   },
 };
 
@@ -119,13 +141,300 @@ function displayColorFor(input: ImportedPartSnapshotInput): string {
   return "#f8fafc";
 }
 
-function edgeSpecFor(input: ImportedPartSnapshotInput): EdgeSpec {
-  if (input.edgeL1 || input.edgeL2 || input.edgeW1 || input.edgeW2) {
+/** نرمال‌سازی مقدار نوار لبه؛ رشته‌های خالی، «-»، «0» و «بدون نوار» نواردار محسوب نمی‌شوند. */
+export function edgeBandValue(value: unknown): string | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? String(value) : undefined;
+  }
+  if (typeof value !== "string" && typeof value !== "boolean") return undefined;
+  const normalized = normalizeEdgeBand(value);
+  if (!normalized) return undefined;
+  const trimmed = normalized.trim();
+  if (trimmed === "۰" || trimmed === "ندارد") return undefined;
+  return trimmed;
+}
+
+const ROUTE_KIND_BY_STATION: Record<string, RouteKind> = {
+  SAW: "CUT",
+  VENEER_PRESS: "FINISH",
+  EDGE: "EDGE",
+  CNC: "CNC",
+  MITER: "CNC",
+  GROOVE: "CNC",
+  DRILL: "CNC",
+  SANDING: "SAND",
+  GLUE: "FINISH",
+  VACUUM: "FINISH",
+  PAINT: "FINISH",
+  ASSM: "ASSEMBLY",
+  QC_PACK: "PACK",
+  LOAD: "PACK",
+  GLASS: "GLASS",
+  HARDWARE: "HARDWARE",
+};
+
+const WORKFLOW_META_BY_STATION: Record<string, { id: string; badge: string }> = {
+  SAW: { id: "cut", badge: "۱: برش" },
+  VENEER_PRESS: { id: "veneer_press", badge: "۲: پرس روکش" },
+  CNC: { id: "cnc", badge: "۲: CNC" },
+  EDGE: { id: "pvc", badge: "۲: PVC" },
+  MITER: { id: "miter", badge: "۲: ۴۵°" },
+  GROOVE: { id: "groove", badge: "۲: شیار" },
+  DRILL: { id: "drill", badge: "۲: سوراخکاری" },
+  SANDING: { id: "sanding_1", badge: "۳: سنباده" },
+  GLUE: { id: "glue", badge: "۵: چسب وکیوم" },
+  VACUUM: { id: "vacuum", badge: "۵: پرس وکیوم" },
+  PAINT: { id: "paint", badge: "۶: رنگ‌آمیزی" },
+  GLASS: { id: "glass", badge: "۶: شیشه و آلومینیوم" },
+  ASSM: { id: "assm", badge: "۷: مونتاژ" },
+  QC_PACK: { id: "qc", badge: "۸: کنترل کیفیت" },
+  LOAD: { id: "load", badge: "۹: بارگیری" },
+};
+
+/** تبدیل گام‌های مسیر کارگاهی (`WorkflowStep[]`) به گام‌های مسیر طراحی (`RouteStep[]`). */
+export function workflowStepsToRouteSteps(steps: WorkflowStep[]): RouteStep[] {
+  const active = steps.filter((step) => step.active !== false);
+  const source = active.length > 0 ? active : steps;
+  return source.map((step, idx) => {
+    const stationCode = normalizeStationCode(step.stationCode) || step.stationCode;
+    const nextCode = idx + 1 < source.length
+      ? normalizeStationCode(source[idx + 1]!.stationCode) || source[idx + 1]!.stationCode
+      : undefined;
+    const qc = step.note || step.reason;
     return {
-      L1: input.edgeL1,
-      L2: input.edgeL2,
-      W1: input.edgeW1,
-      W2: input.edgeW2,
+      id: step.id || `route-step-${idx + 1}-${stationCode.toLowerCase()}`,
+      kind: ROUTE_KIND_BY_STATION[stationCode] ?? "CNC",
+      stationCode,
+      title: step.title,
+      required: true,
+      ...(qc ? { qc } : {}),
+      ...(nextCode ? { next: nextCode } : {}),
+    };
+  });
+}
+
+/** بازیابی گام‌های مسیر کارگاهی (`WorkflowStep[]`) از `designSnapshot.route.steps`. */
+export function routeStepsToWorkflowSteps(steps: RouteStep[]): WorkflowStep[] {
+  let sandingSeen = 0;
+  return steps.map((step) => {
+    const stationCode = normalizeStationCode(step.stationCode) || step.stationCode;
+    const meta = WORKFLOW_META_BY_STATION[stationCode];
+    let id = meta?.id ?? (step.id || stationCode.toLowerCase());
+    let badge = meta?.badge ?? step.stationCode;
+    if (stationCode === "SANDING") {
+      sandingSeen += 1;
+      if (sandingSeen > 1) {
+        id = "sanding_2";
+        badge = "۴: سنباده نرم";
+      }
+    }
+    const note = step.qc || step.prerequisite || step.title;
+    return {
+      id,
+      stationCode,
+      title: step.title,
+      stationBadge: badge,
+      active: true,
+      done: false,
+      note,
+      ...(step.qc ? { reason: step.qc } : {}),
+    };
+  });
+}
+
+/** بررسی اینکه آیا مسیر تولید شامل ایستگاه فعال CNC هست یا خیر. */
+export function routeContainsCnc(
+  steps?: ReadonlyArray<{ stationCode?: string | null; active?: boolean | null }> | null,
+): boolean {
+  if (!Array.isArray(steps) || steps.length === 0) return false;
+  return steps.some(
+    (step) =>
+      step &&
+      step.active !== false &&
+      normalizeStationCode(step.stationCode) === "CNC",
+  );
+}
+
+function inferImportedCncOpType(primitives: GeomPrimitive[]): CncOperationType {
+  if (primitives.some((p) => p.layer !== "OUTLINE" && p.role === "cut")) return "PROFILE";
+  if (primitives.some((p) => p.layer === "POCKET" || p.role === "pocket")) return "POCKET";
+  if (primitives.some((p) => p.layer === "HOLE" || p.role === "hole")) return "DRILL";
+  return "GROOVE";
+}
+
+function buildImportedCncOp(
+  partKey: string,
+  primitives: GeomPrimitive[],
+  thicknessMm: number,
+  spec?: ImportedCncOpSpec,
+  index = 0,
+): CncOperation {
+  const face = spec?.face ?? "FRONT";
+  const rawDepth = typeof spec?.depthMm === "number" && Number.isFinite(spec.depthMm) ? round2(spec.depthMm) : 0;
+  const hasPositiveDepth = rawDepth > 0;
+  // عملیات واردشده هرگز نباید تأیید فنی (TECH_APPROVED) یا امضای مسئول فنی داشته باشد.
+  const depthSource: DepthSource =
+    spec?.depthSource === "SOURCE_FILE" && hasPositiveDepth ? "SOURCE_FILE" : "UNSET";
+  const depthMm = depthSource === "SOURCE_FILE" ? rawDepth : 0;
+  const inferredType = spec?.type ?? inferImportedCncOpType(primitives);
+  const type: CncOperationType =
+    depthSource === "SOURCE_FILE" && thicknessMm > 0 && depthMm >= thicknessMm
+      ? "PROFILE"
+      : inferredType;
+  const geometryIds =
+    spec?.geometryIds ??
+    primitives
+      .filter((p) => p.layer !== "OUTLINE" && p.layer !== "DISPLAY")
+      .map((p) => p.id);
+
+  return {
+    id: spec?.id?.trim() || `${partKey}-cnc-${index + 1}`,
+    partKey,
+    face,
+    type,
+    label: spec?.label?.trim() || "عملیات CNC (نیازمند تأیید فنی)",
+    geometryIds,
+    ...(spec?.widthMm !== undefined ? { widthMm: spec.widthMm } : {}),
+    depthMm,
+    depthSource,
+    depthReference: face === "BACK" ? "BACK_FACE" : face === "EDGE" ? "EDGE" : "FRONT_FACE",
+    toolFamily: spec?.toolFamily?.trim() || "",
+    toolProfile: null,
+    passes: null,
+    passDepthMm: null,
+    order: index + 1,
+    prerequisite: [],
+    requiresApproval: true,
+    machineProfileId: "",
+    approvedBy: "",
+    approvedAt: "",
+  };
+}
+
+function resolveImportedCncOps(
+  partKey: string,
+  primitives: GeomPrimitive[],
+  thicknessMm: number,
+  routeSteps: RouteStep[],
+  specs?: ImportedCncOpSpec[],
+): CncOperation[] {
+  if (!routeContainsCnc(routeSteps)) return [];
+  if (Array.isArray(specs) && specs.length > 0) {
+    return specs.map((spec, idx) => buildImportedCncOp(partKey, primitives, thicknessMm, spec, idx));
+  }
+  return [buildImportedCncOp(partKey, primitives, thicknessMm, undefined, 0)];
+}
+
+/** الصاق/به‌روزرسانی مسیر مراحل تولید در `designSnapshot.route.steps` بدون جهش ورودی. */
+export function attachRouteStepsToSnapshot(
+  snapshot: DesignPartSnapshot,
+  steps: RouteStep[],
+  fallbackPartFamily = "CARCASS",
+): DesignPartSnapshot {
+  const copiedSteps = steps.map((step) => ({ ...step }));
+  const route = snapshot.route
+    ? { ...snapshot.route, steps: copiedSteps }
+    : {
+        partFamily: snapshot.category === "GLASS" ? "GLASS" : snapshot.category === "FRONT" ? "FRONT" : fallbackPartFamily,
+        partKeys: [snapshot.partKey],
+        steps: copiedSteps,
+      };
+  const hasCnc = routeContainsCnc(copiedSteps);
+  const isImportedSnapshot =
+    snapshot.templateCode === "KARDO-PARAMETRIC" ||
+    snapshot.source?.kind === "GEOMETRY_FILE" ||
+    snapshot.source?.kind === "FABRICATION_FILE" ||
+    !String(snapshot.templateCode ?? "").startsWith("KD-");
+
+  const existingCncOps = Array.isArray(snapshot.cncOps) ? snapshot.cncOps : [];
+  let cncOps = existingCncOps;
+  if (!hasCnc) {
+    cncOps = [];
+  } else if (cncOps.length === 0 && isImportedSnapshot) {
+    cncOps = [
+      buildImportedCncOp(
+        snapshot.partKey,
+        snapshot.geometry?.primitives ?? [],
+        snapshot.material?.thicknessMm ?? 16,
+        undefined,
+        0,
+      ),
+    ];
+  }
+
+  const nextSnapshot: DesignPartSnapshot = {
+    ...snapshot,
+    route,
+    cncOps,
+  };
+
+  if (cncOps.length === 0 && existingCncOps.length > 0 && snapshot.readiness) {
+    const remainingIssues = snapshot.readiness.issues.filter(
+      (issue) =>
+        issue.code !== "CNC_DEPTH_UNSET" &&
+        issue.code !== "CNC_TOOL_UNSET" &&
+        issue.code !== "MACHINE_PROFILE_UNCONFIRMED" &&
+        issue.code !== "CNC_DEPTH_NOT_TECH_APPROVED" &&
+        issue.code !== "CNC_APPROVER_MISSING",
+    );
+    const hasBlocker = remainingIssues.some((issue) => issue.severity === "blocker");
+    nextSnapshot.readiness = {
+      design: snapshot.readiness.design,
+      production: snapshot.readiness.design === "BLOCKED" || hasBlocker ? "DESIGN_READY" : "PRODUCTION_READY",
+      issues: remainingIssues,
+    };
+  } else if (cncOps.length > 0 && snapshot.cncOps.length === 0 && snapshot.readiness) {
+    const issues = [...snapshot.readiness.issues];
+    const op = cncOps[0]!;
+    if (!(typeof op.depthMm === "number" && op.depthMm > 0)) {
+      issues.push({
+        code: "CNC_DEPTH_UNSET",
+        label: `عمق «${op.label}» تأیید نشده است.`,
+        severity: "blocker",
+        partKey: snapshot.partKey,
+        opId: op.id,
+      });
+    }
+    if (!op.toolFamily?.trim()) {
+      issues.push({
+        code: "CNC_TOOL_UNSET",
+        label: `خانوادهٔ ابزار برای «${op.label}» تعیین نشده است.`,
+        severity: "blocker",
+        partKey: snapshot.partKey,
+        opId: op.id,
+      });
+    }
+    if (!op.machineProfileId?.trim()) {
+      issues.push({
+        code: "MACHINE_PROFILE_UNCONFIRMED",
+        label: `پروفایل دستگاه برای «${op.label}» تأیید نشده است.`,
+        severity: "blocker",
+        partKey: snapshot.partKey,
+        opId: op.id,
+      });
+    }
+    nextSnapshot.readiness = {
+      design: snapshot.readiness.design,
+      production: "DESIGN_READY",
+      issues,
+    };
+  }
+
+  return nextSnapshot;
+}
+
+function edgeSpecFor(input: ImportedPartSnapshotInput): EdgeSpec {
+  if (
+    input.edgeL1 !== undefined ||
+    input.edgeL2 !== undefined ||
+    input.edgeW1 !== undefined ||
+    input.edgeW2 !== undefined
+  ) {
+    return {
+      L1: edgeBandValue(input.edgeL1),
+      L2: edgeBandValue(input.edgeL2),
+      W1: edgeBandValue(input.edgeW1),
+      W2: edgeBandValue(input.edgeW2),
     };
   }
   const band = input.isDoor ? "PVC 2mm" : "PVC 1mm";
@@ -249,8 +558,17 @@ export function snapshotFromImportedPart(input: ImportedPartSnapshotInput): Desi
     installMeta: installMetaFor(input, category, templateCode, templateLabel, instanceId),
   };
 
-  const emptyOps: CncOperation[] = [];
-  const route = routeForPart(part, Boolean(input.isCnc));
+  const defaultRoute = routeForPart(part, Boolean(input.isCnc));
+  const route = input.routeSteps?.length
+    ? { ...defaultRoute, steps: input.routeSteps.map((step) => ({ ...step })) }
+    : defaultRoute;
+  const cncOps = resolveImportedCncOps(
+    part.key,
+    geometry.primitives,
+    material.thicknessMm,
+    route.steps,
+    input.cncOps,
+  );
   const source = defaults.source;
   const base = {
     templateCode,
@@ -269,7 +587,7 @@ export function snapshotFromImportedPart(input: ImportedPartSnapshotInput): Desi
     unit: "mm" as const,
     geometry,
     parts: [part],
-    cncOps: emptyOps,
+    cncOps,
     routes: [route],
     materials: [material],
     source,
@@ -295,7 +613,7 @@ export function snapshotFromImportedPart(input: ImportedPartSnapshotInput): Desi
     partName: part.name,
     category: part.category,
     geometry: build.geometry,
-    cncOps: [],
+    cncOps: build.cncOps,
     route,
     material: part.material,
     workFace: part.workFace,

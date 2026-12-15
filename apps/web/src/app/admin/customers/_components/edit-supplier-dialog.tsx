@@ -108,7 +108,7 @@ export function EditSupplierDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg" dir="rtl">
+      <DialogContent className="w-[min(96vw,56rem)] max-w-none" dir="rtl">
         <DialogHeader className="text-right border-b pb-3">
           <DialogTitle className="text-base font-black flex items-center gap-2">
             <Truck className="size-5 text-amber-600" />

@@ -5,9 +5,10 @@ import { BarcodeController } from './barcode.controller';
 
 import { PrismaModule } from '../prisma/prisma.module';
 import { InventoryOperationModule } from '../inventory-operation/inventory-operation.module';
+import { WarehousesModule } from '../warehouses/warehouses.module';
 
 @Module({
-  imports: [PrismaModule, InventoryOperationModule],
+  imports: [PrismaModule, InventoryOperationModule, WarehousesModule],
 
   controllers: [BarcodeController],
 

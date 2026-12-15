@@ -1,5 +1,14 @@
-// منطق خالص تقویم قرارها — بدون React، قابل آزمون.
-import { formatJalali, toFaDigits } from "./jalali";
+// منطق خالص تقویم قرارها — بر پایهٔ تقویم جلالی (date-fns-jalali)، بدون React، قابل آزمون.
+import {
+  addMonths,
+  eachDayOfInterval,
+  endOfMonth,
+  getDate,
+  getMonth,
+  getYear,
+  startOfMonth,
+} from "date-fns-jalali";
+import { toFaDigits } from "./jalali";
 import type {
   AppointmentRow,
   AppointmentSettingsRow,
@@ -45,6 +54,7 @@ export interface CalendarDay {
   dayNumber: string;
   isToday: boolean;
   isHoliday: boolean;
+  isOutsideMonth?: boolean;
 }
 
 export function dateKey(date: Date): string {
@@ -64,34 +74,42 @@ export function isSameLocalDay(a: Date | string, b: Date | string): boolean {
 
 export function weekDays(anchor: Date, now = new Date()): CalendarDay[] {
   const start = startOfWeek(anchor);
-  return Array.from({ length: 7 }, (_, index) => {
-    const date = addDays(start, index);
-    return {
-      date,
-      key: dateKey(date),
-      weekday: weekdayLabel(date),
-      dayNumber: toFaDigits(String(date.getDate())),
-      isToday: sameDay(date, now),
-      isHoliday: false,
-    };
-  });
+  return eachDayOfInterval({ start, end: addDays(start, 6) }).map((date) => ({
+    date,
+    key: dateKey(date),
+    weekday: weekdayLabel(date),
+    dayNumber: toFaDigits(String(getDate(date))),
+    isToday: sameDay(date, now),
+    isHoliday: false,
+  }));
 }
 
-/** شبکهٔ ۶×۷ ماه — از شنبهٔ پیش از اول ماه تا ۴۲ روز. */
+/** شبکهٔ ۶×۷ ماه شمسی — از شنبهٔ پیش از اول ماه جلالی تا ۴۲ روز. */
 export function monthGridDays(anchor: Date, now = new Date()): CalendarDay[] {
-  const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  const first = startOfMonth(anchor);
   const start = startOfWeek(first);
-  return Array.from({ length: 42 }, (_, index) => {
-    const date = addDays(start, index);
-    return {
-      date,
-      key: dateKey(date),
-      weekday: weekdayLabel(date),
-      dayNumber: toFaDigits(String(date.getDate())),
-      isToday: sameDay(date, now),
-      isHoliday: false,
-    };
-  });
+  const anchorMonth = getMonth(anchor);
+  const anchorYear = getYear(anchor);
+  return eachDayOfInterval({ start, end: addDays(start, 41) }).map((date) => ({
+    date,
+    key: dateKey(date),
+    weekday: weekdayLabel(date),
+    dayNumber: toFaDigits(String(getDate(date))),
+    isToday: sameDay(date, now),
+    isHoliday: false,
+    isOutsideMonth: getMonth(date) !== anchorMonth || getYear(date) !== anchorYear,
+  }));
+}
+
+export function addJalaliMonths(date: Date, amount: number): Date {
+  return addMonths(date, amount);
+}
+
+export function jalaliMonthBounds(date: Date): { start: Date; end: Date } {
+  return {
+    start: startOfMonth(date),
+    end: endOfMonth(date),
+  };
 }
 
 const FA_WEEKDAYS = [
@@ -130,25 +148,105 @@ const FA_MONTHS = [
   "اسفند",
 ];
 
-/** ماه و سال شمسی با ارقام فارسی — از تقویم جلالی خود پروژه. */
+/** ماه و سال شمسی با ارقام فارسی — بر پایهٔ date-fns-jalali. */
 export function jalaliMonthLabel(date: Date): string {
-  const formatted = formatJalali(date); // ۱۴۰۵/۰۵/۱۲
-  const parts = formatted.replace(/[۰-۹]/g, (digit) => {
-    const index = "۰۱۲۳۴۵۶۷۸۹".indexOf(digit);
-    return String(index);
-  });
-  const [year, month] = parts.split("/");
-  return `${FA_MONTHS[Number(month) - 1] ?? month} ${toFaDigits(year)}`;
+  const month = getMonth(date);
+  const year = getYear(date);
+  return `${FA_MONTHS[month] ?? String(month + 1)} ${toFaDigits(String(year))}`;
+}
+
+/** برچسب خوانای فارسی برای یک بازهٔ تاریخ شمسی (مثلاً «۲۱ تا ۲۷ آذر ۱۴۰۵»). */
+export function jalaliRangeLabel(from: Date, toInclusive: Date): string {
+  const fy = getYear(from);
+  const fm = getMonth(from);
+  const fd = toFaDigits(String(getDate(from)));
+  const ty = getYear(toInclusive);
+  const tm = getMonth(toInclusive);
+  const td = toFaDigits(String(getDate(toInclusive)));
+  const fMonth = FA_MONTHS[fm] ?? String(fm + 1);
+  const tMonth = FA_MONTHS[tm] ?? String(tm + 1);
+
+  if (fy === ty && fm === tm) {
+    if (fd === td) return `${fd} ${fMonth} ${toFaDigits(String(fy))}`;
+    return `${fd} تا ${td} ${fMonth} ${toFaDigits(String(fy))}`;
+  }
+  if (fy === ty) {
+    return `${fd} ${fMonth} تا ${td} ${tMonth} ${toFaDigits(String(fy))}`;
+  }
+  return `${fd} ${fMonth} ${toFaDigits(String(fy))} تا ${td} ${tMonth} ${toFaDigits(String(ty))}`;
 }
 
 export function jalaliFullDate(date: Date): string {
-  const formatted = formatJalali(date);
-  const parts = formatted.replace(/[۰-۹]/g, (digit) => {
-    const index = "۰۱۲۳۴۵۶۷۸۹".indexOf(digit);
-    return String(index);
-  });
-  const [year, month, day] = parts.split("/");
+  const year = String(getYear(date)).padStart(4, "0");
+  const month = String(getMonth(date) + 1).padStart(2, "0");
+  const day = String(getDate(date)).padStart(2, "0");
   return toFaDigits(`${day}/${month}/${year}`);
+}
+
+export interface PositionedAppointment {
+  appointment: AppointmentRow;
+  colIndex: number;
+  colCount: number;
+}
+
+/**
+ * چیدمان ستونی قرارهای هم‌زمان در یک روز برای جلوگیری از افتادن کارت‌ها روی هم.
+ * خوشه‌های هم‌پوشان هرکدام `colCount` مستقل می‌گیرند تا عرض هر کارت بیشینه بماند.
+ */
+export function layoutDayAppointments(
+  rows: AppointmentRow[],
+): PositionedAppointment[] {
+  if (rows.length === 0) return [];
+  const sorted = [...rows].sort((a, b) => {
+    const diff =
+      new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+    if (diff !== 0) return diff;
+    return new Date(a.endTime).getTime() - new Date(b.endTime).getTime();
+  });
+
+  const out: PositionedAppointment[] = [];
+  let cluster: Array<{ appointment: AppointmentRow; colIndex: number }> = [];
+  let colEnds: number[] = [];
+  let clusterMaxEnd = -Infinity;
+
+  const flushCluster = () => {
+    if (cluster.length === 0) return;
+    const colCount = Math.max(1, colEnds.length);
+    for (const item of cluster) {
+      out.push({
+        appointment: item.appointment,
+        colIndex: item.colIndex,
+        colCount,
+      });
+    }
+    cluster = [];
+    colEnds = [];
+    clusterMaxEnd = -Infinity;
+  };
+
+  for (const appointment of sorted) {
+    const start = new Date(appointment.startTime).getTime();
+    const rawEnd = new Date(appointment.endTime).getTime();
+    const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : start + 15 * 60_000;
+
+    if (cluster.length > 0 && start >= clusterMaxEnd) {
+      flushCluster();
+    }
+
+    let assignedCol = colEnds.findIndex((colEnd) => colEnd <= start);
+    if (assignedCol === -1) {
+      assignedCol = colEnds.length;
+      colEnds.push(end);
+    } else {
+      colEnds[assignedCol] = end;
+    }
+
+    cluster.push({ appointment, colIndex: assignedCol });
+    if (end > clusterMaxEnd) clusterMaxEnd = end;
+  }
+
+  flushCluster();
+  return out;
 }
 
 export function timeLabel(date: Date): string {

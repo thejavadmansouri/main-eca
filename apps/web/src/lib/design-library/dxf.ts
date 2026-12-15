@@ -46,6 +46,22 @@ function primsToModel(cad: Cad, geometry: DesignGeometry, prefix: string): Recor
       const line = new cad.paths.Line([p.x1, H - p.y1], [p.x2, H - p.y2]);
       Object.assign(line, { layer });
       put(layer, line);
+      if (layer === "GROOVE" && p.bitDiameterMm && p.bitDiameterMm > 0) {
+        const half = p.bitDiameterMm / 2;
+        const dx = p.x2 - p.x1;
+        const dy = p.y2 - p.y1;
+        const len = Math.hypot(dx, dy);
+        if (len > 0.01) {
+          const nx = (-dy / len) * half;
+          const ny = (dx / len) * half;
+          const edgeA = new cad.paths.Line([p.x1 + nx, H - (p.y1 + ny)], [p.x2 + nx, H - (p.y2 + ny)]);
+          const edgeB = new cad.paths.Line([p.x1 - nx, H - (p.y1 - ny)], [p.x2 - nx, H - (p.y2 - ny)]);
+          Object.assign(edgeA, { layer: "DISPLAY" });
+          Object.assign(edgeB, { layer: "DISPLAY" });
+          put("DISPLAY", edgeA);
+          put("DISPLAY", edgeB);
+        }
+      }
     } else if (p.kind === "circle") {
       const circle = new cad.paths.Circle([p.cx, H - p.cy], p.r);
       Object.assign(circle, { layer });
@@ -141,6 +157,19 @@ export async function buildDesignDxf(
     { units: cad.unitType.Millimeter, models: models as never },
     { units: cad.unitType.Millimeter },
   );
+  const perLineComments: string[] = [];
+  for (const p of geometry.primitives) {
+    if (
+      p.kind === "line" &&
+      p.layer === "GROOVE" &&
+      (p.lineIndex != null || p.bitType || p.bitDiameterMm != null || p.cutDepthMm != null || p.passCount != null)
+    ) {
+      perLineComments.push(
+        "999",
+        `GROOVE_LINE #${p.lineIndex ?? "?"} | BIT=${p.bitType ?? "UNSET"} D=${p.bitDiameterMm ?? "UNSET"}mm | DEPTH=${p.cutDepthMm ?? "UNSET"}mm | PASSES=${p.passCount ?? "UNSET"} | (${p.x1.toFixed(2)},${p.y1.toFixed(2)})->(${p.x2.toFixed(2)},${p.y2.toFixed(2)})`,
+      );
+    }
+  }
   const comment = [
     "999",
     `KARDO DESIGN ${metaLine}`,
@@ -148,6 +177,7 @@ export async function buildDesignDxf(
     "GEOMETRY ONLY - NOT A MACHINE PROGRAM",
     "999",
     "depth/tool/order are in the operations sheet and approved technical profile",
+    ...perLineComments,
     "",
   ].join("\n");
   content = comment + content;

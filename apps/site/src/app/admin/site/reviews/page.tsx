@@ -32,8 +32,8 @@ export default function ReviewsPage() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
-        title="نظرات در انتظار تأیید"
-        description="نظرهای خریدارِ غیرواقعی که برای نمایش در سایت باید تأیید شوند"
+        title="دیدگاه‌های در انتظار تأیید"
+        description="دیدگاه‌های ثبت‌شده در صفحات کالا که پیش از نمایش عمومی نیاز به تأیید دارند"
         icon={MessageSquareText}
       />
 

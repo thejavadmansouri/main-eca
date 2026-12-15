@@ -1,13 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { installationModules } from "./api";
 import { useAuthStore } from "./auth-store";
+import { useFallbackPoll } from "./use-live-events";
 import type { NavItem, NavSection } from "./nav";
 
 const pages: Record<string,string[]> = {
   inventory:["inventory","inventory-transfer","inventory-count","locations","location-types","labels","shortages","logistics","voice-input","product-requests","review","imports"],
-  production:["wood-industry","design-library","manufacturing","shop-floor","orders","part-catalog","arsham-compare"],
+  production:["wood-industry","manufacturing","shop-floor","orders","part-catalog","arsham-compare","machines"],
   accounting:["vouchers","bi"], treasury:["treasury","payouts","receipts"], purchase:["purchases","suppliers"],
-  sales:["invoices","pos","quotations","returns","repairs","documents","pricing"], shop:["site-products","online-orders","integrations"],
+  sales:["invoices","pos","quotations","returns","documents","pricing"], shop:["online-orders","integrations"],
   crm:["crm","customer-club"], hr:["hr"], appointments:["appointments"],
 };
 export function licensedPage(path:string, modules:string[] | null | undefined) {
@@ -33,5 +34,13 @@ export function licensedNavigation(sections:NavSection[], modules:string[] | nul
 }
 export function useInstallationModules() {
   const user = useAuthStore(s=>s.user);
-  return useQuery({queryKey:["installation-modules",user?.id],queryFn:installationModules,enabled:!!user,refetchInterval:60000});
+  const fallbackPoll = useFallbackPoll(300_000);
+  return useQuery({
+    queryKey:["installation-modules",user?.id],
+    queryFn:installationModules,
+    enabled:!!user,
+    staleTime: 5 * 60_000,
+    refetchInterval: fallbackPoll,
+    refetchIntervalInBackground: false,
+  });
 }

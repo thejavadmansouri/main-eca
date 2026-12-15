@@ -138,11 +138,19 @@ describe('PaymentsRecomposeService', () => {
       };
     });
 
-    // نوشتنِ نسبی — همان کاری که Prisma با increment/decrement می‌کند.
+    // نوشتنِ قطعی یا نسبی — منطبق با Prisma (عدد مستقیم = جایگزینی، increment/decrement = تغییر نسبی).
     prisma.saleInvoice.update.mockImplementation(async (args: any) => {
       const d = args.data ?? {};
-      applyDelta(d.paidAmount, (v) => (state.paidAmount += v));
-      applyDelta(d.dueAmount, (v) => (state.dueAmount += v));
+      applyField(
+        d.paidAmount,
+        (v) => (state.paidAmount = v),
+        (v) => (state.paidAmount += v),
+      );
+      applyField(
+        d.dueAmount,
+        (v) => (state.dueAmount = v),
+        (v) => (state.dueAmount += v),
+      );
       if ('dueDate' in d) state.dueDate = d.dueDate ?? null;
       if (typeof d.customerId === 'string') state.customerId = d.customerId;
       return {};
@@ -177,13 +185,17 @@ describe('PaymentsRecomposeService', () => {
     service = module.get(PaymentsRecomposeService);
   });
 
-  function applyDelta(value: any, apply: (v: number) => void) {
-    if (typeof value === 'number') return apply(value);
+  function applyField(
+    value: any,
+    set: (v: number) => void,
+    delta: (v: number) => void,
+  ) {
+    if (typeof value === 'number') return set(value);
     if (value && typeof value === 'object' && 'increment' in value) {
-      return apply(value.increment);
+      return delta(value.increment);
     }
     if (value && typeof value === 'object' && 'decrement' in value) {
-      return apply(-value.decrement);
+      return delta(-value.decrement);
     }
   }
 
@@ -527,5 +539,134 @@ describe('PaymentsRecomposeService', () => {
     ).rejects.toMatchObject({
       response: { error: 'CREDIT_EXCEEDS_REMAINDER' },
     });
+  });
+
+  it('#20: کاهش پرداخت روی فاکتورِ اضافه‌پرداخت‌شده (پس از مرجوعی) بدون RECOMPOSE_STATE_MISMATCH انجام می‌شود', async () => {
+    state.total = 50_000_000;
+    state.paidAmount = 100_000_000;
+    state.dueAmount = 0;
+    state.rows = [{ method: PaymentMethod.CARD, amount: 100_000_000 }];
+
+    const s = await service.recompose(
+      'inv1',
+      baseDto({
+        payments: [
+          { method: PaymentMethod.CARD, amount: 30_000_000 },
+          { method: PaymentMethod.CREDIT, amount: 20_000_000 },
+        ],
+      }),
+      'u1',
+      Role.MANAGER,
+    );
+
+    expect(state.paidAmount).toBe(30_000_000);
+    expect(state.dueAmount).toBe(20_000_000);
+    expect(s.invoice.paidAmount).toBe(30_000_000);
+    expect(s.invoice.dueAmount).toBe(20_000_000);
+    expect(ledger.record).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({ amount: 70_000_000 }),
+    );
+  });
+
+  it('#19: هم‌گام‌سازی حساب خزانه، تراکنش خزانه و treasuryAccountId روی خطوط سند در بازترکیب پرداخت', async () => {
+    const accounts: Record<
+      string,
+      { id: string; name: string; type: string; isActive: boolean; balance: number }
+    > = {
+      'bank-1': {
+        id: 'bank-1',
+        name: 'بانک ملت',
+        type: 'BANK',
+        isActive: true,
+        balance: 100_000_000,
+      },
+      'cash-1': {
+        id: 'cash-1',
+        name: 'صندوق اصلی',
+        type: 'CASH_DESK',
+        isActive: true,
+        balance: 0,
+      },
+    };
+    const localPrisma: any = {
+      ...prisma,
+      treasuryPaymentRule: {
+        findUnique: jest.fn(async ({ where }: any) => {
+          if (where.method === PaymentMethod.CARD)
+            return { treasuryAccountId: 'bank-1' };
+          if (where.method === PaymentMethod.CASH)
+            return { treasuryAccountId: 'cash-1' };
+          return null;
+        }),
+      },
+      treasuryAccount: {
+        findUnique: jest.fn(async ({ where }: any) => accounts[where.id] ?? null),
+        update: jest.fn(async ({ where, data }: any) => {
+          accounts[where.id].balance += data.balance.increment;
+          return accounts[where.id];
+        }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const acc = accounts[where.id];
+          if (!acc || acc.balance < where.balance.gte) return { count: 0 };
+          acc.balance -= data.balance.decrement;
+          return { count: 1 };
+        }),
+      },
+      treasuryTransaction: {
+        create: jest.fn().mockResolvedValue({ id: 'tr-1' }),
+      },
+      $queryRaw: jest.fn().mockImplementation(async (strings: any, ...vals: any[]) => {
+        const sql = String(strings?.[0] ?? '');
+        if (sql.includes('treasury_transaction_seq')) return [{ nextval: 1n }];
+        return prisma.$queryRaw(strings, ...vals);
+      }),
+    };
+    localPrisma.$transaction.mockImplementation(async (fn: any) => fn(localPrisma));
+
+    const mod: TestingModule = await Test.createTestingModule({
+      providers: [
+        PaymentsRecomposeService,
+        { provide: PrismaService, useValue: localPrisma },
+        { provide: LedgerService, useValue: ledger },
+        { provide: EventsGateway, useValue: events },
+        { provide: PostingService, useValue: posting },
+      ],
+    }).compile();
+    const localService = mod.get(PaymentsRecomposeService);
+
+    await localService.recompose(
+      'inv1',
+      baseDto({
+        payments: [
+          { method: PaymentMethod.CARD, amount: 70_000_000 },
+          { method: PaymentMethod.CASH, amount: 30_000_000 },
+        ],
+      }),
+      'u1',
+      Role.MANAGER,
+    );
+
+    expect(accounts['bank-1'].balance).toBe(70_000_000);
+    expect(accounts['cash-1'].balance).toBe(30_000_000);
+    expect(localPrisma.treasuryTransaction.create).toHaveBeenCalledTimes(2);
+    expect(posting.post).toHaveBeenCalledWith(
+      localPrisma,
+      expect.objectContaining({
+        sourceType: 'PAYMENT_RECOMPOSE',
+        lines: expect.arrayContaining([
+          expect.objectContaining({
+            account: 'BANK',
+            amount: -30_000_000,
+            treasuryAccountId: 'bank-1',
+          }),
+          expect.objectContaining({
+            account: 'CASH',
+            amount: 30_000_000,
+            treasuryAccountId: 'cash-1',
+          }),
+        ]),
+      }),
+    );
   });
 });

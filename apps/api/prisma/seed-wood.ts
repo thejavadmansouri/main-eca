@@ -5,6 +5,71 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('🪵 Seeding Wood & Furniture Industry (FlexERP model) data...');
 
+  // 0. تضمین وجود ایستگاه‌های تخصصی (پرس روکش، فارسی‌بر، چسب وکیوم، تریم، شیشه و آلومینیوم) بدون دستکاری ایستگاه‌های موجود
+  const specialtyWorkstations = [
+    {
+      code: 'VENEER_PRESS',
+      name: 'پرس روکش',
+      description: 'پرس روکش طبیعی چوب، فلیس و چسباندن ورق‌های روکش روی MDF خام',
+      color: '#b45309',
+      icon: 'Layers',
+      sortOrder: 2,
+    },
+    {
+      code: 'MITER',
+      name: 'فارسی‌بر',
+      description: 'برش زاویه‌دار فارسی‌بر ۴۵ درجه، تاج، پاخور، زیرچراغ و فیتینگ‌ها',
+      color: '#ea580c',
+      icon: 'Triangle',
+      sortOrder: 6,
+    },
+    {
+      code: 'GLUE',
+      name: 'چسب وکیوم',
+      description: 'پاشش چسب حرارتی پایه آب و آماده‌سازی زیرکار قطعات ممبران پیش از پرس وکیوم',
+      color: '#0ea5e9',
+      icon: 'Sparkles',
+      sortOrder: 7,
+    },
+    {
+      code: 'TRIM',
+      name: 'برش نهایی / تریم',
+      description: 'برش نهایی، تریم لبه‌ها و اندازه‌گذاری دقیق پس از پرس وکیوم یا روکش',
+      color: '#f59e0b',
+      icon: 'Scissors',
+      sortOrder: 9,
+    },
+    {
+      code: 'GLASS',
+      name: 'شیشه و آلومینیوم',
+      description: 'برش، ابزارزنی و مونتاژ شیشه، آینه و قاب‌های آلومینیومی درب و ویترین',
+      color: '#06b6d4',
+      icon: 'Layers',
+      sortOrder: 9,
+    },
+  ];
+  for (const ws of specialtyWorkstations) {
+    await prisma.workstation.upsert({
+      where: { code: ws.code },
+      update: {},
+      create: {
+        code: ws.code,
+        name: ws.name,
+        description: ws.description,
+        color: ws.color,
+        icon: ws.icon,
+        sortOrder: ws.sortOrder,
+        hourlyRate: 0,
+        capacityMinutesPerDay: 480,
+        status: 'IDLE',
+        isActive: true,
+        requiresInspection: true,
+        isDedicatedMachineStation: false,
+      },
+    });
+  }
+  console.log('✅ Ensured specialty workstations: VENEER_PRESS, MITER, GLUE, TRIM, GLASS.');
+
   // 1. یافتن یا ایجاد محصول تولیدی چوب (کابینت / کمد دیواری)
   let woodProduct = await prisma.product.findFirst({
     where: { sku: 'PRD-WOOD-CAB01' },

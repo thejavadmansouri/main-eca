@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 
 import { getLeaves, getLeaveBalance, createLeave } from "@/lib/api";
+import { computeInclusiveLeaveDays } from "@/lib/payroll";
 import { EmployeeRow, EmployeeLeaveRow } from "@/lib/types";
 import { faDate, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -62,9 +63,13 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
   const [startDate, setStartDate] = React.useState("");
   const [endDate, setEndDate] = React.useState("");
   const [hours, setHours] = React.useState<number>(2);
-  const [days, setDays] = React.useState<number>(1);
   const [reason, setReason] = React.useState("");
   const [medicalCertUrl, setMedicalCertUrl] = React.useState<string | null>(null);
+
+  const leaveDuration = React.useMemo(
+    () => computeInclusiveLeaveDays(startDate, endDate),
+    [startDate, endDate],
+  );
 
   const employeeId = employee?.id;
 
@@ -108,7 +113,6 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
     setStartDate("");
     setEndDate("");
     setHours(2);
-    setDays(1);
     setReason("");
     setMedicalCertUrl(null);
   }
@@ -148,13 +152,31 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
       return;
     }
 
+    if (leaveType !== "HOURLY") {
+      if (!endDate) {
+        toast({ variant: "destructive", title: "تاریخ پایان مرخصی الزامی است" });
+        return;
+      }
+      if (leaveDuration.error === "END_BEFORE_START" || !leaveDuration.days) {
+        toast({
+          variant: "destructive",
+          title: "بازه تاریخ نامعتبر است",
+          description: "تاریخ پایان مرخصی نمی‌تواند قبل از تاریخ شروع باشد.",
+        });
+        return;
+      }
+    }
+
     createMutation.mutate({
       employeeId,
       leaveType,
       startDate: new Date(startDate).toISOString(),
-      endDate: endDate ? new Date(endDate).toISOString() : new Date(startDate).toISOString(),
+      endDate:
+        leaveType === "HOURLY"
+          ? new Date(startDate).toISOString()
+          : new Date(endDate).toISOString(),
       hours: leaveType === "HOURLY" ? Number(hours) : undefined,
-      days: leaveType === "HOURLY" ? 0 : Number(days),
+      days: leaveType === "HOURLY" ? 0 : leaveDuration.days!,
       reason,
       medicalCertUrl: medicalCertUrl || undefined,
     });
@@ -338,7 +360,18 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-bold">تا تاریخ (شمسی):</Label>
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs font-bold">تا تاریخ (شمسی):</Label>
+                    {startDate && endDate !== startDate && (
+                      <button
+                        type="button"
+                        onClick={() => setEndDate(startDate)}
+                        className="text-[10px] font-bold text-primary hover:underline"
+                      >
+                        همان روز (۱ روزه)
+                      </button>
+                    )}
+                  </div>
                   <JalaliDateInput
                     value={endDate}
                     onChange={(val) => setEndDate(val || "")}
@@ -349,15 +382,26 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
 
             {leaveType !== "HOURLY" && (
               <div className="space-y-1.5">
-                <Label className="text-xs font-bold">تعداد روز مرخصی:</Label>
-                <Input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={days}
-                  onChange={(e) => setDays(Number(e.target.value))}
-                  className="h-10 rounded-xl text-xs font-bold font-mono"
-                />
+                <Label className="text-xs font-bold">مدت مرخصی (محاسبه خودکار از روی بازه تاریخ):</Label>
+                {leaveDuration.error === "END_BEFORE_START" ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs font-bold text-rose-700 dark:text-rose-300">
+                    <AlertCircle className="size-4 shrink-0" />
+                    <span>تاریخ پایان نمی‌تواند قبل از تاریخ شروع مرخصی باشد.</span>
+                  </div>
+                ) : leaveDuration.days !== null ? (
+                  <div className="flex h-10 items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 text-xs">
+                    <span className="text-muted-foreground font-medium">
+                      از {faDate(startDate)} تا {faDate(endDate)}
+                    </span>
+                    <span className="font-black font-mono text-sm text-emerald-700 dark:text-emerald-300">
+                      {toFa(leaveDuration.days)} روز
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex h-10 items-center rounded-xl border border-dashed border-border bg-muted/40 px-3 text-[11px] text-muted-foreground">
+                    با انتخاب تاریخ شروع و پایان، تعداد روز مرخصی به‌صورت خودکار محاسبه و قفل می‌شود.
+                  </div>
+                )}
               </div>
             )}
 

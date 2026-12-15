@@ -269,4 +269,8 @@ export class ConsumeVeneerStockDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  autoPrintLabel?: boolean;
 }

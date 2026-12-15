@@ -5,42 +5,76 @@ import {
   FileSpreadsheet,
   Upload,
   CheckCircle2,
-  AlertTriangle,
-  Sparkles,
   ArrowRight,
   Layers,
   Wrench,
-  Boxes,
-  FileText,
   RotateCcw,
   Download,
   Calendar,
-  Compass,
   Workflow,
-  Drill,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { toFa } from "@/lib/format";
+import { faToEn, toFa } from "@/lib/format";
+import { snapshotFromImportedPart } from "@/lib/design-library/imported";
 import {
   parseBlumExcel,
   generateBlumSampleExcelWorkbook,
   type ParsedExcelCabinet,
+  type ParsedExcelSheetSummary,
 } from "./excel-importer";
 import type { RawPartItem } from "./edge-deduction";
 
-interface ExcelImportCardProps {
+export interface ExcelImportCardProps {
   onImport: (parts: RawPartItem[], projectName?: string) => void;
+  onAppend?: (parts: RawPartItem[]) => void;
+  existingPartsCount?: number;
   onCancel?: () => void;
   onPreviewChange?: (parts: RawPartItem[] | null) => void;
 }
 
-export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelImportCardProps) {
+let pasteBatchCounter = 0;
+
+function nextPasteBatchId(): string {
+  pasteBatchCounter += 1;
+  return `${Date.now().toString(36)}-${pasteBatchCounter}`;
+}
+
+function resolvePastedMaterialId(matName: string, thickness: number): string {
+  const norm = faToEn(matName).toLowerCase();
+  if (norm.includes("فیبر") || norm.includes("fiber") || norm.includes("hdf") || thickness <= 5) {
+    return thickness === 3 ? "fiber_3" : "fiber_4";
+  }
+  if (norm.includes("هایگلاس") || norm.includes("highgloss") || norm.includes("high_gloss")) {
+    return "highgloss_16";
+  }
+  if (norm.includes("گردو") || norm.includes("walnut")) {
+    return "walnut_18";
+  }
+  if (norm.includes("بلوط") || norm.includes("oak")) {
+    return "oak_18";
+  }
+  if (norm.includes("خام") || norm.includes("raw")) {
+    return `raw_mdf_${thickness}`;
+  }
+  return thickness === 16 ? "white_16" : `white_${thickness}`;
+}
+
+export function ExcelImportCard({
+  onImport,
+  onAppend,
+  existingPartsCount = 0,
+  onCancel,
+  onPreviewChange,
+}: ExcelImportCardProps) {
   const [isDragging, setIsDragging] = React.useState(false);
   const [parsedResult, setParsedResult] = React.useState<ParsedExcelCabinet | null>(null);
   const [isProcessing, setIsProcessing] = React.useState(false);
+  const [showPasteFallback, setShowPasteFallback] = React.useState(false);
+  const [pasteText, setPasteText] = React.useState("");
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
@@ -54,20 +88,25 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
 
     try {
       const allParts: RawPartItem[] = [];
+      const allWarnings: string[] = [];
+      const allSheetSummaries: ParsedExcelSheetSummary[] = [];
+      let totalSheetsSum = 0;
+      let hasTotalSheets = false;
       let combinedProjectName = "";
-      let lastRes: ParsedExcelCabinet | null = null;
+      let combinedIssueDate: string | undefined;
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const ext = file.name.split(".").pop()?.toLowerCase();
         if (ext !== "xlsx" && ext !== "xls" && ext !== "csv") {
-          toast.error(`فایل ${file.name} فرمت اکسل معتبر (.xlsx / .xls / .csv) ندارد.`);
+          const msg = `فایل ${file.name} فرمت اکسل معتبر (.xlsx / .xls / .csv) ندارد.`;
+          allWarnings.push(msg);
+          toast.error(msg);
           continue;
         }
 
         const buffer = await file.arrayBuffer();
         const res = parseBlumExcel(buffer, file.name);
-        lastRes = res;
 
         if (res.parts.length > 0) {
           allParts.push(...res.parts);
@@ -76,29 +115,43 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
           }
         }
 
+        if (typeof res.totalSheetsRequired === "number" && res.totalSheetsRequired > 0) {
+          totalSheetsSum += res.totalSheetsRequired;
+          hasTotalSheets = true;
+        }
+        if (res.sheetSummaries && res.sheetSummaries.length > 0) {
+          allSheetSummaries.push(...res.sheetSummaries);
+        }
+        if (!combinedIssueDate && res.issueDate) {
+          combinedIssueDate = res.issueDate;
+        }
         if (res.warnings.length > 0) {
+          allWarnings.push(...res.warnings);
           res.warnings.forEach((w) => toast.warning(w));
         }
       }
 
       if (allParts.length > 0) {
-        // شناسه یکتا در صورت چند فایلی بودن
-        const normalizedParts = allParts.map((p, idx) => ({
-          ...p,
-          id: p.id || `xl-part-${idx + 1}`,
-          baseId: p.baseId || `xl-part-${idx + 1}`,
-          barcode: p.barcode || `XL-${idx + 1}`,
-        }));
+        const fallbackBatchId = nextPasteBatchId();
+        const normalizedParts = allParts.map((p, idx) => {
+          const fallbackId = `xl-part-${fallbackBatchId}-${idx + 1}`;
+          return {
+            ...p,
+            id: p.id || fallbackId,
+            baseId: p.baseId || p.id || fallbackId,
+            barcode: p.barcode || `XL-${fallbackBatchId}-${idx + 1}`,
+          };
+        });
 
         const result: ParsedExcelCabinet = {
-          projectName: combinedProjectName || "پروژه اکسل بلوم",
+          projectName: combinedProjectName || "پروژه اکسل کاردو",
           parts: normalizedParts,
           totalPartsCount: normalizedParts.reduce((sum, p) => sum + p.count, 0),
           hasCncOperations: normalizedParts.some((p) => p.isCnc),
-          warnings: [],
-          totalSheetsRequired: lastRes?.totalSheetsRequired,
-          sheetSummaries: lastRes?.sheetSummaries,
-          issueDate: lastRes?.issueDate,
+          warnings: allWarnings,
+          totalSheetsRequired: hasTotalSheets ? totalSheetsSum : undefined,
+          sheetSummaries: allSheetSummaries.length > 0 ? allSheetSummaries : undefined,
+          issueDate: combinedIssueDate,
         };
 
         setParsedResult(result);
@@ -121,19 +174,6 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
     }
   };
 
-  // بارگذاری داده‌های نمونه اکسل بلوم برای تست فوری با ۱ کلیک
-  const handleLoadSample = () => {
-    setIsProcessing(true);
-    try {
-      const buffer = generateBlumSampleExcelWorkbook();
-      const res = parseBlumExcel(buffer, "sample-kardo-blum.xlsx");
-      setParsedResult(res);
-      toast.success("لیست برش استاندارد تست بلوم و کاردو AI بارگذاری گردید.");
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
   // دانلود فایل اکسل خام و آمادهٔ پر کردن جهت استفاده کاربر
   const handleDownloadTemplate = () => {
     try {
@@ -144,12 +184,12 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "kardo-blum-cutting-list-template.xlsx";
+      a.download = "kardo-cutting-list-template.xlsx";
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      toast.success("قالب اکسل استاندارد بلوم و کاردو AI با موفقیت دانلود شد.");
+      toast.success("قالب اکسل استاندارد کاردو با موفقیت دانلود شد.");
     } catch {
       toast.error("خطا در دانلود فایل قالب اکسل.");
     }
@@ -160,10 +200,135 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
     onImport(parsedResult.parts, parsedResult.projectName);
   };
 
+  const handleConfirmAppend = () => {
+    if (!parsedResult || parsedResult.parts.length === 0 || !onAppend) return;
+    onAppend(parsedResult.parts);
+  };
+
+  const handleParsePastedText = () => {
+    if (!pasteText.trim()) {
+      toast.error("ابتدا جدول اکسل را در کادر Paste کنید.");
+      return;
+    }
+
+    // ابتدا بررسی می‌کنیم آیا فرمت گزارش کامل اکسل/CSV کارگاهی است
+    const blumParsed = parseBlumExcel(pasteText, "pasted-excel.csv");
+    if (blumParsed.parts.length > 0) {
+      setParsedResult(blumParsed);
+      if (blumParsed.warnings.length > 0) {
+        blumParsed.warnings.forEach((w) => toast.warning(w));
+      }
+      toast.success(`✓ ${toFa(blumParsed.totalPartsCount)} قطعه از متن Paste شده استخراج گردید.`);
+      return;
+    }
+
+    // پارس ساده ۶ ستونه: نام، طول، عرض، تعداد، ضخامت، جنس
+    const lines = pasteText.trim().split(/\r?\n/);
+    const extracted: RawPartItem[] = [];
+    const pasteWarnings: string[] = [];
+    const pasteBatchId = nextPasteBatchId();
+    const parseCell = (cell: string): number => {
+      const raw = faToEn(cell)
+        .trim()
+        .replace(/٬/g, "")
+        .replace(/٫/g, ".")
+        .replace(/\s*(?:mm|میل|میلی‌متر|میلیمتر)\s*$/i, "")
+        .trim();
+      if (!raw) return NaN;
+      const normalized = raw.includes(".")
+        ? raw.replace(/,/g, "")
+        : raw.replace(/,(?=\d{3}(?:,|$))/g, "").replace(/,/g, ".");
+      return Number(normalized);
+    };
+
+    for (const [idx, line] of lines.entries()) {
+      if (!line.trim()) continue;
+      const delimiter = line.includes("\t") ? "\t" : line.includes(";") ? ";" : ",";
+      const cols = line.split(delimiter).map((s) => s.trim());
+      const [name, lengthRaw = "", widthRaw = "", qtyRaw, thickRaw, materialRaw] = cols;
+      if (idx === 0 && /طول|length/i.test(lengthRaw) && /عرض|width/i.test(widthRaw)) continue;
+      const length = parseCell(lengthRaw);
+      const width = parseCell(widthRaw);
+      const count = qtyRaw ? parseCell(qtyRaw) : 1;
+      const thickness = thickRaw ? parseCell(thickRaw) : 16;
+      if (
+        !name ||
+        ![length, width, thickness].every((n) => Number.isFinite(n) && n > 0) ||
+        !Number.isSafeInteger(count) ||
+        count < 1
+      ) {
+        pasteWarnings.push(`ردیف ${toFa(idx + 1)} (${name || "بدون نام"}) به دلیل ابعاد یا تعداد نامعتبر نادیده گرفته شد.`);
+        continue;
+      }
+      const matName = materialRaw || "ام‌دی‌اف سفید ۱۶ میل";
+      const isDoor = name.includes("درب") || name.includes("نما");
+      const isRawOrFiberOrBack =
+        thickness <= 5 ||
+        /فیبر|پشتی|پشت|خام|fiber|hdf|back|raw/i.test(`${name} ${matName}`);
+      const edges = isRawOrFiberOrBack
+        ? { top: false, bottom: false, left: false, right: false }
+        : { top: true, bottom: false, left: false, right: false };
+      const edgeThickness = isRawOrFiberOrBack ? 0 : 2;
+      const partId = `xl-paste-${pasteBatchId}-${idx + 1}`;
+      const materialId = resolvePastedMaterialId(matName, thickness);
+      const snapshot = snapshotFromImportedPart({
+        id: partId,
+        name,
+        lengthMm: length,
+        widthMm: width,
+        thicknessMm: thickness,
+        material: matName,
+        materialId,
+        isDoor,
+        edges,
+        designSource: "EXCEL",
+        allowOutlineFallback: true,
+      }) ?? undefined;
+      extracted.push({
+        id: partId,
+        baseId: partId,
+        barcode: `XL-P-${pasteBatchId}-${idx + 1}`,
+        name,
+        length,
+        height: length,
+        width,
+        thickness,
+        count,
+        quantity: count,
+        material: matName,
+        materialId,
+        isDoor,
+        allowRotation: !/گردو|بلوط|روکش|walnut|oak/i.test(matName),
+        edges,
+        edgeThickness,
+        designSnapshot: snapshot,
+      });
+    }
+
+    if (pasteWarnings.length > 0) {
+      pasteWarnings.forEach((w) => toast.warning(w));
+    }
+
+    if (extracted.length === 0) {
+      toast.error("فرمت داده‌های Paste شده معتبر نیست. ستون‌ها: نام، طول، عرض، تعداد، ضخامت، جنس");
+      return;
+    }
+
+    setParsedResult({
+      projectName: "لیست برش Paste شده از اکسل",
+      parts: extracted,
+      totalPartsCount: extracted.reduce((s, p) => s + p.count, 0),
+      hasCncOperations: extracted.some((p) => p.isCnc),
+      warnings: pasteWarnings,
+    });
+    toast.success(`✓ ${toFa(extracted.length)} ردیف قطعه استخراج شد.`);
+  };
+
   return (
     <div className="space-y-4">
       {/* ───────────────────────── کارت دراپ‌زون ورود فایل اکسل ───────────────────────── */}
       {!parsedResult ? (
+        <div className="space-y-3">
         <Card
           onDragOver={(e) => {
             e.preventDefault();
@@ -171,10 +336,10 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className={`relative p-8 sm:p-12 text-center rounded-3xl border-2 border-dashed transition-all cursor-pointer ${
+          className={`relative p-6 text-center rounded-[14px] border border-dashed transition-colors cursor-pointer ${
             isDragging
-              ? "border-emerald-500 bg-emerald-500/5 scale-[1.01]"
-              : "border-border/80 bg-card hover:border-emerald-500/50"
+              ? "border-primary bg-primary/5"
+              : "border-[var(--separator-strong)] bg-card hover:border-foreground/30"
           }`}
           onClick={() => fileInputRef.current?.click()}
         >
@@ -189,29 +354,29 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
             }}
           />
 
-          <div className="max-w-md mx-auto space-y-4">
-            <div className="size-16 rounded-3xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto shadow-xs">
-              <FileSpreadsheet className="size-8" />
+          <div className="max-w-md mx-auto space-y-3">
+            <div className="size-10 rounded-xl bg-muted/70 text-foreground flex items-center justify-center mx-auto">
+              <FileSpreadsheet className="size-5" />
             </div>
 
-            <div className="space-y-1.5">
-              <h3 className="text-base font-black text-foreground">
-                ورود فایل خروجی اکسل تست بلوم و کاردو AI (XLSX / CSV)
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-foreground">
+                ورود فایل اکسل لیست برش (XLSX / CSV)
               </h3>
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                فایل‌های خروجی تست بلوم (گزارش جامع چیدمان، برش، CNC، پایپ‌لاین تولید) یا لیست برش <strong>.xlsx</strong> / <strong>.csv</strong> کارگاهی را به اینجا بکشید یا کلیک کنید تا تمام قطعات، ابعاد برش، نوارها، سوراخکاری‌ها و مراحل کارگاهی استخراج شوند.
+              <p className="text-xs text-muted-foreground">
+                فایل را بکشید و رها کنید یا از سیستم انتخاب کنید.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <Button
                 type="button"
                 size="sm"
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs gap-1.5"
+                className="font-semibold text-xs rounded-[8px] gap-1.5"
                 disabled={isProcessing}
               >
-                <Upload className="size-4" />
-                <span>{isProcessing ? "در حال پردازش..." : "انتخاب فایل اکسل از سیستم"}</span>
+                <Upload className="size-3.5" />
+                <span>{isProcessing ? "در حال پردازش..." : "انتخاب فایل اکسل"}</span>
               </Button>
 
               <Button
@@ -220,12 +385,13 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
                 size="sm"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleLoadSample();
+                  handleDownloadTemplate();
                 }}
-                className="border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 font-bold text-xs rounded-xl gap-1.5"
+                className="font-medium text-xs rounded-[8px] gap-1.5"
+                title="دانلود فایل قالب اکسل جهت تکمیل و ویرایش آفلاین"
               >
-                <Sparkles className="size-4" />
-                <span>بارگذاری نمونه بلوم / کاردو AI</span>
+                <Download className="size-3.5" />
+                <span>دانلود قالب اکسل</span>
               </Button>
 
               <Button
@@ -234,20 +400,58 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
                 size="sm"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleDownloadTemplate();
+                  setShowPasteFallback((v) => !v);
                 }}
-                className="text-muted-foreground hover:text-foreground font-bold text-xs rounded-xl gap-1.5"
-                title="دانلود فایل نمونه اکسل جهت تکمیل و ویرایش آفلاین"
+                className="text-xs font-medium rounded-[8px] text-muted-foreground hover:text-foreground"
               >
-                <Download className="size-4" />
-                <span>دانلود قالب ۲۶ ستونه استاندارد</span>
+                {showPasteFallback ? "بستن کادر Paste" : "چسباندن مستقیم از اکسل (Paste)"}
               </Button>
             </div>
           </div>
         </Card>
+        {showPasteFallback && (
+          <Card className="p-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-foreground">چسباندن مستقیم ردیف‌های اکسل (نام، طول، عرض، تعداد، ضخامت، جنس)</span>
+              <span className="text-[11px] text-muted-foreground font-mono">ابعاد به میلی‌متر</span>
+            </div>
+            <Textarea
+              rows={4}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="نام قطعه	طول(mm)	عرض(mm)	تعداد	ضخامت(mm)	جنس"
+              className="font-mono text-xs bg-background text-right"
+              dir="rtl"
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleParsePastedText}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl"
+              >
+                استخراج قطعات از متن Paste شده
+              </Button>
+            </div>
+          </Card>
+        )}
+        </div>
       ) : (
         /* ───────────────────────── پیش‌نمایش قطعات استخراج‌شده از اکسل قبل از تأیید ───────────────────────── */
         <div className="space-y-5">
+          {parsedResult.warnings.length > 0 && (
+            <section
+              aria-label="هشدارهای ورود اکسل"
+              className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <h3 className="font-bold">موارد نیازمند بررسی پیش از ورود</h3>
+              <ul className="mt-2 list-inside list-disc space-y-1">
+                {parsedResult.warnings.map((warning, index) => (
+                  <li key={index}>{warning}</li>
+                ))}
+              </ul>
+            </section>
+          )}
           <Card className="p-5 sm:p-6 rounded-3xl border border-border shadow-xs bg-card space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-border/70">
               <div className="flex items-center gap-3">
@@ -275,12 +479,12 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
                     )}
                   </div>
                   <div className="text-[11px] text-muted-foreground mt-0.5">
-                    استخراج موفق از فایل تست بلوم • آماده چیدمان در Kardo AI و ارسال به ایستگاه‌های کارگاهی
+                    استخراج موفق از فایل اکسل • آماده چیدمان در Kardo AI و ارسال به ایستگاه‌های کارگاهی
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -291,16 +495,55 @@ export function ExcelImportCard({ onImport, onCancel, onPreviewChange }: ExcelIm
                   <RotateCcw className="size-3.5 ml-1" />
                   انتخاب فایل دیگر
                 </Button>
+                {onCancel && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={onCancel}
+                    className="rounded-xl text-xs font-bold"
+                  >
+                    بازگشت
+                  </Button>
+                )}
 
-                <Button
-                  type="button"
-                  onClick={handleConfirmImport}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs gap-1.5"
-                >
-                  <CheckCircle2 className="size-4" />
-                  <span>تأیید و ورود مستقیم به چیدمان Kardo AI</span>
-                  <ArrowRight className="size-4 rotate-180" />
-                </Button>
+                {existingPartsCount > 0 ? (
+                  <>
+                    {onAppend && (
+                      <Button
+                        type="button"
+                        onClick={handleConfirmAppend}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-4 py-2.5 rounded-xl shadow-xs gap-1.5"
+                      >
+                        <CheckCircle2 className="size-4" />
+                        <span>افزودن به قطعات فعلی</span>
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant={onAppend ? "outline" : "default"}
+                      onClick={handleConfirmImport}
+                      className={
+                        onAppend
+                          ? "font-black text-xs px-4 py-2.5 rounded-xl border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 gap-1.5"
+                          : "bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs gap-1.5"
+                      }
+                    >
+                      <span>جایگزینی کل لیست</span>
+                      <ArrowRight className="size-4 rotate-180" />
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    onClick={handleConfirmImport}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs gap-1.5"
+                  >
+                    <CheckCircle2 className="size-4" />
+                    <span>تأیید و ورود مستقیم به چیدمان Kardo AI</span>
+                    <ArrowRight className="size-4 rotate-180" />
+                  </Button>
+                )}
               </div>
             </div>
 

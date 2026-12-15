@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import {
   Prisma,
@@ -21,8 +22,16 @@ import { InventoryOperationService } from '../inventory-operation/inventory-oper
 export interface CreateWorkTaskLine {
   productId: string;
   /** اختیاری — مثل PickTask: جنس ثبت‌نشده آدرس ندارد ولی کارگر پیدایش می‌کند. */
-  locationId?: string;
+  locationId?: string | null;
   quantity: number;
+}
+
+export interface UpdateWorkTaskInput {
+  note?: string;
+  priority?: WorkTaskPriority;
+  warehouseId?: string;
+  assignedToIds?: string[];
+  items?: CreateWorkTaskLine[];
 }
 
 export interface SyncMutation {
@@ -507,7 +516,15 @@ export class WorkTasksService {
     return task;
   }
 
-  async complete(id: string, doneById?: string) {
+  async complete(
+    id: string,
+    doneById?: string,
+    opts?: {
+      toLocationId?: string;
+      toLocationBarcode?: string;
+      destinations?: Record<string, string>;
+    },
+  ) {
     const task = await this.prisma.workTask.findUnique({
       where: { id },
       include: { items: true },
@@ -526,21 +543,100 @@ export class WorkTasksService {
       });
     }
 
-    await this.prisma.workTaskItem.updateMany({
-      where: { taskId: id, status: WorkTaskItemStatus.PENDING },
-      data: {
-        status: WorkTaskItemStatus.DONE,
-        doneById: doneById || task.assignedToId || null,
-        doneAt: new Date(),
-      },
-    });
+    const pendingItems = (task.items ?? []).filter(
+      (i) => i.status === WorkTaskItemStatus.PENDING,
+    );
+    const effectiveDoneById = doneById || task.assignedToId || null;
 
-    await this.prisma.workTask.update({
-      where: { id },
-      data: {
-        status: WorkTaskStatus.COMPLETED,
-      },
-    });
+    if (task.kind === WorkTaskKind.PUTAWAY && pendingItems.length > 0) {
+      const resolvedDestinations = new Map<string, string>();
+      const sharedId = opts?.toLocationId?.trim();
+      const sharedBarcode = opts?.toLocationBarcode?.trim();
+
+      for (const item of pendingItems) {
+        const perItemDest = opts?.destinations?.[item.id]?.trim();
+        const destRef = perItemDest || sharedId || sharedBarcode;
+        if (!destRef) {
+          throw new BadRequestException({
+            error: 'PUTAWAY_REQUIRES_DESTINATION',
+            itemId: item.id,
+            message:
+              'برای تکمیل کار چیدن، تعیین قفسه مقصد برای همه‌ی اقلام باقی‌مانده الزامی است',
+          });
+        }
+
+        const destination = await this.prisma.location.findFirst({
+          where: {
+            warehouseId: task.warehouseId,
+            isActive: true,
+            deletedAt: null,
+            OR: [{ id: destRef }, { barcode: destRef }],
+          },
+          select: { id: true },
+        });
+        if (!destination) {
+          throw new BadRequestException({
+            error: 'DESTINATION_NOT_FOUND',
+            itemId: item.id,
+            message: 'قفسه مقصد معتبر در انبار این کار پیدا نشد',
+          });
+        }
+        resolvedDestinations.set(item.id, destination.id);
+      }
+
+      await this.prisma.$transaction(async (tx) => {
+        const now = new Date();
+        for (const item of pendingItems) {
+          const claimed = await tx.workTaskItem.updateMany({
+            where: { id: item.id, status: WorkTaskItemStatus.PENDING },
+            data: {
+              status: WorkTaskItemStatus.DONE,
+              doneById: effectiveDoneById,
+              doneAt: now,
+            },
+          });
+          const destId = resolvedDestinations.get(item.id);
+          if (claimed.count === 1 && item.locationId && destId) {
+            await this.operation.execute(
+              {
+                type: 'TRANSFER',
+                productId: item.productId,
+                locationId: item.locationId,
+                toLocationId: destId,
+                quantity: item.quantity,
+                userId: doneById ?? null,
+                source: 'PUTAWAY',
+                note: 'چیدن کالای رسیده',
+              },
+              tx,
+            );
+          }
+        }
+
+        await tx.workTask.update({
+          where: { id },
+          data: { status: WorkTaskStatus.COMPLETED },
+        });
+      });
+    } else {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.workTaskItem.updateMany({
+          where: { taskId: id, status: WorkTaskItemStatus.PENDING },
+          data: {
+            status: WorkTaskItemStatus.DONE,
+            doneById: effectiveDoneById,
+            doneAt: new Date(),
+          },
+        });
+
+        await tx.workTask.update({
+          where: { id },
+          data: {
+            status: WorkTaskStatus.COMPLETED,
+          },
+        });
+      });
+    }
 
     await this.refreshStatusAndNotify(id);
     return this.findOne(id);
@@ -555,29 +651,236 @@ export class WorkTasksService {
       });
     }
 
-    await this.prisma.workTaskAssignee.deleteMany({ where: { taskId: id } });
-    if (assigneeIds?.length) {
-      await this.prisma.workTaskAssignee.createMany({
-        data: assigneeIds.map((userId) => ({ taskId: id, userId })),
+    const uniqueIds = [
+      ...new Set(
+        (assigneeIds ?? []).filter(
+          (uid): uid is string => typeof uid === 'string' && uid.trim().length > 0,
+        ),
+      ),
+    ];
+    const primary = uniqueIds.length === 1 ? uniqueIds[0]! : null;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.workTaskAssignee.deleteMany({ where: { taskId: id } });
+      if (uniqueIds.length) {
+        await tx.workTaskAssignee.createMany({
+          data: uniqueIds.map((userId) => ({ taskId: id, userId })),
+        });
+      }
+      await tx.workTask.update({
+        where: { id },
+        data: { assignedToId: primary },
       });
-    }
-    const primary = assigneeIds.length === 1 ? assigneeIds[0] : null;
-    await this.prisma.workTask.update({
-      where: { id },
-      data: { assignedToId: primary },
     });
 
+    this.gateway.emitCreated([id], uniqueIds.length ? uniqueIds : null);
     this.events.broadcast({ type: 'work-task.progress', taskId: id });
     return this.findOne(id);
   }
 
   async updatePriority(id: string, priority: WorkTaskPriority) {
+    if (!priority || !Object.values(WorkTaskPriority).includes(priority)) {
+      throw new BadRequestException({
+        error: 'INVALID_PRIORITY',
+        message: 'مقدار اولویت نامعتبر است',
+      });
+    }
+    const task = await this.prisma.workTask.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!task) {
+      throw new NotFoundException({
+        error: 'WORK_TASK_NOT_FOUND',
+        message: 'کار پیدا نشد',
+      });
+    }
+
     await this.prisma.workTask.update({
       where: { id },
       data: { priority },
     });
     this.events.broadcast({ type: 'work-task.progress', taskId: id });
     return this.findOne(id);
+  }
+
+  async update(
+    id: string,
+    input: UpdateWorkTaskInput,
+    actor?: { userId?: string; id?: string; role?: Role },
+  ) {
+    const task = await this.prisma.workTask.findUnique({
+      where: { id },
+      include: {
+        items: { select: { id: true, status: true } },
+        assignees: { select: { userId: true } },
+      },
+    });
+    if (!task) {
+      throw new NotFoundException({
+        error: 'WORK_TASK_NOT_FOUND',
+        message: 'کار پیدا نشد',
+      });
+    }
+
+    this.assertCanManageTask(task, actor);
+
+    if (
+      task.status === WorkTaskStatus.COMPLETED ||
+      task.status === WorkTaskStatus.CANCELLED
+    ) {
+      throw new ConflictException({
+        error: 'TASK_NOT_EDITABLE',
+        message: 'کار تکمیل‌شده یا لغوشده قابل ویرایش نیست',
+      });
+    }
+
+    if (
+      input.priority !== undefined &&
+      !Object.values(WorkTaskPriority).includes(input.priority)
+    ) {
+      throw new BadRequestException({
+        error: 'INVALID_PRIORITY',
+        message: 'مقدار اولویت نامعتبر است',
+      });
+    }
+
+    if (input.items !== undefined) {
+      if (!Array.isArray(input.items) || input.items.length === 0) {
+        throw new BadRequestException({
+          error: 'NO_LINES',
+          message: 'حداقل یک کالا باید انتخاب شود',
+        });
+      }
+      input.items.forEach((l, i) => {
+        if (!l.productId || !l.quantity || l.quantity <= 0) {
+          throw new BadRequestException({
+            error: 'INVALID_QUANTITY',
+            lineIndex: i,
+            message: 'تعداد باید بزرگ‌تر از صفر باشد',
+          });
+        }
+      });
+      const hasDone = (task.items ?? []).some(
+        (i) => i.status === WorkTaskItemStatus.DONE,
+      );
+      if (hasDone) {
+        throw new ConflictException({
+          error: 'ITEMS_ALREADY_STARTED',
+          message: 'پس از تیک خوردن اقلام، فهرست اقلام قابل جایگزینی نیست',
+        });
+      }
+    }
+
+    const assigneeIds =
+      input.assignedToIds !== undefined
+        ? [
+            ...new Set(
+              input.assignedToIds.filter(
+                (uid): uid is string =>
+                  typeof uid === 'string' && uid.trim().length > 0,
+              ),
+            ),
+          ]
+        : undefined;
+
+    await this.prisma.$transaction(async (tx) => {
+      if (assigneeIds !== undefined) {
+        await tx.workTaskAssignee.deleteMany({ where: { taskId: id } });
+        if (assigneeIds.length > 0) {
+          await tx.workTaskAssignee.createMany({
+            data: assigneeIds.map((userId) => ({ taskId: id, userId })),
+          });
+        }
+      }
+
+      if (input.items !== undefined) {
+        await tx.workTaskItem.deleteMany({ where: { taskId: id } });
+        await tx.workTaskItem.createMany({
+          data: input.items.map((l) => ({
+            taskId: id,
+            productId: l.productId,
+            locationId: l.locationId ?? null,
+            quantity: l.quantity,
+          })),
+        });
+      }
+
+      await tx.workTask.update({
+        where: { id },
+        data: {
+          ...(input.note !== undefined ? { note: input.note.trim() || null } : {}),
+          ...(input.priority !== undefined ? { priority: input.priority } : {}),
+          ...(input.warehouseId !== undefined ? { warehouseId: input.warehouseId } : {}),
+          ...(assigneeIds !== undefined
+            ? {
+                assignedToId:
+                  assigneeIds.length === 1 ? assigneeIds[0]! : null,
+              }
+            : {}),
+        },
+      });
+    });
+
+    if (assigneeIds !== undefined) {
+      this.gateway.emitCreated([id], assigneeIds.length ? assigneeIds : null);
+    }
+    this.events.broadcast({ type: 'work-task.progress', taskId: id });
+    return this.findOne(id);
+  }
+
+  async remove(
+    id: string,
+    actor?: { userId?: string; id?: string; role?: Role },
+  ) {
+    const task = await this.prisma.workTask.findUnique({
+      where: { id },
+      include: { assignees: { select: { userId: true } } },
+    });
+    if (!task) {
+      throw new NotFoundException({
+        error: 'WORK_TASK_NOT_FOUND',
+        message: 'کار پیدا نشد',
+      });
+    }
+
+    this.assertCanManageTask(task, actor);
+
+    if (task.status === WorkTaskStatus.COMPLETED) {
+      throw new ConflictException({
+        error: 'TASK_COMPLETED',
+        message: 'کار تکمیل‌شده قابل حذف نیست',
+      });
+    }
+
+    await this.prisma.workTask.delete({ where: { id } });
+
+    const fromAssignees = (task.assignees ?? [])
+      .map((a) => a.userId)
+      .filter(Boolean);
+    const notifyIds = fromAssignees.length
+      ? fromAssignees
+      : task.assignedToId
+        ? [task.assignedToId]
+        : null;
+    this.gateway.emitCancelled([id], notifyIds);
+    this.events.broadcast({ type: 'work-task.progress', taskId: id });
+
+    return { deleted: true, id };
+  }
+
+  private assertCanManageTask(
+    task: { requestedById: string | null },
+    actor?: { userId?: string; id?: string; role?: Role },
+  ) {
+    if (!actor) return;
+    const actorId = actor.userId ?? actor.id;
+    if (actor.role === Role.ADMIN || actor.role === Role.MANAGER) return;
+    if (actorId && task.requestedById === actorId) return;
+    throw new ForbiddenException({
+      error: 'FORBIDDEN_WORK_TASK_ACTION',
+      message: 'فقط ایجادکننده وظیفه یا مدیر مجاز به ویرایش یا حذف آن است',
+    });
   }
 
   /** PENDING → IN_PROGRESS → COMPLETED بر اساس تیک‌ها + push پیشرفت به همه. */

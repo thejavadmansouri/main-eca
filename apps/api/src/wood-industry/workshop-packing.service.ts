@@ -9,11 +9,26 @@ import { normalizeStationCode } from './wood-industry.service';
 export class WorkshopPackingService {
   constructor(private prisma: PrismaService, private stock: InventoryOperationService) {}
 
+  private isTerminalNonDeliverablePiece(piece: any, rowStatus?: unknown): boolean {
+    const st = String(piece?.status ?? rowStatus ?? '').trim().toUpperCase();
+    if (st === 'CONSUMED_IN_ASSEMBLY') return true;
+    if (
+      st === 'SCRAPPED' &&
+      (piece?.supersededByRemake === true || Boolean(piece?.replacedByPieceBarcode))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   async finish(id: string, dto: FinishPackingDto, user: { userId: string; username: string; role: string }) {
     return this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "ProductionOrder" WHERE id = ${id} FOR UPDATE`;
       const order = await tx.productionOrder.findUnique({ where: { id }, include: { cuttingListItems: true } });
       if (!order) throw new NotFoundException('سفارش پیدا نشد.');
+      if ((order as any).isPaused === true) {
+        throw new BadRequestException('این سفارش متوقف شده است؛ تا فعال‌سازی دوباره امکان ثبت کار نیست');
+      }
       const route = order.customRoute.map(normalizeStationCode);
       const last = route[route.length - 1];
       if (!last || normalizeStationCode(dto.stationCode) !== last) throw new BadRequestException('تأیید بسته‌بندی باید در آخرین ایستگاه مسیر ثبت شود.');
@@ -49,6 +64,9 @@ export class WorkshopPackingService {
         const pieces = Array.isArray(row.pieceStatuses) ? row.pieceStatuses as Prisma.JsonObject[] : [];
         for (let index = 1; index <= row.quantity; index++) {
           const piece = pieces.find(p => p.index === index);
+          if (this.isTerminalNonDeliverablePiece(piece, row.status)) {
+            continue;
+          }
           const at = normalizeStationCode(String(piece?.currentStationCode || row.currentStationCode || ''));
           const history = piece?.completedStations ?? row.completedStations;
           const defect = ['REWORK', 'DEFECT_REPORTED'].includes(String(piece?.status ?? row.status));
@@ -83,15 +101,26 @@ export class WorkshopPackingService {
       await tx.inventoryLog.update({ where: { id: movement.inventoryLogId }, data: { finishedOrderId: id } });
       for (const row of order.cuttingListItems) {
         const stored = Array.isArray(row.pieceStatuses) ? row.pieceStatuses as Prisma.JsonObject[] : [];
+        let hasPackedDeliverable = false;
         const packed = Array.from({ length: row.quantity }, (_, i) => {
           const piece = stored.find(p => p.index === i + 1);
+          if (this.isTerminalNonDeliverablePiece(piece, row.status)) {
+            return piece ? { ...piece } : { index: i + 1, currentStationCode: row.currentStationCode, status: row.status };
+          }
+          hasPackedDeliverable = true;
           const history = Array.isArray(piece?.completedStations) ? piece.completedStations.map(String) : row.completedStations;
           return { ...piece, index: i + 1, currentStationCode: 'READY_FOR_DELIVERY', status: 'ACCEPTED',
             completedStations: [...new Set([...history, last])], packedBy: user.userId };
         });
         await tx.cuttingListItem.update({ where: { id: row.id }, data: {
-          pieceStatuses: packed, completedStations: [...new Set([...row.completedStations, last])],
-          currentStationCode: 'READY_FOR_DELIVERY', status: 'ACCEPTED',
+          pieceStatuses: packed,
+          ...(hasPackedDeliverable
+            ? {
+                completedStations: [...new Set([...row.completedStations, last])],
+                currentStationCode: 'READY_FOR_DELIVERY',
+                status: 'ACCEPTED',
+              }
+            : {}),
         } });
       }
       await tx.productionStageUpdate.create({ data: { productionOrderId: id, stationCode: 'READY_FOR_DELIVERY', title: 'تأیید نهایی کیفیت و بسته‌بندی · ' + station.name,

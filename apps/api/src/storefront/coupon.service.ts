@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { convertMoney, CurrencyUnit } from '../common/money';
@@ -12,6 +13,7 @@ export interface CouponResult {
   discount?: number;
   type?: 'PERCENT' | 'FIXED';
   value?: number;
+  usageLimit?: number | null;
 }
 
 interface ShopUnits {
@@ -42,11 +44,17 @@ export class CouponService {
     subtotalSite: number,
     siteCustomerId: string | null,
     shop: ShopUnits,
+    tx?: Prisma.TransactionClient,
   ): Promise<CouponResult> {
     const code = (rawCode ?? '').trim().toUpperCase();
     if (!code) return this.fail('کد تخفیف وارد نشده است');
 
-    const c = await this.prisma.coupon.findUnique({ where: { code } });
+    const db = tx ?? this.prisma;
+    if (tx) {
+      await tx.$queryRaw`SELECT id FROM "Coupon" WHERE code = ${code} FOR UPDATE`;
+    }
+
+    const c = await db.coupon.findUnique({ where: { code } });
     const now = new Date();
 
     if (!c || !c.isActive) return this.fail('کد تخفیف نامعتبر است');
@@ -69,7 +77,7 @@ export class CouponService {
     }
 
     if (c.perCustomer != null && siteCustomerId) {
-      const used = await this.prisma.onlineOrder.count({
+      const used = await db.onlineOrder.count({
         where: { couponId: c.id, siteCustomerId, status: { not: 'CANCELLED' } },
       });
       if (used >= c.perCustomer) {
@@ -97,14 +105,28 @@ export class CouponService {
       discount,
       type: c.type,
       value: c.value,
+      usageLimit: c.usageLimit,
     };
   }
 
-  /** پس از ثبتِ موفقِ سفارش با کوپن — شمارنده را یکی بالا ببر. */
-  async markUsed(couponId: string) {
-    await this.prisma.coupon.update({
+  /** پس از ثبتِ موفقِ سفارش با کوپن — شمارنده را اتمیک بالا ببر (با کنترل سقف). */
+  async markUsed(
+    couponId: string,
+    tx?: Prisma.TransactionClient,
+    usageLimit?: number | null,
+  ): Promise<boolean> {
+    const db = tx ?? this.prisma;
+    if (usageLimit != null) {
+      const res = await db.coupon.updateMany({
+        where: { id: couponId, usedCount: { lt: usageLimit } },
+        data: { usedCount: { increment: 1 } },
+      });
+      return res.count > 0;
+    }
+    await db.coupon.update({
       where: { id: couponId },
       data: { usedCount: { increment: 1 } },
     });
+    return true;
   }
 }

@@ -221,16 +221,28 @@ export class SheetReceiptsService {
           },
           tx,
         );
-        await tx.productionMaterialIssue.updateMany({
+        const issueRows = await tx.productionMaterialIssue.findMany({
           where: {
             productionOrderId: orderId,
             materialId: log.productId,
             isReturned: false,
           },
-          data: {
-            issuedQuantity: { decrement: entry.data.quantity },
-          },
+          orderBy: { id: 'asc' },
         });
+        let remainingToDecrement = entry.data.quantity;
+        for (const row of issueRows) {
+          if (remainingToDecrement <= 0) break;
+          const nextIssued = Math.max(
+            0,
+            row.issuedQuantity - remainingToDecrement,
+          );
+          const decremented = row.issuedQuantity - nextIssued;
+          remainingToDecrement -= decremented;
+          await tx.productionMaterialIssue.update({
+            where: { id: row.id },
+            data: { issuedQuantity: nextIssued },
+          });
+        }
         return tx.workshopSheetReceipt.create({
           data: {
             ...base,

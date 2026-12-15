@@ -97,6 +97,16 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
         label: "لیست ابعاد برش و لیبل‌های قطعات",
         description: "مشاهده Cutting List و چاپ برچسب بارکدی پروفیل و شیشه",
       },
+      {
+        key: "workshop:supervisor",
+        label: "سرپرستی ایستگاه و کنترل کیفیت کارگاه",
+        description: "بازبینی تحویل ایستگاه‌ها، بررسی ایرادات و هدایت خط تولید",
+      },
+      {
+        key: "workshop:manage",
+        label: "مدیریت کامل سفارش‌ها و ایستگاه‌های کارگاه",
+        description: "توقف، بستن، بازگشایی یا مدیریت سفارش‌های ساخت کارگاه",
+      },
     ],
   },
   {
@@ -114,6 +124,11 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
         key: "treasury:manage",
         label: "ثبت تراکنش‌های مالی و چک‌های صیادی",
         description: "واریز، برداشت، ثبت و واگذاری چک‌های دریافتی/پرداختی",
+      },
+      {
+        key: "treasury:payroll_pay",
+        label: "پرداخت مساعده و حقوق از خزانه‌داری",
+        description: "تأیید و ثبت پرداخت مالی مساعده‌ها و فیش‌های حقوق پرسنل",
       },
       {
         key: "vouchers:manage",
@@ -137,6 +152,11 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
         key: "hr:manage",
         label: "ثبت پرسنل و صدور احکام کارگزینی",
         description: "ثبت قرارداد، صدور احکام ارتقا، افزایش سالانه و چاپ فرم A4",
+      },
+      {
+        key: "hr:approve",
+        label: "تأیید درخواست‌های مرخصی و مساعده",
+        description: "بررسی و تأیید یا رد درخواست‌های اداری و پرسنلی کارکنان",
       },
       {
         key: "hr:payroll",
@@ -166,6 +186,26 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
         label: "بازرسی کیفی و تاییدیه ورود بار",
         description: "کنترل کیفی محموله پشت درب انبار و ترخیص بارنامه",
       },
+      {
+        key: "crm:view",
+        label: "مشاهده سرنخ‌ها و پیگیری مشتریان (CRM)",
+        description: "دسترسی خواندنی به پرونده سرنخ‌ها و تیکت‌های مشتریان",
+      },
+      {
+        key: "crm:manage",
+        label: "مدیریت CRM و تیکت‌ها",
+        description: "ویرایش و ارجاع سرنخ‌ها و پاسخ‌گویی به تیکت‌های مشتریان",
+      },
+      {
+        key: "appointments:view",
+        label: "مشاهده تقویم و قرار ملاقات‌ها",
+        description: "مشاهده برنامه بازدید، اندازه‌گیری و قرارهای مجاز",
+      },
+      {
+        key: "appointments:manage",
+        label: "مدیریت تقویم و زمان‌بندی قرارها",
+        description: "ثبت، جابه‌جایی و لغو قرارهای کاری و بازدیدها",
+      },
     ],
   },
   {
@@ -187,6 +227,11 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     icon: "ShieldAlert",
     color: "text-rose-600 bg-rose-500/10 border-rose-500/30",
     permissions: [
+      {
+        key: "notifications:manage",
+        label: "مدیریت و ارسال اعلان‌های سازمانی",
+        description: "ارسال ابلاغ و اطلاعیه به کارکنان و مدیریت هشدارها",
+      },
       {
         key: "users:manage",
         label: "مدیریت کاربران و تعیین سطوح دسترسی",
@@ -239,6 +284,7 @@ export const PERMISSION_PRESETS: Array<{
     permissions: [
       "treasury:view",
       "treasury:manage",
+      "treasury:payroll_pay",
       "vouchers:manage",
       "sales:invoices",
       "sales:returns",
@@ -256,6 +302,8 @@ export const PERMISSION_PRESETS: Array<{
       "wood:shop_floor",
       "wood:cutting",
       "wood:installations",
+      "workshop:supervisor",
+      "workshop:manage",
       "inventory:view",
     ],
   },
@@ -269,7 +317,7 @@ export const PERMISSION_PRESETS: Array<{
     id: "hr_specialist",
     name: "کارشناس کارگزینی و منابع انسانی",
     role: "STAFF",
-    permissions: ["hr:view", "hr:manage", "hr:payroll"],
+    permissions: ["hr:view", "hr:manage", "hr:approve", "hr:payroll"],
   },
   {
     id: "internal_manager",

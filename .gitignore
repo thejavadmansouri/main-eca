@@ -118,5 +118,15 @@ output/
 previews/
 
 # ── کپی‌های محلی حجیم برای آزمون دستی ──
-test blum/
+/test blum/*
+!/test blum/src/
+!/test blum/public/
+!/test blum/test/
+!/test blum/e2e/
+!/test blum/package*.json
+!/test blum/index.html
+!/test blum/vite.config.js
+!/test blum/playwright.config.mjs
+!/test blum/ssr-module-test.mjs
+!/test blum/.oxlintrc.json
 test muse/

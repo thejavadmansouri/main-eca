@@ -3563,20 +3563,52 @@ model PayrollPeriod {
   @@index([year, month])
 }
 
-/// نرخ‌های قانونی حقوق و دستمزد برای هر سال شمسی.
-/// ADMIN از صفحهٔ حقوق ویرایش می‌کند؛ اگر برای سالی رکورد نباشد، پیش‌فرض‌های
-/// `payroll-rates.constants.ts` استفاده می‌شوند.
+/// نرخ‌ها، ضرایب و قوانین حقوق، دستمزد، بیمه، مالیات، مرخصی و احکام برای هر سال شمسی.
+/// مدیر کل / ادمین از صفحهٔ تنظیمات یا حقوق ویرایش می‌کند؛ اگر برای سالی رکورد نباشد،
+/// پیش‌فرض‌های `payroll-rates.ts` استفاده می‌شوند.
 model PayrollSetting {
-  id                  String   @id @default(uuid())
-  year                Int      @unique
+  id                                String   @id @default(uuid())
+  year                              Int      @unique
   /// حداقل دستمزد روزانهٔ مصوب شورای عالی کار (ریال)
-  minimumDailyWage    Float
+  minimumDailyWage                  Float
+  /// کمک‌هزینه مسکن ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  housingAllowanceDefault           Float    @default(12000000)
+  /// بن خواربار و اقلام مصرفی ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  groceryAllowanceDefault           Float    @default(18000000)
+  /// حق اولاد ماهانه به ازای هر فرزند مشمول (پیش‌فرض صدور حکم، ریال)
+  childAllowancePerChildDefault     Float    @default(11550000)
+  /// حق عائله‌مندی / تأهل ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  maritalAllowanceDefault           Float    @default(6500000)
+  /// پایه سنوات ماهانهٔ مصوب (پیش‌فرض صدور حکم، ریال)
+  seniorityAllowanceDefault         Float    @default(3000000)
+  /// نرخ بیمه تأمین اجتماعی سهم کارمند / کارگر (بین ۰ و ۱، مثلاً 0.07 برای ۷٪)
+  workerInsuranceRate               Float    @default(0.07)
+  /// نرخ بیمه تأمین اجتماعی سهم کارفرما شامل عادی و بیکاری (بین ۰ و ۱، مثلاً 0.23 برای ۲۳٪)
+  employerInsuranceRate             Float    @default(0.23)
+  /// ضریب سقف دستمزد مشمول بیمه نسبت به حداقل دستمزد (مثلاً ۷ برابر؛ ۰ = بدون سقف)
+  insuranceCeilingMultiplier        Float    @default(7)
+  /// آیا حق اولاد از بیمه تأمین اجتماعی معاف است؟ (ماده ۸۶)
+  childAllowanceExemptFromInsurance Boolean  @default(true)
+  /// تعداد روز مبنای ماه حقوقی (پیش‌فرض ۳۰ روز)
+  standardWorkingDaysPerMonth       Float    @default(30)
+  /// ساعات کار موظفی ماهانه برای محاسبه نرخ ساعتی پایه (پیش‌فرض ۲۲۰ ساعت)
+  monthlyWorkHours                  Float    @default(220)
+  /// ساعات کار موظفی روزانه برای تبدیل مرخصی ساعتی به روز (پیش‌فرض ۸ ساعت)
+  dailyWorkHours                    Float    @default(8)
+  /// ضریب نرخ ساعت اضافه‌کاری نسبت به مزد ساعتی پایه (مثلاً 1.4 معادل ۱۴۰٪)
+  overtimeMultiplier                Float    @default(1.4)
+  /// ضریب نرخ ساعت تعطیل‌کاری / جمعه‌کاری نسبت به مزد ساعتی پایه (مثلاً 1.4 معادل ۱۴۰٪)
+  holidayMultiplier                 Float    @default(1.4)
+  /// ضریب فوق‌العاده شب‌کاری / نوبت‌کاری نسبت به مزد ساعتی پایه (مثلاً 0.35 معادل ۳۵٪)
+  nightShiftMultiplier              Float    @default(0.35)
+  /// سهمیه مرخصی استحقاقی سالانه با حقوق (روز در سال، پیش‌فرض ۳۰ روز)
+  annualLeaveEntitlementDays        Float    @default(30)
   /// سقف معافیت ماهانهٔ مالیات بر درآمد حقوق (ریال)
-  taxExemptionMonthly Float
+  taxExemptionMonthly               Float
   /// پله‌های مالیات تصاعدی: [{ upTo: number | null, rate: number }]
-  taxBrackets         Json
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  taxBrackets                       Json
+  createdAt                         DateTime @default(now())
+  updatedAt                         DateTime @updatedAt
 }
 
 model PayrollSlip {

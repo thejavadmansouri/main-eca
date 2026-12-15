@@ -3,10 +3,11 @@
 import * as React from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { HandCoins } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, HandCoins, Zap } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { MoneyInput } from "@/components/money-input";
 
@@ -16,37 +17,79 @@ import { ApiException } from "@/lib/api-error-messages";
 import { amount, money, toFa, PAYMENT_LABELS } from "@/lib/format";
 import { uuid } from "@/lib/uuid";
 import type { PaymentInput, PaymentMethod } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 /** روش‌های دریافت. نسیه روش دریافت نیست — «پول ندادم» پول دادن نیست. */
-const METHODS: PaymentMethod[] = ["CASH", "CARD", "CHEQUE"];
+const CUSTOMER_METHODS: PaymentMethod[] = ["CASH", "CARD", "CHEQUE"];
+const EMPLOYEE_OUT_METHODS: PaymentMethod[] = ["CASH", "CARD"];
+
+const EMPLOYEE_REASON_PRESETS_OUT = [
+  "مساعده حقوق",
+  "شارژ تنخواه",
+  "تسویه حساب",
+  "هزینه کارگاه",
+  "پاداش",
+];
+
+const EMPLOYEE_REASON_PRESETS_IN = [
+  "عودت تنخواه",
+  "بازپرداخت مساعده",
+  "تسویه حساب",
+];
 
 /**
- * دریافت وجه از مشتری — چند سطر پرداخت در یک رسید.
- *
- * همان الگوی «پرداخت ترکیبی» در صندوق: یک رسید می‌تواند نقد + کارت + چک باشد،
- * هر چک با شماره/بانک/سررسیدِ خودش. سرور هم همین را می‌پذیرد (ReceiptPayment).
- * برای پنل مشتری و صفحه‌ی رسیدها مشترک است تا دو فرم از هم جدا نیفتند.
+ * دریافت وجه از مشتری یا دریافت/پرداخت پرسنلی — چند سطر پرداخت در یک رسید.
  */
 export function ReceiptForm({
   customerId,
+  employeeId,
+  employeeName,
+  receiptKind = "CUSTOMER",
+  direction: controlledDirection,
+  onDirectionChange,
   invoice,
-  totalDue,
+  totalDue = 0,
   chequeRateBp,
   chequeRateMode,
   onDone,
 }: {
-  customerId: string;
+  customerId?: string;
+  employeeId?: string;
+  employeeName?: string;
+  receiptKind?: "CUSTOMER" | "EMPLOYEE";
+  direction?: "IN" | "OUT";
+  onDirectionChange?: (dir: "IN" | "OUT") => void;
   invoice?: { id: string; number: number; dueAmount: number };
-  totalDue: number;
+  totalDue?: number;
   /** نرخِ فروشِ مدت‌دارِ خودِ مشتری. نیامدنش یعنی از پیش‌فرضِ فروشگاه. */
   chequeRateBp?: number;
   chequeRateMode?: "FLAT" | "MONTHLY";
   onDone: () => void;
 }) {
+  const [internalDirection, setInternalDirection] = React.useState<"IN" | "OUT">("OUT");
+  const direction: "IN" | "OUT" =
+    receiptKind === "EMPLOYEE"
+      ? controlledDirection ?? internalDirection
+      : "IN";
+
+  const setDirection = (dir: "IN" | "OUT") => {
+    setInternalDirection(dir);
+    onDirectionChange?.(dir);
+    if (dir === "OUT") {
+      setRows((rs) =>
+        rs.map((r) =>
+          r.method === "CHEQUE" ? { ...r, method: "CASH", cheque: undefined } : r,
+        ),
+      );
+    }
+    resetIdem();
+  };
+
   const [rows, setRows] = React.useState<PaymentInput[]>([
     { method: "CASH", amount: 0 },
   ]);
   const [specific, setSpecific] = React.useState(false);
+  const [reason, setReason] = React.useState("");
   const [note, setNote] = React.useState("");
   /** تأیید پیش‌دریافت — مازادِ تایپی نباید بی‌سروصدا بستانکاری بسازد. */
   const [allowOver, setAllowOver] = React.useState(false);
@@ -57,16 +100,19 @@ export function ReceiptForm({
     staleTime: 60_000,
   });
 
-  /**
-   * کلید یکتا هنگام ثبت ساخته می‌شود و تا موفق‌شدن نگه داشته می‌شود، تا اگر
-   * شبکه قطع شد و کاربر دوباره زد، بدهی دو بار کم نشود.
-   */
   const idemRef = React.useRef<string | null>(null);
-  const resetIdem = () => { idemRef.current = null; };
+  const resetIdem = () => {
+    idemRef.current = null;
+  };
+
+  const methods =
+    receiptKind === "EMPLOYEE" && direction === "OUT"
+      ? EMPLOYEE_OUT_METHODS
+      : CUSTOMER_METHODS;
 
   const paid = rows.reduce((s, r) => s + (r.amount || 0), 0);
-  const overpayment = Math.max(0, paid - totalDue);
-  const remaining = Math.max(0, totalDue - paid);
+  const overpayment = receiptKind === "CUSTOMER" ? Math.max(0, paid - totalDue) : 0;
+  const remaining = receiptKind === "CUSTOMER" ? Math.max(0, totalDue - paid) : 0;
 
   const patch = (i: number, p: Partial<PaymentInput>) =>
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...p } : r)));
@@ -76,8 +122,18 @@ export function ReceiptForm({
       if (!idemRef.current) idemRef.current = uuid();
       return createReceipt({
         idempotencyKey: idemRef.current,
-        customerId,
-        targetInvoiceId: specific ? invoice?.id : undefined,
+        receiptKind,
+        ...(receiptKind === "CUSTOMER"
+          ? {
+              customerId,
+              targetInvoiceId: specific ? invoice?.id : undefined,
+              allowOverpayment: overpayment > 0 ? true : undefined,
+            }
+          : {
+              employeeId,
+              direction,
+              reason: reason.trim() || undefined,
+            }),
         payments: rows
           .filter((r) => r.amount > 0)
           .map((r) => ({
@@ -87,22 +143,31 @@ export function ReceiptForm({
               ? { treasuryAccountId: r.treasuryAccountId }
               : {}),
             ...(r.method === "CHEQUE" && r.cheque
-              ? { cheque: { ...r.cheque, bankName: r.cheque.bankName?.trim() || undefined } }
+              ? {
+                  cheque: {
+                    ...r.cheque,
+                    bankName: r.cheque.bankName?.trim() || undefined,
+                  },
+                }
               : {}),
           })),
         note: note.trim() || undefined,
-        allowOverpayment: overpayment > 0 ? true : undefined,
       });
     },
     onSuccess: (r) => {
       toast.success(
         <div className="flex flex-col gap-0.5">
-          <span className="text-base font-bold">رسید {toFa(r.number)} ثبت شد</span>
+          <span className="text-base font-bold">
+            {receiptKind === "EMPLOYEE" && direction === "OUT"
+              ? `پرداخت پرسنلی ${toFa(r.number)} ثبت شد`
+              : `رسید ${toFa(r.number)} ثبت شد`}
+          </span>
           <span className="tabular-nums">{amount(r.amount)}</span>
-        </div>
+        </div>,
       );
       setRows([{ method: "CASH", amount: 0 }]);
       setNote("");
+      setReason("");
       setAllowOver(false);
       idemRef.current = null;
       onDone();
@@ -111,39 +176,187 @@ export function ReceiptForm({
       const err = e instanceof ApiException ? e : null;
       if (err?.code === "AMOUNT_EXCEEDS_DEBT") {
         toast.error(
-          `مبلغ از بدهی بیشتر است — برای ثبتِ مازاد، «پیش‌دریافت» را تیک بزنید`
+          "مبلغ از بدهی بیشتر است — برای ثبتِ مازاد، «پیش‌دریافت» را تیک بزنید",
         );
       } else {
-        toast.error(err?.message ?? "ثبت دریافت ناموفق بود");
+        toast.error(err?.message ?? "ثبت تراکنش ناموفق بود");
       }
-      // خطای اعتبارسنجی یعنی مبلغ باید عوض شود → این دیگر همان رسید نیست.
       resetIdem();
     },
   });
 
   const chequeIncomplete = rows.some(
-    (r) => r.method === "CHEQUE" && (!r.cheque?.number?.trim() || !r.cheque?.dueDate)
+    (r) =>
+      r.method === "CHEQUE" &&
+      (!r.cheque?.number?.trim() || !r.cheque?.dueDate),
   );
+  const chequeOnOut =
+    receiptKind === "EMPLOYEE" &&
+    direction === "OUT" &&
+    rows.some((r) => r.method === "CHEQUE");
+  const missingReasonOnOut =
+    receiptKind === "EMPLOYEE" && direction === "OUT" && !reason.trim();
+  const missingParty =
+    receiptKind === "CUSTOMER" ? !customerId : !employeeId;
+
   const canSubmit =
-    paid > 0 && (!specific || paid <= (invoice?.dueAmount ?? 0)) && !chequeIncomplete && !submit.isPending && (overpayment === 0 || allowOver);
+    !missingParty &&
+    paid > 0 &&
+    (receiptKind === "EMPLOYEE" ||
+      !specific ||
+      paid <= (invoice?.dueAmount ?? 0)) &&
+    !chequeIncomplete &&
+    !chequeOnOut &&
+    !missingReasonOnOut &&
+    !submit.isPending &&
+    (receiptKind === "EMPLOYEE" || overpayment === 0 || allowOver);
+
+  const reasonPresets =
+    direction === "OUT"
+      ? EMPLOYEE_REASON_PRESETS_OUT
+      : EMPLOYEE_REASON_PRESETS_IN;
 
   return (
     <Card className="p-4">
-      <h2 className="mb-3 flex items-center gap-2 font-semibold">
-        <HandCoins className="size-4" /> دریافت وجه
-      </h2>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 font-semibold text-sm">
+          <HandCoins className="size-4 text-primary" />
+          {receiptKind === "EMPLOYEE"
+            ? direction === "OUT"
+              ? `پرداخت وجه به ${employeeName ?? "پرسنل"}`
+              : `دریافت وجه از ${employeeName ?? "پرسنل"}`
+            : "دریافت وجه"}
+        </h2>
+
+        {receiptKind === "CUSTOMER" && totalDue > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1 text-[11px] font-semibold text-emerald-700 border-emerald-500/30 hover:bg-emerald-500/10"
+            onClick={() => {
+              const target = specific ? invoice?.dueAmount ?? totalDue : totalDue;
+              setRows([{ method: rows[0]?.method === "CHEQUE" ? "CASH" : rows[0]?.method ?? "CASH", amount: target, treasuryAccountId: rows[0]?.treasuryAccountId }]);
+              resetIdem();
+            }}
+          >
+            <Zap className="size-3" />
+            تسویه سریع کامل
+          </Button>
+        )}
+      </div>
 
       <div className="flex flex-col gap-3">
-        {invoice && invoice.dueAmount > 0 && <label><input type="checkbox" checked={specific} onChange={e => { setSpecific(e.target.checked); resetIdem(); }} /> فقط بابت فاکتور {toFa(invoice.number)} · مانده {amount(invoice.dueAmount)}</label>}
+        {receiptKind === "EMPLOYEE" && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-muted/60 p-1 border">
+              <button
+                type="button"
+                onClick={() => {
+                  setDirection("OUT");
+                  setRows((rs) =>
+                    rs.map((r) =>
+                      r.method === "CHEQUE"
+                        ? { ...r, method: "CASH", cheque: undefined }
+                        : r,
+                    ),
+                  );
+                  resetIdem();
+                }}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-bold transition-all",
+                  direction === "OUT"
+                    ? "bg-rose-600 text-white shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <ArrowUpRight className="size-3.5" />
+                پرداخت به پرسنل
+              </button>
+              <button
+                type="button"
+                onClick={() => setDirection("IN")}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-bold transition-all",
+                  direction === "IN"
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <ArrowDownLeft className="size-3.5" />
+                دریافت / عودت
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold block">
+                علت {direction === "OUT" ? "پرداخت *" : "دریافت (اختیاری)"}
+              </label>
+              <Input
+                value={reason}
+                onChange={(e) => {
+                  setReason(e.target.value);
+                  resetIdem();
+                }}
+                placeholder={
+                  direction === "OUT"
+                    ? "مثلاً مساعده حقوق، شارژ تنخواه یا هزینه کارگاه"
+                    : "مثلاً عودت مانده تنخواه"
+                }
+                className="h-9 text-xs"
+              />
+              <div className="flex flex-wrap gap-1">
+                {reasonPresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setReason(preset);
+                      resetIdem();
+                    }}
+                    className={cn(
+                      "rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
+                      reason === preset
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "text-muted-foreground hover:border-primary/40 hover:text-foreground",
+                    )}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {receiptKind === "CUSTOMER" && invoice && invoice.dueAmount > 0 && (
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <Checkbox
+              checked={specific}
+              onCheckedChange={(checked) => {
+                setSpecific(Boolean(checked));
+                resetIdem();
+              }}
+            />
+            <span>
+              فقط بابت فاکتور {toFa(invoice.number)} · مانده{" "}
+              {amount(invoice.dueAmount)}
+            </span>
+          </label>
+        )}
+
         {rows.map((r, i) => (
           <div key={i} className="rounded-lg border p-3">
             <div className="flex items-center gap-2">
               <div className="flex gap-1">
-                {METHODS.map((m) => (
+                {methods.map((m) => (
                   <button
                     key={m}
                     type="button"
-                    onClick={() => { patch(i, { method: m, cheque: undefined }); resetIdem(); }}
+                    onClick={() => {
+                      patch(i, { method: m, cheque: undefined });
+                      resetIdem();
+                    }}
                     className={`h-9 rounded-md px-3 text-sm font-medium transition-colors ${
                       r.method === m
                         ? "bg-blue-600 text-white"
@@ -159,14 +372,20 @@ export function ReceiptForm({
                 autoFocus={i === 0}
                 className="h-9 flex-1 text-right tabular-nums"
                 value={r.amount}
-                onChange={(n) => { patch(i, { amount: n }); resetIdem(); }}
+                onChange={(n) => {
+                  patch(i, { amount: n });
+                  resetIdem();
+                }}
               />
 
               {rows.length > 1 && (
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => { setRows((rs) => rs.filter((_, j) => j !== i)); resetIdem(); }}
+                  onClick={() => {
+                    setRows((rs) => rs.filter((_, j) => j !== i));
+                    resetIdem();
+                  }}
                 >
                   حذف
                 </Button>
@@ -179,19 +398,24 @@ export function ReceiptForm({
                 value={r.cheque}
                 defaultRateBp={chequeRateBp}
                 defaultRateMode={chequeRateMode}
-                onChange={(cheque) => { patch(i, { cheque }); resetIdem(); }}
+                onChange={(cheque) => {
+                  patch(i, { cheque });
+                  resetIdem();
+                }}
               />
             )}
 
             {r.method !== "CHEQUE" && treasuryAccounts.length > 0 && (
               <div className="mt-1.5 flex items-center gap-2">
                 <label className="shrink-0 text-[11px] text-muted-foreground">
-                  حساب خزانه:
+                  {direction === "OUT" ? "برداشت از حساب:" : "حساب خزانه:"}
                 </label>
                 <select
                   value={r.treasuryAccountId ?? ""}
                   onChange={(e) => {
-                    patch(i, { treasuryAccountId: e.target.value || undefined });
+                    patch(i, {
+                      treasuryAccountId: e.target.value || undefined,
+                    });
                     resetIdem();
                   }}
                   className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-[11px]"
@@ -201,7 +425,7 @@ export function ReceiptForm({
                     .filter((a) => a.isActive)
                     .map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name}
+                        {a.name} ({money(a.balance)})
                       </option>
                     ))}
                 </select>
@@ -214,33 +438,56 @@ export function ReceiptForm({
           variant="outline"
           size="sm"
           onClick={() =>
-            setRows((rs) => [...rs, { method: "CASH", amount: Math.max(0, remaining) }])
+            setRows((rs) => [
+              ...rs,
+              { method: "CASH", amount: Math.max(0, remaining) },
+            ])
           }
         >
-          افزودن سطر دریافت
-        </Button>        <div className="rounded-lg bg-muted p-3 text-sm">
-          <div className="flex justify-between">
-            <span>جمع دریافتی</span>
-            <span className="tabular-nums">{amount(paid)}</span>
-          </div>
-          <div className="mt-1 flex justify-between">
-            <span>بدهی فعلی</span>
-            <span className="tabular-nums">{amount(totalDue)}</span>
-          </div>
-          <div className={`mt-1 flex justify-between font-semibold ${overpayment > 0 ? "text-destructive" : ""}`}>
-            <span>{overpayment > 0 ? "اضافه‌پرداخت" : "باقی‌مانده‌ی بدهی"}</span>
-            <span className="tabular-nums">{amount(overpayment > 0 ? overpayment : remaining)}</span>
-          </div>
-        </div>
+          {direction === "OUT" ? "افزودن سطر پرداخت" : "افزودن سطر دریافت"}
+        </Button>
 
-        {overpayment > 0 && (
-          <label className="flex cursor-pointer items-start gap-2 rounded-lg border
-                            border-amber-400 bg-amber-50 p-3 dark:bg-amber-950/30">
-            <input
-              type="checkbox"
+        {receiptKind === "CUSTOMER" ? (
+          <div className="rounded-lg bg-muted p-3 text-sm">
+            <div className="flex justify-between">
+              <span>جمع دریافتی</span>
+              <span className="tabular-nums">{amount(paid)}</span>
+            </div>
+            <div className="mt-1 flex justify-between">
+              <span>بدهی فعلی</span>
+              <span className="tabular-nums">{amount(totalDue)}</span>
+            </div>
+            <div
+              className={`mt-1 flex justify-between font-semibold ${
+                overpayment > 0 ? "text-destructive" : ""
+              }`}
+            >
+              <span>
+                {overpayment > 0 ? "اضافه‌پرداخت" : "باقی‌مانده‌ی بدهی"}
+              </span>
+              <span className="tabular-nums">
+                {amount(overpayment > 0 ? overpayment : remaining)}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg bg-muted p-3 text-sm flex justify-between">
+            <span>
+              {direction === "OUT" ? "جمع مبلغ پرداختی" : "جمع مبلغ دریافتی"}
+            </span>
+            <span className="font-bold tabular-nums">{amount(paid)}</span>
+          </div>
+        )}
+
+        {receiptKind === "CUSTOMER" && overpayment > 0 && (
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-400 bg-amber-50 p-3 dark:bg-amber-950/30">
+            <Checkbox
               checked={allowOver}
-              onChange={(e) => { setAllowOver(e.target.checked); resetIdem(); }}
-              className="mt-0.5 size-4 accent-amber-600"
+              onCheckedChange={(checked) => {
+                setAllowOver(Boolean(checked));
+                resetIdem();
+              }}
+              className="mt-0.5"
             />
             <span className="text-xs">
               <b className="block text-amber-800 dark:text-amber-300">
@@ -260,6 +507,18 @@ export function ReceiptForm({
           </p>
         )}
 
+        {chequeOnOut && (
+          <p className="text-xs text-destructive">
+            پرداخت وجه به پرسنل فقط به‌صورت نقد/کارت/کارت‌خوان انجام می‌شود (چک برای دریافت پرسنلی است).
+          </p>
+        )}
+
+        {missingReasonOnOut && (
+          <p className="text-xs text-destructive">
+            برای پرداخت وجه به پرسنل، وارد کردن علت پرداخت الزامی است.
+          </p>
+        )}
+
         <div className="flex items-center gap-2">
           <Input
             className="h-11 flex-1"
@@ -268,18 +527,27 @@ export function ReceiptForm({
             placeholder="توضیح (اختیاری)"
           />
           <Button
-            className="h-11 bg-emerald-600 px-6 text-white hover:bg-emerald-700"
+            className={cn(
+              "h-11 px-6 text-white",
+              direction === "OUT"
+                ? "bg-rose-600 hover:bg-rose-700"
+                : "bg-emerald-600 hover:bg-emerald-700",
+            )}
             disabled={!canSubmit}
             onClick={() => submit.mutate()}
           >
-            {submit.isPending ? "در حال ثبت…" : "ثبت دریافت"}
+            {submit.isPending
+              ? "در حال ثبت…"
+              : direction === "OUT"
+                ? "ثبت پرداخت پرسنلی"
+                : "ثبت دریافت"}
           </Button>
         </div>
 
         <p className="text-xs leading-6 text-muted-foreground">
-          مبلغ به‌طور خودکار به <b>قدیمی‌ترین فاکتور بدهکار</b> تخصیص داده می‌شود.
-          اگر بدهی وجود نداشته باشد یا مبلغ اضافه باشد، مازاد به‌عنوان طلبکاری
-          مشتری ثبت می‌شود. چک‌ها تا وصول در «در جریان وصول» می‌مانند.
+          {receiptKind === "EMPLOYEE"
+            ? "دریافت و پرداخت پرسنلی مستقیم با حساب خزانه و سند مالی «دریافت / پرداخت وجه پرسنلی» (مساعده/تنخواه یا هزینه) ثبت می‌شود و وارد دفتر بدهی مشتریان نمی‌شود."
+            : "مبلغ به‌طور خودکار به قدیمی‌ترین فاکتور بدهکار تخصیص داده می‌شود. چک‌ها تا وصول در «در جریان وصول» می‌مانند."}
         </p>
       </div>
     </Card>

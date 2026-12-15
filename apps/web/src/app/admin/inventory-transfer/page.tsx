@@ -7,18 +7,19 @@ import {
   ArrowRightLeft,
   AlertCircle,
   History,
+  ArrowUpRight,
+  ArrowDownLeft,
 } from "lucide-react";
 
-import { getInventoryLogs, getLocations, transferStock } from "@/lib/api";
-import type { InventoryTransferDto } from "@/lib/types";
+import { getInventoryLogs, getLocations, getWarehouses, transferStock } from "@/lib/api";
+import type { InventoryLogRow, InventoryTransferDto } from "@/lib/types";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { useToast } from "@/hooks/use-toast";
 import {
   formatDateTime,
   formatNumber,
-  ACTION_LABELS,
-  ACTION_BADGE_CLASS,
+  toFa,
 } from "@/lib/format";
 import { PageHeader } from "@/components/page-header";
 import {
@@ -61,17 +62,38 @@ const ALLOWED: Array<"ADMIN" | "MANAGER" | "STAFF"> = [
   "STAFF",
 ];
 
+function formatTransferNote(note?: string | null): {
+  direction: "OUT" | "IN" | "UNKNOWN";
+  detail: string;
+} {
+  if (!note) return { direction: "UNKNOWN", detail: "—" };
+  if (note.startsWith("TRANSFER OUT -> ")) {
+    return {
+      direction: "OUT",
+      detail: `به: ${note.replace("TRANSFER OUT -> ", "")}`,
+    };
+  }
+  if (note.startsWith("TRANSFER IN <- ")) {
+    return {
+      direction: "IN",
+      detail: `از: ${note.replace("TRANSFER IN <- ", "")}`,
+    };
+  }
+  return { direction: "UNKNOWN", detail: note };
+}
+
 /** داخلِ صفحه‌ی «موجودی» سرتیترِ خودش را نشان نمی‌دهد. */
 export function InventoryTransferPanel({ embedded }: { embedded?: boolean } = {}) {
   const hasRole = useAuthStore((s) => s.hasRole);
   const canManage = hasRole(...ALLOWED);
+  const canSeeLogs = hasRole("ADMIN", "MANAGER");
 
   if (!canManage) {
     return (
       <div className="flex flex-col gap-6">
         <PageHeader
           compact={embedded}
-          title="انتقال بین قفسه‌ها"
+          title="انتقال بین قفسه‌ها و انبارها"
           description="جابجایی موجودی بین موقعیت‌ها"
           icon={ArrowLeftRight}
         />
@@ -79,7 +101,7 @@ export function InventoryTransferPanel({ embedded }: { embedded?: boolean } = {}
           <AlertCircle className="h-4 w-4" />
           <AlertTitle>دسترسی غیرمجاز</AlertTitle>
           <AlertDescription>
-            انتقال موجودی فقط برای مدیر کل، مدیر و کاربر مجاز است.
+            انتقال موجودی فقط برای مدیر کل، مدیر و کاربر انبار مجاز است.
           </AlertDescription>
         </Alert>
       </div>
@@ -90,18 +112,20 @@ export function InventoryTransferPanel({ embedded }: { embedded?: boolean } = {}
     <div className="flex flex-col gap-6">
       <PageHeader
         compact={embedded}
-        title="انتقال بین قفسه‌ها"
-        description="جابجایی موجودی از یک موقعیت به موقعیت دیگر"
+        title="انتقال بین قفسه‌ها و انبارها"
+        description="جابجایی اتمیک موجودی از یک موقعیت مبدأ به موقعیت مقصد همراه با ثبت تاریخچه حرکات"
         icon={ArrowLeftRight}
       />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-        <div className="lg:col-span-2">
+        <div className={canSeeLogs ? "lg:col-span-2" : "lg:col-span-5 max-w-2xl"}>
           <TransferForm />
         </div>
-        <div className="lg:col-span-3">
-          <RecentTransfers />
-        </div>
+        {canSeeLogs ? (
+          <div className="lg:col-span-3">
+            <RecentTransfers />
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -117,7 +141,13 @@ function TransferForm() {
   const [fromLocationId, setFromLocationId] = React.useState<string>("");
   const [toLocationId, setToLocationId] = React.useState<string>("");
   const [quantity, setQuantity] = React.useState<string>("");
+  const [note, setNote] = React.useState<string>("");
   const [formError, setFormError] = React.useState<string | null>(null);
+
+  const warehousesQ = useQuery({
+    queryKey: ["warehouses"],
+    queryFn: () => getWarehouses(),
+  });
 
   // بارگذاری موقعیت‌ها — طبق بخش ۶.۶ — GET /locations
   const locationsQ = useQuery({
@@ -125,12 +155,19 @@ function TransferForm() {
     queryFn: () => getLocations(),
   });
 
+  const warehouseNameById = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const w of warehousesQ.data ?? []) map.set(w.id, w.name);
+    return map;
+  }, [warehousesQ.data]);
+
   const resetForm = () => {
     setProductId("");
     setProductLabel("");
     setFromLocationId("");
     setToLocationId("");
     setQuantity("");
+    setNote("");
     setFormError(null);
   };
 
@@ -143,9 +180,8 @@ function TransferForm() {
         description: `${formatNumber(Number(quantity))} عدد با موفقیت منتقل شد.`,
       });
       queryClient.invalidateQueries({
-        queryKey: ["inventory", "current-stock"],
+        queryKey: ["inventory"],
       });
-      queryClient.invalidateQueries({ queryKey: ["inventory", "logs"] });
       resetForm();
     },
     onError: (e: unknown) => {
@@ -179,8 +215,8 @@ function TransferForm() {
       return;
     }
     const qty = Number(quantity);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setFormError("تعداد باید عددی بزرگتر از صفر باشد.");
+    if (!Number.isInteger(qty) || qty <= 0) {
+      setFormError("تعداد باید عدد صحیح بزرگتر از صفر باشد.");
       return;
     }
     setFormError(null);
@@ -189,20 +225,25 @@ function TransferForm() {
       fromLocationId,
       toLocationId,
       quantity: qty,
-    });
+      ...(note.trim() ? { note: note.trim() } : {}),
+    } as InventoryTransferDto);
   };
 
   const locationOptions = locationsQ.data ?? [];
+  const formatLocOption = (l: (typeof locationOptions)[number]) => {
+    const wh = l.warehouseId ? warehouseNameById.get(l.warehouseId) : undefined;
+    return `${wh ? `${wh} › ` : ""}${l.path || l.name}${l.code ? ` (${l.code})` : ""}`;
+  };
 
   return (
     <Card className="shadow-sm">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <ArrowRightLeft className="h-4 w-4 text-primary" />
-          فرم انتقال
+          فرم انتقال موجودی
         </CardTitle>
         <CardDescription>
-          محصول، مبدأ، مقصد و تعداد را وارد کنید.
+          محصول، موقعیت مبدأ، موقعیت مقصد و تعداد انتقال را مشخص کنید.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -227,7 +268,14 @@ function TransferForm() {
           <Label htmlFor="t-from">موقعیت مبدأ</Label>
           <Select
             value={fromLocationId}
-            onValueChange={(v) => setFromLocationId(v)}
+            onValueChange={(v) => {
+              setFromLocationId(v);
+              if (v === toLocationId) {
+                setFormError("موقعیت مبدأ و مقصد نمی‌توانند یکسان باشند.");
+              } else {
+                setFormError(null);
+              }
+            }}
             disabled={locationsQ.isLoading}
           >
             <SelectTrigger id="t-from" className="w-full">
@@ -244,8 +292,7 @@ function TransferForm() {
                 .filter((l) => l.id !== toLocationId)
                 .map((l) => (
                   <SelectItem key={l.id} value={l.id}>
-                    {l.name}
-                    {l.code ? ` — ${l.code}` : ""}
+                    {formatLocOption(l)}
                   </SelectItem>
                 ))}
             </SelectContent>
@@ -256,7 +303,14 @@ function TransferForm() {
           <Label htmlFor="t-to">موقعیت مقصد</Label>
           <Select
             value={toLocationId}
-            onValueChange={(v) => setToLocationId(v)}
+            onValueChange={(v) => {
+              setToLocationId(v);
+              if (v === fromLocationId) {
+                setFormError("موقعیت مبدأ و مقصد نمی‌توانند یکسان باشند.");
+              } else {
+                setFormError(null);
+              }
+            }}
             disabled={locationsQ.isLoading}
           >
             <SelectTrigger id="t-to" className="w-full">
@@ -273,13 +327,12 @@ function TransferForm() {
                 .filter((l) => l.id !== fromLocationId)
                 .map((l) => (
                   <SelectItem key={l.id} value={l.id}>
-                    {l.name}
-                    {l.code ? ` — ${l.code}` : ""}
+                    {formatLocOption(l)}
                   </SelectItem>
                 ))}
             </SelectContent>
           </Select>
-          {fromLocationId && toLocationId ? (
+          {fromLocationId && toLocationId && fromLocationId !== toLocationId ? (
             <span className="text-xs text-emerald-600">
               از «{locationOptions.find((l) => l.id === fromLocationId)?.name ?? "—"}»
               {" "}به{" "}
@@ -294,10 +347,22 @@ function TransferForm() {
             id="t-qty"
             type="number"
             min={1}
+            step={1}
             inputMode="numeric"
             value={quantity}
             onChange={(e) => setQuantity(e.target.value)}
             placeholder="مثال: 5"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="t-note">شرح / علت انتقال (اختیاری)</Label>
+          <Input
+            id="t-note"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="مثال: ارسال به کارگاه برش، چیدمان قفسه جدید..."
+            maxLength={200}
           />
         </div>
 
@@ -315,7 +380,7 @@ function TransferForm() {
             disabled={transferMut.isPending}
           >
             <ArrowLeftRight className="h-4 w-4" />
-            {transferMut.isPending ? "در حال انتقال..." : "انتقال"}
+            {transferMut.isPending ? "در حال انتقال..." : "ثبت انتقال"}
           </Button>
           <Button
             type="button"
@@ -331,13 +396,12 @@ function TransferForm() {
   );
 }
 
-// ----- آخرین انتقال‌ها -----
+// ----- تاریخچه غنی انتقال‌ها -----
 function RecentTransfers() {
-  // طبق بخش ۶.۷ — GET /inventory/logs?action=TRANSFER
   const q = useQuery({
-    queryKey: ["inventory", "logs", { action: "TRANSFER", limit: 10 }],
+    queryKey: ["inventory", "logs", { action: "TRANSFER", limit: 25 }],
     queryFn: () =>
-      getInventoryLogs({ action: "TRANSFER", limit: 10 }),
+      getInventoryLogs({ action: "TRANSFER", limit: 25 }),
     refetchInterval: 30_000,
   });
 
@@ -346,13 +410,20 @@ function RecentTransfers() {
   return (
     <Card className="shadow-sm">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <History className="h-4 w-4 text-primary" />
-          آخرین انتقال‌ها
-        </CardTitle>
-        <CardDescription>
-          ۱۰ تراکنش اخیر از نوع «انتقال»
-        </CardDescription>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <History className="h-4 w-4 text-primary" />
+              تاریخچه جابه‌جایی و انتقال‌ها
+            </CardTitle>
+            <CardDescription className="mt-0.5">
+              نمایش {toFa(items.length)} حرکت انتقال اخیر با جزئیات مبدأ، مقصد، انبار و کاربر ثبت‌کننده
+            </CardDescription>
+          </div>
+          <Badge variant="outline" className="text-xs">
+            {toFa(q.data?.total ?? items.length)} رکورد کل
+          </Badge>
+        </div>
       </CardHeader>
       <CardContent>
         {q.isLoading ? (
@@ -369,53 +440,92 @@ function RecentTransfers() {
             icon={ArrowLeftRight}
           />
         ) : (
-          <div className="overflow-hidden rounded-lg border">
+          <div className="overflow-x-auto rounded-lg border">
             <Table>
               <TableHeader>
                 <TableRow className="bg-muted/50">
                   <TableHead>محصول</TableHead>
-                  <TableHead>موقعیت</TableHead>
-                  <TableHead>عملیات</TableHead>
+                  <TableHead>نوع حرکت</TableHead>
+                  <TableHead>موقعیت و انبار</TableHead>
+                  <TableHead>مسیر / شرح</TableHead>
                   <TableHead className="text-end">تعداد</TableHead>
+                  <TableHead>کاربر</TableHead>
                   <TableHead>تاریخ</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {items.map((log) => (
-                  <TableRow key={log.id}>
-                    <TableCell className="font-medium">
-                      <div className="flex flex-col">
-                        <span className="truncate">
-                          {log.product?.name ?? "محصول حذف‌شده"}
-                        </span>
-                        {log.product?.sku ? (
-                          <span className="text-xs text-muted-foreground">
-                            {log.product.sku}
+                {items.map((log: InventoryLogRow & {
+                  location?: {
+                    id: string;
+                    name: string;
+                    code?: string | null;
+                    warehouse?: { id: string; name: string } | null;
+                  } | null;
+                }) => {
+                  const parsed = formatTransferNote(log.note);
+                  return (
+                    <TableRow key={log.id}>
+                      <TableCell className="font-medium">
+                        <div className="flex flex-col">
+                          <span className="truncate">
+                            {log.product?.name ?? "محصول حذف‌شده"}
                           </span>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {log.location?.name ?? "—"}
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant="secondary"
-                        className={
-                          ACTION_BADGE_CLASS[log.action] ?? ""
-                        }
-                      >
-                        {ACTION_LABELS[log.action] ?? log.action}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-end font-medium">
-                      {formatNumber(log.quantity)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                      {formatDateTime(log.createdAt)}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                          {log.product?.sku ? (
+                            <span className="font-mono text-xs text-muted-foreground">
+                              {log.product.sku}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        {parsed.direction === "OUT" ? (
+                          <Badge
+                            variant="secondary"
+                            className="gap-1 bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                          >
+                            <ArrowUpRight className="h-3 w-3" />
+                            خروج انتقال
+                          </Badge>
+                        ) : parsed.direction === "IN" ? (
+                          <Badge
+                            variant="secondary"
+                            className="gap-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                          >
+                            <ArrowDownLeft className="h-3 w-3" />
+                            ورود انتقال
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary">انتقال</Badge>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-col text-xs">
+                          <span className="font-medium text-foreground">
+                            {log.location?.name ?? "—"}
+                            {log.location?.code ? ` (${log.location.code})` : ""}
+                          </span>
+                          {log.location?.warehouse?.name ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              {log.location.warehouse.name}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                      <TableCell className="max-w-[220px] truncate text-xs text-muted-foreground" title={parsed.detail}>
+                        {parsed.detail}
+                      </TableCell>
+                      <TableCell className="text-end font-bold tabular-nums">
+                        {formatNumber(log.quantity)}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {log.user?.fullName || log.user?.username || "—"}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                        {formatDateTime(log.createdAt)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
@@ -424,7 +534,6 @@ function RecentTransfers() {
     </Card>
   );
 }
-
 
 /** مسیرِ مستقل — پیوندهای قدیمی نباید بشکنند. */
 export default function InventoryTransferPage() {

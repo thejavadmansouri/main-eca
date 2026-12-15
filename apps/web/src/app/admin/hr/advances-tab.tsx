@@ -26,12 +26,14 @@ import {
 
 import { getSalaryAdvances, createSalaryAdvance, updateSalaryAdvanceStatus } from "@/lib/api";
 import { EmployeeRow, SalaryAdvanceRow } from "@/lib/types";
-import { amount, faDate, money, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
+import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -65,22 +67,45 @@ const PERSIAN_MONTHS = [
   "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"
 ];
 
+function currentJalaliYearMonth(): { year: number; month: number } {
+  try {
+    const now = new Date();
+    const y = Number(
+      new Intl.DateTimeFormat("en-US-u-ca-persian", { year: "numeric" })
+        .format(now)
+        .replace(/\D/g, ""),
+    );
+    const m = Number(
+      new Intl.DateTimeFormat("en-US-u-ca-persian", { month: "numeric" })
+        .format(now)
+        .replace(/\D/g, ""),
+    );
+    return {
+      year: Number.isFinite(y) && y > 1300 ? y : 1405,
+      month: Number.isFinite(m) && m >= 1 && m <= 12 ? m : 1,
+    };
+  } catch {
+    return { year: 1405, month: 1 };
+  }
+}
+
 export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const initialJm = React.useMemo(() => currentJalaliYearMonth(), []);
 
   const [selectedEmpFilter, setSelectedEmpFilter] = React.useState<string>("ALL");
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
-  const [selectedYear, setSelectedYear] = React.useState<number>(1405);
+  const [selectedYear, setSelectedYear] = React.useState<string>(String(initialJm.year));
   const [selectedMonth, setSelectedMonth] = React.useState<string>("ALL");
   const [searchQuery, setSearchQuery] = React.useState("");
 
   // ثبت مساعده جدید
   const [isNewModalOpen, setIsNewModalOpen] = React.useState(false);
   const [manualEmpId, setManualEmpId] = React.useState("");
-  const [manualAmount, setManualAmount] = React.useState("");
-  const [manualYear, setManualYear] = React.useState<number>(1405);
-  const [manualMonth, setManualMonth] = React.useState<number>(8);
+  const [manualAmount, setManualAmount] = React.useState<number>(0);
+  const [manualYear, setManualYear] = React.useState<number>(initialJm.year);
+  const [manualMonth, setManualMonth] = React.useState<number>(initialJm.month);
   const [manualMethod, setManualMethod] = React.useState("CARD");
   const [manualReason, setManualReason] = React.useState("");
   const [manualTrackingCode, setManualTrackingCode] = React.useState("");
@@ -89,13 +114,18 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   const [targetAdvance, setTargetAdvance] = React.useState<SalaryAdvanceRow | null>(null);
   const [payDateInput, setPayDateInput] = React.useState(new Date().toISOString().slice(0, 10));
 
+  const yearOptions = React.useMemo(() => {
+    const base = initialJm.year;
+    return [base + 1, base, base - 1, base - 2, base - 3];
+  }, [initialJm.year]);
+
   const advancesQ = useQuery({
     queryKey: ["admin-advances", selectedEmpFilter, statusFilter, selectedYear, selectedMonth],
     queryFn: () =>
       getSalaryAdvances({
         employeeId: selectedEmpFilter !== "ALL" ? selectedEmpFilter : undefined,
         status: statusFilter !== "ALL" ? statusFilter : undefined,
-        periodYear: selectedYear,
+        periodYear: selectedYear !== "ALL" ? Number(selectedYear) : undefined,
         periodMonth: selectedMonth !== "ALL" ? Number(selectedMonth) : undefined,
       }),
   });
@@ -142,7 +172,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
 
   function resetManualForm() {
     setManualEmpId("");
-    setManualAmount("");
+    setManualAmount(0);
     setManualReason("");
     setManualTrackingCode("");
     setManualMethod("CARD");
@@ -153,15 +183,14 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
       toast({ variant: "destructive", title: "انتخاب پرسنل الزامی است" });
       return;
     }
-    const numAmount = Number(manualAmount.replace(/,/g, ""));
-    if (!numAmount || numAmount <= 0) {
+    if (!manualAmount || manualAmount <= 0) {
       toast({ variant: "destructive", title: "مبلغ مساعده نامعتبر است" });
       return;
     }
 
     createMut.mutate({
       employeeId: manualEmpId,
-      amount: numAmount,
+      amount: manualAmount,
       periodYear: manualYear,
       periodMonth: manualMonth,
       reason: manualReason,
@@ -187,8 +216,6 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   const paidAdvances = allAdvances.filter((a) => ["PAID", "DEDUCTED"].includes(a.status));
   const paidAmount = paidAdvances.reduce((s, a) => s + a.amount, 0);
 
-  const parsedManualAmount = Number(manualAmount.replace(/,/g, "")) || 0;
-
   return (
     <div className="space-y-6">
       {/* ───────────────────────── کارت‌های آماری مساعده ───────────────────────── */}
@@ -198,7 +225,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
             <div className="space-y-1">
               <p className="text-xs text-amber-800 font-bold">مساعده‌های در انتظار بررسی</p>
               <p className="text-lg font-black text-amber-700 font-mono">
-                {money(pendingAmount)} <span className="text-[10px]">ریال</span>
+                {money(pendingAmount)} <span className="text-[10px]">{unitLabel()}</span>
               </p>
               <p className="text-[10px] text-amber-600 font-bold">({toFa(pendingAdvances.length)} فقره درخواست)</p>
             </div>
@@ -213,7 +240,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
             <div className="space-y-1">
               <p className="text-xs text-emerald-800 font-bold">پرداخت و کسر از فیش</p>
               <p className="text-lg font-black text-emerald-700 font-mono">
-                {money(paidAmount)} <span className="text-[10px]">ریال</span>
+                {money(paidAmount)} <span className="text-[10px]">{unitLabel()}</span>
               </p>
               <p className="text-[10px] text-emerald-600 font-bold">({toFa(paidAdvances.length)} فقره)</p>
             </div>
@@ -228,7 +255,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
             <div className="space-y-1">
               <p className="text-xs text-blue-800 font-bold">کسر خودکار از حقوق</p>
               <p className="text-xs text-muted-foreground leading-relaxed mt-1">
-                تمام مساعده‌های وضعیت تاییدشده خودکار در ستون کسورات وام فیش حقوقی لحاظ می‌شوند.
+                تنها مساعده‌های پرداخت‌شده (PAID) به‌طور خودکار در ستون کسورات وام فیش حقوقی لحاظ می‌شوند.
               </p>
             </div>
             <div className="size-11 rounded-2xl bg-blue-500/10 text-blue-700 flex items-center justify-center">
@@ -263,6 +290,21 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
               {employees.map((e) => (
                 <SelectItem key={e.id} value={e.id} className="text-xs">
                   {e.firstName} {e.lastName} ({e.personnelCode})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          {/* فیلتر سال */}
+          <Select value={selectedYear} onValueChange={setSelectedYear}>
+            <SelectTrigger className="w-[115px] h-9 text-xs rounded-xl font-mono">
+              <SelectValue placeholder="همه سال‌ها" />
+            </SelectTrigger>
+            <SelectContent className="rounded-xl">
+              <SelectItem value="ALL" className="text-xs">همه سال‌ها</SelectItem>
+              {yearOptions.map((y) => (
+                <SelectItem key={y} value={String(y)} className="text-xs font-mono">
+                  {toFa(y)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -383,10 +425,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                       {/* مبلغ */}
                       <td className="p-3 font-mono">
                         <div className="font-black text-foreground text-sm">
-                          {money(adv.amount)} <span className="text-[10px] font-normal">ریال</span>
-                        </div>
-                        <div className="text-[10px] text-emerald-700 font-bold">
-                          {money(Math.round(adv.amount / 10))} تومان
+                          {money(adv.amount)} <span className="text-[10px] font-normal">{unitLabel()}</span>
                         </div>
                       </td>
 
@@ -529,23 +568,13 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
 
             {/* مبلغ */}
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold">مبلغ مساعده (ریال):</Label>
-              <Input
-                type="text"
-                inputMode="numeric"
-                placeholder="۲۰۰,۰۰۰,۰۰۰"
+              <Label className="text-xs font-bold">مبلغ مساعده ({unitLabel()}):</Label>
+              <MoneyInput
+                placeholder="۰"
                 value={manualAmount}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9]/g, "");
-                  setManualAmount(raw ? Number(raw).toLocaleString("en-US") : "");
-                }}
+                onChange={(n) => setManualAmount(Math.max(0, n))}
                 className="h-10 rounded-xl text-xs font-bold font-mono text-start"
               />
-              {parsedManualAmount > 0 && (
-                <p className="text-[11px] text-emerald-700 font-bold px-1">
-                  معادل: {money(Math.round(parsedManualAmount / 10))} تومان
-                </p>
-              )}
             </div>
 
             {/* دوره فیش حقوقی */}
@@ -646,7 +675,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
               تایید واریز وجه مساعده به پرسنل
             </DialogTitle>
             <DialogDescription className="text-xs">
-              مبلغ {targetAdvance ? money(targetAdvance.amount) : "۰"} ریال به حساب {targetAdvance?.employee?.firstName} {targetAdvance?.employee?.lastName}
+              مبلغ {targetAdvance ? money(targetAdvance.amount) : "۰"} {unitLabel()} به حساب {targetAdvance?.employee?.firstName} {targetAdvance?.employee?.lastName}
             </DialogDescription>
           </DialogHeader>
 

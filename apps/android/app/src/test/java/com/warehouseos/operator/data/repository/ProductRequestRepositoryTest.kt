@@ -2,6 +2,7 @@ package com.warehouseos.operator.data.repository
 
 import com.warehouseos.operator.data.FakeOutboxDao
 import com.warehouseos.operator.data.FakePhotoQueue
+import com.warehouseos.operator.data.FakeTokenProvider
 import com.warehouseos.operator.data.local.OutboxStatus
 import com.warehouseos.operator.data.local.OutboxType
 import com.warehouseos.operator.data.remote.ApiResult
@@ -58,7 +59,7 @@ class ProductRequestRepositoryTest {
             .build()
             .create(ApiService::class.java)
         dao = FakeOutboxDao()
-        outbox = OutboxRepository(dao, api, FakePhotoQueue())
+        outbox = OutboxRepository(dao, api, FakePhotoQueue(), FakeTokenProvider("u1"))
         requester = FakeSyncRequester()
         repo = ProductRequestRepository(outbox, requester)
     }
@@ -110,7 +111,9 @@ class ProductRequestRepositoryTest {
 
         val request = server.takeRequest()
         assertEquals("/product-requests", request.path)
-        assertTrue(request.body.readUtf8().contains("لنت ترمز پراید"))
+        val body = request.body.readUtf8()
+        assertTrue(body.contains("لنت ترمز پراید"))
+        assertTrue(body.contains("\"clientRequestId\""))
         // ردیفِ ارسال‌شده از صف پاک شده است.
         assertTrue(dao.all().isEmpty())
     }

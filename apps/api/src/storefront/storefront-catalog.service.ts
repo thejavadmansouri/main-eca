@@ -172,7 +172,10 @@ export class StorefrontCatalogService {
     if (query.categoryId) where.categoryId = query.categoryId;
     if (query.brandId) where.brandId = query.brandId;
     if (query.vehicleModelId) {
-      where.vehicles = { some: { vehicleModelId: query.vehicleModelId } };
+      where.OR = [
+        { vehicleModelId: query.vehicleModelId },
+        { vehicles: { some: { vehicleModelId: query.vehicleModelId } } },
+      ];
     }
 
     /*
@@ -434,6 +437,7 @@ export class StorefrontCatalogService {
         weight: true,
         brand: { select: { id: true, name: true } },
         category: { select: { id: true, name: true } },
+        vehicleModel: { select: { id: true, name: true } },
         vehicles: {
           select: { vehicleModel: { select: { id: true, name: true } } },
         },
@@ -493,7 +497,12 @@ export class StorefrontCatalogService {
       brandId: p.brand?.id ?? null,
       category: p.category?.name ?? null,
       categoryId: p.category?.id ?? null,
-      vehicles: p.vehicles.map((v) => v.vehicleModel.name),
+      vehicles: [
+        ...new Set([
+          ...(p.vehicleModel ? [p.vehicleModel.name] : []),
+          ...p.vehicles.map((v) => v.vehicleModel.name),
+        ]),
+      ],
       price,
       compareAt,
       stock: stockBand(stock),
@@ -608,29 +617,51 @@ export class StorefrontCatalogService {
    * ظاهر نمی‌شود (لیستِ خالی سرِ کاربر بازنمی‌کند).
    */
   private async vehicleFacet() {
-    const counts = await this.prisma.productVehicle.groupBy({
-      by: ['vehicleModelId'],
-      where: { product: this.visible },
-      _count: { productId: true },
+    const products = await this.prisma.product.findMany({
+      where: {
+        ...this.visible,
+        OR: [{ vehicleModelId: { not: null } }, { vehicles: { some: {} } }],
+      },
+      select: {
+        id: true,
+        vehicleModelId: true,
+        vehicles: { select: { vehicleModelId: true } },
+      },
+      take: 5_000,
     });
-    if (!counts.length) return [];
+
+    const productSetByVehicle = new Map<string, Set<string>>();
+    for (const p of products) {
+      const vIds = new Set<string>();
+      if (p.vehicleModelId) vIds.add(p.vehicleModelId);
+      for (const pv of p.vehicles) vIds.add(pv.vehicleModelId);
+      for (const vId of vIds) {
+        let set = productSetByVehicle.get(vId);
+        if (!set) {
+          set = new Set();
+          productSetByVehicle.set(vId, set);
+        }
+        set.add(p.id);
+      }
+    }
+    if (!productSetByVehicle.size) return [];
 
     const models = await this.prisma.vehicleModel.findMany({
-      where: { id: { in: counts.map((c) => c.vehicleModelId) } },
+      where: { id: { in: [...productSetByVehicle.keys()] } },
       select: { id: true, name: true, startYear: true, endYear: true },
     });
     const nameOf = new Map(models.map((m) => [m.id, m]));
 
-    return counts
-      .map((c) => {
-        const m = nameOf.get(c.vehicleModelId);
+    return [...productSetByVehicle.entries()]
+      .map(([vehicleModelId, set]) => {
+        const m = nameOf.get(vehicleModelId);
         if (!m) return null;
         return {
           id: m.id,
           name: m.name,
           startYear: m.startYear,
           endYear: m.endYear,
-          count: c._count.productId,
+          count: set.size,
         };
       })
       .filter((v): v is NonNullable<typeof v> => v !== null)

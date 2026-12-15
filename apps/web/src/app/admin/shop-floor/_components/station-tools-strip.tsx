@@ -29,6 +29,28 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import type { WorkshopToolRow } from "@/lib/types";
 
+type WorkshopToolWithMachine = WorkshopToolRow & {
+  machineId?: string | null;
+  machine?: { id: string; code: string; name: string } | null;
+};
+
+/** استخراج کد نوع ایستگاه پایه برای ایستگاه‌های مستقل دستگاه‌ها (مثلاً MCH-CNC-1 → CNC) */
+function deriveBaseStationCode(
+  code: string,
+  stationMachines: Array<{ stationCode?: string | null }>,
+): string {
+  const upper = code.toUpperCase();
+  if (["SAW", "EDGE", "CNC", "ASSM", "PACK"].includes(upper)) return upper;
+  const fromMachine = stationMachines.find((m) => m.stationCode)?.stationCode?.toUpperCase();
+  if (fromMachine) return fromMachine;
+  if (upper.includes("SAW")) return "SAW";
+  if (upper.includes("EDGE")) return "EDGE";
+  if (upper.includes("CNC")) return "CNC";
+  if (upper.includes("ASSM")) return "ASSM";
+  if (upper.includes("PACK")) return "PACK";
+  return upper;
+}
+
 /** ابزارهای مرتبط با هر ایستگاه — بر اساس نوع ابزار */
 function toolsForStation(code: string, tools: WorkshopToolRow[]): WorkshopToolRow[] {
   switch (code) {
@@ -44,7 +66,15 @@ function toolsForStation(code: string, tools: WorkshopToolRow[]): WorkshopToolRo
   }
 }
 
-export function StationToolsStrip({ stationCode }: { stationCode: string }) {
+export function StationToolsStrip({
+  stationCode,
+  workstationId,
+  machineCodes,
+}: {
+  stationCode: string;
+  workstationId?: string;
+  machineCodes?: string[];
+}) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [usageTarget, setUsageTarget] = React.useState<WorkshopToolRow | null>(null);
@@ -60,9 +90,15 @@ export function StationToolsStrip({ stationCode }: { stationCode: string }) {
     queryKey: ["machines"],
     queryFn: () => getMachines(),
   });
-  const stationMachines = allMachines.filter(
-    (m) => (m.stationCode ?? "").toUpperCase() === stationCode && m.status !== "RETIRED",
-  );
+  const normalizedCode = stationCode.toUpperCase();
+  const stationMachines = allMachines.filter((m) => {
+    if (m.status === "RETIRED") return false;
+    if (workstationId && m.workstationId === workstationId) return true;
+    if (machineCodes?.some((mc) => mc.toUpperCase() === m.code.toUpperCase())) return true;
+    if ((m.stationCode ?? "").toUpperCase() === normalizedCode) return true;
+    if (normalizedCode.startsWith("MCH-") && normalizedCode.startsWith(`MCH-${m.code.toUpperCase()}`)) return true;
+    return false;
+  });
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["workshop-tools"] });
@@ -92,7 +128,33 @@ export function StationToolsStrip({ stationCode }: { stationCode: string }) {
     },
   });
 
-  const relevant = toolsForStation(stationCode, tools);
+  const relevant = React.useMemo(() => {
+    const typedTools = tools as WorkshopToolWithMachine[];
+    const machineIds = new Set(stationMachines.map((m) => m.id));
+    const mounted = typedTools.filter((t) => {
+      const mid = t.machineId ?? t.machine?.id;
+      return Boolean(mid && machineIds.has(mid));
+    });
+    const baseCode = deriveBaseStationCode(normalizedCode, stationMachines);
+    const isDedicatedMachine = normalizedCode.startsWith("MCH-") || (Boolean(workstationId) && stationMachines.some((m) => m.workstationId === workstationId));
+    const byStationType = toolsForStation(
+      baseCode,
+      isDedicatedMachine
+        ? typedTools.filter((t) => {
+            const mid = t.machineId ?? t.machine?.id;
+            return !mid || machineIds.has(mid);
+          })
+        : typedTools,
+    );
+    const seen = new Set<string>();
+    const combined: WorkshopToolRow[] = [];
+    for (const t of [...mounted, ...byStationType]) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      combined.push(t);
+    }
+    return combined;
+  }, [normalizedCode, stationMachines, tools, workstationId]);
   if (relevant.length === 0 && stationMachines.length === 0) return null;
 
   return (

@@ -119,15 +119,17 @@ export class ManufacturingController {
   async recordQualityCheck(
     @Param('id') id: string,
     @Body() dto: RecordQualityCheckDto,
+    @Req() req: any,
   ) {
-    return this.manufacturing.recordQualityCheck(id, dto);
+    return this.manufacturing.recordQualityCheck(id, dto, req.user);
   }
 
   @Post('orders/:id/complete')
   async completeOrder(
     @Param('id') id: string,
     @Body() dto: CompleteOrderDto,
+    @Req() req: any,
   ) {
-    return this.manufacturing.completeOrder(id, dto);
+    return this.manufacturing.completeOrder(id, dto, req.user);
   }
 }

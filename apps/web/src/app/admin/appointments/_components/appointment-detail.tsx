@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -13,12 +14,14 @@ import {
   Mail,
   MapPin,
   MessageSquare,
+  Mic,
   Pencil,
   Phone,
   RefreshCw,
   ShieldCheck,
   User,
   Users,
+  Volume2,
   X,
 } from "lucide-react";
 
@@ -34,6 +37,7 @@ import {
   appointmentTypeTitle,
   customerName,
   customerPhone,
+  fetchAppointmentVoiceAudioBlob,
   getAppointment,
   getAppointmentReminders,
   participantName,
@@ -49,6 +53,9 @@ import { cn } from "@/lib/utils";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { JalaliDateInput } from "@/components/jalali-date-input";
+import { TimeInput } from "@/components/time-input";
 import {
   Dialog,
   DialogContent,
@@ -75,6 +82,7 @@ export interface AppointmentDetailDialogProps {
       noShow: boolean;
       nextFollowUpAt: string | null;
       nextFollowUpOwnerId: string | null;
+      syncCrmFollowUp?: boolean;
     },
   ) => Promise<void>;
   onCreateLink: (
@@ -147,10 +155,48 @@ export function AppointmentDetailDialog({
   const [nextDate, setNextDate] = React.useState("");
   const [nextTime, setNextTime] = React.useState("09:00");
   const [nextOwner, setNextOwner] = React.useState("");
+  const [syncCrmFollowUp, setSyncCrmFollowUp] = React.useState(false);
   const [savingOutcome, setSavingOutcome] = React.useState(false);
   const [linkBusy, setLinkBusy] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [audioUrl, setAudioUrl] = React.useState<string | null>(null);
+  const [audioLoading, setAudioLoading] = React.useState(false);
+  const [audioError, setAudioError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setAudioUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setAudioError(null);
+  }, [open, row?.id]);
+
+  React.useEffect(() => {
+    return () => {
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+    };
+  }, [audioUrl]);
+
+  const loadVoiceAudio = async () => {
+    if (!row?.id || audioLoading) return;
+    setAudioLoading(true);
+    setAudioError(null);
+    try {
+      const blob = await fetchAppointmentVoiceAudioBlob(row.id);
+      const url = URL.createObjectURL(blob);
+      setAudioUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
+    } catch (cause) {
+      setAudioError(
+        cause instanceof Error ? cause.message : "پخش فایل صوتی انجام نشد.",
+      );
+    } finally {
+      setAudioLoading(false);
+    }
+  };
 
   React.useEffect(() => {
     if (!open || !row) return;
@@ -173,6 +219,7 @@ export function AppointmentDetailDialog({
       setNextDate("");
       setNextTime("09:00");
     }
+    setSyncCrmFollowUp(false);
     setError(null);
   }, [open, row?.id, row?.outcome, row?.noShow, row?.nextFollowUpAt, row?.nextFollowUpOwnerId]);
 
@@ -201,6 +248,7 @@ export function AppointmentDetailDialog({
         noShow,
         nextFollowUpAt: followUpAt,
         nextFollowUpOwnerId: nextOwner || null,
+        syncCrmFollowUp: row.crmLeadId && followUpAt ? syncCrmFollowUp : undefined,
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "ثبت نتیجه انجام نشد.");
@@ -252,10 +300,10 @@ export function AppointmentDetailDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[92vh] w-[min(96vw,58rem)] max-w-none overflow-y-auto p-0"
+        className="w-[min(96vw,62rem)] max-w-none sm:max-w-[min(96vw,62rem)] overflow-hidden p-0 gap-0"
         dir="rtl"
       >
-        <DialogHeader className="border-b px-5 py-4">
+        <DialogHeader className="shrink-0 border-b px-5 py-3.5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <DialogTitle className="flex flex-wrap items-center gap-2 text-base">
@@ -287,12 +335,13 @@ export function AppointmentDetailDialog({
         </DialogHeader>
 
         {error && (
-          <p role="alert" className="mx-5 mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <p role="alert" className="mx-5 mt-3 shrink-0 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {error}
           </p>
         )}
 
-        <div className="grid gap-4 px-5 py-4 lg:grid-cols-[1.2fr_1fr]">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
           <div className="space-y-3">
             <Section title="مشتری و اتصال‌ها" icon={User}>
               <div className="space-y-1 text-sm">
@@ -305,7 +354,16 @@ export function AppointmentDetailDialog({
                   </p>
                 )}
                 {row.crmLead && (
-                  <p className="text-xs text-muted-foreground">فرصت فروش: {row.crmLead.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    فرصت فروش:{" "}
+                    <Link
+                      href={`/admin/crm?leadId=${row.crmLead.id}`}
+                      className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                    >
+                      {row.crmLead.title}
+                      <ExternalLink className="size-3" />
+                    </Link>
+                  </p>
                 )}
                 {row.productionOrder && (
                   <p className="text-xs text-muted-foreground">
@@ -346,6 +404,42 @@ export function AppointmentDetailDialog({
             {row.privateNote && (
               <Section title="یادداشت خصوصی (فقط داخلی)" icon={ShieldCheck}>
                 <p className="whitespace-pre-wrap text-sm">{row.privateNote}</p>
+              </Section>
+            )}
+
+            {(row.sourceTranscript || row.voiceAudioPath) && (
+              <Section title="یادداشت صوتی" icon={Mic}>
+                {row.sourceTranscript && (
+                  <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                    {row.sourceTranscript}
+                  </p>
+                )}
+                {row.voiceAudioPath && (
+                  <div className="space-y-1.5 pt-1">
+                    {audioUrl ? (
+                      <audio controls src={audioUrl} className="h-8 w-full" />
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={audioLoading}
+                        onClick={loadVoiceAudio}
+                      >
+                        <Volume2 className="me-1.5 size-3.5" />
+                        {audioLoading ? "در حال بارگذاری صدا…" : "پخش فایل صوتی"}
+                      </Button>
+                    )}
+                    {audioError && (
+                      <p className="text-[11px] text-destructive">{audioError}</p>
+                    )}
+                    {row.voiceAudioExpiresAt && (
+                      <p className="text-[11px] text-muted-foreground">
+                        نگهداری خودکار تا {faDate(row.voiceAudioExpiresAt)}
+                      </p>
+                    )}
+                  </div>
+                )}
               </Section>
             )}
 
@@ -512,31 +606,35 @@ export function AppointmentDetailDialog({
                 rows={2}
                 placeholder="نتیجهٔ جلسه، توافق‌ها یا دلیل عدم حضور…"
               />
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
+              <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <Checkbox
                   checked={noShow}
-                  onChange={(event) => setNoShow(event.target.checked)}
+                  onCheckedChange={(checked) => setNoShow(checked === true)}
                 />
-                مشتری/مهمان حاضر نشد (عدم حضور)
+                <span>مشتری/مهمان حاضر نشد (عدم حضور)</span>
               </label>
-              <div className="grid gap-2 sm:grid-cols-3">
-                <Input
-                  type="date"
-                  value={nextDate}
-                  onChange={(event) => setNextDate(event.target.value)}
-                  aria-label="تاریخ پیگیری بعدی"
-                />
-                <Input
-                  type="time"
-                  value={nextTime}
-                  onChange={(event) => setNextTime(event.target.value)}
-                  aria-label="ساعت پیگیری بعدی"
-                />
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-muted-foreground">تاریخ پیگیری</span>
+                    <JalaliDateInput
+                      value={nextDate || undefined}
+                      onChange={setNextDate}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-muted-foreground">ساعت</span>
+                    <TimeInput
+                      value={nextTime}
+                      onChange={setNextTime}
+                      aria-label="ساعت پیگیری بعدی"
+                    />
+                  </div>
+                </div>
                 <select
                   value={nextOwner}
                   onChange={(event) => setNextOwner(event.target.value)}
-                  className="h-9 rounded-[10px] border bg-card px-2 text-xs"
+                  className="h-9 w-full rounded-[10px] border bg-card px-2 text-xs"
                   aria-label="مسئول پیگیری"
                 >
                   <option value="">مسئول پیگیری</option>
@@ -548,6 +646,15 @@ export function AppointmentDetailDialog({
                       </option>
                     ))}
                 </select>
+                {row.crmLead && nextDate && (
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
+                    <Checkbox
+                      checked={syncCrmFollowUp}
+                      onCheckedChange={(checked) => setSyncCrmFollowUp(checked === true)}
+                    />
+                    <span>همگام‌سازی تاریخ پیگیری بعدی با پروندهٔ CRM</span>
+                  </label>
+                )}
               </div>
               <Button
                 type="button"
@@ -561,8 +668,9 @@ export function AppointmentDetailDialog({
             </Section>
           </div>
         </div>
+        </div>
 
-        <DialogFooter className="border-t px-5 py-3">
+        <DialogFooter className="shrink-0 border-t px-5 py-3">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             بستن
           </Button>

@@ -8,14 +8,15 @@ import {
   Req,
   Res,
   NotFoundException,
+  StreamableFile,
 } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { Roles } from '../auth/roles.decorator';
 import { ProductImagesService } from './product-images.service';
 import { BulkActionDto, RejectDto, StartSearchDto } from './dto/query.dto';
 import type { Request, Response } from 'express';
-import { createReadStream, existsSync } from 'fs';
-import { join } from 'path';
+import { createReadStream, existsSync, statSync } from 'fs';
+import { resolve, sep } from 'path';
 
 @Controller('admin/product-images')
 @Roles(Role.ADMIN, Role.MANAGER)
@@ -88,24 +89,26 @@ export class ProductImagesController {
   async serveFile(
     @Res({ passthrough: true }) res: Response,
     @Req() req: Request,
-  ) {
+  ): Promise<StreamableFile> {
     // Extract the path after /admin/product-images/file/
     const fullPath = (req.params as any)[0] as string;
     if (!fullPath) throw new NotFoundException('File not found');
 
-    // Security: prevent path traversal
-    const normalized = fullPath.replace(/\.\./g, '').replace(/^\/+/, '');
-    const absolute = join(process.cwd(), normalized);
+    // Security: prevent path traversal using OS-agnostic resolve + sep containment
+    const cleaned = fullPath.replace(/^[\\/]+/, '');
+    const absolute = resolve(process.cwd(), cleaned);
+    const stagingRoot = resolve(process.cwd(), 'storage', 'staging');
+    const productsRoot = resolve(process.cwd(), 'storage', 'products');
 
     // Only allow serving from storage/staging or storage/products
     if (
-      !absolute.includes('storage/staging') &&
-      !absolute.includes('storage/products')
+      !absolute.startsWith(stagingRoot + sep) &&
+      !absolute.startsWith(productsRoot + sep)
     ) {
       throw new NotFoundException('File not found');
     }
 
-    if (!existsSync(absolute)) {
+    if (!existsSync(absolute) || !statSync(absolute).isFile()) {
       throw new NotFoundException('File not found');
     }
 
@@ -122,7 +125,7 @@ export class ProductImagesController {
 
     res.setHeader('Content-Type', mimeType);
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    return createReadStream(absolute);
+    return new StreamableFile(createReadStream(absolute));
   }
 
   /**
@@ -145,7 +148,7 @@ export class ProductImagesController {
    */
   @Post('bulk-approve')
   async bulkApprove(@Body() body: BulkActionDto, @Req() req: Request) {
-    const userId = (req as any).user?.id;
+    const userId = (req as any).user?.userId ?? (req as any).user?.id;
     return this.service.bulkApprove(body.candidateIds, userId);
   }
 
@@ -158,7 +161,7 @@ export class ProductImagesController {
     @Body() body: BulkActionDto & { reason?: string },
     @Req() req: Request,
   ) {
-    const userId = (req as any).user?.id;
+    const userId = (req as any).user?.userId ?? (req as any).user?.id;
     return this.service.bulkReject(body.candidateIds, userId, body.reason);
   }
 
@@ -189,7 +192,7 @@ export class ProductImagesController {
    */
   @Post(':id/approve')
   async approve(@Param('id') id: string, @Req() req: Request) {
-    const userId = (req as any).user?.id;
+    const userId = (req as any).user?.userId ?? (req as any).user?.id;
     return this.service.approveCandidate(id, userId);
   }
 
@@ -203,7 +206,7 @@ export class ProductImagesController {
     @Body() body: RejectDto,
     @Req() req: Request,
   ) {
-    const userId = (req as any).user?.id;
+    const userId = (req as any).user?.userId ?? (req as any).user?.id;
     await this.service.rejectCandidate(id, userId, body.reason);
     return { success: true };
   }

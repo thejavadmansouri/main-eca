@@ -6,8 +6,10 @@ import {
   isLeapJalaliYear,
   isValidJalali,
   jalaliMonthLength,
+  parseJalali,
   toFaDigits,
   toGregorian,
+  toIsoLocalDate,
   toJalali,
 } from "./jalali";
 
@@ -109,5 +111,21 @@ describe("رفت‌وبرگشت ۲۰۰۰ روز متوالی", () => {
       const j = toJalali(d);
       expect(parts(toGregorian(j.jy, j.jm, j.jd))).toEqual(parts(d));
     }
+  });
+});
+
+describe("سال‌های ۱۴۰۵ تا ۱۴۰۷ و پارس جلالی", () => {
+  it("نوروز ۱۴۰۵، ۱۴۰۶ و ۱۴۰۷ دقیق تبدیل می‌شوند", () => {
+    expect(formatJalali(toGregorian(1405, 1, 1))).toBe("۱۴۰۵/۰۱/۰۱");
+    expect(formatJalali(toGregorian(1406, 1, 1))).toBe("۱۴۰۶/۰۱/۰۱");
+    expect(formatJalali(toGregorian(1407, 1, 1))).toBe("۱۴۰۷/۰۱/۰۱");
+    expect(toIsoLocalDate(toGregorian(1405, 1, 1))).toBe("2026-03-21");
+  });
+
+  it("parseJalali تاریخ با ارقام فارسی و انگلیسی را پارس و نامعتبر را رد می‌کند", () => {
+    expect(parseJalali("۱۴۰۵/۰۲/۲۰")).toEqual({ jy: 1405, jm: 2, jd: 20 });
+    expect(parseJalali("1406-12-29")).toEqual({ jy: 1406, jm: 12, jd: 29 });
+    expect(parseJalali("1405/13/01")).toBeNull();
+    expect(parseJalali("1405/12/30")).toBeNull();
   });
 });

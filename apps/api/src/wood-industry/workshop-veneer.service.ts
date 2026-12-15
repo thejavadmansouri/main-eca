@@ -2,7 +2,9 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { LabelsService } from '../labels/labels.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   ConsumeVeneerStockDto,
@@ -67,7 +69,10 @@ const DEFAULT_PACKING_PARAMS: Record<
 
 @Injectable()
 export class WorkshopVeneerService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly labelsService?: LabelsService,
+  ) {}
 
   private computeStatus(
     remainingLengthMm: number,
@@ -396,6 +401,7 @@ export class WorkshopVeneerService {
       yStartMm: number;
       heightMm: number;
       usedWidthMm: number;
+      isSpliced?: boolean;
       items: Array<VeneerPlacement & { occWidth: number; occLength: number }>;
     }
 
@@ -449,6 +455,7 @@ export class WorkshopVeneerService {
           yStartMm: yStart,
           heightMm: totalStripLen,
           usedWidthMm: usableWidthMm,
+          isSpliced: true,
           items: [placed],
         });
         leavesNeeded += across * Math.max(1, Math.ceil(totalStripLen / (stock?.initialLengthMm || 2500)));
@@ -541,6 +548,26 @@ export class WorkshopVeneerService {
       }
     }
 
+    if (stockKind === 'NATURAL_VENEER_BUNDLE') {
+      const leafLengthMm = stock?.initialLengthMm || 2500;
+      const nonSplicedShelves = shelves.filter((s) => !s.isSpliced);
+      let currentLeafUsedMm = 0;
+      for (const s of nonSplicedShelves) {
+        if (s.heightMm > leafLengthMm) {
+          leavesNeeded += Math.ceil(s.heightMm / leafLengthMm);
+          currentLeafUsedMm = 0;
+        } else if (
+          currentLeafUsedMm === 0 ||
+          currentLeafUsedMm + partGapMm + s.heightMm > leafLengthMm
+        ) {
+          leavesNeeded += 1;
+          currentLeafUsedMm = s.heightMm;
+        } else {
+          currentLeafUsedMm += partGapMm + s.heightMm;
+        }
+      }
+    }
+
     // تقسیم ردیف‌ها روی میزهای پرس وکیوم (`maxBedLengthMm`)
     const beds: VeneerPressBed[] = [];
     let currentBedIndex = 1;
@@ -595,11 +622,17 @@ export class WorkshopVeneerService {
     const requiredMeters = Number((requiredLengthMm / 1000).toFixed(2));
     const placedCount = beds.reduce((s, b) => s + b.piecesCount, 0);
     const netPiecesAreaSqM = Number(
-      (
-        expanded
-          .slice(0, expanded.length - unplacedParts.length)
-          .reduce((s, p) => s + (p.rawLengthMm * p.rawWidthMm) / 1_000_000, 0)
-      ).toFixed(3),
+      beds
+        .reduce(
+          (sum, b) =>
+            sum +
+            b.placements.reduce(
+              (bs, p) => bs + (p.rawLengthMm * p.rawWidthMm) / 1_000_000,
+              0,
+            ),
+          0,
+        )
+        .toFixed(3),
     );
     const grossRollAreaSqM = Number(
       ((rollWidthMm * requiredLengthMm) / 1_000_000).toFixed(3),
@@ -677,7 +710,13 @@ export class WorkshopVeneerService {
           productionOrder: { select: { code: true, projectTitle: true } },
         },
       });
-      if (existing) return existing;
+      if (existing) {
+        return {
+          ...existing,
+          autoLabelPrinted: false,
+          labelPrintError: null as string | null,
+        };
+      }
     }
 
     const actorUserId = actor?.userId ?? actor?.id ?? null;
@@ -687,7 +726,7 @@ export class WorkshopVeneerService {
       actor?.username?.trim() ||
       'اپراتور بخش روکش';
 
-    return this.prisma.$transaction(async (tx) => {
+    const consumptionResult = await this.prisma.$transaction(async (tx) => {
       const stock = await tx.veneerStockItem.findUnique({
         where: { id: dto.veneerStockId },
       });
@@ -794,6 +833,41 @@ export class WorkshopVeneerService {
 
       return { ...log, veneerStock: updatedStock };
     });
+
+    let autoLabelPrinted = false;
+    let labelPrintError: string | null = null;
+    if (dto.autoPrintLabel !== false && this.labelsService) {
+      try {
+        const widthMm = Math.round(
+          consumptionResult.veneerStock?.widthMm ?? 1400,
+        );
+        const consumedMeters = Number((dto.usedLengthMm / 1000).toFixed(2));
+        const remainingMeters = (
+          (consumptionResult.veneerStock?.remainingLengthMm ?? 0) / 1000
+        ).toFixed(1);
+        const subtitle = `عرض ${widthMm}mm • مصرف: ${consumedMeters}م • مانده: ${remainingMeters} متر`;
+        await this.labelsService.printWorkshopLabelDirect(
+          {
+            kind: 'VENEER_ROLL',
+            veneerRollId: dto.veneerStockId,
+            subtitle,
+          },
+          actor,
+        );
+        autoLabelPrinted = true;
+      } catch (err: any) {
+        labelPrintError =
+          err?.response?.message ||
+          err?.message ||
+          'خطا در چاپ خودکار لیبل رول روکش';
+      }
+    }
+
+    return {
+      ...consumptionResult,
+      autoLabelPrinted,
+      labelPrintError,
+    };
   }
 
   async listConsumptions(filters?: {

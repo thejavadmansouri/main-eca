@@ -59,6 +59,7 @@ import { toFa, formatPrice, formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -1080,8 +1081,10 @@ export default function WorkshopToolDossierPage() {
                 <Input type="number" min={0} value={f.purchasePrice} onChange={(e) => setF({ ...f, purchasePrice: Number(e.target.value) })} className="mt-1 h-9 font-mono" />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">تاریخ خرید (میلادی)</label>
-                <Input type="date" value={f.purchaseDate} onChange={(e) => setF({ ...f, purchaseDate: e.target.value })} className="mt-1 h-9 font-mono" />
+                <label className="text-[11px] font-semibold text-muted-foreground">تاریخ خرید</label>
+                <div className="mt-1">
+                  <JalaliDateInput value={f.purchaseDate} onChange={(iso) => setF({ ...f, purchaseDate: iso })} />
+                </div>
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">تأمین‌کننده</label>

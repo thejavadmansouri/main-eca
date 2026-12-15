@@ -1,7 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { OnlineOrderStatus, Prisma } from '@prisma/client';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { join } from 'path';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { convertMoney } from '../common/money';
+import type { StoredCustomInquiry } from '../storefront/storefront-content.service';
 
 /**
  * پنلِ مدیرِ **سایت** — روی VPS.
@@ -24,27 +28,30 @@ export class SiteAdminService {
     const since = new Date();
     since.setHours(0, 0, 0, 0);
 
-    const [today, open, customers, online] = await Promise.all([
-      this.prisma.onlineOrder.aggregate({
-        where: {
-          createdAt: { gte: since },
-          status: { not: OnlineOrderStatus.CANCELLED },
-        },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.onlineOrder.count({
-        where: {
-          status: {
-            in: [OnlineOrderStatus.PLACED, OnlineOrderStatus.PREPARING],
+    const [today, open, customers, online, publishedContent, draftContent] =
+      await Promise.all([
+        this.prisma.onlineOrder.aggregate({
+          where: {
+            createdAt: { gte: since },
+            status: { not: OnlineOrderStatus.CANCELLED },
           },
-        },
-      }),
-      this.prisma.siteCustomer.count(),
-      this.prisma.product.count({
-        where: { showOnline: true, isActive: true },
-      }),
-    ]);
+          _count: true,
+          _sum: { total: true },
+        }),
+        this.prisma.onlineOrder.count({
+          where: {
+            status: {
+              in: [OnlineOrderStatus.PLACED, OnlineOrderStatus.PREPARING],
+            },
+          },
+        }),
+        this.prisma.siteCustomer.count(),
+        this.prisma.product.count({
+          where: { showOnline: true, isActive: true },
+        }),
+        this.prisma.shopContent.count({ where: { status: 'PUBLISHED' } }),
+        this.prisma.shopContent.count({ where: { status: 'DRAFT' } }),
+      ]);
 
     return {
       ordersToday: today._count,
@@ -53,6 +60,8 @@ export class SiteAdminService {
       inFlight: open,
       customers,
       onlineProducts: online,
+      publishedContent,
+      draftContent,
     };
   }
 
@@ -224,22 +233,23 @@ export class SiteAdminService {
    * است و سینکِ بعدی هر تغییرِ محلی را پاک می‌کند. اگر مدیر بخواهد کالایی از
    * سایت برداشته شود، `showOnline` را در پنلِ انبار خاموش می‌کند.
    */
-  async products(params: { q?: string; page?: number }) {
+  async products(params: { q?: string; page?: number; all?: boolean }) {
     const pageSize = 30;
     const page = Math.max(params.page ?? 1, 1);
 
     const where: Prisma.ProductWhereInput = {
-      showOnline: true,
+      deletedAt: null,
       isActive: true,
+      ...(params.all ? {} : { showOnline: true }),
     };
     if (params.q?.trim()) {
       where.name = { contains: params.q.trim(), mode: 'insensitive' };
     }
 
-    const [rows, total] = await Promise.all([
+    const [rows, total, settings] = await Promise.all([
       this.prisma.product.findMany({
         where,
-        orderBy: { name: 'asc' },
+        orderBy: [{ showOnline: 'desc' }, { name: 'asc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         select: {
@@ -247,6 +257,7 @@ export class SiteAdminService {
           name: true,
           sku: true,
           unit: true,
+          showOnline: true,
           brand: { select: { name: true } },
           prices: {
             orderBy: { createdAt: 'desc' },
@@ -257,23 +268,86 @@ export class SiteAdminService {
         },
       }),
       this.prisma.product.count({ where }),
+      this.prisma.shopSettings.findUnique({
+        where: { id: 'singleton' },
+        select: { storedUnit: true, siteUnit: true },
+      }),
     ]);
 
+    const storedUnit = settings?.storedUnit ?? 'RIAL';
+    const siteUnit = settings?.siteUnit ?? 'TOMAN';
+
     return {
-      items: rows.map((p) => ({
-        id: p.id,
-        name: p.name,
-        sku: p.sku,
-        unit: p.unit,
-        brand: p.brand?.name ?? null,
-        price: p.prices[0]?.salePrice ?? null,
-        stock: p.inventories.reduce((s, i) => s + i.quantity, 0),
-      })),
+      items: rows.map((p) => {
+        const raw = p.prices[0]?.salePrice ?? null;
+        return {
+          id: p.id,
+          name: p.name,
+          sku: p.sku,
+          unit: p.unit,
+          showOnline: p.showOnline,
+          brand: p.brand?.name ?? null,
+          price:
+            raw != null && raw > 0
+              ? convertMoney(raw, storedUnit, siteUnit)
+              : null,
+          stock: p.inventories.reduce((s, i) => s + i.quantity, 0),
+        };
+      }),
+      unit: siteUnit,
       page,
       pageSize,
       total,
       pageCount: Math.max(1, Math.ceil(total / pageSize)),
     };
+  }
+
+  async setProductOnline(id: string, showOnline: boolean) {
+    const existing = await this.prisma.product.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException({
+        error: 'PRODUCT_NOT_FOUND',
+        message: 'کالا پیدا نشد',
+      });
+    }
+    return this.prisma.product.update({
+      where: { id },
+      data: { showOnline },
+      select: { id: true, showOnline: true },
+    });
+  }
+
+  listCustomInquiries(): StoredCustomInquiry[] {
+    try {
+      const file = join(process.cwd(), 'storage', 'custom-inquiries.json');
+      if (!existsSync(file)) return [];
+      return JSON.parse(readFileSync(file, 'utf-8'));
+    } catch {
+      return [];
+    }
+  }
+
+  updateCustomInquiryStatus(
+    trackingCode: string,
+    status: StoredCustomInquiry['status'],
+  ) {
+    const dir = join(process.cwd(), 'storage');
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'custom-inquiries.json');
+    const items = this.listCustomInquiries();
+    const idx = items.findIndex((i) => i.trackingCode === trackingCode);
+    if (idx === -1) {
+      throw new NotFoundException({
+        error: 'INQUIRY_NOT_FOUND',
+        message: 'درخواست سفارشی پیدا نشد',
+      });
+    }
+    items[idx] = { ...items[idx], status };
+    writeFileSync(file, JSON.stringify(items, null, 2));
+    return items[idx];
   }
 
   /** آخرین باری که ایجنتِ انبار چیزی فرستاد — «سینک زنده است؟» */
@@ -292,5 +366,53 @@ export class SiteAdminService {
       /** سفارش‌هایی که هنوز مغازه برنداشته — اگر بالا رفت یعنی سینک خوابیده. */
       waitingForShop: stuck,
     };
+  }
+
+  /** خواندن تنظیمات عمومی فروشگاه برای فرم مدیریت سایت. */
+  async getSettings() {
+    return this.prisma.shopSettings.upsert({
+      where: { id: 'singleton' },
+      update: {},
+      create: { id: 'singleton' },
+    });
+  }
+
+  /** ویرایش تنظیمات عمومی فروشگاه توسط مدیر سایت. */
+  async updateSettings(dto: {
+    onlineEnabled?: boolean;
+    name?: string;
+    phone?: string | null;
+    address?: string | null;
+    cardNumber?: string | null;
+    cardHolder?: string | null;
+    footer?: string | null;
+    shippingFee?: number;
+    freeShipOver?: number;
+    showUnpriced?: boolean;
+  }) {
+    await this.prisma.shopSettings.upsert({
+      where: { id: 'singleton' },
+      update: {},
+      create: { id: 'singleton' },
+    });
+
+    return this.prisma.shopSettings.update({
+      where: { id: 'singleton' },
+      data: {
+        onlineEnabled: dto.onlineEnabled ?? undefined,
+        name: dto.name !== undefined ? dto.name.trim() || 'فروشگاه اینترنتی' : undefined,
+        phone: dto.phone !== undefined ? dto.phone?.trim() ?? '' : undefined,
+        address: dto.address !== undefined ? dto.address?.trim() ?? '' : undefined,
+        cardNumber:
+          dto.cardNumber !== undefined ? dto.cardNumber?.trim() ?? '' : undefined,
+        cardHolder:
+          dto.cardHolder !== undefined ? dto.cardHolder?.trim() ?? '' : undefined,
+        footer: dto.footer !== undefined ? dto.footer?.trim() ?? '' : undefined,
+        shippingFee: dto.shippingFee !== undefined ? Math.max(0, dto.shippingFee) : undefined,
+        freeShipOver:
+          dto.freeShipOver !== undefined ? Math.max(0, dto.freeShipOver) : undefined,
+        showUnpriced: dto.showUnpriced ?? undefined,
+      },
+    });
   }
 }

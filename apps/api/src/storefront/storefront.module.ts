@@ -12,6 +12,8 @@ import { StorefrontFavoritesService } from './storefront-favorites.service';
 import { StorefrontReviewsService } from './storefront-reviews.service';
 import { CouponService } from './coupon.service';
 import { StorefrontStockNotifyService } from './storefront-stock-notify.service';
+import { StorefrontPaymentService } from './storefront-payment.service';
+import { StorefrontContentService } from './storefront-content.service';
 import { CustomerTokenService, CustomerAuthGuard } from './customer-token';
 import { SmsSender } from '../sms/sms-sender';
 
@@ -40,6 +42,8 @@ import { SmsSender } from '../sms/sms-sender';
     StorefrontReviewsService,
     CouponService,
     StorefrontStockNotifyService,
+    StorefrontPaymentService,
+    StorefrontContentService,
     CustomerTokenService,
     CustomerAuthGuard,
     SmsSender,

@@ -20,13 +20,20 @@ function fetchText(path: string): Promise<string> {
 }
 
 export default function SeoPage() {
-  const robots = useQuery({ queryKey: ["seo-robots"], queryFn: () => fetchText("/robots.txt") });
+  const robots = useQuery({
+    queryKey: ["seo-robots"],
+    queryFn: () => fetchText("/robots.txt"),
+  });
+  const sitemap = useQuery({
+    queryKey: ["seo-sitemap"],
+    queryFn: () => fetchText("/sitemap.xml"),
+  });
 
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
-        title="سئو"
-        description="خروجیِ زنده‌ی موتورهای جستجو — خودکار از کالاهای آنلاین و وضعیت فروشگاه"
+        title="سئو و نقشه سایت"
+        description="خروجی زنده موتورهای جستجو — تولید خودکار از کالاهای آنلاین، مقالات منتشرشده و وضعیت فروشگاه"
         icon={SearchCheck}
       />
 
@@ -35,35 +42,56 @@ export default function SeoPage() {
           <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
             <p>
-              این صفحه قابلِ ویرایش نیست: <span dir="ltr">sitemap.xml</span> و{" "}
-              <span dir="ltr">robots.txt</span> روی سرور از روی کالاهایِ دارای{" "}
-              <code className="rounded bg-muted px-1">showOnline</code> و کلیدِ
-              «فروشگاه روشن است» ساخته می‌شوند. وقتی فروشگاه خاموش باشد، robots
-              با <span dir="ltr">Disallow: /</span> موتور جستجو را رد می‌کند.
+              فایل‌های <span dir="ltr" className="font-mono">sitemap.xml</span> و{" "}
+              <span dir="ltr" className="font-mono">robots.txt</span> به‌صورت خودکار از روی کالاهای فعال در سایت،
+              مقالات و صفحات منتشرشده تولید می‌شوند. هنگام غیرفعال کردن موقت فروشگاه،{" "}
+              <span dir="ltr" className="font-mono">Disallow: /</span> فعال می‌شود.
             </p>
           </div>
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className="p-4">
-          <CardTitle className="mb-2 text-sm font-semibold">
-            <span dir="ltr">robots.txt</span>
-          </CardTitle>
-          {robots.isLoading ? (
-            <Skeleton className="h-32 w-full" />
-          ) : robots.isError ? (
-            <p className="text-sm text-muted-foreground">خروجی در دسترس نبود.</p>
-          ) : (
-            <pre
-              dir="ltr"
-              className="overflow-x-auto rounded-md bg-muted/50 p-3 text-xs leading-6 text-foreground"
-            >
-              {robots.data}
-            </pre>
-          )}
-        </CardContent>
-      </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardContent className="p-4">
+            <CardTitle className="mb-2 text-sm font-semibold">
+              <span dir="ltr" className="font-mono">robots.txt</span>
+            </CardTitle>
+            {robots.isLoading ? (
+              <Skeleton className="h-32 w-full" />
+            ) : robots.isError ? (
+              <p className="text-sm text-muted-foreground">خروجی در دسترس نبود.</p>
+            ) : (
+              <pre
+                dir="ltr"
+                className="max-h-72 overflow-auto rounded-md bg-muted/50 p-3 font-mono text-xs leading-6 text-foreground"
+              >
+                {robots.data}
+              </pre>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-4">
+            <CardTitle className="mb-2 text-sm font-semibold">
+              <span dir="ltr" className="font-mono">sitemap.xml</span>
+            </CardTitle>
+            {sitemap.isLoading ? (
+              <Skeleton className="h-32 w-full" />
+            ) : sitemap.isError ? (
+              <p className="text-sm text-muted-foreground">خروجی در دسترس نبود.</p>
+            ) : (
+              <pre
+                dir="ltr"
+                className="max-h-72 overflow-auto rounded-md bg-muted/50 p-3 font-mono text-xs leading-6 text-foreground"
+              >
+                {sitemap.data}
+              </pre>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       <Card>
         <CardContent className="flex flex-wrap items-center gap-3 p-4">

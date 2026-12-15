@@ -4,28 +4,37 @@ import {
   IsOptional,
   IsBoolean,
   IsInt,
+  IsNotEmpty,
+  Min,
 } from 'class-validator';
 
 export class UpdateLoyaltyTierDto {
   @IsString()
+  @IsNotEmpty()
   name: string;
 
   @IsString()
+  @IsNotEmpty()
   color: string;
 
   @IsNumber()
+  @Min(0)
   minSpend: number;
 
   @IsNumber()
+  @Min(0)
   minAreaSqM: number;
 
   @IsNumber()
+  @Min(0)
   discountPercent: number;
 
   @IsNumber()
+  @Min(0)
   pointsMultiplier: number;
 
   @IsInt()
+  @Min(0)
   sortOrder: number;
 
   @IsOptional()
@@ -42,21 +51,27 @@ export class UpdateClubSettingsDto {
   scoringBasis: 'COMBINED' | 'FINANCIAL' | 'VOLUME';
 
   @IsNumber()
+  @Min(0)
   pointsPerRial: number;
 
   @IsInt()
+  @Min(0)
   pointsPerSheet: number;
 
   @IsNumber()
+  @Min(0)
   pointToRialRate: number;
 
   @IsNumber()
+  @Min(0)
   maxDiscountPercent: number;
 
   @IsInt()
+  @Min(0)
   onTimePaymentBonus: number;
 
   @IsInt()
+  @Min(0)
   referralPoints: number;
 
   @IsBoolean()
@@ -68,5 +83,6 @@ export class AdjustCustomerPointsDto {
   points: number; // مثبت برای اعطای امتیاز، منفی برای کسر
 
   @IsString()
+  @IsNotEmpty()
   notes: string;
 }

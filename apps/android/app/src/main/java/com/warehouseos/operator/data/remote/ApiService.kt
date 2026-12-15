@@ -1,10 +1,68 @@
 package com.warehouseos.operator.data.remote
 
 import com.warehouseos.operator.data.remote.dto.AuthMeResponse
-import com.warehouseos.operator.data.remote.dto.BlankQuotationCreated
+import com.warehouseos.operator.data.remote.dto.BatchUpdateCountDto
+import com.warehouseos.operator.data.remote.dto.BulletinAckResponseDto
+import com.warehouseos.operator.data.remote.dto.BulletinCommentDto
+import com.warehouseos.operator.data.remote.dto.BulletinDetailDto
+import com.warehouseos.operator.data.remote.dto.BulletinReadResponseDto
+import com.warehouseos.operator.data.remote.dto.BulletinsListResponseDto
 import com.warehouseos.operator.data.remote.dto.CatalogPageDto
-import com.warehouseos.operator.data.remote.dto.CreateBlankQuotationRequest
-import com.warehouseos.operator.data.remote.dto.MyBlankQuotationsResponse
+import com.warehouseos.operator.data.remote.dto.CreateBulletinCommentRequestDto
+import com.warehouseos.operator.data.remote.dto.CreateOfficeRequestDto
+import com.warehouseos.operator.data.remote.dto.CreateShiftHandoverRequestDto
+import com.warehouseos.operator.data.remote.dto.DecideOfficeRequestDto
+import com.warehouseos.operator.data.remote.dto.DecideOfficeResponseDto
+import com.warehouseos.operator.data.remote.dto.DefectDossierDto
+import com.warehouseos.operator.data.remote.dto.DefectDossierListResponseDto
+import com.warehouseos.operator.data.remote.dto.MarkAdvancePaidRequestDto
+import com.warehouseos.operator.data.remote.dto.OfficeKartablResponseDto
+import com.warehouseos.operator.data.remote.dto.OfficeMyRequestDto
+import com.warehouseos.operator.data.remote.dto.OfficeReferralDto
+import com.warehouseos.operator.data.remote.dto.ReportDefectDossierRequestDto
+import com.warehouseos.operator.data.remote.dto.RespondOfficeReferralDto
+import com.warehouseos.operator.data.remote.dto.ReviewDefectDossierRequestDto
+import com.warehouseos.operator.data.remote.dto.ShiftHandoverDto
+import com.warehouseos.operator.data.remote.dto.StationMemorySearchResponseDto
+import com.warehouseos.operator.data.remote.dto.SubmitAdvanceWorkflowRequestDto
+import com.warehouseos.operator.data.remote.dto.SubmitAdvanceWorkflowResponseDto
+import com.warehouseos.operator.data.remote.dto.SubmitLeaveWorkflowRequestDto
+import com.warehouseos.operator.data.remote.dto.SubmitLeaveWorkflowResponseDto
+import com.warehouseos.operator.data.remote.dto.UnifiedCalendarFeedResponseDto
+import com.warehouseos.operator.data.remote.dto.WorkflowTemplatesResponseDto
+import com.warehouseos.operator.data.remote.dto.WorkshopQualityKpisResponseDto
+import com.warehouseos.operator.data.remote.dto.ChatBookmarkItemDto
+import com.warehouseos.operator.data.remote.dto.ChatGroupDto
+import com.warehouseos.operator.data.remote.dto.ChatMessageDto
+import com.warehouseos.operator.data.remote.dto.ChatPinnedItemDto
+import com.warehouseos.operator.data.remote.dto.ChatSearchResponseDto
+import com.warehouseos.operator.data.remote.dto.ChatUnreadSummaryDto
+import com.warehouseos.operator.data.remote.dto.ControlCenterResponseDto
+import com.warehouseos.operator.data.remote.dto.CreateLeaveRequestDto
+import com.warehouseos.operator.data.remote.dto.CreateSalaryAdvanceRequestDto
+import com.warehouseos.operator.data.remote.dto.EmployeeLeaveDto
+import com.warehouseos.operator.data.remote.dto.LeaveBalanceDto
+import com.warehouseos.operator.data.remote.dto.MarkChatReadResponseDto
+import com.warehouseos.operator.data.remote.dto.OpenOrderChatGroupResponseDto
+import com.warehouseos.operator.data.remote.dto.ResolveControlCenterQcRequestDto
+import com.warehouseos.operator.data.remote.dto.SalaryAdvanceDto
+import com.warehouseos.operator.data.remote.dto.SendChatMessageRequestDto
+import com.warehouseos.operator.data.remote.dto.StaffNotificationDto
+import com.warehouseos.operator.data.remote.dto.StaffNotificationsPagedResponseDto
+import com.warehouseos.operator.data.remote.dto.StaffOptionDto
+import com.warehouseos.operator.data.remote.dto.ToggleBookmarkRequestDto
+import com.warehouseos.operator.data.remote.dto.ToggleBookmarkResponseDto
+import com.warehouseos.operator.data.remote.dto.TogglePinResponseDto
+import com.warehouseos.operator.data.remote.dto.ToggleReactionRequestDto
+import com.warehouseos.operator.data.remote.dto.ToggleReactionResponseDto
+import com.warehouseos.operator.data.remote.dto.UnreadNotificationCountDto
+import com.warehouseos.operator.data.remote.dto.UpdateLeaveStatusRequestDto
+import com.warehouseos.operator.data.remote.dto.UpdateMuteRequestDto
+import com.warehouseos.operator.data.remote.dto.UpdateMuteResponseDto
+import com.warehouseos.operator.data.remote.dto.UpdateSalaryAdvanceStatusRequestDto
+import com.warehouseos.operator.data.remote.dto.UploadedChatAttachmentDto
+import com.warehouseos.operator.data.remote.dto.UploadedEvidencePhotoDto
+import com.warehouseos.operator.data.remote.dto.UserProfileResponseDto
 import com.warehouseos.operator.data.remote.dto.CountStartRequest
 import com.warehouseos.operator.data.remote.dto.LinkBarcodeRequest
 import com.warehouseos.operator.data.remote.dto.LinkBarcodeResponse
@@ -15,6 +73,9 @@ import com.warehouseos.operator.data.remote.dto.LocateResultDto
 import com.warehouseos.operator.data.remote.dto.LocationDto
 import com.warehouseos.operator.data.remote.dto.LoginRequest
 import com.warehouseos.operator.data.remote.dto.LoginResponse
+import com.warehouseos.operator.data.remote.dto.KioskOperatorOptionDto
+import com.warehouseos.operator.data.remote.dto.VerifyKioskPinRequest
+import com.warehouseos.operator.data.remote.dto.VerifyKioskPinResponse
 import com.warehouseos.operator.data.remote.dto.CreateProductRequestBody
 import com.warehouseos.operator.data.remote.dto.ProductDto
 import com.warehouseos.operator.data.remote.dto.ProductRequestResult
@@ -42,6 +103,8 @@ import com.warehouseos.operator.data.remote.dto.MachineDto
 import com.warehouseos.operator.data.remote.dto.MachineServiceRunDto
 import com.warehouseos.operator.data.remote.dto.MachineUsageRequest
 import com.warehouseos.operator.data.remote.dto.CompleteMachineServiceRequest
+import com.warehouseos.operator.data.remote.dto.ConsumeOffcutRequestDto
+import com.warehouseos.operator.data.remote.dto.CreateOffcutRequestDto
 import com.warehouseos.operator.data.remote.dto.CreatePaintBatchRequest
 import com.warehouseos.operator.data.remote.dto.ConsumeVeneerRequest
 import com.warehouseos.operator.data.remote.dto.FinishCollaborationRequest
@@ -49,13 +112,18 @@ import com.warehouseos.operator.data.remote.dto.FinishCollaborationResponse
 import com.warehouseos.operator.data.remote.dto.JoinCollaborationRequest
 import com.warehouseos.operator.data.remote.dto.JoinCollaborationResponse
 import com.warehouseos.operator.data.remote.dto.NetworkScaleReadingDto
+import com.warehouseos.operator.data.remote.dto.OffcutItemDto
+import com.warehouseos.operator.data.remote.dto.OrderOffcutSuggestionsResponseDto
 import com.warehouseos.operator.data.remote.dto.PaintBatchDto
 import com.warehouseos.operator.data.remote.dto.PaintWarehouseItemDto
 import com.warehouseos.operator.data.remote.dto.PlanVeneerLayoutRequest
 import com.warehouseos.operator.data.remote.dto.ReadScaleRequest
+import com.warehouseos.operator.data.remote.dto.StationBatchReviewRequest
+import com.warehouseos.operator.data.remote.dto.StationBatchReviewResponse
 import com.warehouseos.operator.data.remote.dto.StationCollaboratorDto
 import com.warehouseos.operator.data.remote.dto.StationHandoverRequest
 import com.warehouseos.operator.data.remote.dto.StationHandoverResponse
+import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
 import com.warehouseos.operator.data.remote.dto.StationQueueResponseDto
 import com.warehouseos.operator.data.remote.dto.UpdateCollaborationSharesRequest
 import com.warehouseos.operator.data.remote.dto.VeneerConsumptionLogDto
@@ -69,7 +137,9 @@ import com.warehouseos.operator.data.remote.dto.WorkshopPrintResponse
 import com.warehouseos.operator.data.remote.dto.WorkshopToolDto
 import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import okhttp3.MultipartBody
+import okhttp3.ResponseBody
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Multipart
 import retrofit2.http.PATCH
@@ -77,6 +147,7 @@ import retrofit2.http.POST
 import retrofit2.http.Part
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Streaming
 
 /**
  * Retrofit contract for the existing NestJS backend. Endpoints and payloads
@@ -94,6 +165,12 @@ interface ApiService {
 
     @GET("auth/me")
     suspend fun me(): AuthMeResponse
+
+    @GET("auth/kiosk/operators")
+    suspend fun listKioskOperators(): List<KioskOperatorOptionDto>
+
+    @POST("auth/kiosk/verify-pin")
+    suspend fun verifyKioskPin(@Body body: VerifyKioskPinRequest): VerifyKioskPinResponse
 
     // ---- Locations ----
     @GET("locations/resolve/{barcode}")
@@ -187,18 +264,67 @@ interface ApiService {
         @Body body: CountVoiceRequest,
     ): CountVoiceResponse
 
-    // ---- پیش‌فاکتور سفید (برگه‌ی قیمت از گوشی) ----
-    //
-    // چرا این دو در مجموعه‌ی `mobile` هستند و نه `sales`: سازندهٔ برگه می‌تواند
-    // کارگر (STAFF) باشد و کل سطح فروش برای کارگر بسته است. انبار را هم سرور
-    // انتخاب می‌کند، چون گوشی هیچ‌وقت warehouseId ندارد.
+    // ---- پروفایل پرسنلی، درخواست مرخصی و مساعده (HR Self-Service) ----
+    @GET("users/me/profile")
+    suspend fun myProfile(): UserProfileResponseDto
 
-    @POST("mobile/blank-quotations")
-    suspend fun createBlankQuotation(@Body body: CreateBlankQuotationRequest): BlankQuotationCreated
+    @GET("hr/leaves")
+    suspend fun leaves(
+        @Query("employeeId") employeeId: String? = null,
+        @Query("status") status: String? = null,
+    ): List<EmployeeLeaveDto>
 
-    /** برگه‌های همین کاربر — بعد از سینک معلوم می‌شود قیمت خورده یا نه. */
-    @GET("mobile/blank-quotations/mine")
-    suspend fun myBlankQuotations(@Query("limit") limit: Int = 20): MyBlankQuotationsResponse
+    @GET("hr/leaves/balance/{employeeId}")
+    suspend fun leaveBalance(
+        @Path("employeeId") employeeId: String,
+        @Query("year") year: Int? = null,
+    ): LeaveBalanceDto
+
+    @POST("hr/leaves")
+    suspend fun createLeave(@Body body: CreateLeaveRequestDto): EmployeeLeaveDto
+
+    @PATCH("hr/leaves/{id}/status")
+    suspend fun updateLeaveStatus(
+        @Path("id") id: String,
+        @Body body: UpdateLeaveStatusRequestDto,
+    ): EmployeeLeaveDto
+
+    @DELETE("hr/leaves/{id}")
+    suspend fun deleteLeave(@Path("id") id: String)
+
+    @GET("hr/advances")
+    suspend fun salaryAdvances(
+        @Query("employeeId") employeeId: String? = null,
+        @Query("status") status: String? = null,
+    ): List<SalaryAdvanceDto>
+
+    @POST("hr/advances")
+    suspend fun createSalaryAdvance(@Body body: CreateSalaryAdvanceRequestDto): SalaryAdvanceDto
+
+    @PATCH("hr/advances/{id}/status")
+    suspend fun updateSalaryAdvanceStatus(
+        @Path("id") id: String,
+        @Body body: UpdateSalaryAdvanceStatusRequestDto,
+    ): SalaryAdvanceDto
+
+    @Multipart
+    @POST("uploads/workshop-qc/image")
+    suspend fun uploadWorkshopQcImage(
+        @Part file: MultipartBody.Part,
+    ): UploadedEvidencePhotoDto
+
+    @Multipart
+    @POST("uploads/hr-leave-cert/image")
+    suspend fun uploadHrLeaveCertImage(
+        @Part file: MultipartBody.Part,
+    ): UploadedEvidencePhotoDto
+
+    @Streaming
+    @GET("uploads/photo/{assetId}")
+    suspend fun getPhoto(
+        @Path("assetId") assetId: String,
+        @Query("variant") variant: String = "thumb",
+    ): ResponseBody
 
     // ---- Offline sync ----
     // Batch-upload the local outbox; server dedupes by clientRequestId and lands
@@ -317,8 +443,46 @@ interface ApiService {
     @GET("wood-industry/stations/{code}/queue")
     suspend fun stationQueue(@Path("code") code: String): StationQueueResponseDto
 
+    @GET("wood-industry/stations/{code}/history")
+    suspend fun stationHistory(
+        @Path("code") code: String,
+        @Query("q") q: String? = null,
+        @Query("status") status: String? = null,
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null,
+        @Query("limit") limit: Int? = null,
+    ): StationHistoryResponseDto
+
     @POST("wood-industry/handover")
     suspend fun stationHandover(@Body body: StationHandoverRequest): StationHandoverResponse
+
+    @POST("wood-industry/orders/{id}/station-batch-review")
+    suspend fun stationBatchReview(
+        @Path("id") orderId: String,
+        @Body body: StationBatchReviewRequest,
+    ): StationBatchReviewResponse
+
+    @GET("wood-industry/orders/{id}/offcut-suggestions")
+    suspend fun orderOffcutSuggestions(
+        @Path("id") orderId: String,
+    ): OrderOffcutSuggestionsResponseDto
+
+    @GET("wood-industry/offcuts")
+    suspend fun availableOffcuts(
+        @Query("status") status: String? = "AVAILABLE",
+        @Query("materialType") materialType: String? = null,
+    ): List<OffcutItemDto>
+
+    @POST("wood-industry/offcuts")
+    suspend fun createOffcut(
+        @Body body: CreateOffcutRequestDto,
+    ): OffcutItemDto
+
+    @POST("wood-industry/offcuts/{id}/consume")
+    suspend fun consumeOffcut(
+        @Path("id") offcutId: String,
+        @Body body: ConsumeOffcutRequestDto,
+    ): OffcutItemDto
 
     @GET("wood-industry/collaborations/operators")
     suspend fun collaborationOperators(): List<WorkshopOperatorDto>
@@ -391,4 +555,236 @@ interface ApiService {
 
     @POST("wood-industry/veneer/consume")
     suspend fun consumeVeneerStock(@Body body: ConsumeVeneerRequest): VeneerConsumptionLogDto
+
+    // ---- مرکز کنترل یکپارچه مدیریت (کنترل کیفی کارگاه، مرخصی و مساعده) ----
+    @GET("wood-industry/control-center")
+    suspend fun workshopControlCenter(): ControlCenterResponseDto
+
+    @POST("wood-industry/control-center/qc/{logId}/resolve")
+    suspend fun resolveControlCenterQc(
+        @Path("logId") logId: String,
+        @Body body: ResolveControlCenterQcRequestDto,
+    ): StationHandoverResponse
+
+    // ---- پیام‌رسان سازمانی و مرکز اعلان‌ها (فاز ۲ و ۳) ----
+    @GET("users/options")
+    suspend fun staffOptions(): List<StaffOptionDto>
+
+    @GET("notifications/messages/unread")
+    suspend fun chatUnreadSummary(): ChatUnreadSummaryDto
+
+    @GET("notifications/groups")
+    suspend fun listChatGroups(): List<ChatGroupDto>
+
+    @POST("notifications/groups/by-order/{orderId}/open")
+    suspend fun openOrderProjectChatGroup(
+        @Path("orderId") orderId: String,
+    ): OpenOrderChatGroupResponseDto
+
+    @GET("notifications/messages/channel/{channelId}")
+    suspend fun channelMessages(
+        @Path("channelId") channelId: String,
+        @Query("limit") limit: Int? = null,
+        @Query("before") before: String? = null,
+    ): List<ChatMessageDto>
+
+    @GET("notifications/messages/direct/{otherUserId}")
+    suspend fun directMessages(
+        @Path("otherUserId") otherUserId: String,
+        @Query("limit") limit: Int? = null,
+        @Query("before") before: String? = null,
+    ): List<ChatMessageDto>
+
+    @POST("notifications/messages")
+    suspend fun sendChatMessage(
+        @Body body: SendChatMessageRequestDto,
+    ): ChatMessageDto
+
+    @Multipart
+    @POST("notifications/messages/attachments")
+    suspend fun uploadChatAttachment(
+        @Part file: MultipartBody.Part,
+    ): UploadedChatAttachmentDto
+
+    @Streaming
+    @GET("notifications/messages/attachments/{id}")
+    suspend fun downloadChatAttachment(
+        @Path("id") id: String,
+    ): ResponseBody
+
+    @POST("notifications/messages/channel/{channelId}/read")
+    suspend fun markChannelRead(
+        @Path("channelId") channelId: String,
+    ): MarkChatReadResponseDto
+
+    @POST("notifications/messages/direct/{otherUserId}/read")
+    suspend fun markDirectRead(
+        @Path("otherUserId") otherUserId: String,
+    ): MarkChatReadResponseDto
+
+    @POST("notifications/messages/{id}/reactions")
+    suspend fun toggleMessageReaction(
+        @Path("id") messageId: String,
+        @Body body: ToggleReactionRequestDto,
+    ): ToggleReactionResponseDto
+
+    @POST("notifications/messages/{id}/pin")
+    suspend fun toggleMessagePin(
+        @Path("id") messageId: String,
+    ): TogglePinResponseDto
+
+    @GET("notifications/messages/pins")
+    suspend fun listPinnedMessages(
+        @Query("conversationKey") conversationKey: String,
+    ): List<ChatPinnedItemDto>
+
+    @POST("notifications/messages/{id}/bookmark")
+    suspend fun toggleMessageBookmark(
+        @Path("id") messageId: String,
+        @Body body: ToggleBookmarkRequestDto = ToggleBookmarkRequestDto(),
+    ): ToggleBookmarkResponseDto
+
+    @GET("notifications/messages/bookmarks")
+    suspend fun listBookmarkedMessages(): List<ChatBookmarkItemDto>
+
+    @GET("notifications/messages/search")
+    suspend fun searchChatMessages(
+        @Query("q") q: String,
+        @Query("channelId") channelId: String? = null,
+        @Query("otherUserId") otherUserId: String? = null,
+        @Query("limit") limit: Int? = null,
+    ): ChatSearchResponseDto
+
+    @PATCH("notifications/messages/mute")
+    suspend fun updateConversationMute(
+        @Body body: UpdateMuteRequestDto,
+    ): UpdateMuteResponseDto
+
+    @GET("notifications/my/paged")
+    suspend fun myNotificationsPaged(
+        @Query("limit") limit: Int = 30,
+        @Query("offset") offset: Int = 0,
+        @Query("status") status: String? = null,
+    ): StaffNotificationsPagedResponseDto
+
+    @GET("notifications/unread-count")
+    suspend fun unreadNotificationsCount(): UnreadNotificationCountDto
+
+    @PATCH("notifications/{id}/read")
+    suspend fun markNotificationRead(
+        @Path("id") id: String,
+    ): BatchUpdateCountDto
+
+    @PATCH("notifications/read-all")
+    suspend fun markAllNotificationsRead(): BatchUpdateCountDto
+
+    // ---- تابلو ابلاغ‌های مرکزی، تأیید مطالعه نسخه‌دار و نظرات (فاز ۴) ----
+    @GET("notifications/bulletins")
+    suspend fun listBulletins(
+        @Query("limit") limit: Int = 30,
+        @Query("offset") offset: Int = 0,
+        @Query("search") search: String? = null,
+    ): BulletinsListResponseDto
+
+    @GET("notifications/bulletins/{id}")
+    suspend fun getBulletinDetail(
+        @Path("id") id: String,
+    ): BulletinDetailDto
+
+    @POST("notifications/bulletins/{id}/read")
+    suspend fun markBulletinRead(
+        @Path("id") id: String,
+    ): BulletinReadResponseDto
+
+    @POST("notifications/bulletins/{id}/ack")
+    suspend fun acknowledgeBulletin(
+        @Path("id") id: String,
+    ): BulletinAckResponseDto
+
+    @POST("notifications/bulletins/{id}/comments")
+    suspend fun addBulletinComment(
+        @Path("id") id: String,
+        @Body body: CreateBulletinCommentRequestDto,
+    ): BulletinCommentDto
+
+    // ---- اتوماسیون اداری، کارتابل و دبیرخانه (فاز ۵) ----
+    @GET("office/kartabl")
+    suspend fun officeKartabl(): OfficeKartablResponseDto
+
+    @GET("office/templates")
+    suspend fun officeTemplates(): WorkflowTemplatesResponseDto
+
+    @POST("office/requests")
+    suspend fun createOfficeRequest(
+        @Body body: CreateOfficeRequestDto,
+    ): OfficeMyRequestDto
+
+    @POST("office/requests/{id}/decide")
+    suspend fun decideOfficeRequest(
+        @Path("id") id: String,
+        @Body body: DecideOfficeRequestDto,
+    ): DecideOfficeResponseDto
+
+    @PATCH("office/correspondence/referrals/{referralId}")
+    suspend fun respondOfficeReferral(
+        @Path("referralId") referralId: String,
+        @Body body: RespondOfficeReferralDto,
+    ): OfficeReferralDto
+
+    // ---- فاز ۶ تا ۹: گردش کار HR، پرونده خرابی، تحویل شیفت، کیفیت و تقویم یکپارچه ----
+    @POST("hr/leaves/workflow")
+    suspend fun submitLeaveWithWorkflow(
+        @Body body: SubmitLeaveWorkflowRequestDto,
+    ): SubmitLeaveWorkflowResponseDto
+
+    @POST("hr/advances/workflow")
+    suspend fun submitAdvanceWithWorkflow(
+        @Body body: SubmitAdvanceWorkflowRequestDto,
+    ): SubmitAdvanceWorkflowResponseDto
+
+    @POST("hr/advances/{id}/pay")
+    suspend fun markAdvancePaid(
+        @Path("id") id: String,
+        @Body body: MarkAdvancePaidRequestDto,
+    ): SalaryAdvanceDto
+
+    @POST("wood-industry/defects")
+    suspend fun reportDefectDossier(
+        @Body body: ReportDefectDossierRequestDto,
+    ): DefectDossierDto
+
+    @GET("wood-industry/defects")
+    suspend fun listDefectDossiers(
+        @Query("discoveryStationCode") discoveryStationCode: String? = null,
+        @Query("productionOrderId") productionOrderId: String? = null,
+    ): DefectDossierListResponseDto
+
+    @PATCH("wood-industry/defects/{id}/review")
+    suspend fun reviewDefectDossier(
+        @Path("id") id: String,
+        @Body body: ReviewDefectDossierRequestDto,
+    ): DefectDossierDto
+
+    @POST("wood-industry/shift-handovers")
+    suspend fun createShiftHandover(
+        @Body body: CreateShiftHandoverRequestDto,
+    ): ShiftHandoverDto
+
+    @GET("wood-industry/station-memory/search")
+    suspend fun searchStationMemory(
+        @Query("stationCode") stationCode: String? = null,
+        @Query("q") q: String? = null,
+    ): StationMemorySearchResponseDto
+
+    @GET("wood-industry/quality-kpis")
+    suspend fun workshopQualityKpis(
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null,
+    ): WorkshopQualityKpisResponseDto
+
+    @GET("dashboard/unified-calendar")
+    suspend fun unifiedCalendarFeed(
+        @Query("from") from: String,
+        @Query("to") to: String,
+    ): UnifiedCalendarFeedResponseDto
 }

@@ -15,6 +15,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ArrayMinSize,
   ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -69,6 +70,179 @@ class CuttingRowDto {
   @IsOptional()
   @IsObject()
   designSnapshot?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  customWorkflowSteps?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  isCnc?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  requiresCnc?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  cncBoring?: boolean;
+
+  @IsOptional()
+  @IsString()
+  doorPattern?: string;
+
+  @IsOptional()
+  @IsString()
+  styleId?: string;
+
+  @IsOptional()
+  @IsString()
+  patternId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  hasBackGroove?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hasGlassRebate?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hasMiter45?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isCurved?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  cncOps?: Record<string, unknown>[];
+
+  @IsOptional()
+  @IsArray()
+  holes?: Record<string, unknown>[];
+
+  @IsOptional()
+  @IsArray()
+  grooves?: Record<string, unknown>[];
+
+  @IsOptional()
+  @IsArray()
+  pockets?: Record<string, unknown>[];
+
+  @IsOptional()
+  @IsArray()
+  cutouts?: Record<string, unknown>[];
+
+  @IsOptional()
+  @IsString()
+  edgeTop?: string;
+
+  @IsOptional()
+  @IsString()
+  edgeBottom?: string;
+
+  @IsOptional()
+  @IsString()
+  edgeLeft?: string;
+
+  @IsOptional()
+  @IsString()
+  edgeRight?: string;
+
+  @IsOptional()
+  edges?: unknown;
+
+  @IsOptional()
+  pvc?: unknown;
+
+  @IsOptional()
+  @IsString()
+  itemKind?: string;
+
+  @IsOptional()
+  @IsString()
+  doorModelCode?: string;
+
+  @IsOptional()
+  @IsString()
+  ralCode?: string;
+
+  @IsOptional()
+  @IsString()
+  ralNameFa?: string;
+
+  @IsOptional()
+  @IsString()
+  colorHex?: string;
+
+  @IsOptional()
+  @IsString()
+  colorAssignMode?: string;
+
+  @IsOptional()
+  @IsString()
+  hingeSide?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  hingeCount?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  hasHingeHoles?: boolean;
+
+  @IsOptional()
+  @IsString()
+  steelStrip?: string;
+
+  @IsOptional()
+  @IsString()
+  liner?: string;
+
+  @IsOptional()
+  @IsString()
+  miter?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  cncOversizeMm?: number;
+
+  @IsOptional()
+  @IsObject()
+  doorControlSpecs?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsIn(['COMPONENT', 'SUB_ASSEMBLY'])
+  partKind?: 'COMPONENT' | 'SUB_ASSEMBLY';
+
+  @IsOptional()
+  @IsIn(['VISIBLE_FACADE', 'HIDDEN_SUBSTRUCTURE', 'LAMINATION_CORE'])
+  materialRole?: 'VISIBLE_FACADE' | 'HIDDEN_SUBSTRUCTURE' | 'LAMINATION_CORE';
+
+  @IsOptional()
+  @IsBoolean()
+  sheetNestable?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  materialCostExempt?: boolean;
+
+  @IsOptional()
+  @IsString()
+  replacesPieceBarcode?: string;
+
+  @IsOptional()
+  @IsObject()
+  assemblySpec?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  partIdKey?: string;
 }
 
 export class OrderCuttingRowDto extends CuttingRowDto {
@@ -330,11 +504,58 @@ export class CreateWoodOrderDto {
   @IsOptional()
   @IsBoolean()
   isProforma?: boolean;
+
+  @IsOptional()
+  @IsUUID()
+  clientRequestId?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  salePrice?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  depositRequired?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  validityDays?: number;
+
+  @IsOptional()
+  @IsString()
+  referrerName?: string;
+
+  @IsOptional()
+  @IsString()
+  referrerPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  productType?: string;
+
+  @IsOptional()
+  @IsIn(['NONE', 'WORKSHOP', 'ON_SITE'])
+  hardwareScope?: 'NONE' | 'WORKSHOP' | 'ON_SITE';
+
+  @IsOptional()
+  @IsObject()
+  engineSnapshot?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsInt()
+  engineSchemaVersion?: number;
 }
 
 export class AdvanceStageDto {
   @IsString()
   stage: string;
+
+  @IsOptional()
+  @IsString()
+  reason?: string;
 
   @IsOptional()
   @IsString()
@@ -648,6 +869,24 @@ export class CreateOffcutDto {
   thicknessMm?: number;
 
   @IsOptional()
+  @IsNumber()
+  @Min(0)
+  nominalThicknessMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  measuredThicknessMm?: number;
+
+  @IsOptional()
+  @IsIn(['UNVERIFIED', 'NOMINAL_ONLY', 'CALIPER_VERIFIED'])
+  measurementStatus?: 'UNVERIFIED' | 'NOMINAL_ONLY' | 'CALIPER_VERIFIED';
+
+  @IsOptional()
+  @IsBoolean()
+  isBendable?: boolean;
+
+  @IsOptional()
   @IsString()
   shelfLocation?: string;
 
@@ -684,6 +923,10 @@ export class OffcutPartRequirementDto {
   partName?: string;
 
   @IsOptional()
+  @IsIn(['VISIBLE_FACADE', 'HIDDEN_SUBSTRUCTURE', 'LAMINATION_CORE'])
+  role?: 'VISIBLE_FACADE' | 'HIDDEN_SUBSTRUCTURE' | 'LAMINATION_CORE';
+
+  @IsOptional()
   @IsString()
   materialType?: string;
 
@@ -703,6 +946,19 @@ export class OffcutPartRequirementDto {
   @IsNumber()
   @Min(0)
   thicknessMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  thicknessToleranceMm?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  requireCaliperVerified?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  requireBendable?: boolean;
 
   @IsOptional()
   @IsNumber()
@@ -741,6 +997,10 @@ export class ConsumeOffcutDto {
   @Type(() => OffcutPartRequirementDto)
   part?: OffcutPartRequirementDto;
 
+  @IsOptional()
+  @IsIn(['VISIBLE_FACADE', 'HIDDEN_SUBSTRUCTURE', 'LAMINATION_CORE'])
+  role?: 'VISIBLE_FACADE' | 'HIDDEN_SUBSTRUCTURE' | 'LAMINATION_CORE';
+
   // فیلدهای مسطح برای کلاینت‌های ساده‌تر/آفلاین
   @IsOptional()
   @IsString()
@@ -762,6 +1022,19 @@ export class ConsumeOffcutDto {
   @IsNumber()
   @Min(0)
   thicknessMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  thicknessToleranceMm?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  requireCaliperVerified?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  requireBendable?: boolean;
 
   @IsOptional()
   @IsNumber()
@@ -829,6 +1102,42 @@ export class OffcutSuggestionQueryDto {
   @IsInt()
   @Min(1)
   maxSuggestions?: number;
+
+  @IsOptional()
+  @IsIn(['VISIBLE_FACADE', 'HIDDEN_SUBSTRUCTURE', 'LAMINATION_CORE'])
+  role?: 'VISIBLE_FACADE' | 'HIDDEN_SUBSTRUCTURE' | 'LAMINATION_CORE';
+
+  @IsOptional()
+  @IsBoolean()
+  requireCaliperVerified?: boolean;
+}
+
+export class UpdateOffcutMeasurementDto {
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  nominalThicknessMm?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  measuredThicknessMm?: number | null;
+
+  @IsOptional()
+  @IsIn(['UNVERIFIED', 'NOMINAL_ONLY', 'CALIPER_VERIFIED'])
+  measurementStatus?: 'UNVERIFIED' | 'NOMINAL_ONLY' | 'CALIPER_VERIFIED';
+
+  @IsOptional()
+  @IsBoolean()
+  isBendable?: boolean;
+
+  @IsOptional()
+  @IsString()
+  coreMaterial?: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
 }
 
 // ───────────────────────── اتاق رنگ و فرمول ترکیب (Paint Mixing) ─────────────────────────
@@ -949,6 +1258,10 @@ export class CreatePaintBatchDto {
   @IsOptional()
   @IsNumber()
   potLifeMinutes?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  autoPrintLabel?: boolean;
 }
 
 // ───────────────────────── ابزارآلات و تیغه‌ها / پرونده (Tool Wear & Dossier) ─────────────────────────
@@ -1246,6 +1559,14 @@ export class CreateMachineDto {
   @IsArray()
   @IsUUID(undefined, { each: true })
   toolIds?: string[];
+
+  @IsOptional()
+  @IsUUID()
+  workstationId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  hasOwnWorkstation?: boolean;
 }
 
 export class UpdateMachineDto {
@@ -1294,12 +1615,37 @@ export class UpdateMachineDto {
   addUsage?: number;
 
   @IsOptional()
+  @IsUUID()
+  workstationId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  hasOwnWorkstation?: boolean;
+
+  @IsOptional()
   @IsIn(MACHINE_USAGE_UNITS)
   usageUnit?: 'HOURS' | 'METERS';
 
   @IsOptional()
   @IsString() @MaxLength(2000)
   notes?: string;
+}
+
+export class PartToReplaceDto {
+  @IsString() @Matches(/\S/) @MaxLength(200)
+  name: string;
+
+  @IsOptional()
+  @IsString() @MaxLength(80)
+  partCode?: string;
+
+  @IsNumber() @Min(1)
+  quantity: number;
+}
+
+export class ToggleMachineWorkstationDto {
+  @IsBoolean()
+  enabled: boolean;
 }
 
 export class CreateMachineServicePlanDto {
@@ -1326,6 +1672,16 @@ export class CreateMachineServicePlanDto {
   @IsArray() @ArrayMaxSize(20)
   @IsString({ each: true })
   checklist?: string[];
+
+  @IsOptional()
+  @IsString() @MaxLength(300)
+  oilSpec?: string;
+
+  @IsOptional()
+  @IsArray() @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => PartToReplaceDto)
+  partsToReplace?: PartToReplaceDto[];
 
   @IsOptional()
   @IsUUID()
@@ -1363,6 +1719,16 @@ export class UpdateMachineServicePlanDto {
   @IsArray() @ArrayMaxSize(20)
   @IsString({ each: true })
   checklist?: string[];
+
+  @IsOptional()
+  @IsString() @MaxLength(300)
+  oilSpec?: string;
+
+  @IsOptional()
+  @IsArray() @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => PartToReplaceDto)
+  partsToReplace?: PartToReplaceDto[];
 
   @IsOptional()
   @IsUUID()
@@ -1625,6 +1991,22 @@ export class EstimatorPartItemDto {
   @IsOptional()
   @IsString()
   grainDirection?: string; // LENGTHWISE, WIDTHWISE, NONE
+
+  @IsOptional()
+  @IsIn(['COMPONENT', 'SUB_ASSEMBLY'])
+  partKind?: 'COMPONENT' | 'SUB_ASSEMBLY';
+
+  @IsOptional()
+  @IsIn(['VISIBLE_FACADE', 'HIDDEN_SUBSTRUCTURE', 'LAMINATION_CORE'])
+  materialRole?: 'VISIBLE_FACADE' | 'HIDDEN_SUBSTRUCTURE' | 'LAMINATION_CORE';
+
+  @IsOptional()
+  @IsBoolean()
+  sheetNestable?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  materialCostExempt?: boolean;
 }
 
 export class SmartMaterialEstimateDto {
@@ -1661,6 +2043,45 @@ export class SmartMaterialEstimateDto {
   customerId?: string;
 }
 
+export class WorkstationTeamMemberDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  userId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  fullName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  roleTitle?: string;
+
+  @IsOptional()
+  @IsIn(['LEAD', 'HELPER'])
+  role?: 'LEAD' | 'HELPER';
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  defaultSharePercent?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateWorkstationTeamDto {
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => WorkstationTeamMemberDto)
+  teamMembers: WorkstationTeamMemberDto[];
+}
+
 export class CreateWorkstationDto {
   @IsString()
   code: string;
@@ -1689,6 +2110,13 @@ export class CreateWorkstationDto {
   assignedUserName?: string;
 
   @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => WorkstationTeamMemberDto)
+  teamMembers?: WorkstationTeamMemberDto[];
+
+  @IsOptional()
   @IsString()
   color?: string;
 
@@ -1703,6 +2131,10 @@ export class CreateWorkstationDto {
   @IsOptional()
   @IsBoolean()
   requiresInspection?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isDedicatedMachineStation?: boolean;
 }
 
 export class UpdateWorkstationDto {
@@ -1731,6 +2163,13 @@ export class UpdateWorkstationDto {
   assignedUserName?: string;
 
   @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => WorkstationTeamMemberDto)
+  teamMembers?: WorkstationTeamMemberDto[];
+
+  @IsOptional()
   @IsString()
   color?: string;
 
@@ -1749,6 +2188,10 @@ export class UpdateWorkstationDto {
   @IsOptional()
   @IsBoolean()
   requiresInspection?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isDedicatedMachineStation?: boolean;
 
   @IsOptional()
   @IsString()
@@ -1799,8 +2242,13 @@ export class StationHandoverDto {
   @IsString()
   fromStationCode: string;
 
+  @IsOptional()
   @IsString()
-  toStationCode: string;
+  toStationCode?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  autoRoute?: boolean;
 
   @IsOptional()
   @IsString()
@@ -1825,6 +2273,69 @@ export class StationHandoverDto {
   @IsOptional()
   @IsString()
   photoUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  parentPieceBarcode?: string;
+
+  @IsOptional()
+  @IsString()
+  slotId?: string;
+
+  @IsOptional()
+  @IsIn(['STRICT_SLOT_BINDING', 'DYNAMIC_POOL_BINDING'])
+  bindingMode?: 'STRICT_SLOT_BINDING' | 'DYNAMIC_POOL_BINDING';
+}
+
+export class StationBatchReviewPieceDto {
+  @IsString()
+  @IsNotEmpty()
+  partId: string;
+
+  @IsInt()
+  @Min(1)
+  pieceIndex: number;
+}
+
+export class StationBatchReviewDto {
+  @IsString()
+  @IsNotEmpty()
+  currentStationCode: string;
+
+  @IsIn(['APPROVE_ALL', 'APPROVE_SELECTED', 'REJECT_SELECTED'])
+  action: 'APPROVE_ALL' | 'APPROVE_SELECTED' | 'REJECT_SELECTED';
+
+  @IsOptional()
+  @IsString()
+  targetPreviousStationCode?: string;
+
+  @IsOptional()
+  @IsString()
+  defectReason?: string;
+
+  @IsOptional()
+  @IsString()
+  defectNotes?: string;
+
+  @IsOptional()
+  @IsString()
+  operatorName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isEdit?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => StationBatchReviewPieceDto)
+  approvedPieces?: StationBatchReviewPieceDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => StationBatchReviewPieceDto)
+  pieces?: StationBatchReviewPieceDto[];
 }
 
 export class ReprintPartBarcodeDto {
@@ -1916,6 +2427,11 @@ export class CreateDesignerOrderDto {
     notes?: string;
     hardware?: Record<string, unknown>;
     productionRoute?: string[];
+    designSnapshot?: Record<string, unknown>;
+    cncOps?: Array<Record<string, unknown>>;
+    templateCode?: string;
+    templateVersion?: string;
+    partKey?: string;
   }>;
 
   @IsOptional()
@@ -1933,6 +2449,32 @@ export class CreateDesignerOrderDto {
   @IsOptional()
   @IsNumber()
   budgetTomans?: number;
+
+  @IsOptional()
+  @IsIn(['RIAL', 'TOMAN'])
+  currencyUnit?: 'RIAL' | 'TOMAN';
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  salePrice?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  depositRequired?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isProforma?: boolean;
+
+  @IsOptional()
+  @IsUUID()
+  clientRequestId?: string;
+
+  @IsOptional()
+  @IsObject()
+  lockedNestingPlan?: Record<string, unknown>;
 }
 
 export class PromoteDesignerOrderDto {
@@ -1946,9 +2488,861 @@ export class PromoteDesignerOrderDto {
   @IsNumber()
   @Min(1)
   thicknessMm?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  salePrice?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  depositRequired?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isProforma?: boolean;
+
+  @IsOptional()
+  @IsIn(['RIAL', 'TOMAN'])
+  currencyUnit?: 'RIAL' | 'TOMAN';
+
+  @IsOptional()
+  @IsUUID()
+  clientRequestId?: string;
+
+  @IsOptional()
+  @IsString()
+  projectTitle?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  customRoute?: string[];
+
+  @IsOptional()
+  @IsIn(['NONE', 'WORKSHOP', 'ON_SITE'])
+  hardwareScope?: 'NONE' | 'WORKSHOP' | 'ON_SITE';
+
+  @IsOptional()
+  @IsString()
+  customerId?: string;
+
+  @IsOptional()
+  @IsString()
+  customerName?: string;
+
+  @IsOptional()
+  @IsString()
+  customerPhone?: string;
+
+  @IsOptional()
+  @IsObject()
+  lockedNestingPlan?: Record<string, unknown>;
+}
+
+export class SaveLockedNestingPlanDto {
+  @IsOptional()
+  @IsObject()
+  lockedNestingPlan?: Record<string, unknown> | null;
 }
 
 export class FinishPackingDto {
   @IsString() stationCode: string;
   @IsArray() @IsString({ each: true }) packedPieces: string[];
+}
+
+export class SubmitOrderMeasurementDto {
+  @IsIn(['READY_DESIGN', 'COLLABORATOR_DIMENSIONS'])
+  technicalReadinessStatus: 'READY_DESIGN' | 'COLLABORATOR_DIMENSIONS';
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => OrderCuttingRowDto)
+  cuttingRows: OrderCuttingRowDto[];
+
+  @IsOptional()
+  @IsObject()
+  initialMaterialsPatch?: Record<string, unknown>;
+}
+
+export class QuoteWoodOrderDto {
+  @IsNumber()
+  @IsPositive()
+  salePrice: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  depositRequired?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  validityDays?: number;
+
+  @IsOptional()
+  @IsArray()
+  priceLines?: Record<string, unknown>[];
+
+  @IsOptional()
+  @IsObject()
+  pricingSummary?: Record<string, unknown>;
+}
+
+export class ConfirmWoodOrderDto {
+  @IsOptional()
+  @IsNumber()
+  @IsPositive()
+  salePrice?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  depositRequired?: number;
+}
+
+export class MarkOrderLostDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(500)
+  reason: string;
+}
+
+export class ApproveCncOpDto {
+  @IsString({ message: 'شناسهٔ عملیات CNC معتبر نیست.' })
+  @Matches(/\S/, { message: 'شناسهٔ عملیات CNC نمی‌تواند خالی باشد.' })
+  @MaxLength(120, { message: 'شناسهٔ عملیات CNC بیش از حد طولانی است.' })
+  opId: string;
+
+  @IsOptional()
+  @IsNumber({}, { message: 'عمق برش (mm) باید عدد معتبر باشد.' })
+  @IsPositive({ message: 'عمق برش (mm) باید عددی بزرگ‌تر از صفر باشد.' })
+  depthMm?: number | null;
+
+  @IsOptional()
+  @IsString({ message: 'خانوادهٔ ابزار باید متن معتبر باشد.' })
+  @MaxLength(120, { message: 'نام خانوادهٔ ابزار بیش از حد طولانی است.' })
+  toolFamily?: string | null;
+
+  @IsOptional()
+  @IsString({ message: 'شناسهٔ دستگاه CNC معتبر نیست.' })
+  @MaxLength(120, { message: 'شناسهٔ دستگاه CNC بیش از حد طولانی است.' })
+  machineProfileId?: string | null;
+}
+
+export class ApproveCncItemDto {
+  @IsString({ message: 'شناسهٔ قطعه معتبر نیست.' })
+  @Matches(/\S/, { message: 'شناسهٔ قطعه نمی‌تواند خالی باشد.' })
+  @MaxLength(120, { message: 'شناسهٔ قطعه بیش از حد طولانی است.' })
+  cuttingItemId: string;
+
+  @IsArray({ message: 'فهرست عملیات CNC نامعتبر است.' })
+  @IsObject({ each: true, message: 'ساختار عملیات CNC نامعتبر است.' })
+  @ValidateNested({ each: true })
+  @Type(() => ApproveCncOpDto)
+  ops: ApproveCncOpDto[];
+}
+
+export class ApproveOrderCncDto {
+  @IsArray({ message: 'فهرست قطعات برای تأیید CNC نامعتبر است.' })
+  @IsObject({ each: true, message: 'ساختار قطعه برای تأیید CNC نامعتبر است.' })
+  @ValidateNested({ each: true })
+  @Type(() => ApproveCncItemDto)
+  items: ApproveCncItemDto[];
+}
+
+export class AuthorizeProductionDto {
+  @IsOptional()
+  @IsString()
+  authorizedBy?: string;
+
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  customRoute?: string[];
+
+  @IsOptional()
+  @IsIn(['NONE', 'WORKSHOP', 'ON_SITE'])
+  hardwareScope?: 'NONE' | 'WORKSHOP' | 'ON_SITE';
+
+  @IsOptional()
+  @IsString()
+  assignedInstaller?: string;
+
+  @IsOptional()
+  @IsString()
+  installerPhone?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  projectGroupMemberIds?: string[];
+
+  @IsOptional()
+  @IsString()
+  driverName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  acknowledgeDfmWarnings?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  warningAcknowledgmentNote?: string;
+}
+
+export class ResolveControlCenterQcDto {
+  @IsIn(['RETURN_TO_PREVIOUS', 'APPROVE_TO_NEXT', 'SCRAP_REMAKE'])
+  decision: 'RETURN_TO_PREVIOUS' | 'APPROVE_TO_NEXT' | 'SCRAP_REMAKE';
+
+  @IsOptional()
+  @IsString()
+  targetStationCode?: string;
+
+  @IsOptional()
+  @IsString()
+  managerNotes?: string;
+}
+
+export class DesignPhotoVisualHintsDto {
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(20000)
+  widthPx?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(20000)
+  heightPx?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0.05)
+  @Max(20)
+  aspectRatio?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isDarkDominant?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hasWarmWood?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isWhiteDominant?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  dominantHex?: string;
+}
+
+export class AnalyzeDesignPhotoDto {
+  /** Data URL (`data:image/...;base64,...`) or raw base64 image payload (max ~9MB decoded). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(12_000_000)
+  imageBase64?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  mimeType?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  hint?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => DesignPhotoVisualHintsDto)
+  visualHints?: DesignPhotoVisualHintsDto;
+}
+
+export class CheckMaterialStockItemDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  productId?: string;
+
+  @IsNumber()
+  @Min(0)
+  quantity: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  unit?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  thicknessMm?: number;
+}
+
+export class CheckOrderMaterialsStockDto {
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => CheckMaterialStockItemDto)
+  materials: CheckMaterialStockItemDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  warehouseId?: string;
+}
+
+export class ProcureShortageItemDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  productId?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  materialName: string;
+
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  quantity: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  unit?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  unitPrice?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class ProcureOrderShortagesDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  warehouseId?: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ProcureShortageItemDto)
+  items: ProcureShortageItemDto[];
+
+  @IsOptional()
+  @IsBoolean()
+  autoRelease?: boolean;
+}
+
+export class SaveWoodOrderDraftDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  title?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  currentStep?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  customerName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  customerPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(250)
+  projectTitle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  productType?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  partsCount?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  scopeKey?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  handoverNote?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  estimatedTotal?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  hasCustomerInfo?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hasSpecsInfo?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hasPricingInfo?: boolean;
+
+  @IsObject()
+  payload!: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  engineSnapshot?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsInt()
+  engineSchemaVersion?: number;
+}
+
+export class UpdateWoodOrderDraftMetaDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  handoverNote?: string;
+}
+
+export class DuplicateWoodOrderDraftDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  title?: string;
+}
+
+export class BulkWoodOrderDraftIdsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  ids!: string[];
+}
+
+export class BindPieceToAssemblyDto {
+  @IsOptional()
+  @IsString()
+  productionOrderId?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  parentPieceBarcode!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  childPieceBarcode!: string;
+
+  @IsOptional()
+  @IsString()
+  slotId?: string;
+
+  @IsOptional()
+  @IsIn(['STRICT_SLOT_BINDING', 'DYNAMIC_POOL_BINDING'])
+  bindingMode?: 'STRICT_SLOT_BINDING' | 'DYNAMIC_POOL_BINDING';
+
+  @IsOptional()
+  @IsString()
+  operatorName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isEdit?: boolean;
+}
+
+export class PreAssemblyScrapRemakeDto {
+  @IsString()
+  @IsNotEmpty()
+  productionOrderId!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  partId!: string;
+
+  @IsInt()
+  @Min(1)
+  pieceIndex!: number;
+
+  @IsOptional()
+  @IsString()
+  defectReason?: string;
+
+  @IsOptional()
+  @IsString()
+  defectNotes?: string;
+
+  @IsOptional()
+  @IsString()
+  photoUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  operatorName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isEdit?: boolean;
+}
+
+export class PostAssemblyDefectDto {
+  @IsString()
+  @IsNotEmpty()
+  productionOrderId!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  assemblyItemId!: string;
+
+  @IsInt()
+  @Min(1)
+  assemblyPieceIndex!: number;
+
+  @IsIn(['REPAIR_ASSEMBLY', 'REPLACE_CHILD_PIECE', 'SCRAP_REMAKE_ASSEMBLY'])
+  disposition!: 'REPAIR_ASSEMBLY' | 'REPLACE_CHILD_PIECE' | 'SCRAP_REMAKE_ASSEMBLY';
+
+  @IsOptional()
+  @IsString()
+  targetStationCode?: string;
+
+  @IsOptional()
+  @IsString()
+  childPieceBarcode?: string;
+
+  @IsOptional()
+  @IsString()
+  defectReason?: string;
+
+  @IsOptional()
+  @IsString()
+  defectNotes?: string;
+
+  @IsOptional()
+  @IsString()
+  photoUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  operatorName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isEdit?: boolean;
+}
+
+export class CompileStudioDraftDto {
+  @IsObject()
+  studioDraft!: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  idempotencyKey?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  expectedRevision?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  acknowledgeDfmWarnings?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  warningAcknowledgmentNote?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  reason?: string;
+}
+
+export class ExpandPhase1SpecDto {
+  @IsOptional()
+  @IsObject()
+  studioDraft?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  studioRowId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  idempotencyKey?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  expectedRevision?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  acknowledgeDfmWarnings?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  warningAcknowledgmentNote?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  seamJointAllowancePerSideMm?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  trimAllowanceStartMm?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  trimAllowanceEndMm?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  replaceRow?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  reason?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  sheetId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  cncBedId?: string;
+
+  @IsOptional()
+  @IsObject()
+  layerMaterialIds?: Record<string, string>;
+
+  @IsOptional()
+  @IsObject()
+  layerMaterialTypes?: Record<string, string>;
+
+  @IsOptional()
+  @IsObject()
+  layerSheetIds?: Record<string, string>;
+
+  @IsOptional()
+  @IsObject()
+  arcOverrides?: Record<string, Record<string, unknown>>;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  quantity?: number;
+
+  @IsOptional()
+  @IsObject()
+  columnSpec?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  curveArchSpec?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsIn(['STRICT_SLOT_BINDING', 'DYNAMIC_POOL_BINDING'])
+  bindingMode?: 'STRICT_SLOT_BINDING' | 'DYNAMIC_POOL_BINDING';
+
+  @IsOptional()
+  @IsString()
+  materialType?: string;
+
+  @IsOptional()
+  @IsString()
+  materialId?: string;
+
+  @IsOptional()
+  @IsString()
+  coreMaterial?: string;
+
+  @IsOptional()
+  @IsString()
+  substructureMaterialType?: string;
+
+  @IsOptional()
+  @IsString()
+  substructureMaterialId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  assemblyRoute?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  preserveExplicitOrder?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(100)
+  maxSheetSpanMm?: number;
+
+  @IsOptional()
+  @IsArray()
+  slotCouplings?: Array<Record<string, unknown>>;
+
+  @IsOptional()
+  @IsObject()
+  workshopStandards?: Record<string, unknown>;
+}
+
+export const STUDIO_TEMPLATE_LEVELS = [
+  'KARDO_DEFAULT',
+  'WORKSHOP_SHARED',
+  'USER_PERSONAL',
+] as const;
+export type StudioTemplateLevel = (typeof STUDIO_TEMPLATE_LEVELS)[number];
+
+export const STUDIO_TEMPLATE_CATEGORIES = [
+  'FACE_CANVAS',
+  'DOOR_STYLE',
+  'COLUMN_PRESET',
+  'CURVE_PRESET',
+  'OPTION_BUNDLE',
+  'COMPOSITE_PROJECT',
+] as const;
+export type StudioTemplateCategory = (typeof STUDIO_TEMPLATE_CATEGORIES)[number];
+
+export class ListStudioTemplatesQueryDto {
+  @IsOptional()
+  @IsIn(STUDIO_TEMPLATE_LEVELS)
+  level?: StudioTemplateLevel;
+
+  @IsOptional()
+  @IsIn(STUDIO_TEMPLATE_CATEGORIES)
+  category?: StudioTemplateCategory;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+}
+
+export class CreateStudioTemplateDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(120)
+  code!: string;
+
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(160)
+  nameFa!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  descriptionFa?: string;
+
+  @IsIn(STUDIO_TEMPLATE_LEVELS)
+  level!: StudioTemplateLevel;
+
+  @IsIn(STUDIO_TEMPLATE_CATEGORIES)
+  category!: StudioTemplateCategory;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  schemaVersion?: number;
+
+  @IsObject()
+  payload!: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateStudioTemplateDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(160)
+  nameFa?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  descriptionFa?: string | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  schemaVersion?: number;
+
+  @IsOptional()
+  @IsObject()
+  payload?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }

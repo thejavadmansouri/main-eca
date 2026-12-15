@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import {
-  Scissors,
   AlertTriangle,
   Layers,
   Shapes,
@@ -26,7 +25,8 @@ import { generatePartLabelData, type LabelData } from "./print-label-5x5";
 import { SawOptimizerToolbar, type SawOptimizerState } from "./SawOptimizerToolbar";
 import { FreeformNestingWorkspace } from "./FreeformNestingWorkspace";
 import { LinearOptimizerWorkspace } from "./LinearOptimizerWorkspace";
-import { createOffcut, getOffcuts } from "@/lib/api";
+import type { LinearPartInput } from "./linear-optimizer";
+import { createOffcut, getOffcuts, issuePartLabel } from "@/lib/api";
 import { toFa } from "@/lib/format";
 
 import { VeneerPressWorkspace } from "./VeneerPressWorkspace";
@@ -34,15 +34,61 @@ import { veneerPiecesFromCutlist } from "./veneer-cutlist";
 
 type OptimizerViewMode = "panel_2d" | "freeform_cnc" | "linear_1d" | "veneer_press";
 
-interface NestingPanelProps {
+const DEFAULT_SAW_STATE: SawOptimizerState = {
+  kerf: 4,
+  trim: 10,
+  deductPvc: true,
+  rotationMode: "smart",
+  searchMode: "balanced",
+  firstCutDirection: "auto",
+  sawMode: "panel_saw",
+  maxStages: undefined,
+  minimizeRotation: false,
+  goal: "min_waste",
+  sheetPrice: 1_000_000,
+  cutCostPerCut: 10_000,
+  useOffcutsFirst: true,
+  exclusionZones: [],
+};
+
+const LINEAR_PART_NAME_RE =
+  /تاج|پاخور|قرنیز|قید|پروفیل|ریل|زهوار|لاینر|crown|toe[\s-]?kick|plinth|rail|stretcher|profile/i;
+
+export function extractLinearPartsFromCutlist(parts: RawPartItem[]): LinearPartInput[] {
+  const linearParts: LinearPartInput[] = [];
+  (parts || []).forEach((p, idx) => {
+    const w = Number(p.width) || 0;
+    const l = Number(p.length ?? p.height) || 0;
+    const shortDim = Math.min(w, l);
+    const longDim = Math.max(w, l);
+    const matchesDims = w > 0 && l > 0 && shortDim <= 150 && longDim >= 600;
+    const matchesName = longDim > 0 && LINEAR_PART_NAME_RE.test(p.name || "");
+    if (!matchesDims && !matchesName) return;
+
+    linearParts.push({
+      id: `lin-order-${p.id || p.baseId || idx + 1}`,
+      name: p.name,
+      lengthMm: longDim,
+      count: Math.max(1, Number(p.count ?? p.quantity ?? 1)),
+      material: p.material || p.materialId || undefined,
+      notes: p.notes,
+    });
+  });
+  return linearParts;
+}
+
+export interface NestingPanelProps {
   parts: RawPartItem[];
   orderName?: string;
   orderCode?: string;
   sourceOrderId?: string;
   availableOffcuts?: StockOffcutInput[];
-  onConfirmCutlist?: (result: MultiMaterialNestingResult) => void;
+  sawState?: SawOptimizerState;
+  onSawStateChange?: (next: SawOptimizerState) => void;
+  onNestingChange?: (result: MultiMaterialNestingResult) => void;
   onCutPart?: (part: PlacedPart) => void;
   cutPartsStatus?: Record<string, { isCut: boolean }>;
+  onIssueLabel?: (targets: Array<{ partId: string; pieceIndex: number }>) => unknown | Promise<unknown>;
 }
 
 export function NestingPanel({
@@ -51,29 +97,21 @@ export function NestingPanel({
   orderCode = "",
   sourceOrderId,
   availableOffcuts: availableOffcutsProp,
+  sawState: controlledSawState,
+  onSawStateChange,
+  onNestingChange,
   onCutPart,
   cutPartsStatus = {},
+  onIssueLabel,
 }: NestingPanelProps) {
   const [viewMode, setViewMode] = React.useState<OptimizerViewMode>("panel_2d");
   const [activeGroupKey, setActiveGroupKey] = React.useState<string | null>(null);
   const [warehouseOffcuts, setWarehouseOffcuts] = React.useState<StockOffcutInput[]>([]);
 
-  const [sawState, setSawState] = React.useState<SawOptimizerState>({
-    kerf: 4,
-    trim: 10,
-    deductPvc: true,
-    rotationMode: "smart",
-    searchMode: "balanced",
-    firstCutDirection: "auto",
-    sawMode: "panel_saw",
-    maxStages: undefined,
-    minimizeRotation: false,
-    goal: "min_waste",
-    sheetPrice: 1_000_000,
-    cutCostPerCut: 10_000,
-    useOffcutsFirst: true,
-    exclusionZones: [],
-  });
+  const [internalSawState, setInternalSawState] = React.useState<SawOptimizerState>(DEFAULT_SAW_STATE);
+  const sawState = controlledSawState ?? internalSawState;
+  const sawStateRef = React.useRef(sawState);
+  sawStateRef.current = sawState;
 
   // بارگذاری خودکار پرتی‌های آزاد انبار در صورت عدم تزریق از والد
   React.useEffect(() => {
@@ -96,9 +134,14 @@ export function NestingPanel({
 
   const effectiveOffcuts = availableOffcutsProp ?? warehouseOffcuts;
 
-  // وضعیت‌های برچسب ۵×۵
+  // وضعیت‌های برچسب ۵۰×۵۰
   const [labelModalOpen, setLabelModalOpen] = React.useState<boolean>(false);
   const [activeLabelData, setActiveLabelData] = React.useState<LabelData | null>(null);
+  const [activeSheetLabels, setActiveSheetLabels] = React.useState<LabelData[]>([]);
+  const [activeLabelTargets, setActiveLabelTargets] = React.useState<
+    Array<{ partId: string; pieceIndex: number }>
+  >([]);
+  const [confirmLabelBusy, setConfirmLabelBusy] = React.useState<boolean>(false);
 
   // محاسبه خودکار چیدمان چندمتریاله و چندالگوریتمی
   const nestingResult: MultiMaterialNestingResult = React.useMemo(() => {
@@ -123,7 +166,16 @@ export function NestingPanel({
     });
   }, [parts, sawState, effectiveOffcuts]);
 
-  const veneer = React.useMemo(() => viewMode === "veneer_press" ? veneerPiecesFromCutlist(nestingResult, parts) : null, [viewMode, nestingResult, parts]);
+  const linearInitialParts = React.useMemo(() => extractLinearPartsFromCutlist(parts), [parts]);
+
+  const veneer = React.useMemo(
+    () => (viewMode === "veneer_press" ? veneerPiecesFromCutlist(nestingResult, parts) : null),
+    [viewMode, nestingResult, parts],
+  );
+
+  React.useEffect(() => {
+    onNestingChange?.(nestingResult);
+  }, [nestingResult, onNestingChange]);
 
   const activeGroup = React.useMemo(() => {
     return (
@@ -133,11 +185,19 @@ export function NestingPanel({
     );
   }, [nestingResult, activeGroupKey]);
 
-  const handlePatchSawState = (patch: Partial<SawOptimizerState>) => {
-    setSawState((prev) => ({ ...prev, ...patch }));
-  };
+  const handlePatchSawState = React.useCallback(
+    (patch: Partial<SawOptimizerState>) => {
+      const next: SawOptimizerState = { ...sawStateRef.current, ...patch };
+      sawStateRef.current = next;
+      if (controlledSawState === undefined) {
+        setInternalSawState(next);
+      }
+      onSawStateChange?.(next);
+    },
+    [controlledSawState, onSawStateChange],
+  );
 
-  // کلیک روی قطعه: ثبت برش + باز شدن لیبل ۵×۵ (در صورت فعال بودن حالت چاپ خودکار)
+  // کلیک روی قطعه: ثبت برش + باز شدن پیش‌نمایش لیبل ۵۰×۵۰
   const handlePartClick = async (
     part: PlacedPart,
     _sheetIdx?: number,
@@ -154,22 +214,65 @@ export function NestingPanel({
         orderCode,
         workflow: part.workflow,
       });
+      setActiveSheetLabels([]);
       setActiveLabelData(labelData);
+      setActiveLabelTargets([
+        { partId: part.baseId || part.id, pieceIndex: Number(part.pieceIndex) || 1 },
+      ]);
       setLabelModalOpen(true);
     }
   };
 
   const handlePrintSheetLabels = async (sheet: SheetResult) => {
     if (!sheet.parts.length) return;
-    const firstPart = sheet.parts[0];
-    const labelData = await generatePartLabelData({
-      part: firstPart,
-      orderName,
-      orderCode,
-      workflow: firstPart.workflow,
-    });
-    setActiveLabelData(labelData);
+    const allLabels = await Promise.all(
+      sheet.parts.map((part) =>
+        generatePartLabelData({
+          part,
+          orderName,
+          orderCode,
+          workflow: part.workflow,
+        }),
+      ),
+    );
+    setActiveSheetLabels(allLabels);
+    setActiveLabelData(allLabels[0] ?? null);
+    setActiveLabelTargets(
+      sheet.parts.map((part) => ({
+        partId: part.baseId || part.id,
+        pieceIndex: Number(part.pieceIndex) || 1,
+      })),
+    );
     setLabelModalOpen(true);
+  };
+
+  const handleConfirmLabels = async () => {
+    if (confirmLabelBusy || activeLabelTargets.length === 0) return;
+    setConfirmLabelBusy(true);
+    try {
+      if (onIssueLabel) {
+        await onIssueLabel(activeLabelTargets);
+      } else if (sourceOrderId) {
+        for (const target of activeLabelTargets) {
+          const requestId =
+            typeof crypto !== "undefined" && "randomUUID" in crypto
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+          await issuePartLabel(target.partId, {
+            requestId,
+            pieceIndex: target.pieceIndex,
+          });
+        }
+        toast.success(`صدور ${toFa(activeLabelTargets.length)} برچسب ثبت شد.`);
+      } else {
+        toast.success("پیش‌نمایش برچسب تأیید شد.");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "ثبت صدور برچسب ناموفق بود.");
+      throw err;
+    } finally {
+      setConfirmLabelBusy(false);
+    }
   };
 
   const handleSaveOffcut = async (offcut: { width: number; height: number; materialName?: string }) => {
@@ -186,8 +289,8 @@ export function NestingPanel({
       });
       setWarehouseOffcuts((prev) => [saved, ...prev]);
       toast.success(`پرتی ${toFa(lengthMm)}×${toFa(widthMm)} mm با بارکد ${saved.barcode} در انبار ثبت شد.`);
-    } catch {
-      toast.success(`پرتی ${toFa(lengthMm)}×${toFa(widthMm)} mm برای ثبت در انبار آماده شد.`);
+    } catch (err: any) {
+      toast.error(err?.message || `ثبت پرتی ${toFa(lengthMm)}×${toFa(widthMm)} mm در انبار ناموفق بود.`);
     }
   };
 
@@ -242,9 +345,16 @@ export function NestingPanel({
           orderName={orderName}
           orderParts={parts}
           sourceOrderId={sourceOrderId}
+          sheetWidthMm={sawState.sheetWidth}
+          sheetHeightMm={sawState.sheetHeight}
         />
       )}
-      {viewMode === "linear_1d" && <LinearOptimizerWorkspace orderName={orderName} />}
+      {viewMode === "linear_1d" && (
+        <LinearOptimizerWorkspace
+          orderName={orderName}
+          initialParts={linearInitialParts}
+        />
+      )}
 
       {viewMode === "panel_2d" && (
         <>
@@ -394,13 +504,15 @@ export function NestingPanel({
         </>
       )}
 
-      {/* مودال پیش‌نمایش لیبل ۵×۵ دمو */}
+      {/* مودال پیش‌نمایش لیبل ۵۰×۵۰ */}
       <Label5x5Modal
         open={labelModalOpen}
         onClose={() => setLabelModalOpen(false)}
         labelData={activeLabelData}
+        labels={activeSheetLabels}
+        onConfirm={handleConfirmLabels}
+        confirmBusy={confirmLabelBusy}
       />
     </div>
   );
 }
-

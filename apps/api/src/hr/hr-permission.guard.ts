@@ -49,11 +49,19 @@ export class HrPermissionGuard implements CanActivate {
     if (permissions.includes('*') || permissions.includes('hr:manage'))
       return true;
     if (level === 'view' && permissions.includes('hr:view')) return true;
+    if (level === 'payroll' && permissions.includes('hr:payroll')) return true;
+    if (
+      level === 'rates_read' &&
+      (permissions.includes('hr:view') || permissions.includes('hr:payroll'))
+    )
+      return true;
 
     throw new ForbiddenException(
       level === 'manage'
         ? 'برای این عملیات به مجوز «مدیریت کارگزینی» (hr:manage) نیاز دارید'
-        : 'برای مشاهدهٔ این بخش به مجوز «مشاهدهٔ کارگزینی» (hr:view) نیاز دارید',
+        : level === 'payroll'
+          ? 'برای دسترسی به حقوق و دستمزد به مجوز «حقوق و دستمزد» (hr:payroll) نیاز دارید'
+          : 'برای مشاهدهٔ این بخش به مجوز «مشاهدهٔ کارگزینی» (hr:view) نیاز دارید',
     );
   }
 }

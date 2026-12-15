@@ -8,7 +8,9 @@
  * - پیش‌نمایش و DXF از همین `DesignGeometry` ساخته می‌شوند.
  */
 
+import { hasAnyEdgeBanding } from "@/lib/piece-routing";
 import type {
+  CadBitType,
   CncOperation,
   ColorSlotId,
   CrossSectionSpec,
@@ -26,6 +28,7 @@ import type {
   GeomPrimitive,
   GeomRole,
   GlassSpec,
+  GrooveLineSpec,
   HardwareSpec,
   MaterialSpec,
   ParamValue,
@@ -76,6 +79,55 @@ export function stringParam(params: Record<string, ParamValue>, key: string, fal
 export function boolParam(params: Record<string, ParamValue>, key: string, fallback: boolean): boolean {
   const raw = params[key];
   return typeof raw === "boolean" ? raw : fallback;
+}
+
+const VALID_BIT_TYPES = new Set<CadBitType>(["V_BIT", "BALL_NOSE", "END_MILL", "FORM_CUTTER"]);
+
+export function parseGrooveLines(raw: unknown): GrooveLineSpec[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === "string" && raw.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      return [];
+    }
+  } else {
+    return [];
+  }
+  const out: GrooveLineSpec[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const lineIndex = Math.round(Number(rec.lineIndex));
+    if (!Number.isFinite(lineIndex) || lineIndex < 1) continue;
+    const bitType = typeof rec.bitType === "string" && VALID_BIT_TYPES.has(rec.bitType as CadBitType)
+      ? (rec.bitType as CadBitType)
+      : undefined;
+    const bitDiameterMm = rec.bitDiameterMm != null && Number(rec.bitDiameterMm) > 0
+      ? Number(rec.bitDiameterMm)
+      : undefined;
+    const cutDepthMm = rec.cutDepthMm != null && Number(rec.cutDepthMm) > 0
+      ? Number(rec.cutDepthMm)
+      : null;
+    const spacingMm = rec.spacingMm != null && Number(rec.spacingMm) > 0
+      ? Number(rec.spacingMm)
+      : null;
+    const passCount = rec.passCount != null && Number(rec.passCount) >= 1
+      ? Math.round(Number(rec.passCount))
+      : null;
+    out.push({
+      lineIndex,
+      ...(bitType ? { bitType } : {}),
+      ...(bitDiameterMm !== undefined ? { bitDiameterMm } : {}),
+      ...(cutDepthMm !== null ? { cutDepthMm } : {}),
+      ...(spacingMm !== null ? { spacingMm } : {}),
+      ...(passCount !== null ? { passCount } : {}),
+    });
+  }
+  return out;
 }
 
 export function clamp(value: number, min: number, max: number): number {
@@ -175,9 +227,16 @@ export class GeomBuilder {
     y2: number,
     opId?: string,
     slotKey?: string,
+    meta?: {
+      lineIndex?: number;
+      bitType?: CadBitType;
+      bitDiameterMm?: number;
+      cutDepthMm?: number | null;
+      passCount?: number | null;
+    },
   ): string {
     const id = this.id(layer.toLowerCase());
-    this.primitives.push({ id, kind: "line", layer, role, x1, y1, x2, y2, opId, slotKey });
+    this.primitives.push({ id, kind: "line", layer, role, x1, y1, x2, y2, opId, slotKey, ...meta });
     return id;
   }
 
@@ -291,6 +350,7 @@ export type FacadeContext = {
   grooveWidth?: number;
   grooveStartMm?: number;
   grooveEndMm?: number;
+  grooveLines?: GrooveLineSpec[];
   /** مقطع شیار (فقط شکل هندسی؛ عمق و ابزار از پروفایل فنی تأیید می‌شود) */
   grooveProfile?: "V" | "RECT" | "ROUND";
   /** شعاع گردی گوشه‌های لنگه (مستقل از قوس تاج و انحنای سطح) */
@@ -335,7 +395,19 @@ export type FacadeContext = {
 export type FacadeResult = {
   geometry: GeomPrimitive[];
   crossSections: CrossSectionSpec[];
-  grooves: Array<{ id: string; x1: number; y1: number; x2: number; y2: number; target: "panel" | "stile-left" | "stile-right" }>;
+  grooves: Array<{
+    id: string;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    target: "panel" | "stile-left" | "stile-right";
+    lineIndex: number;
+    bitType?: CadBitType;
+    bitDiameterMm?: number;
+    cutDepthMm?: number | null;
+    passCount?: number | null;
+  }>;
   inner: { x: number; y: number; w: number; h: number } | null;
   parts: DesignPart[];
   ops: CncOperation[];
@@ -361,18 +433,36 @@ function grooveLines(
   }
   const usable = Math.max(1, span - 2 * margin);
   const pitch = ctx.groovePitch > 0 ? ctx.groovePitch : usable / (count + 1);
-  if (ctx.groovePitch > 0 && margin + pitch * count > span - margin + 0.01) {
+  const specByIndex = new Map<number, GrooveLineSpec>(
+    (ctx.grooveLines ?? []).map((g) => [g.lineIndex, g]),
+  );
+  const hasPerLineSpacing = (ctx.grooveLines ?? []).some((g) => g.spacingMm != null && g.spacingMm > 0);
+  if (!hasPerLineSpacing && ctx.groovePitch > 0 && margin + pitch * count > span - margin + 0.01) {
     return { grooves: [], outOfBounds: true };
   }
   const out: FacadeResult["grooves"] = [];
+  let prevOffset = margin;
   for (let i = 1; i <= count; i++) {
-    const offset = margin + pitch * i;
+    const spec = specByIndex.get(i);
+    const stepSpacing =
+      spec?.spacingMm != null && Number.isFinite(spec.spacingMm) && spec.spacingMm > 0
+        ? spec.spacingMm
+        : pitch;
+    const offset = Math.round((prevOffset + stepSpacing) * 100) / 100;
+    prevOffset = offset;
     if (offset >= span - margin + 0.01) {
       return { grooves: out, outOfBounds: true };
     }
+    const meta = {
+      lineIndex: i,
+      ...(spec?.bitType ? { bitType: spec.bitType } : {}),
+      ...(spec?.bitDiameterMm !== undefined ? { bitDiameterMm: spec.bitDiameterMm } : {}),
+      ...(spec?.cutDepthMm !== undefined ? { cutDepthMm: spec.cutDepthMm } : {}),
+      ...(spec?.passCount !== undefined ? { passCount: spec.passCount } : {}),
+    };
     const id = vertical
-      ? gb.line("GROOVE", "groove", area.x + offset, area.y + startAlong, area.x + offset, area.y + endAlong, undefined, ctx.partKey)
-      : gb.line("GROOVE", "groove", area.x + startAlong, area.y + offset, area.x + endAlong, area.y + offset, undefined, ctx.partKey);
+      ? gb.line("GROOVE", "groove", area.x + offset, area.y + startAlong, area.x + offset, area.y + endAlong, undefined, ctx.partKey, meta)
+      : gb.line("GROOVE", "groove", area.x + startAlong, area.y + offset, area.x + endAlong, area.y + offset, undefined, ctx.partKey, meta);
     out.push({
       id,
       x1: vertical ? area.x + offset : area.x + startAlong,
@@ -380,6 +470,7 @@ function grooveLines(
       x2: vertical ? area.x + offset : area.x + endAlong,
       y2: vertical ? area.y + endAlong : area.y + offset,
       target,
+      ...meta,
     });
   }
   return { grooves: out, outOfBounds: false };
@@ -653,6 +744,11 @@ export function buildLeaf(ctx: FacadeContext): FacadeResult {
         y1: groove.y1 - baseY,
         x2: groove.x2 - baseX,
         y2: groove.y2 - baseY,
+        lineIndex: groove.lineIndex,
+        ...(groove.bitType ? { bitType: groove.bitType } : {}),
+        ...(groove.bitDiameterMm !== undefined ? { bitDiameterMm: groove.bitDiameterMm } : {}),
+        ...(groove.cutDepthMm !== undefined ? { cutDepthMm: groove.cutDepthMm } : {}),
+        ...(groove.passCount !== undefined ? { passCount: groove.passCount } : {}),
       });
       ids.push(id);
     }
@@ -1121,6 +1217,7 @@ export function buildLeaf(ctx: FacadeContext): FacadeResult {
       thicknessMm: T,
       widthMm: ctx.grooveWidth ?? 6,
       depthMm: null,
+      ...(ctx.grooveLines?.length ? { lineSummaries: ctx.grooveLines } : {}),
     });
   }
 
@@ -1165,6 +1262,7 @@ function makeGrooveOp(
     toolProfile: ctx.grooveProfile ? `مقطع ${ctx.grooveProfile === "V" ? "V شکل" : ctx.grooveProfile === "ROUND" ? "نیم‌گرد" : "مستطیلی"} (تأیید ابزار با مسئول فنی)` : null,
     passes: null,
     passDepthMm: null,
+    ...(ctx.grooveLines?.length ? { lineOverrides: ctx.grooveLines } : {}),
     order: 1,
     prerequisite: [],
     requiresApproval: true,
@@ -1183,7 +1281,7 @@ export const FRONT_ROUTE: RouteStep[] = [
 
 export const CARCASS_ROUTE: RouteStep[] = [
   { id: "cut", kind: "CUT", stationCode: "SAW", title: "برش بدنه", required: true, qc: "ابعاد", next: "edge" },
-  { id: "edge", kind: "EDGE", stationCode: "EDGE", title: "نوار لبه", required: true, qc: "لبهٔ روکار", next: "cnc" },
+  { id: "edge", kind: "EDGE", stationCode: "EDGE", title: "نوار لبه", required: true, qc: "لبهٔ روکار", next: "assembly" },
   { id: "cnc", kind: "CNC", stationCode: "CNC", title: "سوراخ و شیار یراق", required: false, prerequisite: "تأیید پروفایل فنی", qc: "فاصله سوراخ", next: "assembly" },
   { id: "assembly", kind: "ASSEMBLY", stationCode: "ASSM", title: "مونتاژ بدنه", required: true, qc: "گوشهٔ ۹۰ درجه", next: "pack" },
   { id: "pack", kind: "PACK", stationCode: "PACK", title: "بسته‌بندی", required: true, qc: "سلامت", next: "" },
@@ -1195,18 +1293,34 @@ export const GLASS_ROUTE: RouteStep[] = [
   { id: "pack", kind: "PACK", stationCode: "PACK", title: "بسته‌بندی", required: true, qc: "سلامت", next: "" },
 ];
 
+function linkRouteSteps(steps: RouteStep[]): RouteStep[] {
+  return steps.map((step, idx) => ({
+    ...step,
+    next: steps[idx + 1]?.id ?? "",
+  }));
+}
+
 export function routeForPart(part: DesignPart, hasCncForPart?: boolean): PartRoute {
   if (part.category === "GLASS") {
-    return { partFamily: "GLASS", partKeys: [part.key], steps: GLASS_ROUTE.map((s) => ({ ...s })) };
+    return { partFamily: "GLASS", partKeys: [part.key], steps: linkRouteSteps(GLASS_ROUTE) };
   }
   if (part.category === "CARCASS" || part.category === "SHELF" || part.category === "BACK") {
+    const hasEdges = hasAnyEdgeBanding({
+      edges: part.edge,
+      designSnapshot: { material: { edges: part.material?.edges } },
+    });
     const skipCnc = hasCncForPart !== undefined
       ? !hasCncForPart
-      : !part.geometry.some((g) => g.layer === "HOLE" || g.layer === "POCKET");
+      : !part.geometry.some((g) => g.layer === "HOLE" || g.layer === "POCKET" || g.layer === "GROOVE");
+    const filtered = CARCASS_ROUTE.filter((s) => {
+      if (s.id === "edge" && !hasEdges) return false;
+      if (s.id === "cnc" && skipCnc) return false;
+      return true;
+    });
     return {
-      partFamily: "CARCASS",
+      partFamily: part.category === "BACK" && !hasEdges ? "BACK" : "CARCASS",
       partKeys: [part.key],
-      steps: CARCASS_ROUTE.filter((s) => s.id !== "cnc" || !skipCnc).map((s) => ({ ...s })),
+      steps: linkRouteSteps(filtered),
     };
   }
   if (part.category === "HARDWARE" || part.category === "ACCESSORY") {
@@ -1222,13 +1336,21 @@ export function routeForPart(part: DesignPart, hasCncForPart?: boolean): PartRou
   const partHasCnc =
     hasCncForPart !== undefined
       ? hasCncForPart
-      : part.geometry.some((g) => g.layer === "GROOVE" || g.layer === "POCKET" || g.layer === "HOLE") ||
-        part.category === "FRONT" ||
-        part.category === "COLUMN";
+      : part.geometry.some((g) => g.layer === "GROOVE" || g.layer === "POCKET" || g.layer === "HOLE");
+  const frontHasEdges = hasAnyEdgeBanding({
+    edges: part.edge,
+    designSnapshot: { material: { edges: part.material?.edges } },
+  });
   return {
     partFamily: "FRONT",
     partKeys: [part.key],
-    steps: FRONT_ROUTE.filter((s) => s.id !== "cnc" || partHasCnc).map((s) => ({ ...s })),
+    steps: linkRouteSteps(
+      FRONT_ROUTE.filter((s) => {
+        if (s.id === "cnc" && !partHasCnc) return false;
+        if (s.id === "edge" && !frontHasEdges && partHasCnc) return false;
+        return true;
+      }),
+    ),
   };
 }
 
@@ -1238,9 +1360,10 @@ export function routesForParts(parts: DesignPart[], cncOps?: CncOperation[]): Pa
   for (const part of parts) {
     const hasCnc = cncOps ? opsByPart.has(part.key) : undefined;
     const route = routeForPart(part, hasCnc);
-    const existing = groups.get(route.partFamily);
+    const groupKey = `${route.partFamily}:${route.steps.map((s) => s.stationCode).join(">")}`;
+    const existing = groups.get(groupKey);
     if (existing) existing.partKeys.push(part.key);
-    else groups.set(route.partFamily, route);
+    else groups.set(groupKey, route);
   }
   return Array.from(groups.values());
 }
@@ -1252,7 +1375,14 @@ export function computeParamsSignature(base: Pick<DesignBuild, "templateCode" | 
     .map((p) => `${p.key}:${p.final.widthMm}x${p.final.lengthMm}x${p.final.thicknessMm}:${p.material.core}:${p.material.code}`)
     .join("|");
   const opSig = base.cncOps
-    .map((op) => `${op.id}:${op.partKey}:${op.type}:${op.widthMm ?? 0}:${op.geometryIds.length}`)
+    .map((op) => {
+      const lineSig = op.lineOverrides?.length
+        ? op.lineOverrides
+            .map((l) => `${l.lineIndex}:${l.bitType ?? ""}:${l.bitDiameterMm ?? ""}:${l.cutDepthMm ?? ""}:${l.spacingMm ?? ""}:${l.passCount ?? ""}`)
+            .join(",")
+        : "";
+      return `${op.id}:${op.partKey}:${op.type}:${op.widthMm ?? 0}:${op.geometryIds.length}${lineSig ? `@${lineSig}` : ""}`;
+    })
     .join("|");
   return `${base.templateCode}@${base.templateVersion}#${base.geometry.widthMm}x${base.geometry.heightMm}#${partSig}#${opSig}`;
 }

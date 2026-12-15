@@ -43,8 +43,14 @@ import {
   recordProjectPayment,
   getTreasuryAccounts,
   authorizeProductionRelease,
+  getWoodOrder,
 } from "@/lib/api";
-import type { ProjectContractRow, ProjectMilestoneRow, ProjectPaymentRow } from "@/lib/types";
+import type {
+  ProjectContractRow,
+  ProjectMilestoneRow,
+  ProjectPaymentRow,
+  WoodProductionOrderSummary,
+} from "@/lib/types";
 import { faDate, money, toFa } from "@/lib/format";
 import { unitLabel } from "@/lib/currency";
 import { cn } from "@/lib/utils";
@@ -67,12 +73,14 @@ import { JalaliDateInput } from "@/components/jalali-date-input";
 
 interface ProjectContractModalProps {
   orderId: string | null;
+  order?: Partial<WoodProductionOrderSummary> | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export function ProjectContractModal({
   orderId,
+  order: orderProp,
   open,
   onOpenChange,
 }: ProjectContractModalProps) {
@@ -81,9 +89,10 @@ export function ProjectContractModal({
 
   const [activeTab, setActiveTab] = React.useState<"milestones" | "payments" | "print">("milestones");
   const [isAddPaymentOpen, setIsAddPaymentOpen] = React.useState(false);
+  const [releaseBlockedReason, setReleaseBlockedReason] = React.useState<string | null>(null);
 
   // فرم ایجاد/ویرایش قرارداد
-  const [totalAmount, setTotalAmount] = React.useState<number>(85000000);
+  const [totalAmount, setTotalAmount] = React.useState<number>(0);
   const [discount, setDiscount] = React.useState<number>(0);
   const [warrantyMonths, setWarrantyMonths] = React.useState<number>(18);
   const [terms, setTerms] = React.useState<string>(
@@ -91,7 +100,7 @@ export function ProjectContractModal({
   );
 
   // فرم ثبت پرداخت جدید
-  const [paymentAmount, setPaymentAmount] = React.useState<number>(25000000);
+  const [paymentAmount, setPaymentAmount] = React.useState<number>(0);
   const [paymentMethod, setPaymentMethod] = React.useState<string>("TRANSFER");
   const [paymentMilestoneId, setPaymentMilestoneId] = React.useState<string>("");
   const [trackingCode, setTrackingCode] = React.useState<string>("");
@@ -138,14 +147,54 @@ export function ProjectContractModal({
     enabled: !!orderId && open,
   });
 
+  const { data: fetchedOrder } = useQuery({
+    queryKey: ["wood-order-detail", orderId],
+    queryFn: () => (orderId ? getWoodOrder(orderId) : null),
+    enabled: !!orderId && open && !orderProp,
+  });
+
+  const resolvedOrder = orderProp ?? fetchedOrder ?? contract?.productionOrder ?? null;
+  const depositRequired =
+    resolvedOrder?.depositRequired != null && Number(resolvedOrder.depositRequired) > 0
+      ? Number(resolvedOrder.depositRequired)
+      : contract?.productionOrder?.depositRequired != null &&
+          Number(contract.productionOrder.depositRequired) > 0
+        ? Number(contract.productionOrder.depositRequired)
+        : null;
+
   React.useEffect(() => {
+    if (!open) {
+      setReleaseBlockedReason(null);
+      return;
+    }
     if (contract) {
       setTotalAmount(contract.totalAmount);
       setDiscount(contract.discount);
       setWarrantyMonths(contract.warrantyMonths || 12);
       if (contract.terms) setTerms(contract.terms);
+    } else {
+      const fallbackAmount =
+        resolvedOrder?.salePrice != null && Number(resolvedOrder.salePrice) > 0
+          ? Number(resolvedOrder.salePrice)
+          : resolvedOrder?.totalCost != null && Number(resolvedOrder.totalCost) > 0
+            ? Number(resolvedOrder.totalCost)
+            : 0;
+      setTotalAmount(fallbackAmount);
     }
-  }, [contract]);
+  }, [open, contract, resolvedOrder?.salePrice, resolvedOrder?.totalCost]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    if (depositRequired != null && depositRequired > 0) {
+      const paidAlready = contract?.paidAmount ?? 0;
+      setPaymentAmount(Math.max(0, depositRequired - paidAlready));
+    } else if (contract?.milestones?.length) {
+      const nextUnpaid = contract.milestones.find((m) => m.status !== "PAID");
+      setPaymentAmount(nextUnpaid ? Math.max(0, nextUnpaid.amount - nextUnpaid.paidAmount) : 0);
+    } else {
+      setPaymentAmount(0);
+    }
+  }, [open, depositRequired, contract?.paidAmount, contract?.milestones]);
 
   const saveContractMutation = useMutation({
     mutationFn: createOrUpdateProjectContract,
@@ -161,14 +210,28 @@ export function ProjectContractModal({
 
   const recordPaymentMutation = useMutation({
     mutationFn: recordProjectPayment,
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["project-contract", orderId] });
       queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["workshop-pending-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["wood-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
+      queryClient.invalidateQueries({ queryKey: ["production-orders"] });
       setIsAddPaymentOpen(false);
       setTrackingCode("");
       setChequeNumber("");
       setPaymentNotes("");
-      toast({ title: "پرداخت ثبت شد", description: "وضعیت تسویه قسط به‌روزرسانی شد." });
+      if (result?.releaseBlockedReason) {
+        setReleaseBlockedReason(result.releaseBlockedReason);
+        toast({
+          title: "پرداخت ثبت شد؛ خط تولید آزاد نشد",
+          description: result.releaseBlockedReason,
+          variant: "destructive",
+        });
+      } else {
+        setReleaseBlockedReason(null);
+        toast({ title: "پرداخت ثبت شد", description: "وضعیت تسویه قسط به‌روزرسانی شد." });
+      }
     },
     onError: (err: any) => {
       toast({ title: "خطا در ثبت پرداخت", description: err.message, variant: "destructive" });
@@ -255,6 +318,7 @@ export function ProjectContractModal({
               <div>
                 <label className="text-[11px] font-bold text-foreground">مبلغ کل قرارداد ({unitLabel()}) *</label>
                 <MoneyInput
+                  aria-label="مبلغ کل قرارداد"
                   value={totalAmount}
                   onChange={setTotalAmount}
                   className="mt-1 h-8 text-xs font-mono font-bold"
@@ -287,6 +351,16 @@ export function ProjectContractModal({
                 </strong>
               </div>
             </div>
+
+            {/* بیعانه مقرر سفارش */}
+            {depositRequired != null && (
+              <div className="p-2.5 rounded-xl border border-amber-300/70 bg-amber-50/70 text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold">
+                  بیعانه مقرر برای آزادسازی تولید:
+                </span>
+                <strong className="font-mono text-xs font-bold">{money(depositRequired)}</strong>
+              </div>
+            )}
 
             {/* پیش‌نمایش اقساط ۳ مرحله‌ای استاندارد */}
             <div className="rounded-xl border bg-muted/40 p-3">
@@ -353,6 +427,34 @@ export function ProjectContractModal({
         ) : (
           /* حالت نمایش قرارداد موجود و مدیریت اقساط */
           <div className="flex flex-col gap-4 py-2 text-xs">
+            {/* هشدار مسدودیت آزادسازی خودکار پس از ثبت پرداخت */}
+            {releaseBlockedReason && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl border border-amber-500/50 bg-amber-500/10 text-amber-900 dark:text-amber-200 flex items-center gap-2"
+              >
+                <AlertTriangle className="size-5 text-amber-600 shrink-0" />
+                <div>
+                  <strong className="text-xs font-bold">آزادسازی خودکار خط تولید انجام نشد</strong>
+                  <div className="text-[11px] mt-0.5">{releaseBlockedReason}</div>
+                </div>
+              </div>
+            )}
+
+            {/* بیعانه مقرر سفارش */}
+            {depositRequired != null && (
+              <div className="p-2.5 rounded-xl border border-blue-500/30 bg-blue-500/5 text-blue-900 dark:text-blue-200 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold">
+                  بیعانه مقرر جهت آزادسازی خط تولید: <strong className="font-mono">{money(depositRequired)}</strong>
+                </span>
+                <span className="text-[11px] font-mono">
+                  {contract.paidAmount >= depositRequired
+                    ? "بیعانه تکمیل شده است"
+                    : `مانده تا تکمیل بیعانه: ${money(Math.max(0, depositRequired - contract.paidAmount))}`}
+                </span>
+              </div>
+            )}
+
             {/* هشدار توقف خط در صورت عدم تسویه مرحله جاری */}
             {contract.hasStageBlock && (
               <div className="p-3 rounded-xl border border-rose-500/50 bg-rose-500/10 text-rose-900 dark:text-rose-200 flex items-center justify-between gap-2">
@@ -694,6 +796,7 @@ export function ProjectContractModal({
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground">مبلغ واریزی ({unitLabel()}) *</label>
               <MoneyInput
+                aria-label="مبلغ واریزی"
                 value={paymentAmount}
                 onChange={setPaymentAmount}
                 className="mt-1 h-8 text-xs font-mono font-bold"
@@ -720,6 +823,7 @@ export function ProjectContractModal({
                 <span className="text-[10px] text-primary">ثبت مستقیم در خزانه‌داری</span>
               </label>
               <select
+                aria-label="حساب بانکی مقصد"
                 value={targetAccountId}
                 onChange={(e) => setTargetAccountId(e.target.value)}
                 className={cn(

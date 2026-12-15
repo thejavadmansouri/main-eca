@@ -1,0 +1,217 @@
+package com.warehouseos.operator.ui.screens.hr
+
+import androidx.core.net.toUri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.warehouseos.operator.data.photo.PhotoStore
+import com.warehouseos.operator.data.remote.ApiResult
+import com.warehouseos.operator.data.remote.dto.CreateLeaveRequestDto
+import com.warehouseos.operator.data.remote.dto.EmployeeLeaveDto
+import com.warehouseos.operator.data.remote.dto.LeaveBalanceDto
+import com.warehouseos.operator.data.remote.dto.MyEmployeeProfileDto
+import com.warehouseos.operator.data.repository.HrRepository
+import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
+import com.warehouseos.operator.ui.components.JalaliCalendar
+import com.warehouseos.operator.ui.components.JalaliDate
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import javax.inject.Inject
+
+data class LeaveRequestUiState(
+    val isLoading: Boolean = true,
+    val employee: MyEmployeeProfileDto? = null,
+    val noEmployeeDossier: Boolean = false,
+    val balance: LeaveBalanceDto? = null,
+    val leaves: List<EmployeeLeaveDto> = emptyList(),
+    val isSubmitting: Boolean = false,
+    val isCapturingPhoto: Boolean = false,
+    val localPhotoFile: File? = null,
+    val busyDeleteId: String? = null,
+    val error: String? = null,
+    val successMessage: String? = null,
+)
+
+@HiltViewModel
+class LeaveRequestViewModel @Inject constructor(
+    private val hrRepository: HrRepository,
+    private val workshopRepository: WorkshopCollaborationRepository,
+    private val photoStore: PhotoStore,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(LeaveRequestUiState())
+    val uiState: StateFlow<LeaveRequestUiState> = _uiState.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            when (val profileRes = hrRepository.myProfile()) {
+                is ApiResult.Success -> {
+                    val emp = profileRes.data.employee
+                    if (emp == null || emp.id.isBlank()) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                employee = null,
+                                noEmployeeDossier = true,
+                            )
+                        }
+                        return@launch
+                    }
+                    val balanceRes = hrRepository.leaveBalance(emp.id)
+                    val leavesRes = hrRepository.leaves(employeeId = emp.id)
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            employee = emp,
+                            noEmployeeDossier = false,
+                            balance = (balanceRes as? ApiResult.Success)?.data ?: it.balance,
+                            leaves = (leavesRes as? ApiResult.Success)?.data ?: it.leaves,
+                            error = (leavesRes as? ApiResult.ServerError)?.message,
+                        )
+                    }
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isLoading = false, error = "اتصال به سرور برقرار نشد")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isLoading = false, error = "نشست کاربری منقضی شده است")
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isLoading = false, error = profileRes.message)
+                }
+            }
+        }
+    }
+
+    fun clearMessages() = _uiState.update { it.copy(error = null, successMessage = null) }
+
+    fun openCamera() = _uiState.update { it.copy(isCapturingPhoto = true) }
+    fun closeCamera() = _uiState.update { it.copy(isCapturingPhoto = false) }
+
+    fun createCaptureFile(): File = photoStore.createCaptureFile()
+
+    fun onPhotoCaptured(rawFile: File) {
+        val compressed = photoStore.compress(rawFile.toUri())
+        photoStore.deleteCapture(rawFile)
+        _uiState.update { state ->
+            state.localPhotoFile?.let { old -> runCatching { old.delete() } }
+            state.copy(
+                localPhotoFile = compressed,
+                isCapturingPhoto = false,
+                error = if (compressed == null) "ذخیره عکس گواهی پزشکی ناموفق بود" else null,
+            )
+        }
+    }
+
+    fun clearLocalPhoto() {
+        _uiState.value.localPhotoFile?.let { runCatching { it.delete() } }
+        _uiState.update { it.copy(localPhotoFile = null) }
+    }
+
+    fun submitLeave(
+        leaveType: String,
+        startDate: JalaliDate,
+        endDate: JalaliDate,
+        hours: Int,
+        reason: String,
+        onSubmitted: () -> Unit,
+    ) {
+        val empId = _uiState.value.employee?.id
+        if (empId.isNullOrBlank()) {
+            _uiState.update { it.copy(error = "پرونده پرسنلی شما در کارگزینی متصل نیست") }
+            return
+        }
+
+        val effectiveEnd = if (leaveType == "HOURLY") startDate else endDate
+        val daysCount = if (leaveType == "HOURLY") {
+            null
+        } else {
+            JalaliCalendar.inclusiveDaysBetween(startDate, effectiveEnd)
+        }
+
+        if (leaveType != "HOURLY" && (daysCount == null || daysCount <= 0)) {
+            _uiState.update { it.copy(error = "تاریخ پایان مرخصی نمی‌تواند قبل از تاریخ شروع باشد") }
+            return
+        }
+
+        _uiState.update { it.copy(isSubmitting = true, error = null) }
+        viewModelScope.launch {
+            var uploadedCertUrl: String? = null
+            val photoFile = _uiState.value.localPhotoFile
+            if (leaveType == "SICK" && photoFile != null && photoFile.exists()) {
+                when (val up = hrRepository.uploadLeaveCertPhoto(photoFile)) {
+                    is ApiResult.Success -> uploadedCertUrl = up.data.effectiveUrl
+                    is ApiResult.ServerError -> {
+                        _uiState.update { it.copy(isSubmitting = false, error = up.message) }
+                        return@launch
+                    }
+                    is ApiResult.NetworkError -> {
+                        _uiState.update { it.copy(isSubmitting = false, error = "آپلود عکس گواهی پزشکی به دلیل قطع شبکه ناموفق بود") }
+                        return@launch
+                    }
+                    ApiResult.Unauthorized -> {
+                        _uiState.update { it.copy(isSubmitting = false, error = "نشست منقضی شده است") }
+                        return@launch
+                    }
+                }
+            }
+
+            val req = CreateLeaveRequestDto(
+                employeeId = empId,
+                leaveType = leaveType,
+                startDate = startDate.toIsoUtc(),
+                endDate = effectiveEnd.toIsoUtc(),
+                hours = if (leaveType == "HOURLY") hours.coerceIn(1, 8).toDouble() else null,
+                days = daysCount,
+                reason = reason.trim().takeIf { it.isNotBlank() },
+                medicalCertUrl = uploadedCertUrl,
+            )
+
+            when (val res = hrRepository.createLeave(req)) {
+                is ApiResult.Success -> {
+                    clearLocalPhoto()
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            successMessage = "درخواست مرخصی ثبت شد و به کارتابل مدیریت ارسال گردید",
+                        )
+                    }
+                    onSubmitted()
+                    refresh()
+                }
+                is ApiResult.ServerError -> _uiState.update { it.copy(isSubmitting = false, error = res.message) }
+                is ApiResult.NetworkError -> _uiState.update { it.copy(isSubmitting = false, error = "اتصال به سرور برقرار نشد") }
+                ApiResult.Unauthorized -> _uiState.update { it.copy(isSubmitting = false, error = "نشست کاربری منقضی شده است") }
+            }
+        }
+    }
+
+    fun cancelPendingLeave(leaveId: String) {
+        _uiState.update { it.copy(busyDeleteId = leaveId) }
+        viewModelScope.launch {
+            when (val res = hrRepository.deleteLeave(leaveId)) {
+                is ApiResult.Success -> {
+                    _uiState.update {
+                        it.copy(busyDeleteId = null, successMessage = "درخواست مرخصی لغو شد")
+                    }
+                    refresh()
+                }
+                is ApiResult.ServerError -> _uiState.update { it.copy(busyDeleteId = null, error = res.message) }
+                is ApiResult.NetworkError -> _uiState.update { it.copy(busyDeleteId = null, error = "اتصال برقرار نشد") }
+                ApiResult.Unauthorized -> _uiState.update { it.copy(busyDeleteId = null, error = "نشست منقضی شده است") }
+            }
+        }
+    }
+
+    suspend fun loadEvidenceBytes(url: String, variant: String): ByteArray? =
+        workshopRepository.fetchPhotoBytes(url, variant)
+}

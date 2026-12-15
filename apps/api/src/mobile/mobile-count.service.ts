@@ -1,6 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ParsingEngineService } from '../engine/parsing-engine.service';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 
 const CONFIDENCE_AUTO_CONFIRM = 95;
 const CONFIDENCE_NEEDS_REVIEW = 80;
@@ -10,9 +14,19 @@ export class MobileCountService {
   constructor(
     private prisma: PrismaService,
     private parsingEngine: ParsingEngineService,
+    private warehouseAccess: WarehouseAccessService,
   ) {}
 
-  async start(locationBarcode: string, userId: string) {
+  async start(
+    locationBarcode: string,
+    userId: string,
+    user?: WarehouseAccessActor,
+  ) {
+    await this.warehouseAccess.assertLocationBarcodeAccess(
+      user,
+      locationBarcode,
+    );
+
     const location = await this.prisma.location.findUnique({
       where: { barcode: locationBarcode },
     });
@@ -24,6 +38,7 @@ export class MobileCountService {
     const session = await this.prisma.inventorySession.create({
       data: {
         userId: userId,
+        warehouseId: location.warehouseId ?? undefined,
         status: 'ACTIVE',
       },
     });
@@ -46,7 +61,28 @@ export class MobileCountService {
     };
   }
 
-  async addVoiceItem(countId: string, text: string, userId?: string) {
+  async addVoiceItem(
+    countId: string,
+    text: string,
+    userId?: string,
+    user?: WarehouseAccessActor,
+  ) {
+    const count = await this.prisma.inventoryCount.findUnique({
+      where: { id: countId },
+      select: {
+        id: true,
+        location: { select: { warehouseId: true } },
+        session: { select: { warehouseId: true } },
+      },
+    });
+    if (!count) {
+      throw new NotFoundException('جلسه شمارش یافت نشد.');
+    }
+    await this.warehouseAccess.assertWarehouseAccess(
+      user,
+      count.location?.warehouseId ?? count.session?.warehouseId,
+    );
+
     const engineResult = this.parsingEngine.parse(text);
     const parsed = engineResult.data;
     const confidence = engineResult.explanation.confidence;
@@ -108,11 +144,27 @@ export class MobileCountService {
     return 'NEEDS_CORRECTION';
   }
 
-  async listPendingReview(warehouseId?: string) {
+  async listPendingReview(warehouseId?: string, user?: WarehouseAccessActor) {
+    const allowed = await this.warehouseAccess.resolveAllowedWarehouseIds(user);
+    if (warehouseId) {
+      await this.warehouseAccess.assertWarehouseAccess(user, warehouseId);
+    }
+
+    const warehouseFilter = warehouseId
+      ? {
+          OR: [
+            { count: { location: { warehouseId } } },
+            { count: { session: { warehouseId } } },
+          ],
+        }
+      : allowed !== null
+        ? { count: { location: { warehouseId: { in: allowed } } } }
+        : {};
+
     return this.prisma.inventoryItem.findMany({
       where: {
         reviewStatus: { in: ['NEEDS_REVIEW', 'NEEDS_CORRECTION'] },
-        ...(warehouseId ? { count: { session: { warehouseId } } } : {}),
+        ...warehouseFilter,
       },
       include: {
         product: true,
@@ -123,14 +175,31 @@ export class MobileCountService {
     });
   }
 
-  async confirmItem(itemId: string, productId?: string) {
+  async confirmItem(
+    itemId: string,
+    productId?: string,
+    user?: WarehouseAccessActor,
+  ) {
     const item = await this.prisma.inventoryItem.findUnique({
       where: { id: itemId },
+      include: {
+        count: {
+          select: {
+            location: { select: { warehouseId: true } },
+            session: { select: { warehouseId: true } },
+          },
+        },
+      },
     });
 
     if (!item) {
       throw new NotFoundException('آیتم یافت نشد.');
     }
+
+    await this.warehouseAccess.assertWarehouseAccess(
+      user,
+      item.count?.location?.warehouseId ?? item.count?.session?.warehouseId,
+    );
 
     return this.prisma.inventoryItem.update({
       where: { id: itemId },

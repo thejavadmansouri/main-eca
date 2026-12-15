@@ -26,11 +26,12 @@ interface PendingPhotoDao {
         """
         SELECT * FROM pending_photo
         WHERE status = 'PENDING'
-          AND clientRequestId NOT IN (SELECT clientRequestId FROM outbox)
+          AND userId = :userId
+          AND clientRequestId NOT IN (SELECT clientRequestId FROM outbox WHERE userId = :userId)
         ORDER BY createdAt ASC
         """,
     )
-    suspend fun getReadyToUpload(): List<PendingPhotoEntity>
+    suspend fun getReadyToUpload(userId: String): List<PendingPhotoEntity>
 
     @Query("SELECT * FROM pending_photo WHERE clientRequestId = :operationId")
     suspend fun forOperation(operationId: String): List<PendingPhotoEntity>
@@ -76,10 +77,10 @@ interface PendingPhotoDao {
     @Query("DELETE FROM pending_photo WHERE clientRequestId = :operationId")
     suspend fun deleteForOperation(operationId: String)
 
-    /** Drives the «N عکس در انتظار ارسال» badge. */
-    @Query("SELECT COUNT(*) FROM pending_photo WHERE status IN ('PENDING','FAILED')")
-    fun pendingCount(): Flow<Int>
+    /** Drives the «N عکس در انتظار ارسال» badge for the signed-in user. */
+    @Query("SELECT COUNT(*) FROM pending_photo WHERE status IN ('PENDING','FAILED') AND userId = :userId")
+    fun pendingCount(userId: String): Flow<Int>
 
-    @Query("SELECT * FROM pending_photo WHERE status = 'FAILED' ORDER BY createdAt DESC")
-    fun failed(): Flow<List<PendingPhotoEntity>>
+    @Query("SELECT * FROM pending_photo WHERE status = 'FAILED' AND userId = :userId ORDER BY createdAt DESC")
+    fun failed(userId: String): Flow<List<PendingPhotoEntity>>
 }

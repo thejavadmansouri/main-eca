@@ -1,27 +1,32 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   PackagePlus,
   PackageMinus,
   SlidersHorizontal,
   Barcode,
-  Search,
   CheckCircle2,
-  AlertCircle,
   Building2,
+  Warehouse,
   Layers,
+  Tag,
 } from "lucide-react";
 
 import {
   getLocations,
+  getWarehouses,
+  getCategories,
   stockIn,
   stockOut,
   adjustStock,
   resolveForSale,
+  scanProduct,
 } from "@/lib/api";
-import type { InventoryOperationDto } from "@/lib/types";
+import { useAuthStore } from "@/lib/auth-store";
+import type { InventoryOperationDto, Product } from "@/lib/types";
 import { useToast } from "@/hooks/use-toast";
 import { toFa } from "@/lib/format";
 import { ProductSearchSelect } from "@/components/product-search-select";
@@ -32,10 +37,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
@@ -49,18 +55,47 @@ import { Badge } from "@/components/ui/badge";
 interface Props {
   prefilledProductId?: string;
   prefilledProductName?: string;
+  prefilledWarehouseId?: string;
   canManage?: boolean;
 }
 
 export function WmsQuickOperations({
   prefilledProductId,
   prefilledProductName,
+  prefilledWarehouseId,
   canManage = true,
 }: Props) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const hasRole = useAuthStore((s) => s.hasRole);
 
-  const [activeOp, setActiveOp] = React.useState<"in" | "out" | "adjust">("in");
+  const canIn = canManage && hasRole("ADMIN", "MANAGER", "STAFF");
+  const canOut = hasRole("ADMIN", "MANAGER", "SALES");
+  const canAdjust = hasRole("ADMIN", "MANAGER");
+  const canResolveSale = hasRole("ADMIN", "MANAGER", "SALES");
+
+  const allowedOps = React.useMemo(() => {
+    const ops: Array<"in" | "out" | "adjust"> = [];
+    if (canIn) ops.push("in");
+    if (canOut) ops.push("out");
+    if (canAdjust) ops.push("adjust");
+    return ops;
+  }, [canIn, canOut, canAdjust]);
+
+  const [activeOp, setActiveOp] = React.useState<"in" | "out" | "adjust">(
+    canIn ? "in" : canOut ? "out" : "adjust",
+  );
+
+  React.useEffect(() => {
+    if (allowedOps.length > 0 && !allowedOps.includes(activeOp)) {
+      setActiveOp(allowedOps[0]);
+    }
+  }, [allowedOps, activeOp]);
+
+  // انبار انتخاب‌شده از کارت‌های خطی
+  const [selectedWarehouseId, setSelectedWarehouseId] = React.useState<string>(
+    prefilledWarehouseId || "",
+  );
 
   // فرم‌های ورودی
   const [productId, setProductId] = React.useState<string>(
@@ -69,20 +104,73 @@ export function WmsQuickOperations({
   const [productName, setProductName] = React.useState<string>(
     prefilledProductName || "",
   );
+  const [categoryId, setCategoryId] = React.useState<string>("");
   const [locationId, setLocationId] = React.useState<string>("");
   const [quantity, setQuantity] = React.useState<string>("");
   const [unitPrice, setUnitPrice] = React.useState<string>("");
+  const [withoutPrice, setWithoutPrice] = React.useState<boolean>(false);
   const [note, setNote] = React.useState<string>("");
 
   // بارکدخوان سریع
   const [barcodeInput, setBarcodeInput] = React.useState<string>("");
   const [barcodeScanning, setBarcodeScanning] = React.useState(false);
 
-  // موقعیت‌ها
+  const warehousesQ = useQuery({
+    queryKey: ["warehouses"],
+    queryFn: () => getWarehouses(),
+  });
+
   const locationsQ = useQuery({
     queryKey: ["locations", "all"],
     queryFn: () => getLocations(),
   });
+
+  const categoriesQ = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => getCategories(),
+  });
+
+  const warehouses = warehousesQ.data ?? [];
+  const allLocations = locationsQ.data ?? [];
+  const categories = categoriesQ.data ?? [];
+
+  const defaultGeneralCategoryId = React.useMemo(() => {
+    const general = categories.find((c) => c.name === "عمومی" || c.code === "GENERAL");
+    return general?.id ?? categories[0]?.id ?? "";
+  }, [categories]);
+
+  // انتخاب پیش‌فرض اولین انبار اگر انباری انتخاب نشده باشد
+  React.useEffect(() => {
+    if (prefilledWarehouseId) {
+      setSelectedWarehouseId(prefilledWarehouseId);
+    } else if (!selectedWarehouseId && warehouses.length > 0) {
+      setSelectedWarehouseId(warehouses[0].id);
+    }
+  }, [prefilledWarehouseId, selectedWarehouseId, warehouses]);
+
+  // موقعیت‌های فیلترشده بر اساس انبار انتخاب‌شده
+  const warehouseLocations = React.useMemo(() => {
+    if (!selectedWarehouseId) return allLocations;
+    return allLocations.filter((l) => l.warehouseId === selectedWarehouseId);
+  }, [allLocations, selectedWarehouseId]);
+
+  // اگر موقعیت فعلی متعلق به انبار انتخاب‌شده نباشد، اولین موقعیت آن انبار را انتخاب کن
+  React.useEffect(() => {
+    if (warehouseLocations.length === 0) {
+      setLocationId("");
+      return;
+    }
+    if (!warehouseLocations.some((l) => l.id === locationId)) {
+      setLocationId(warehouseLocations[0].id);
+    }
+  }, [warehouseLocations, locationId]);
+
+  // پیش‌انتخاب دسته‌بندی پیش‌فرض «عمومی» هنگام ورود به انبار
+  React.useEffect(() => {
+    if (!categoryId && defaultGeneralCategoryId) {
+      setCategoryId(defaultGeneralCategoryId);
+    }
+  }, [categoryId, defaultGeneralCategoryId]);
 
   React.useEffect(() => {
     if (prefilledProductId) {
@@ -94,13 +182,31 @@ export function WmsQuickOperations({
   const resetFields = () => {
     setProductId("");
     setProductName("");
-    setLocationId("");
+    setCategoryId(defaultGeneralCategoryId);
     setQuantity("");
     setUnitPrice("");
+    setWithoutPrice(false);
     setNote("");
   };
 
-  // اسکن سریع بارکد با هندل یا اینتر
+  const handleSelectWarehouseCard = (whId: string) => {
+    setSelectedWarehouseId(whId);
+    const matching = allLocations.filter((l) => l.warehouseId === whId);
+    setLocationId(matching[0]?.id ?? "");
+  };
+
+  const applySelectedProduct = (p: Product | null) => {
+    setProductId(p?.id || "");
+    setProductName(p?.name || "");
+    setUnitPrice("");
+    if (p) {
+      setCategoryId(p.categoryId || defaultGeneralCategoryId);
+    } else {
+      setCategoryId(defaultGeneralCategoryId);
+    }
+  };
+
+  // اسکن سریع بارکد
   const handleBarcodeLookup = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const code = barcodeInput.trim();
@@ -108,26 +214,69 @@ export function WmsQuickOperations({
 
     setBarcodeScanning(true);
     try {
-      const resolved = await resolveForSale(code);
-      if (resolved?.product) {
-        setProductId(resolved.product.id);
-        setProductName(resolved.product.name);
-        setUnitPrice(activeOp === "out" && resolved.product.salePrice != null ? String(resolved.product.salePrice) : "");
-        if (resolved.stock && resolved.stock.length > 0) {
-          setLocationId(resolved.stock[0].locationId);
+      if (canResolveSale) {
+        const resolved = await resolveForSale(code);
+        if (resolved?.product) {
+          setProductId(resolved.product.id);
+          setProductName(resolved.product.name);
+          setCategoryId(
+            (resolved.product as { categoryId?: string | null }).categoryId ||
+              defaultGeneralCategoryId,
+          );
+          setUnitPrice(
+            activeOp === "out" && resolved.product.salePrice != null
+              ? String(resolved.product.salePrice)
+              : "",
+          );
+          if (resolved.stock && resolved.stock.length > 0) {
+            const firstLoc = allLocations.find(
+              (l) => l.id === resolved.stock[0].locationId,
+            );
+            if (firstLoc?.warehouseId) {
+              setSelectedWarehouseId(firstLoc.warehouseId);
+            }
+            setLocationId(resolved.stock[0].locationId);
+          }
+          toast({
+            title: "بارکد شناسایی شد",
+            description: `کالا: ${resolved.product.name} (موجودی فعلی: ${toFa(
+              resolved.onHand,
+            )})`,
+          });
+          setBarcodeInput("");
         }
-        toast({
-          title: "بارکد شناسایی شد",
-          description: `کالا: ${resolved.product.name} (موجودی فعلی: ${toFa(
-            resolved.onHand,
-          )})`,
-        });
-        setBarcodeInput("");
+      } else {
+        const scanned = (await scanProduct(code)) as {
+          product?: { id: string; name: string; categoryId?: string | null };
+          stocks?: Array<{ locationId: string; quantity: number }>;
+        } | null;
+        if (scanned?.product) {
+          setProductId(scanned.product.id);
+          setProductName(scanned.product.name);
+          setCategoryId(scanned.product.categoryId || defaultGeneralCategoryId);
+          setUnitPrice("");
+          const stocks = scanned.stocks ?? [];
+          const preferred = stocks.find((s) => s.quantity > 0) ?? stocks[0];
+          if (preferred?.locationId) {
+            const loc = allLocations.find((l) => l.id === preferred.locationId);
+            if (loc?.warehouseId) setSelectedWarehouseId(loc.warehouseId);
+            setLocationId(preferred.locationId);
+          }
+          const onHand = stocks.reduce((sum, s) => sum + (s.quantity ?? 0), 0);
+          toast({
+            title: "بارکد شناسایی شد",
+            description: `کالا: ${scanned.product.name} (موجودی فعلی: ${toFa(
+              onHand,
+            )})`,
+          });
+          setBarcodeInput("");
+        }
       }
     } catch (err: any) {
       toast({
         title: "کالا پیدا نشد",
-        description: "هیچ کالایی با این بارکد یا کد فنی در سیستم یافت نشد.",
+        description:
+          err?.message || "هیچ کالایی با این بارکد یا کد فنی در سیستم یافت نشد.",
         variant: "destructive",
       });
     } finally {
@@ -140,15 +289,16 @@ export function WmsQuickOperations({
     mutationFn: (dto: InventoryOperationDto) => stockIn(dto),
     onSuccess: () => {
       toast({
-        title: "ورود به انبار ثبت شد",
-        description: `تعداد ${toFa(quantity)} واحد به موجودی کالا اضافه شد.`,
+        title: "موجودی انبار ثبت شد",
+        description: `تعداد ${toFa(quantity)} واحد به موجودی انبار و کاردکس کالا اضافه شد.`,
       });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["kardex"] });
       resetFields();
     },
     onError: (err: any) => {
       toast({
-        title: "خطا در ثبت ورود",
+        title: "خطا در ثبت موجودی",
         description: err?.message || "خطا در ثبت عملیات ورود.",
         variant: "destructive",
       });
@@ -164,6 +314,7 @@ export function WmsQuickOperations({
         description: `تعداد ${toFa(quantity)} واحد از انبار کسر شد.`,
       });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["kardex"] });
       resetFields();
     },
     onError: (err: any) => {
@@ -189,6 +340,7 @@ export function WmsQuickOperations({
         description: `موجودی کالا به ${toFa(quantity)} اصلاح شد.`,
       });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["kardex"] });
       resetFields();
     },
     onError: (err: any) => {
@@ -207,25 +359,49 @@ export function WmsQuickOperations({
       return;
     }
     if (!locationId) {
-      toast({ title: "انتخاب موقعیت الزامی است", variant: "destructive" });
+      toast({
+        title: "انتخاب انبار و موقعیت قفسه الزامی است",
+        variant: "destructive",
+      });
       return;
     }
 
     const qtyNum = parseInt(quantity, 10);
-    if (isNaN(qtyNum) || qtyNum < 0) {
-      toast({ title: "تعداد نامعتبر است", variant: "destructive" });
+    if (isNaN(qtyNum) || qtyNum < 0 || (activeOp !== "adjust" && qtyNum <= 0)) {
+      toast({
+        title:
+          activeOp === "adjust"
+            ? "تعداد باید عدد صحیح نامنفی باشد"
+            : "تعداد باید بزرگ‌تر از صفر باشد",
+        variant: "destructive",
+      });
       return;
     }
 
-    if (activeOp === "in") {
-      inMut.mutate({
+    if (activeOp === "in" && canIn) {
+      if (categories.length > 0 && !categoryId) {
+        toast({
+          title: "انتخاب دسته‌بندی کالا الزامی است",
+          description: "لطفاً دسته‌بندی کالا را مشخص کنید.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const payload: Record<string, unknown> = {
         productId,
         locationId,
         quantity: qtyNum,
-        unitPrice: unitPrice.trim() ? Number(unitPrice) : undefined,
-        note: note || "ورود سریع به انبار",
-      });
-    } else if (activeOp === "out") {
+        withoutPrice,
+        categoryId: categoryId || undefined,
+        note: note || "ورودی انبار / ثبت موجودی انبار",
+      };
+      if (!withoutPrice && unitPrice.trim()) {
+        payload.unitPrice = Number(unitPrice);
+      }
+
+      inMut.mutate(payload as unknown as InventoryOperationDto);
+    } else if (activeOp === "out" && canOut) {
       const priceNum = unitPrice ? parseFloat(unitPrice) : undefined;
       outMut.mutate({
         productId,
@@ -234,20 +410,93 @@ export function WmsQuickOperations({
         unitPrice: priceNum,
         note: note || "خروج سریع از انبار",
       });
-    } else if (activeOp === "adjust") {
+    } else if (activeOp === "adjust" && canAdjust) {
       adjustMut.mutate({
         productId,
         locationId,
         targetQuantity: qtyNum,
         note: note || "تعدیل و انبارگردانی",
       });
+    } else {
+      toast({ title: "شما مجوز انجام این عملیات را ندارید", variant: "destructive" });
     }
   };
 
   const isPending = inMut.isPending || outMut.isPending || adjustMut.isPending;
+  const activeWarehouse = warehouses.find((w) => w.id === selectedWarehouseId);
 
   return (
     <div className="space-y-6">
+      {/* نوار انتخاب خطی و بصری انبارها */}
+      <Card className="border-border/60 shadow-sm">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold flex items-center gap-2">
+                <Building2 className="h-4 w-4 text-primary" />
+                انتخاب انبار برای ورودی انبار / ثبت موجودی انبار
+              </CardTitle>
+              <CardDescription className="mt-1">
+                روی کارت هر انبار کلیک کنید تا قفسه‌های آن باز شود و ورود مستقیم موجودی (با قیمت یا بدون قیمت) انجام دهید.
+              </CardDescription>
+            </div>
+            <Link href="/admin/warehouses/builder">
+              <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs">
+                <Layers className="h-3.5 w-3.5" />
+                قفسه‌بندی و جانمایی انبار
+              </Button>
+            </Link>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {warehouses.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
+              <span>هنوز انباری تعریف نشده است.</span>
+              <Link href="/admin/warehouses/builder">
+                <Button size="sm" variant="outline">تعریف انبار و قفسه‌بندی</Button>
+              </Link>
+            </div>
+          ) : (
+            <div className="flex items-stretch gap-3 overflow-x-auto pb-1">
+              {warehouses.map((wh) => {
+                const isSelected = wh.id === selectedWarehouseId;
+                const locCount = allLocations.filter((l) => l.warehouseId === wh.id).length;
+                return (
+                  <button
+                    key={wh.id}
+                    type="button"
+                    onClick={() => handleSelectWarehouseCard(wh.id)}
+                    className={`group flex min-w-[200px] shrink-0 flex-col justify-between rounded-xl border p-3.5 text-start transition-all cursor-pointer ${
+                      isSelected
+                        ? "border-primary bg-primary/10 ring-2 ring-primary/25 shadow-xs"
+                        : "border-border bg-card hover:border-primary/50 hover:bg-muted/30"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-bold text-foreground">
+                        <Warehouse className={`h-4 w-4 ${isSelected ? "text-primary" : "text-muted-foreground"}`} />
+                        {wh.name}
+                      </span>
+                      <Badge variant={isSelected ? "default" : "outline"} className="font-mono text-[10px]">
+                        {wh.code}
+                      </Badge>
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>{toFa(locCount || wh.locationCount || 0)} موقعیت / قفسه</span>
+                      {isSelected ? (
+                        <span className="font-bold text-primary">انتخاب‌شده</span>
+                      ) : (
+                        <span className="opacity-0 group-hover:opacity-100 transition-opacity text-primary">انتخاب</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* نوار اسکنر سریع بارکد */}
       <Card className="border-primary/30 bg-primary/5 shadow-sm">
         <CardContent className="pt-5">
@@ -265,7 +514,6 @@ export function WmsQuickOperations({
                 onChange={(e) => setBarcodeInput(e.target.value)}
                 placeholder="بارکد کالا، شماره فنی یا کد SKU را اسکن یا تایپ کنید..."
                 className="bg-card font-mono text-base"
-                autoFocus
               />
             </div>
             <Button
@@ -279,50 +527,78 @@ export function WmsQuickOperations({
         </CardContent>
       </Card>
 
-      {/* فرم سه منظوره عملیات انبار */}
+      {/* فرم عملیات مستقیم انبار */}
       <Card className="border-border/60 shadow-sm">
         <CardHeader className="pb-3">
-          <CardTitle className="text-base font-bold">
-            عملیات انبارداری سریع و ثبت مستقیم
-          </CardTitle>
-          <CardDescription>
-            برای بار رسیده بدون فاکتور، کالا و قفسه را انتخاب کنید. فاکتور خرید تأییدشده خودش ورود را ثبت می‌کند؛ ورود دوباره، موجودی را دو بار افزایش می‌دهد.
-          </CardDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base font-bold">
+                ورودی انبار / ثبت موجودی انبار و عملیات مستقیم
+              </CardTitle>
+              <CardDescription className="mt-1">
+                {activeWarehouse
+                  ? `ثبت مستقیم در انبار «${activeWarehouse.name}» — موجودی انبار و کاردکس کالا به‌صورت همزمان به‌روزرسانی می‌شوند.`
+                  : "کالا، قفسه و دسته‌بندی را انتخاب کنید تا موجودی انبار و کاردکس همزمان به‌روزرسانی شوند."}
+              </CardDescription>
+            </div>
+            {activeWarehouse ? (
+              <Badge variant="secondary" className="gap-1.5 text-xs">
+                <Warehouse className="h-3.5 w-3.5 text-primary" />
+                انبار فعال: {activeWarehouse.name}
+              </Badge>
+            ) : null}
+          </div>
         </CardHeader>
 
         <CardContent>
           <Tabs
             value={activeOp}
-            onValueChange={(v) => { setActiveOp(v as typeof activeOp); setUnitPrice(""); }}
+            onValueChange={(v) => {
+              const next = v as typeof activeOp;
+              if (allowedOps.includes(next)) {
+                setActiveOp(next);
+                setUnitPrice("");
+              }
+            }}
             dir="rtl"
             className="w-full"
           >
-            <TabsList className="grid w-full grid-cols-3 max-w-lg mb-6 h-11 p-1 bg-muted/80 rounded-xl border border-border/70 gap-1 shadow-2xs">
-              <TabsTrigger value="in" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
-                <PackagePlus className="h-4 w-4 text-emerald-600" />
-                ورود به انبار
-              </TabsTrigger>
-              <TabsTrigger value="out" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
-                <PackageMinus className="h-4 w-4 text-rose-600" />
-                خروج از انبار
-              </TabsTrigger>
-              <TabsTrigger value="adjust" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
-                <SlidersHorizontal className="h-4 w-4 text-amber-600" />
-                تعدیل و انبارگردانی
-              </TabsTrigger>
+            <TabsList
+              className={`grid w-full max-w-2xl mb-6 h-11 p-1 bg-muted/80 rounded-xl border border-border/70 gap-1 shadow-2xs ${
+                allowedOps.length === 3
+                  ? "grid-cols-3"
+                  : allowedOps.length === 2
+                    ? "grid-cols-2"
+                    : "grid-cols-1"
+              }`}
+            >
+              {canIn && (
+                <TabsTrigger value="in" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
+                  <PackagePlus className="h-4 w-4 text-emerald-600" />
+                  ورودی انبار / ثبت موجودی انبار
+                </TabsTrigger>
+              )}
+              {canOut && (
+                <TabsTrigger value="out" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
+                  <PackageMinus className="h-4 w-4 text-rose-600" />
+                  خروج از انبار
+                </TabsTrigger>
+              )}
+              {canAdjust && (
+                <TabsTrigger value="adjust" className="gap-2 rounded-lg data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs transition-all text-xs sm:text-sm font-medium">
+                  <SlidersHorizontal className="h-4 w-4 text-amber-600" />
+                  تعدیل و انبارگردانی
+                </TabsTrigger>
+              )}
             </TabsList>
 
             <form onSubmit={handleSubmit} className="space-y-4 max-w-2xl">
               {/* کالا */}
               <div className="space-y-2">
-                <Label>کالای مورد نظر</Label>
+                <Label>کالای مورد نظر <span className="text-destructive">*</span></Label>
                 <ProductSearchSelect
                   value={productId}
-                  onChange={(p) => {
-                    setProductId(p?.id || "");
-                    setProductName(p?.name || "");
-                    setUnitPrice("");
-                  }}
+                  onChange={applySelectedProduct}
                   placeholder="جستجو و انتخاب کالا..."
                 />
                 {productName && (
@@ -333,24 +609,62 @@ export function WmsQuickOperations({
                 )}
               </div>
 
-              {/* موقعیت / قفسه */}
+              {/* دسته‌بندی الزامی برای ورودی انبار */}
+              {activeOp === "in" && (
+                <div className="space-y-2">
+                  <Label htmlFor="op-category" className="flex items-center gap-1.5">
+                    <Tag className="h-3.5 w-3.5 text-primary" />
+                    دسته‌بندی کالا <span className="text-destructive">*</span>
+                  </Label>
+                  <Select value={categoryId} onValueChange={setCategoryId}>
+                    <SelectTrigger id="op-category">
+                      <SelectValue placeholder="انتخاب دسته‌بندی (پیش‌فرض: عمومی)..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {categories.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name} {c.code ? `(${c.code})` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-muted-foreground">
+                    ثبت دسته‌بندی هنگام ورود به انبار الزامی است؛ کالاهای بدون دسته‌بندی به صورت خودکار روی «عمومی» قرار می‌گیرند.
+                  </p>
+                </div>
+              )}
+
+              {/* موقعیت / قفسه داخل انبار انتخاب‌شده */}
               <div className="space-y-2">
-                <Label htmlFor="op-location">موقعیت / قفسه انبار</Label>
-                <Select value={locationId} onValueChange={setLocationId}>
-                  <SelectTrigger id="op-location">
-                    <SelectValue placeholder="انتخاب موقعیت یا قفسه انبار..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {locationsQ.data?.map((loc) => (
-                      <SelectItem key={loc.id} value={loc.id}>
-                        {loc.name} {loc.code ? `(${loc.code})` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Label htmlFor="op-location">
+                  موقعیت / قفسه در انبار {activeWarehouse ? `«${activeWarehouse.name}»` : ""} <span className="text-destructive">*</span>
+                </Label>
+                {warehouseLocations.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                    <span>این انبار هنوز قفسه یا موقعیت ثبت‌شده‌ای ندارد.</span>
+                    <Link href="/admin/warehouses/builder">
+                      <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]">
+                        ساخت قفسه در قفسه‌بندی و جانمایی
+                      </Button>
+                    </Link>
+                  </div>
+                ) : (
+                  <Select value={locationId} onValueChange={setLocationId}>
+                    <SelectTrigger id="op-location">
+                      <SelectValue placeholder="انتخاب موقعیت یا قفسه انبار..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {warehouseLocations.map((loc) => (
+                        <SelectItem key={loc.id} value={loc.id}>
+                          {loc.path || loc.name} {loc.code ? `(${loc.code})` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
               </div>
 
-              {/* تعداد */}
+              {/* تعداد و قیمت واحد */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="op-qty">
@@ -361,7 +675,7 @@ export function WmsQuickOperations({
                   <Input
                     id="op-qty"
                     type="number"
-                    min="0"
+                    min={activeOp === "adjust" ? "0" : "1"}
                     step="1"
                     required
                     value={quantity}
@@ -373,14 +687,37 @@ export function WmsQuickOperations({
 
                 {activeOp !== "adjust" && (
                   <div className="space-y-2">
-                    <Label htmlFor="op-price">{activeOp === "in" ? "بهای واحد ورود (اختیاری)" : "قیمت واحد خروج (اختیاری)"}</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="op-price">
+                        {activeOp === "in" ? "بهای واحد ورود (اختیاری)" : "قیمت واحد خروج (اختیاری)"}
+                      </Label>
+                      {activeOp === "in" && (
+                        <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+                          <Switch
+                            checked={withoutPrice}
+                            onCheckedChange={(checked) => {
+                              setWithoutPrice(checked);
+                              if (checked) setUnitPrice("");
+                            }}
+                          />
+                          ثبت بدون قیمت
+                        </label>
+                      )}
+                    </div>
                     <Input
                       id="op-price"
                       type="number"
                       min="0"
+                      disabled={activeOp === "in" && withoutPrice}
                       value={unitPrice}
                       onChange={(e) => setUnitPrice(e.target.value)}
-                      placeholder={activeOp === "in" ? "پیش‌فرض: آخرین بهای خرید ثبت‌شده" : "قیمت واحد"}
+                      placeholder={
+                        activeOp === "in"
+                          ? withoutPrice
+                            ? "بدون ثبت قیمت در کاردکس"
+                            : "اختیاری (ریال)"
+                          : "قیمت واحد"
+                      }
                       className="font-mono"
                     />
                   </div>
@@ -397,10 +734,10 @@ export function WmsQuickOperations({
                   onChange={(e) => setNote(e.target.value)}
                   placeholder={
                     activeOp === "in"
-                      ? "شماره بارنامه، فاکتور خرید یا تحویل از تولید"
+                      ? "شماره بارنامه، برگ تحویل، موجودی اول دوره یا تحویل از تولید"
                       : activeOp === "out"
-                      ? "حواله خروج مصرفی، دستور کار، فروش متفرقه"
-                      : "علت مغایرت انبارگردانی"
+                        ? "حواله خروج مصرفی، دستور کار، فروش متفرقه"
+                        : "علت مغایرت انبارگردانی"
                   }
                 />
               </div>
@@ -409,16 +746,22 @@ export function WmsQuickOperations({
               <div className="pt-2 flex items-center gap-3">
                 <Button
                   type="submit"
-                  disabled={isPending || !productId || !locationId || !quantity}
+                  disabled={
+                    isPending ||
+                    !productId ||
+                    !locationId ||
+                    !quantity ||
+                    (activeOp === "in" && categories.length > 0 && !categoryId)
+                  }
                   className="px-6"
                 >
                   {isPending
                     ? "در حال ثبت..."
                     : activeOp === "in"
-                    ? "ثبت ورود به انبار"
-                    : activeOp === "out"
-                    ? "ثبت خروج از انبار"
-                    : "اعمال تعدیل موجودی"}
+                      ? "ثبت ورود و به‌روزرسانی کاردکس"
+                      : activeOp === "out"
+                        ? "ثبت خروج از انبار"
+                        : "اعمال تعدیل موجودی"}
                 </Button>
                 <Button
                   type="button"

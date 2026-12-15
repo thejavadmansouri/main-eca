@@ -14,6 +14,7 @@ import type { DesignBuild, GeomPrimitive, ParamValue } from "./types";
 export const CABINET_DOOR_TEMPLATE_CODES = [
   "KD-DOOR-FLAT",
   "KD-DOOR-SHAKER",
+  "KD-CAB-DOOR-SHAKER-CNC",
   "KD-DOOR-GROOVE-V",
   "KD-DOOR-GROOVE-H",
   "KD-DOOR-DOUBLE-FRAME",
@@ -229,6 +230,10 @@ export function doorRowSummary(row: Pick<DoorRowView, "count" | "build">): strin
   const h = Math.round(b.geometry.heightMm);
   const t = Math.round(Number(b.params.thickness ?? 18));
   const bits = [`${w}×${h}×${t} mm`, `${row.count} عدد`];
+  const doorModelCode = typeof b.params.doorModelCode === "string" ? b.params.doorModelCode.trim() : "";
+  if (doorModelCode) bits.push(`طرح ${doorModelCode}`);
+  const ralCode = typeof b.params.ralCode === "string" ? b.params.ralCode.trim() : "";
+  if (ralCode) bits.push(`رنگ ${ralCode}`);
   if (b.parts.some((p) => p.category === "GLASS")) bits.push("شیشه‌خور");
   const gm = grooveMetrics(b);
   if (gm && gm.count > 0) bits.push(`${gm.count} شیار`);

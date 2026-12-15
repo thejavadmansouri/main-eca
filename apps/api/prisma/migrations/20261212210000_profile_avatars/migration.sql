@@ -1,0 +1,14 @@
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "avatarAssetId" TEXT;
+ALTER TABLE "Employee" ADD COLUMN IF NOT EXISTS "avatarAssetId" TEXT;
+
+DO $$ BEGIN
+  ALTER TABLE "User" ADD CONSTRAINT "User_avatarAssetId_fkey"
+    FOREIGN KEY ("avatarAssetId") REFERENCES "Asset"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+  ALTER TABLE "Employee" ADD CONSTRAINT "Employee_avatarAssetId_fkey"
+    FOREIGN KEY ("avatarAssetId") REFERENCES "Asset"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;

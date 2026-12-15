@@ -12,10 +12,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 
 import { getShopSettings, updateShopSettings } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
-import type { ShopSettings } from "@/lib/types";
+import type { CurrencyUnit, ShopSettings } from "@/lib/types";
+import { unitLabel } from "@/lib/currency";
 import { bpToPercent, percentToBp } from "@/lib/cheque-charge";
 import { faToEn } from "@/lib/format";
 
@@ -28,7 +30,7 @@ const EMPTY: ShopSettings = {
   footer: "",
   chequeRateBp: 0,
   chequeRateMode: "MONTHLY",
-  storedUnit: "TOMAN",
+  storedUnit: "RIAL",
   panelUnit: "TOMAN",
   siteUnit: "TOMAN",
   watermarkEnabled: true,
@@ -44,9 +46,13 @@ const WATERMARK_POSITIONS = [
   ["center", "وسط"],
 ] as const;
 
+function formatUnitBadge(unit: CurrencyUnit): string {
+  return `${unitLabel(unit)} (${unit})`;
+}
+
 /**
  * پیکربندی کارگاه و فروشگاه — منطبق بر استاندارد Shopify Polaris
- * ۳ کارت مجزا، نوار ذخیره ContextualSaveBar، و تثبیت کامل واحد پول بر تومان
+ * ۳ کارت مجزا، نوار ذخیره ContextualSaveBar، و حفظ کامل حقیقت واحد پول سرور
  */
 export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
@@ -68,9 +74,6 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
         footer: value.footer,
         chequeRateBp: value.chequeRateBp,
         chequeRateMode: value.chequeRateMode,
-        storedUnit: "TOMAN",
-        panelUnit: "TOMAN",
-        siteUnit: "TOMAN",
         watermarkEnabled: value.watermarkEnabled ?? true,
         watermarkText: value.watermarkText ?? "",
         watermarkOpacity: value.watermarkOpacity ?? 25,
@@ -184,22 +187,30 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
               <CardTitle className="text-base font-bold">تنظیمات مالی و واحد پول</CardTitle>
             </div>
             <CardDescription className="text-xs">
-              واحد پول سیستم یکپارچه بر تومان تثبیت شده است. نرخ پیش‌فرض محاسبه چک را تعیین کنید.
+              واحد ذخیره و نمایش پول از پیکربندی سرور خوانده می‌شود. نرخ پیش‌فرض محاسبه چک را تعیین کنید.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5 pt-5">
-            <div className="flex items-center justify-between rounded-lg border bg-emerald-50/50 p-4 dark:bg-emerald-950/20">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-emerald-50/50 p-4 dark:bg-emerald-950/20">
               <div className="space-y-0.5">
                 <span className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
                   واحد پول سازمانی کاردو ERP
                 </span>
                 <p className="text-xs text-muted-foreground">
-                  تمامی اسناد، فاکتورها، نرخ‌نامه‌ها و حقوق به واحد «تومان» محاسبه و نمایش داده می‌شوند.
+                  مبالغ در پایگاه داده به واحد «{unitLabel(value.storedUnit)}» ذخیره و در پنل به «{unitLabel(value.panelUnit)}» نمایش داده می‌شوند.
                 </p>
               </div>
-              <Badge variant="outline" className="border-emerald-500/40 bg-emerald-100 font-bold text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
-                تومان (TOMAN) ✓
-              </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="outline" className="border-emerald-500/40 bg-emerald-100 font-bold text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                  نمایش پنل: {formatUnitBadge(value.panelUnit)}
+                </Badge>
+                <Badge variant="outline" className="border-border bg-background font-medium text-muted-foreground">
+                  ذخیره دیتابیس: {formatUnitBadge(value.storedUnit)}
+                </Badge>
+                <Badge variant="outline" className="border-border bg-background font-medium text-muted-foreground">
+                  سایت: {formatUnitBadge(value.siteUnit)}
+                </Badge>
+              </div>
             </div>
 
             <div className="rounded-lg border bg-muted/20 p-4">
@@ -260,15 +271,16 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 pt-5">
-            <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium">
-              <input
-                type="checkbox"
-                className="size-4 rounded accent-primary"
+            <div className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/20 px-3.5 py-2.5">
+              <span className="text-sm font-medium">
+                درج خودکار واترمارک روی تصاویر خروجی فعال باشد
+              </span>
+              <Switch
+                aria-label="درج خودکار واترمارک"
                 checked={value.watermarkEnabled ?? true}
-                onChange={(e) => set("watermarkEnabled", e.target.checked)}
+                onCheckedChange={(checked) => set("watermarkEnabled", checked)}
               />
-              درج خودکار واترمارک روی تصاویر خروجی فعال باشد
-            </label>
+            </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="متن واترمارک">
@@ -319,17 +331,16 @@ export function ShopSettingsPanel({ embedded }: { embedded?: boolean } = {}) {
             </Field>
 
             <div className="pt-2">
-              <label className="flex cursor-pointer items-center gap-2.5 text-sm">
-                <input
-                  type="checkbox"
-                  className="size-4 rounded accent-primary"
-                  checked={value.autoPublishOnline ?? false}
-                  onChange={(e) => set("autoPublishOnline", e.target.checked)}
-                />
-                <span className="text-muted-foreground">
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-2.5">
+                <span className="text-sm text-muted-foreground">
                   انتشار خودکار در کاتالوگ آنلاین پس از تکمیل عکس، لیبل و موجودی انبار
                 </span>
-              </label>
+                <Switch
+                  aria-label="انتشار خودکار در کاتالوگ آنلاین"
+                  checked={value.autoPublishOnline ?? false}
+                  onCheckedChange={(checked) => set("autoPublishOnline", checked)}
+                />
+              </div>
             </div>
           </CardContent>
         </Card>

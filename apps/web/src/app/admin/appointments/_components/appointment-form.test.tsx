@@ -123,13 +123,11 @@ describe("فرم قرار — پیش‌پرکردن از CRM", () => {
     expect(screen.getByDisplayValue("آقای رضایی")).toBeTruthy();
     expect(screen.getByDisplayValue("09121234567")).toBeTruthy();
     expect(
-      (screen.getByRole("checkbox", { name: "ارسال تأییدیه" }) as HTMLInputElement)
-        .checked,
-    ).toBe(true);
+      screen.getByRole("checkbox", { name: "ارسال تأییدیه" }).getAttribute("aria-checked"),
+    ).toBe("true");
     expect(
-      (screen.getByRole("checkbox", { name: "پیامک" }) as HTMLInputElement)
-        .checked,
-    ).toBe(true);
+      screen.getByRole("checkbox", { name: "پیامک" }).getAttribute("aria-checked"),
+    ).toBe("true");
   });
 
   it("هنگام ثبت، فرصت و گیرندهٔ پیامک را به payload می‌فرستد — بدون ارسال بیرونی", async () => {
@@ -152,6 +150,117 @@ describe("فرم قرار — پیش‌پرکردن از CRM", () => {
       guests: [{ name: "آقای رضایی", phone: "09121234567" }],
       inviteChannels: ["SMS"],
       sendConfirmation: true,
+    });
+  });
+
+  it("کادر دیالوگ عرض sm:max-w را بازنویسی می‌کند، بدنه اسکرول دارد و تاریخ در label نیست", async () => {
+    const { open } = renderDialog(async () => {});
+    open();
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.className).toContain("sm:max-w-[min(96vw,64rem)]");
+    expect(dialog.innerHTML).toContain("overflow-y-auto");
+
+    const dayInput = screen.getByLabelText("روز");
+    expect(dayInput.closest("label")).toBeNull();
+  });
+
+  it("در حالت ویرایش source و idempotencyKey نمی‌فرستد و version را ارسال می‌کند", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const existingAppt: any = {
+      id: "appt-edit-1",
+      typeId: "t1",
+      title: "قرار قبلی",
+      status: "SCHEDULED",
+      startTime: new Date(2030, 0, 1, 10, 0).toISOString(),
+      endTime: new Date(2030, 0, 1, 11, 0).toISOString(),
+      timezone: "Asia/Tehran",
+      source: "INTERNAL",
+      version: 3,
+      guests: [],
+      participants: [],
+      resourceAssignments: [],
+    };
+    render(
+      <QueryClientProvider client={client}>
+        <AppointmentFormDialog
+          open={true}
+          onOpenChange={() => {}}
+          appointment={existingAppt}
+          types={types}
+          resources={[]}
+          existing={[]}
+          settings={settings}
+          onSave={onSave}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "ذخیرهٔ تغییرات" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const [payload, id] = onSave.mock.calls[0];
+    expect(id).toBe("appt-edit-1");
+    expect(payload).toMatchObject({ title: "قرار قبلی", version: 3 });
+    expect(payload).not.toHaveProperty("source");
+    expect(payload).not.toHaveProperty("idempotencyKey");
+  });
+
+  it("امکان لغو اتصال فرصت CRM و فعال‌سازی همگام‌سازی پیگیری را دارد", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const existingWithLead: any = {
+      id: "appt-lead-1",
+      typeId: "t1",
+      title: "قرار متصل به CRM",
+      crmLeadId: "lead-1",
+      crmLead: {
+        id: "lead-1",
+        title: "کابینت نیاوران",
+        nextFollowUp: "2030-06-05T08:00:00.000Z",
+      },
+      status: "SCHEDULED",
+      startTime: new Date(2030, 0, 1, 10, 0).toISOString(),
+      endTime: new Date(2030, 0, 1, 11, 0).toISOString(),
+      timezone: "Asia/Tehran",
+      source: "INTERNAL",
+      version: 1,
+      guests: [],
+      participants: [],
+      resourceAssignments: [],
+    };
+
+    render(
+      <QueryClientProvider client={client}>
+        <AppointmentFormDialog
+          open={true}
+          onOpenChange={() => {}}
+          appointment={existingWithLead}
+          types={types}
+          resources={[]}
+          existing={[]}
+          settings={settings}
+          onSave={onSave}
+        />
+      </QueryClientProvider>,
+    );
+
+    const syncBox = screen.getByRole("checkbox", {
+      name: /به‌روزرسانی تاریخ پیگیری CRM/,
+    });
+    expect(syncBox.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(syncBox);
+    expect(syncBox.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "ذخیرهٔ تغییرات" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      crmLeadId: "lead-1",
+      syncCrmFollowUp: true,
     });
   });
 });

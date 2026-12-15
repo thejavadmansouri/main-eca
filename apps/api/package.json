@@ -6,6 +6,9 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
+    "prebuild": "node ../../packages/wood-engine/build.mjs",
+    "pretest": "node ../../packages/wood-engine/build.mjs",
+    "prestart:dev": "node ../../packages/wood-engine/build.mjs",
     "build": "nest build && node scripts/write-build-info.cjs",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
@@ -36,6 +39,7 @@
     "@nestjs/throttler": "^6.5.0",
     "@nestjs/websockets": "^11.1.28",
     "@prisma/client": "^6.19.3",
+    "@warehouse-os/wood-engine": "file:../../packages/wood-engine",
     "argon2": "^0.45.1",
     "bcrypt": "^6.0.0",
     "date-fns-jalali": "4.1.0-0",

@@ -16,6 +16,16 @@ export function jalaliYearOf(date: Date = new Date()): number {
   return Number(year);
 }
 
+/** ماه شمسیِ لحظه (۱ تا ۱۲) — هم‌تراز با jalaliYearOf در منطقهٔ زمانی تهران. */
+export function jalaliMonthOf(date: Date = new Date()): number {
+  const parts = new Intl.DateTimeFormat('en-US-u-ca-persian', {
+    month: 'numeric',
+    timeZone: 'Asia/Tehran',
+  }).formatToParts(date);
+  const month = parts.find((p) => p.type === 'month')?.value;
+  return Number(month);
+}
+
 export function ticketPrefix(year: number): string {
   return `TCK-${year}-`;
 }

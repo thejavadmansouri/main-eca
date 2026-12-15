@@ -25,11 +25,13 @@ import { WorkerPicker } from "@/app/admin/pos/_components/worker-picker";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { uuid } from "@/lib/uuid";
-import type { Product, PurchaseImportRow } from "@/lib/types";
+import type { Product, PurchaseImportRow, PurchasePriceWarning } from "@/lib/types";
+import { PriceWarningDialog } from "../_components/price-warning-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { JalaliDateInput } from "@/components/jalali-date-input";
+import { PageHeader } from "@/components/page-header";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -52,6 +54,61 @@ import { QuickAddProductDialog } from "@/app/admin/purchases/_components/quick-a
 
 const ALLOWED = ["ADMIN", "MANAGER"] as const;
 
+function isValidImportNumbers(row: Pick<PurchaseImportRow, "quantity" | "unitPrice">): boolean {
+  return (
+    Number.isInteger(row.quantity) &&
+    row.quantity > 0 &&
+    Number.isInteger(row.unitPrice) &&
+    row.unitPrice >= 0
+  );
+}
+
+function normalizeImportRow(row: PurchaseImportRow): PurchaseImportRow {
+  const valid = Boolean(row.product) && isValidImportNumbers(row);
+  return {
+    ...row,
+    status: valid ? "READY" : "REVIEW",
+  };
+}
+
+function aggregatePurchaseLines(
+  rows: PurchaseImportRow[],
+): Array<{ productId: string; quantity: number; unitPrice: number }> {
+  const grouped = new Map<
+    string,
+    { productId: string; quantity: number; totalCost: number; unitPrice: number; samePrice: boolean }
+  >();
+  for (const r of rows) {
+    if (!r.product) continue;
+    const existing = grouped.get(r.product.id);
+    if (!existing) {
+      grouped.set(r.product.id, {
+        productId: r.product.id,
+        quantity: r.quantity,
+        totalCost: r.quantity * r.unitPrice,
+        unitPrice: r.unitPrice,
+        samePrice: true,
+      });
+    } else {
+      const nextQty = existing.quantity + r.quantity;
+      const nextCost = existing.totalCost + r.quantity * r.unitPrice;
+      const samePrice = existing.samePrice && existing.unitPrice === r.unitPrice;
+      grouped.set(r.product.id, {
+        productId: r.product.id,
+        quantity: nextQty,
+        totalCost: nextCost,
+        unitPrice: samePrice ? existing.unitPrice : Math.round(nextCost / nextQty),
+        samePrice,
+      });
+    }
+  }
+  return Array.from(grouped.values()).map(({ productId, quantity, unitPrice }) => ({
+    productId,
+    quantity,
+    unitPrice,
+  }));
+}
+
 export default function PurchaseImportPage() {
   const router = useRouter();
   const qc = useQueryClient();
@@ -69,6 +126,8 @@ export default function PurchaseImportPage() {
   const [creatingRow, setCreatingRow] =
     React.useState<PurchaseImportRow | null>(null);
   const [activeRow, setActiveRow] = React.useState<number | null>(null);
+  const [priceWarnings, setPriceWarnings] = React.useState<PurchasePriceWarning[] | null>(null);
+  const idem = React.useRef<string | null>(null);
   const rowRefs = React.useRef<Record<number, HTMLTableRowElement | null>>({});
 
   const warehousesQ = useQuery({
@@ -85,8 +144,9 @@ export default function PurchaseImportPage() {
   const preview = useMutation({
     mutationFn: (selected: File) => previewPurchaseImport(selected),
     onSuccess: (result) => {
-      setRows(result);
-      toast.success(`${toFa(result.length)} ردیف بررسی شد`);
+      const normalized = result.map(normalizeImportRow);
+      setRows(normalized);
+      toast.success(`${toFa(normalized.length)} ردیف بررسی شد`);
     },
     onError: (error) =>
       toast.error(
@@ -96,9 +156,12 @@ export default function PurchaseImportPage() {
       ),
   });
   const confirm = useMutation({
-    mutationFn: () =>
-      confirmPurchaseImport({
-        idempotencyKey: uuid(),
+    mutationFn: (confirmPriceWarnings?: boolean) => {
+      if (!idem.current) idem.current = uuid();
+      const aggregatedLines = aggregatePurchaseLines(ready);
+      return confirmPurchaseImport({
+        idempotencyKey: idem.current,
+        confirmPriceWarnings,
         warehouseId: warehouseId || warehousesQ.data?.[0]?.id || "",
         supplierId,
         supplierRef: supplierRef.trim() || undefined,
@@ -106,15 +169,12 @@ export default function PurchaseImportPage() {
         sendPutaway: putaway ? true : undefined,
         assignedToIds:
           putaway?.mode === "workers" ? putaway.ids : undefined,
-        lines: rows
-          .filter((r) => r.status === "READY" && r.product)
-          .map((r) => ({
-            productId: r.product!.id,
-            quantity: r.quantity,
-            unitPrice: r.unitPrice,
-          })),
-      }),
+        lines: aggregatedLines,
+      });
+    },
     onSuccess: async (purchase) => {
+      setPriceWarnings(null);
+      idem.current = null;
       await qc.invalidateQueries({ queryKey: ["purchases"] });
       if (putaway) void qc.invalidateQueries({ queryKey: ["work-tasks"] });
       toast.success(
@@ -124,13 +184,23 @@ export default function PurchaseImportPage() {
       );
       router.push(`/admin/purchases/${purchase.id}`);
     },
-    onError: (error) =>
+    onError: (error) => {
+      if (error instanceof ApiException && error.code === "PRICE_WARNINGS") {
+        const list = (error.raw as { warnings?: PurchasePriceWarning[] }).warnings;
+        if (list?.length) {
+          setPriceWarnings(list);
+          return;
+        }
+      }
+      idem.current = null;
       toast.error(
         error instanceof ApiException ? error.message : "ثبت فاکتور ناموفق بود",
-      ),
+      );
+    },
   });
 
   const tryConfirm = () => {
+    if (confirm.isPending) return;
     if (!supplierId) {
       toast.error("تأمین‌کننده الزامی است");
       return;
@@ -139,14 +209,63 @@ export default function PurchaseImportPage() {
       toast.error("هیچ ردیف آماده‌ای برای ثبت نیست");
       return;
     }
-    confirm.mutate();
+    confirm.mutate(undefined);
   };
 
   const ready = rows.filter(
-    (r) =>
-      r.status === "READY" && r.product && r.quantity > 0 && r.unitPrice >= 0,
+    (r) => r.status === "READY" && r.product && isValidImportNumbers(r),
   );
   const review = rows.length - ready.length;
+
+  const duplicateProductIds = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      if (r.product?.id) {
+        counts.set(r.product.id, (counts.get(r.product.id) ?? 0) + 1);
+      }
+    }
+    const dups = new Set<string>();
+    for (const [pid, cnt] of counts.entries()) {
+      if (cnt > 1) dups.add(pid);
+    }
+    return dups;
+  }, [rows]);
+
+  const mergeDuplicateRows = () => {
+    setRows((current) => {
+      const merged: PurchaseImportRow[] = [];
+      const byProductId = new Map<string, number>();
+      for (const row of current) {
+        const pid = row.product?.id;
+        if (!pid) {
+          merged.push(row);
+          continue;
+        }
+        const existingIdx = byProductId.get(pid);
+        if (existingIdx === undefined) {
+          byProductId.set(pid, merged.length);
+          merged.push(row);
+        } else {
+          const prev = merged[existingIdx];
+          const nextQty = prev.quantity + row.quantity;
+          const totalCost = prev.quantity * prev.unitPrice + row.quantity * row.unitPrice;
+          const nextUnitPrice =
+            prev.unitPrice === row.unitPrice
+              ? prev.unitPrice
+              : nextQty > 0
+                ? Math.round(totalCost / nextQty)
+                : prev.unitPrice;
+          merged[existingIdx] = normalizeImportRow({
+            ...prev,
+            quantity: nextQty,
+            unitPrice: nextUnitPrice,
+          });
+        }
+      }
+      return merged;
+    });
+    toast.success("ردیف‌های تکراری کالا با هم تجمیع شدند");
+  };
   const focusRow = (index: number) => {
     const row = rows[index];
     if (!row) return;
@@ -195,16 +314,12 @@ export default function PurchaseImportPage() {
     setRows((current) =>
       current.map((row) =>
         row.row === rowNumber
-          ? {
+          ? normalizeImportRow({
               ...row,
               product: product
                 ? { id: product.id, name: product.name, sku: product.sku }
                 : null,
-              status:
-                product && row.quantity > 0 && row.unitPrice >= 0
-                  ? "READY"
-                  : "REVIEW",
-            }
+            })
           : row,
       ),
     );
@@ -212,35 +327,27 @@ export default function PurchaseImportPage() {
 
   return (
     <div className="flex min-h-full flex-col gap-4 pb-20">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-        <div className="flex items-center gap-3">
+      <PageHeader
+        title="ورود فاکتور خرید از اکسل"
+        description="ابتدا پیش‌نمایش بگیرید؛ فقط ردیف‌های تطبیق‌داده‌شده ثبت می‌شوند."
+        backHref="/admin/purchases"
+        backLabel="بازگشت به فاکتورهای خرید"
+        actions={
           <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => router.push("/admin/purchases")}
-            aria-label="بازگشت"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5 text-xs"
+            onClick={() =>
+              downloadPurchaseImportTemplate().catch(() =>
+                toast.error("دانلود قالب ناموفق بود"),
+              )
+            }
           >
-            <ArrowRight className="size-5" />
+            <Download className="size-3.5" />
+            دانلود قالب نمونه
           </Button>
-          <div>
-            <h1 className="text-xl font-bold">ورود فاکتور خرید از Excel</h1>
-            <p className="text-xs text-muted-foreground">
-              ابتدا پیش‌نمایش بگیرید؛ فقط ردیف‌های تطبیق‌داده‌شده ثبت می‌شوند.
-            </p>
-          </div>
-        </div>
-        <Button
-          variant="outline"
-          onClick={() =>
-            downloadPurchaseImportTemplate().catch(() =>
-              toast.error("دانلود قالب ناموفق بود"),
-            )
-          }
-        >
-          <Download className="me-2 size-4" />
-          دانلود قالب نمونه
-        </Button>
-      </header>
+        }
+      />
 
       <Card className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="فایل Excel">
@@ -346,6 +453,22 @@ export default function PurchaseImportPage() {
               آماده: {toFa(ready.length)} · نیازمند بررسی: {toFa(review)}
             </div>
           </div>
+          {duplicateProductIds.size > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+              <span>
+                هشدار: برای {toFa(duplicateProductIds.size)} کالا بیش از یک ردیف در فایل وجود دارد. هنگام ثبت، ردیف‌های هم‌کالا تجمیع می‌شوند.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={mergeDuplicateRows}
+                className="h-7 text-xs border-amber-500/40"
+              >
+                تجمیع ردیف‌های تکراری
+              </Button>
+            </div>
+          ) : null}
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
@@ -422,9 +545,13 @@ export default function PurchaseImportPage() {
                       <div
                         className={`mt-1 text-xs ${row.status === "READY" ? "text-emerald-600" : "text-destructive"}`}
                       >
-                        {row.product
-                          ? `${row.product.name} (${row.product.sku})`
-                          : "کالا پیدا نشد"}
+                        {!row.product
+                          ? "کالا پیدا نشد"
+                          : !isValidImportNumbers(row)
+                            ? "تعداد و قیمت باید عدد صحیح باشند (تعداد > ۰، قیمت ≥ ۰)"
+                            : duplicateProductIds.has(row.product.id)
+                              ? `${row.product.name} (${row.product.sku}) — ردیف تکراری (تجمیع می‌شود)`
+                              : `${row.product.name} (${row.product.sku})`}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -473,6 +600,15 @@ export default function PurchaseImportPage() {
           setPutawayPickerOpen(false);
         }}
         onClose={() => setPutawayPickerOpen(false)}
+      />
+      <PriceWarningDialog
+        warnings={priceWarnings}
+        pending={confirm.isPending}
+        onCancel={() => {
+          setPriceWarnings(null);
+          idem.current = null;
+        }}
+        onConfirm={() => confirm.mutate(true)}
       />
     </div>
   );

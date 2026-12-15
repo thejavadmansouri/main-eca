@@ -4,7 +4,9 @@ import type { PosLine } from "../_components/line-items";
 import { NO_DISCOUNT } from "./discount";
 import {
   adjustDraft,
+  adjustingStateOf,
   adjustNetQty,
+  effectiveLineTotal,
   invoiceToAdjustLines,
   offQtyToReturnQty,
 } from "./invoice-adjust";
@@ -277,5 +279,78 @@ describe("adjustDraft", () => {
     ]);
     expect(d.additions).toEqual([]);
     expect(d.net).toBe(0);
+  });
+
+  it("مرجوعی جزئی روی ردیف دارای تخفیف فاکتور، دقیقاً مطابق گردشدن بک‌اند محاسبه می‌شود (#23)", () => {
+    // ۳ عدد به قیمت ۱۰٬۰۰۰ = ۳۰٬۰۰۰؛ تخفیف سرِ فاکتور ۵٬۰۰۰ (روی کل ۳۰٬۰۰۰) ⇒ جمع مؤثر ۲۵٬۰۰۰.
+    // مرجوعی ۱ عدد: Math.round((25_000 * 1) / 3) = 8_333 (و ۲ عدد: Math.round((25_000 * 2) / 3) = 16_667).
+    const eff = effectiveLineTotal(10_000, 0, 3, 30_000, 5_000);
+    expect(eff).toBe(25_000);
+
+    const state = adjustingStateOf(
+      {
+        invoice: {
+          id: "inv-disc",
+          number: 99,
+          status: "CONFIRMED",
+          total: 25_000,
+          paidAmount: 25_000,
+          dueAmount: 0,
+          customer: null,
+        },
+        adjustable: true,
+        isOpenAccount: false,
+        customerBalance: 0,
+        invoiceDue: 0,
+        lines: [
+          {
+            saleLogId: "line-1",
+            product: { id: "p1", name: "لولا", unit: "عدد" },
+            location: { id: "l1", name: "انبار", code: "A1", path: "A1" },
+            sold: 3,
+            alreadyReturned: 0,
+            correctedBy: 0,
+            returnable: 3,
+            oldQuantity: 3,
+            oldUnitPrice: 10_000,
+            effectiveUnitPrice: 8_333,
+          },
+        ],
+      },
+      {
+        id: "inv-disc",
+        number: 99,
+        subtotal: 30_000,
+        discount: 5_000,
+        total: 25_000,
+        paidAmount: 25_000,
+        dueAmount: 0,
+        status: "CONFIRMED",
+        note: null,
+        cancelReason: null,
+        createdAt: "2026-12-08T00:00:00Z",
+        customer: null,
+        user: { id: "u1", fullName: "فروشنده" },
+        payments: [],
+        lines: [
+          {
+            id: "line-1",
+            quantity: 3,
+            unitPrice: 10_000,
+            lineDiscount: 0,
+            lineNote: null,
+            product: { id: "p1", name: "لولا", sku: "1", unit: "عدد" },
+            location: { id: "l1", name: "انبار", code: "A1", path: "A1" },
+          },
+        ],
+      },
+    );
+
+    expect((state.originals["line-1"] as { effectiveTotal?: number }).effectiveTotal).toBe(25_000);
+
+    const d2 = adjustDraft(state, [line({ key: "line-1", quantity: 2, unitPrice: 10_000 })]);
+    // اگر از 2 * 8_333 استفاده می‌شد 16_666 می‌شد، ولی با فرمول بک‌اند 16_667 است.
+    expect(d2.refundAmount).toBe(16_667);
+    expect(d2.net).toBe(-16_667);
   });
 });

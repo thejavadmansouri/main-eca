@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label";
 
 import { requestOtp, verifyOtp } from "@/lib/shop-api";
 import { useShopAuth } from "@/lib/shop-auth";
-import { faToEn } from "@/lib/format";
+import { faToEn, toFa } from "@/lib/format";
 
 export function OtpDialog({
   open,
@@ -78,8 +78,8 @@ export function OtpDialog({
     try {
       const r = await requestOtp(p);
       setDevCode(r.devCode ?? null);
-      if (r.devCode) toast.info(`کد توسعه: ${r.devCode}`);
-      setCooldown(r.expiresInSeconds);
+      if (r.devCode) toast.info(`کد ورود (محیط توسعه): ${r.devCode}`);
+      setCooldown(Math.min(60, r.expiresInSeconds));
       setStep("code");
     } catch (err) {
       setError(err instanceof Error ? err.message : "ارسال پیامک ناموفق بود");
@@ -156,7 +156,7 @@ export function OtpDialog({
                 <Input
                   id="otp-code"
                   dir="ltr"
-                  className="text-right text-center text-2xl tabular-nums tracking-[0.5em]"
+                  className="text-center font-mono text-2xl tracking-[0.45em]"
                   inputMode="numeric"
                   autoFocus
                   maxLength={5}
@@ -197,13 +197,16 @@ export function OtpDialog({
                     onClick={submitPhone}
                     disabled={busy || cooldown > 0}
                   >
-                    {cooldown > 0 ? `ارسال مجدد (${cooldown})` : "ارسال مجدد"}
+                    {cooldown > 0 ? `ارسال مجدد (${toFa(cooldown)})` : "ارسال مجدد"}
                   </Button>
                 </>
               ) : (
                 <span />
               )}
-              <Button type="submit" disabled={busy || (step === "code" && code.length !== 5)}>
+              <Button
+                type="submit"
+                disabled={busy || (step === "code" && faToEn(code).trim().length !== 5)}
+              >
                 {busy ? (
                   <>
                     <Loader2 className="size-4 animate-spin" aria-hidden /> در حال ارسال…

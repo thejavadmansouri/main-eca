@@ -25,10 +25,12 @@ import {
 import { updatePayrollSlip, getPayrollSetting } from "@/lib/api";
 import type { PayrollSlipRow } from "@/lib/types";
 import { FALLBACK_PAYROLL_RATES, computeIncomeTax } from "@/lib/payroll";
+import { unitLabel } from "@/lib/currency";
 import { money, toFa } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -52,42 +54,49 @@ export function EditSlipDialog({
   onOpenChange,
   periodYear = 1405,
 }: EditSlipDialogProps) {
+  if (!open || !slip || !slip.employee) return null;
+
+  return (
+    <EditSlipDialogInner
+      key={`${slip.id}-${slip.updatedAt ?? slip.createdAt}`}
+      slip={slip}
+      open={open}
+      onOpenChange={onOpenChange}
+      periodYear={periodYear}
+    />
+  );
+}
+
+function EditSlipDialogInner({
+  slip,
+  open,
+  onOpenChange,
+  periodYear = 1405,
+}: {
+  slip: PayrollSlipRow;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  periodYear: number;
+}) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  const [workingDays, setWorkingDays] = React.useState<number>(30);
-  const [overtimeHours, setOvertimeHours] = React.useState<number>(0);
-  const [holidayHours, setHolidayHours] = React.useState<number>(0);
-  const [nightShiftHours, setNightShiftHours] = React.useState<number>(0);
-  const [bonusAndPerks, setBonusAndPerks] = React.useState<number>(0);
-  const [missionAllowance, setMissionAllowance] = React.useState<number>(0);
-  const [delayHours, setDelayHours] = React.useState<number>(0);
-  const [leaveDays, setLeaveDays] = React.useState<number>(0);
-  const [absenceDays, setAbsenceDays] = React.useState<number>(0);
-  const [loanDeductions, setLoanDeductions] = React.useState<number>(0);
-  const [otherDeductions, setOtherDeductions] = React.useState<number>(0);
-  const [slipStatus, setSlipStatus] = React.useState<string>("CONFIRMED");
-  const [paymentReference, setPaymentReference] = React.useState<string>("");
+  const [workingDays, setWorkingDays] = React.useState<number>(slip.workingDays ?? 30);
+  const [overtimeHours, setOvertimeHours] = React.useState<number>(slip.overtimeHours ?? 0);
+  const [holidayHours, setHolidayHours] = React.useState<number>(slip.holidayHours ?? 0);
+  const [nightShiftHours, setNightShiftHours] = React.useState<number>(slip.nightShiftHours ?? 0);
+  const [bonusAndPerks, setBonusAndPerks] = React.useState<number>(slip.bonusAndPerks ?? 0);
+  const [missionAllowance, setMissionAllowance] = React.useState<number>(slip.missionAllowance ?? 0);
+  const [delayHours, setDelayHours] = React.useState<number>(slip.delayHours ?? 0);
+  const [leaveDays] = React.useState<number>(slip.leaveDays ?? 0);
+  const [absenceDays, setAbsenceDays] = React.useState<number>(slip.absenceDays ?? 0);
+  const [loanDeductions, setLoanDeductions] = React.useState<number>(slip.loanDeductions ?? 0);
+  const [otherDeductions, setOtherDeductions] = React.useState<number>(slip.otherDeductions ?? 0);
+  const [slipStatus, setSlipStatus] = React.useState<string>(slip.status ?? "CONFIRMED");
+  const [paymentReference, setPaymentReference] = React.useState<string>(slip.paymentReference ?? "");
 
-  React.useEffect(() => {
-    if (slip) {
-      setWorkingDays(slip.workingDays ?? 30);
-      setOvertimeHours(slip.overtimeHours ?? 0);
-      setHolidayHours(0);
-      setNightShiftHours(0);
-      setBonusAndPerks(slip.bonusAndPerks ?? 0);
-      setMissionAllowance(0);
-      setDelayHours(slip.delayHours ?? 0);
-      setLeaveDays(slip.leaveDays ?? 0);
-      setAbsenceDays(slip.absenceDays ?? 0);
-      setLoanDeductions(slip.loanDeductions ?? 0);
-      setOtherDeductions(slip.otherDeductions ?? 0);
-      setSlipStatus(slip.status ?? "CONFIRMED");
-      setPaymentReference(slip.paymentReference ?? "");
-    }
-  }, [slip, open]);
-
-  const emp = slip?.employee;
+  const emp = slip.employee;
+  const unpaidLeaveDays = slip.unpaidLeaveDays ?? 0;
 
   // نرخ‌های قانونی همان سال دوره (از سرور؛ در نبود پاسخ، پیش‌فرض مشترک).
   const ratesQuery = useQuery({
@@ -97,45 +106,91 @@ export function EditSlipDialog({
     staleTime: 5 * 60_000,
   });
   const rates = ratesQuery.data ?? FALLBACK_PAYROLL_RATES;
+  const standardDays =
+    rates.standardWorkingDaysPerMonth > 0
+      ? rates.standardWorkingDaysPerMonth
+      : 30;
+  const monthlyHours =
+    rates.monthlyWorkHours > 0 ? rates.monthlyWorkHours : 220;
+  const workerInsPct = Math.round((rates.workerInsuranceRate ?? 0.07) * 1000) / 10;
+  const employerInsPct =
+    Math.round((rates.employerInsuranceRate ?? 0.23) * 1000) / 10;
+  const overtimePct = Math.round((rates.overtimeMultiplier ?? 1.4) * 1000) / 10;
 
-  // روزهای پرداخت‌شده: غیبت از کارکرد کسر می‌شود (هم‌سو با سرور).
-  const payableDays = Math.max(0, workingDays - absenceDays);
+  // روزهای پرداخت‌شده: مرخصی بدون حقوق تأییدشده + غیبت از کارکرد کسر می‌شود (هم‌سو با سرور).
+  const payableDays = Math.max(0, workingDays - absenceDays - unpaidLeaveDays);
 
-  // مبنای محاسبه: دستمزد روزانهٔ حکم فعال، وگرنه استخراج از فیش جاری
+  // مبنای محاسبه: دستمزد روزانهٔ حکم متصل به فیش یا حکم فعال، وگرنه استخراج از فیش جاری
+  const contract = slip.contract ?? slip.employee?.contracts?.[0];
   const baseDaily = React.useMemo(() => {
-    const contract = slip?.employee?.contracts?.[0];
     if (contract) {
       if (contract.baseDailySalary > 0) return contract.baseDailySalary;
-      if (contract.baseMonthlySalary > 0) return contract.baseMonthlySalary / 30;
+      if (contract.baseMonthlySalary > 0)
+        return contract.baseMonthlySalary / standardDays;
     }
-    if (!slip) return rates.minimumDailyWage;
-    // فیش قبلی ممکن است کسورات کارکرد داشته باشد؛ همان‌ها را برمی‌گردانیم.
-    const storedDays = Math.max(1, slip.workingDays - (slip.absenceDays ?? 0));
+    const storedDays = Math.max(
+      1,
+      slip.workingDays - (slip.absenceDays ?? 0) - (slip.unpaidLeaveDays ?? 0),
+    );
     return slip.baseSalaryEarned / storedDays;
-  }, [slip, rates.minimumDailyWage]);
+  }, [contract, slip, standardDays]);
 
   const baseSalaryEarned = Math.round(baseDaily * payableDays);
 
-  // نرخ ساعتی پایه بر اساس ۲۲۰ ساعت کارکرد ماهانه (از دستمزد روزانه)
+  // نرخ ساعتی پایه بر اساس ساعات کار موظفی ماهانه
   const hourlyBaseRate = React.useMemo(() => {
-    return (baseDaily * 30) / 220;
-  }, [baseDaily]);
+    return (baseDaily * standardDays) / monthlyHours;
+  }, [baseDaily, standardDays, monthlyHours]);
 
-  // اضافه‌کاری ۱۴۰٪
-  const overtimePay = Math.round(overtimeHours * (hourlyBaseRate * 1.4));
-  // تعطیل‌کاری / جمعه‌کاری ۱۴۰٪
-  const holidayPay = Math.round(holidayHours * (hourlyBaseRate * 1.4));
-  // نوبت‌کاری و شب‌کاری ۳۵٪
-  const nightShiftPay = Math.round(nightShiftHours * (hourlyBaseRate * 0.35));
+  // اضافه‌کاری، تعطیل‌کاری و شب‌کاری بر اساس ضرایب تنظیم‌شده
+  const overtimePay = Math.round(
+    overtimeHours * (hourlyBaseRate * (rates.overtimeMultiplier ?? 1.4)),
+  );
+  const holidayPay = Math.round(
+    holidayHours * (hourlyBaseRate * (rates.holidayMultiplier ?? 1.4)),
+  );
+  const nightShiftPay = Math.round(
+    nightShiftHours * (hourlyBaseRate * (rates.nightShiftMultiplier ?? 0.35)),
+  );
+  const delayDeduction = Math.round(delayHours * hourlyBaseRate);
 
   // مزایای رفاهی به نسبت کارکرد
-  const prorateRatio = Math.min(payableDays / 30, 1.0);
-  const housingAllowance = Math.round((slip?.housingAllowance || 12000000) * prorateRatio);
-  const groceryAllowance = Math.round((slip?.groceryAllowance || 18000000) * prorateRatio);
-  const childAllowance = Math.round((slip?.childAllowance || 0) * prorateRatio);
-  const maritalAllowance = Math.round((slip?.maritalAllowance || 0) * prorateRatio);
+  const prorateRatio = Math.min(payableDays / standardDays, 1.0);
+  const storedRatio = Math.min(
+    Math.max(
+      1,
+      (slip.workingDays ?? standardDays) -
+        (slip.absenceDays ?? 0) -
+        (slip.unpaidLeaveDays ?? 0),
+    ) / standardDays,
+    1.0,
+  );
+  const housingAllowance = Math.round(
+    (contract
+      ? (contract.housingAllowance ?? 0)
+      : (slip.housingAllowance ?? 0) / storedRatio) * prorateRatio,
+  );
+  const groceryAllowance = Math.round(
+    (contract
+      ? (contract.groceryAllowance ?? 0)
+      : (slip.groceryAllowance ?? 0) / storedRatio) * prorateRatio,
+  );
+  const childAllowance = Math.round(
+    (contract
+      ? (emp.childrenCount ?? 0) > 0
+        ? (contract.childAllowancePerChild ?? 0) * (emp.childrenCount ?? 0)
+        : 0
+      : (slip.childAllowance ?? 0) / storedRatio) * prorateRatio,
+  );
+  const maritalAllowance = Math.round(
+    (contract
+      ? emp.maritalStatus === "MARRIED"
+        ? (contract.maritalAllowance ?? 0)
+        : 0
+      : (slip.maritalAllowance ?? 0) / storedRatio) * prorateRatio,
+  );
 
-  // جمع کل پاداش و کارانه
+  // جمع کل پاداش و کارانه (شامل تعطیل‌کاری، شب‌کاری و مأموریت برای پیش‌نمایش)
   const totalBonusAndPerks =
     bonusAndPerks + holidayPay + nightShiftPay + missionAllowance;
 
@@ -149,22 +204,30 @@ export function EditSlipDialog({
     overtimePay +
     totalBonusAndPerks;
 
-  // پایه مشمول بیمه تأمین اجتماعی (حق اولاد ماده ۸۶ قانون تأمین اجتماعی معاف است)
+  // پایه مشمول بیمه تأمین اجتماعی
   const rawInsurable =
     baseSalaryEarned +
     housingAllowance +
     groceryAllowance +
     maritalAllowance +
     overtimePay +
-    totalBonusAndPerks;
+    totalBonusAndPerks +
+    ((rates.childAllowanceExemptFromInsurance ?? true) ? 0 : childAllowance);
 
-  // سقف بیمه تأمین اجتماعی: ۷ برابر حداقل دستمزد روزانهٔ قانونی
-  const maxInsurableCeiling = rates.minimumDailyWage * 7 * 30;
-  const liveInsurableEarnings = Math.min(rawInsurable, maxInsurableCeiling);
+  // سقف بیمه تأمین اجتماعی بر اساس ضریب تنظیم‌شده (۰ = بدون سقف)
+  const ceilingMult = rates.insuranceCeilingMultiplier ?? 7;
+  const liveInsurableEarnings =
+    ceilingMult > 0
+      ? Math.min(rawInsurable, rates.minimumDailyWage * ceilingMult * standardDays)
+      : rawInsurable;
 
-  // حق بیمه ۷٪ سهم کارگر و ۲۳٪ سهم کارفرما (۲۰٪ عادی + ۳٪ بیمه بیکاری)
-  const liveWorkerInsurance = Math.round(liveInsurableEarnings * 0.07);
-  const liveEmployerInsurance = Math.round(liveInsurableEarnings * 0.23);
+  // حق بیمه بر اساس نرخ‌های تنظیم‌شده (پیش‌فرض ۷٪ سهم کارمند و ۲۳٪ سهم کارفرما)
+  const liveWorkerInsurance = Math.round(
+    liveInsurableEarnings * (rates.workerInsuranceRate ?? 0.07),
+  );
+  const liveEmployerInsurance = Math.round(
+    liveInsurableEarnings * (rates.employerInsuranceRate ?? 0.23),
+  );
 
   // مالیات تصاعدی با معافیت ماهانهٔ همان سال
   const taxableEarnings = Math.max(
@@ -175,7 +238,11 @@ export function EditSlipDialog({
 
   // جمع کل کسورات
   const liveTotalDeductions =
-    liveWorkerInsurance + liveIncomeTax + loanDeductions + otherDeductions;
+    liveWorkerInsurance +
+    liveIncomeTax +
+    loanDeductions +
+    otherDeductions +
+    delayDeduction;
 
   // خالص پرداختی و هزینه کارفرما
   const liveNetPayable = Math.max(0, liveTotalGross - liveTotalDeductions);
@@ -183,13 +250,12 @@ export function EditSlipDialog({
 
   const mutation = useMutation({
     mutationFn: () => {
-      if (!slip) throw new Error("فیش حقوقی انتخاب نشده است");
       return updatePayrollSlip(slip.id, {
         workingDays,
         overtimeHours,
         holidayHours,
         nightShiftHours,
-        bonusAndPerks: totalBonusAndPerks,
+        bonusAndPerks,
         missionAllowance,
         delayHours,
         leaveDays,
@@ -203,7 +269,7 @@ export function EditSlipDialog({
     onSuccess: () => {
       toast({
         title: "فیش حقوقی با موفقیت به‌روزرسانی شد",
-        description: `خالص پرداختی ${money(liveNetPayable)} ریال مجدداً محاسبه و اعمال گردید.`,
+        description: `خالص پرداختی ${money(liveNetPayable)} ${unitLabel()} مجدداً محاسبه و اعمال گردید.`,
       });
       queryClient.invalidateQueries({ queryKey: ["payroll-slips"] });
       queryClient.invalidateQueries({ queryKey: ["payroll-periods"] });
@@ -217,8 +283,6 @@ export function EditSlipDialog({
       });
     },
   });
-
-  if (!slip || !emp) return null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -246,7 +310,7 @@ export function EditSlipDialog({
               variant="outline"
               className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 text-xs px-2.5 py-1 font-bold"
             >
-              مصوبه ۱۴۰۵ شورای عالی کار
+              مصوبه {toFa(periodYear)} شورای عالی کار
             </Badge>
           </div>
         </DialogHeader>
@@ -289,7 +353,7 @@ export function EditSlipDialog({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="font-bold text-foreground block mb-1">
-                  کارکرد موثر (روز از ۳۰):
+                  کارکرد موثر (روز از {toFa(standardDays)}):
                 </label>
                 <Input
                   type="number"
@@ -303,7 +367,7 @@ export function EditSlipDialog({
 
               <div>
                 <label className="font-bold text-foreground block mb-1">
-                  ساعت اضافه‌کاری (۱۴۰٪):
+                  ساعت اضافه‌کاری ({toFa(overtimePct)}٪):
                 </label>
                 <Input
                   type="number"
@@ -348,25 +412,23 @@ export function EditSlipDialog({
 
             <div>
               <label className="font-bold text-foreground block mb-1">
-                پاداش بهره‌وری، کارایی کارگاه و کارانه (ریال):
+                پاداش بهره‌وری، کارایی کارگاه و کارانه ({unitLabel()}):
               </label>
-              <Input
-                type="number"
+              <MoneyInput
                 value={bonusAndPerks}
-                onChange={(e) => setBonusAndPerks(Number(e.target.value) || 0)}
+                onChange={(n) => setBonusAndPerks(Math.max(0, n))}
                 className="h-8.5 font-mono text-xs font-bold"
-                placeholder="۲۰۰۰۰۰۰۰"
+                placeholder="۰"
               />
             </div>
 
             <div>
               <label className="font-semibold text-muted-foreground block mb-1">
-                حق مأموریت، ایاب و ذهاب و غذا (ریال):
+                حق مأموریت، ایاب و ذهاب و غذا ({unitLabel()}):
               </label>
-              <Input
-                type="number"
+              <MoneyInput
                 value={missionAllowance}
-                onChange={(e) => setMissionAllowance(Number(e.target.value) || 0)}
+                onChange={(n) => setMissionAllowance(Math.max(0, n))}
                 className="h-8.5 font-mono text-xs"
                 placeholder="۰"
               />
@@ -412,25 +474,25 @@ export function EditSlipDialog({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="font-bold text-foreground block mb-1">
-                  کسر وام و مساعده (ریال):
+                  کسر وام و مساعده ({unitLabel()}):
                 </label>
-                <Input
-                  type="number"
+                <MoneyInput
                   value={loanDeductions}
-                  onChange={(e) => setLoanDeductions(Number(e.target.value) || 0)}
+                  onChange={(n) => setLoanDeductions(Math.max(0, n))}
                   className="h-8.5 font-mono text-xs"
+                  placeholder="۰"
                 />
               </div>
 
               <div>
                 <label className="font-bold text-foreground block mb-1">
-                  بیمه تکمیلی و سایر کسورات (ریال):
+                  بیمه تکمیلی و سایر کسورات ({unitLabel()}):
                 </label>
-                <Input
-                  type="number"
+                <MoneyInput
                   value={otherDeductions}
-                  onChange={(e) => setOtherDeductions(Number(e.target.value) || 0)}
+                  onChange={(n) => setOtherDeductions(Math.max(0, n))}
                   className="h-8.5 font-mono text-xs"
+                  placeholder="۰"
                 />
               </div>
             </div>
@@ -466,29 +528,35 @@ export function EditSlipDialog({
           </div>
         </div>
 
-        {/* جعبه تحلیل زنده محاسبات مطابق مصوبات تأمین اجتماعی و قانون کار ۱۴۰۵ */}
+        {/* جعبه تحلیل زنده محاسبات مطابق مصوبات تأمین اجتماعی و قانون کار */}
         <div className="rounded-xl border border-primary/20 bg-primary/[0.02] p-4 text-xs space-y-3">
           <div className="flex items-center justify-between border-b border-border/80 pb-2">
             <span className="font-black text-foreground flex items-center gap-1.5">
               <Calculator className="size-4 text-primary" />
-              پیش‌نمایش زنده محاسبات قانونی (قانون کار و تأمین اجتماعی ۱۴۰۵)
+              پیش‌نمایش زنده محاسبات قانونی (قانون کار و تأمین اجتماعی {toFa(periodYear)})
             </span>
             <span className="text-[11px] text-muted-foreground font-mono">
-              معافیت مالیاتی ماده ۸۴: {money(rates.taxExemptionMonthly)} ریال
+              معافیت مالیاتی ماده ۸۴: {money(rates.taxExemptionMonthly)} {unitLabel()}
             </span>
           </div>
+
+          {unpaidLeaveDays > 0 && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200 font-semibold">
+              مرخصی بدون حقوق تأییدشده: {toFa(unpaidLeaveDays)} روز (از کارکرد قابل پرداخت کسر می‌شود)
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono text-[11px]">
             <div className="p-2 rounded-lg bg-card border border-border/60">
               <span className="text-muted-foreground font-sans block text-[10px]">
-                دستمزد پایه کارکرد ({toFa(workingDays)} روز):
+                دستمزد پایه کارکرد ({toFa(payableDays)} روز):
               </span>
               <strong className="text-foreground">{money(baseSalaryEarned)}</strong>
             </div>
 
             <div className="p-2 rounded-lg bg-card border border-border/60">
               <span className="text-muted-foreground font-sans block text-[10px]">
-                حق مسکن و بن خواربار ۱۴۰۵:
+                حق مسکن و بن خواربار {toFa(periodYear)}:
               </span>
               <strong className="text-foreground">
                 {money(housingAllowance + groceryAllowance)}
@@ -524,7 +592,7 @@ export function EditSlipDialog({
 
             <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30">
               <span className="text-rose-700 dark:text-rose-300 font-sans block text-[10px] font-bold">
-                بیمه تأمین اجتماعی سهم کارگر (۷٪):
+                بیمه تأمین اجتماعی سهم کارمند ({toFa(workerInsPct)}٪):
               </span>
               <strong className="text-rose-700 dark:text-rose-300 font-black">
                 {money(liveWorkerInsurance)}
@@ -542,7 +610,7 @@ export function EditSlipDialog({
 
             <div className="p-2 rounded-lg bg-blue-500/10 border border-blue-500/30">
               <span className="text-blue-700 dark:text-blue-300 font-sans block text-[10px] font-bold">
-                بیمه سهم کارفرما (۲۳٪):
+                بیمه سهم کارفرما ({toFa(employerInsPct)}٪):
               </span>
               <strong className="text-blue-700 dark:text-blue-300 font-black">
                 {money(liveEmployerInsurance)}
@@ -557,11 +625,11 @@ export function EditSlipDialog({
                 مبلغ نهایی خالص قابل پرداخت به کارمند (Net Pay):
               </span>
               <span className="text-[10px] text-muted-foreground font-sans">
-                پس از کسر ۷٪ بیمه تأمین اجتماعی، مالیات حقوق و مساعده‌ها
+                پس از کسر {toFa(workerInsPct)}٪ بیمه تأمین اجتماعی، مالیات حقوق، کسر کار و مساعده‌ها
               </span>
             </div>
             <div className="text-xl font-black font-mono text-emerald-700 dark:text-emerald-300">
-              {money(liveNetPayable)} ریال
+              {money(liveNetPayable)} {unitLabel()}
             </div>
           </div>
         </div>

@@ -17,8 +17,14 @@ import {
 
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../realtime/events.gateway';
-import { PostingService } from '../vouchers/posting.service';
+import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
 import { isTodayInTehran } from '../common/tehran-day';
+import {
+  ledgerAccountForTreasuryType,
+  recordTreasuryInflow,
+  recordTreasuryOutflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 import { LedgerService } from './ledger.service';
 import { lockInvoice } from './line-lock';
 import { RecomposePaymentsDto } from './dto/recompose-payments.dto';
@@ -330,6 +336,16 @@ export class PaymentsRecomposeService {
         ...oldByMethod.keys(),
         ...wanted.keys(),
       ]);
+      const cashDeltaByAccount = new Map<
+        string,
+        {
+          account: NonNullable<
+            Awaited<ReturnType<typeof resolveTreasuryAccount>>
+          >;
+          amount: number;
+        }
+      >();
+      let unattributedCashDelta = 0;
 
       for (const method of methods) {
         // نسیه پول نیست؛ ردیفش فقط برای خواناییِ خودِ فاکتور است و
@@ -341,11 +357,14 @@ export class PaymentsRecomposeService {
         if (delta === 0) continue;
         changed = true;
 
+        const treasuryAccount = await resolveTreasuryAccount(tx, method);
+
         await tx.payment.create({
           data: {
             invoiceId,
             method,
             amount: delta,
+            treasuryAccountId: treasuryAccount?.id ?? null,
             operationKey: dto.idempotencyKey,
             note:
               delta < 0
@@ -354,13 +373,15 @@ export class PaymentsRecomposeService {
           },
         });
 
-        await tx.saleInvoice.update({
-          where: { id: invoiceId },
-          data: {
-            paidAmount: { increment: delta },
-            dueAmount: { decrement: delta },
-          },
-        });
+        if (treasuryAccount) {
+          const cur = cashDeltaByAccount.get(treasuryAccount.id);
+          cashDeltaByAccount.set(treasuryAccount.id, {
+            account: treasuryAccount,
+            amount: (cur?.amount ?? 0) + delta,
+          });
+        } else {
+          unattributedCashDelta += delta;
+        }
       }
 
       const oldCredit = oldByMethod.get(PaymentMethod.CREDIT) ?? 0;
@@ -383,6 +404,28 @@ export class PaymentsRecomposeService {
           error: 'NO_CHANGE',
           message: 'تقسیمِ پرداخت تغییری نکرده — چیزی برای ثبت نیست',
         });
+      }
+
+      // به‌روزرسانیِ قطعیِ مانده‌ی فاکتور پس از حلقه (نه decrement نسبی)،
+      // تا فاکتورهای اضافه‌پرداختِ پس از مرجوعی دچار مغایرت نشوند.
+      await tx.saleInvoice.update({
+        where: { id: invoiceId },
+        data: {
+          paidAmount: newPaid,
+          dueAmount: debtAfter,
+        },
+      });
+
+      const nonZeroTreasury = [...cashDeltaByAccount.values()].filter(
+        (entry) => entry.amount !== 0,
+      );
+      const treasuryDesc = `اصلاح نحوهٔ پرداخت فاکتور ${invoice.number}`;
+      for (const { account, amount: accDelta } of nonZeroTreasury) {
+        if (accDelta > 0) {
+          await recordTreasuryInflow(tx, account, accDelta, treasuryDesc);
+        } else {
+          await recordTreasuryOutflow(tx, account, -accDelta, treasuryDesc);
+        }
       }
 
       /* ---- سررسید: نسیه سررسید می‌خواهد، تسویه‌شده نباید سررسید داشته باشد. ---- */
@@ -421,24 +464,48 @@ export class PaymentsRecomposeService {
           note: splitNote,
           userId: userId ?? null,
         });
+      }
+
+      const hasTreasuryShift = nonZeroTreasury.length > 0;
+      if ((debtDelta !== 0 && customerId) || (debtDelta === 0 && hasTreasuryShift)) {
+        const lines: VoucherLineInput[] = [];
+        if (debtDelta !== 0 && customerId) {
+          lines.push({
+            account: FixedAccount.CUSTOMERS,
+            amount: debtDelta,
+            customerId,
+            note: 'اصلاح نحوهٔ پرداخت',
+          });
+        }
+        if (hasTreasuryShift) {
+          for (const { account, amount: accDelta } of nonZeroTreasury) {
+            lines.push({
+              account: ledgerAccountForTreasuryType(account.type),
+              amount: accDelta,
+              treasuryAccountId: account.id,
+              note: 'اصلاح نحوهٔ پرداخت',
+            });
+          }
+          if (unattributedCashDelta !== 0) {
+            lines.push({
+              account: FixedAccount.CASH,
+              amount: unattributedCashDelta,
+              note: 'اصلاح نحوهٔ پرداخت',
+            });
+          }
+        } else if (debtDelta !== 0) {
+          lines.push({
+            account: FixedAccount.CASH,
+            amount: -debtDelta,
+            note: 'اصلاح نحوهٔ پرداخت',
+          });
+        }
 
         await this.posting.post(tx, {
           sourceType: VoucherSourceType.PAYMENT_RECOMPOSE,
           sourceId: invoiceId,
           idempotencyKey: `payment-recompose:${dto.idempotencyKey}`,
-          lines: [
-            {
-              account: FixedAccount.CUSTOMERS,
-              amount: debtDelta,
-              customerId,
-              note: 'اصلاح نحوهٔ پرداخت',
-            },
-            {
-              account: FixedAccount.CASH,
-              amount: -debtDelta,
-              note: 'اصلاح نحوهٔ پرداخت',
-            },
-          ],
+          lines,
           note: splitNote,
           userId: userId ?? null,
         });

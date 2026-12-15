@@ -19,13 +19,16 @@ import {
   type CalendarDay,
   addMinutes,
   appointmentsForDay,
+  dateKey,
   findConflicts,
   groupAppointmentsByDay,
   jalaliFullDate,
   jalaliMonthLabel,
+  layoutDayAppointments,
   minutesOfDay,
   parseTimeToMinutes,
   timeLabel,
+  weekdayLabel,
 } from "@/lib/appointments-calendar";
 import { toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -48,20 +51,24 @@ function conflictIds(
   resources: AppointmentResourceRow[],
 ): Set<string> {
   const ids = new Set<string>();
-  for (const appointment of appointments) {
-    const conflicts = findConflicts(
-      {
-        id: appointment.id,
-        startTime: appointment.startTime,
-        endTime: appointment.endTime,
-        resourceIds:
-          appointment.resourceAssignments?.map((assignment) => assignment.resourceId) ?? [],
-        responsibleUserId: appointment.responsibleUserId,
-      },
-      appointments,
-      resources,
-    );
-    if (conflicts.length) ids.add(appointment.id);
+  const byDay = groupAppointmentsByDay(appointments);
+  for (const dayRows of byDay.values()) {
+    if (dayRows.length < 2) continue;
+    for (const appointment of dayRows) {
+      const conflicts = findConflicts(
+        {
+          id: appointment.id,
+          startTime: appointment.startTime,
+          endTime: appointment.endTime,
+          resourceIds:
+            appointment.resourceAssignments?.map((assignment) => assignment.resourceId) ?? [],
+          responsibleUserId: appointment.responsibleUserId,
+        },
+        dayRows,
+        resources,
+      );
+      if (conflicts.length) ids.add(appointment.id);
+    }
   }
   return ids;
 }
@@ -69,6 +76,9 @@ function conflictIds(
 function AppointmentBlock({
   appointment,
   types,
+  startMinute,
+  colIndex = 0,
+  colCount = 1,
   selected,
   conflicted,
   onSelect,
@@ -76,6 +86,9 @@ function AppointmentBlock({
 }: {
   appointment: AppointmentRow;
   types: AppointmentTypeRow[];
+  startMinute: number;
+  colIndex?: number;
+  colCount?: number;
   selected: boolean;
   conflicted: boolean;
   onSelect: () => void;
@@ -85,6 +98,7 @@ function AppointmentBlock({
   const start = new Date(appointment.startTime);
   const end = new Date(appointment.endTime);
   const duration = Math.max(15, Math.round((end.getTime() - start.getTime()) / 60_000));
+  const isCancelled = appointment.status === "CANCELLED";
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (!event.altKey) {
@@ -108,48 +122,42 @@ function AppointmentBlock({
     }
   };
 
+  const widthPct = 100 / Math.max(1, colCount);
+  const offsetPct = colIndex * widthPct;
+
   return (
     <button
       type="button"
       onClick={onSelect}
       onKeyDown={handleKeyDown}
-      title={`${appointmentLabel(appointment)} — ${appointmentTimeRange(appointment)} (Alt+→/← جابه‌جایی، Alt+↑/↓ تغییر مدت)`}
+      title={`${appointmentLabel(appointment)} — ${appointmentTimeRange(appointment)} · ${appointmentTypeTitle(appointment, types)} (${APPOINTMENT_STATUS_LABELS[appointment.status]})`}
       className={cn(
-        "absolute inset-x-1 z-10 overflow-hidden rounded-md border-s-[3px] px-1.5 py-1 text-start text-[10px] leading-tight shadow-sm transition-shadow hover:z-20 hover:shadow-md focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)]",
+        "absolute z-10 overflow-hidden rounded-lg border border-border/40 border-s-[3px] px-2 py-1 text-start text-[11px] leading-tight transition-all hover:z-20 hover:shadow-sm focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)]",
+        isCancelled && "opacity-55 line-through",
         selected && "z-20 ring-2 ring-primary",
       )}
       style={{
-        top: `${minutesOfDay(start) * PX_PER_MINUTE}px`,
-        height: `${Math.max(24, duration * PX_PER_MINUTE)}px`,
+        top: `${Math.max(0, (minutesOfDay(start) - startMinute) * PX_PER_MINUTE)}px`,
+        height: `${Math.max(26, duration * PX_PER_MINUTE)}px`,
+        insetInlineStart: `calc(${offsetPct}% + 3px)`,
+        width: `calc(${widthPct}% - 6px)`,
         borderInlineStartColor: color,
-        backgroundColor: `${color}1f`,
+        backgroundColor: `${color}16`,
       }}
     >
-      <span className="block truncate font-bold text-foreground">
-        {appointmentLabel(appointment)}
-      </span>
-      <span className="block truncate text-muted-foreground">
-        {appointmentTimeRange(appointment)} · {appointmentTypeTitle(appointment, types)}
-      </span>
-      <span className="mt-0.5 flex flex-wrap items-center gap-1">
-        <span
-          className={cn(
-            "inline-flex rounded-full border px-1 py-px text-[9px] font-medium",
-            APPOINTMENT_STATUS_COLORS[appointment.status],
-          )}
-        >
-          {APPOINTMENT_STATUS_LABELS[appointment.status]}
+      <div className="flex items-center justify-between gap-1">
+        <span className="truncate font-semibold text-foreground">
+          {appointmentLabel(appointment)}
         </span>
         {conflicted && (
-          <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-1 py-px text-[9px] font-semibold text-amber-700">
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/20 px-1 py-px text-[9px] font-semibold text-amber-800 dark:text-amber-200">
             <AlertTriangle className="size-2.5" /> تداخل
           </span>
         )}
-        {appointment.source !== "INTERNAL" && (
-          <span className="inline-flex rounded-full bg-muted px-1 py-px text-[9px] text-muted-foreground">
-            {APPOINTMENT_SOURCE_LABELS[appointment.source]}
-          </span>
-        )}
+      </div>
+      <span className="block truncate text-[10px] text-muted-foreground">
+        {appointmentTimeRange(appointment)}
+        {duration >= 45 ? ` · ${appointmentTypeTitle(appointment, types)}` : ""}
       </span>
     </button>
   );
@@ -184,10 +192,45 @@ export function TimeGridCalendar({
   const endMinute = Math.ceil(endHour) * 60;
   const totalMinutes = endMinute - startMinute;
   const slots = Math.ceil(totalMinutes / SLOT_MINUTES);
+  const [nowMinutes, setNowMinutes] = React.useState(() => minutesOfDay(new Date()));
+
+  React.useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowMinutes(minutesOfDay(new Date()));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const conflicts = React.useMemo(
     () => conflictIds(appointments, resources),
     [appointments, resources],
   );
+  const dayBuckets = React.useMemo(
+    () =>
+      days.map((day) => ({
+        day,
+        positioned: layoutDayAppointments(appointmentsForDay(appointments, day.date)),
+      })),
+    [appointments, days],
+  );
+  const hourRows = React.useMemo(
+    () =>
+      Array.from({ length: Math.ceil(totalMinutes / 60) }, (_, index) => {
+        const minutes = startMinute + index * 60;
+        return {
+          minutes,
+          label: toFa(`${String(Math.floor(minutes / 60)).padStart(2, "0")}:00`),
+        };
+      }),
+    [startMinute, totalMinutes],
+  );
+  const slotMinutes = React.useMemo(
+    () =>
+      Array.from({ length: slots }, (_, index) => startMinute + index * SLOT_MINUTES),
+    [slots, startMinute],
+  );
+
+  const showNowLine = nowMinutes >= startMinute && nowMinutes <= endMinute;
 
   return (
     <Card className="overflow-hidden p-0">
@@ -201,78 +244,92 @@ export function TimeGridCalendar({
             <div
               key={day.key}
               className={cn(
-                "sticky top-0 z-30 border-b border-s bg-card px-2 py-2 text-center",
+                "sticky top-0 z-30 flex items-center justify-center gap-1.5 border-b border-s bg-card px-2 py-2.5 text-center",
                 day.isToday && "bg-primary/5",
               )}
             >
-              <p className="text-[11px] text-muted-foreground">{day.weekday}</p>
-              <p className={cn("text-sm font-bold", day.isToday && "text-primary")}>
+              <span className="text-[11px] font-medium text-muted-foreground">{day.weekday}</span>
+              <span
+                className={cn(
+                  "inline-flex size-6 items-center justify-center rounded-full text-xs font-bold",
+                  day.isToday ? "bg-primary text-primary-foreground" : "text-foreground",
+                )}
+              >
                 {day.dayNumber}
-              </p>
-              <p className="text-[10px] text-muted-foreground">{jalaliFullDate(day.date)}</p>
+              </span>
             </div>
           ))}
 
-          <div className="relative border-e bg-muted/20" style={{ height: totalMinutes * PX_PER_MINUTE }}>
-            {Array.from({ length: Math.ceil(totalMinutes / 60) }, (_, index) => {
-              const minutes = startMinute + index * 60;
-              return (
-                <div
-                  key={minutes}
-                  className="absolute inset-x-0 -translate-y-1/2 pe-1 text-end text-[10px] text-muted-foreground"
-                  style={{ top: (minutes - startMinute) * PX_PER_MINUTE }}
-                >
-                  {toFa(`${String(Math.floor(minutes / 60)).padStart(2, "0")}:۰۰`)}
-                </div>
-              );
-            })}
+          <div className="relative border-e bg-muted/15" style={{ height: totalMinutes * PX_PER_MINUTE }}>
+            {hourRows.map((row) => (
+              <div
+                key={row.minutes}
+                dir="ltr"
+                className="absolute inset-x-0 flex items-start justify-center border-t border-border/50 pt-1 text-[10px] font-medium tabular-nums text-muted-foreground"
+                style={{ top: (row.minutes - startMinute) * PX_PER_MINUTE, height: 60 * PX_PER_MINUTE }}
+              >
+                {row.label}
+              </div>
+            ))}
           </div>
 
-          {days.map((day) => {
-            const dayAppointments = appointmentsForDay(appointments, day.date);
-            return (
-              <div
-                key={day.key}
-                className="relative border-e"
-                style={{ height: totalMinutes * PX_PER_MINUTE }}
-              >
-                {Array.from({ length: slots }, (_, index) => {
-                  const minute = startMinute + index * SLOT_MINUTES;
-                  const slotDate = new Date(day.date);
-                  slotDate.setHours(0, 0, 0, 0);
-                  slotDate.setMinutes(minute);
-                  return (
-                    <button
-                      key={minute}
-                      type="button"
-                      onClick={() => onCreateAt(slotDate)}
-                      aria-label={`ثبت قرار در ${day.weekday} ${jalaliFullDate(day.date)} ساعت ${timeLabel(slotDate)}`}
-                      className={cn(
-                        "absolute inset-x-0 border-b border-border/40 transition-colors hover:bg-primary/5 focus-visible:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]",
-                        index % 2 === 0 && "bg-muted/10",
-                      )}
-                      style={{
-                        top: (minute - startMinute) * PX_PER_MINUTE,
-                        height: SLOT_MINUTES * PX_PER_MINUTE,
-                      }}
-                    />
-                  );
-                })}
-
-                {dayAppointments.map((appointment) => (
-                  <AppointmentBlock
-                    key={appointment.id}
-                    appointment={appointment}
-                    types={types}
-                    selected={selectedId === appointment.id}
-                    conflicted={conflicts.has(appointment.id)}
-                    onSelect={() => onSelect(appointment)}
-                    onQuickChange={(start, end) => onQuickChange(appointment, start, end)}
+          {dayBuckets.map(({ day, positioned }) => (
+            <div
+              key={day.key}
+              className={cn("relative border-e", day.isToday && "bg-primary/[0.015]")}
+              style={{ height: totalMinutes * PX_PER_MINUTE }}
+            >
+              {slotMinutes.map((minute) => {
+                const slotDate = new Date(day.date);
+                slotDate.setHours(0, 0, 0, 0);
+                slotDate.setMinutes(minute);
+                return (
+                  <button
+                    key={minute}
+                    type="button"
+                    onClick={() => onCreateAt(slotDate)}
+                    aria-label={`ثبت قرار در ${day.weekday} ${jalaliFullDate(day.date)} ساعت ${timeLabel(slotDate)}`}
+                    className={cn(
+                      "absolute inset-x-0 transition-colors hover:bg-primary/5 focus-visible:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]",
+                      minute % 60 === 0
+                        ? "border-t border-border/50"
+                        : "border-t border-dashed border-border/25",
+                    )}
+                    style={{
+                      top: (minute - startMinute) * PX_PER_MINUTE,
+                      height: SLOT_MINUTES * PX_PER_MINUTE,
+                    }}
                   />
-                ))}
-              </div>
-            );
-          })}
+                );
+              })}
+
+              {day.isToday && showNowLine && (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+                  style={{ top: (nowMinutes - startMinute) * PX_PER_MINUTE }}
+                >
+                  <span className="size-2 -ms-1 rounded-full bg-rose-500" />
+                  <span className="h-[1.5px] flex-1 bg-rose-500/80" />
+                </div>
+              )}
+
+              {positioned.map(({ appointment, colIndex, colCount }) => (
+                <AppointmentBlock
+                  key={appointment.id}
+                  appointment={appointment}
+                  types={types}
+                  startMinute={startMinute}
+                  colIndex={colIndex}
+                  colCount={colCount}
+                  selected={selectedId === appointment.id}
+                  conflicted={conflicts.has(appointment.id)}
+                  onSelect={() => onSelect(appointment)}
+                  onQuickChange={(start, end) => onQuickChange(appointment, start, end)}
+                />
+              ))}
+            </div>
+          ))}
         </div>
       </div>
     </Card>
@@ -306,6 +363,7 @@ export function MonthCalendar({ days, appointments, types, onSelect, onDayClick 
               key={day.key}
               className={cn(
                 "min-h-28 border-b border-e p-1.5 last:border-e-0",
+                day.isOutsideMonth && "bg-muted/20 opacity-45",
                 day.isToday && "bg-primary/5",
               )}
             >
@@ -364,15 +422,25 @@ export interface ListCalendarProps {
 }
 
 export function ListCalendar({ appointments, types, onSelect }: ListCalendarProps) {
-  const rows = React.useMemo(
-    () =>
-      [...appointments].sort(
-        (a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime(),
-      ),
-    [appointments],
-  );
+  const dayGroups = React.useMemo(() => {
+    const sorted = [...appointments].sort(
+      (a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime(),
+    );
+    const groups: Array<{ key: string; date: Date; items: AppointmentRow[] }> = [];
+    for (const item of sorted) {
+      const d = new Date(item.startTime);
+      const key = dateKey(d);
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) {
+        last.items.push(item);
+      } else {
+        groups.push({ key, date: d, items: [item] });
+      }
+    }
+    return groups;
+  }, [appointments]);
 
-  if (rows.length === 0) {
+  if (dayGroups.length === 0) {
     return (
       <Card className="p-8 text-center text-sm text-muted-foreground">
         قرار یا رزروی در این بازه پیدا نشد.
@@ -383,29 +451,53 @@ export function ListCalendar({ appointments, types, onSelect }: ListCalendarProp
   return (
     <Card className="overflow-hidden p-0">
       <div className="divide-y">
-        {rows.map((appointment) => (
-          <button
-            key={appointment.id}
-            type="button"
-            onClick={() => onSelect(appointment)}
-            className="flex w-full flex-wrap items-center gap-3 px-3 py-2.5 text-start hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]"
-          >
-            <span className="flex size-11 shrink-0 flex-col items-center justify-center rounded-lg bg-muted/60">
-              <span className="text-[10px] text-muted-foreground">{jalaliFullDate(new Date(appointment.startTime)).split("/").slice(1).join("/")}</span>
-              <span className="text-[11px] font-bold">{timeLabel(new Date(appointment.startTime))}</span>
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold">{appointment.title}</span>
-              <span className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                <span>{appointmentTimeRange(appointment)}</span>
-                <span>{appointmentTypeTitle(appointment, types)}</span>
-                {customerName(appointment.customer) && <span>{customerName(appointment.customer)}</span>}
-              </span>
-            </span>
-            <span className={cn("rounded-full border px-2 py-0.5 text-[10px] font-medium", APPOINTMENT_STATUS_COLORS[appointment.status])}>
-              {APPOINTMENT_STATUS_LABELS[appointment.status]}
-            </span>
-          </button>
+        {dayGroups.map((group) => (
+          <div key={group.key}>
+            <div className="bg-muted/35 px-3.5 py-1.5 text-[11px] font-semibold text-muted-foreground">
+              {weekdayLabel(group.date)} · {jalaliFullDate(group.date)}
+            </div>
+            <div className="divide-y divide-border/50">
+              {group.items.map((appointment) => {
+                const color = appointmentTypeColor(appointment, types);
+                return (
+                  <button
+                    key={appointment.id}
+                    type="button"
+                    onClick={() => onSelect(appointment)}
+                    className="flex w-full flex-wrap items-center gap-3 px-3.5 py-2.5 text-start hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]"
+                  >
+                    <span
+                      className="size-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: color }}
+                    />
+                    <span className="w-24 shrink-0 text-xs font-semibold tabular-nums text-muted-foreground">
+                      {appointmentTimeRange(appointment)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold">{appointment.title}</span>
+                      <span className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                        <span>{appointmentTypeTitle(appointment, types)}</span>
+                        {customerName(appointment.customer) && (
+                          <span>· {customerName(appointment.customer)}</span>
+                        )}
+                        {appointment.crmLead && (
+                          <span>· فرصت: {appointment.crmLead.title}</span>
+                        )}
+                      </span>
+                    </span>
+                    <span
+                      className={cn(
+                        "rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                        APPOINTMENT_STATUS_COLORS[appointment.status],
+                      )}
+                    >
+                      {APPOINTMENT_STATUS_LABELS[appointment.status]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         ))}
       </div>
     </Card>
@@ -442,6 +534,11 @@ export function StaffSchedule({ days, appointments, types, resources, onSelect }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "fa"));
   }, [appointments, resources]);
 
+  const byDay = React.useMemo(
+    () => groupAppointmentsByDay(appointments),
+    [appointments],
+  );
+
   if (staff.length === 0) {
     return (
       <Card className="p-8 text-center text-sm text-muted-foreground">
@@ -450,8 +547,8 @@ export function StaffSchedule({ days, appointments, types, resources, onSelect }
     );
   }
 
-  const rowsFor = (staffId: string, day: Date) =>
-    appointmentsForDay(appointments, day).filter(
+  const rowsFor = (staffId: string, dayKey: string) =>
+    (byDay.get(dayKey) ?? []).filter(
       (appointment) =>
         appointment.responsibleUserId === staffId ||
         (appointment.resourceAssignments ?? []).some(
@@ -479,7 +576,7 @@ export function StaffSchedule({ days, appointments, types, resources, onSelect }
               <span className="truncate">{member.name}</span>
             </div>
             {days.map((day) => {
-              const rows = rowsFor(member.id, day.date);
+              const rows = rowsFor(member.id, day.key);
               return (
                 <div key={day.key} className={cn("min-h-16 space-y-1 border-e p-1", day.isToday && "bg-primary/5")}>
                   {rows.length === 0 ? (

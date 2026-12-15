@@ -26,8 +26,8 @@ export class BarcodeController {
   // خواندنی — هر نقشی می‌تواند بارکد بزند و مشخصات کالا را ببیند.
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES, Role.STAFF)
   @Get('lookup/:barcode')
-  lookup(@Param('barcode') barcode: string) {
-    return this.barcodeService.lookup(barcode);
+  lookup(@Param('barcode') barcode: string, @Req() req: any) {
+    return this.barcodeService.lookup(barcode, req.user);
   }
 
   /**
@@ -67,7 +67,7 @@ export class BarcodeController {
   @UseGuards(JwtAuthGuard)
   @Post('operation')
   operation(@Body() dto: any, @Req() req: any) {
-    return this.barcodeService.operation(dto, req.user.userId);
+    return this.barcodeService.operation(dto, req.user.userId, req.user);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
@@ -84,12 +84,13 @@ export class BarcodeController {
         image: file ? `/storage/inventory-logs/${file.filename}` : null,
       },
       req.user?.userId,
+      req.user,
     );
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Post('scan')
   scan(@Body() dto: any, @Req() req: any) {
-    return this.barcodeService.scan(dto, req.user?.userId);
+    return this.barcodeService.scan(dto, req.user?.userId, req.user);
   }
 }

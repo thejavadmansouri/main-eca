@@ -8,8 +8,10 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { bulkSetPrice } from "@/lib/api";
-import { money, parseNum, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
+import { parseNum, toFa } from "@/lib/format";
 import type { BulkPriceOp, BulkPriceSelect } from "@/lib/types";
 
 type Mode = "set" | "percent" | "markup";
@@ -133,24 +135,20 @@ export function BulkPriceDialog({
           {mode === "set" && (
             <div className="grid grid-cols-2 gap-3">
               <label className="flex flex-col gap-1 text-sm">
-                قیمت فروش
-                <Input
-                  dir="ltr"
-                  inputMode="numeric"
+                قیمت فروش ({unitLabel()})
+                <MoneyInput
                   className="h-10 text-right tabular-nums"
-                  value={salePrice ? money(salePrice) : ""}
-                  onChange={(e) => setSalePrice(parseNum(e.target.value))}
+                  value={salePrice}
+                  onChange={setSalePrice}
                   placeholder="بدون تغییر"
                 />
               </label>
               <label className="flex flex-col gap-1 text-sm">
-                قیمت خرید
-                <Input
-                  dir="ltr"
-                  inputMode="numeric"
+                قیمت خرید ({unitLabel()})
+                <MoneyInput
                   className="h-10 text-right tabular-nums"
-                  value={purchasePrice ? money(purchasePrice) : ""}
-                  onChange={(e) => setPurchasePrice(parseNum(e.target.value))}
+                  value={purchasePrice}
+                  onChange={setPurchasePrice}
                   placeholder="بدون تغییر"
                 />
               </label>

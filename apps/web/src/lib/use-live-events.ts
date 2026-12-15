@@ -11,10 +11,18 @@ import { useRealtimeStore } from "./realtime-store";
  */
 const API_PORT = process.env.NEXT_PUBLIC_API_PORT ?? "3000";
 
-function eventsSocketUrl(token: string): string {
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const host = window.location.hostname;
-  return `${proto}//${host}:${API_PORT}/events/ws?token=${encodeURIComponent(token)}`;
+const LOOPBACK_OR_LAN_HOST_RE =
+  /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/;
+
+export function eventsSocketUrl(token: string, loc?: Pick<Location, "protocol" | "hostname" | "host">): string {
+  const target = loc ?? window.location;
+  const proto = target.protocol === "https:" ? "wss:" : "ws:";
+  const host = target.hostname;
+  const encoded = encodeURIComponent(token);
+  if (!LOOPBACK_OR_LAN_HOST_RE.test(host)) {
+    return `${proto}//${target.host}/__kardo_api/events/ws?token=${encoded}`;
+  }
+  return `${proto}//${host}:${API_PORT}/events/ws?token=${encoded}`;
 }
 
 // ───────── تعاملِ جانبی با رویدادها (توست، زنگ، …) ─────────
@@ -110,6 +118,7 @@ export const MONEY_KEYS = k(
   "statement",
   "vouchers",
   "alerts",
+  "sidebar-notifications",
 );
 
 export const STOCK_KEYS = k(
@@ -123,6 +132,7 @@ export const STOCK_KEYS = k(
   "subtree-stats",
   "pricing-products",
   "site-ready-products",
+  "sidebar-notifications",
 );
 
 const CATALOG_KEYS = k(
@@ -172,6 +182,7 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "wood-station-queue", "station-queue", "production-matrix", "shopfloor-matrix",
     "production-orders", "all-wood-orders", "wood-order-detail", "handover-order",
     "cutting-list", "wood-cutting-list", "workshop-pending-orders", "inventory",
+    "wood-station-history", "active-work-sessions", "sidebar-notifications",
   ),
   "stock.changed": STOCK_KEYS,
   /*
@@ -188,13 +199,26 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
   "open-account.settled": MONEY_KEYS,
   "return.created": merge(MONEY_KEYS, STOCK_KEYS),
   "correction.created": merge(MONEY_KEYS, STOCK_KEYS),
-  "shortage.created": k("shortages"),
-  "shortage.updated": k("shortages"),
+  "shortage.created": k("shortages", "sidebar-notifications"),
+  "shortage.updated": k("shortages", "sidebar-notifications"),
   // تیکِ کارگر → پنل «کارهای انبار»، چیپِ پیشرفت روی فاکتورها و سند خرید.
-  "work-task.progress": k("work-tasks", "pos-recent-invoices", "purchases"),
-  "online-order.created": k("online-orders", "online-order-pending"),
+  "work-task.progress": k(
+    "work-tasks",
+    "work-tasks-count",
+    "work-task-detail",
+    "pos-recent-invoices",
+    "purchases",
+    "sidebar-notifications",
+  ),
+  "work-task.assigned": k(
+    "work-tasks",
+    "work-tasks-count",
+    "work-task-detail",
+    "sidebar-notifications",
+  ),
+  "online-order.created": k("online-orders", "online-order-pending", "sidebar-notifications"),
   "online-order.decided": merge(
-    k("online-orders", "online-order", "online-order-pending"),
+    k("online-orders", "online-order", "online-order-pending", "sidebar-notifications"),
     STOCK_KEYS,
   ),
   // خرید: موجودی، بدهی تأمین‌کننده، قیمت خرید (حاشیه‌ی سود) و اسناد.
@@ -202,7 +226,7 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     PURCHASE_KEYS,
     STOCK_KEYS,
     CATALOG_KEYS,
-    k("rep", "statement", "vouchers", "work-tasks"),
+    k("rep", "statement", "vouchers", "work-tasks", "sidebar-notifications"),
   ),
   "supplier.changed": PURCHASE_KEYS,
   "customer.changed": k(
@@ -214,12 +238,67 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "pos-customer-lookup",
     "pos-customer-balances",
     "open-accounts",
+    "sidebar-notifications",
   ),
   "product.changed": CATALOG_KEYS,
   // ابزارآلات/دارایی‌ها — پرونده، لیست و گزارش‌ها همان لحظه تازه می‌شوند.
-  "tool.changed": k("workshop-tools", "workshop-tool"),
+  "tool.changed": k("workshop-tools", "workshop-tool", "sidebar-notifications"),
   // دستگاه‌ها — پرونده، لیست و سرویس‌های دوره‌ای همان لحظه تازه می‌شوند.
-  "machine.changed": k("machines", "machine"),
+  "machine.changed": k("machines", "machine", "sidebar-notifications"),
+  // اعلان‌های پرسنل و پیام‌رسان داخلی — فقط کوئری‌های مرتبط تازه می‌شوند (بدون invalidateAll).
+  "notification.created": k(
+    "notifications",
+    "alerts",
+    "my-notifications",
+    "unread-notifications-count",
+    "notifications-center",
+    "sidebar-notifications",
+    "notification-bulletins",
+    "notification-bulletin",
+    "global-hidden-alerts",
+  ),
+  "chat.message": k(
+    "chat-messages",
+    "chat-unread",
+    "chat-groups",
+    "channel-messages",
+    "direct-messages",
+    "chat-unread-summary",
+    "chat-pins",
+    "chat-bookmarks",
+    "sidebar-notifications",
+  ),
+  "appointment.changed": k(
+    "appointments",
+    "appointment",
+    "appointment-reminders",
+    "crm-leads",
+    "sidebar-notifications",
+  ),
+  "hr.leave.changed": k(
+    "hr-leaves",
+    "my-leaves",
+    "leave-balance",
+    "profile-leaves",
+    "my-profile",
+    "sidebar-notifications",
+  ),
+  "hr.advance.changed": k(
+    "hr-advances",
+    "my-advances",
+    "profile-advances",
+    "my-profile",
+    "sidebar-notifications",
+  ),
+  "office.changed": k(
+    "office-kartabl",
+    "office-requests",
+    "office-request",
+    "office-templates",
+    "office-correspondences",
+    "office-correspondence",
+    "sidebar-notifications",
+  ),
 };
 
 /**
@@ -334,9 +413,14 @@ export function useLiveEvents(): void {
         dispatchLiveEvent(type, parsed);
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (closedByUs) return;
         useRealtimeStore.getState().setStatus("down");
+        // کد ۴۰۰۳ یعنی نشست جایگزین شده یا کاربر غیرفعال شده — تلاش دوباره بی‌فایده است.
+        if (ev.code === 4003) {
+          closedByUs = true;
+          return;
+        }
         // backoff نمایی با سقف ~15s تا شبکه‌ی قطع‌ووصلِ انبار سیل‌آسا reconnect نکند.
         const delay = Math.min(1000 * 2 ** attempt, 15000);
         attempt += 1;

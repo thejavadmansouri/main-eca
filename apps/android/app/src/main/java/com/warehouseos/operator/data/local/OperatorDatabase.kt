@@ -12,8 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorkTaskEntity::class,
         WorkTaskItemEntity::class,
         PendingPhotoEntity::class,
+        ChatOutboxEntity::class,
+        ChatDraftEntity::class,
     ],
-    version = 6,
+    version = 8,
     exportSchema = false,
 )
 abstract class OperatorDatabase : RoomDatabase() {
@@ -21,6 +23,7 @@ abstract class OperatorDatabase : RoomDatabase() {
     abstract fun catalogDao(): CatalogDao
     abstract fun workTaskDao(): WorkTaskDao
     abstract fun pendingPhotoDao(): PendingPhotoDao
+    abstract fun chatDao(): ChatDao
 
     companion object {
         /** v1 → v2: جدول کاتالوگ آفلاین اضافه شد. */
@@ -144,6 +147,75 @@ abstract class OperatorDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "ALTER TABLE work_task ADD COLUMN kind TEXT NOT NULL DEFAULT 'PICK'",
+                )
+            }
+        }
+
+        /**
+         * v6 → v7: ایزوله‌سازی صف آفلاین، عکس‌ها و کارهای انبار به حساب کاربر (userId).
+         * ردیف‌های قدیمی بدون مالک مقدار '' می‌گیرند و هرگز به‌اشتباه زیر نام کاربر
+         * جدید تبلت مشترک ارسال نمی‌شوند.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `outbox` ADD COLUMN `userId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_outbox_userId` ON `outbox` (`userId`)")
+
+                db.execSQL("ALTER TABLE `pending_photo` ADD COLUMN `userId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_photo_userId` ON `pending_photo` (`userId`)")
+
+                db.execSQL("ALTER TABLE `work_task` ADD COLUMN `userId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_work_task_userId` ON `work_task` (`userId`)")
+
+                db.execSQL("ALTER TABLE `work_task_item` ADD COLUMN `userId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_work_task_item_userId` ON `work_task_item` (`userId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_work_task_item_taskId` ON `work_task_item` (`taskId`)")
+            }
+        }
+
+        /**
+         * v7 → v8: جداول صف ارسال آفلاین و پیش‌نویس‌های پیام‌رسان به‌تفکیک `userId`.
+         * افزایشی و بدون حذف داده‌های قبلی.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_outbox` (
+                        `clientMessageId` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `conversationKey` TEXT NOT NULL,
+                        `channelId` TEXT,
+                        `recipientId` TEXT,
+                        `content` TEXT NOT NULL,
+                        `replyToId` TEXT,
+                        `replyPreviewSender` TEXT,
+                        `replyPreviewContent` TEXT,
+                        `localAttachmentsJson` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `attemptCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`clientMessageId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chat_outbox_userId` ON `chat_outbox` (`userId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chat_outbox_userId_conversationKey` ON `chat_outbox` (`userId`, `conversationKey`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_draft` (
+                        `userId` TEXT NOT NULL,
+                        `conversationKey` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`userId`, `conversationKey`)
+                    )
+                    """.trimIndent(),
                 )
             }
         }

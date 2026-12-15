@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -116,10 +117,19 @@ export class AppointmentsPublicController {
 
   /** بازهٔ یک روزِ شمسی در منطقهٔ زمانی کارگاه. */
   private dayRange(dateKey: string): { from: string; to: string } {
-    const [y, m, d] = dateKey.split('-').map(Number);
-    const probe = new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1, 12, 0, 0));
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+    if (!match) {
+      throw new BadRequestException('فرمت تاریخ نامعتبر است (YYYY-MM-DD)');
+    }
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    const d = Number(match[3]);
+    const probe = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
     const offset = this.tzOffsetMs('Asia/Tehran', probe);
-    const from = new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1) - offset);
+    const from = new Date(Date.UTC(y, m - 1, d) - offset);
+    if (!Number.isFinite(from.getTime())) {
+      throw new BadRequestException('تاریخ نامعتبر است');
+    }
     const to = new Date(from.getTime() + 86_400_000);
     return { from: from.toISOString(), to: to.toISOString() };
   }

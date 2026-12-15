@@ -240,7 +240,7 @@ export function listBanners(): Promise<T.Banner[]> {
 
 export function createBanner(file: File, dto: T.BannerMetaDto): Promise<T.Banner> {
   const fd = new FormData();
-  fd.append("file", file);
+  fd.append("image", file);
   appendBannerMeta(fd, dto);
   return apiFetch<T.Banner>("/banners", { method: "POST", body: fd });
 }
@@ -251,7 +251,7 @@ export function updateBanner(id: string, dto: T.BannerMetaDto): Promise<T.Banner
 
 export function replaceBannerImage(id: string, file: File): Promise<T.Banner> {
   const fd = new FormData();
-  fd.append("file", file);
+  fd.append("image", file);
   return apiFetch<T.Banner>(`/banners/${encodeURIComponent(id)}/image`, { method: "POST", body: fd });
 }
 
@@ -355,6 +355,157 @@ export function getSiteOverview(): Promise<{
   inFlight: number;
   customers: number;
   onlineProducts: number;
+  publishedContent?: number;
+  draftContent?: number;
 }> {
   return apiFetch("/site-admin/overview");
+}
+
+export function getSiteSyncHealth(): Promise<{
+  lastPullAt: string | null;
+  waitingForShop: number;
+}> {
+  return apiFetch("/site-admin/sync-health");
+}
+
+export function listSiteCustomers(params: { q?: string; page?: number } = {}): Promise<{
+  items: T.SiteAdminCustomerItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+}> {
+  const qs = new URLSearchParams();
+  if (params.q?.trim()) qs.set("q", params.q.trim());
+  if (params.page && params.page > 1) qs.set("page", String(params.page));
+  const s = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch(`/site-admin/customers${s}`);
+}
+
+export function listSiteProducts(params: {
+  q?: string;
+  page?: number;
+  all?: boolean;
+} = {}): Promise<{
+  items: T.SiteAdminProductItem[];
+  unit?: "RIAL" | "TOMAN";
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+}> {
+  const qs = new URLSearchParams();
+  if (params.q?.trim()) qs.set("q", params.q.trim());
+  if (params.page && params.page > 1) qs.set("page", String(params.page));
+  if (params.all) qs.set("all", "true");
+  const s = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch(`/site-admin/products${s}`);
+}
+
+export function setSiteProductOnline(
+  id: string,
+  showOnline: boolean
+): Promise<{ id: string; showOnline: boolean }> {
+  return apiFetch(`/site-admin/products/${encodeURIComponent(id)}/online`, {
+    method: "PATCH",
+    body: { showOnline },
+  });
+}
+
+export function listCustomInquiriesAdmin(): Promise<T.StoredCustomInquiry[]> {
+  return apiFetch("/site-admin/custom-inquiries");
+}
+
+export function updateCustomInquiryStatus(
+  trackingCode: string,
+  status: T.CustomInquiryStatus
+): Promise<T.StoredCustomInquiry> {
+  return apiFetch(
+    `/site-admin/custom-inquiries/${encodeURIComponent(trackingCode)}`,
+    {
+      method: "PATCH",
+      body: { status },
+    }
+  );
+}
+
+// ----- تنظیمات عمومی سایت -----
+
+export function getAdminSiteSettings(): Promise<T.AdminShopSettings> {
+  return apiFetch("/site-admin/settings");
+}
+
+export function updateAdminSiteSettings(
+  dto: Partial<Omit<T.AdminShopSettings, "id" | "siteUnit" | "storedUnit">>
+): Promise<T.AdminShopSettings> {
+  return apiFetch("/site-admin/settings", { method: "PATCH", body: dto });
+}
+
+// ----- مدیریت مقالات و صفحات ثابت (CMS) -----
+
+export function listShopContentAdmin(params: {
+  kind?: T.ShopContentKind;
+  status?: T.ShopContentStatus;
+  q?: string;
+} = {}): Promise<T.ShopContentListResponse> {
+  const qs = new URLSearchParams();
+  if (params.kind) qs.set("kind", params.kind);
+  if (params.status) qs.set("status", params.status);
+  if (params.q?.trim()) qs.set("q", params.q.trim());
+  const s = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch(`/shop-content${s}`);
+}
+
+export function createShopContent(
+  dto: T.SaveShopContentDto,
+  coverFile?: File | null
+): Promise<T.ShopContentAdminItem> {
+  if (coverFile) {
+    const fd = new FormData();
+    fd.append("image", coverFile);
+    fd.append("title", dto.title);
+    fd.append("body", dto.body);
+    if (dto.kind) fd.append("kind", dto.kind);
+    if (dto.slug) fd.append("slug", dto.slug);
+    if (dto.excerpt) fd.append("excerpt", dto.excerpt);
+    if (dto.status) fd.append("status", dto.status);
+    return apiFetch("/shop-content", { method: "POST", body: fd });
+  }
+  return apiFetch("/shop-content", { method: "POST", body: dto });
+}
+
+export function updateShopContent(
+  id: string,
+  dto: Partial<T.SaveShopContentDto>
+): Promise<T.ShopContentAdminItem> {
+  return apiFetch(`/shop-content/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: dto,
+  });
+}
+
+export function replaceShopContentCover(
+  id: string,
+  file: File
+): Promise<T.ShopContentAdminItem> {
+  const fd = new FormData();
+  fd.append("image", file);
+  return apiFetch(`/shop-content/${encodeURIComponent(id)}/cover`, {
+    method: "POST",
+    body: fd,
+  });
+}
+
+export function removeShopContentCover(
+  id: string
+): Promise<T.ShopContentAdminItem> {
+  return apiFetch(`/shop-content/${encodeURIComponent(id)}/cover`, {
+    method: "DELETE",
+  });
+}
+
+export function deleteShopContent(id: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/shop-content/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }

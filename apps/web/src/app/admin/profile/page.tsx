@@ -31,12 +31,15 @@ import {
   KeyRound,
   Lock,
   Save,
+  Camera,
 } from "lucide-react";
 
 import { ProfileLeavesTab } from "./profile-leaves-tab";
 import { ProfileAdvancesTab } from "./profile-advances-tab";
+import { EmployeeSummaryCard } from "../hr/employee-summary-card";
 
-import { getMyProfile, updateUserPassword } from "@/lib/api";
+import { getEmployeeSummary, getMyProfile, updateUserPassword, uploadMyAvatar, deleteMyAvatar } from "@/lib/api";
+import { ProfileAvatar, ProfileAvatarDialog } from "@/components/profile-avatar";
 import { useAuthStore } from "@/lib/auth-store";
 import { amount, faDate, money, toFa, ROLE_LABELS } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -59,10 +62,18 @@ const ROLE_BADGE_CLASS: Record<string, string> = {
 
 export default function UserProfilePage() {
   const currentUser = useAuthStore((s) => s.user);
+  const updateUser = useAuthStore((s) => s.updateUser);
   const { toast } = useToast();
+  const [summaryRange, setSummaryRange] = React.useState(() => {
+    const now = new Date();
+    const from = new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+    const to = now.toISOString().slice(0, 10);
+    return { from, to };
+  });
   const qc = useQueryClient();
 
   const [activeTab, setActiveTab] = React.useState<string>("tasks");
+  const [avatarDialogOpen, setAvatarDialogOpen] = React.useState(false);
 
   // فرم تغییر رمز عبور
   const [newPassword, setNewPassword] = React.useState("");
@@ -71,6 +82,55 @@ export default function UserProfilePage() {
   const profileQ = useQuery({
     queryKey: ["my-profile"],
     queryFn: getMyProfile,
+  });
+
+  React.useEffect(() => {
+    const serverAvatar = profileQ.data?.avatarAssetId ?? null;
+    if (!profileQ.data || !currentUser) return;
+    if ((currentUser.avatarAssetId ?? null) !== serverAvatar) {
+      updateUser?.({ avatarAssetId: serverAvatar });
+    }
+  }, [profileQ.data, currentUser, updateUser]);
+
+  const syncAvatarCaches = React.useCallback(
+    (avatarAssetId: string | null) => {
+      updateUser?.({ avatarAssetId });
+      qc.invalidateQueries({ queryKey: ["my-profile"] });
+      qc.invalidateQueries({ queryKey: ["staff-options"] });
+      qc.invalidateQueries({ queryKey: ["employees"] });
+      qc.invalidateQueries({ queryKey: ["employee"] });
+    },
+    [qc, updateUser],
+  );
+
+  const uploadAvatarMut = useMutation({
+    mutationFn: (file: File) => uploadMyAvatar(file),
+    onSuccess: (res) => {
+      syncAvatarCaches(res.avatarAssetId);
+      toast({ title: "عکس پروفایل شما ثبت شد" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در ثبت عکس پروفایل",
+        description: err?.message || "آپلود انجام نشد.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteAvatarMut = useMutation({
+    mutationFn: () => deleteMyAvatar(),
+    onSuccess: () => {
+      syncAvatarCaches(null);
+      toast({ title: "عکس پروفایل شما حذف شد" });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در حذف عکس پروفایل",
+        description: err?.message || "حذف انجام نشد.",
+        variant: "destructive",
+      });
+    },
   });
 
   const changePasswordMutation = useMutation({
@@ -153,9 +213,24 @@ export default function UserProfilePage() {
         <CardContent className="p-5 sm:p-6">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="flex items-center gap-4">
-              <div className="size-16 sm:size-20 rounded-2xl bg-primary/10 border-2 border-primary/20 flex items-center justify-center text-primary font-black text-2xl shadow-inner">
-                {data.fullName?.charAt(0) || data.username.charAt(0)}
-              </div>
+              <button
+                type="button"
+                onClick={() => setAvatarDialogOpen(true)}
+                title="افزودن یا تغییر عکس پروفایل"
+                aria-label="تغییر عکس پروفایل"
+                className="group relative shrink-0 rounded-2xl cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <ProfileAvatar
+                  assetId={data.avatarAssetId ?? currentUser?.avatarAssetId}
+                  name={data.fullName || data.username}
+                  variant="full"
+                  className="size-16 sm:size-20 rounded-2xl bg-primary/10 border-2 border-primary/20 text-primary shadow-inner"
+                  fallbackClassName="font-black text-2xl"
+                />
+                <span className="absolute -bottom-1 -left-1 flex size-6 items-center justify-center rounded-full border-2 border-card bg-primary text-primary-foreground shadow-sm transition-transform group-hover:scale-105">
+                  <Camera className="size-3" />
+                </span>
+              </button>
               <div className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-xl sm:text-2xl font-black text-foreground">
@@ -216,6 +291,16 @@ export default function UserProfilePage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* کارت خلاصهٔ بازه‌دار عملکرد، مرخصی، مساعده و حضور (فاز ۶) */}
+      {employee?.id && (
+        <ProfileEmployeeSummaryBridge
+          employeeId={employee.id}
+          from={summaryRange.from}
+          to={summaryRange.to}
+          onRangeChange={(from, to) => setSummaryRange({ from, to })}
+        />
+      )}
 
       {/* تب‌های اصلی محتوا (خلاصه شده در ۴ بخش استاندارد) */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
@@ -542,14 +627,14 @@ export default function UserProfilePage() {
                           </td>
                           <td className="py-3 px-3 font-mono">{toFa(slip.workingDays)} روز</td>
                           <td className="py-3 px-3 font-mono">{toFa(slip.overtimeHours || 0)} ساعت</td>
-                          <td className="py-3 px-3 font-mono text-muted-foreground">{money(slip.grossSalary)}</td>
-                          <td className="py-3 px-3 font-mono text-rose-600">{money(slip.insuranceDeduction)}</td>
-                          <td className="py-3 px-3 font-mono text-rose-600">{money(slip.taxDeduction)}</td>
+                          <td className="py-3 px-3 font-mono text-muted-foreground">{money(slip.totalGrossSalary ?? slip.grossSalary)}</td>
+                          <td className="py-3 px-3 font-mono text-rose-600">{money(slip.workerInsurance ?? slip.insuranceDeduction)}</td>
+                          <td className="py-3 px-3 font-mono text-rose-600">{money(slip.incomeTax ?? slip.taxDeduction)}</td>
                           <td className="py-3 px-3 font-mono text-rose-600">
                             {money((slip.loanDeductions || 0) + (slip.otherDeductions || 0))}
                           </td>
                           <td className="py-3 px-4 text-left font-mono font-black text-emerald-700 text-sm">
-                            {money(slip.netPay)}
+                            {money(slip.netPayable ?? slip.netPay)}
                           </td>
                         </tr>
                       ))}
@@ -633,12 +718,13 @@ export default function UserProfilePage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-4">
-                <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-3.5">
+                <form autoComplete="off" onSubmit={handlePasswordSubmit} className="flex flex-col gap-3.5">
                   <div className="flex flex-col gap-1.5">
                     <Label className="text-xs font-bold text-foreground">رمز عبور جدید</Label>
                     <Input
                       type="password"
                       dir="ltr"
+                      autoComplete="new-password"
                       className="font-mono text-left h-9 text-xs"
                       placeholder="••••••••"
                       value={newPassword}
@@ -651,6 +737,7 @@ export default function UserProfilePage() {
                     <Input
                       type="password"
                       dir="ltr"
+                      autoComplete="new-password"
                       className="font-mono text-left h-9 text-xs"
                       placeholder="••••••••"
                       value={confirmPassword}
@@ -672,6 +759,52 @@ export default function UserProfilePage() {
           </div>
         </TabsContent>
       </Tabs>
+
+      <ProfileAvatarDialog
+        open={avatarDialogOpen}
+        onOpenChange={setAvatarDialogOpen}
+        title="عکس پروفایل من"
+        subtitle="عکس پروفایل شما در پیام‌رسان و پرونده کارگزینی نمایش داده می‌شود"
+        name={data.fullName || data.username}
+        assetId={data.avatarAssetId ?? currentUser?.avatarAssetId}
+        isPending={uploadAvatarMut.isPending || deleteAvatarMut.isPending}
+        onUpload={async (file) => {
+          await uploadAvatarMut.mutateAsync(file);
+        }}
+        onDelete={async () => {
+          await deleteAvatarMut.mutateAsync();
+        }}
+      />
     </div>
+  );
+}
+
+function ProfileEmployeeSummaryBridge({
+  employeeId,
+  from,
+  to,
+  onRangeChange,
+}: {
+  employeeId: string;
+  from: string;
+  to: string;
+  onRangeChange: (from: string, to: string) => void;
+}) {
+  const summaryQ = useQuery({
+    queryKey: ["employee-summary", employeeId, from, to],
+    queryFn: () => getEmployeeSummary(employeeId, { from, to }),
+    retry: false,
+  });
+
+  return (
+    <EmployeeSummaryCard
+      summary={summaryQ.data}
+      isLoading={summaryQ.isLoading}
+      isError={summaryQ.isError}
+      errorMessage={(summaryQ.error as any)?.message}
+      from={from}
+      to={to}
+      onRangeChange={onRangeChange}
+    />
   );
 }

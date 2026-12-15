@@ -14,9 +14,12 @@ import {
   ChevronDown,
   FileCode,
   FileText,
+  MapPin,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
   Dialog,
@@ -45,6 +48,8 @@ import {
   type SearchMode,
   type SheetExclusionZone,
   type SheetResult,
+  type SheetSizeComparisonItem,
+  type StockOffcutInput,
 } from "./nesting-engine";
 import type { RawPartItem } from "./edge-deduction";
 import {
@@ -89,6 +94,7 @@ interface SawOptimizerToolbarProps {
   activeSheet?: SheetResult | null;
   activeMaterialName?: string;
   availableOffcutsCount: number;
+  availableOffcuts?: StockOffcutInput[];
   orderName?: string;
   orderCode?: string;
 }
@@ -101,6 +107,7 @@ export function SawOptimizerToolbar({
   activeSheet,
   activeMaterialName,
   availableOffcutsCount,
+  availableOffcuts,
   orderName = "سفارش کارگاه کاردو",
   orderCode = "",
 }: SawOptimizerToolbarProps) {
@@ -125,25 +132,152 @@ export function SawOptimizerToolbar({
   const [ezW, setEzW] = React.useState(220);
   const [ezH, setEzH] = React.useState(220);
 
-  const comparisonRows = React.useMemo(() => {
-    if (!compareOpen) return [];
-    const baseOpts: Omit<NestingOptions, "sheetWidth" | "sheetHeight"> = {
-      kerf: state.kerf,
-      trim: state.trim,
-      deductPvc: state.deductPvc,
-      rotationMode: state.rotationMode,
-      searchMode: state.searchMode,
-      firstCutDirection: state.firstCutDirection,
-      sawMode: state.sawMode,
-      maxStages: state.maxStages,
-      minimizeRotation: state.minimizeRotation,
-      goal: state.goal,
-      sheetPrice: state.sheetPrice,
-      cutCostPerCut: state.cutCostPerCut,
-      useOffcutsFirst: state.useOffcutsFirst,
+  // دیبانس ورودی‌های عددی اره (~300ms) با محافظت در برابر NaN و مقادیر منفی
+  const [kerfInput, setKerfInput] = React.useState(String(state.kerf));
+  const [trimInput, setTrimInput] = React.useState(String(state.trim));
+  const kerfTimerRef = React.useRef<number | null>(null);
+  const trimTimerRef = React.useRef<number | null>(null);
+  const onChangeRef = React.useRef(onChange);
+  onChangeRef.current = onChange;
+
+  React.useEffect(() => {
+    setKerfInput(String(state.kerf));
+  }, [state.kerf]);
+
+  React.useEffect(() => {
+    setTrimInput(String(state.trim));
+  }, [state.trim]);
+
+  React.useEffect(() => {
+    return () => {
+      if (kerfTimerRef.current !== null) window.clearTimeout(kerfTimerRef.current);
+      if (trimTimerRef.current !== null) window.clearTimeout(trimTimerRef.current);
     };
-    return compareSheetSizes(parts, DEFAULT_SHEET_CANDIDATES, baseOpts);
-  }, [compareOpen, parts, state]);
+  }, []);
+
+  const parseNonNegativeNumber = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(0, n);
+  };
+
+  const handleKerfInputChange = (raw: string) => {
+    setKerfInput(raw);
+    if (kerfTimerRef.current !== null) window.clearTimeout(kerfTimerRef.current);
+    kerfTimerRef.current = window.setTimeout(() => {
+      kerfTimerRef.current = null;
+      const parsed = parseNonNegativeNumber(raw);
+      if (parsed !== null) {
+        onChangeRef.current({ kerf: parsed });
+      }
+    }, 300);
+  };
+
+  const handleKerfBlur = () => {
+    if (kerfTimerRef.current !== null) {
+      window.clearTimeout(kerfTimerRef.current);
+      kerfTimerRef.current = null;
+    }
+    const parsed = parseNonNegativeNumber(kerfInput);
+    if (parsed !== null) {
+      setKerfInput(String(parsed));
+      if (parsed !== state.kerf) onChangeRef.current({ kerf: parsed });
+    } else {
+      setKerfInput(String(state.kerf));
+    }
+  };
+
+  const handleTrimInputChange = (raw: string) => {
+    setTrimInput(raw);
+    if (trimTimerRef.current !== null) window.clearTimeout(trimTimerRef.current);
+    trimTimerRef.current = window.setTimeout(() => {
+      trimTimerRef.current = null;
+      const parsed = parseNonNegativeNumber(raw);
+      if (parsed !== null) {
+        onChangeRef.current({ trim: parsed });
+      }
+    }, 300);
+  };
+
+  const handleTrimBlur = () => {
+    if (trimTimerRef.current !== null) {
+      window.clearTimeout(trimTimerRef.current);
+      trimTimerRef.current = null;
+    }
+    const parsed = parseNonNegativeNumber(trimInput);
+    if (parsed !== null) {
+      setTrimInput(String(parsed));
+      if (parsed !== state.trim) onChangeRef.current({ trim: parsed });
+    } else {
+      setTrimInput(String(state.trim));
+    }
+  };
+
+  const [comparisonRows, setComparisonRows] = React.useState<SheetSizeComparisonItem[]>([]);
+  const [compareLoading, setCompareLoading] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!compareOpen) {
+      setCompareLoading(false);
+      return;
+    }
+    setCompareLoading(true);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const baseOpts: Omit<NestingOptions, "sheetWidth" | "sheetHeight"> = {
+        kerf: state.kerf,
+        trim: state.trim,
+        deductPvc: state.deductPvc,
+        rotationMode: state.rotationMode,
+        searchMode: state.searchMode,
+        firstCutDirection: state.firstCutDirection,
+        sawMode: state.sawMode,
+        maxStages: state.maxStages,
+        minimizeRotation: state.minimizeRotation,
+        goal: state.goal,
+        sheetPrice: state.sheetPrice,
+        cutCostPerCut: state.cutCostPerCut,
+        useOffcutsFirst: state.useOffcutsFirst,
+        ...(availableOffcuts?.length ? { availableOffcuts } : {}),
+      };
+      const rows = compareSheetSizes(parts, DEFAULT_SHEET_CANDIDATES, baseOpts);
+      if (!cancelled) {
+        setComparisonRows(rows);
+        setCompareLoading(false);
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [compareOpen, parts, state, availableOffcuts]);
+
+  const reusedOffcutSheets = React.useMemo(
+    () =>
+      nestingResult.groups.flatMap((group) =>
+        group.sheets
+          .filter((sheet) => sheet.isOffcut)
+          .map((sheet) => ({
+            id: sheet.offcutId || `${group.groupKey}-${String(sheet.sheetNumber)}`,
+            barcode: sheet.offcutBarcode || String(sheet.sheetNumber),
+            shelfLocation: sheet.shelfLocation || null,
+            width: sheet.width,
+            height: sheet.height,
+            partsCount: sheet.parts.length,
+            materialName: group.materialName,
+          })),
+      ),
+    [nestingResult],
+  );
+
+  const hasExportableSheets = React.useMemo(
+    () => nestingResult.groups.some((g) => g.sheets.some((s) => s.parts.length > 0)),
+    [nestingResult],
+  );
+  const canExportActiveSheet = Boolean(activeSheet && activeSheet.parts.length > 0);
 
   const handlePrintPdf = (colorMode: "color" | "bw") => {
     const html = build2DCuttingReportHtml(nestingResult, {
@@ -161,26 +295,42 @@ export function SawOptimizerToolbar({
   };
 
   const handleExportActiveSheetDxf = async () => {
-    if (!activeSheet) return;
+    if (!activeSheet || activeSheet.parts.length === 0) {
+      toast.error("ورق فعالی با قطعه چیدمان‌شده برای خروجی DXF وجود ندارد.");
+      return;
+    }
     const res = await buildSingleSheetDxf(activeSheet, activeMaterialName || "MDF", dxfOpts);
     triggerTextDownload(res.filename, res.content);
     toast.success(`فایل DXF ورق ${activeSheet.sheetNumber} ذخیره شد.`);
   };
 
   const handleExportAllCombinedDxf = async () => {
+    if (!hasExportableSheets) {
+      toast.error("ورق یا قطعه‌ای برای خروجی DXF وجود ندارد.");
+      return;
+    }
     const res = await buildAllSheetsCombinedDxf(nestingResult, dxfOpts);
     triggerTextDownload(res.filename, res.content);
     toast.success(`فایل DXF تمام ${toFa(nestingResult.grandTotalSheets)} ورق ذخیره شد.`);
   };
 
   const handleExportPerSheetZip = async () => {
+    if (!hasExportableSheets) {
+      toast.error("ورق یا قطعه‌ای برای خروجی ZIP وجود ندارد.");
+      return;
+    }
     const files = await buildPerSheetDxfFiles(nestingResult, dxfOpts);
+    if (!files.length) {
+      toast.error("فایل DXF قابل خروجی ایجاد نشد.");
+      return;
+    }
     const bytes = buildZipArchive(files.map((f) => ({ name: f.filename, content: f.content })));
     triggerBinaryDownload(`kardo-sheets-dxf-${files.length}x.zip`, bytes);
     toast.success(`آرشیو ZIP شامل ${toFa(files.length)} فایل DXF مجزا دانلود شد.`);
   };
 
   const handleAddExclusionZone = () => {
+    if (!Number.isFinite(ezX) || !Number.isFinite(ezY) || !Number.isFinite(ezW) || !Number.isFinite(ezH)) return;
     if (ezW <= 0 || ezH <= 0) return;
     onChange({
       exclusionZones: [
@@ -188,8 +338,8 @@ export function SawOptimizerToolbar({
         {
           id: `zone-${Date.now()}`,
           name: `منطقه ممنوعه ${state.exclusionZones.length + 1}`,
-          x: ezX,
-          y: ezY,
+          x: Math.max(0, ezX),
+          y: Math.max(0, ezY),
           width: ezW,
           height: ezH,
         },
@@ -236,9 +386,11 @@ export function SawOptimizerToolbar({
           >
             <Recycle className="size-3.5" />
             <span>بازیافت خودکار پرتی انبار</span>
-            {availableOffcutsCount > 0 && (
+            {(availableOffcutsCount > 0 || reusedOffcutSheets.length > 0) && (
               <Badge variant="outline" className="text-[10px] font-mono px-1.5">
-                {toFa(availableOffcutsCount)}
+                {reusedOffcutSheets.length > 0
+                  ? `${toFa(reusedOffcutSheets.length)} / ${toFa(Math.max(availableOffcutsCount, reusedOffcutSheets.length))}`
+                  : toFa(availableOffcutsCount)}
               </Badge>
             )}
           </button>
@@ -281,15 +433,15 @@ export function SawOptimizerToolbar({
                 <span>گزارش PDF سیاه‌سفید اقتصادی</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={handleExportActiveSheetDxf} disabled={!activeSheet} className="gap-2">
+              <DropdownMenuItem onClick={handleExportActiveSheetDxf} disabled={!canExportActiveSheet} className="gap-2">
                 <FileCode className="size-3.5 text-indigo-600" />
                 <span>DXF CNC همین ورق</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={handleExportAllCombinedDxf} className="gap-2">
+              <DropdownMenuItem onClick={handleExportAllCombinedDxf} disabled={!hasExportableSheets} className="gap-2">
                 <FileCode className="size-3.5 text-purple-600" />
                 <span>DXF CNC کل ورق‌ها (یک فایل)</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={handleExportPerSheetZip} className="gap-2">
+              <DropdownMenuItem onClick={handleExportPerSheetZip} disabled={!hasExportableSheets} className="gap-2">
                 <Archive className="size-3.5 text-emerald-600" />
                 <span>آرشیو ZIP (یک DXF برای هر ورق)</span>
               </DropdownMenuItem>
@@ -302,6 +454,35 @@ export function SawOptimizerToolbar({
           </DropdownMenu>
         </div>
       </div>
+
+      {/* نوار سریع بارکد و موقعیت قفسه پرتی‌های متصل‌شده به چیدمان */}
+      {state.useOffcutsFirst && reusedOffcutSheets.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-primary/35 bg-primary/10 px-3.5 py-2 text-xs">
+          <span className="font-bold text-foreground flex items-center gap-1.5 shrink-0">
+            <Recycle className="size-3.5 text-primary" />
+            <span>پرتی‌های انتخاب‌شده از انبار:</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {reusedOffcutSheets.map((item) => (
+              <span
+                key={item.id}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-2xs"
+              >
+                <span className="font-mono font-bold text-primary">{item.barcode}</span>
+                {item.shelfLocation && (
+                  <span className="inline-flex items-center gap-0.5 text-muted-foreground">
+                    <MapPin className="size-3" />
+                    <span>قفسه {item.shelfLocation}</span>
+                  </span>
+                )}
+                <span className="text-[10px] text-muted-foreground font-mono">
+                  ({toFa(item.partsCount)} قطعه)
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* پنل بازشونده تنظیمات دقیق اره و الگوریتم */}
       {settingsOpen && (
@@ -400,11 +581,25 @@ export function SawOptimizerToolbar({
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
             <label className="space-y-1">
               <span className="text-[10px] text-muted-foreground">ضخامت تیغ اره (mm)</span>
-              <Input type="number" value={state.kerf} onChange={(e) => onChange({ kerf: Math.max(0, Number(e.target.value)) })} className="h-8 text-xs font-mono" />
+              <Input
+                type="number"
+                min={0}
+                value={kerfInput}
+                onChange={(e) => handleKerfInputChange(e.target.value)}
+                onBlur={handleKerfBlur}
+                className="h-8 text-xs font-mono"
+              />
             </label>
             <label className="space-y-1">
               <span className="text-[10px] text-muted-foreground">اصلاح دور ورق Trim (mm)</span>
-              <Input type="number" value={state.trim} onChange={(e) => onChange({ trim: Math.max(0, Number(e.target.value)) })} className="h-8 text-xs font-mono" />
+              <Input
+                type="number"
+                min={0}
+                value={trimInput}
+                onChange={(e) => handleTrimInputChange(e.target.value)}
+                onBlur={handleTrimBlur}
+                className="h-8 text-xs font-mono"
+              />
             </label>
             <label className="space-y-1">
               <span className="text-[10px] text-muted-foreground">جهت رگه و چرخش</span>
@@ -420,19 +615,17 @@ export function SawOptimizerToolbar({
             </label>
 
             <label className="flex items-center gap-2 h-8 px-2 rounded-lg border border-border bg-background cursor-pointer">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={state.deductPvc}
-                onChange={(e) => onChange({ deductPvc: e.target.checked })}
+                onCheckedChange={(checked) => onChange({ deductPvc: Boolean(checked) })}
               />
               <span className="text-[11px] font-bold">کسر خودکار نوار PVC</span>
             </label>
 
             <label className="flex items-center gap-2 h-8 px-2 rounded-lg border border-border bg-background cursor-pointer col-span-2">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={state.minimizeRotation}
-                onChange={(e) => onChange({ minimizeRotation: e.target.checked })}
+                onCheckedChange={(checked) => onChange({ minimizeRotation: Boolean(checked) })}
               />
               <span className="text-[11px] font-bold">کاهش چرخش قطعات (اولویت هم‌جهت)</span>
             </label>
@@ -443,10 +636,10 @@ export function SawOptimizerToolbar({
             <span className="font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1">
               <ShieldAlert className="size-3.5" /> ناحیه ممنوعه روی ورق (X, Y, W, H):
             </span>
-            <Input type="number" value={ezX} onChange={(e) => setEzX(Number(e.target.value) || 0)} className="h-7 w-16 text-[11px] font-mono" />
-            <Input type="number" value={ezY} onChange={(e) => setEzY(Number(e.target.value) || 0)} className="h-7 w-16 text-[11px] font-mono" />
-            <Input type="number" value={ezW} onChange={(e) => setEzW(Number(e.target.value) || 0)} className="h-7 w-16 text-[11px] font-mono" />
-            <Input type="number" value={ezH} onChange={(e) => setEzH(Number(e.target.value) || 0)} className="h-7 w-16 text-[11px] font-mono" />
+            <Input type="number" min={0} value={ezX} onChange={(e) => { const n = Number(e.target.value); setEzX(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-7 w-16 text-[11px] font-mono" />
+            <Input type="number" min={0} value={ezY} onChange={(e) => { const n = Number(e.target.value); setEzY(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-7 w-16 text-[11px] font-mono" />
+            <Input type="number" min={1} value={ezW} onChange={(e) => { const n = Number(e.target.value); setEzW(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-7 w-16 text-[11px] font-mono" />
+            <Input type="number" min={1} value={ezH} onChange={(e) => { const n = Number(e.target.value); setEzH(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-7 w-16 text-[11px] font-mono" />
             <Button type="button" size="sm" variant="outline" onClick={handleAddExclusionZone} className="h-7 text-[11px] border-rose-500/40 text-rose-600">
               + افزودن ناحیه ممنوعه
             </Button>
@@ -479,6 +672,12 @@ export function SawOptimizerToolbar({
             </DialogDescription>
           </DialogHeader>
           <div className="overflow-x-auto">
+            {compareLoading ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground" role="status">
+                <Loader2 className="size-4 animate-spin text-amber-500" />
+                <span>در حال محاسبه و مقایسه سایزهای استاندارد ورق...</span>
+              </div>
+            ) : (
             <table className="w-full text-right text-xs border-collapse">
               <thead>
                 <tr className="border-b border-border bg-muted/40">
@@ -523,6 +722,7 @@ export function SawOptimizerToolbar({
                 ))}
               </tbody>
             </table>
+            )}
           </div>
         </DialogContent>
       </Dialog>
@@ -552,8 +752,9 @@ export function SawOptimizerToolbar({
               <span className="font-bold">قطر تیغه فرز CNC (mm)</span>
               <Input
                 type="number"
+                min={0}
                 value={dxfOpts.toolDiameterMm}
-                onChange={(e) => setDxfOpts((p) => ({ ...p, toolDiameterMm: Number(e.target.value) || 6 }))}
+                onChange={(e) => { const n = Number(e.target.value); setDxfOpts((p) => ({ ...p, toolDiameterMm: Number.isFinite(n) ? Math.max(0, n) : 6 })); }}
                 className="h-8 font-mono"
               />
             </label>
@@ -561,8 +762,9 @@ export function SawOptimizerToolbar({
               <span className="font-bold">آستانه عرض قطعه کوچک (mm)</span>
               <Input
                 type="number"
+                min={0}
                 value={dxfOpts.smallWidthThresholdMm}
-                onChange={(e) => setDxfOpts((p) => ({ ...p, smallWidthThresholdMm: Number(e.target.value) || 120 }))}
+                onChange={(e) => { const n = Number(e.target.value); setDxfOpts((p) => ({ ...p, smallWidthThresholdMm: Number.isFinite(n) ? Math.max(0, n) : 120 })); }}
                 className="h-8 font-mono"
               />
             </label>
@@ -570,29 +772,30 @@ export function SawOptimizerToolbar({
               <span className="font-bold">آستانه طول قطعه کوچک (mm)</span>
               <Input
                 type="number"
+                min={0}
                 value={dxfOpts.smallHeightThresholdMm}
-                onChange={(e) => setDxfOpts((p) => ({ ...p, smallHeightThresholdMm: Number(e.target.value) || 120 }))}
+                onChange={(e) => { const n = Number(e.target.value); setDxfOpts((p) => ({ ...p, smallHeightThresholdMm: Number.isFinite(n) ? Math.max(0, n) : 120 })); }}
                 className="h-8 font-mono"
               />
             </label>
           </div>
           <div className="space-y-2 pt-2">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={Boolean(dxfOpts.includeCutLines)} onChange={(e) => setDxfOpts((p) => ({ ...p, includeCutLines: e.target.checked }))} />
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox checked={Boolean(dxfOpts.includeCutLines)} onCheckedChange={(checked) => setDxfOpts((p) => ({ ...p, includeCutLines: Boolean(checked) }))} />
               <span>لایه CUT_LINES (خطوط برش اره)</span>
             </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={Boolean(dxfOpts.includeDustOutPockets)} onChange={(e) => setDxfOpts((p) => ({ ...p, includeDustOutPockets: e.target.checked }))} />
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox checked={Boolean(dxfOpts.includeDustOutPockets)} onCheckedChange={(checked) => setDxfOpts((p) => ({ ...p, includeDustOutPockets: Boolean(checked) }))} />
               <span>لایه DUSTOUT (پاکت‌تراشی پرت‌های ریز بین قطعات با کسر نصف قطر ابزار)</span>
             </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={Boolean(dxfOpts.includeLabels)} onChange={(e) => setDxfOpts((p) => ({ ...p, includeLabels: e.target.checked }))} />
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox checked={Boolean(dxfOpts.includeLabels)} onCheckedChange={(checked) => setDxfOpts((p) => ({ ...p, includeLabels: Boolean(checked) }))} />
               <span>لایه PART_LABELS (متن نام و ابعاد داخل قطعات)</span>
             </label>
           </div>
           <div className="flex justify-end gap-2 pt-3">
             <Button type="button" variant="outline" onClick={() => setDxfDialogOpen(false)}>بستن</Button>
-            <Button type="button" onClick={() => { setDxfDialogOpen(false); handleExportAllCombinedDxf(); }}>
+            <Button type="button" disabled={!hasExportableSheets} onClick={() => { setDxfDialogOpen(false); handleExportAllCombinedDxf(); }}>
               دانلود DXF با این تنظیمات
             </Button>
           </div>

@@ -17,7 +17,7 @@ async function run() {
   const db = new PrismaService();
   await db.$connect();
 
-  const fakeEvents = new EventsGateway(new JwtService());
+  const fakeEvents = new EventsGateway(new JwtService(), db);
   const stock = new InventoryOperationService(db, fakeEvents);
   const wood = new WoodIndustryService(db, { post: async () => ({ id: "check", number: 0 }) } as any, fakeEvents, stock);
   const receipts = new SheetReceiptsService(db, stock, wood, fakeEvents);

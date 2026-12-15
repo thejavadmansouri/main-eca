@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
+import { TimeInput } from "@/components/time-input";
 import { LoadingState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -55,6 +56,7 @@ const TRIGGER_LABELS: Record<string, string> = {
   MANUAL: "دستی",
   SCHEDULED: "زمان‌بندی‌شده",
   ON_CLOSE: "پیش از بستن",
+  PRE_RESTORE: "ایمنی پیش از بازیابی",
 };
 
 /** داخلِ صفحه‌ی میزبان سرتیترِ خودش را نشان نمی‌دهد. */
@@ -75,6 +77,8 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
 
   const [draft, setDraft] = React.useState<{
     destination: string;
+    mirrorPath: string;
+    includeStorage: boolean;
     hour: number;
     minute: number;
     keepCount: number;
@@ -85,9 +89,14 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
   // تنظیمات سرور تا وقتی کاربر چیزی عوض نکرده، مرجع است.
   React.useEffect(() => {
     if (status.data && !draft) {
-      const c = status.data.config;
+      const c = status.data.config as typeof status.data.config & {
+        mirrorPath?: string;
+        includeStorage?: boolean;
+      };
       setDraft({
         destination: c.destination,
+        mirrorPath: c.mirrorPath ?? "",
+        includeStorage: c.includeStorage ?? true,
         hour: c.hour,
         minute: c.minute,
         keepCount: c.keepCount,
@@ -157,8 +166,8 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
     },
   });
 
-  if (status.isLoading || !draft) return <LoadingState />;
   if (status.isError) return <ErrorState onRetry={() => status.refetch()} />;
+  if (status.isLoading || !draft) return <LoadingState />;
 
   const s = status.data!;
 
@@ -227,27 +236,24 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-bold text-foreground">ساعت اجرای روزانه</label>
-            <div className="flex items-center gap-2">
-              <Input
-                dir="ltr"
-                className="h-9 w-20 text-center font-mono font-bold"
-                value={String(draft.hour).padStart(2, "0")}
-                onChange={(e) =>
-                  setDraft({ ...draft, hour: Math.min(23, Number(e.target.value.replace(/\D/g, "")) || 0) })
-                }
-              />
-              <span className="text-muted-foreground font-bold">:</span>
-              <Input
-                dir="ltr"
-                className="h-9 w-20 text-center font-mono font-bold"
-                value={String(draft.minute).padStart(2, "0")}
-                onChange={(e) =>
-                  setDraft({ ...draft, minute: Math.min(59, Number(e.target.value.replace(/\D/g, "")) || 0) })
-                }
+            <span className="mb-1 block text-xs font-bold text-foreground">ساعت اجرای روزانه</span>
+            <div className="flex items-center gap-3 flex-wrap">
+              <TimeInput
+                data-testid="backup-time-ltr"
+                aria-label="ساعت بک‌آپ"
+                required
+                value={`${String(draft.hour).padStart(2, "0")}:${String(draft.minute).padStart(2, "0")}`}
+                onChange={(time) => {
+                  const [h, m] = time.split(":").map((part) => Number(part) || 0);
+                  setDraft({
+                    ...draft,
+                    hour: Math.min(23, Math.max(0, h)),
+                    minute: Math.min(59, Math.max(0, m)),
+                  });
+                }}
               />
               <span className="text-[11px] text-muted-foreground">
-                (ساعت پایان شیفت کارگاه)
+                (فرمت ۲۴ ساعته — پایان شیفت کارگاه)
               </span>
             </div>
           </div>
@@ -261,9 +267,33 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
               value={draft.destination}
               onChange={(e) => setDraft({ ...draft, destination: e.target.value })}
             />
-            <p className="mt-1.5 text-[11px] leading-5 text-amber-700 dark:text-amber-400 bg-amber-500/10 p-2 rounded-lg border border-amber-500/20">
-              ⚠️ این مسیر روی هارد <b>سرور دیتابیس</b> است و سرویس پشتیبان‌گیری باید دسترسی نوشتن در آن را داشته باشد.
-            </p>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-bold text-foreground">مسیر نسخه دوم (اختیاری)</label>
+            <Input
+              dir="ltr"
+              className="text-left font-mono text-xs h-9"
+              placeholder="\\NAS\backups or E:\mirror"
+              value={draft.mirrorPath}
+              onChange={(e) => setDraft({ ...draft, mirrorPath: e.target.value })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
+            <div>
+              <span className="text-xs font-bold text-foreground block">
+                شامل فایل‌ها و تصاویر کارگاه (Storage)
+              </span>
+              <span className="text-[10px] text-muted-foreground">
+                همراه با دامپ کامل پایگاه داده PostgreSQL
+              </span>
+            </div>
+            <Switch
+              aria-label="شامل فایل‌ها و تصاویر کارگاه"
+              checked={draft.includeStorage}
+              onCheckedChange={(v) => setDraft({ ...draft, includeStorage: v })}
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-3 pt-1">
@@ -374,15 +404,30 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
                             {mb(f.sizeBytes)}
                           </TableCell>
                           <TableCell className="text-center">
-                            {f.verified ? (
-                              <Badge variant="outline" className="border-emerald-600 bg-emerald-500/10 text-emerald-700 text-[10px] font-bold">
-                                ✓ سالم و تأییدشده
-                              </Badge>
-                            ) : (
-                              <Badge variant="destructive" className="text-[10px]">
-                                خطای ساختار فایل
-                              </Badge>
-                            )}
+                            <div className="flex flex-col items-center gap-1">
+                              {f.verified ? (
+                                <Badge variant="outline" className="border-emerald-600 bg-emerald-500/10 text-emerald-700 text-[10px] font-bold">
+                                  ✓ سالم و تأییدشده
+                                </Badge>
+                              ) : (
+                                <Badge variant="destructive" className="text-[10px]">
+                                  خطای ساختار فایل
+                                </Badge>
+                              )}
+                              {f.hasStorageArchive ? (
+                                f.storageVerified === false ? (
+                                  <Badge variant="destructive" className="text-[10px]">
+                                    آرشیو فایل خراب
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="secondary" className="text-[10px]">
+                                    شامل فایل‌ها و مدارک
+                                  </Badge>
+                                )
+                              ) : (
+                                <span className="text-[10px] text-muted-foreground">فقط دیتابیس</span>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell className="text-center">
                             <div className="flex items-center justify-center gap-1.5">
@@ -405,7 +450,7 @@ export function BackupsPanel({ embedded }: { embedded?: boolean } = {}) {
                                   variant="outline"
                                   size="sm"
                                   className="h-7 text-[11px] px-2.5 gap-1 border-rose-300 text-rose-600 hover:bg-rose-50 shadow-2xs font-semibold"
-                                  disabled={!f.verified || restore.isPending}
+                                  disabled={!f.verified || f.storageVerified === false || restore.isPending}
                                   onClick={() => setPicked(f)}
                                   title="بازیابی کل پایگاه داده از این فایل"
                                 >

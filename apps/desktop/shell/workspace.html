@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>فضای کار کاردو</title>
+<style>
+@font-face{font-family:Vazir;src:url('/fonts/Vazirmatn-arabic.woff2')}
+*{box-sizing:border-box}
+body{margin:0;background:#f5f4ee;color:#192f30;font:16px Vazir,"Segoe UI",sans-serif}
+main{max-width:780px;margin:9vh auto;padding:24px}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #bec9c3;padding-bottom:18px}
+h1{font-size:30px;margin:0}h2{font-size:17px;margin:28px 0 10px}
+nav{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+button{font:inherit;color:inherit;background:#fffefa;border:1px solid #bbc6c0;border-radius:6px;cursor:pointer;padding:14px 18px;text-align:right}
+button:hover{background:#e7eeea}button:focus-visible{outline:3px solid #168075}
+header button{padding:7px 12px;font-size:14px}
+#studio{display:block;width:100%;background:#204b48;color:white;font-size:19px}
+small{display:block;font-size:13px;font-weight:normal;margin-top:3px}
+#feedback{color:#95351b;min-height:1.5em}
+</style>
+<main>
+  <header><h1>فضای کار کاردو</h1><button data-area="settings">تنظیمات اتصال و چاپگر</button></header>
+  <h2>طراحی روی این رایانه</h2>
+  <button id="studio" data-area="studio">کاردو دیزاین<small>ترسیم، مدل سه‌بعدی و ذخیرهٔ پروژه روی دیسک</small></button>
+  <h2>سامانهٔ متصل به سرور</h2>
+  <nav aria-label="بخش‌های کاردو">
+    <button data-area="erp">مدیریت و انبار</button><button data-area="pos">صندوق فروش</button>
+    <button data-area="wood">سفارش‌های چوب</button><button data-area="workshop">ایستگاه کارگاه</button>
+  </nav>
+  <p role="status" id="feedback"></p>
+</main>
+<script>
+document.addEventListener('click', async event => {
+  const button = event.target.closest('button[data-area]');
+  if (!button) return;
+  const feedback = document.getElementById('feedback');
+  feedback.textContent = '';
+  button.disabled = true;
+  try {
+    await window.__TAURI__.core.invoke('open_workspace_area', { area: button.dataset.area });
+  } catch (error) {
+    feedback.textContent = String(error);
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</html>

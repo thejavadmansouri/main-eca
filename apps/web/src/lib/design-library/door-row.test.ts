@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { setInstanceRun, toAppliedParts, deduplicateSharedParts } from "./apply";
 import { buildDesignDxf } from "./dxf";
 import {
+  CABINET_DOOR_TEMPLATE_CODES,
   buildDoorRowBuild,
   cabinetDoorDefaults,
   cloneDoorRow,
@@ -17,6 +18,7 @@ import {
   rowNeedsCnc,
   type DoorRowState,
 } from "./door-row";
+import { PLUS_CHOOB_DOORS } from "@/lib/plus-choob-catalog";
 import { buildTemplate } from "./templates";
 import type { DesignBuild } from "./types";
 
@@ -253,5 +255,39 @@ describe("سازگاری با سفارش قدیمی", () => {
     const snapshotBefore = JSON.stringify(materialized.parts[0].designSnapshot);
     buildTemplate("KD-DOOR-GLASS", { width: 999 });
     expect(JSON.stringify(materialized.parts[0].designSnapshot)).toBe(snapshotBefore);
+  });
+
+  it("تمام ۳۴ مدل پلاس چوب را به‌صورت درب CNC یک‌تکه با عملیات CNC و خلاصهٔ کد مدل/RAL می‌سازد", () => {
+    expect(CABINET_DOOR_TEMPLATE_CODES).toContain("KD-CAB-DOOR-SHAKER-CNC");
+    expect(CABINET_DOOR_TEMPLATE_CODES).toContain("KD-DOOR-GROOVE-V");
+
+    for (const door of PLUS_CHOOB_DOORS) {
+      const row: DoorRowState = {
+        instanceId: newInstanceId("plus"),
+        templateCode: door.kardoTemplateCode,
+        mode: "READY",
+        name: `درب پلاس چوب ${door.code}`,
+        count: 2,
+        params: {
+          ...cabinetDoorDefaults(400, 716, door.thicknessesMm[0] ?? 18),
+          ...door.kardoTemplateParams,
+          doorModelCode: door.code,
+          ralCode: "RAL 7035",
+          ralNameFa: "طوسی روشن (صنعتی)",
+          colorAssignMode: "RAL",
+        },
+      };
+      const mat = materializeDoorRow(row);
+      expect(mat, `Failed to materialize ${door.code}`).toBeTruthy();
+      expect(mat!.parts).toHaveLength(1);
+      expect(mat!.parts[0].partCategory).toBe("FRONT");
+      expect(mat!.parts[0].designPartKey).toBe("leaf");
+      expect(mat!.build.cncOps.length).toBeGreaterThan(0);
+      expect(rowNeedsCnc({ build: mat!.build })).toBe(true);
+
+      const summary = doorRowSummary({ count: row.count, build: mat!.build });
+      expect(summary).toContain(`طرح ${door.code}`);
+      expect(summary).toContain("رنگ RAL 7035");
+    }
   });
 });

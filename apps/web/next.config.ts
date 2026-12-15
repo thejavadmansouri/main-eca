@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 import { networkInterfaces } from "node:os";
 
+const devDesignerOrigin = process.env.TEST_BLUM_URL?.trim().replace(/\/+$/, "");
+
 const nextConfig: NextConfig = {
   output: "standalone",
 
@@ -19,7 +21,35 @@ const nextConfig: NextConfig = {
     // پیش‌نمایش محلی (لوکال‌هاست) — بدون آن، Next dev منابعِ dev را از
     // اوریجین 127.0.0.1 مسدود می‌کند و هیدریشنِ صفحه‌ها انجام نمی‌شود.
     "127.0.0.1",
+    "*.trycloudflare.com",
+    "*.lhr.life",
+    "*.pinggy.link",
+    "*.a.free.pinggy.link",
+    "linux.ferdowsi.cloud",
+    "*.ferdowsi.cloud",
+    "185.239.2.252",
+    "95.38.177.36",
   ],
+
+  async rewrites() {
+    const tunnelApiRewrite = {
+      source: "/__kardo_api/:path*",
+      destination: "http://127.0.0.1:3000/:path*",
+    };
+    if (devDesignerOrigin) {
+      return [
+        tunnelApiRewrite,
+        { source: "/designer", destination: `${devDesignerOrigin}/` },
+        { source: "/designer/", destination: `${devDesignerOrigin}/` },
+        { source: "/designer/:path*", destination: `${devDesignerOrigin}/:path*` },
+      ];
+    }
+    return [
+      tunnelApiRewrite,
+      { source: "/designer", destination: "/designer/index.html" },
+      { source: "/designer/", destination: "/designer/index.html" },
+    ];
+  },
 
   typescript: {
     ignoreBuildErrors: true,

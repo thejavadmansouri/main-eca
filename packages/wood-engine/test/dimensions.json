@@ -1,0 +1,12 @@
+[
+  {"name":"plain","input":{"finishedDims":{"widthMm":900,"heightMm":750}},"cutDims":{"widthMm":900,"heightMm":750}},
+  {"name":"press per side","input":{"finishedDims":{"widthMm":900,"heightMm":750},"pressOversizePerSideMm":10},"cutDims":{"widthMm":920,"heightMm":770}},
+  {"name":"legacy per side","input":{"finishedDims":{"widthMm":900,"heightMm":750},"cncOversizeMm":20},"cutDims":{"widthMm":940,"heightMm":790}},
+  {"name":"new press supersedes legacy","input":{"finishedDims":{"widthMm":900,"heightMm":750},"pressOversizePerSideMm":10,"cncOversizeMm":20},"cutDims":{"widthMm":920,"heightMm":770}},
+  {"name":"explicit zero supersedes legacy","input":{"finishedDims":{"widthMm":900,"heightMm":750},"cncTrimOversizePerSideMm":0,"cncOversizeMm":10},"cutDims":{"widthMm":900,"heightMm":750}},
+  {"name":"press and CNC are additive","input":{"finishedDims":{"widthMm":900,"heightMm":750},"pressOversizePerSideMm":10,"cncTrimOversizePerSideMm":3,"cncOversizeMm":20},"cutDims":{"widthMm":926,"heightMm":776}},
+  {"name":"single width edge","input":{"finishedDims":{"widthMm":900,"heightMm":750},"edgeBandsMm":{"W1":1}},"cutDims":{"widthMm":900,"heightMm":749}},
+  {"name":"asymmetric bands","input":{"finishedDims":{"widthMm":900,"heightMm":750},"edgeBandsMm":{"L1":2,"L2":1,"W1":0.4,"W2":0.5}},"cutDims":{"widthMm":897,"heightMm":749.5}},
+  {"name":"band and trim","input":{"finishedDims":{"widthMm":900,"heightMm":750},"edgeBandsMm":{"L1":1,"L2":1,"W1":2,"W2":2},"cncOversizeMm":3},"cutDims":{"widthMm":904,"heightMm":752}},
+  {"name":"round half up once","input":{"finishedDims":{"widthMm":900,"heightMm":750},"edgeBandsMm":{"L2":0.95,"W1":1.75}},"cutDims":{"widthMm":899.1,"heightMm":748.3}}
+]

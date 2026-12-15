@@ -2,29 +2,90 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { ImportRowStatus } from '@prisma/client';
+import { ImportRowStatus, Prisma } from '@prisma/client';
 import { ConfirmImportDto } from './dto/confirm-import.dto';
 import * as XLSX from 'xlsx';
 import { randomUUID } from 'crypto';
 import { StringMatcher } from './utils/string-matcher.util';
 import { buildSearchTokens } from '../products/search-tokens';
 
+export interface ParsedNumericCell {
+  valid: boolean;
+  value: number | null;
+  raw?: string;
+}
+
+export function normalizeDigits(input: string): string {
+  return input
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
+function parseNumericCell(
+  value: unknown,
+  allowDecimal = true,
+): ParsedNumericCell {
+  if (value === undefined || value === null) {
+    return { valid: true, value: null };
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) {
+      return { valid: false, value: null, raw: String(value) };
+    }
+    if (!allowDecimal && !Number.isInteger(value)) {
+      return { valid: false, value: null, raw: String(value) };
+    }
+    return {
+      valid: true,
+      value: allowDecimal ? Math.round(value * 100) / 100 : value,
+    };
+  }
+
+  const normalized = normalizeDigits(String(value))
+    .replace(/[\u200c\u200f]/g, '')
+    .replace(/\u066B/g, '.')
+    .trim();
+  if (normalized === '') {
+    return { valid: true, value: null };
+  }
+
+  const noSpace = normalized.replace(/[_\s]/g, '');
+  let cleaned = noSpace;
+  if (/[,٬،]/.test(noSpace)) {
+    if (!/^\d{1,3}(?:[,٬،]\d{3})+(?:\.\d+)?$/.test(noSpace)) {
+      return { valid: false, value: null, raw: String(value) };
+    }
+    cleaned = noSpace.replace(/[,٬،]/g, '');
+  } else if (!/^\d+(?:\.\d+)?$/.test(noSpace)) {
+    return { valid: false, value: null, raw: String(value) };
+  }
+
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { valid: false, value: null, raw: String(value) };
+  }
+  if (!allowDecimal && !Number.isInteger(parsed)) {
+    return { valid: false, value: null, raw: String(value) };
+  }
+  return {
+    valid: true,
+    value: allowDecimal ? Math.round(parsed * 100) / 100 : parsed,
+  };
+}
+
 @Injectable()
 export class ImportsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  private parsePrice(value: any): number | null {
-    if (value === undefined || value === null || value === '') return null;
-    const parsed = parseInt(value, 10);
-    return isNaN(parsed) ? null : parsed;
+  private parsePrice(value: any): ParsedNumericCell {
+    return parseNumericCell(value, true);
   }
 
-  private parseQuantity(value: any): number {
-    if (value === undefined || value === null || value === '') return 0;
-    const parsed = parseInt(value, 10);
-    return isNaN(parsed) ? 0 : parsed;
+  private parseQuantity(value: any): ParsedNumericCell {
+    return parseNumericCell(value, false);
   }
 
   async parseAndPreview(file: Express.Multer.File) {
@@ -55,7 +116,7 @@ export class ImportsService {
       data: { fileName: file.originalname },
     });
 
-    const rowsToCreate: any[] = [];
+    const rowsToCreate: Prisma.ImportRowCreateManyInput[] = [];
     const previewResult: any[] = [];
 
     for (let index = 0; index < rawRows.length; index++) {
@@ -84,14 +145,28 @@ export class ImportsService {
           : normalizeBarcodeCell(rawBarcode);
       const unit = String(row['unit'] || row['واحد'] || 'عدد').trim();
 
-      const purchasePrice = this.parsePrice(
+      const purchaseRes = this.parsePrice(
         row['purchasePrice'] ?? row['قیمت خرید'],
       );
-      const salePrice = this.parsePrice(row['salePrice'] ?? row['قیمت فروش']);
-      const wholesalePrice = this.parsePrice(
+      const saleRes = this.parsePrice(row['salePrice'] ?? row['قیمت فروش']);
+      const wholesaleRes = this.parsePrice(
         row['wholesalePrice'] ?? row['قیمت عمده'],
       );
-      const quantity = this.parseQuantity(row['quantity'] ?? row['تعداد']);
+      const quantityRes = this.parseQuantity(row['quantity'] ?? row['تعداد']);
+
+      const rowErrors: string[] = [];
+      if (!purchaseRes.valid) {
+        rowErrors.push(`قیمت خرید نامعتبر: «${purchaseRes.raw}»`);
+      }
+      if (!saleRes.valid) {
+        rowErrors.push(`قیمت فروش نامعتبر: «${saleRes.raw}»`);
+      }
+      if (!wholesaleRes.valid) {
+        rowErrors.push(`قیمت عمده نامعتبر: «${wholesaleRes.raw}»`);
+      }
+      if (!quantityRes.valid) {
+        rowErrors.push(`تعداد نامعتبر: «${quantityRes.raw}»`);
+      }
 
       const matchedBrand = brands.find((b) =>
         StringMatcher.matches(brandName, b.name, b.aliases),
@@ -106,7 +181,9 @@ export class ImportsService {
       );
 
       let status: ImportRowStatus = ImportRowStatus.READY;
-      if (brandName && !matchedBrand) {
+      if (rowErrors.length > 0) {
+        status = ImportRowStatus.FAILED;
+      } else if (brandName && !matchedBrand) {
         status = ImportRowStatus.NEW_BRAND;
       } else if (productName && !matchedCatalog) {
         status = ImportRowStatus.NEW_PART;
@@ -115,7 +192,7 @@ export class ImportsService {
       }
 
       rowsToCreate.push({
-        importJobId: importJob.id,
+        jobId: importJob.id,
         rowNumber: index + 1,
         productName: productName || 'بدون نام',
         brandName: brandName || null,
@@ -123,13 +200,15 @@ export class ImportsService {
         partNumber: partNumber || null,
         factoryBarcode,
         unit: unit || 'عدد',
-        purchasePrice: purchasePrice !== null ? purchasePrice : 0,
-        salePrice: salePrice !== null ? salePrice : 0,
-        wholesalePrice: wholesalePrice !== null ? wholesalePrice : 0,
-        quantity,
+        purchasePrice: purchaseRes.value !== null ? purchaseRes.value : 0,
+        salePrice: saleRes.value !== null ? saleRes.value : 0,
+        wholesalePrice: wholesaleRes.value !== null ? wholesaleRes.value : 0,
         matchedBrandId: matchedBrand?.id || null,
         matchedCatalogId: matchedCatalog?.id || null,
         matchedVehicleId: matchedVehicle?.id || null,
+        rawData:
+          quantityRes.value !== null ? { quantity: quantityRes.value } : undefined,
+        error: rowErrors.length > 0 ? rowErrors.join('؛ ') : null,
         status: status as ImportRowStatus,
       });
 
@@ -143,6 +222,7 @@ export class ImportsService {
         vehicle: vehicleName,
         matchedVehicle: !!matchedVehicle,
         status,
+        ...(rowErrors.length > 0 ? { errors: rowErrors } : {}),
       });
     }
 
@@ -150,30 +230,56 @@ export class ImportsService {
       data: rowsToCreate,
     });
 
+    const failedRowsCount = previewResult.filter(
+      (r) => r.status === ImportRowStatus.FAILED,
+    ).length;
+
+    if (typeof (this.prisma.importJob as any)?.update === 'function') {
+      await this.prisma.importJob.update({
+        where: { id: importJob.id },
+        data: {
+          totalRows: previewResult.length,
+          failedRows: failedRowsCount,
+        },
+      });
+    }
+
     return {
       importId: importJob.id,
       totalRows: previewResult.length,
+      failedRowsCount,
       preview: previewResult,
     };
   }
 
   async confirmImport(importId: string, dto: ConfirmImportDto) {
-    const job = await this.prisma.importJob.findUnique({
-      where: { id: importId },
-      include: { rows: true },
-    });
-
-    if (!job) {
-      throw new NotFoundException('شناسه ایمپورت یافت نشد.');
-    }
-
     // شناسه‌ی یکتای همین اجرا — پایه‌ی بارکدهای داخلی. با Date.now() تنها، دو
     // ایمپورت در یک میلی‌ثانیه بارکد یکسان می‌ساختند و به unique constraint می‌خوردند.
     const runToken = randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase();
+    const createMissing = dto?.createMissingEntities !== false;
 
     return await this.prisma.$transaction(
       async (tx) => {
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`
+            SELECT "id" FROM "ImportJob" WHERE "id" = ${importId} FOR UPDATE
+          `;
+        }
+
+        const job = await tx.importJob.findUnique({
+          where: { id: importId },
+          include: { rows: true },
+        });
+
+        if (!job) {
+          throw new NotFoundException('شناسه ایمپورت یافت نشد.');
+        }
+        if (job.status === 'COMPLETED') {
+          throw new ConflictException('این فایل قبلاً اعمال شده است.');
+        }
+
         let createdProductsCount = 0;
+        let skippedFailedRows = 0;
 
         // بارکدها یکتای‌اند؛ اگر یک بارکد کارخانه تکراری باشد (در همین دسته یا در
         // دیتابیس)، نباید کل ایمپورت را خراب کند — فقط ردیفِ FACTORYِ تکراری را
@@ -200,6 +306,10 @@ export class ImportsService {
           if (row.status === ImportRowStatus.COMPLETED) {
             continue;
           }
+          if (row.status === ImportRowStatus.FAILED) {
+            skippedFailedRows++;
+            continue;
+          }
 
           let brandId = row.matchedBrandId;
           let catalogId = row.matchedCatalogId;
@@ -212,7 +322,7 @@ export class ImportsService {
 
             if (existingBrand) {
               brandId = existingBrand.id;
-            } else {
+            } else if (createMissing) {
               const newBrand = await tx.brand.create({
                 data: {
                   name: row.brandName,
@@ -230,7 +340,7 @@ export class ImportsService {
 
             if (existingCatalog) {
               catalogId = existingCatalog.id;
-            } else {
+            } else if (createMissing) {
               const newCatalog = await tx.partCatalog.create({
                 data: {
                   name: row.productName ?? 'بدون نام',
@@ -249,7 +359,7 @@ export class ImportsService {
 
             if (existingVehicle) {
               vehicleId = existingVehicle.id;
-            } else {
+            } else if (createMissing) {
               const newVehicle = await tx.vehicleModel.create({
                 data: {
                   name: row.vehicleModelName,
@@ -262,7 +372,7 @@ export class ImportsService {
             }
           }
 
-          const generatedSku = `SKU-${Date.now()}-${row.rowNumber}`;
+          const generatedSku = `SKU-${runToken}-${row.rowNumber}`;
 
           // بارکد داخلی (چاپ لیبل) — مقدارش مشخص است تا همین‌جا رکورد بارکد هم ساخته شود.
           // runToken + rowNumber در سطح کل دیتابیس یکتاست.
@@ -304,9 +414,9 @@ export class ImportsService {
               barcodes: { create: barcodesToCreate },
               prices: {
                 create: {
-                  purchasePrice: row.purchasePrice,
-                  salePrice: row.salePrice,
-                  wholesalePrice: row.wholesalePrice,
+                  purchasePrice: row.purchasePrice ?? 0,
+                  salePrice: row.salePrice ?? 0,
+                  wholesalePrice: row.wholesalePrice ?? 0,
                 },
               },
             },
@@ -320,10 +430,25 @@ export class ImportsService {
           createdProductsCount++;
         }
 
+        if (typeof (tx.importJob as any)?.update === 'function') {
+          await tx.importJob.update({
+            where: { id: importId },
+            data: {
+              status: 'COMPLETED',
+              successRows: createdProductsCount,
+              failedRows: skippedFailedRows,
+            },
+          });
+        }
+
         return {
           success: true,
-          message: 'عملیات ایمپورت با موفقیت تایید و اعمال شد.',
+          message:
+            skippedFailedRows > 0
+              ? `عملیات ایمپورت انجام شد (${skippedFailedRows} ردیف نامعتبر رد شدند).`
+              : 'عملیات ایمپورت با موفقیت تایید و اعمال شد.',
           createdProducts: createdProductsCount,
+          skippedFailedRows,
         };
       },
       {
@@ -348,10 +473,12 @@ function normalizeBarcodeCell(value: unknown): string {
     return Number.isInteger(value) ? String(value) : String(Math.round(value));
   }
 
-  const text = String(value).trim();
+  const text = normalizeDigits(String(value))
+    .replace(/[\u200c\u200f]/g, '')
+    .trim();
 
   // اکسل گاهی خودِ رشته را علمی می‌دهد («1.23457E+13»). String() اینجا کمکی
-  // نمی‌کند، پس باید به عدد برگردانده و کامل نوشته شود.
+  // نمی‌کند، پس باید به عدد برگردانده و کامل نوشته شود. صفرهای ابتدایی رشته‌های عادی حفظ می‌شوند.
   if (/^\d+(\.\d+)?[eE][+-]?\d+$/.test(text)) {
     const parsed = Number(text);
     if (Number.isFinite(parsed)) return BigInt(Math.round(parsed)).toString();

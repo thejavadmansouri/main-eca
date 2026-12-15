@@ -17,6 +17,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { BlankQuotationsService } from '../sales/blank-quotations.service';
 import { CreateBlankQuotationDto } from '../sales/dto/blank-quotation.dto';
+import { WarehouseAccessService } from '../warehouses/warehouse-access.service';
 import { MobileCountService } from './mobile-count.service';
 
 @Controller('mobile')
@@ -25,10 +26,16 @@ export class MobileController {
     private prisma: PrismaService,
     private countService: MobileCountService,
     private blankQuotations: BlankQuotationsService,
+    private warehouseAccess: WarehouseAccessService,
   ) {}
 
   @Get('products/scan/:barcode')
-  async scan(@Param('barcode') barcode: string) {
+  @UseGuards(JwtAuthGuard)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async scan(@Param('barcode') barcode: string, @Req() req: any) {
+    const allowedWarehouseIds =
+      await this.warehouseAccess.resolveAllowedWarehouseIds(req.user);
+
     const product = await this.prisma.product.findFirst({
       where: {
         barcodes: {
@@ -41,7 +48,12 @@ export class MobileController {
         assets: { where: { type: 'PRODUCT_IMAGE' } },
         barcodes: true,
         inventories: {
-          where: { quantity: { gt: 0 } },
+          where: {
+            quantity: { gt: 0 },
+            ...(allowedWarehouseIds !== null
+              ? { location: { warehouseId: { in: allowedWarehouseIds } } }
+              : {}),
+          },
           include: { location: true },
         },
       },
@@ -78,7 +90,9 @@ export class MobileController {
   @Get('shelf/:barcode/stock')
   @UseGuards(JwtAuthGuard)
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
-  async shelfStock(@Param('barcode') barcode: string) {
+  async shelfStock(@Param('barcode') barcode: string, @Req() req: any) {
+    await this.warehouseAccess.assertLocationBarcodeAccess(req.user, barcode);
+
     const location = await this.prisma.location.findUnique({
       where: { barcode },
     });
@@ -114,37 +128,51 @@ export class MobileController {
   // شروع شمارش یک قفسه توسط انباردار
   @Post('count/start')
   @UseGuards(JwtAuthGuard)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   async startCount(@Body() body: { locationBarcode: string }, @Req() req: any) {
-    return this.countService.start(body.locationBarcode, req.user.userId);
+    return this.countService.start(
+      body.locationBarcode,
+      req.user.userId,
+      req.user,
+    );
   }
 
   @Post('count/:countId/voice')
   @UseGuards(JwtAuthGuard)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   async voiceCount(
     @Param('countId') countId: string,
     @Body() body: { text: string },
     @Req() req: any,
   ) {
-    return this.countService.addVoiceItem(countId, body.text, req.user.userId);
+    return this.countService.addVoiceItem(
+      countId,
+      body.text,
+      req.user.userId,
+      req.user,
+    );
   }
 
   // لیست آیتم‌های در انتظار تایید یا نیازمند اصلاح — فقط مدیر.
   @Get('review/pending')
+  @UseGuards(JwtAuthGuard)
   @Roles(Role.ADMIN, Role.MANAGER)
-  async pendingReview(@Req() req: any) {
-    return this.countService.listPendingReview();
+  async pendingReview(@Req() req: any, @Query('warehouseId') warehouseId?: string) {
+    return this.countService.listPendingReview(warehouseId, req.user);
   }
 
   // تایید دستی یه آیتم — فقط مدیر. این همان تأییدی است که کلِ چرخه‌ی «پیشنهاد
   // بده، مدیر تأیید کند» رویش بنا شده؛ اگر کارگر خودش بزند، بازبینی بی‌معنا
   // می‌شود و می‌تواند productId دلخواه به موجودی بچسباند.
   @Post('review/:itemId/confirm')
+  @UseGuards(JwtAuthGuard)
   @Roles(Role.ADMIN, Role.MANAGER)
   async confirmReview(
     @Param('itemId') itemId: string,
     @Body() body: { productId?: string },
+    @Req() req: any,
   ) {
-    return this.countService.confirmItem(itemId, body.productId);
+    return this.countService.confirmItem(itemId, body.productId, req.user);
   }
 
   // ---------- پیش‌فاکتور سفید (از گوشی) ----------

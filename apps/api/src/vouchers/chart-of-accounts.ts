@@ -93,6 +93,14 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             category: 'BALANCE_SHEET',
             description: 'مطالبات از مشتریان بابت فروش نسیه کالا و خدمات',
           },
+          {
+            moeinCode: '10302',
+            moeinName: 'مساعده و تنخواه پرسنل',
+            fixedAccount: FixedAccount.STAFF_ADVANCE,
+            nature: 'DEBIT',
+            category: 'BALANCE_SHEET',
+            description: 'مساعده‌ها، تنخواه‌گردان و مطالبات از کارکنان و پرسنل',
+          },
         ],
       },
       {
@@ -274,6 +282,31 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             category: 'PROFIT_AND_LOSS',
             description:
               'ارزش تاریخی کالاهای خارج‌شده از انبار بر اساس FIFO یا میانگین موزون',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    groupCode: '8',
+    groupName: 'هزینه‌های عملیاتی و پرسنلی',
+    nature: 'DEBIT',
+    category: 'PROFIT_AND_LOSS',
+    kols: [
+      {
+        kolCode: '801',
+        kolName: 'هزینه‌های عمومی، اداری و پرسنلی',
+        nature: 'DEBIT',
+        category: 'PROFIT_AND_LOSS',
+        moeins: [
+          {
+            moeinCode: '80101',
+            moeinName: 'هزینه‌های عملیاتی و پرسنلی',
+            fixedAccount: FixedAccount.OPERATING_EXPENSE,
+            nature: 'DEBIT',
+            category: 'PROFIT_AND_LOSS',
+            description:
+              'هزینه‌های عملیاتی کارگاه و فروشگاه، تسویه و پرداخت‌های پرسنلی',
           },
         ],
       },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { KEYS_BY_EVENT } from "./use-live-events";
+import { eventsSocketUrl, KEYS_BY_EVENT } from "./use-live-events";
 
 /**
  * قراردادِ پلِ realtime.
@@ -38,6 +38,15 @@ const BACKEND_EVENT_TYPES = [
   "supplier.changed",
   "customer.changed",
   "product.changed",
+  "tool.changed",
+  "machine.changed",
+  "notification.created",
+  "chat.message",
+  "appointment.changed",
+  "hr.leave.changed",
+  "hr.advance.changed",
+  "work-task.assigned",
+  "office.changed",
 ] as const;
 
 describe("KEYS_BY_EVENT — پل realtime", () => {
@@ -137,4 +146,70 @@ it("refreshes both station queues, the cutting list and the production boards on
   expect(KEYS_BY_EVENT["workshop.changed"]).toEqual(expect.arrayContaining([
     ["wood-station-queue"], ["cutting-list"], ["shopfloor-matrix"], ["production-matrix"], ["production-orders"],
   ]));
+});
+
+it("اعلان‌ها و پیام‌رسان نگاشت هدفمند دارند و به invalidateAll نمی‌افتند", () => {
+  expect(KEYS_BY_EVENT["notification.created"]).toEqual(
+    expect.arrayContaining([
+      "notifications",
+      "alerts",
+      "my-notifications",
+      "unread-notifications-count",
+      "notifications-center",
+      "sidebar-notifications",
+    ].map((r) => [r])),
+  );
+  expect(KEYS_BY_EVENT["chat.message"]).toEqual(
+    expect.arrayContaining([
+      "chat-messages",
+      "chat-unread",
+      "chat-groups",
+      "channel-messages",
+      "direct-messages",
+      "chat-unread-summary",
+      "sidebar-notifications",
+    ].map((r) => [r])),
+  );
+  expect(KEYS_BY_EVENT["workshop.changed"]).toEqual(
+    expect.arrayContaining([["sidebar-notifications"]]),
+  );
+  expect(KEYS_BY_EVENT["cheque.updated"]).toEqual(
+    expect.arrayContaining([["sidebar-notifications"]]),
+  );
+  expect(KEYS_BY_EVENT["workshop.changed"]).toEqual(
+    expect.arrayContaining([["wood-station-history"], ["active-work-sessions"]]),
+  );
+  expect(KEYS_BY_EVENT["work-task.progress"]).toEqual(
+    expect.arrayContaining([["work-tasks-count"], ["work-task-detail"]]),
+  );
+});
+
+describe("eventsSocketUrl — پشتیبانی از پروکسی غیر-LAN (/__kardo_api)", () => {
+  it("روی localhost و LAN مستقیم به پورت API وصل می‌شود", () => {
+    expect(
+      eventsSocketUrl("tok+1", {
+        protocol: "http:",
+        hostname: "localhost",
+        host: "localhost:3001",
+      }),
+    ).toBe("ws://localhost:3000/events/ws?token=tok%2B1");
+
+    expect(
+      eventsSocketUrl("tok", {
+        protocol: "http:",
+        hostname: "192.168.1.50",
+        host: "192.168.1.50:3001",
+      }),
+    ).toBe("ws://192.168.1.50:3000/events/ws?token=tok");
+  });
+
+  it("روی دامنه اینترنتی/تونل از مسیر پروکسی /__kardo_api/events/ws استفاده می‌کند", () => {
+    expect(
+      eventsSocketUrl("tok", {
+        protocol: "https:",
+        hostname: "kardo.example.com",
+        host: "kardo.example.com",
+      }),
+    ).toBe("wss://kardo.example.com/__kardo_api/events/ws?token=tok");
+  });
 });

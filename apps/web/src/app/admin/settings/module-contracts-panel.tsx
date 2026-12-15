@@ -4,6 +4,7 @@ import { activateModuleContract, activeCompanyModules, contractCompanies, compan
 import { useInstallationModules } from "@/lib/installation-modules";
 import { MODULE_CATALOG, moduleLabel } from "@/lib/module-catalog";
 import { Button } from "@/components/ui/button";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { faDateTime } from "@/lib/format";
 
 const periods: Record<string,string> = { once:"یک‌باره", monthly:"ماهانه", yearly:"سالانه" };
@@ -69,10 +70,10 @@ function ActivationForm({company,contract,recurring,done}:{company:string;contra
   const [startsOn,setStart] = React.useState("");
   const [endsOn,setEnd] = React.useState("");
   const activation = useMutation({mutationFn:()=>activateModuleContract(company,contract,{startsOn,endsOn:endsOn || undefined}),onSuccess:done});
-  return <form className="flex flex-wrap items-center gap-3" onSubmit={e=>{e.preventDefault();activation.mutate();}}>
-    <label>روز شروع <input required type="date" value={startsOn} onChange={e=>setStart(e.target.value)}/></label>
-    <label>آخرین روز دسترسی <input required={recurring} type="date" min={startsOn} value={endsOn} onChange={e=>setEnd(e.target.value)}/></label>
-    <Button disabled={activation.isPending} type="submit">ثبت بازهٔ دسترسی</Button>
+  return <form className="flex flex-wrap items-center gap-3" onSubmit={e=>{e.preventDefault();if(!startsOn||(recurring&&!endsOn))return;activation.mutate();}}>
+    <div className="flex items-center gap-2 text-xs"><span>روز شروع</span><JalaliDateInput value={startsOn || undefined} onChange={setStart} /></div>
+    <div className="flex items-center gap-2 text-xs"><span>آخرین روز دسترسی</span><JalaliDateInput value={endsOn || undefined} onChange={iso=>{if(!startsOn||iso>=startsOn)setEnd(iso);}} /></div>
+    <Button disabled={activation.isPending || !startsOn || (recurring && !endsOn)} type="submit">ثبت بازهٔ دسترسی</Button>
     {activation.isError && <p role="alert">{activation.error.message}</p>}
   </form>;
 }

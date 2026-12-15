@@ -63,6 +63,10 @@ export class AddRepairItemDto {
   @IsOptional()
   @IsBoolean()
   hasOldPart?: boolean;
+
+  @IsOptional()
+  @IsString()
+  locationId?: string;
 }
 
 export class UpdateStatusDto {

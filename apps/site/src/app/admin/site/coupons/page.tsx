@@ -30,7 +30,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 
 import { createCoupon, deleteCoupon, listCoupons, updateCoupon } from "@/lib/api";
-import { faDate, money, toFa } from "@/lib/format";
+import { fromDisplay, unitLabel } from "@/lib/currency";
+import { faDate, rial, toFa } from "@/lib/format";
 import type { Coupon, CouponType } from "@/lib/types";
 
 const TH = "border-b px-3 py-2 text-start text-xs font-bold whitespace-nowrap";
@@ -66,9 +67,16 @@ function NewCouponDialog({
       createCoupon({
         code: code.trim(),
         type,
-        value: Number(value) || 0,
-        minSubtotal: minSubtotal ? Number(minSubtotal) : undefined,
-        maxDiscount: maxDiscount ? Number(maxDiscount) : undefined,
+        value:
+          type === "PERCENT"
+            ? Number(value) || 0
+            : fromDisplay(Number(value) || 0),
+        minSubtotal: minSubtotal
+          ? fromDisplay(Number(minSubtotal) || 0)
+          : undefined,
+        maxDiscount: maxDiscount
+          ? fromDisplay(Number(maxDiscount) || 0)
+          : undefined,
         usageLimit: usageLimit ? Number(usageLimit) : undefined,
         perCustomer: perCustomer ? Number(perCustomer) : undefined,
         startsAt: toIso(startsAt),
@@ -109,7 +117,11 @@ function NewCouponDialog({
           <div className="space-y-1.5">
             <Label>نوع</Label>
             <Select value={type} onValueChange={(v) => setType(v as CouponType)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full">
+                <SelectValue>
+                  {type === "PERCENT" ? "درصد" : "مبلغ ثابت"}
+                </SelectValue>
+              </SelectTrigger>
               <SelectContent>
                 <SelectItem value="FIXED">مبلغ ثابت</SelectItem>
                 <SelectItem value="PERCENT">درصد</SelectItem>
@@ -117,16 +129,18 @@ function NewCouponDialog({
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label>{type === "PERCENT" ? "درصد تخفیف" : "مقدار (ریال)"}</Label>
-            <Input type="number" value={value} onChange={(e) => setValue(e.target.value)} />
+            <Label>
+              {type === "PERCENT" ? "درصد تخفیف" : `مبلغ تخفیف (${unitLabel()})`}
+            </Label>
+            <Input type="number" dir="ltr" value={value} onChange={(e) => setValue(e.target.value)} />
           </div>
           <div className="space-y-1.5">
-            <Label>حداقل سبد (ریال)</Label>
-            <Input type="number" value={minSubtotal} onChange={(e) => setMinSubtotal(e.target.value)} />
+            <Label>حداقل سبد ({unitLabel()})</Label>
+            <Input type="number" dir="ltr" value={minSubtotal} onChange={(e) => setMinSubtotal(e.target.value)} />
           </div>
           <div className="space-y-1.5">
-            <Label>سقف تخفیف (ریال)</Label>
-            <Input type="number" value={maxDiscount} onChange={(e) => setMaxDiscount(e.target.value)} />
+            <Label>سقف تخفیف ({unitLabel()})</Label>
+            <Input type="number" dir="ltr" value={maxDiscount} onChange={(e) => setMaxDiscount(e.target.value)} />
           </div>
           <div className="space-y-1.5">
             <Label>محدودیت استفاده</Label>
@@ -212,14 +226,14 @@ export default function CouponsPage() {
               <tbody>
                 {list.data.map((c) => {
                   const discountText =
-                    c.type === "PERCENT" ? `٪${toFa(c.value)}` : money(c.value);
+                    c.type === "PERCENT" ? `٪${toFa(c.value)}` : rial(c.value);
                   const expired =
                     c.expiresAt && new Date(c.expiresAt) < new Date() && c.expiresAt ? true : false;
                   return (
                     <tr key={c.id} className="border-b odd:bg-muted/25">
                       <td className={`${TD} font-mono font-bold`} dir="ltr">{c.code}</td>
                       <td className={TD}>{discountText}</td>
-                      <td className={`${TD} tabular-nums`}>{c.minSubtotal ? money(c.minSubtotal) : "—"}</td>
+                      <td className={`${TD} tabular-nums`}>{c.minSubtotal ? rial(c.minSubtotal) : "—"}</td>
                       <td className={`${TD} tabular-nums`}>
                         {toFa(c.usedCount)}
                         {c.usageLimit ? <span className="text-muted-foreground"> / {toFa(c.usageLimit)}</span> : <span className="text-muted-foreground"> ∞</span>}

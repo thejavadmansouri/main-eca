@@ -49,26 +49,13 @@ import { getTemplate, listTemplates } from "@/lib/design-library/templates";
 import type { DesignBuild, ParamValue } from "@/lib/design-library/types";
 import { toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { ChipSelect, NumberField, QtyStepper, SliderField, SwatchPicker } from "./door-controls";
+import { ChipSelect, NumberField, QtyStepper, SliderField } from "./door-controls";
 import { DoorLeafPreview, REGION_LABELS, type DoorPreviewMode, type DoorRegion } from "./door-leaf-preview";
 import { STANDARD_CABINET_DOOR_REF } from "./design-preview";
+import { PlusChoobDoorGallery } from "./door-catalog-photo";
+import { RalColorSection, type ColorAssignmentMode } from "./ral-color-section";
+import { getPlusChoobDoorByCode, type PlusChoobDoorEntry } from "@/lib/plus-choob-catalog";
 import type { CustomPartItem, TechnicalReadinessStatus } from "./step2-smart-product-configurator";
-
-const COLOR_SWATCHES = [
-  { value: "1", label: "رنگ ۱ · سفید مات", color: "#efe2cc", sampleCode: "K-101" },
-  { value: "2", label: "رنگ ۲ · بلوط روشن", color: "#c9a87c", sampleCode: "K-204" },
-  { value: "3", label: "رنگ ۳ · گردویی", color: "#8b5e3c", sampleCode: "K-317" },
-  { value: "4", label: "رنگ ۴ · گرافیت", color: "#3f3f46", sampleCode: "K-422" },
-  { value: "5", label: "رنگ ۵ · مریم‌گلی", color: "#7c9082", sampleCode: "K-509" },
-];
-
-const DISPLAY_SWATCHES = [
-  { value: "#efe2cc", label: "سفید مات", color: "#efe2cc" },
-  { value: "#c9a87c", label: "چوب روشن", color: "#c9a87c" },
-  { value: "#8b5e3c", label: "گردویی", color: "#8b5e3c" },
-  { value: "#3f3f46", label: "خاکستری تیره", color: "#3f3f46" },
-  { value: "#7c9082", label: "سبز مریم‌گلی", color: "#7c9082" },
-];
 
 type ParamSetter = (key: string, value: ParamValue) => void;
 
@@ -101,7 +88,9 @@ export interface CabinetDoorStep2Props {
   technicalReadinessStatus: TechnicalReadinessStatus;
   setTechnicalReadinessStatus: (status: TechnicalReadinessStatus) => void;
   doorMaterial: string;
-  onOpenLegacy: () => void;
+  hardwareScope?: "WORKSHOP" | "ON_SITE" | "INSTALLER" | "NONE";
+  onOpenLegacy?: () => void;
+  hideReadinessSelector?: boolean;
 }
 
 export function CabinetDoorStep2({
@@ -110,8 +99,11 @@ export function CabinetDoorStep2({
   technicalReadinessStatus,
   setTechnicalReadinessStatus,
   doorMaterial,
+  hardwareScope = "WORKSHOP",
   onOpenLegacy,
+  hideReadinessSelector = false,
 }: CabinetDoorStep2Props) {
+  const hideHardware = hardwareScope === "NONE";
   // ردیف‌های درب از قطعات ذخیره‌شده بازخوانی می‌شوند (پیش‌نویس/سفارش)
   const rows = React.useMemo(() => groupDoorRows(customUnits), [customUnits]);
   const doorRows = rows.filter((r) => (CABINET_DOOR_TEMPLATE_CODES as readonly string[]).includes(r.templateCode));
@@ -121,9 +113,11 @@ export function CabinetDoorStep2({
 
   // ویرایشگر ردیف (جدید یا موجود) — پیش‌نمایش محلی زنده، ثبت تجمیعی
   const [editor, setEditor] = React.useState<DoorRowState | null>(null);
+  const [isEditingRow, setIsEditingRow] = React.useState<boolean>(false);
   const [region, setRegion] = React.useState<DoorRegion | null>(null);
   const [previewMode, setPreviewMode] = React.useState<DoorPreviewMode>("CUSTOMER");
   const commitTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRowRef = React.useRef<DoorRowState | null>(null);
 
   const editorBuild = React.useMemo(() => (editor ? buildDoorRowBuild(editor) : null), [editor]);
 
@@ -131,31 +125,242 @@ export function CabinetDoorStep2({
     (row: DoorRowState) => {
       const materialized = materializeDoorRow(row);
       if (!materialized) return;
-      const mapped: CustomPartItem[] = materialized.parts.map((p) => ({ ...p, section: "DOOR" }));
+      const trimmedDoorMat = doorMaterial?.trim();
+      const hasExplicitSample = Boolean(String(row.params.realSampleCode ?? "").trim());
+      const doorModelCode = typeof row.params.doorModelCode === "string" ? row.params.doorModelCode.trim() : "";
+      const ralCode = typeof row.params.ralCode === "string" ? row.params.ralCode.trim() : "";
+      const ralNameFa = typeof row.params.ralNameFa === "string" ? row.params.ralNameFa.trim() : "";
+      const colorAssignMode =
+        typeof row.params.colorAssignMode === "string"
+          ? (row.params.colorAssignMode as ColorAssignmentMode)
+          : ralCode
+            ? "RAL"
+            : "UNASSIGNED";
+      const notesBits = [
+        doorModelCode ? `مدل پلاس چوب: ${doorModelCode}` : "",
+        ralCode ? `رنگ: ${ralCode}${ralNameFa ? ` (${ralNameFa})` : ""}` : "",
+      ].filter(Boolean);
+
+      const mapped: CustomPartItem[] = materialized.parts.map((p) => {
+        const isGenericMdf = !p.material || /^MDF-\d+(?:-COL\d+)?-RAW$/i.test(p.material);
+        const shouldApplyPropMaterial = Boolean(
+          trimmedDoorMat &&
+            !hasExplicitSample &&
+            p.partType !== "GLASS" &&
+            p.partCategory !== "GLASS" &&
+            p.partCategory !== "ACCESSORY" &&
+            isGenericMdf,
+        );
+        const isFrontPart = p.partCategory !== "GLASS" && p.partCategory !== "ACCESSORY";
+        return {
+          ...p,
+          ...(shouldApplyPropMaterial
+            ? { material: trimmedDoorMat, rawMaterial: trimmedDoorMat }
+            : {}),
+          ...(isFrontPart && doorModelCode ? { doorModelCode, isCnc: true } : {}),
+          ...(isFrontPart && ralCode ? { ralCode, ralNameFa: ralNameFa || undefined, colorAssignMode } : {}),
+          ...(isFrontPart && !ralCode && row.params.colorAssignMode === "UNASSIGNED"
+            ? { colorAssignMode: "UNASSIGNED" as ColorAssignmentMode }
+            : {}),
+          ...(isFrontPart && notesBits.length > 0 ? { notes: notesBits.join(" · ") } : {}),
+          section: "DOOR",
+        };
+      });
       setCustomUnits((prev) => [...prev.filter((p) => p.designInstanceId !== row.instanceId), ...mapped]);
     },
-    [setCustomUnits],
+    [setCustomUnits, doorMaterial],
   );
+
+  const commitRowRef = React.useRef(commitRow);
+  commitRowRef.current = commitRow;
 
   /** ثبت تجمیعی: حین کشیدن/تایپ، پیش‌نمایش محلی فوراً به‌روز می‌شود ولی نوشتن در لیست سفارش با تأخیر است */
   const scheduleCommit = React.useCallback(
     (row: DoorRowState) => {
       if (commitTimer.current) clearTimeout(commitTimer.current);
-      commitTimer.current = setTimeout(() => commitRow(row), 450);
+      pendingRowRef.current = row;
+      commitTimer.current = setTimeout(() => {
+        commitTimer.current = null;
+        pendingRowRef.current = null;
+        commitRowRef.current(row);
+      }, 450);
     },
-    [commitRow],
+    [],
   );
 
   const flushCommit = React.useCallback(() => {
+    const pending = pendingRowRef.current;
     if (commitTimer.current) {
       clearTimeout(commitTimer.current);
       commitTimer.current = null;
     }
-    if (editor) commitRow(editor);
-  }, [editor, commitRow]);
+    pendingRowRef.current = null;
+    const target = pending ?? editor;
+    if (target) commitRowRef.current(target);
+  }, [editor]);
 
-  React.useEffect(() => () => { if (commitTimer.current) clearTimeout(commitTimer.current); }, []);
+  React.useEffect(
+    () => () => {
+      if (commitTimer.current || pendingRowRef.current) {
+        if (commitTimer.current) {
+          clearTimeout(commitTimer.current);
+          commitTimer.current = null;
+        }
+        const pending = pendingRowRef.current;
+        pendingRowRef.current = null;
+        if (pending) commitRowRef.current(pending);
+      }
+    },
+    [],
+  );
 
+  const setParamsBatch = React.useCallback(
+    (patch: Record<string, ParamValue>, markCustom = true) => {
+      setEditor((prev) => {
+        if (!prev) return prev;
+        const next: DoorRowState = {
+          ...prev,
+          params: { ...prev.params, ...patch },
+          mode: markCustom ? "CUSTOM" : prev.mode,
+        };
+        scheduleCommit(next);
+        return next;
+      });
+    },
+    [scheduleCommit],
+  );
+
+  const [pendingRal, setPendingRal] = React.useState<{
+    mode: ColorAssignmentMode;
+    ralCode: string;
+    ralNameFa: string;
+    hex: string;
+  }>({ mode: "UNASSIGNED", ralCode: "", ralNameFa: "", hex: "" });
+
+  const listRalValue = (() => {
+    if (doorRows.length === 0) return pendingRal;
+    for (const row of doorRows) {
+      const ralCode = typeof row.params.ralCode === "string" ? row.params.ralCode.trim() : "";
+      const mode =
+        typeof row.params.colorAssignMode === "string"
+          ? (row.params.colorAssignMode as ColorAssignmentMode)
+          : ralCode
+            ? "RAL"
+            : "UNASSIGNED";
+      if (ralCode && mode !== "UNASSIGNED") {
+        return {
+          mode,
+          ralCode,
+          ralNameFa: typeof row.params.ralNameFa === "string" ? row.params.ralNameFa : "",
+          hex: typeof row.params.displayColor === "string" ? row.params.displayColor : "",
+        };
+      }
+    }
+    return { mode: "UNASSIGNED" as ColorAssignmentMode, ralCode: "", ralNameFa: "", hex: "" };
+  })();
+
+  function applyListRalChange(nextRal: {
+    mode: ColorAssignmentMode;
+    ralCode: string;
+    ralNameFa: string;
+    hex: string;
+  }) {
+    setPendingRal(nextRal);
+    if (doorRows.length === 0) return;
+    const isAssigned = nextRal.mode !== "UNASSIGNED" && Boolean(nextRal.ralCode.trim());
+    const doorInstanceIds = new Set(doorRows.map((r) => r.instanceId));
+    setCustomUnits((prev) =>
+      prev.map((part) => {
+        if (!part.designInstanceId || !doorInstanceIds.has(part.designInstanceId)) return part;
+        if (part.partType === "GLASS" || part.partCategory === "GLASS" || part.partCategory === "ACCESSORY") {
+          return part;
+        }
+        const notesParts = String(part.notes || "")
+          .split("·")
+          .map((s) => s.trim())
+          .filter((s) => s && !s.startsWith("رنگ:"));
+        if (isAssigned) {
+          notesParts.push(
+            `رنگ: ${nextRal.ralCode}${nextRal.ralNameFa ? ` (${nextRal.ralNameFa})` : ""}`,
+          );
+        }
+        const nextNotes = notesParts.length > 0 ? notesParts.join(" · ") : undefined;
+        const nextDesign = part.design
+          ? {
+              ...part.design,
+              params: {
+                ...part.design.params,
+                ralCode: isAssigned ? nextRal.ralCode : "",
+                ralNameFa: isAssigned ? nextRal.ralNameFa : "",
+                colorAssignMode: nextRal.mode,
+                ...(isAssigned && nextRal.hex ? { displayColor: nextRal.hex } : {}),
+              },
+            }
+          : undefined;
+        const nextSnap = part.designSnapshot
+          ? {
+              ...part.designSnapshot,
+              params: {
+                ...part.designSnapshot.params,
+                ralCode: isAssigned ? nextRal.ralCode : "",
+                ralNameFa: isAssigned ? nextRal.ralNameFa : "",
+                colorAssignMode: nextRal.mode,
+                ...(isAssigned && nextRal.hex ? { displayColor: nextRal.hex } : {}),
+              },
+              material: {
+                ...part.designSnapshot.material,
+                ...(isAssigned && nextRal.hex ? { displayColor: nextRal.hex } : {}),
+              },
+            }
+          : undefined;
+        return {
+          ...part,
+          ralCode: isAssigned ? nextRal.ralCode : undefined,
+          ralNameFa: isAssigned && nextRal.ralNameFa ? nextRal.ralNameFa : undefined,
+          colorAssignMode: nextRal.mode,
+          notes: nextNotes,
+          ...(nextDesign ? { design: nextDesign } : {}),
+          ...(nextSnap ? { designSnapshot: nextSnap } : {}),
+        };
+      }),
+    );
+  }
+
+  function openPlusChoobDoorRow(door: PlusChoobDoorEntry) {
+    if (pendingRowRef.current) flushCommit();
+    const tpl = getTemplate(door.kardoTemplateCode);
+    const defaultThickness = door.thicknessesMm[0] ?? 18;
+    const base = cabinetDoorDefaults(400, 716, defaultThickness);
+    const hasAssignedRal = listRalValue.mode !== "UNASSIGNED" && Boolean(listRalValue.ralCode);
+    const params: Record<string, ParamValue> = {
+      ...(tpl?.defaults ?? {}),
+      ...base,
+      ...door.kardoTemplateParams,
+      doorModelCode: door.code,
+      thickness: defaultThickness,
+      displayColor: hasAssignedRal && listRalValue.hex ? listRalValue.hex : door.defaultColorHex,
+      ...(hasAssignedRal
+        ? {
+            ralCode: listRalValue.ralCode,
+            ralNameFa: listRalValue.ralNameFa,
+            colorAssignMode: listRalValue.mode,
+          }
+        : {}),
+      leaves: 1,
+    };
+    const row: DoorRowState = {
+      instanceId: newInstanceId(),
+      templateCode: door.kardoTemplateCode,
+      mode: "READY",
+      name: `درب پلاس چوب ${door.code}`,
+      count: 1,
+      params,
+    };
+    setRegion(null);
+    setIsEditingRow(false);
+    setEditor(row);
+    commitRow(row);
+  }
   const setParam: ParamSetter = React.useCallback(
     (key, value) => {
       setEditor((prev) => {
@@ -185,11 +390,21 @@ export function CabinetDoorStep2({
   );
 
   function openNewRow(templateCode: string, dims?: { width: number; height: number; thickness: number }) {
+    if (pendingRowRef.current) flushCommit();
     const tpl = getTemplate(templateCode);
     const base = cabinetDoorDefaults(dims?.width, dims?.height, dims?.thickness);
+    const hasAssignedRal = listRalValue.mode !== "UNASSIGNED" && Boolean(listRalValue.ralCode);
     const params: Record<string, ParamValue> = {
       ...(tpl?.defaults ?? {}),
       ...base,
+      ...(hasAssignedRal
+        ? {
+            ralCode: listRalValue.ralCode,
+            ralNameFa: listRalValue.ralNameFa,
+            colorAssignMode: listRalValue.mode,
+            ...(listRalValue.hex ? { displayColor: listRalValue.hex } : {}),
+          }
+        : {}),
       leaves: 1,
     };
     const row: DoorRowState = {
@@ -201,31 +416,46 @@ export function CabinetDoorStep2({
       params,
     };
     setRegion(null);
+    setIsEditingRow(false);
     setEditor(row);
     commitRow(row);
   }
 
   function openEditRow(row: DoorRowView) {
+    if (pendingRowRef.current) flushCommit();
     setRegion(null);
+    setIsEditingRow(true);
     setEditor({ instanceId: row.instanceId, templateCode: row.templateCode, mode: row.mode, name: row.name, count: row.count, params: { ...row.params } });
   }
 
   function closeEditor() {
     flushCommit();
     setEditor(null);
+    setIsEditingRow(false);
     setRegion(null);
   }
 
   function duplicateRow(row: DoorRowState) {
     flushCommit();
     const clone = cloneDoorRow(row);
+    setIsEditingRow(false);
     setEditor(clone);
     commitRow(clone);
   }
 
   function deleteRow(instanceId: string) {
+    if (pendingRowRef.current?.instanceId === instanceId) {
+      if (commitTimer.current) {
+        clearTimeout(commitTimer.current);
+        commitTimer.current = null;
+      }
+      pendingRowRef.current = null;
+    }
     setCustomUnits((prev) => prev.filter((p) => p.designInstanceId !== instanceId));
-    if (editor?.instanceId === instanceId) setEditor(null);
+    if (editor?.instanceId === instanceId) {
+      setEditor(null);
+      setIsEditingRow(false);
+    }
   }
 
   function changeListCount(instanceId: string, count: number) {
@@ -239,13 +469,25 @@ export function CabinetDoorStep2({
   const [quickCount, setQuickCount] = React.useState(1);
 
   function quickAdd() {
+    const hasAssignedRal = listRalValue.mode !== "UNASSIGNED" && Boolean(listRalValue.ralCode);
+    const base = cabinetDoorDefaults(quickWidth, quickHeight, quickThickness);
     const row: DoorRowState = {
       instanceId: newInstanceId(),
       templateCode: "KD-DOOR-FLAT",
       mode: "READY",
       name: `درب تخت ${quickWidth}×${quickHeight}`,
       count: quickCount,
-      params: cabinetDoorDefaults(quickWidth, quickHeight, quickThickness),
+      params: {
+        ...base,
+        ...(hasAssignedRal
+          ? {
+              ralCode: listRalValue.ralCode,
+              ralNameFa: listRalValue.ralNameFa,
+              colorAssignMode: listRalValue.mode,
+              ...(listRalValue.hex ? { displayColor: listRalValue.hex } : {}),
+            }
+          : {}),
+      },
     };
     commitRow(row);
     setQuickCount(1);
@@ -264,12 +506,15 @@ export function CabinetDoorStep2({
   });
 
   function addCompanion() {
-    const part = companionToPart(companion, newInstanceId("comp"));
+    const part = companionToPart(
+      { ...companion, material: doorMaterial?.trim() || companion.material || "MDF-18" },
+      newInstanceId("comp"),
+    );
     setCustomUnits((prev) => [...prev, { ...part, section: "DOOR" } as CustomPartItem]);
   }
 
   const readyTemplates = React.useMemo(
-    () => listTemplates({ family: "DOOR" }).filter((t) => (CABINET_DOOR_TEMPLATE_CODES as readonly string[]).includes(t.code)),
+    () => listTemplates().filter((t) => (CABINET_DOOR_TEMPLATE_CODES as readonly string[]).includes(t.code)),
     [],
   );
 
@@ -318,8 +563,8 @@ export function CabinetDoorStep2({
               ساخت مشابه
             </Button>
             <Button type="button" size="sm" onClick={closeEditor} className="bg-violet-600 hover:bg-violet-700">
-              <Plus className="size-3.5" />
-              افزودن ردیف
+              {isEditingRow ? <Pencil className="size-3.5" /> : <Plus className="size-3.5" />}
+              {isEditingRow ? "ذخیره تغییرات ردیف" : "افزودن ردیف"}
             </Button>
           </div>
         </div>
@@ -399,7 +644,18 @@ export function CabinetDoorStep2({
               </button>
               <button
                 type="button"
-                onClick={() => { setEditor((prev) => prev ? { ...prev, mode: "CUSTOM", params: { ...prev.params, rowMode: "CUSTOM" } } : prev); }}
+                onClick={() => {
+                  setEditor((prev) => {
+                    if (!prev) return prev;
+                    const next: DoorRowState = {
+                      ...prev,
+                      mode: "CUSTOM",
+                      params: { ...prev.params, rowMode: "CUSTOM" },
+                    };
+                    scheduleCommit(next);
+                    return next;
+                  });
+                }}
                 className={cn(
                   "rounded-xl border-2 p-3 text-start transition-colors",
                   editor.mode === "CUSTOM" ? "border-violet-600 bg-violet-500/10" : "border-border hover:bg-muted",
@@ -464,7 +720,9 @@ export function CabinetDoorStep2({
             {editor.mode === "CUSTOM" ? (
               <div className="flex flex-wrap gap-1.5">
                 <button type="button" onClick={() => setRegion(null)} className={cn("rounded-full border px-2.5 py-1 text-[10px] font-bold", region == null ? "border-violet-600 bg-violet-600 text-white" : "bg-background hover:bg-muted")}>همهٔ مشخصات</button>
-                {(Object.keys(REGION_LABELS) as DoorRegion[]).map((r) => (
+                {(Object.keys(REGION_LABELS) as DoorRegion[])
+                  .filter((r) => !(hideHardware && r === "HARDWARE"))
+                  .map((r) => (
                   <button key={r} type="button" onClick={() => setRegion(region === r ? null : r)} className={cn("rounded-full border px-2.5 py-1 text-[10px] font-bold", region === r ? "border-violet-600 bg-violet-600 text-white" : "bg-background hover:bg-muted")}>
                     {REGION_LABELS[r]}
                   </button>
@@ -480,10 +738,77 @@ export function CabinetDoorStep2({
                 <SliderField label="ارتفاع نهایی" value={num("height", 716)} onChange={(v) => setParam("height", v)} min={100} max={2800} step={5} axisLabel="«طول» در کارگاه = همین محور" />
                 <NumberField label="ضخامت" value={num("thickness", 18)} onChange={(v) => setParam("thickness", v)} min={8} max={60} step={1} />
               </div>
+              {(() => {
+                const activePlusDoor = getPlusChoobDoorByCode(str("doorModelCode"));
+                if (!activePlusDoor) return null;
+                return (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/5 px-2.5 py-2">
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <Badge className="bg-slate-900 text-white font-mono text-[10px]">
+                        <bdi dir="ltr">{activePlusDoor.code}</bdi>
+                      </Badge>
+                      <span className="font-bold text-foreground">ضخامت‌های استاندارد این مدل:</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activePlusDoor.thicknessesMm.map((mm) => (
+                        <button
+                          key={mm}
+                          type="button"
+                          onClick={() => setParam("thickness", mm)}
+                          className={cn(
+                            "rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold transition-colors",
+                            num("thickness", 18) === mm
+                              ? "border-violet-600 bg-violet-600 text-white"
+                              : "border-border bg-background hover:bg-muted",
+                          )}
+                        >
+                          {toFa(mm)} mm
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
               <p className="mt-2 text-[10px] text-muted-foreground">
                 اندازهٔ خام (با allowance برش/فارسی‌بر) جداگانه در لیست برش و برگهٔ اپراتور برش می‌آید. طول برش لبه/تاج/پاخور در «اجزای همراه» مستقل است.
               </p>
             </section>
+
+            {/* کد رنگ استاندارد و پالت RAL Classic */}
+            {show("SURFACE") ? (
+              <RalColorSection
+                compact
+                value={{
+                  mode: (str("colorAssignMode", "") as ColorAssignmentMode) || (str("ralCode") ? "RAL" : "UNASSIGNED"),
+                  ralCode: str("ralCode"),
+                  ralNameFa: str("ralNameFa"),
+                  hex: str("displayColor"),
+                }}
+                onSelectRal={(entry) => {
+                  setParamsBatch({
+                    ralCode: entry.ralCode,
+                    ralNameFa: entry.nameFa,
+                    colorAssignMode: entry.system ?? "RAL",
+                    displayColor: entry.hex,
+                  });
+                }}
+                onSelectCustom={(code, hex, nameFa) => {
+                  setParamsBatch({
+                    ralCode: code,
+                    ralNameFa: nameFa || code,
+                    colorAssignMode: "CUSTOM",
+                    displayColor: hex,
+                  });
+                }}
+                onDeferColor={() => {
+                  setParamsBatch({
+                    ralCode: "",
+                    ralNameFa: "",
+                    colorAssignMode: "UNASSIGNED",
+                  });
+                }}
+              />
+            ) : null}
 
             {editor.mode === "CUSTOM" ? (
               <>
@@ -639,8 +964,6 @@ export function CabinetDoorStep2({
                   <section className="rounded-xl border bg-card p-3">
                     <GroupTitle title="سطح، روکش و لبه" where="نمای مشتری (رگه/براقیت) و لیست برش (خام/نهایی)" station="رنگ / لبه‌چسبانی" />
                     <div className="space-y-3">
-                      <SwatchPicker label="جایگاه رنگ در پالت پروژه (رنگ ۱ تا ۵)" options={COLOR_SWATCHES} value={str("colorSlot", "1")} onChange={(v) => { setParam("colorSlot", v); const sw = COLOR_SWATCHES.find((s) => s.value === v); if (sw) setParam("displayColor", sw.color); }} />
-                      <SwatchPicker label="رنگ نمایشی نما" options={DISPLAY_SWATCHES} value={str("displayColor", "#efe2cc")} onChange={(v) => setParam("displayColor", v)} />
                       <ChipSelect
                         label="مغزی"
                         value={str("core", "MDF") as "MDF" | "PVC" | "HDF" | "WOOD"}
@@ -716,7 +1039,7 @@ export function CabinetDoorStep2({
                 ) : null}
 
                 {/* یراق */}
-                {show("HARDWARE") ? (
+                {!hideHardware && show("HARDWARE") ? (
                   <section className="rounded-xl border bg-card p-3">
                     <GroupTitle title="یراق و سوراخ‌کاری" where="محل گازور/دستگیره روی نما؛ تداخل با شیشه/شیار هشدار داده می‌شود" station="CNC / مونتاژ" />
                     <div className="space-y-3">
@@ -793,7 +1116,8 @@ export function CabinetDoorStep2({
             {/* دکمه‌های صریح پایین فرم (موبایل) */}
             <div className="flex flex-wrap gap-2 lg:hidden">
               <Button type="button" className="flex-1 bg-violet-600 hover:bg-violet-700" onClick={closeEditor}>
-                <Plus className="size-4" /> افزودن ردیف
+                {isEditingRow ? <Pencil className="size-4" /> : <Plus className="size-4" />}{" "}
+                {isEditingRow ? "ذخیره تغییرات ردیف" : "افزودن ردیف"}
               </Button>
               <Button type="button" variant="outline" onClick={() => duplicateRow(editor)}>
                 <Copy className="size-4" /> ساخت مشابه
@@ -824,33 +1148,37 @@ export function CabinetDoorStep2({
             «از این درب چهار عدد، از همان طرح با عرض و رنگ دیگر دو عدد» — ردیف بسازید، مشابه بگیرید و همان لحظه ببینید.
           </p>
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={onOpenLegacy} className="shrink-0 text-xs">
-          <Layers className="size-3.5" />
-          سفارش چندمحصولی / تجربهٔ کامل
-        </Button>
+        {onOpenLegacy && (
+          <Button type="button" variant="outline" size="sm" onClick={onOpenLegacy} className="shrink-0 text-xs">
+            <Layers className="size-3.5" />
+            سفارش چندمحصولی / تجربهٔ کامل
+          </Button>
+        )}
       </div>
 
       {/* وضعیت آمادگی فنی (قواعد گام ۲ حفظ شده) */}
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        {([
-          { id: "READY_DESIGN", title: "طرح و نقشه آماده ساخت" },
-          { id: "COLLABORATOR_DIMENSIONS", title: "اندازه‌های دریافتی از همکار" },
-          { id: "NEEDS_MEASUREMENT", title: "نیاز به اندازه‌گیری در محل" },
-          { id: "PRELIMINARY_ESTIMATE", title: "برآورد اولیه و تخمینی" },
-        ] as const).map((st) => (
-          <button
-            key={st.id}
-            type="button"
-            onClick={() => setTechnicalReadinessStatus(st.id)}
-            className={cn(
-              "rounded-xl border-2 p-2.5 text-start text-[11px] font-bold transition-colors",
-              technicalReadinessStatus === st.id ? "border-violet-600 bg-violet-500/10 text-violet-900 dark:text-violet-100" : "border-border bg-card hover:bg-muted",
-            )}
-          >
-            {technicalReadinessStatus === st.id ? "✓ " : ""}{st.title}
-          </button>
-        ))}
-      </div>
+      {!hideReadinessSelector && (
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          {([
+            { id: "READY_DESIGN", title: "طرح و نقشه آماده ساخت" },
+            { id: "COLLABORATOR_DIMENSIONS", title: "اندازه‌های دریافتی از همکار" },
+            { id: "NEEDS_MEASUREMENT", title: "نیاز به اندازه‌گیری در محل" },
+            { id: "PRELIMINARY_ESTIMATE", title: "برآورد اولیه و تخمینی" },
+          ] as const).map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => setTechnicalReadinessStatus(st.id)}
+              className={cn(
+                "rounded-xl border-2 p-2.5 text-start text-[11px] font-bold transition-colors",
+                technicalReadinessStatus === st.id ? "border-violet-600 bg-violet-500/10 text-violet-900 dark:text-violet-100" : "border-border bg-card hover:bg-muted",
+              )}
+            >
+              {technicalReadinessStatus === st.id ? "✓ " : ""}{st.title}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* افزودن سریع: فقط عرض/ارتفاع/ضخامت/تعداد */}
       <section className="rounded-2xl border bg-card p-4">
@@ -879,40 +1207,98 @@ export function CabinetDoorStep2({
       {doorRows.length ? (
         <section className="space-y-2">
           <h3 className="text-sm font-black">درب‌های همین سفارش</h3>
-          {doorRows.map((row) => (
-            <div key={row.instanceId} className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 transition-colors hover:border-violet-500/40">
-              <button type="button" onClick={() => openEditRow(row)} className="h-20 w-16 shrink-0 overflow-hidden rounded-lg border bg-muted/20" aria-label={`ویرایش ${row.name}`}>
-                <DoorLeafPreview build={row.build} mode="CUSTOMER" showCrossSection={false} referenceSize={STANDARD_CABINET_DOOR_REF} className="pointer-events-none h-full [&_svg]:h-full" />
-              </button>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-bold">{row.name}</span>
-                  <ReadinessBadge build={row.build} />
-                  {rowNeedsCnc(row) ? <Badge variant="outline" className="text-[9px]">CNC</Badge> : null}
+          {doorRows.map((row) => {
+            const rowDoor = getPlusChoobDoorByCode(
+              typeof row.params.doorModelCode === "string" ? row.params.doorModelCode : undefined,
+            );
+            const rowRalCode = typeof row.params.ralCode === "string" ? row.params.ralCode.trim() : "";
+            const rowColor = typeof row.params.displayColor === "string" ? row.params.displayColor : "";
+            return (
+              <div key={row.instanceId} className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 transition-colors hover:border-violet-500/40">
+                <button type="button" onClick={() => openEditRow(row)} className="h-20 w-16 shrink-0 overflow-hidden rounded-lg border bg-muted/20" aria-label={`ویرایش ${row.name}`}>
+                  {rowDoor ? (
+                    <img src={rowDoor.imagePath} alt={rowDoor.titleFa} className="h-full w-full object-contain bg-slate-100 p-0.5" />
+                  ) : (
+                    <DoorLeafPreview build={row.build} mode="CUSTOMER" showCrossSection={false} referenceSize={STANDARD_CABINET_DOOR_REF} className="pointer-events-none h-full [&_svg]:h-full" />
+                  )}
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold">{row.name}</span>
+                    {rowDoor && (
+                      <Badge className="bg-slate-900 text-white font-mono text-[10px]">
+                        <bdi dir="ltr">{rowDoor.code}</bdi>
+                      </Badge>
+                    )}
+                    {rowRalCode && (
+                      <Badge variant="outline" className="gap-1 text-[10px] font-mono">
+                        <span className="size-2.5 rounded-full border border-black/20" style={{ backgroundColor: rowColor || "#d7d7d7" }} />
+                        <bdi dir="ltr">{rowRalCode}</bdi>
+                      </Badge>
+                    )}
+                    <ReadinessBadge build={row.build} />
+                    {rowNeedsCnc(row) ? <Badge variant="outline" className="text-[9px]">درب CNC</Badge> : null}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">{doorRowSummary(row)}</p>
+                  <p className="font-mono text-[9px] text-muted-foreground" dir="ltr">{row.build.templateCode} · v{row.build.templateVersion}</p>
                 </div>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">{doorRowSummary(row)}</p>
-                <p className="font-mono text-[9px] text-muted-foreground" dir="ltr">{row.build.templateCode} · v{row.build.templateVersion}</p>
+                <QtyStepper value={row.count} onChange={(n) => changeListCount(row.instanceId, n)} label="لنگه" compact />
+                <div className="flex gap-1">
+                  <Button type="button" variant="outline" size="icon" aria-label={`ویرایش ${row.name}`} onClick={() => openEditRow(row)}>
+                    <Pencil className="size-3.5" />
+                  </Button>
+                  <Button type="button" variant="outline" size="icon" aria-label={`ساخت مشابه ${row.name}`} onClick={() => { const clone = cloneDoorRow(row); commitRow(clone); }}>
+                    <Copy className="size-3.5" />
+                  </Button>
+                  <Button type="button" variant="ghost" size="icon" aria-label={`حذف ${row.name}`} onClick={() => deleteRow(row.instanceId)}>
+                    <Trash2 className="size-3.5 text-red-600" />
+                  </Button>
+                </div>
               </div>
-              <QtyStepper value={row.count} onChange={(n) => changeListCount(row.instanceId, n)} label="لنگه" compact />
-              <div className="flex gap-1">
-                <Button type="button" variant="outline" size="icon" aria-label={`ویرایش ${row.name}`} onClick={() => openEditRow(row)}>
-                  <Pencil className="size-3.5" />
-                </Button>
-                <Button type="button" variant="outline" size="icon" aria-label={`ساخت مشابه ${row.name}`} onClick={() => { const clone = cloneDoorRow(row); commitRow(clone); }}>
-                  <Copy className="size-3.5" />
-                </Button>
-                <Button type="button" variant="ghost" size="icon" aria-label={`حذف ${row.name}`} onClick={() => deleteRow(row.instanceId)}>
-                  <Trash2 className="size-3.5 text-red-600" />
-                </Button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </section>
       ) : (
         <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
           هنوز دری ثبت نشده. از «افزودن سریع» یا طرح‌های آماده شروع کنید.
         </p>
       )}
+
+      {/* کاتالوگ کامل ۳۴ مدل درب CNC پلاس چوب */}
+      <section className="space-y-2">
+        <PlusChoobDoorGallery
+          selectedCode={
+            doorRows.length > 0 && typeof doorRows[doorRows.length - 1]?.params.doorModelCode === "string"
+              ? String(doorRows[doorRows.length - 1].params.doorModelCode)
+              : null
+          }
+          onSelectDoor={(door) => openPlusChoobDoorRow(door)}
+        />
+      </section>
+
+      {/* کد رنگ استاندارد و پالت RAL Classic */}
+      <RalColorSection
+        value={listRalValue}
+        onSelectRal={(entry) => {
+          applyListRalChange({
+            mode: entry.system ?? "RAL",
+            ralCode: entry.ralCode,
+            ralNameFa: entry.nameFa,
+            hex: entry.hex,
+          });
+        }}
+        onSelectCustom={(code, hex, nameFa) => {
+          applyListRalChange({
+            mode: "CUSTOM",
+            ralCode: code,
+            ralNameFa: nameFa || code,
+            hex,
+          });
+        }}
+        onDeferColor={() => {
+          applyListRalChange({ mode: "UNASSIGNED", ralCode: "", ralNameFa: "", hex: "" });
+        }}
+      />
 
       {/* طرح‌های آماده */}
       <section className="space-y-2">

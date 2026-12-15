@@ -74,6 +74,17 @@ class WorkAlertCoordinator @Inject constructor(
         ringForNew(known.filter { it.id in taskIds })
     }
 
+    /**
+     * پاک‌سازی حافظهٔ کارهای دیده‌شده هنگام خروج یا تغییر کاربر روی تبلت مشترک.
+     * بدون این کار، `seen_ids` کاربر قبلی روی دستگاه می‌ماند و اعلان کار کاربر جدید را خفه می‌کند.
+     */
+    @Synchronized
+    fun reset() {
+        seenIds.clear()
+        hasSeeded = false
+        prefs.edit().remove(KEY_SEEN_IDS).apply()
+    }
+
     private fun ringForNew(tasks: List<WorkTaskEntity>) {
         val fresh = tasks.filter { it.id !in seenIds }
         if (fresh.isEmpty()) return

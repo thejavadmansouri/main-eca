@@ -17,12 +17,14 @@ import {
 
 import { getSalaryAdvances, createSalaryAdvance } from "@/lib/api";
 import { EmployeeRow, SalaryAdvanceRow } from "@/lib/types";
-import { amount, faDate, money, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
+import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -60,7 +62,7 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
   const qc = useQueryClient();
 
   const [isOpenModal, setIsOpenModal] = React.useState(false);
-  const [amountInput, setAmountInput] = React.useState("");
+  const [amountValue, setAmountValue] = React.useState<number>(0);
   const [periodYear, setPeriodYear] = React.useState<number>(1405);
   const [periodMonth, setPeriodMonth] = React.useState<number>(8);
   const [reason, setReason] = React.useState("");
@@ -95,7 +97,7 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
   });
 
   function resetForm() {
-    setAmountInput("");
+    setAmountValue(0);
     setReason("");
     setPaymentMethod("CARD");
   }
@@ -110,15 +112,14 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
       return;
     }
 
-    const num = Number(amountInput.replace(/,/g, ""));
-    if (!num || num <= 0) {
+    if (!amountValue || amountValue <= 0) {
       toast({ variant: "destructive", title: "مبلغ نامعتبر است" });
       return;
     }
 
     createMutation.mutate({
       employeeId,
-      amount: num,
+      amount: amountValue,
       periodYear,
       periodMonth,
       reason,
@@ -127,7 +128,6 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
   }
 
   const advances = advancesQ.data || employee?.salaryAdvances || [];
-  const parsedAmount = Number(amountInput.replace(/,/g, "")) || 0;
 
   return (
     <div className="space-y-4">
@@ -195,10 +195,7 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-black text-foreground font-mono">
-                          {money(adv.amount)} ریال
-                        </span>
-                        <span className="text-[11px] text-muted-foreground font-bold">
-                          ({money(Math.round(adv.amount / 10))} تومان)
+                          {money(adv.amount)} {unitLabel()}
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground font-mono">
@@ -238,23 +235,13 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
 
           <div className="space-y-4 py-2 text-start">
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold">مبلغ مساعده (ریال):</Label>
-              <Input
-                type="text"
-                inputMode="numeric"
-                placeholder="۱۵۰,۰۰۰,۰۰۰"
-                value={amountInput}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9]/g, "");
-                  setAmountInput(raw ? Number(raw).toLocaleString("en-US") : "");
-                }}
+              <Label className="text-xs font-bold">مبلغ مساعده ({unitLabel()}):</Label>
+              <MoneyInput
+                placeholder="۰"
+                value={amountValue}
+                onChange={(n) => setAmountValue(Math.max(0, n))}
                 className="h-11 rounded-xl text-sm font-bold font-mono text-start"
               />
-              {parsedAmount > 0 && (
-                <p className="text-[11px] text-emerald-700 font-bold px-1">
-                  معادل: {money(Math.round(parsedAmount / 10))} تومان
-                </p>
-              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">

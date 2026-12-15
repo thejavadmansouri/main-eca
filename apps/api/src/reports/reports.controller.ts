@@ -1,11 +1,17 @@
-import { Controller, Get, Query, Res } from '@nestjs/common';
+import { Controller, Get, Query, Res, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
 import { Role } from '@prisma/client';
 import * as XLSX from 'xlsx';
 import { Roles } from '../auth/roles.decorator';
 
 import { ReportsService } from './reports.service';
-import type { RangeQuery } from './reports.service';
+import type {
+  DebtorsFilterQuery,
+  LowStockFilterQuery,
+  ProfitFilterQuery,
+  RangeQuery,
+  SuspiciousPricesFilterQuery,
+} from './reports.service';
 
 /**
  * برچسب ستون‌ها. فایل اکسل دست حسابدار می‌رود، پس سرستون باید فارسی باشد
@@ -97,19 +103,30 @@ function prepareRows(rows: unknown[]): Record<string, unknown>[] {
  * صفحه‌بندی برای خروجی برداشته می‌شود (سقف ۱۰٬۰۰۰ ردیف) — گزارشی که فقط
  * صفحه‌ی جاری را صادر کند بی‌فایده است.
  */
-function toExcel(res: Response, rows: unknown[], sheet: string) {
+function toExcel(
+  res: Response,
+  rows: unknown[],
+  sheet: string,
+): StreamableFile {
   const ws = XLSX.utils.json_to_sheet(prepareRows(rows));
   ws['!views'] = [{ RTL: true }];
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, sheet);
-  const buf: Buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const safeSheet =
+    sheet.replace(/[:\\/?*\[\]]/g, '_').trim().slice(0, 31) || 'Sheet1';
+  XLSX.utils.book_append_sheet(wb, ws, safeSheet);
+  const buf = Buffer.from(
+    XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Uint8Array,
+  );
 
   res.setHeader(
     'Content-Type',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
-  res.setHeader('Content-Disposition', `attachment; filename="${sheet}.xlsx"`);
-  return res.send(buf);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${safeSheet}.xlsx"`,
+  );
+  return new StreamableFile(buf);
 }
 
 const EXPORT_LIMIT = 10_000;
@@ -125,39 +142,51 @@ export class ReportsController {
     @Query() q: RangeQuery & { format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.periodicSales({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel') return toExcel(res, r.invoices.data, 'sales');
+    const isExport = q.format === 'excel';
+    const r = await this.service.periodicSales(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.invoices.data, 'sales');
     return r;
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get('periodic-profit')
   async periodicProfit(
-    @Query() q: RangeQuery & { format?: string },
+    @Query() q: ProfitFilterQuery & { format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.periodicProfit({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel') return toExcel(res, r.items.data, 'profit');
+    const isExport = q.format === 'excel';
+    const r = await this.service.periodicProfit(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.items.data, 'profit');
     return r;
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get('debtors')
   async debtors(
-    @Query() q: RangeQuery & { format?: string },
+    @Query() q: DebtorsFilterQuery & { format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.debtors({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel') return toExcel(res, r.debtors.data, 'debtors');
+    const isExport = q.format === 'excel';
+    const r = await this.service.debtors(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.debtors.data, 'debtors');
     return r;
   }
 
@@ -167,11 +196,15 @@ export class ReportsController {
     @Query() q: RangeQuery & { status?: string; format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.cheques({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel') return toExcel(res, r.cheques.data, 'cheques');
+    const isExport = q.format === 'excel';
+    const r = await this.service.cheques(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.cheques.data, 'cheques');
     return r;
   }
 
@@ -181,40 +214,51 @@ export class ReportsController {
     @Query() q: RangeQuery & { type?: string; format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.productPerformance({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel') return toExcel(res, r.products.data, 'products');
+    const isExport = q.format === 'excel';
+    const r = await this.service.productPerformance(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.products.data, 'products');
     return r;
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get('low-stock')
   async lowStock(
-    @Query() q: RangeQuery & { format?: string },
+    @Query() q: LowStockFilterQuery & { format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.lowStock({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel') return toExcel(res, r.items.data, 'low-stock');
+    const isExport = q.format === 'excel';
+    const r = await this.service.lowStock(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.items.data, 'low-stock');
     return r;
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get('suspicious-prices')
   async suspiciousPrices(
-    @Query() q: RangeQuery & { format?: string },
+    @Query() q: SuspiciousPricesFilterQuery & { format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.suspiciousPrices({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel')
-      return toExcel(res, r.items.data, 'suspicious-prices');
+    const isExport = q.format === 'excel';
+    const r = await this.service.suspiciousPrices(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.items.data, 'suspicious-prices');
     return r;
   }
 
@@ -224,11 +268,15 @@ export class ReportsController {
     @Query() q: RangeQuery & { format?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const r = await this.service.sellerPerformance({
-      ...q,
-      limit: q.format === 'excel' ? EXPORT_LIMIT : q.limit,
-    });
-    if (q.format === 'excel') return toExcel(res, r.sellers.data, 'sellers');
+    const isExport = q.format === 'excel';
+    const r = await this.service.sellerPerformance(
+      {
+        ...q,
+        limit: isExport ? EXPORT_LIMIT : q.limit,
+      },
+      isExport,
+    );
+    if (isExport) return toExcel(res, r.sellers.data, 'sellers');
     return r;
   }
 

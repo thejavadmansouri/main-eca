@@ -1,3 +1,4 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
@@ -25,7 +26,7 @@ describe('ProductRequestsService — scanned barcode hand-off', () => {
     notes: null,
     voiceText: null,
     locationBarcode: null,
-    locationId: null,
+    locationId: null as string | null,
     // Typed explicitly so a test can null it out to mean "nothing was scanned".
     productBarcode: '6291041500213' as string | null,
   };
@@ -35,7 +36,7 @@ describe('ProductRequestsService — scanned barcode hand-off', () => {
     existingBarcode?: { id: string } | null;
   }) => {
     const req = { ...baseRequest, ...over.request };
-    return {
+    const prisma: any = {
       productCreationRequest: {
         findUnique: jest.fn().mockResolvedValue(req),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -47,6 +48,7 @@ describe('ProductRequestsService — scanned barcode hand-off', () => {
       brand: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn(),
+        upsert: jest.fn().mockResolvedValue({ id: 'brand-1' }),
       },
       vehicleModel: { findFirst: jest.fn().mockResolvedValue(null) },
       product: {
@@ -57,7 +59,9 @@ describe('ProductRequestsService — scanned barcode hand-off', () => {
       },
       // nextSku runs a raw query against the client it is handed.
       $queryRaw: jest.fn().mockResolvedValue([{ max: '1000000' }]),
-    } as any;
+    };
+    prisma.$transaction = jest.fn(async (cb: any) => cb(prisma));
+    return prisma;
   };
 
   const build = async (prisma: any) => {
@@ -144,5 +148,90 @@ describe('ProductRequestsService — scanned barcode hand-off', () => {
       (b: any) => b.type === 'FACTORY',
     );
     expect(factory.barcode).toBe('6291041500213');
+  });
+
+  it('runs approval + product create + stock IN inside one $transaction and rolls back atomically on failure (Bug 9)', async () => {
+    const prisma = makePrisma({
+      request: { quantity: 10, locationId: 'loc-1' },
+      existingBarcode: null,
+    });
+    const invOp = {
+      execute: jest.fn().mockRejectedValue(new Error('inventory failure')),
+    };
+    const printJobs = { enqueueProductLabel: jest.fn() };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        ProductRequestsService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: InventoryOperationService, useValue: invOp },
+        { provide: PrintJobsService, useValue: printJobs },
+      ],
+    }).compile();
+    const svc = module.get(ProductRequestsService);
+
+    await expect(svc.approve('req-1', 'mgr-1')).rejects.toThrow('inventory failure');
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(invOp.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'IN',
+        productId: 'prod-1',
+        locationId: 'loc-1',
+        quantity: 10,
+        clearNegative: false,
+      }),
+      prisma,
+    );
+    // وقتی تراکنش شکست می‌خورد، نباید createdProductId ثبت شود یا لیبل به صف چاپ برود
+    expect(prisma.productCreationRequest.update).not.toHaveBeenCalled();
+    expect(printJobs.enqueueProductLabel).not.toHaveBeenCalled();
+  });
+
+  it('prevents reject() from overwriting APPROVED and rejects approve() when concurrent reject() wins', async () => {
+    // ۱. وقتی approve قبلاً قفل را برده باشد (claim.count=0 و وضعیت APPROVED)، reject باید خطا بدهد
+    const prismaApproved = makePrisma({ request: { status: 'APPROVED' } });
+    prismaApproved.productCreationRequest.updateMany.mockResolvedValueOnce({ count: 0 });
+    const svcApproved = await build(prismaApproved);
+    await expect(svcApproved.reject('req-1', 'mgr-2')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+
+    // ۲. وقتی درخواست وسط رقابت هم‌زمان قبل از claim رد شده باشد، approve باید خطا بدهد نه ۲۰۰ برگرداند
+    const prismaLostRace = makePrisma({ request: { status: 'PENDING' } });
+    prismaLostRace.productCreationRequest.findUnique
+      .mockResolvedValueOnce({ ...baseRequest, status: 'PENDING' })
+      .mockResolvedValueOnce({ ...baseRequest, status: 'REJECTED' });
+    prismaLostRace.productCreationRequest.updateMany.mockResolvedValueOnce({ count: 0 });
+    const svcLost = await build(prismaLostRace);
+    await expect(svcLost.approve('req-1', 'mgr-1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
+  it('returns existing ProductCreationRequest idempotently when clientRequestId repeats for same worker and rejects cross-worker collision', async () => {
+    const existingRow = {
+      ...baseRequest,
+      id: 'req-existing',
+      workerId: 'worker-1',
+      clientRequestId: 'cid-123',
+    };
+    const prisma = makePrisma({});
+    prisma.productCreationRequest.findUnique = jest
+      .fn()
+      .mockResolvedValue(existingRow);
+    prisma.productCreationRequest.create = jest.fn();
+
+    const svc = await build(prisma);
+    const sameWorker = await svc.create(
+      { name: 'لنت', clientRequestId: 'cid-123' },
+      'worker-1',
+      'STAFF',
+    );
+    expect(sameWorker).toEqual(existingRow);
+    expect(prisma.productCreationRequest.create).not.toHaveBeenCalled();
+
+    await expect(
+      svc.create({ name: 'لنت', clientRequestId: 'cid-123' }, 'worker-2', 'STAFF'),
+    ).rejects.toBeInstanceOf(ConflictException);
   });
 });

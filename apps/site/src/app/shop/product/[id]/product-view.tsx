@@ -5,7 +5,17 @@ import * as React from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { BadgeCheck, Bell, Minus, Plus, ShieldCheck, ShoppingCart, Truck } from "lucide-react";
+import {
+  BadgeCheck,
+  Bell,
+  GitCompareArrows,
+  Minus,
+  Plus,
+  Ruler,
+  ShieldCheck,
+  ShoppingCart,
+  Truck,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +40,7 @@ import {
 } from "@/lib/shop-api";
 import { useShopAuth } from "@/lib/shop-auth";
 import { useShopCart } from "@/lib/shop-cart";
+import { MAX_COMPARE_ITEMS, useShopCompare } from "@/lib/shop-compare";
 import { faDateTime, faToEn, toFa } from "@/lib/format";
 import { STOCK_LABELS } from "@/lib/shop-format";
 import type { ShopProductDetail, ShopReviews } from "@/lib/shop-types";
@@ -37,6 +48,9 @@ import type { ShopProductDetail, ShopReviews } from "@/lib/shop-types";
 export function ProductView({ id, initial }: { id: string; initial: ShopProductDetail }) {
   const add = useShopCart((s) => s.add);
   const token = useShopAuth((s) => s.token);
+  const compareIds = useShopCompare((s) => s.ids);
+  const toggleCompare = useShopCompare((s) => s.toggle);
+  const isCompared = compareIds.includes(id);
 
   const [qty, setQty] = React.useState(1);
   const [activeImg, setActiveImg] = React.useState(0);
@@ -149,8 +163,27 @@ export function ProductView({ id, initial }: { id: string; initial: ShopProductD
         {/* مشخصات و خرید */}
         <div className="flex flex-col gap-3">
           <div className="flex items-start justify-between gap-2">
-            <h1 className="text-xl font-bold leading-snug">{p.name}</h1>
-            <FavoriteButton productId={p.id} size="sm" />
+            <h1 className="text-xl font-extrabold leading-snug sm:text-2xl">{p.name}</h1>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                variant={isCompared ? "default" : "outline"}
+                size="sm"
+                className="h-8 gap-1.5 rounded-xl text-xs"
+                onClick={() => {
+                  const res = toggleCompare(p.id);
+                  if (res.full) {
+                    toast.error(`حداکثر ${toFa(MAX_COMPARE_ITEMS)} کالا قابل مقایسه است`);
+                  } else if (res.added) {
+                    toast.success("به جدول مقایسه اضافه شد");
+                  }
+                }}
+              >
+                <GitCompareArrows className="size-3.5" aria-hidden />
+                {isCompared ? "در مقایسه" : "مقایسه"}
+              </Button>
+              <FavoriteButton productId={p.id} size="sm" />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -213,10 +246,17 @@ export function ProductView({ id, initial }: { id: string; initial: ShopProductD
           )}
 
           {/* ویژگی‌ها */}
-          <div className="mt-4 grid gap-2 text-sm text-muted-foreground sm:grid-cols-2">
-            <Feature icon={ShieldCheck} text="ضمانت اصالت کالا" />
-            <Feature icon={Truck} text="ارسال سریع" />
-            <Feature icon={BadgeCheck} text="پرداخت در محل / کارت‌به‌کارت" />
+          <div className="mt-4 grid gap-2.5 rounded-2xl border bg-card p-4 text-sm text-muted-foreground sm:grid-cols-2">
+            <Feature icon={ShieldCheck} text="ضمانت اصالت ورق و یراق‌آلات" />
+            <Feature icon={Truck} text="بسته‌بندی ایمن و ارسال سریع" />
+            <Feature icon={BadgeCheck} text="پرداخت آنلاین شتاب، کارت‌به‌کارت یا در محل" />
+            <Link
+              href="/shop/custom-order"
+              className="flex items-center gap-2 font-semibold text-primary hover:underline"
+            >
+              <Ruler className="size-4 shrink-0" aria-hidden />
+              نیاز به برش یا ابعاد سفارشی دارید؟
+            </Link>
           </div>
         </div>
       </div>
@@ -243,7 +283,7 @@ export function ProductView({ id, initial }: { id: string; initial: ShopProductD
       */}
       {buyable && (
         <div
-          className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 px-4 py-3 shadow-lg backdrop-blur lg:hidden"
+          className="fixed inset-x-0 bottom-14 z-40 border-t bg-background/95 px-4 py-3 shadow-lg backdrop-blur sm:bottom-0 lg:hidden"
           style={{ paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom))" }}
         >
           <div className="flex items-center gap-3">
@@ -378,7 +418,7 @@ function ReviewList({
   const [body, setBody] = React.useState("");
 
   const submitReview = useMutation({
-    mutationFn: () => writeReview(productId, { rating, title: title.trim() || undefined, review: body.trim() }),
+    mutationFn: () => writeReview(productId, { rating, title: title.trim() || undefined, body: body.trim() }),
     onSuccess: (res) => {
       toast.success(res.message);
       setOpenForm(false);

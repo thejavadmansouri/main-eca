@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { KeyRound, Save, Shield, UserCheck } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Save, Shield, UserCheck } from "lucide-react";
 
 import {
   setUserActiveStatus,
@@ -46,6 +46,7 @@ export function EditStaffDialog({ user, open, onOpenChange }: EditStaffDialogPro
   const [canManageSite, setCanManageSite] = React.useState(false);
   const [isActive, setIsActive] = React.useState(true);
   const [newPassword, setNewPassword] = React.useState("");
+  const [showPwd, setShowPwd] = React.useState(true);
 
   React.useEffect(() => {
     if (user) {
@@ -96,6 +97,10 @@ export function EditStaffDialog({ user, open, onOpenChange }: EditStaffDialogPro
         await updateActiveMut.mutateAsync(isActive);
       }
       if (newPassword.trim()) {
+        if (newPassword.trim().length < 6) {
+          toast.error("کلمه عبور جدید باید حداقل ۶ کاراکتر باشد.");
+          return;
+        }
         await updatePasswordMut.mutateAsync(newPassword.trim());
       }
 
@@ -120,7 +125,7 @@ export function EditStaffDialog({ user, open, onOpenChange }: EditStaffDialogPro
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSave} className="space-y-4 pt-2">
+        <form autoComplete="off" onSubmit={handleSave} className="space-y-4 pt-2">
           <div className="space-y-1">
             <Label className="text-xs font-semibold">نقش سازمانی</Label>
             <Select value={role} onValueChange={(v) => setRole(v as Role)}>
@@ -141,14 +146,28 @@ export function EditStaffDialog({ user, open, onOpenChange }: EditStaffDialogPro
               <KeyRound className="size-3 text-muted-foreground" />
               تغییر کلمه عبور (اختیاری)
             </Label>
-            <Input
-              type="password"
-              dir="ltr"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="در صورت عدم تغییر، خالی بگذارید"
-              className="h-8.5 text-xs font-mono"
-            />
+            <div className="relative">
+              <Input
+                type={showPwd ? "text" : "password"}
+                name="edit-staff-new-secret"
+                dir="ltr"
+                autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="در صورت عدم تغییر، خالی بگذارید (حداقل ۶ کاراکتر)"
+                className="h-8.5 text-xs font-mono pe-9"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((s) => !s)}
+                title={showPwd ? "مخفی کردن رمز" : "نمایش رمز"}
+                className="absolute end-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                {showPwd ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center justify-between rounded-lg border p-2.5 bg-muted/20">

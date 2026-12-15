@@ -20,6 +20,8 @@ import { toFa, formatPrice } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { JalaliDateInput } from "@/components/jalali-date-input";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 
@@ -34,20 +36,33 @@ const STATION_LABELS: Record<string, string> = {
   NONE: "بدون ایستگاه",
 };
 
+function toLocalYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
 function defaultFrom(): string {
-  const d = new Date(Date.now() - 30 * 86_400_000);
-  return d.toISOString().slice(0, 10);
+  return toLocalYmd(new Date(Date.now() - 30 * 86_400_000));
 }
 function defaultTo(): string {
-  return new Date().toISOString().slice(0, 10);
+  return toLocalYmd(new Date());
+}
+function buildRangeIso(fromYmd: string, toYmd: string) {
+  return {
+    fromIso: fromYmd ? new Date(`${fromYmd}T00:00:00`).toISOString() : undefined,
+    toIso: toYmd ? new Date(`${toYmd}T23:59:59.999`).toISOString() : undefined,
+  };
 }
 
 export default function MaintenanceReportPage() {
   const { toast } = useToast();
-  const [from, setFrom] = React.useState(defaultFrom());
-  const [to, setTo] = React.useState(defaultTo());
-  const [fromIso, setFromIso] = React.useState<string | undefined>(undefined);
-  const [toIso, setToIso] = React.useState<string | undefined>(undefined);
+  const [from, setFrom] = React.useState(defaultFrom);
+  const [to, setTo] = React.useState(defaultTo);
+  const [appliedRange, setAppliedRange] = React.useState(() =>
+    buildRangeIso(defaultFrom(), defaultTo()),
+  );
+  const { fromIso, toIso } = appliedRange;
 
   const { data: report, isLoading, refetch, isFetching } = useQuery({
     queryKey: ["maintenance-report", fromIso, toIso],
@@ -55,8 +70,7 @@ export default function MaintenanceReportPage() {
   });
 
   const applyRange = () => {
-    setFromIso(from ? new Date(`${from}T00:00:00`).toISOString() : undefined);
-    setToIso(to ? new Date(`${to}T23:59:59`).toISOString() : undefined);
+    setAppliedRange(buildRangeIso(from, to));
   };
 
   const reminderMutation = useMutation({
@@ -73,7 +87,11 @@ export default function MaintenanceReportPage() {
   });
 
   const exportMutation = useMutation({
-    mutationFn: () => downloadExport("maintenance", { from: `${from}T00:00:00`, to: `${to}T23:59:59` }),
+    mutationFn: () => {
+      const next = buildRangeIso(from, to);
+      setAppliedRange(next);
+      return downloadExport("maintenance", { from: next.fromIso, to: next.toIso });
+    },
     onSuccess: () => {
       toast({ title: "فایل اکسل دانلود شد" });
     },
@@ -84,54 +102,59 @@ export default function MaintenanceReportPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
-        <div className="flex items-center gap-3">
-          <Link href="/admin/machines">
-            <Button variant="outline" size="sm" className="gap-1.5 text-xs">
-              <ArrowRight className="size-4" /> بازگشت
+      <PageHeader
+        title="گزارش نگهداری و سرویس دوره‌ای دستگاه‌ها"
+        description="تاریخچه سرویس‌ها، هزینه‌های تعمیرات و وضعیت آماده‌به‌کاری خطوط تولید"
+        backHref="/admin/machines"
+        backLabel="بازگشت به لیست دستگاه‌ها"
+        onExportExcel={() => {
+          exportMutation.mutate();
+        }}
+        actions={
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5 text-xs"
+              disabled={exportMutation.isPending}
+              onClick={() => exportMutation.mutate()}
+              title="دانلود اکسل این گزارش"
+            >
+              {exportMutation.isPending ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="size-3.5" />
+              )}
+              اکسل
             </Button>
-          </Link>
-          <h1 className="text-sm font-black">گزارش نگهداری و سرویس</h1>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="outline"
-            className="gap-1.5 text-xs"
-            disabled={exportMutation.isPending}
-            onClick={() => exportMutation.mutate()}
-            title="دانلود اکسل این گزارش"
-          >
-            {exportMutation.isPending ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <FileSpreadsheet className="size-3.5" />
-            )}
-            اکسل
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="gap-1.5 text-xs"
-            disabled={reminderMutation.isPending}
-            onClick={() => reminderMutation.mutate()}
-            title="بررسی سررسیدها و ارسال اعلان/پیامک"
-          >
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5 text-xs"
+              disabled={reminderMutation.isPending}
+              onClick={() => reminderMutation.mutate()}
+              title="بررسی سررسیدها و ارسال اعلان/پیامک"
+            >
             {reminderMutation.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Bell className="size-3.5" />}
             اجرای یادآور سررسیدها
           </Button>
         </div>
-      </div>
+        }
+      />
 
       {/* بازهٔ زمانی */}
       <Card className="p-3.5 border-border flex flex-wrap items-end gap-3">
         <div>
-          <label className="text-[11px] font-bold block">از تاریخ (میلادی)</label>
-          <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="mt-1 h-9 font-mono w-40" />
+          <label className="text-[11px] font-bold block">از تاریخ</label>
+          <div className="mt-1">
+            <JalaliDateInput value={from} onChange={setFrom} />
+          </div>
         </div>
         <div>
           <label className="text-[11px] font-bold block">تا تاریخ</label>
-          <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="mt-1 h-9 font-mono w-40" />
+          <div className="mt-1">
+            <JalaliDateInput value={to} onChange={setTo} />
+          </div>
         </div>
         <Button size="sm" onClick={applyRange} className="gap-1.5 text-xs h-9">
           <RefreshCw className={cnRefresh(isFetching)} /> اعمال بازه

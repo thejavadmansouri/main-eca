@@ -35,10 +35,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { getPartLabels, reprintPartBarcode } from "@/lib/api";
+import { getPartLabels, reprintPartBarcode, type PieceLabelResult } from "@/lib/api";
+import { buildPieceLabelData } from "@/lib/piece-label";
+import { PieceLabel50 } from "@/components/wood/labels/PieceLabel50";
+import { print50x50LabelsElement } from "@/components/wood/labels/print-50x50";
 import { useAuthStore } from "@/lib/auth-store";
 import { toFa } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import type { CuttingListItemRow } from "@/lib/types";
 
 interface Props {
@@ -64,7 +66,8 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
   const [reason, setReason] = React.useState<string>(REPRINT_REASONS[0].id);
   const [notes, setNotes] = React.useState<string>("");
   const [pieceIndex, setPieceIndex] = React.useState<number>(1);
-  const [printData, setPrintData] = React.useState<any | null>(null);
+  const [reprintResult, setReprintResult] = React.useState<PieceLabelResult | null>(null);
+  const printData = reprintResult?.printData ?? null;
   const requestIdRef = React.useRef<string>("");
   const nextRequestId = () =>
     typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -76,7 +79,7 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
       setReason(REPRINT_REASONS[0].id);
       setNotes("");
       setPieceIndex(1);
-      setPrintData(null);
+      setReprintResult(null);
       requestIdRef.current = nextRequestId();
     }
   }, [open, part]);
@@ -106,7 +109,7 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
       queryClient.invalidateQueries({ queryKey: ["cutting-list"] });
       queryClient.invalidateQueries({ queryKey: ["production-orders"] });
       queryClient.invalidateQueries({ queryKey: ["part-labels"] });
-      setPrintData(data.printData);
+      setReprintResult(data);
       requestIdRef.current = nextRequestId();
       toast({
         title: "چاپ مجدد برچسب ثبت شد",
@@ -124,8 +127,123 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
   });
 
   const handlePrint = () => {
-    window.print();
+    void print50x50LabelsElement(
+      labelRef.current,
+      `لیبل-${printData?.barcode || part?.barcode || "part"}`,
+    );
   };
+  const labelRef = React.useRef<HTMLDivElement>(null);
+
+  const studioMeta = React.useMemo(() => {
+    const activeItem = reprintResult?.part ?? part;
+    const snap = (activeItem?.designSnapshot ?? null) as Record<string, unknown> | null;
+    if (!snap) return null;
+
+    const assemblyGroupId =
+      typeof snap.assemblyGroupId === "string" && snap.assemblyGroupId.trim()
+        ? snap.assemblyGroupId.trim()
+        : null;
+    const miterTiming =
+      snap.miterTiming === "AFTER_COATING" || snap.miterTiming === "BEFORE_COATING"
+        ? snap.miterTiming
+        : null;
+    const blankId =
+      typeof snap.blankId === "string" && snap.blankId.trim() ? snap.blankId.trim() : null;
+    const parentBlankId =
+      typeof snap.parentBlankId === "string" && snap.parentBlankId.trim()
+        ? snap.parentBlankId.trim()
+        : null;
+    const splitStage =
+      typeof snap.splitStage === "string" && snap.splitStage.trim() && snap.splitStage !== "NONE"
+        ? snap.splitStage.trim()
+        : null;
+    const routeObj = snap.route as { stations?: unknown[]; steps?: Array<{ stationCode?: string }> } | undefined;
+    const routeStations = Array.isArray(routeObj?.stations) && routeObj.stations.length > 0
+      ? routeObj.stations.map(String).filter(Boolean)
+      : Array.isArray(routeObj?.steps) && routeObj.steps.length > 0
+        ? routeObj.steps.map((s) => String(s?.stationCode ?? "")).filter(Boolean)
+        : [];
+
+    const rawSummary = snap.surfaceSummary;
+    const summaryArr = Array.isArray(rawSummary)
+      ? rawSummary
+      : rawSummary && typeof rawSummary === "object"
+        ? [rawSummary]
+        : [];
+    const surfaceParts: string[] = [];
+    for (const entry of summaryArr) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.templateModelCode === "string" && rec.templateModelCode.trim()) {
+        surfaceParts.push(rec.templateModelCode.trim());
+      }
+      if (Array.isArray(rec.machiningOpKinds) && rec.machiningOpKinds.length > 0) {
+        surfaceParts.push(rec.machiningOpKinds.map(String).join("+"));
+      }
+      if (typeof rec.consumableLinearMeters === "number" && rec.consumableLinearMeters > 0) {
+        surfaceParts.push(`${rec.consumableLinearMeters}m`);
+      }
+    }
+
+    if (
+      !assemblyGroupId &&
+      !miterTiming &&
+      !blankId &&
+      !parentBlankId &&
+      routeStations.length === 0 &&
+      surfaceParts.length === 0
+    ) {
+      return null;
+    }
+
+    return {
+      assemblyGroupId,
+      miterTiming,
+      miterTimingFa:
+        miterTiming === "AFTER_COATING"
+          ? "فارسی بعد از روکش"
+          : miterTiming === "BEFORE_COATING"
+            ? "فارسی قبل از روکش"
+            : null,
+      blankProvenance:
+        parentBlankId && splitStage !== null
+          ? `فرزند بلانک: ${parentBlankId} (${splitStage})`
+          : blankId
+            ? `بلانک: ${blankId}`
+            : parentBlankId
+              ? `بلانک: ${parentBlankId}`
+              : null,
+      routeStations,
+      surfaceSummaryText: surfaceParts.length > 0 ? surfaceParts.join(" · ") : null,
+    };
+  }, [reprintResult, part]);
+
+  const labelPreviewData = React.useMemo(() => {
+    if (!reprintResult || !printData) return null;
+    const item = reprintResult.part ?? part;
+    if (!item) return null;
+    const snapRouteStations = Array.isArray(item.designSnapshot?.route?.stations)
+      ? (item.designSnapshot.route.stations as string[])
+      : undefined;
+    return buildPieceLabelData(
+      {
+        code: reprintResult.orderCode || printData.orderCode || item.productionOrder?.code,
+        customerName: reprintResult.customerName,
+        product: item.productionOrder?.product,
+      },
+      {
+        ...item,
+        ...(snapRouteStations?.length && !(item as { customWorkflowSteps?: unknown[] }).customWorkflowSteps?.length
+          ? { customWorkflowSteps: snapRouteStations }
+          : {}),
+        pieceBarcode: printData.barcode,
+        unitName: printData.unitName,
+        leafSide: printData.leafSide,
+        installPosition: printData.installPosition,
+      },
+      printData.pieceIndex ?? pieceIndex,
+    );
+  }, [reprintResult, printData, part, pieceIndex]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -172,60 +290,59 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
         </DialogHeader>
 
         <div className="p-4 space-y-4">
-          {printData ? (
-            /* پیش‌نمایش لیبل بارکد چاپ شده */
+          {printData && labelPreviewData ? (
+            /* پیش‌نمایش لیبل ۵۰×۵۰ واقعی با QR کد خام */
             <div className="space-y-4 animate-in fade-in-50 duration-200">
-              <div
-                id="printable-wood-label"
-                className="border-2 border-foreground/80 rounded-lg p-4 bg-white text-black font-sans shadow-sm space-y-3"
-              >
-                <div className="flex items-center justify-between border-b pb-2">
-                  <div>
-                    <span className="text-[10px] font-bold text-gray-500 uppercase">سامانه کاردو | کارگاه MDF</span>
-                    <h3 className="text-sm font-bold text-black">{printData.partName}</h3>
-                  </div>
-                  <Badge variant="destructive" className="text-[9px] font-bold">
-                    چاپ مجدد: نوبت {toFa(printData.printCount)}
-                  </Badge>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="text-gray-500 text-[10px]">کد سفارش:</span>
-                    <p className="font-bold font-mono text-sm">{printData.orderCode}</p>
-                  </div>
-                  <div>
-                    <span className="text-gray-500 text-[10px]">ابعاد نهایی:</span>
-                    <p className="font-bold font-mono text-xs">{printData.dimensions} mm</p>
-                  </div>
-                  <div className="col-span-2">
-                    <span className="text-gray-500 text-[10px]">نوار PVC:</span>
-                    <p className="font-semibold text-[11px]">{printData.edges}</p>
-                  </div>
-                </div>
-
-                {/* شبیه‌ساز بارکد خطی میله‌ای */}
-                <div className="pt-2 border-t flex flex-col items-center justify-center">
-                  <div className="font-mono text-center tracking-widest text-[11px] font-bold py-1 bg-gray-100 rounded-sm w-full">
-                    {printData.barcode}
-                  </div>
-                  <div className="flex gap-0.5 mt-1 h-8 items-end justify-center w-full px-4">
-                    {Array.from({ length: 48 }).map((_, i) => (
-                      <span
-                        key={i}
-                        className={cn(
-                          "bg-black inline-block",
-                          i % 3 === 0 ? "w-1 h-8" : i % 2 === 0 ? "w-0.5 h-6" : "w-0.5 h-7"
-                        )}
-                      />
-                    ))}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-muted-foreground">پیش‌نمایش ۵۰×۵۰ میلی‌متر</span>
+                <Badge variant="destructive" className="text-[10px] font-bold">
+                  چاپ مجدد: نوبت {toFa(printData.printCount)}
+                </Badge>
+              </div>
+              <div className="flex justify-center">
+                <div ref={labelRef} id="printable-wood-label" className="printable-doc piece-label-50-sheet">
+                  <div className="piece-label-50-page shadow-md">
+                    <PieceLabel50 data={labelPreviewData} />
                   </div>
                 </div>
               </div>
 
+              {studioMeta && (
+                <div
+                  data-testid="reprint-studio-metadata-badges"
+                  className="rounded-lg border border-border bg-muted/20 p-2.5 flex flex-wrap items-center gap-1.5 text-[11px]"
+                >
+                  {studioMeta.assemblyGroupId && (
+                    <Badge variant="outline" className="text-[10.5px]">
+                      گروه: {studioMeta.assemblyGroupId}
+                    </Badge>
+                  )}
+                  {studioMeta.miterTimingFa && (
+                    <Badge variant="secondary" className="text-[10.5px]">
+                      {studioMeta.miterTimingFa}
+                    </Badge>
+                  )}
+                  {studioMeta.blankProvenance && (
+                    <Badge variant="outline" className="font-mono text-[10.5px]">
+                      {studioMeta.blankProvenance}
+                    </Badge>
+                  )}
+                  {studioMeta.surfaceSummaryText && (
+                    <Badge variant="outline" className="text-[10.5px]">
+                      سطح: {studioMeta.surfaceSummaryText}
+                    </Badge>
+                  )}
+                  {studioMeta.routeStations.length > 0 && (
+                    <span dir="ltr" className="font-mono text-[10.5px] text-muted-foreground mr-auto">
+                      {studioMeta.routeStations.join(" -> ")}
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/20 p-2.5 flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300">
                 <CheckCircle2 className="size-4 shrink-0" />
-                <span>دفعات چاپ در دیتابیس ثبت شد. لیبل آماده ارسال به پرینتر حرارتی است.</span>
+                <span>دفعات چاپ در دیتابیس ثبت شد. لیبل ۵۰×۵۰ آماده چاپ است.</span>
               </div>
             </div>
           ) : (
@@ -250,6 +367,38 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
                   <span className="text-muted-foreground">تعداد نسخه‌های فیزیکی این ردیف:</span>
                   <span className="font-bold font-mono text-foreground">{toFa(pieceCount)} قطعه</span>
                 </div>
+                {studioMeta && (
+                  <div
+                    data-testid="reprint-studio-metadata-badges"
+                    className="pt-1.5 mt-1.5 border-t border-border/60 flex flex-wrap items-center gap-1.5"
+                  >
+                    {studioMeta.assemblyGroupId && (
+                      <Badge variant="outline" className="text-[10px]">
+                        گروه: {studioMeta.assemblyGroupId}
+                      </Badge>
+                    )}
+                    {studioMeta.miterTimingFa && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        {studioMeta.miterTimingFa}
+                      </Badge>
+                    )}
+                    {studioMeta.blankProvenance && (
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {studioMeta.blankProvenance}
+                      </Badge>
+                    )}
+                    {studioMeta.surfaceSummaryText && (
+                      <Badge variant="outline" className="text-[10px]">
+                        سطح: {studioMeta.surfaceSummaryText}
+                      </Badge>
+                    )}
+                    {studioMeta.routeStations.length > 0 && (
+                      <span dir="ltr" className="font-mono text-[10px] text-muted-foreground">
+                        {studioMeta.routeStations.join(" -> ")}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {pieceCount > 1 && (
@@ -259,7 +408,7 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
                     value={String(pieceIndex)}
                     onValueChange={(value) => {
                       setPieceIndex(Number(value));
-                      setPrintData(null);
+                      setReprintResult(null);
                       requestIdRef.current = nextRequestId();
                     }}
                   >
@@ -271,7 +420,10 @@ export function PartBarcodeReprintDialog({ open, onOpenChange, part, onSuccess }
                         ? pieceLabels
                         : Array.from({ length: pieceCount }, (_, i) => ({
                             pieceIndex: i + 1,
-                            barcode: `${part?.barcode}-${i + 1}`,
+                            barcode:
+                              part?.pieceStatuses?.[i]?.pieceBarcode ||
+                              (part as { pieceBarcodes?: string[] } | null)?.pieceBarcodes?.[i] ||
+                              `${part?.barcode}-${i + 1}`,
                             totalCount: 0,
                           }))
                       ).map((row) => (

@@ -51,7 +51,9 @@ import {
   getDepartments,
   getEmployees,
   getContracts,
+  getHrRulingTypes,
   getPayrollPeriods,
+  getPayrollSetting,
   getPayrollSlips,
   getHrStats,
   getTaminDiskette,
@@ -60,16 +62,19 @@ import {
   deleteContract,
 } from "@/lib/api";
 import { faDate, money, toFa } from "@/lib/format";
+import { jalaliMonthLength, toGregorian } from "@/lib/jalali";
 import { cn } from "@/lib/utils";
 import type {
   DepartmentRow,
   EmployeeContractRow,
   EmployeeRow,
+  HrRulingTypeRow,
   PayrollPeriodRow,
   PayrollSlipRow,
 } from "@/lib/types";
 
 import { PageHeader } from "@/components/page-header";
+import { ProfileAvatar } from "@/components/profile-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -93,6 +98,7 @@ import { EditSlipDialog } from "./edit-slip-dialog";
 import { PayrollSettingsDialog } from "./payroll-settings-dialog";
 import { LeavesTab } from "./leaves-tab";
 import { AdvancesTab } from "./advances-tab";
+import { RulingTypesSettingsTab } from "./ruling-types-settings-tab";
 
 const DECREE_TYPE_LABELS: Record<string, string> = {
   INITIAL: "استخدام اولیه",
@@ -114,7 +120,8 @@ export default function HrPage() {
   const { toast } = useToast();
   const user = useAuthStore((s) => s.user);
 
-  // همان سیاست گارد سمت API: ADMIN همیشه؛ بقیه با hr:view/hr:manage یا *.
+  // همان سیاست گارد سمت API: ADMIN همیشه؛
+  // hr:view/hr:manage/* برای پرونده‌ها و احکام؛ hr:payroll/hr:manage/* برای حقوق و دستمزد.
   const canViewHr = React.useMemo(() => {
     if (!user) return false;
     if (user.role === "ADMIN") return true;
@@ -122,7 +129,28 @@ export default function HrPage() {
     return perms.includes("*") || perms.includes("hr:view") || perms.includes("hr:manage");
   }, [user]);
 
-  const [activeTab, setActiveTab] = usePageTab("employees", ["employees", "decrees", "departments", "payroll", "leaves", "advances"]);
+  const canViewPayroll = React.useMemo(() => {
+    if (!user) return false;
+    if (user.role === "ADMIN") return true;
+    const perms = user.permissions ?? [];
+    return perms.includes("*") || perms.includes("hr:payroll") || perms.includes("hr:manage");
+  }, [user]);
+
+  const canAccessHr = canViewHr || canViewPayroll;
+
+  const allowedTabs = React.useMemo(() => {
+    const tabs: string[] = [];
+    if (canViewHr) tabs.push("employees", "decrees", "departments");
+    if (canViewPayroll) tabs.push("payroll");
+    if (canViewHr) tabs.push("leaves", "advances", "settings");
+    return tabs;
+  }, [canViewHr, canViewPayroll]);
+
+  const defaultTab = canViewHr ? "employees" : "payroll";
+  const [activeTab, setActiveTab] = usePageTab(
+    defaultTab,
+    allowedTabs.length > 0 ? allowedTabs : ["payroll"],
+  );
   const [searchTerm, setSearchTerm] = React.useState("");
   const [departmentFilter, setDepartmentFilter] = React.useState<string>("ALL");
   const [decreeTypeFilter, setDecreeTypeFilter] = React.useState<string>("ALL");
@@ -166,10 +194,10 @@ export default function HrPage() {
   }
 
   async function handleDownloadTaminDiskette() {
-    if (!selectedPeriodId) return;
+    if (!effectivePeriodId) return;
     setIsDownloadingTamin(true);
     try {
-      const res = await getTaminDiskette(selectedPeriodId);
+      const res = await getTaminDiskette(effectivePeriodId);
       triggerDownload(res.dskworContent, res.dskworFilename, "text/plain;charset=utf-8");
       setTimeout(() => {
         triggerDownload(res.dskkarContent, res.dskkarFilename, "text/plain;charset=utf-8");
@@ -190,14 +218,18 @@ export default function HrPage() {
   }
 
   async function handleDownloadPayaFile() {
-    if (!selectedPeriodId) return;
+    if (!effectivePeriodId) return;
     setIsDownloadingPaya(true);
     try {
-      const res = await getPayaPaymentFile(selectedPeriodId);
+      const res = await getPayaPaymentFile(effectivePeriodId);
       triggerDownload(res.csvContent, res.fileName, "text/csv;charset=utf-8");
       toast({
         title: "فایل واریز گروهی شبا (پایا) دانلود شد",
-        description: `شامل ${toFa(res.recordCount)} رکورد به مبلغ ${money(res.totalAmount)} ریال.` +
+        description:
+          `شامل ${toFa(res.recordCount)} رکورد به مبلغ ${money(res.totalAmount)} ریال.` +
+          (res.skippedPaidCount && res.skippedPaidCount > 0
+            ? ` (${toFa(res.skippedPaidCount)} فیش پرداخت‌شده قبلی حذف شد)`
+            : "") +
           (res.missingIbanCount > 0 ? ` (توجه: ${toFa(res.missingIbanCount)} نفر فاقد شماره شبا بودند)` : ""),
       });
     } catch (err: any) {
@@ -226,7 +258,7 @@ export default function HrPage() {
   });
 
   const [slipForm, setSlipForm] = React.useState({
-    workingDays: 30,
+    workingDays: "",
     overtimeHours: 0,
     delayHours: 0,
     absenceDays: 0,
@@ -242,7 +274,7 @@ export default function HrPage() {
     enabled: canViewHr,
   });
 
-  const { data: employees = [], isLoading: isLoadingEmp, refetch: refetchEmployees } = useQuery({
+  const { data: employees = [], refetch: refetchEmployees } = useQuery({
     queryKey: ["employees", searchTerm, departmentFilter],
     queryFn: () =>
       getEmployees({
@@ -252,7 +284,14 @@ export default function HrPage() {
     enabled: canViewHr,
   });
 
-  const { data: contracts = [], isLoading: isLoadingContracts, refetch: refetchContracts } = useQuery({
+  // فهرست کامل و بدون فیلترِ پرسنل برای تب‌های مرخصی، مساعده، احکام و صدور فیش
+  const { data: allEmployees = [] } = useQuery({
+    queryKey: ["employees", "all"],
+    queryFn: () => getEmployees(),
+    enabled: canViewHr || canViewPayroll,
+  });
+
+  const { data: contracts = [], refetch: refetchContracts } = useQuery({
     queryKey: ["contracts"],
     queryFn: () => getContracts(),
     refetchInterval: 8000,
@@ -265,25 +304,63 @@ export default function HrPage() {
     enabled: canViewHr,
   });
 
-  const { data: periods = [], refetch: refetchPeriods } = useQuery({
-    queryKey: ["payroll-periods"],
-    queryFn: getPayrollPeriods,
+  const { data: rulingTypes = [] } = useQuery<HrRulingTypeRow[]>({
+    queryKey: ["hr-ruling-types"],
+    queryFn: () => getHrRulingTypes(),
     enabled: canViewHr,
   });
 
-  React.useEffect(() => {
-    if (periods.length > 0 && !selectedPeriodId) {
-      setSelectedPeriodId(periods[0].id);
+  const decreeLabelMap = React.useMemo(() => {
+    const map: Record<string, string> = { ...DECREE_TYPE_LABELS };
+    for (const r of rulingTypes) {
+      if (r.category === "DECREE") {
+        map[r.code] = r.label;
+      }
     }
-  }, [periods, selectedPeriodId]);
+    return map;
+  }, [rulingTypes]);
 
-  const { data: slips = [], refetch: refetchSlips } = useQuery({
-    queryKey: ["payroll-slips", selectedPeriodId],
-    queryFn: () => (selectedPeriodId ? getPayrollSlips(selectedPeriodId) : Promise.resolve([])),
-    enabled: canViewHr && !!selectedPeriodId,
+  const { data: periods = [], refetch: refetchPeriods } = useQuery({
+    queryKey: ["payroll-periods"],
+    queryFn: getPayrollPeriods,
+    enabled: canViewPayroll,
   });
 
-  const activePeriod = periods.find((p) => p.id === selectedPeriodId);
+  const effectivePeriodId = selectedPeriodId ?? periods[0]?.id ?? null;
+
+  const { data: slips = [], refetch: refetchSlips } = useQuery({
+    queryKey: ["payroll-slips", effectivePeriodId],
+    queryFn: () => (effectivePeriodId ? getPayrollSlips(effectivePeriodId) : Promise.resolve([])),
+    enabled: canViewPayroll && !!effectivePeriodId,
+  });
+
+  const activePeriod = periods.find((p) => p.id === effectivePeriodId);
+
+  const { data: activePayrollSetting } = useQuery({
+    queryKey: ["payroll-setting", activePeriod?.year ?? 1405],
+    queryFn: () => getPayrollSetting(activePeriod?.year ?? 1405),
+    enabled: canAccessHr,
+  });
+  const standardDaysForPeriod =
+    activePayrollSetting?.standardWorkingDaysPerMonth &&
+    activePayrollSetting.standardWorkingDaysPerMonth > 0
+      ? activePayrollSetting.standardWorkingDaysPerMonth
+      : 30;
+  function resetSlipForm() {
+    setSelectedEmployeeForSlip("");
+    setSlipForm({
+      workingDays: "",
+      overtimeHours: 0,
+      delayHours: 0,
+      absenceDays: 0,
+      loanDeductions: 0,
+      otherDeductions: 0,
+    });
+  }
+  const activeWorkerInsPct =
+    Math.round((activePayrollSetting?.workerInsuranceRate ?? 0.07) * 1000) / 10;
+  const activeEmployerInsPct =
+    Math.round((activePayrollSetting?.employerInsuranceRate ?? 0.23) * 1000) / 10;
 
   // میوتیشن‌ها
   const deleteEmpMutation = useMutation({
@@ -341,13 +418,15 @@ export default function HrPage() {
 
   const calcSlipMutation = useMutation({
     mutationFn: () => {
-      if (!selectedPeriodId || !selectedEmployeeForSlip) {
+      if (!effectivePeriodId || !selectedEmployeeForSlip) {
         throw new Error("دوره یا پرسنل انتخاب نشده است");
       }
       return calculatePayrollSlip({
-        periodId: selectedPeriodId,
+        periodId: effectivePeriodId,
         employeeId: selectedEmployeeForSlip,
-        workingDays: Number(slipForm.workingDays),
+        ...(slipForm.workingDays.trim() !== ""
+          ? { workingDays: Number(slipForm.workingDays) }
+          : {}),
         overtimeHours: Number(slipForm.overtimeHours),
         delayHours: Number(slipForm.delayHours),
         absenceDays: Number(slipForm.absenceDays),
@@ -356,9 +435,10 @@ export default function HrPage() {
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["payroll-slips", selectedPeriodId] });
+      queryClient.invalidateQueries({ queryKey: ["payroll-slips", effectivePeriodId] });
       queryClient.invalidateQueries({ queryKey: ["payroll-periods"] });
       setIsCalcSlipOpen(false);
+      resetSlipForm();
       toast({ title: "فیش حقوقی با موفقیت صادر شد" });
     },
     onError: (err) => {
@@ -372,14 +452,14 @@ export default function HrPage() {
 
   const batchCalcMutation = useMutation({
     mutationFn: () => {
-      if (!selectedPeriodId) throw new Error("دوره‌ای انتخاب نشده است");
+      if (!effectivePeriodId) throw new Error("دوره‌ای انتخاب نشده است");
       return batchCalculatePayrollSlips({
-        periodId: selectedPeriodId,
-        defaultWorkingDays: 30,
+        periodId: effectivePeriodId,
+        defaultWorkingDays: standardDaysForPeriod,
       });
     },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["payroll-slips", selectedPeriodId] });
+      queryClient.invalidateQueries({ queryKey: ["payroll-slips", effectivePeriodId] });
       queryClient.invalidateQueries({ queryKey: ["payroll-periods"] });
       setIsBatchCalcOpen(false);
       toast({ title: "محاسبه دسته‌جمعی تکمیل شد", description: res.message });
@@ -406,7 +486,7 @@ export default function HrPage() {
     return true;
   });
 
-  if (!canViewHr) {
+  if (!canAccessHr) {
     return (
       <div className="flex flex-col gap-5 p-5 sm:p-6">
         <PageHeader
@@ -415,38 +495,33 @@ export default function HrPage() {
           icon={Users}
         />
         <Card className="p-6 text-sm leading-7 text-muted-foreground">
-          برای مشاهدهٔ این بخش به مجوز «مشاهدهٔ کارگزینی» (hr:view) نیاز دارید. برای دریافت
-          دسترسی با مدیر ارشد سامانه تماس بگیرید.
+          برای مشاهدهٔ این بخش به مجوز «مشاهدهٔ کارگزینی» (hr:view) یا «حقوق و دستمزد» (hr:payroll)
+          نیاز دارید. برای دریافت دسترسی با مدیر ارشد سامانه تماس بگیرید.
         </Card>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-5 p-5 sm:p-6 transition-all select-none">
+    <div className="flex flex-col gap-5 transition-all select-none">
       <PageHeader
         title="مدیریت منابع انسانی، پرونده پرسنلی و احکام کارگزینی"
-        description="سامانه هوشمند صدور احکام استخدامی، احکام افزایش سالانه شورای عالی کار، پرونده الکترونیک و موتور محاسبه فیش حقوقی"
+        description="سامانه صدور احکام استخدامی، افزایش سالانه شورای عالی کار، پرونده الکترونیک و محاسبه فیش حقوقی"
         icon={Users}
+        onRefresh={() => {
+          if (canViewHr) {
+            refetchStats();
+            refetchEmployees();
+            refetchContracts();
+            refetchDepartments();
+          }
+          if (canViewPayroll) {
+            refetchPeriods();
+            refetchSlips();
+          }
+        }}
         actions={
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                refetchStats();
-                refetchEmployees();
-                refetchContracts();
-                refetchDepartments();
-                refetchPeriods();
-                refetchSlips();
-              }}
-              className="gap-1.5 text-xs h-8"
-            >
-              <RefreshCw className="size-3.5" />
-              به‌روزرسانی
-            </Button>
-
             {activeTab === "employees" && (
               <Button
                 size="sm"
@@ -508,10 +583,10 @@ export default function HrPage() {
                   size="sm"
                   onClick={() => setIsPayrollSettingsOpen(true)}
                   className="gap-1.5 text-xs h-8"
-                  title="حداقل دستمزد، معافیت و پله‌های مالیات همان سال"
+                  title="ویرایش قوانین، درصدهای بیمه (۲۳٪/۷٪)، ضرایب، مرخصی و مالیات همان سال"
                 >
                   <SlidersHorizontal className="size-3.5" />
-                  نرخ‌های قانونی
+                  قوانین و نرخ‌های حقوق
                 </Button>
 
                 <Button
@@ -526,7 +601,10 @@ export default function HrPage() {
 
                 <Button
                   size="sm"
-                  onClick={() => setIsCalcSlipOpen(true)}
+                  onClick={() => {
+                    resetSlipForm();
+                    setIsCalcSlipOpen(true);
+                  }}
                   className="gap-1.5 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
                 >
                   <Plus className="size-3.5" />
@@ -540,185 +618,214 @@ export default function HrPage() {
 
       {/* ۱. کارت‌های شاخص عملکرد (KPI Cards) با هاور مدرن و ریتم بصری دقیق */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {/* کل پرسنل شاغل */}
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-blue-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">پرسنل شاغل و فعال</span>
-            <div className="rounded-xl bg-blue-500/10 p-2.5 text-blue-600 ring-1 ring-blue-500/20 shadow-xs">
-              <Users className="size-4.5" />
+        {canViewHr && (
+          <>
+            {/* کل پرسنل شاغل */}
+            <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-blue-500/5 border-border/80">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-muted-foreground">پرسنل شاغل و فعال</span>
+                <div className="rounded-xl bg-blue-500/10 p-2.5 text-blue-600 ring-1 ring-blue-500/20 shadow-xs">
+                  <Users className="size-4.5" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <div className="text-2xl font-black tracking-tight text-foreground">
+                  {toFa(stats?.totalActiveEmployees ?? employees.length)}{" "}
+                  <span className="text-xs font-normal text-muted-foreground">نفر مستخدم</span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
+                  <span>بیمه‌شدگان تأمین اجتماعی:</span>
+                  <span className="font-bold text-emerald-600 px-1.5 py-0.5 rounded bg-emerald-500/10">
+                    {toFa(stats?.insuredCount ?? 0)} نفر
+                  </span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black tracking-tight text-foreground">
-              {toFa(stats?.totalActiveEmployees ?? employees.length)}{" "}
-              <span className="text-xs font-normal text-muted-foreground">نفر مستخدم</span>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
-              <span>بیمه‌شدگان تأمین اجتماعی:</span>
-              <span className="font-bold text-emerald-600 px-1.5 py-0.5 rounded bg-emerald-500/10">
-                {toFa(stats?.insuredCount ?? 0)} نفر
-              </span>
-            </div>
-          </div>
-        </div>
 
-        {/* احکام فعال کارگزینی */}
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-emerald-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">احکام کارگزینی جاری</span>
-            <div className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-600 ring-1 ring-emerald-500/20 shadow-xs">
-              <FileCheck2 className="size-4.5" />
+            {/* احکام فعال کارگزینی */}
+            <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-emerald-500/5 border-border/80">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-muted-foreground">احکام کارگزینی جاری</span>
+                <div className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-600 ring-1 ring-emerald-500/20 shadow-xs">
+                  <FileCheck2 className="size-4.5" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <div className="text-2xl font-black text-emerald-600 tracking-tight">
+                  {toFa(stats?.totalActiveContracts ?? contracts.filter((c) => c.isActive).length)}{" "}
+                  <span className="text-xs font-normal text-muted-foreground">حکم معتبر</span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
+                  <span>میانگین حقوق مندرج در حکم:</span>
+                  <strong className="font-mono text-foreground font-bold">
+                    {stats?.averageSalary ? money(stats.averageSalary) : "—"}
+                  </strong>
+                </div>
+              </div>
             </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black text-emerald-600 tracking-tight">
-              {toFa(stats?.totalActiveContracts ?? contracts.filter((c) => c.isActive).length)}{" "}
-              <span className="text-xs font-normal text-muted-foreground">حکم معتبر</span>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
-              <span>میانگین حقوق مندرج در حکم:</span>
-              <strong className="font-mono text-foreground font-bold">
-                {stats?.averageSalary ? money(stats.averageSalary) : "—"}
-              </strong>
-            </div>
-          </div>
-        </div>
 
-        {/* کل بار مالی ماهانه حقوق */}
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-amber-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">بار مالی ناخالص احکام ماهانه</span>
-            <div className="rounded-xl bg-amber-500/10 p-2.5 text-amber-600 ring-1 ring-amber-500/20 shadow-xs">
-              <Wallet className="size-4.5" />
+            {/* کل بار مالی ماهانه حقوق */}
+            <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-amber-500/5 border-border/80">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-muted-foreground">بار مالی ناخالص احکام ماهانه</span>
+                <div className="rounded-xl bg-amber-500/10 p-2.5 text-amber-600 ring-1 ring-amber-500/20 shadow-xs">
+                  <Wallet className="size-4.5" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <div className="text-2xl font-black text-amber-600 dark:text-amber-400 tracking-tight font-mono">
+                  {stats?.totalMonthlyPayrollCost ? money(stats.totalMonthlyPayrollCost) : "—"}
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
+                  <span>شامل:</span>
+                  <span>مزد پایه + بن + مسکن + سنوات + تخصص</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black text-amber-600 dark:text-amber-400 tracking-tight font-mono">
-              {stats?.totalMonthlyPayrollCost ? money(stats.totalMonthlyPayrollCost) : "—"}
-            </div>
-            <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
-              <span>شامل:</span>
-              <span>مزد پایه + بن + مسکن + سنوات + تخصص</span>
-            </div>
-          </div>
-        </div>
+          </>
+        )}
 
         {/* خالص پرداختی دوره جاری */}
-        <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-indigo-500/5 border-border/80">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground">خالص پرداختی دوره جاری</span>
-            <div className="rounded-xl bg-indigo-500/10 p-2.5 text-indigo-600 ring-1 ring-indigo-500/20 shadow-xs">
-              <Receipt className="size-4.5" />
+        {canViewPayroll && (
+          <div className="kardo-card-interactive flex flex-col justify-between p-4.5 bg-gradient-to-br from-card via-card to-indigo-500/5 border-border/80">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-muted-foreground">خالص پرداختی دوره جاری</span>
+              <div className="rounded-xl bg-indigo-500/10 p-2.5 text-indigo-600 ring-1 ring-indigo-500/20 shadow-xs">
+                <Receipt className="size-4.5" />
+              </div>
+            </div>
+            <div className="mt-3">
+              <div className="text-2xl font-black text-indigo-600 tracking-tight font-mono">
+                {activePeriod ? money(activePeriod.totalNetPay) : "—"}
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
+                <span>دوره محاسباتی:</span>
+                <strong className="text-foreground truncate max-w-[160px]">
+                  {activePeriod?.title || "انتخاب نشده"}
+                </strong>
+              </div>
             </div>
           </div>
-          <div className="mt-3">
-            <div className="text-2xl font-black text-indigo-600 tracking-tight font-mono">
-              {activePeriod ? money(activePeriod.totalNetPay) : "—"}
-            </div>
-            <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground pt-1.5 border-t border-border/40">
-              <span>دوره محاسباتی:</span>
-              <strong className="text-foreground truncate max-w-[160px]">
-                {activePeriod?.title || "انتخاب نشده"}
-              </strong>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* ۲. تب‌بار کپسولی مدرن (Modern Segmented Pill Bar) */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
         <div className="flex items-center gap-1.5 rounded-2xl bg-muted/60 p-1.5 border border-border/60 shadow-2xs">
-          <button
-            onClick={() => setActiveTab("employees")}
-            className={cn(
-              "kardo-pill-tab whitespace-nowrap",
-              activeTab === "employees"
-                ? "bg-card text-foreground shadow-xs border-border font-bold"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Users className="size-3.5 text-blue-600" />
-            پرسنل
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
-              {toFa(employees.length)}
-            </Badge>
-          </button>
+          {canViewHr && (
+            <>
+              <button
+                onClick={() => setActiveTab("employees")}
+                className={cn(
+                  "kardo-pill-tab whitespace-nowrap",
+                  activeTab === "employees"
+                    ? "bg-card text-foreground shadow-xs border-border font-bold"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Users className="size-3.5 text-blue-600" />
+                پرسنل
+                <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
+                  {toFa(employees.length)}
+                </Badge>
+              </button>
 
-          <button
-            onClick={() => setActiveTab("decrees")}
-            className={cn(
-              "kardo-pill-tab whitespace-nowrap",
-              activeTab === "decrees"
-                ? "bg-card text-foreground shadow-xs border-border font-bold"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <FileCheck2 className="size-3.5 text-emerald-600" />
-            احکام
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
-              {toFa(contracts.length)}
-            </Badge>
-          </button>
+              <button
+                onClick={() => setActiveTab("decrees")}
+                className={cn(
+                  "kardo-pill-tab whitespace-nowrap",
+                  activeTab === "decrees"
+                    ? "bg-card text-foreground shadow-xs border-border font-bold"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <FileCheck2 className="size-3.5 text-emerald-600" />
+                احکام
+                <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
+                  {toFa(contracts.length)}
+                </Badge>
+              </button>
 
-          <button
-            onClick={() => setActiveTab("departments")}
-            className={cn(
-              "kardo-pill-tab whitespace-nowrap",
-              activeTab === "departments"
-                ? "bg-card text-foreground shadow-xs border-border font-bold"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Building2 className="size-3.5 text-indigo-600" />
-            ساختار
-            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
-              {toFa(departments.length)}
-            </Badge>
-          </button>
+              <button
+                onClick={() => setActiveTab("departments")}
+                className={cn(
+                  "kardo-pill-tab whitespace-nowrap",
+                  activeTab === "departments"
+                    ? "bg-card text-foreground shadow-xs border-border font-bold"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Building2 className="size-3.5 text-indigo-600" />
+                ساختار
+                <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
+                  {toFa(departments.length)}
+                </Badge>
+              </button>
+            </>
+          )}
 
-          <button
-            onClick={() => setActiveTab("payroll")}
-            className={cn(
-              "kardo-pill-tab whitespace-nowrap",
-              activeTab === "payroll"
-                ? "bg-card text-foreground shadow-xs border-border font-bold"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <FileSpreadsheet className="size-3.5 text-amber-600" />
-            حقوق
-            {activePeriod && (
-              <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 bg-emerald-500/10 text-emerald-700 border-emerald-500/30">
-                {activePeriod.month}/۱۴۰۴
-              </Badge>
-            )}
-          </button>
+          {canViewPayroll && (
+            <button
+              onClick={() => setActiveTab("payroll")}
+              className={cn(
+                "kardo-pill-tab whitespace-nowrap",
+                activeTab === "payroll"
+                  ? "bg-card text-foreground shadow-xs border-border font-bold"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <FileSpreadsheet className="size-3.5 text-amber-600" />
+              حقوق
+              {activePeriod && (
+                <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 bg-emerald-500/10 text-emerald-700 border-emerald-500/30">
+                  {toFa(activePeriod.month)}/{toFa(activePeriod.year)}
+                </Badge>
+              )}
+            </button>
+          )}
 
-          <button
-            onClick={() => setActiveTab("leaves")}
-            className={cn(
-              "kardo-pill-tab whitespace-nowrap",
-              activeTab === "leaves"
-                ? "bg-card text-foreground shadow-xs border-border font-bold"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <CalendarDays className="size-3.5 text-teal-600" />
-            مرخصی
-          </button>
+          {canViewHr && (
+            <>
+              <button
+                onClick={() => setActiveTab("leaves")}
+                className={cn(
+                  "kardo-pill-tab whitespace-nowrap",
+                  activeTab === "leaves"
+                    ? "bg-card text-foreground shadow-xs border-border font-bold"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <CalendarDays className="size-3.5 text-teal-600" />
+                مرخصی
+              </button>
 
-          <button
-            onClick={() => setActiveTab("advances")}
-            className={cn(
-              "kardo-pill-tab whitespace-nowrap",
-              activeTab === "advances"
-                ? "bg-card text-foreground shadow-xs border-border font-bold"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Coins className="size-3.5 text-emerald-600" />
-            وام
-          </button>
+              <button
+                onClick={() => setActiveTab("advances")}
+                className={cn(
+                  "kardo-pill-tab whitespace-nowrap",
+                  activeTab === "advances"
+                    ? "bg-card text-foreground shadow-xs border-border font-bold"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Coins className="size-3.5 text-emerald-600" />
+                وام
+              </button>
+
+              <button
+                onClick={() => setActiveTab("settings")}
+                className={cn(
+                  "kardo-pill-tab whitespace-nowrap",
+                  activeTab === "settings"
+                    ? "bg-card text-foreground shadow-xs border-border font-bold"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <SlidersHorizontal className="size-3.5 text-primary" />
+                تنظیمات
+              </button>
+            </>
+          )}
         </div>
 
         {/* فیلترها و سرچ در هدر تب */}
@@ -727,9 +834,18 @@ export default function HrPage() {
             <div className="relative">
               <Search className="size-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
               <Input
+                type="search"
+                name="hr-employees-filter-query"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                readOnly={isNewEmployeeOpen || Boolean(editingEmployee)}
                 placeholder="جستجو در نام، کدملی، شماره حکم..."
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => {
+                  if (isNewEmployeeOpen || editingEmployee) return;
+                  setSearchTerm(e.target.value);
+                }}
                 className="h-8 w-56 pe-8 text-xs bg-background rounded-lg border-border/80"
               />
             </div>
@@ -757,7 +873,7 @@ export default function HrPage() {
               onChange={(e) => setDecreeTypeFilter(e.target.value)}
             >
               <option value="ALL">همه انواع احکام</option>
-              {Object.entries(DECREE_TYPE_LABELS).map(([k, v]) => (
+              {Object.entries(decreeLabelMap).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
                 </option>
@@ -768,7 +884,7 @@ export default function HrPage() {
       </div>
 
       {/* ───────────────────────── TAB 1: پرونده جامع پرسنل ───────────────────────── */}
-      {activeTab === "employees" && (
+      {canViewHr && activeTab === "employees" && (
         <Card className="overflow-hidden border-border/80 shadow-xs">
           <div className="flex items-center justify-between border-b border-border/80 bg-muted/40 p-3.5">
             <div className="flex items-center gap-2">
@@ -807,21 +923,30 @@ export default function HrPage() {
                     return (
                       <tr key={emp.id} className="hover:bg-primary/[0.03] transition-colors group">
                         <td className="py-3 px-3.5">
-                          <div className="flex flex-col gap-0.5">
-                            <Link
-                              href={`/admin/hr/employees/${emp.id}`}
-                              className="font-bold text-foreground text-xs hover:text-primary hover:underline transition-colors"
-                              title="مشاهده پرونده پرسنلی"
-                            >
-                              {emp.firstName} {emp.lastName}
-                            </Link>
-                            <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-                              <span className="font-mono bg-muted/70 px-1 rounded text-foreground font-bold">
-                                {emp.personnelCode}
-                              </span>
-                              <span className="font-mono" dir="ltr">
-                                {emp.nationalId}
-                              </span>
+                          <div className="flex items-center gap-2.5">
+                            <ProfileAvatar
+                              assetId={emp.avatarAssetId}
+                              name={`${emp.firstName} ${emp.lastName}`}
+                              initials={`${emp.firstName.charAt(0)}${emp.lastName.charAt(0)}`}
+                              className="size-9 border border-primary/20 shadow-2xs"
+                              fallbackClassName="text-xs font-black"
+                            />
+                            <div className="flex flex-col gap-0.5">
+                              <Link
+                                href={`/admin/hr/employees/${emp.id}`}
+                                className="font-bold text-foreground text-xs hover:text-primary hover:underline transition-colors"
+                                title="مشاهده پرونده پرسنلی"
+                              >
+                                {emp.firstName} {emp.lastName}
+                              </Link>
+                              <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                                <span className="font-mono bg-muted/70 px-1 rounded text-foreground font-bold">
+                                  {emp.personnelCode}
+                                </span>
+                                <span className="font-mono" dir="ltr">
+                                  {emp.nationalId}
+                                </span>
+                              </div>
                             </div>
                           </div>
                         </td>
@@ -933,7 +1058,7 @@ export default function HrPage() {
       )}
 
       {/* ───────────────────────── TAB 2: احکام کارگزینی و قراردادها ───────────────────────── */}
-      {activeTab === "decrees" && (
+      {canViewHr && activeTab === "decrees" && (
         <Card className="overflow-hidden border-border/80 shadow-xs">
           <div className="flex items-center justify-between border-b border-border/80 bg-muted/40 p-3.5">
             <div className="flex items-center gap-2">
@@ -998,10 +1123,10 @@ export default function HrPage() {
                         <td className="py-3 px-3.5">
                           <div className="flex flex-col gap-0.5">
                             <span className="font-bold text-foreground text-xs group-hover:text-primary transition-colors">
-                              {cnt.decreeTitle || DECREE_TYPE_LABELS[cnt.decreeType || "INITIAL"] || "حکم کارگزینی"}
+                              {cnt.decreeTitle || cnt.customDecreeLabel || decreeLabelMap[cnt.decreeType || "INITIAL"] || "حکم کارگزینی"}
                             </span>
                             <Badge variant="outline" className="text-[9px] h-4 px-1.5 bg-muted/60 w-fit">
-                              {DECREE_TYPE_LABELS[cnt.decreeType || "INITIAL"] || "استخدام"}
+                              {cnt.customDecreeLabel || decreeLabelMap[cnt.decreeType || "INITIAL"] || "استخدام"}
                             </Badge>
                           </div>
                         </td>
@@ -1119,7 +1244,7 @@ export default function HrPage() {
       )}
 
       {/* ───────────────────────── TAB 3: چارت و واحدهای سازمانی ───────────────────────── */}
-      {activeTab === "departments" && (
+      {canViewHr && activeTab === "departments" && (
         <div>
           {departments.length === 0 ? (
             <Card className="p-12 text-center border-border/80 shadow-xs flex flex-col items-center justify-center gap-3">
@@ -1200,7 +1325,7 @@ export default function HrPage() {
       )}
 
       {/* ───────────────────────── TAB 4: حقوق، دستمزد و فیش‌ها ───────────────────────── */}
-      {activeTab === "payroll" && (
+      {canViewPayroll && activeTab === "payroll" && (
         <div className="flex flex-col gap-5">
           {/* انتخابگر دوره محاسباتی با اطلاعات تجمیعی */}
           <div className="flex flex-wrap items-center justify-between rounded-2xl border border-border/80 bg-card p-4 shadow-2xs gap-4">
@@ -1212,7 +1337,7 @@ export default function HrPage() {
                 <span className="text-xs font-bold text-muted-foreground block">دوره حقوق و دستمزد محاسباتی:</span>
                 <select
                   className="mt-1 h-8.5 rounded-lg border border-input bg-background px-3 text-xs font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-primary shadow-2xs"
-                  value={selectedPeriodId || ""}
+                  value={effectivePeriodId || ""}
                   onChange={(e) => setSelectedPeriodId(e.target.value)}
                 >
                   {periods.map((p) => (
@@ -1231,7 +1356,7 @@ export default function HrPage() {
                   <strong className="text-foreground text-xs">{money(activePeriod.totalGrossPay)}</strong>
                 </div>
                 <div className="p-2 rounded-lg bg-muted/60 border border-border/60">
-                  <span className="text-[10px] text-muted-foreground font-sans block">بیمه کارفرما (۲۳٪):</span>
+                  <span className="text-[10px] text-muted-foreground font-sans block">بیمه کارفرما ({toFa(activeEmployerInsPct)}٪):</span>
                   <strong className="text-blue-600 text-xs">{money(activePeriod.totalEmployerInsurance)}</strong>
                 </div>
                 <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
@@ -1305,10 +1430,12 @@ export default function HrPage() {
                   ) : (
                     slips.map((slip) => {
                       const deductions =
+                        slip.totalDeductions ??
                         (slip.workerInsurance || 0) +
-                        (slip.incomeTax || 0) +
-                        (slip.loanDeductions || 0) +
-                        (slip.otherDeductions || 0);
+                          (slip.incomeTax || 0) +
+                          (slip.loanDeductions || 0) +
+                          (slip.otherDeductions || 0) +
+                          (slip.delayDeduction || 0);
 
                       return (
                         <tr key={slip.id} className="hover:bg-primary/[0.03] transition-colors group">
@@ -1354,7 +1481,10 @@ export default function HrPage() {
                                 {money(deductions)}
                               </span>
                               <span className="text-[10px] text-muted-foreground font-mono">
-                                بیمه ۷٪: {money(slip.workerInsurance)}
+                                بیمه {toFa(activeWorkerInsPct)}٪: {money(slip.workerInsurance)}
+                                {slip.delayDeduction && slip.delayDeduction > 0
+                                  ? ` | کسر کار: ${money(slip.delayDeduction)}`
+                                  : ""}
                               </span>
                             </div>
                           </td>
@@ -1399,10 +1529,17 @@ export default function HrPage() {
       )}
 
       {/* ───────────────────────── TAB 5: مدیریت مرخصی‌ها و کاردکس ───────────────────────── */}
-      {activeTab === "leaves" && <LeavesTab employees={employees} />}
+      {canViewHr && activeTab === "leaves" && <LeavesTab employees={allEmployees} />}
 
       {/* ───────────────────────── TAB 6: مدیریت مساعده و وام پرسنل ───────────────────────── */}
-      {activeTab === "advances" && <AdvancesTab employees={employees} />}
+      {canViewHr && activeTab === "advances" && <AdvancesTab employees={allEmployees} />}
+
+      {/* ───────────────────────── TAB 7: تنظیمات قوانین حقوق و انواع احکام ───────────────────────── */}
+      {canViewHr && activeTab === "settings" && (
+        <RulingTypesSettingsTab
+          activeYear={activePeriod?.year ?? periods[0]?.year ?? null}
+        />
+      )}
 
       {/* ───────────────────────── DIALOGS ───────────────────────── */}
 
@@ -1418,7 +1555,7 @@ export default function HrPage() {
       <DecreeDialog
         open={isNewDecreeOpen}
         onOpenChange={setIsNewDecreeOpen}
-        employees={employees}
+        employees={allEmployees}
         preselectedEmployeeId={preselectedEmployeeId}
         editDecree={editingDecree}
       />
@@ -1461,7 +1598,7 @@ export default function HrPage() {
               محاسبه خودکار و دسته‌جمعی حقوق کلیه پرسنل
             </DialogTitle>
             <DialogDescription className="text-xs">
-              سامانه برای کلیه پرسنل فعال دارای حکم کارگزینی در دوره «{activePeriod?.title}»، فیش حقوقی قانون کار را با کارکرد ۳۰ روز محاسبه خواهد کرد.
+              سامانه برای کلیه پرسنل فعال دارای حکم کارگزینی در دوره «{activePeriod?.title}»، فیش حقوقی قانون کار را با کارکرد {toFa(standardDaysForPeriod)} روز محاسبه خواهد کرد (فیش‌های پرداخت‌شده یا اصلاح‌شده دستی دست‌نخورده می‌مانند).
             </DialogDescription>
           </DialogHeader>
           <div className="p-3 bg-muted/40 rounded-xl border border-border/60 text-xs leading-relaxed">
@@ -1617,7 +1754,13 @@ export default function HrPage() {
       </Dialog>
 
       {/* ۸. مودال محاسبه فیش تکی */}
-      <Dialog open={isCalcSlipOpen} onOpenChange={setIsCalcSlipOpen}>
+      <Dialog
+        open={isCalcSlipOpen}
+        onOpenChange={(next) => {
+          setIsCalcSlipOpen(next);
+          if (!next) resetSlipForm();
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>محاسبه فیش حقوقی پرسنل</DialogTitle>
@@ -1634,20 +1777,57 @@ export default function HrPage() {
                 onChange={(e) => setSelectedEmployeeForSlip(e.target.value)}
               >
                 <option value="">انتخاب پرسنل...</option>
-                {employees.map((emp) => (
+                {(allEmployees.length > 0
+                  ? allEmployees.filter((emp) => {
+                      if (slips.some((s) => s.employeeId === emp.id)) return true;
+                      if (!activePeriod) return emp.isActive || Boolean(emp.terminationDate);
+                      try {
+                        const pStart = toGregorian(activePeriod.year, activePeriod.month, 1);
+                        const pEnd = toGregorian(
+                          activePeriod.year,
+                          activePeriod.month,
+                          jalaliMonthLength(activePeriod.year, activePeriod.month),
+                        );
+                        pEnd.setHours(23, 59, 59, 999);
+                        if (emp.hireDate && new Date(emp.hireDate) > pEnd) return false;
+                        if (emp.isActive) return true;
+                        return Boolean(emp.terminationDate && new Date(emp.terminationDate) >= pStart);
+                      } catch {
+                        return emp.isActive || Boolean(emp.terminationDate);
+                      }
+                    })
+                  : Array.from(
+                      new Map(slips.map((s) => [s.employeeId, s.employee])).values(),
+                    )
+                ).map((emp) => (
                   <option key={emp.id} value={emp.id}>
                     {emp.personnelCode} — {emp.firstName} {emp.lastName} ({emp.jobTitle})
+                    {emp.isActive === false ? " [خاتمه‌خدمت]" : ""}
                   </option>
                 ))}
               </select>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="font-semibold block mb-1">روزهای کارکرد (استاندارد ۳۰):</label>
+                <label className="font-semibold block mb-1">
+                  روزهای کارکرد (استاندارد {toFa(standardDaysForPeriod)}):
+                </label>
                 <Input
                   type="number"
+                  min={0}
+                  max={31}
+                  placeholder={`خودکار (استاندارد ${toFa(standardDaysForPeriod)})`}
                   value={slipForm.workingDays}
-                  onChange={(e) => setSlipForm({ ...slipForm, workingDays: Number(e.target.value) || 0 })}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSlipForm({
+                      ...slipForm,
+                      workingDays:
+                        v === ""
+                          ? ""
+                          : String(Math.max(0, Math.min(31, Number(v) || 0))),
+                    });
+                  }}
                   className="h-8.5 font-mono"
                 />
               </div>
@@ -1655,8 +1835,14 @@ export default function HrPage() {
                 <label className="font-semibold block mb-1">ساعات اضافه‌کاری:</label>
                 <Input
                   type="number"
+                  min={0}
                   value={slipForm.overtimeHours}
-                  onChange={(e) => setSlipForm({ ...slipForm, overtimeHours: Number(e.target.value) || 0 })}
+                  onChange={(e) =>
+                    setSlipForm({
+                      ...slipForm,
+                      overtimeHours: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
                   className="h-8.5 font-mono"
                 />
               </div>
@@ -1664,8 +1850,14 @@ export default function HrPage() {
                 <label className="font-semibold block mb-1">کسر وام و مساعده (ریال):</label>
                 <Input
                   type="number"
+                  min={0}
                   value={slipForm.loanDeductions}
-                  onChange={(e) => setSlipForm({ ...slipForm, loanDeductions: Number(e.target.value) || 0 })}
+                  onChange={(e) =>
+                    setSlipForm({
+                      ...slipForm,
+                      loanDeductions: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
                   className="h-8.5 font-mono"
                 />
               </div>
@@ -1673,15 +1865,28 @@ export default function HrPage() {
                 <label className="font-semibold block mb-1">سایر کسورات (ریال):</label>
                 <Input
                   type="number"
+                  min={0}
                   value={slipForm.otherDeductions}
-                  onChange={(e) => setSlipForm({ ...slipForm, otherDeductions: Number(e.target.value) || 0 })}
+                  onChange={(e) =>
+                    setSlipForm({
+                      ...slipForm,
+                      otherDeductions: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
                   className="h-8.5 font-mono"
                 />
               </div>
             </div>
           </div>
           <DialogFooter className="gap-2">
-            <Button variant="outline" size="sm" onClick={() => setIsCalcSlipOpen(false)}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setIsCalcSlipOpen(false);
+                resetSlipForm();
+              }}
+            >
               انصراف
             </Button>
             <Button

@@ -10,8 +10,10 @@ import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as path from 'path';
+import * as crypto from 'crypto';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { UpdateBackupConfigDto } from './dto/update-backup-config.dto';
 
 const run = promisify(execFile);
 
@@ -95,6 +97,32 @@ function findPgBinary(name: 'pg_dump' | 'pg_restore'): string {
 
 const PG_DUMP = findPgBinary('pg_dump');
 const PG_RESTORE = findPgBinary('pg_restore');
+const TAR_BIN =
+  process.platform === 'win32' &&
+  fsSync.existsSync('C:\\Windows\\System32\\tar.exe')
+    ? 'C:\\Windows\\System32\\tar.exe'
+    : 'tar';
+
+const STORAGE_DIRS = ['storage', 'storage-private'] as const;
+const STORAGE_DIR_SET = new Set<string>(STORAGE_DIRS);
+const TAR_VERBOSE_RE = /^([\-dlhbcps])([rwxstST\-]{9}[+@.]?)\s+/;
+const TAR_GNU_ENTRY_RE =
+  /^[\-dlhbcps][rwxstST\-]{9}[+@.]?\s+.*?\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/;
+const TAR_BSD_ENTRY_RE =
+  /^[\-dlhbcps][rwxstST\-]{9}[+@.]?\s+.*?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+(?:\d{2}:\d{2}|\d{4})\s+(.+)$/i;
+
+export interface StorageArchiveCheck {
+  ok: boolean;
+  dirs: string[];
+  entries: number;
+  reason?: string;
+}
+
+export interface CreateBackupOptions {
+  skipPrune?: boolean;
+  forceIncludeStorage?: boolean;
+  protectFiles?: string[];
+}
 
 /**
  * الگوی نامِ فایل بک‌آپ — همان چیزی که `createBackup` می‌سازد.
@@ -115,6 +143,23 @@ export class BackupsService {
    * دامپ بگیرد — فایلی که از یک دیتابیسِ نیمه‌بازیابی‌شده گرفته شود، بک‌آپ نیست.
    */
   private restoring = false;
+  /** آخرین پیکربندی خوانده‌شده — برای پاسخ به status هنگام قطع موقت دیتابیس در بازیابی. */
+  private lastKnownConfig: {
+    id: string;
+    enabled: boolean;
+    destination: string;
+    hour: number;
+    minute: number;
+    keepCount: number;
+    remindAfterHours: number;
+    mirrorPath: string;
+    includeStorage: boolean;
+  } | null = null;
+  /** کش سبک بررسی آرشیو فایل‌ها تا لیست فایل‌ها هربار tar کامل اجرا نکند. */
+  private storageVerifyCache = new Map<
+    string,
+    { mtimeMs: number; size: number; result: StorageArchiveCheck }
+  >();
 
   constructor(private prisma: PrismaService) {
     // یک‌بار در لاگ، تا «چرا بک‌آپ نمی‌گیرد» بدون حدس پاسخ داشته باشد.
@@ -131,19 +176,19 @@ export class BackupsService {
       where: { id: SINGLETON },
     });
 
-    if (existing) return existing;
+    if (existing) {
+      this.lastKnownConfig = existing as typeof this.lastKnownConfig;
+      return existing;
+    }
 
-    return this.prisma.backupConfig.create({ data: { id: SINGLETON } });
+    const created = await this.prisma.backupConfig.create({
+      data: { id: SINGLETON },
+    });
+    this.lastKnownConfig = created as typeof this.lastKnownConfig;
+    return created;
   }
 
-  async updateConfig(dto: {
-    enabled?: boolean;
-    destination?: string;
-    hour?: number;
-    minute?: number;
-    keepCount?: number;
-    remindAfterHours?: number;
-  }) {
+  async updateConfig(dto: UpdateBackupConfigDto, actorUserId?: string) {
     if (dto.hour !== undefined && (dto.hour < 0 || dto.hour > 23)) {
       throw new BadRequestException({
         error: 'INVALID_HOUR',
@@ -167,13 +212,72 @@ export class BackupsService {
     if (dto.destination) {
       await this.assertWritable(dto.destination);
     }
+    if (dto.mirrorPath) {
+      await this.assertWritable(dto.mirrorPath);
+    }
 
-    await this.getConfig();
+    const previous = await this.getConfig();
 
-    return this.prisma.backupConfig.update({
+    const data: {
+      enabled?: boolean;
+      destination?: string;
+      hour?: number;
+      minute?: number;
+      keepCount?: number;
+      remindAfterHours?: number;
+      mirrorPath?: string;
+      includeStorage?: boolean;
+    } = {};
+    if (dto.enabled !== undefined) data.enabled = dto.enabled;
+    if (dto.destination !== undefined) data.destination = dto.destination;
+    if (dto.hour !== undefined) data.hour = dto.hour;
+    if (dto.minute !== undefined) data.minute = dto.minute;
+    if (dto.keepCount !== undefined) data.keepCount = dto.keepCount;
+    if (dto.remindAfterHours !== undefined)
+      data.remindAfterHours = dto.remindAfterHours;
+    if (dto.mirrorPath !== undefined) data.mirrorPath = dto.mirrorPath.trim();
+    if (dto.includeStorage !== undefined)
+      data.includeStorage = dto.includeStorage;
+
+    const updated = await this.prisma.backupConfig.update({
       where: { id: SINGLETON },
-      data: dto,
+      data,
     });
+    this.lastKnownConfig = updated as typeof this.lastKnownConfig;
+
+    if (this.prisma.auditLog?.create) {
+      await this.prisma.auditLog
+        .create({
+          data: {
+            userId: actorUserId ?? null,
+            action: 'BACKUP_CONFIG_UPDATED',
+            entity: 'BackupConfig',
+            entityId: SINGLETON,
+            oldData: {
+              enabled: previous?.enabled,
+              includeStorage: previous?.includeStorage,
+              destination: previous?.destination,
+              mirrorPath: previous?.mirrorPath,
+            },
+            newData: {
+              enabled: updated.enabled,
+              includeStorage: updated.includeStorage,
+              destination: updated.destination,
+              mirrorPath: updated.mirrorPath,
+            },
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    return {
+      ...updated,
+      storageBackupWarning: updated.includeStorage === false,
+      storageBackupWarningMessage:
+        updated.includeStorage === false
+          ? 'هشدار: پشتیبان‌گیری از فایل‌های پیوست چت، مدارک HR و تصاویر QC غیرفعال است.'
+          : null,
+    };
   }
 
   /**
@@ -183,6 +287,29 @@ export class BackupsService {
    * هر کلاینت منطق خودش را پیاده می‌کند و با هم فرق می‌کنند.
    */
   async status() {
+    if (this.restoring) {
+      return {
+        lastSuccessAt: null,
+        lastFilePath: null,
+        lastVerified: false,
+        hoursSinceLastBackup: null,
+        shouldRemind: false,
+        isRunning: true,
+        isRestoring: true,
+        config: this.lastKnownConfig ?? {
+          id: SINGLETON,
+          enabled: false,
+          destination: '',
+          hour: 2,
+          minute: 0,
+          keepCount: 7,
+          remindAfterHours: 24,
+          mirrorPath: '',
+          includeStorage: true,
+        },
+      };
+    }
+
     const config = await this.getConfig();
 
     const last = await this.prisma.backupRun.findFirst({
@@ -201,6 +328,12 @@ export class BackupsService {
       hoursSinceLastBackup: last ? Math.round(hoursSince * 10) / 10 : null,
       shouldRemind: config.enabled && hoursSince > config.remindAfterHours,
       isRunning: this.running,
+      isRestoring: false,
+      storageBackupWarning: config.includeStorage === false,
+      storageBackupWarningMessage:
+        config.includeStorage === false
+          ? 'هشدار: پشتیبان‌گیری از فایل‌های پیوست چت، مدارک HR و تصاویر QC غیرفعال است.'
+          : null,
       config,
     };
   }
@@ -216,8 +349,9 @@ export class BackupsService {
   @Cron(CronExpression.EVERY_MINUTE)
   async scheduledTick() {
     try {
+      if (this.running || this.restoring) return;
       const config = await this.getConfig();
-      if (!config.enabled || this.running) return;
+      if (!config.enabled || this.running || this.restoring) return;
 
       const now = new Date();
       if (now.getHours() !== config.hour || now.getMinutes() !== config.minute)
@@ -247,6 +381,7 @@ export class BackupsService {
   async createBackup(
     trigger: 'MANUAL' | 'SCHEDULED' | 'ON_CLOSE' | 'PRE_RESTORE',
     userId?: string,
+    options: CreateBackupOptions = {},
   ) {
     if (this.running) {
       throw new BadRequestException({
@@ -265,26 +400,34 @@ export class BackupsService {
     }
 
     this.running = true;
-
-    const config = await this.getConfig();
-    const dir = await this.resolveDestination(config.destination);
-
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filePath = path.join(dir, `warehouse_os_${stamp}.dump`);
-
-    const record = await this.prisma.backupRun.create({
-      data: {
-        configId: config.id,
-        trigger,
-        status: 'RUNNING',
-        startedById: userId ?? null,
-      },
-    });
+    let filePath: string | null = null;
+    let record: { id: string } | null = null;
 
     try {
+      const config = await this.getConfig();
+      const dir = await this.resolveDestination(config.destination);
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      filePath = path.join(dir, `warehouse_os_${stamp}.dump`);
+      if (await fs.stat(filePath).catch(() => null)) {
+        filePath = path.join(
+          dir,
+          `warehouse_os_${stamp}_${crypto.randomBytes(2).toString('hex')}.dump`,
+        );
+      }
+
+      record = await this.prisma.backupRun.create({
+        data: {
+          configId: config.id,
+          trigger,
+          status: 'RUNNING',
+          startedById: userId ?? null,
+        },
+      });
+
       const url = this.connectionString();
 
-      await run(
+      await this.exec(
         PG_DUMP,
         ['--format=custom', '--file', filePath, '--dbname', url],
         {
@@ -305,24 +448,30 @@ export class BackupsService {
         throw new Error('فایل بک‌آپ ساخته شد ولی قابل خواندن نیست');
       }
 
+      // عکس‌ها و مدارک خصوصی: `pg_dump` نمی‌بیندشان. باید پیش از ثبت SUCCESS
+      // آرشیو و تأیید شوند تا بک‌آپ ناقص به‌عنوان کامل گزارش نشود.
+      const shouldArchiveStorage =
+        Boolean(options.forceIncludeStorage) ||
+        trigger === 'PRE_RESTORE' ||
+        config.includeStorage;
+
+      const storageBytes = shouldArchiveStorage
+        ? await this.archiveStorage(filePath)
+        : null;
+
       await this.prisma.backupRun.update({
         where: { id: record.id },
         data: {
           status: 'SUCCESS',
           filePath,
           sizeBytes: BigInt(stat.size),
+          storageBytes: storageBytes != null ? BigInt(storageBytes) : null,
           verified: true,
           finishedAt: new Date(),
         },
       });
 
-      // عکس‌ها: `pg_dump` نمی‌بیندشان. کنارِ دامپ آرشیو می‌شوند تا بازیابی
-      // بتواند هر دو نیمه را برگرداند.
-      const storageBytes = config.includeStorage
-        ? await this.archiveStorage(filePath)
-        : null;
-
-      // مقصد دوم — **بعد از** ثبتِ موفقیتِ دامپ، و شکستش سند را ناموفق نمی‌کند.
+      // مقصد دوم — **بعد از** ثبتِ موفقیتِ کامل، و شکستش سند را ناموفق نمی‌کند.
       const mirror = await this.mirror(
         config.mirrorPath,
         filePath,
@@ -332,17 +481,20 @@ export class BackupsService {
       await this.prisma.backupRun.update({
         where: { id: record.id },
         data: {
-          storageBytes: storageBytes != null ? BigInt(storageBytes) : null,
           mirrored: mirror.attempted ? mirror.ok : null,
           mirrorError: mirror.error ?? null,
         },
       });
 
-      await this.prune(dir, config.keepCount);
-      if (config.mirrorPath?.trim()) {
-        await this.prune(config.mirrorPath.trim(), config.keepCount).catch(
-          () => undefined,
-        );
+      if (!options.skipPrune && trigger !== 'PRE_RESTORE') {
+        await this.prune(dir, config.keepCount, options.protectFiles);
+        if (config.mirrorPath?.trim()) {
+          await this.prune(
+            config.mirrorPath.trim(),
+            config.keepCount,
+            options.protectFiles,
+          ).catch(() => undefined);
+        }
       }
 
       this.logger.log(`بک‌آپ موفق: ${filePath} (${stat.size} بایت)`);
@@ -356,16 +508,23 @@ export class BackupsService {
       const message = redactSecrets(e instanceof Error ? e.message : String(e));
 
       // فایل ناقص نباید بماند و بعداً با بک‌آپ سالم اشتباه گرفته شود.
-      await fs.rm(filePath, { force: true }).catch(() => undefined);
+      if (filePath) {
+        await fs.rm(filePath, { force: true }).catch(() => undefined);
+        await fs.rm(`${filePath}.storage.tar.gz`, { force: true }).catch(() => undefined);
+      }
 
-      await this.prisma.backupRun.update({
-        where: { id: record.id },
-        data: {
-          status: 'FAILED',
-          error: message.slice(0, 1000),
-          finishedAt: new Date(),
-        },
-      });
+      if (record) {
+        await this.prisma.backupRun
+          .update({
+            where: { id: record.id },
+            data: {
+              status: 'FAILED',
+              error: message.slice(0, 1000),
+              finishedAt: new Date(),
+            },
+          })
+          .catch(() => undefined);
+      }
 
       this.logger.error(`بک‌آپ شکست خورد: ${message}`);
       throw new BadRequestException({
@@ -400,19 +559,51 @@ export class BackupsService {
 
     const names = (await fs.readdir(dir)).filter((f) => BACKUP_FILE_RE.test(f));
 
-    const files = await Promise.all(
-      names.map(async (name) => {
-        const full = path.join(dir, name);
-        const stat = await fs.stat(full);
-        return {
-          name,
-          sizeBytes: Number(stat.size),
-          modifiedAt: stat.mtime,
-          /** آرشیوی که خوانده نشود بازیابی هم نمی‌شود — همان‌جا علامت می‌خورد. */
-          verified: await this.verify(full),
-        };
-      }),
-    );
+    const files: Array<{
+      name: string;
+      sizeBytes: number;
+      modifiedAt: Date;
+      verified: boolean;
+      hasStorageArchive: boolean;
+      storageSizeBytes: number | null;
+      storageVerified: boolean | null;
+    }> = [];
+
+    const batchSize = 3;
+    for (let i = 0; i < names.length; i += batchSize) {
+      const batch = names.slice(i, i + batchSize);
+      const batchResults = await Promise.all(
+        batch.map(async (name) => {
+          const full = path.join(dir, name);
+          const stat = await this.statFile(full);
+          if (!stat?.isFile()) return null;
+
+          const storagePath = `${full}.storage.tar.gz`;
+          const storageStat = await this.statFile(storagePath);
+          const hasStorageArchive = Boolean(storageStat?.isFile());
+          const storageCheck = hasStorageArchive
+            ? await this.verifyStorageArchiveCached(
+                storagePath,
+                storageStat!.mtimeMs,
+                Number(storageStat!.size),
+              )
+            : null;
+          return {
+            name,
+            sizeBytes: Number(stat.size),
+            modifiedAt: stat.mtime,
+            /** آرشیوی که خوانده نشود بازیابی هم نمی‌شود — همان‌جا علامت می‌خورد. */
+            verified: await this.verify(full),
+            hasStorageArchive,
+            storageSizeBytes: hasStorageArchive ? Number(storageStat!.size) : null,
+            storageVerified: storageCheck ? storageCheck.ok : null,
+          };
+        }),
+      );
+      for (const item of batchResults) {
+        if (item) files.push(item);
+      }
+    }
 
     // جدیدترین اول — همان چیزی که مدیر معمولاً می‌خواهد.
     files.sort((a, b) => b.modifiedAt.getTime() - a.modifiedAt.getTime());
@@ -506,207 +697,392 @@ export class BackupsService {
       });
     }
 
-    const filePath = await this.resolveBackupPath(fileName);
-
-    if (!(await this.verify(filePath))) {
-      throw new BadRequestException({
-        error: 'BACKUP_UNREADABLE',
-        message: 'این فایل بک‌آپ خوانده نمی‌شود و برای بازیابی امن نیست',
-      });
-    }
-
-    // بک‌آپِ ایمنی *پیش از* گرفتنِ فلگ، چون createBackup خودش فلگ running را می‌گیرد.
-    let preRestoreFile: string | null = null;
-    try {
-      const pre = await this.createBackup('PRE_RESTORE', userId);
-      preRestoreFile = pre?.filePath ?? null;
-    } catch (e: unknown) {
-      throw new BadRequestException({
-        error: 'PRE_RESTORE_BACKUP_FAILED',
-        message:
-          'بک‌آپِ ایمنیِ پیش از بازیابی گرفته نشد، پس بازیابی شروع نمی‌شود: ' +
-          redactSecrets(e instanceof Error ? e.message : String(e)),
-      });
-    }
-
-    const source = path.basename(filePath);
-    const pre = preRestoreFile ? path.basename(preRestoreFile) : null;
-    const startedAt = new Date();
-
-    /*
-     * ردِ ممیزی **بیرون از دیتابیس** نوشته می‌شود.
-     *
-     * جدول `RestoreRun` داخل همان دیتابیسی است که جایگزین می‌شود — یعنی هر
-     * ردیفی که پیش از بازیابی بنویسیم، خودِ بازیابی پاکش می‌کند، و اگر بک‌آپ
-     * قدیمی‌تر از آخرین مایگریشن باشد جدول اصلاً وجود نخواهد داشت. یک فایلِ
-     * append-only کنار بک‌آپ‌ها تنها جایی است که از این عملیات جان سالم می‌برد.
-     */
-    await this.appendRestoreLog({
-      at: startedAt.toISOString(),
-      event: 'started',
-      sourceFile: source,
-      preRestoreFile: pre,
-      userId: userId ?? null,
-    });
-
     this.restoring = true;
+    const storageRoot = this.getStorageRoot();
+    let stageDir: string | null = null;
+    let rollbackDir: string | null = null;
 
     try {
-      const url = this.connectionString();
+      // ۱ و ۲. انتخاب و اعتبارسنجی فایل بک‌آپ و آرشیو فایل‌ها پیش از هر کار مخرب
+      const filePath = await this.resolveBackupPath(fileName);
+      const source = path.basename(filePath);
+      const backupDir = path.dirname(filePath);
+      const config = await this.getConfig();
 
-      /*
-       * اتصال‌های دیگر بسته می‌شوند وگرنه DROP SCHEMA پشت قفل می‌ماند. فقط
-       * خودِ API به این دیتابیس وصل می‌شود (پنل وب از API می‌خواند، نه از
-       * دیتابیس)، پس این معمولاً چیزی برای بستن ندارد — ولی یک Prisma Studio
-       * یا psqlِ باز کافی است که بازیابی تا ابد معطل بماند.
-       */
-      await this.prisma.$executeRawUnsafe(`
-        SELECT pg_terminate_backend(pid)
-        FROM pg_stat_activity
-        WHERE datname = current_database() AND pid <> pg_backend_pid()
-      `);
+      if (!(await this.verify(filePath))) {
+        throw new BadRequestException({
+          error: 'BACKUP_UNREADABLE',
+          message: 'این فایل بک‌آپ خوانده نمی‌شود و برای بازیابی امن نیست',
+        });
+      }
 
-      /*
-       * **همه‌ی** schemaهای غیرسیستمی پاک می‌شوند، نه فقط `public`.
-       *
-       * ابزارهای Prisma هنگام کار schemaهای موقت مثل `public_shadow` جا
-       * می‌گذارند. آرشیو هم آن‌ها را دارد، پس اگر باقی بمانند pg_restore روی
-       * `CREATE SCHEMA public_shadow` خطا می‌دهد و بازیابی نیمه‌کاره اعلام
-       * می‌شود — در حالی که داده درست برگشته. بازیابی یعنی «دیتابیس عیناً همان
-       * چیزی شود که در فایل است»، پس هرچه در فایل نیست باید برود.
-       */
-      const schemas = await this.prisma.$queryRawUnsafe<{ nspname: string }[]>(`
-        SELECT nspname FROM pg_namespace
-        WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
-      `);
+      const storageArchivePath = `${filePath}.storage.tar.gz`;
+      const storageArchiveStat = await fs.stat(storageArchivePath).catch(() => null);
+      const hasStorageArchive = Boolean(storageArchiveStat?.isFile());
+      let restoredStorageDirs: string[] = [];
 
-      for (const { nspname } of schemas) {
-        // نام از خودِ کاتالوگ پستگرس آمده، ولی باز هم نقل‌قول می‌شود.
-        await this.prisma.$executeRawUnsafe(
-          `DROP SCHEMA "${nspname.replace(/"/g, '""')}" CASCADE`,
+      if (hasStorageArchive) {
+        const archiveCheck = await this.verifyStorageArchive(storageArchivePath);
+        if (!archiveCheck.ok) {
+          throw new BadRequestException({
+            error: 'STORAGE_ARCHIVE_INVALID',
+            message:
+              'آرشیو فایل‌های این پشتیبان معتبر نیست و بازیابی انجام نمی‌شود' +
+              (archiveCheck.reason ? `: ${archiveCheck.reason}` : ''),
+          });
+        }
+        restoredStorageDirs = archiveCheck.dirs;
+      }
+
+      // ۳. بررسی فضای خالی دیسک
+      const dumpStat = await fs.stat(filePath);
+      const archiveBytes = storageArchiveStat?.size ?? 0;
+      await this.assertSufficientDiskSpace(
+        backupDir,
+        dumpStat.size * 2 + archiveBytes * 2,
+      );
+      if (hasStorageArchive) {
+        await this.assertSufficientDiskSpace(
+          storageRoot,
+          Math.max(archiveBytes * 3, 1024 * 1024),
         );
       }
 
-      await this.prisma.$executeRawUnsafe('CREATE SCHEMA public');
+      // ۴. تهیه بک‌آپ ایمنی کامل (دیتابیس + تمام فایل‌ها) بدون حذف بکاپ انتخاب‌شده
+      let preRestoreFile: string | null = null;
+      try {
+        const pre = await this.createBackup('PRE_RESTORE', userId, {
+          skipPrune: true,
+          forceIncludeStorage: true,
+          protectFiles: [source],
+        });
+        preRestoreFile = pre?.filePath ?? null;
+      } catch (e: unknown) {
+        throw new BadRequestException({
+          error: 'PRE_RESTORE_BACKUP_FAILED',
+          message:
+            'بک‌آپِ ایمنیِ پیش از بازیابی گرفته نشد، پس بازیابی شروع نمی‌شود: ' +
+            redactSecrets(e instanceof Error ? e.message : String(e)),
+        });
+      }
 
-      // Prisma پیش از پرشدنِ دوباره‌ی schema کنار می‌رود؛ statementهای
-      // آماده‌شده‌اش به جدول‌هایی اشاره دارند که دیگر وجود ندارند.
-      await this.prisma.$disconnect();
+      // اطمینان مضاعف از اینکه فایل انتخاب‌شده برای بازیابی همچنان سر جایش است
+      try {
+        await fs.access(filePath);
+      } catch {
+        throw new BadRequestException({
+          error: 'BACKUP_MISSING_AFTER_PRE_RESTORE',
+          message: 'فایل پشتیبان انتخاب‌شده پس از تهیه نسخه ایمنی در دسترس نیست.',
+        });
+      }
 
-      await run(
-        PG_RESTORE,
-        [
-          // بدون این، pg_restore خطاها را «نادیده» می‌گیرد و با کد غیرصفر تمام
-          // می‌شود — یعنی نمی‌شود فهمید بازیابی کامل بوده یا نصفه. برای کاری که
-          // کل داده را جایگزین می‌کند، ابهام بدترین حالت است.
-          '--exit-on-error',
-          '--no-owner',
-          '--no-privileges',
-          '--dbname',
-          url,
-          filePath,
-        ],
-        { maxBuffer: 1024 * 1024 * 64 },
+      // ۵. استخراج آزمایشی آرشیو فایل‌ها در مسیر موقت پیش از دست زدن به دیتابیس و فایل‌های فعلی
+      if (hasStorageArchive) {
+        stageDir = path.join(
+          storageRoot,
+          `.restore-stage-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        );
+        await fs.mkdir(stageDir, { recursive: true });
+        try {
+          await this.exec(
+            TAR_BIN,
+            ['-xzf', storageArchivePath, '-C', stageDir],
+            { maxBuffer: 1024 * 1024 * 64 },
+          );
+          for (const dirName of restoredStorageDirs) {
+            const extracted = path.join(stageDir, dirName);
+            const st = await fs.stat(extracted).catch(() => null);
+            if (!st?.isDirectory()) {
+              throw new Error(`پوشه ${dirName} در آرشیو بازیابی پیدا نشد`);
+            }
+          }
+        } catch (e: unknown) {
+          throw new BadRequestException({
+            error: 'STORAGE_STAGE_EXTRACT_FAILED',
+            message:
+              'استخراج آزمایشی آرشیو فایل‌ها ناموفق بود؛ هیچ تغییری در دیتابیس یا فایل‌ها انجام نشد: ' +
+              redactSecrets(e instanceof Error ? e.message : String(e)),
+          });
+        }
+      }
+
+      const pre = preRestoreFile ? path.basename(preRestoreFile) : null;
+      const startedAt = new Date();
+
+      /*
+       * ردِ ممیزی **بیرون از دیتابیس** نوشته می‌شود.
+       */
+      await this.appendRestoreLog(
+        {
+          at: startedAt.toISOString(),
+          event: 'started',
+          sourceFile: source,
+          preRestoreFile: pre,
+          userId: userId ?? null,
+          hasStorageArchive,
+          restoredStorageDirs,
+        },
+        backupDir,
       );
 
-      await this.prisma.$connect();
+      let dbReplaced = false;
+      let storageRolledBack = false;
+      let restoreSucceeded = false;
+      const swappedDirs: Array<{ dirName: string; hadPrevious: boolean }> = [];
 
-      // بازیابی‌ای که تأیید نشود، بازیابی نیست.
-      const [products, users] = await Promise.all([
-        this.prisma.product.count(),
-        this.prisma.user.count(),
-      ]);
+      try {
+        // ۶. اجرای بازیابی دیتابیس (پیش از فراخوانی علامت‌گذاری می‌شود تا شکست وسط pg_restore هم رول‌بک شود)
+        dbReplaced = true;
+        await this.replaceDatabaseFromDump(filePath);
 
-      const pendingMigrations = await this.pendingMigrations();
+        // ۷. جایگزینی امن فایل‌های storage و storage-private (فقط اگر بکاپ آرشیو فایل داشته باشد)
+        if (hasStorageArchive && stageDir) {
+          rollbackDir = path.join(
+            storageRoot,
+            `.restore-rollback-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          );
+          await fs.mkdir(rollbackDir, { recursive: true });
 
-      await this.appendRestoreLog({
-        at: new Date().toISOString(),
-        event: 'success',
-        sourceFile: source,
-        preRestoreFile: pre,
-        userId: userId ?? null,
-        counts: { products, users },
-        pendingMigrations,
-      });
+          for (const dirName of restoredStorageDirs) {
+            const livePath = path.join(storageRoot, dirName);
+            const stagedPath = path.join(stageDir, dirName);
+            const backupOldPath = path.join(rollbackDir, dirName);
+            const hadPrevious = Boolean(
+              await fs.stat(livePath).catch(() => null),
+            );
 
-      /*
-       * ردیفِ تاریخچه برای پنل — **best-effort**.
-       *
-       * اگر بک‌آپ قدیمی‌تر از مایگریشنی باشد که این جدول را ساخته، جدول اصلاً
-       * وجود ندارد. نبودنش نباید بازیابیِ موفق را به شکست تبدیل کند؛ ردِ
-       * ممیزیِ واقعی همان فایلِ لاگ است.
-       */
-      await this.prisma.restoreRun
-        .create({
-          data: {
+            if (hadPrevious) {
+              await this.moveDir(livePath, backupOldPath);
+            }
+            swappedDirs.push({ dirName, hadPrevious });
+            await this.moveDir(stagedPath, livePath);
+
+            const verifiedLive = await fs.stat(livePath).catch(() => null);
+            if (!verifiedLive?.isDirectory()) {
+              throw new Error(`پوشه بازیابی‌شده ${dirName} پس از انتقال قابل دسترسی نیست`);
+            }
+          }
+        }
+
+        // ۸. بررسی صحت دیتابیس پس از بازیابی
+        const [products, users] = await Promise.all([
+          this.prisma.product.count(),
+          this.prisma.user.count(),
+        ]);
+
+        const pendingMigrations = await this.pendingMigrations();
+        restoreSucceeded = true;
+
+        await this.appendRestoreLog(
+          {
+            at: new Date().toISOString(),
+            event: 'success',
             sourceFile: source,
             preRestoreFile: pre,
-            status: 'SUCCESS',
-            startedAt,
-            finishedAt: new Date(),
-            startedById: userId ?? null,
+            userId: userId ?? null,
+            counts: { products, users },
+            storageRestored: hasStorageArchive,
+            restoredStorageDirs,
+            pendingMigrations,
           },
-        })
-        .catch(() => undefined);
-
-      this.logger.log(`بازیابی موفق از ${source}`);
-      if (pendingMigrations.length) {
-        this.logger.warn(
-          `بک‌آپ از نسخه‌ی قدیمی‌تری است؛ ${pendingMigrations.length} مایگریشن معلق`,
+          backupDir,
         );
-      }
 
-      return {
-        success: true,
-        sourceFile: source,
-        preRestoreFile: pre,
-        counts: { products, users },
-        pendingMigrations,
-        message: pendingMigrations.length
-          ? 'بازیابی انجام شد، ولی این بک‌آپ از نسخه‌ی قدیمی‌تری از برنامه است. تا زمانی که به‌روزرسانیِ دیتابیس اجرا نشود، بخش‌هایی از برنامه کار نمی‌کنند.'
-          : 'بازیابی کامل انجام شد.',
-      };
-    } catch (e: unknown) {
-      const message = redactSecrets(e instanceof Error ? e.message : String(e));
+        await this.prisma.restoreRun
+          .create({
+            data: {
+              sourceFile: source,
+              preRestoreFile: pre,
+              status: 'SUCCESS',
+              startedAt,
+              finishedAt: new Date(),
+              startedById: userId ?? null,
+            },
+          })
+          .catch(() => undefined);
 
-      // اتصال باید هر طور شده برگردد، وگرنه کلِ برنامه از کار می‌افتد.
-      await this.prisma.$connect().catch(() => undefined);
+        // ۹. پاک‌سازی بکاپ‌های قدیمی فقط پس از موفقیت کامل (با محافظت از فایل بازیابی‌شده و نسخه ایمنی)
+        const protectedSet = [source, ...(pre ? [pre] : [])];
+        await this.prune(backupDir, config.keepCount, protectedSet);
+        if (config.mirrorPath?.trim()) {
+          await this.prune(
+            config.mirrorPath.trim(),
+            config.keepCount,
+            protectedSet,
+          ).catch(() => undefined);
+        }
 
-      await this.appendRestoreLog({
-        at: new Date().toISOString(),
-        event: 'failed',
-        sourceFile: source,
-        preRestoreFile: pre,
-        userId: userId ?? null,
-        error: message.slice(0, 1000),
-      });
+        if (rollbackDir) {
+          await fs.rm(rollbackDir, { recursive: true, force: true }).catch(() => undefined);
+          rollbackDir = null;
+        }
 
-      await this.prisma.restoreRun
-        .create({
-          data: {
+        this.logger.log(`بازیابی موفق از ${source}`);
+        if (pendingMigrations.length) {
+          this.logger.warn(
+            `بک‌آپ از نسخه‌ی قدیمی‌تری است؛ ${pendingMigrations.length} مایگریشن معلق`,
+          );
+        }
+
+        return {
+          success: true,
+          sourceFile: source,
+          preRestoreFile: pre,
+          counts: { products, users },
+          storageRestored: hasStorageArchive,
+          restoredStorageDirs,
+          pendingMigrations,
+          message: pendingMigrations.length
+            ? 'بازیابی انجام شد، ولی این بک‌آپ از نسخه‌ی قدیمی‌تری از برنامه است. تا زمانی که به‌روزرسانیِ دیتابیس اجرا نشود، بخش‌هایی از برنامه کار نمی‌کنند.'
+            : 'بازیابی کامل انجام شد.',
+        };
+      } catch (e: unknown) {
+        const message = redactSecrets(e instanceof Error ? e.message : String(e));
+
+        // بازگردانی فایل‌ها در صورت شکست پس از شروع تغییر فایل‌ها
+        if (swappedDirs.length > 0 && rollbackDir) {
+          try {
+            for (const entry of [...swappedDirs].reverse()) {
+              const livePath = path.join(storageRoot, entry.dirName);
+              const backupOldPath = path.join(rollbackDir, entry.dirName);
+              await fs.rm(livePath, { recursive: true, force: true }).catch(() => undefined);
+              if (entry.hadPrevious) {
+                const prevExists = await fs.stat(backupOldPath).catch(() => null);
+                if (prevExists) {
+                  await this.moveDir(backupOldPath, livePath);
+                }
+              }
+            }
+            storageRolledBack = true;
+          } catch (rbErr: unknown) {
+            this.logger.error(
+              `بازگردانی فایل‌ها پس از شکست بازیابی ناموفق بود: ${redactSecrets(String(rbErr))}`,
+            );
+          }
+        }
+
+        // بازگردانی دیتابیس از نسخه ایمنی در صورت شکست پس از شروع تغییر دیتابیس
+        let dbRolledBack = false;
+        if (dbReplaced && preRestoreFile) {
+          try {
+            await this.replaceDatabaseFromDump(preRestoreFile);
+            dbRolledBack = true;
+          } catch (dbRbErr: unknown) {
+            this.logger.error(
+              `بازگردانی خودکار دیتابیس از نسخه ایمنی ناموفق بود: ${redactSecrets(String(dbRbErr))}`,
+            );
+          }
+        }
+
+        // اتصال باید هر طور شده برگردد، وگرنه کلِ برنامه از کار می‌افتد.
+        await this.prisma.$connect().catch(() => undefined);
+
+        await this.appendRestoreLog(
+          {
+            at: new Date().toISOString(),
+            event: 'failed',
             sourceFile: source,
             preRestoreFile: pre,
-            status: 'FAILED',
+            userId: userId ?? null,
+            dbRolledBack,
+            storageRolledBack,
             error: message.slice(0, 1000),
-            startedAt,
-            finishedAt: new Date(),
-            startedById: userId ?? null,
           },
-        })
-        .catch(() => undefined);
+          backupDir,
+        );
 
-      this.logger.error(`بازیابی شکست خورد: ${message}`);
+        await this.prisma.restoreRun
+          .create({
+            data: {
+              sourceFile: source,
+              preRestoreFile: pre,
+              status: 'FAILED',
+              error: message.slice(0, 1000),
+              startedAt,
+              finishedAt: new Date(),
+              startedById: userId ?? null,
+            },
+          })
+          .catch(() => undefined);
 
-      throw new BadRequestException({
-        error: 'RESTORE_FAILED',
-        preRestoreFile: pre,
-        message:
-          `بازیابی ناموفق بود: ${message}` +
-          (pre ? ` — بک‌آپِ پیش از بازیابی «${pre}» سالم است.` : ''),
-      });
+        this.logger.error(`بازیابی شکست خورد: ${message}`);
+
+        const rollbackNote =
+          dbRolledBack || storageRolledBack
+            ? ' (بازگردانی خودکار وضعیت قبلی انجام شد)'
+            : pre
+              ? ` — بک‌آپِ پیش از بازیابی «${pre}» سالم است.`
+              : '';
+
+        throw new BadRequestException({
+          error: 'RESTORE_FAILED',
+          preRestoreFile: pre,
+          dbRolledBack,
+          storageRolledBack,
+          message: `بازیابی ناموفق بود: ${message}${rollbackNote}`,
+        });
+      } finally {
+        if (rollbackDir) {
+          if (restoreSucceeded || storageRolledBack || swappedDirs.length === 0) {
+            await fs.rm(rollbackDir, { recursive: true, force: true }).catch(() => undefined);
+          } else {
+            this.logger.error(
+              `پوشه پشتیبان رول‌بک فایل‌ها برای نجات دستی حفظ شد: ${rollbackDir}`,
+            );
+          }
+          rollbackDir = null;
+        }
+      }
     } finally {
+      if (stageDir) {
+        await fs.rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+      if (rollbackDir) {
+        await fs.rm(rollbackDir, { recursive: true, force: true }).catch(() => undefined);
+      }
       this.restoring = false;
     }
+  }
+
+  private async replaceDatabaseFromDump(dumpFilePath: string) {
+    const url = this.connectionString();
+
+    await this.prisma.$connect().catch(() => undefined);
+
+    await this.prisma.$executeRawUnsafe(`
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE datname = current_database() AND pid <> pg_backend_pid()
+    `);
+
+    const schemas = await this.prisma.$queryRawUnsafe<{ nspname: string }[]>(`
+      SELECT nspname FROM pg_namespace
+      WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
+    `);
+
+    for (const { nspname } of schemas) {
+      await this.prisma.$executeRawUnsafe(
+        `DROP SCHEMA "${nspname.replace(/"/g, '""')}" CASCADE`,
+      );
+    }
+
+    await this.prisma.$executeRawUnsafe('CREATE SCHEMA public');
+    await this.prisma.$disconnect();
+
+    await this.exec(
+      PG_RESTORE,
+      [
+        '--exit-on-error',
+        '--no-owner',
+        '--no-privileges',
+        '--dbname',
+        url,
+        dumpFilePath,
+      ],
+      { maxBuffer: 1024 * 1024 * 64 },
+    );
+
+    await this.prisma.$connect();
   }
 
   /**
@@ -716,10 +1092,14 @@ export class BackupsService {
    * جایگزین می‌شود، این فایل نه. append-only و یک JSON در هر خط، تا اگر روزی
    * وسطِ نوشتن برق رفت، خطوطِ قبلی همچنان خوانا بمانند.
    */
-  private async appendRestoreLog(entry: Record<string, unknown>) {
+  private async appendRestoreLog(
+    entry: Record<string, unknown>,
+    dirOverride?: string,
+  ) {
     try {
-      const config = await this.getConfig();
-      const dir = await this.resolveDestination(config.destination);
+      const dir =
+        dirOverride ??
+        (await this.resolveDestination((await this.getConfig()).destination));
       await fs.appendFile(
         path.join(dir, 'restore-log.jsonl'),
         JSON.stringify(entry) + '\n',
@@ -799,10 +1179,221 @@ export class BackupsService {
     return url.toString();
   }
 
+  protected getStorageRoot(): string {
+    return process.cwd();
+  }
+
+  protected async exec(
+    cmd: string,
+    args: string[],
+    opts?: { maxBuffer?: number },
+  ): Promise<{ stdout: string; stderr: string }> {
+    const res = await run(cmd, args, opts);
+    return {
+      stdout: String(res.stdout ?? ''),
+      stderr: String(res.stderr ?? ''),
+    };
+  }
+
+  private async listNonEmptyStorageDirs(
+    rootDir = this.getStorageRoot(),
+  ): Promise<string[]> {
+    const found: string[] = [];
+    for (const dirName of STORAGE_DIRS) {
+      const full = path.join(rootDir, dirName);
+      const stat = await fs.stat(full).catch(() => null);
+      if (!stat?.isDirectory()) continue;
+      const entries = await fs.readdir(full).catch(() => []);
+      if (entries.length > 0) {
+        found.push(dirName);
+      }
+    }
+    return found;
+  }
+
+  private async verifyStorageArchiveCached(
+    archivePath: string,
+    mtimeMs: number,
+    size: number,
+  ): Promise<StorageArchiveCheck> {
+    const cached = this.storageVerifyCache.get(archivePath);
+    if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+      return cached.result;
+    }
+    const result = await this.verifyStorageArchive(archivePath);
+    if (this.storageVerifyCache.size > 200) {
+      this.storageVerifyCache.clear();
+    }
+    this.storageVerifyCache.set(archivePath, { mtimeMs, size, result });
+    return result;
+  }
+
+  private async verifyStorageArchive(
+    archivePath: string,
+  ): Promise<StorageArchiveCheck> {
+    try {
+      const { stdout } = await this.exec(TAR_BIN, ['-tvzf', archivePath], {
+        maxBuffer: 1024 * 1024 * 32,
+      });
+      const lines = stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+      if (lines.length === 0) {
+        return { ok: false, dirs: [], entries: 0, reason: 'آرشیو فایل‌ها خالی است' };
+      }
+
+      const dirs = new Set<string>();
+      for (const rawLine of lines) {
+        const verboseMatch = TAR_VERBOSE_RE.exec(rawLine);
+        let rawPath = rawLine;
+        if (verboseMatch) {
+          const entryType = verboseMatch[1];
+          if (entryType === 'l' || entryType === 'h' || entryType === 'b' || entryType === 'c' || entryType === 'p') {
+            return {
+              ok: false,
+              dirs: [],
+              entries: lines.length,
+              reason: `لینک یا فایل غیرمجاز در آرشیو: ${rawLine}`,
+            };
+          }
+          if (rawLine.includes(' -> ') || rawLine.includes(' link to ')) {
+            return {
+              ok: false,
+              dirs: [],
+              entries: lines.length,
+              reason: `لینک غیرمجاز در آرشیو: ${rawLine}`,
+            };
+          }
+          const gnuMatch = TAR_GNU_ENTRY_RE.exec(rawLine);
+          const bsdMatch = TAR_BSD_ENTRY_RE.exec(rawLine);
+          if (gnuMatch?.[1]) {
+            rawPath = gnuMatch[1].trim();
+          } else if (bsdMatch?.[1]) {
+            rawPath = bsdMatch[1].trim();
+          } else {
+            const parts = rawLine.split(/\s+/);
+            rawPath = parts[parts.length - 1] ?? '';
+          }
+        } else if (rawLine.includes(' -> ')) {
+          return {
+            ok: false,
+            dirs: [],
+            entries: lines.length,
+            reason: `لینک غیرمجاز در آرشیو: ${rawLine}`,
+          };
+        }
+
+        let normalized = rawPath.replace(/\\/g, '/');
+        if (normalized.startsWith('./')) normalized = normalized.slice(2);
+        normalized = normalized.replace(/\/+$/, '');
+
+        if (
+          !normalized ||
+          normalized.startsWith('/') ||
+          /^[a-zA-Z]:/.test(normalized)
+        ) {
+          return {
+            ok: false,
+            dirs: [],
+            entries: lines.length,
+            reason: `مسیر ناامن در آرشیو: ${rawPath}`,
+          };
+        }
+
+        const segments = normalized.split('/');
+        if (segments.some((s) => s === '' || s === '.' || s === '..')) {
+          return {
+            ok: false,
+            dirs: [],
+            entries: lines.length,
+            reason: `مسیر غیرمجاز در آرشیو: ${rawPath}`,
+          };
+        }
+
+        const topDir = segments[0]!;
+        if (!STORAGE_DIR_SET.has(topDir)) {
+          return {
+            ok: false,
+            dirs: [],
+            entries: lines.length,
+            reason: `پوشه غیرمجاز در آرشیو: ${topDir}`,
+          };
+        }
+        dirs.add(topDir);
+      }
+
+      return { ok: dirs.size > 0, dirs: [...dirs], entries: lines.length };
+    } catch (e: unknown) {
+      return {
+        ok: false,
+        dirs: [],
+        entries: 0,
+        reason: redactSecrets(e instanceof Error ? e.message : String(e)),
+      };
+    }
+  }
+
+  protected async statFile(filePath: string) {
+    return fs.stat(filePath).catch(() => null);
+  }
+
+  protected async getDiskFreeBytes(targetDir: string): Promise<number | null> {
+    if (typeof (fs as any).statfs !== 'function') return null;
+    try {
+      const stat = await (fs as any).statfs(targetDir);
+      const bavail = Number(stat?.bavail ?? 0);
+      const bsize = Number(stat?.bsize ?? 0);
+      if (bsize <= 0) return null;
+      const available = bavail * bsize;
+      return Number.isFinite(available) ? available : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async assertSufficientDiskSpace(
+    targetDir: string,
+    requiredBytes: number,
+  ) {
+    if (requiredBytes <= 0) return;
+    const available = await this.getDiskFreeBytes(targetDir);
+    if (available !== null && available < requiredBytes) {
+      throw new BadRequestException({
+        error: 'INSUFFICIENT_DISK_SPACE',
+        message: `فضای خالی دیسک در مسیر «${targetDir}» برای انجام بازیابی کافی نیست.`,
+      });
+    }
+  }
+
+  private async moveDir(src: string, dest: string) {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await fs.rename(src, dest);
+        return;
+      } catch (e: any) {
+        lastErr = e;
+        if (e?.code === 'EXDEV') {
+          await fs.cp(src, dest, { recursive: true });
+          await fs.rm(src, { recursive: true, force: true });
+          return;
+        }
+        if (e?.code === 'EPERM' || e?.code === 'EACCES' || e?.code === 'EBUSY') {
+          await new Promise((r) => setTimeout(r, 80));
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw lastErr;
+  }
+
   /** خواندن فهرست محتویات آرشیو — بدون بازیابی واقعی. */
   private async verify(filePath: string): Promise<boolean> {
     try {
-      const { stdout } = await run(PG_RESTORE, ['--list', filePath], {
+      const { stdout } = await this.exec(PG_RESTORE, ['--list', filePath], {
         maxBuffer: 1024 * 1024 * 32,
       });
       // آرشیو سالم حتماً چند ورودی دارد.
@@ -843,43 +1434,43 @@ export class BackupsService {
 
   /** نگه داشتن فقط N فایل آخر. */
   /**
-   * عکس‌ها را کنارِ دامپ آرشیو می‌کند.
-   *
-   * `pg_dump` فقط دیتابیس است. عکسِ محصول و عکسِ کارگر فایل‌اند در `storage/`،
-   * و بدون این، هر شب بک‌آپی گرفته می‌شود که نصفِ داده را ندارد — و کسی خبر
-   * ندارد تا روزی که بخواهد بازیابی کند.
+   * عکس‌ها و مدارک خصوصی پرسنل را کنارِ دامپ آرشیو می‌کند (`storage/` و `storage-private/`).
    *
    * نامِ فایل کنارِ دامپ می‌نشیند (`<dump>.storage.tar.gz`) تا `prune` هر دو را
    * با هم ببیند و نسخه‌های هم‌سن با هم حذف شوند.
    *
-   * شکستش بک‌آپ را ناموفق نمی‌کند: دیتابیس مهم‌تر است و از قبل سالم ذخیره شده.
-   * برمی‌گرداند: حجم آرشیو، یا null اگر پوشه‌ای نبود یا کار نگرفت.
+   * برمی‌گرداند: حجم آرشیو، یا null اگر هیچ فایلی در هر دو پوشه وجود نداشت.
+   * در صورت وجود فایل و شکست آرشیو، خطا پرتاب می‌شود تا بک‌آپ ناقص موفق اعلام نشود.
    */
   private async archiveStorage(dumpPath: string): Promise<number | null> {
-    const source = path.join(process.cwd(), 'storage');
+    const rootDir = this.getStorageRoot();
+    const dirs = await this.listNonEmptyStorageDirs(rootDir);
+    if (!dirs.length) return null;
 
+    const target = `${dumpPath}.storage.tar.gz`;
     try {
-      const stat = await fs.stat(source).catch(() => null);
-      if (!stat?.isDirectory()) return null;
-
-      const entries = await fs.readdir(source);
-      if (!entries.length) return null;
-
-      const target = `${dumpPath}.storage.tar.gz`;
-
       // tar روی ویندوز ۱۰ به بعد هست و روی مک/لینوکس هم. `-C` مسیرِ مطلق را
       // از آرشیو بیرون می‌گذارد تا بازیابی به هر پوشه‌ای ممکن باشد.
-      await run('tar', ['-czf', target, '-C', process.cwd(), 'storage'], {
+      await this.exec(TAR_BIN, ['-czf', target, '-C', rootDir, ...dirs], {
         maxBuffer: 1024 * 1024 * 64,
       });
 
       const out = await fs.stat(target);
+      if (out.size === 0) {
+        throw new Error('فایل آرشیو ذخیره‌سازی خالی است');
+      }
+
+      const check = await this.verifyStorageArchive(target);
+      if (!check.ok) {
+        throw new Error(check.reason || 'آرشیو فایل‌ها پس از ساخت معتبر نیست');
+      }
+
       return out.size;
     } catch (e: unknown) {
-      this.logger.warn(
-        `آرشیو عکس‌ها انجام نشد: ${redactSecrets(e instanceof Error ? e.message : String(e))}`,
-      );
-      return null;
+      await fs.rm(target, { force: true }).catch(() => undefined);
+      const msg = redactSecrets(e instanceof Error ? e.message : String(e));
+      this.logger.warn(`آرشیو فایل‌ها انجام نشد: ${msg}`);
+      throw new Error(`آرشیو فایل‌ها ناموفق بود: ${msg}`);
     }
   }
 
@@ -922,16 +1513,36 @@ export class BackupsService {
     }
   }
 
-  private async prune(dir: string, keep: number) {
+  private async prune(
+    dir: string,
+    keep: number,
+    protectFiles?: Iterable<string>,
+  ) {
     try {
+      const protectedNames = new Set(
+        protectFiles
+          ? [...protectFiles].map((f) => path.basename(f)).filter(Boolean)
+          : [],
+      );
       const files = (await fs.readdir(dir))
         .filter((f) => f.startsWith('warehouse_os_') && f.endsWith('.dump'))
         .sort()
         .reverse();
 
-      for (const old of files.slice(keep)) {
-        await fs.rm(path.join(dir, old), { force: true });
-        this.logger.log(`بک‌آپ قدیمی حذف شد: ${old}`);
+      let keptCount = 0;
+      for (const file of files) {
+        if (protectedNames.has(file)) {
+          // فایل محافظت‌شده هرگز پاک نمی‌شود؛ برای حفظ سیاست نگهداری جزو سهمیه شمرده می‌شود
+          keptCount++;
+          continue;
+        }
+        if (keptCount < keep) {
+          keptCount++;
+          continue;
+        }
+        await fs.rm(path.join(dir, file), { force: true });
+        await fs.rm(path.join(dir, `${file}.storage.tar.gz`), { force: true });
+        this.logger.log(`بک‌آپ قدیمی حذف شد: ${file}`);
       }
     } catch (e) {
       // پاک‌سازی نباید بک‌آپ موفق را خراب کند.

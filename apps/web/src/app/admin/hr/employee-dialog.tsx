@@ -36,12 +36,17 @@ import {
   getEmployeeDocuments,
   getHrDocumentBlobUrl,
   getHrOnboardingCapabilities,
+  getHrRulingTypes,
   manageEmployeeAccount,
   onboardEmployee,
   replaceEmployeeDocumentPage,
   updateEmployee,
   uploadEmployeeDocumentPage,
+  uploadEmployeeAvatar,
+  deleteEmployeeAvatar,
 } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
+import { ProfileAvatar, validateAvatarFile } from "@/components/profile-avatar";
 import type {
   DepartmentRow,
   EmployeeDocumentRow,
@@ -54,6 +59,7 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { JalaliDateInput } from "@/components/jalali-date-input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -317,8 +323,13 @@ export function EmployeeDialog({
   const [dirty, setDirty] = React.useState(false);
   const [deliveryDismissed, setDeliveryDismissed] = React.useState(false);
   const [showAllErrors, setShowAllErrors] = React.useState(false);
+  const [currentAvatarAssetId, setCurrentAvatarAssetId] = React.useState<string | null>(null);
+  const [pendingAvatarFile, setPendingAvatarFile] = React.useState<File | null>(null);
+  const [pendingAvatarPreview, setPendingAvatarPreview] = React.useState<string | null>(null);
+  const [avatarBusy, setAvatarBusy] = React.useState(false);
 
   const clientRequestIdRef = React.useRef<string>(newId());
+  const avatarInputRef = React.useRef<HTMLInputElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const cameraInputRef = React.useRef<HTMLInputElement | null>(null);
   const scannerInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -336,6 +347,23 @@ export function EmployeeDialog({
     queryFn: () => getEmployeeDocuments(editEmployee!.id),
     enabled: open && !!editEmployee?.id,
   });
+
+  const contractTypesQuery = useQuery({
+    queryKey: ["hr-ruling-types", "CONTRACT"],
+    queryFn: () => getHrRulingTypes("CONTRACT"),
+    enabled: open,
+  });
+
+  const activeContractTypes = React.useMemo(() => {
+    const active = (contractTypesQuery.data ?? []).filter((r) => r.isActive);
+    if (active.length > 0) return active;
+    return [
+      { code: "FIXED_TERM", label: "مدت معین" },
+      { code: "PERMANENT", label: "دائم" },
+      { code: "PROBATION", label: "آزمایشی" },
+      { code: "CONTRACTOR", label: "پیمانکاری" },
+    ];
+  }, [contractTypesQuery.data]);
 
   // ── مقداردهی هنگام باز شدن ──
   React.useEffect(() => {
@@ -385,6 +413,9 @@ export function EmployeeDialog({
       setAccountMode("NONE");
       setAccountId("");
       setNewAccount({ username: "", password: "", role: "STAFF" });
+      setCurrentAvatarAssetId(editEmployee.avatarAssetId ?? null);
+      setPendingAvatarFile(null);
+      setPendingAvatarPreview(null);
     } else {
       const rand = Math.floor(1000 + Math.random() * 9000);
       setForm({
@@ -397,6 +428,9 @@ export function EmployeeDialog({
       setAccountId("");
       setNewAccount({ username: `EMP-${rand}`, password: generatePassword(), role: "STAFF" });
       setDocs([]);
+      setCurrentAvatarAssetId(null);
+      setPendingAvatarFile(null);
+      setPendingAvatarPreview(null);
     }
   }, [open, editEmployee, departments]);
 
@@ -781,6 +815,24 @@ export function EmployeeDialog({
         }
       }
       setDocs(nextDocs);
+
+      if (!isEdit && pendingAvatarFile) {
+        try {
+          const uploaded = await uploadEmployeeAvatar(created.employee.id, pendingAvatarFile);
+          setCurrentAvatarAssetId(uploaded.avatarAssetId);
+          setPendingAvatarFile(null);
+          setPendingAvatarPreview(null);
+          queryClient.invalidateQueries({ queryKey: ["staff-options"] });
+          queryClient.invalidateQueries({ queryKey: ["my-profile"] });
+        } catch (err: any) {
+          toast({
+            title: "پرونده ثبت شد ولی عکس پروفایل ذخیره نشد",
+            description: err?.message || "می‌توانید از داخل پرونده دوباره عکس را بارگذاری کنید.",
+            variant: "destructive",
+          });
+        }
+      }
+
       queryClient.invalidateQueries({ queryKey: ["hr-available-accounts"] });
       queryClient.invalidateQueries({ queryKey: ["employee", created.employee.id] });
       queryClient.invalidateQueries({ queryKey: ["employee-documents", created.employee.id] });
@@ -1074,6 +1126,80 @@ export function EmployeeDialog({
     }
   }
 
+  async function handleAvatarFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    const validationError = validateAvatarFile(file);
+    if (validationError) {
+      toast({ title: "تصویر نامعتبر", description: validationError, variant: "destructive" });
+      return;
+    }
+
+    if (isEdit && editEmployee) {
+      setAvatarBusy(true);
+      try {
+        const res = await uploadEmployeeAvatar(editEmployee.id, file);
+        setCurrentAvatarAssetId(res.avatarAssetId);
+        queryClient.invalidateQueries({ queryKey: ["employee", editEmployee.id] });
+        queryClient.invalidateQueries({ queryKey: ["employees"] });
+        queryClient.invalidateQueries({ queryKey: ["staff-options"] });
+        queryClient.invalidateQueries({ queryKey: ["my-profile"] });
+        const currentUserId = useAuthStore.getState().user?.id;
+        if (editEmployee.userId && currentUserId && editEmployee.userId === currentUserId) {
+          useAuthStore.getState().updateUser({ avatarAssetId: res.avatarAssetId });
+        }
+        toast({ title: "عکس پروفایل پرسنل ثبت شد" });
+      } catch (err: any) {
+        toast({
+          title: "خطا در بارگذاری عکس پروفایل",
+          description: err?.message || "آپلود انجام نشد.",
+          variant: "destructive",
+        });
+      } finally {
+        setAvatarBusy(false);
+      }
+      return;
+    }
+
+    const previewUrl = URL.createObjectURL(file);
+    localUrlsRef.current.push(previewUrl);
+    setPendingAvatarFile(file);
+    setPendingAvatarPreview(previewUrl);
+    markDirty();
+  }
+
+  async function handleAvatarRemove() {
+    if (isEdit && editEmployee) {
+      setAvatarBusy(true);
+      try {
+        await deleteEmployeeAvatar(editEmployee.id);
+        setCurrentAvatarAssetId(null);
+        queryClient.invalidateQueries({ queryKey: ["employee", editEmployee.id] });
+        queryClient.invalidateQueries({ queryKey: ["employees"] });
+        queryClient.invalidateQueries({ queryKey: ["staff-options"] });
+        queryClient.invalidateQueries({ queryKey: ["my-profile"] });
+        const currentUserId = useAuthStore.getState().user?.id;
+        if (editEmployee.userId && currentUserId && editEmployee.userId === currentUserId) {
+          useAuthStore.getState().updateUser({ avatarAssetId: null });
+        }
+        toast({ title: "عکس پروفایل پرسنل حذف شد" });
+      } catch (err: any) {
+        toast({
+          title: "خطا در حذف عکس پروفایل",
+          description: err?.message || "حذف انجام نشد.",
+          variant: "destructive",
+        });
+      } finally {
+        setAvatarBusy(false);
+      }
+      return;
+    }
+    setPendingAvatarFile(null);
+    setPendingAvatarPreview(null);
+  }
+
   // ── UI ──
   const title = isEdit ? "ویرایش پروندهٔ پرسنلی" : "استخدام و تشکیل پروندهٔ پرسنلی";
   const sectionBody = (() => {
@@ -1103,6 +1229,61 @@ export function EmployeeDialog({
             title="مشخصات فردی"
             hint="اطلاعات هویتی، تماس، بیمه و بانک"
           />
+          <div className="rounded-xl border border-border/70 bg-card p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <ProfileAvatar
+                  assetId={currentAvatarAssetId}
+                  previewUrl={pendingAvatarPreview}
+                  name={`${form.firstName} ${form.lastName}`.trim() || "پرسنل"}
+                  initials={`${form.firstName.trim().charAt(0)}${form.lastName.trim().charAt(0)}`.trim() || "پ"}
+                  variant="full"
+                  className="size-16 rounded-2xl border-2 border-primary/20 shadow-xs"
+                  fallbackClassName="text-lg font-black"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-foreground">عکس پروفایل پرسنل</div>
+                  <p className="text-[11px] text-muted-foreground">
+                    JPG، PNG یا WebP — حداکثر ۵ مگابایت (نمایش در پرونده کارگزینی و چت سازمانی)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={handleAvatarFileSelect}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={avatarBusy}
+                  className="h-8 gap-1.5 text-xs font-bold"
+                >
+                  {avatarBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Camera className="size-3.5" />}
+                  {currentAvatarAssetId || pendingAvatarPreview ? "تغییر عکس" : "انتخاب عکس"}
+                </Button>
+                {(currentAvatarAssetId || pendingAvatarPreview) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleAvatarRemove}
+                    disabled={avatarBusy}
+                    className="h-8 gap-1 text-xs font-bold text-destructive hover:bg-destructive/10"
+                  >
+                    <Trash2 className="size-3.5" />
+                    حذف
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
           <div className="rounded-xl border border-border/70 bg-card p-3.5">
             <div className="mb-2.5 text-xs font-bold text-foreground">هویت</div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -1139,7 +1320,11 @@ export function EmployeeDialog({
                 <Input value={form.fatherName} onChange={(e) => setField("fatherName", e.target.value)} className="h-9 text-xs" />
               </Field>
               <Field label="تاریخ تولد">
-                <Input value={form.birthDate} onChange={(e) => setField("birthDate", e.target.value)} placeholder="۱۳۷۰/۰۵/۱۴" className="h-9 font-mono text-xs" />
+                <JalaliDateInput
+                  value={form.birthDate || undefined}
+                  onChange={(val) => setField("birthDate", val)}
+                  valueFormat="jalali"
+                />
               </Field>
               <Field label="جنسیت">
                 <select value={form.gender} onChange={(e) => setField("gender", e.target.value)} className="h-9 w-full rounded-lg border border-input bg-card px-2.5 text-xs font-semibold">
@@ -1238,17 +1423,21 @@ export function EmployeeDialog({
               </select>
             </Field>
             <Field label="تاریخ شروع همکاری">
-              <Input type="date" value={form.hireDate} onChange={(e) => setField("hireDate", e.target.value)} className="h-9 text-xs" dir="ltr" />
+              <JalaliDateInput
+                value={form.hireDate}
+                onChange={(iso) => setField("hireDate", iso)}
+              />
             </Field>
             <Field label="تعداد اولاد مشمول حق اولاد">
               <Input type="number" min="0" value={form.childrenCount} onChange={(e) => setField("childrenCount", Number(e.target.value) || 0)} className="h-9 font-mono text-xs" />
             </Field>
             <Field label="نوع قرارداد">
               <select value={form.contractType} onChange={(e) => setField("contractType", e.target.value)} className="h-9 w-full rounded-lg border border-input bg-card px-2.5 text-xs font-semibold">
-                <option value="FIXED_TERM">مدت معین</option>
-                <option value="PERMANENT">دائم</option>
-                <option value="PROBATION">آزمایشی</option>
-                <option value="CONTRACTOR">پیمانکاری</option>
+                {activeContractTypes.map((ct) => (
+                  <option key={ct.code} value={ct.code}>
+                    {ct.label}
+                  </option>
+                ))}
               </select>
             </Field>
             {!isEdit && (
@@ -1670,6 +1859,9 @@ export function EmployeeDialog({
               <Field label="نام کاربری" required>
                 <Input
                   id="account-username"
+                  autoComplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   value={newAccount.username}
                   onChange={(e) => {
                     setNewAccount((p) => ({ ...p, username: e.target.value }));
@@ -1685,6 +1877,9 @@ export function EmployeeDialog({
                   <Input
                     id="account-password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
                     value={newAccount.password}
                     onChange={(e) => {
                       setNewAccount((p) => ({ ...p, password: e.target.value }));

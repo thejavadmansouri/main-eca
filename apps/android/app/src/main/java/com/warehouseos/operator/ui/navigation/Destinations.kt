@@ -54,9 +54,42 @@ object Routes {
     // انبار رول روکش / ممبران وکیوم، نقشه چیدمان روی عرض رول و کسر متراژ مصرف.
     const val VENEER_STATION = "veneer_station"
 
-    // پیش‌فاکتور سفید — برگه‌ی قیمتِ متنی که کارگر/فروشنده از گوشی می‌سازد و
-    // قیمت‌گذاری‌اش با مدیر است. به شیفت گره نمی‌خورد.
-    const val BLANK_QUOTE = "blank_quote"
+    // امور پرسنلی — درخواست مرخصی و مشاهده کاردکس مانده مرخصی.
+    const val LEAVE_REQUESTS = "leave_requests"
+
+    // امور پرسنلی — درخواست مساعده حقوق و پیگیری وضعیت پرداخت.
+    const val ADVANCE_REQUESTS = "advance_requests"
+
+    // مرکز کنترل یکپارچه مدیریت — رسیدگی به ارجاعات کیفی قطعات، مرخصی‌ها و مساعده‌ها.
+    const val CONTROL_CENTER = "control_center"
+
+    // پیام‌رسان سازمانی (فاز ۳)، مرکز اعلان‌ها و کارتابل اداری/دبیرخانه (فاز ۵)
+    const val CHAT_LIST = "chat_list"
+    const val CHAT_THREAD = "chat_thread"
+    const val NOTIFICATIONS = "notifications"
+    const val OFFICE_KARTABL = "office_kartabl"
+    const val ARG_CHAT_KIND = "kind"
+    const val ARG_CHAT_TARGET = "target"
+    const val ARG_CHAT_TITLE = "title"
+    const val ARG_CHAT_MESSAGE_ID = "messageId"
+    const val CHAT_THREAD_ROUTE =
+        "$CHAT_THREAD/{$ARG_CHAT_KIND}/{$ARG_CHAT_TARGET}?$ARG_CHAT_TITLE={$ARG_CHAT_TITLE}&$ARG_CHAT_MESSAGE_ID={$ARG_CHAT_MESSAGE_ID}"
+
+    fun chatChannel(
+        channelId: String,
+        title: String = channelId,
+        highlightMessageId: String? = null,
+    ): String = "$CHAT_THREAD/channel/${Uri.encode(channelId)}" +
+        "?$ARG_CHAT_TITLE=${Uri.encode(title)}" +
+        "&$ARG_CHAT_MESSAGE_ID=${Uri.encode(highlightMessageId.orEmpty())}"
+
+    fun chatDirect(
+        userId: String,
+        title: String = "گفتگوی مستقیم",
+        highlightMessageId: String? = null,
+    ): String = "$CHAT_THREAD/direct/${Uri.encode(userId)}" +
+        "?$ARG_CHAT_TITLE=${Uri.encode(title)}" +
+        "&$ARG_CHAT_MESSAGE_ID=${Uri.encode(highlightMessageId.orEmpty())}"
 
     // انتقال بین قفسه — جابه‌جایی موجودی با اسکن مبدأ و مقصد.
     const val TRANSFER = "transfer"

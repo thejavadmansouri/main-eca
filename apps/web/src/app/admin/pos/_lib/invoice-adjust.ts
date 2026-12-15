@@ -15,7 +15,7 @@
  *
  * اختلافِ نهایی = ارزشِ افزوده‌ها + اثرِ تغییرات − ارزشِ مرجوعی؛ همه Int و ریال.
  */
-import type { AdjustableInvoice } from "@/lib/types";
+import type { AdjustableInvoice, Invoice } from "@/lib/types";
 
 import type { PosLine } from "../_components/line-items";
 import { NO_DISCOUNT } from "./discount";
@@ -54,7 +54,37 @@ export function invoiceToAdjustLines(data: AdjustableInvoice): PosLine[] {
   }));
 }
 
-export function adjustingStateOf(data: AdjustableInvoice): Adjusting {
+export function effectiveLineTotal(
+  unitPrice: number,
+  lineDiscount: number,
+  sold: number,
+  invoiceSubtotal: number,
+  invoiceDiscount: number,
+): number {
+  const lineNet = unitPrice * sold - lineDiscount;
+  if (invoiceSubtotal <= 0 || invoiceDiscount <= 0) return lineNet;
+  const share = Math.round((invoiceDiscount * lineNet) / invoiceSubtotal);
+  return lineNet - share;
+}
+
+function lineRefundAmount(
+  spec: Adjusting["originals"][string] & { effectiveTotal?: number },
+  qty: number,
+): number {
+  if (qty <= 0) return 0;
+  if (typeof spec.effectiveTotal === "number" && spec.sold > 0) {
+    return Math.round((spec.effectiveTotal * qty) / spec.sold);
+  }
+  return qty * spec.effectiveUnitPrice;
+}
+
+export function adjustingStateOf(
+  data: AdjustableInvoice,
+  invoice?: Invoice | null,
+): Adjusting {
+  const invoiceLinesById = new Map(
+    (invoice?.lines ?? []).map((il) => [il.id, il]),
+  );
   return {
     type: "adjust",
     invoiceId: data.invoice.id,
@@ -64,19 +94,36 @@ export function adjustingStateOf(data: AdjustableInvoice): Adjusting {
     /** آنچه مشتری تاکنون بابت همین فاکتور پرداخت کرده — برای دیدنِ پرداختِ اضافه. */
     paidAmount: data.invoice.paidAmount,
     originals: Object.fromEntries(
-      data.lines.map((l) => [
-        l.saleLogId,
-        {
-          saleLogId: l.saleLogId,
-          sold: l.sold,
-          alreadyReturned: l.alreadyReturned,
-          outstanding: l.returnable,
-          oldUnitPrice: l.oldUnitPrice,
-          effectiveUnitPrice: l.effectiveUnitPrice,
-          returnable: l.returnable,
-          note: l.lineNote ?? "",
-        },
-      ]),
+      data.lines.map((l) => {
+        const invLine = invoiceLinesById.get(l.saleLogId);
+        const rawEff = (l as { effectiveTotal?: number }).effectiveTotal;
+        const computedEff =
+          typeof rawEff === "number"
+            ? rawEff
+            : invLine && invoice
+              ? effectiveLineTotal(
+                  invLine.unitPrice ?? 0,
+                  invLine.lineDiscount ?? 0,
+                  l.sold,
+                  invoice.subtotal,
+                  invoice.discount,
+                )
+              : undefined;
+        return [
+          l.saleLogId,
+          {
+            saleLogId: l.saleLogId,
+            sold: l.sold,
+            alreadyReturned: l.alreadyReturned,
+            outstanding: l.returnable,
+            oldUnitPrice: l.oldUnitPrice,
+            effectiveUnitPrice: l.effectiveUnitPrice,
+            ...(computedEff !== undefined ? { effectiveTotal: computedEff } : {}),
+            returnable: l.returnable,
+            note: l.lineNote ?? "",
+          },
+        ];
+      }),
     ),
     isOpenAccount: data.isOpenAccount,
     hasCustomer: !!data.invoice.customer,
@@ -142,7 +189,7 @@ export function adjustDraft(doc: Adjusting, lines: PosLine[]): AdjustDraft {
           quantity: qty,
           restock: line.restock !== false,
         });
-        refundAmount += qty * spec.effectiveUnitPrice;
+        refundAmount += lineRefundAmount(spec, qty);
         const remaining = spec.outstanding - qty;
         changes.push({
           saleLogId: spec.saleLogId,
@@ -157,7 +204,7 @@ export function adjustDraft(doc: Adjusting, lines: PosLine[]): AdjustDraft {
           quantity: qty,
           restock: line.restock !== false,
         });
-        refundAmount += qty * spec.effectiveUnitPrice;
+        refundAmount += lineRefundAmount(spec, qty);
       } else if (priceChanged) {
         changes.push({
           saleLogId: spec.saleLogId,

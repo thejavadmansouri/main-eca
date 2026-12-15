@@ -140,3 +140,103 @@ export interface PendingStockNotify {
   sku: string;
   waiting: number;
 }
+
+export type ShopContentKind = "ARTICLE" | "PAGE";
+export type ShopContentStatus = "DRAFT" | "PUBLISHED";
+
+export interface ShopContentAdminItem {
+  id: string;
+  kind: ShopContentKind;
+  slug: string;
+  title: string;
+  excerpt: string | null;
+  body: string;
+  coverImage: string | null;
+  status: ShopContentStatus;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShopContentListResponse {
+  items: ShopContentAdminItem[];
+  stats: {
+    total: number;
+    articlesCount: number;
+    pagesCount: number;
+    publishedCount: number;
+    draftCount: number;
+  };
+}
+
+export interface SaveShopContentDto {
+  kind?: ShopContentKind;
+  title: string;
+  slug?: string;
+  excerpt?: string;
+  body: string;
+  status?: ShopContentStatus;
+}
+
+export interface AdminShopSettings {
+  id: string;
+  onlineEnabled: boolean;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  cardNumber: string | null;
+  cardHolder: string | null;
+  footer: string | null;
+  shippingFee: number;
+  freeShipOver: number;
+  showUnpriced: boolean;
+  siteUnit: "RIAL" | "TOMAN";
+  storedUnit: "RIAL" | "TOMAN";
+}
+
+export interface SiteAdminCustomerItem {
+  id: string;
+  name: string;
+  phone: string;
+  createdAt: string;
+  orderCount: number;
+  totalSpent: number;
+}
+
+export interface SiteAdminProductItem {
+  id: string;
+  name: string;
+  sku: string | null;
+  unit: string;
+  showOnline?: boolean;
+  brand: string | null;
+  price: number | null;
+  stock: number;
+}
+
+export type CustomInquiryStatus = "NEW" | "QUOTED" | "IN_PRODUCTION" | "DONE";
+
+export interface CustomInquiryLineItem {
+  itemType: "MDF_CUT" | "MEMBRANE_DOOR" | "POLYURETHANE_DOOR" | "COUNTERTOP";
+  materialCode: string;
+  lengthMm: number;
+  widthMm: number;
+  quantity: number;
+  edgeBanding: "NONE" | "LENGTH_1" | "ALL_4_1MM" | "ALL_4_2MM";
+  grainDirection: boolean;
+}
+
+export interface StoredCustomInquiry {
+  trackingCode: string;
+  customerName: string;
+  customerPhone: string;
+  city: string | null;
+  note: string | null;
+  totalPieces: number;
+  totalAreaM2: number;
+  totalEdgeMeters: number;
+  estimatedSheets: number;
+  status: CustomInquiryStatus;
+  lines: CustomInquiryLineItem[];
+  createdAt: string;
+}

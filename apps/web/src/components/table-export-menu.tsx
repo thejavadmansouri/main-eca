@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
+import { sanitizeExportFilename } from "@/lib/document-export";
 
 export interface ColumnDefinition<T = any> {
   key: string;
@@ -85,11 +86,26 @@ export function TableExportMenu<T = any>({
     }
   };
 
+  const triggerWindowPrint = () => {
+    const prevTitle = document.title;
+    const cleanTitle = sanitizeExportFilename(filename || title);
+    if (cleanTitle) {
+      document.title = cleanTitle;
+    }
+    try {
+      window.print();
+    } finally {
+      window.setTimeout(() => {
+        document.title = prevTitle;
+      }, 300);
+    }
+  };
+
   const handlePrint = () => {
     if (onPrint) {
       onPrint();
     } else {
-      window.print();
+      triggerWindowPrint();
     }
   };
 
@@ -97,7 +113,7 @@ export function TableExportMenu<T = any>({
     if (onExportPdf) {
       onExportPdf();
     } else {
-      window.print();
+      triggerWindowPrint();
     }
   };
 

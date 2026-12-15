@@ -5,35 +5,40 @@ import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@/lib/auth-store";
 import {
+  getShopSettings,
   searchCustomersPaged,
   getTreasuryAccounts,
   getWarehouses,
+  getEmployees,
+  getUsers,
 } from "@/lib/api";
 import { OnboardingHeader } from "./_components/onboarding-header";
 import { SetupGuideCard } from "./_components/setup-guide-card";
+import { ShopSection } from "./_components/shop-section";
 import { CustomerSection } from "./_components/customer-section";
 import { AccountSection } from "./_components/account-section";
 import { WarehouseSection } from "./_components/warehouse-section";
+import { EmployeeSection } from "./_components/employee-section";
+import { WorkerSection } from "./_components/worker-section";
 import { OnboardingReadinessFooter } from "./_components/onboarding-readiness-footer";
 import type { OnboardingStepKey } from "./_lib/onboarding-types";
-import { AlertCircle, ShieldAlert } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export default function OnboardingPage() {
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
   const userRole = user?.role;
+  const isAdmin = userRole === "ADMIN";
   const isManager = userRole === "ADMIN" || userRole === "MANAGER";
 
-  // استیت‌های باز بودن فرم‌های درون صفحه
   const [isCustomerFormOpen, setIsCustomerFormOpen] = React.useState(false);
   const [isAccountFormOpen, setIsAccountFormOpen] = React.useState(false);
   const [isWarehouseFormOpen, setIsWarehouseFormOpen] = React.useState(false);
-  const [accountPrefillType, setAccountPrefillType] = React.useState<
-    "BANK" | "CASH_DESK" | "PETTY_CASH"
-  >("BANK");
+  const [isEmployeeFormOpen, setIsEmployeeFormOpen] = React.useState(false);
+  const [isWorkerFormOpen, setIsWorkerFormOpen] = React.useState(false);
+  const [accountPrefillType] = React.useState<"BANK" | "CASH_DESK" | "PETTY_CASH">("BANK");
 
-  // وضعیت پنهان کردن راهنمای وظایف
   const [isGuideDismissed, setIsGuideDismissed] = React.useState(false);
 
   React.useEffect(() => {
@@ -53,67 +58,86 @@ export default function OnboardingPage() {
     });
   };
 
-  // ۱. واکشی مشتریان کارگاه
+  const shopQ = useQuery({
+    queryKey: ["shop-settings"],
+    queryFn: getShopSettings,
+  });
+
   const customersQ = useQuery({
     queryKey: ["customers", "onboarding"],
     queryFn: () => searchCustomersPaged({ pageSize: 50 }),
   });
 
-  // ۲. واکشی حساب‌های خزانه‌داری
   const accountsQ = useQuery({
     queryKey: ["treasury-accounts"],
     queryFn: getTreasuryAccounts,
   });
 
-  // ۳. واکشی انبارهای کارگاه
   const warehousesQ = useQuery({
     queryKey: ["warehouses"],
     queryFn: getWarehouses,
   });
 
+  const employeesQ = useQuery({
+    queryKey: ["employees"],
+    queryFn: () => getEmployees(),
+  });
+
+  const usersQ = useQuery({
+    queryKey: ["users"],
+    queryFn: getUsers,
+    enabled: isAdmin,
+  });
+
   const customers = customersQ.data?.data ?? [];
   const accounts = accountsQ.data ?? [];
   const warehouses = warehousesQ.data ?? [];
+  const employees = employeesQ.data ?? [];
+  const users = usersQ.data ?? [];
 
-  // محاسبه آمادگی واقعی (فقط موارد فعال شمرده می‌شوند)
+  const hasShopName = !!shopQ.data?.name?.trim();
   const hasCustomers = customers.length > 0;
   const activeAccounts = accounts.filter((a) => a.isActive !== false);
   const hasAccounts = activeAccounts.length > 0;
   const activeWarehouses = warehouses.filter((w) => w.isActive !== false);
   const hasWarehouses = activeWarehouses.length > 0;
+  const hasEmployees = employees.length > 0;
+  const activeUsers = users.filter((u) => u.isActive !== false);
+  const hasWorkers = activeUsers.some((u) => u.role === "STAFF" || u.role === "SALES" || u.role === "MANAGER");
 
+  const totalStepsCount = isAdmin ? 6 : 5;
   const completedStepsCount =
-    (hasCustomers ? 1 : 0) + (hasAccounts ? 1 : 0) + (hasWarehouses ? 1 : 0);
-  const isAllReady = completedStepsCount === 3;
+    (hasShopName ? 1 : 0) +
+    (hasCustomers ? 1 : 0) +
+    (hasAccounts ? 1 : 0) +
+    (hasWarehouses ? 1 : 0) +
+    (hasEmployees ? 1 : 0) +
+    (isAdmin && hasWorkers ? 1 : 0);
+  const isAllReady = completedStepsCount === totalStepsCount;
 
-  // اسکرول نرم به بخش مربوطه و باز کردن فرم
   const handleNavigateToStep = (stepKey: OnboardingStepKey, autoOpen = true) => {
-    if (stepKey === "customers") {
-      if (autoOpen) setIsCustomerFormOpen(true);
-      const el = document.getElementById("onboarding-step-customers");
-      el?.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else if (stepKey === "accounts") {
-      if (autoOpen) setIsAccountFormOpen(true);
-      const el = document.getElementById("onboarding-step-accounts");
-      el?.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else if (stepKey === "warehouses") {
-      if (autoOpen) setIsWarehouseFormOpen(true);
-      const el = document.getElementById("onboarding-step-warehouses");
-      el?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    if (stepKey === "customers" && autoOpen) setIsCustomerFormOpen(true);
+    if (stepKey === "accounts" && autoOpen) setIsAccountFormOpen(true);
+    if (stepKey === "warehouses" && autoOpen) setIsWarehouseFormOpen(true);
+    if (stepKey === "employees" && autoOpen) setIsEmployeeFormOpen(true);
+    if (stepKey === "workers" && autoOpen) setIsWorkerFormOpen(true);
+    const el = document.getElementById(`onboarding-step-${stepKey}`);
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  // خروج به داشبورد معمول
   const handleDismissToDashboard = () => {
     router.push("/admin");
   };
 
-  // تعیین اقدام اصلی بر اساس وضعیت واقعی کارگاه
   let primaryActionLabel = "شروع اولین سفارش کارگاه";
   let primaryActionHref: string | undefined = "/admin/wood-industry?newOrder=1";
   let onPrimaryActionClick: (() => void) | undefined = undefined;
 
-  if (!hasCustomers) {
+  if (!hasShopName) {
+    primaryActionLabel = "تکمیل نام فروشگاه";
+    primaryActionHref = undefined;
+    onPrimaryActionClick = () => handleNavigateToStep("shop", true);
+  } else if (!hasCustomers) {
     primaryActionLabel = "ثبت اولین مشتری کارگاه";
     primaryActionHref = undefined;
     onPrimaryActionClick = () => handleNavigateToStep("customers", true);
@@ -125,9 +149,16 @@ export default function OnboardingPage() {
     primaryActionLabel = "تعریف اولین انبار کارگاه";
     primaryActionHref = undefined;
     onPrimaryActionClick = () => handleNavigateToStep("warehouses", true);
+  } else if (!hasEmployees) {
+    primaryActionLabel = "ثبت اولین پرسنل";
+    primaryActionHref = undefined;
+    onPrimaryActionClick = () => handleNavigateToStep("employees", true);
+  } else if (isAdmin && !hasWorkers) {
+    primaryActionLabel = "تعریف کاربر / کارگر";
+    primaryActionHref = undefined;
+    onPrimaryActionClick = () => handleNavigateToStep("workers", true);
   }
 
-  // بررسی دسترسی
   if (!isManager && userRole) {
     return (
       <div className="p-6 max-w-4xl mx-auto" dir="rtl">
@@ -151,10 +182,9 @@ export default function OnboardingPage() {
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-6" dir="rtl">
-      {/* ۱. هدر اصلی صفحه و نوار پیشرفت */}
       <OnboardingHeader
         completedStepsCount={completedStepsCount}
-        totalStepsCount={3}
+        totalStepsCount={totalStepsCount}
         primaryActionLabel={primaryActionLabel}
         primaryActionHref={primaryActionHref}
         onPrimaryActionClick={onPrimaryActionClick}
@@ -162,20 +192,32 @@ export default function OnboardingPage() {
         onDismiss={handleDismissToDashboard}
       />
 
-      {/* ۲. راهنمای تعاملی ۳ گانه (Shopify / GOV.UK style) */}
       <SetupGuideCard
+        hasShopName={hasShopName}
+        shopName={shopQ.data?.name}
         hasCustomers={hasCustomers}
         hasAccounts={hasAccounts}
         hasWarehouses={hasWarehouses}
+        hasEmployees={hasEmployees}
+        hasWorkers={isAdmin ? hasWorkers : true}
         customersCount={customers.length}
         accountsCount={activeAccounts.length}
         warehousesCount={activeWarehouses.length}
+        employeesCount={employees.length}
+        workersCount={activeUsers.length}
         onNavigateToStep={handleNavigateToStep}
         isDismissed={isGuideDismissed}
         onToggleDismiss={handleToggleDismissGuide}
       />
 
-      {/* ۳. بخش اول: مشتریان */}
+      <ShopSection
+        shopSettings={shopQ.data}
+        isLoading={shopQ.isLoading}
+        isError={shopQ.isError}
+        onRetry={() => shopQ.refetch()}
+        onContinueSetup={() => handleNavigateToStep("customers", true)}
+      />
+
       <CustomerSection
         customers={customers}
         isLoading={customersQ.isLoading}
@@ -186,7 +228,6 @@ export default function OnboardingPage() {
         setIsFormOpen={setIsCustomerFormOpen}
       />
 
-      {/* ۴. بخش دوم: حساب‌های دریافت و روش‌های پرداخت */}
       <AccountSection
         accounts={accounts}
         isLoading={accountsQ.isLoading}
@@ -198,29 +239,51 @@ export default function OnboardingPage() {
         prefillType={accountPrefillType}
       />
 
-      {/* ۵. بخش سوم: انبارها */}
       <WarehouseSection
         warehouses={warehouses}
         isLoading={warehousesQ.isLoading}
         isError={warehousesQ.isError}
         onRetry={() => warehousesQ.refetch()}
-        onFinishOnboarding={() => {
-          const el = document.getElementById("onboarding-readiness-footer");
-          el?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }}
+        onFinishOnboarding={() => handleNavigateToStep("employees", true)}
         isFormOpen={isWarehouseFormOpen}
         setIsFormOpen={setIsWarehouseFormOpen}
       />
 
-      {/* ۶. ارزیابی جامع آمادگی کارگاه و اقدام به اولین سفارش */}
+      <EmployeeSection
+        employees={employees}
+        isLoading={employeesQ.isLoading}
+        isError={employeesQ.isError}
+        onRetry={() => employeesQ.refetch()}
+        onContinueSetup={() => handleNavigateToStep("workers", true)}
+        isFormOpen={isEmployeeFormOpen}
+        setIsFormOpen={setIsEmployeeFormOpen}
+      />
+
+      <WorkerSection
+        users={users}
+        employees={employees}
+        isAdmin={isAdmin}
+        isLoading={usersQ.isLoading}
+        isError={usersQ.isError}
+        onRetry={() => usersQ.refetch()}
+        isFormOpen={isWorkerFormOpen}
+        setIsFormOpen={setIsWorkerFormOpen}
+      />
+
       <div id="onboarding-readiness-footer">
         <OnboardingReadinessFooter
+          hasShopName={hasShopName}
+          shopName={shopQ.data?.name}
           hasCustomers={hasCustomers}
           hasAccounts={hasAccounts}
           hasWarehouses={hasWarehouses}
+          hasEmployees={hasEmployees}
+          hasWorkers={isAdmin ? hasWorkers : true}
           customersCount={customers.length}
           accountsCount={activeAccounts.length}
           warehousesCount={activeWarehouses.length}
+          employeesCount={employees.length}
+          workersCount={activeUsers.length}
           onOpenStepForm={(key) => handleNavigateToStep(key, true)}
           onDismiss={handleDismissToDashboard}
         />

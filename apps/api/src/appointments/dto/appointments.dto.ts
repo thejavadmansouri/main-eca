@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayUnique,
   IsArray,
@@ -11,17 +11,20 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
 export class CreateAppointmentTypeDto {
+  @IsOptional()
   @IsString()
   @MinLength(2)
-  @MaxLength(40)
-  code: string;
+  @MaxLength(120)
+  code?: string;
 
   @IsString()
   @MinLength(2)
@@ -47,9 +50,19 @@ export class CreateAppointmentTypeDto {
   @IsString()
   @MaxLength(20)
   color?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }
 
 export class UpdateAppointmentTypeDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  code?: string;
+
   @IsOptional()
   @IsString()
   @MinLength(2)
@@ -228,6 +241,37 @@ export class CreateAppointmentDto {
   @IsOptional()
   @IsBoolean()
   sendConfirmation?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  syncCrmFollowUp?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  createCrmLead?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  @MaxLength(4000)
+  sourceTranscript?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsString()
+  @MaxLength(300)
+  voiceAudioPath?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsString()
+  @MaxLength(100)
+  voiceAudioMime?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsISO8601()
+  voiceAudioExpiresAt?: string | null;
 }
 
 export class ParticipantInput {
@@ -252,18 +296,105 @@ export class UpdateAppointmentDto {
   title?: string;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsUUID()
+  customerId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsUUID()
+  crmLeadId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsUUID()
+  productionOrderId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsUUID()
+  responsibleUserId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
   @IsString()
   @MaxLength(500)
-  address?: string;
+  address?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  @MaxLength(2000)
+  privateNote?: string | null;
+
+  @IsOptional()
+  @IsIn([
+    'SCHEDULED',
+    'CONFIRMED',
+    'IN_PROGRESS',
+    'COMPLETED',
+    'CANCELLED',
+    'NO_SHOW',
+    'NEEDS_ATTENTION',
+  ])
+  status?: string;
+
+  @IsOptional()
+  @IsISO8601()
+  startTime?: string;
+
+  @IsOptional()
+  @IsISO8601()
+  endTime?: string;
 
   @IsOptional()
   @IsString()
-  @MaxLength(2000)
-  privateNote?: string;
+  timezone?: string;
 
   @IsOptional()
-  @IsUUID()
-  responsibleUserId?: string;
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  resourceIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ParticipantInput)
+  participants?: ParticipantInput[];
+
+  @IsOptional()
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  participantUserIds?: string[];
+
+  @IsOptional()
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  participantEmployeeIds?: string[];
+
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => AppointmentGuestInput)
+  guests?: AppointmentGuestInput[];
+
+  @IsOptional()
+  @IsArray()
+  @IsEnum(['SMS', 'EMAIL'], { each: true })
+  inviteChannels?: string[];
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsInt()
+  @Min(0)
+  reminderHoursBefore?: number | null;
+
+  @IsOptional()
+  @IsBoolean()
+  sendConfirmation?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  syncCrmFollowUp?: boolean;
 
   /** نسخه‌ی خوش‌بینانه — بدون آن به‌روزرسانی رد می‌شود تا بازنویسی خاموش نشود. */
   @IsInt()
@@ -284,6 +415,10 @@ export class RescheduleAppointmentDto {
   @IsArray()
   @IsEnum(['SMS', 'EMAIL'], { each: true })
   notifyChannels?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  syncCrmFollowUp?: boolean;
 }
 
 export class CancelAppointmentDto {
@@ -307,12 +442,18 @@ export class OutcomeAppointmentDto {
   noShow?: boolean;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
   @IsISO8601()
-  nextFollowUpAt?: string;
+  nextFollowUpAt?: string | null;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
   @IsUUID()
-  nextFollowUpOwnerId?: string;
+  nextFollowUpOwnerId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  syncCrmFollowUp?: boolean;
 
   @IsInt()
   version: number;
@@ -396,6 +537,28 @@ export class UpdateAppointmentSettingsDto {
   @IsInt()
   @Min(0)
   bookingLeadMinutes?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  voiceAudioStorageEnabled?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  voiceAudioRetentionDays?: number;
+}
+
+export class VoiceAppointmentIntakeDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  transcript?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  @IsBoolean()
+  saveAudio?: boolean;
 }
 
 export class CreateBookingLinkDto {

@@ -13,6 +13,7 @@ import {
 } from '../common/ticket-number';
 import { notifyTicketAssignee } from '../common/ticket-notifications';
 import {
+  CRM_STAGES,
   CreateCrmLeadDto,
   UpdateCrmLeadDto,
   UpdateLeadStageDto,
@@ -112,6 +113,18 @@ export class CrmService {
           orderBy: { createdAt: 'desc' },
           take: 5,
         },
+        appointments: {
+          orderBy: { startTime: 'asc' },
+          take: 5,
+          select: {
+            id: true,
+            title: true,
+            startTime: true,
+            endTime: true,
+            status: true,
+            type: { select: { title: true, color: true } },
+          },
+        },
       },
     });
   }
@@ -123,6 +136,20 @@ export class CrmService {
         customer: true,
         assignedUser: { select: { id: true, fullName: true, username: true } },
         activities: { orderBy: { createdAt: 'desc' } },
+        appointments: {
+          orderBy: { startTime: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            title: true,
+            startTime: true,
+            endTime: true,
+            status: true,
+            outcome: true,
+            type: { select: { title: true, color: true } },
+            responsibleUser: { select: { id: true, fullName: true } },
+          },
+        },
       },
     });
     if (!lead) throw new NotFoundException('سرنخ یا معامله یافت نشد.');
@@ -132,6 +159,7 @@ export class CrmService {
   async createLead(dto: CreateCrmLeadDto, operatorName?: string) {
     const customerId = await this.resolveCustomerId(dto.customerId);
     const assignedUserId = await this.resolveAssignableUser(dto.assignedUserId);
+    const sourceTranscript = dto.sourceTranscript?.trim() || null;
 
     return this.prisma.crmLead.create({
       data: {
@@ -146,7 +174,8 @@ export class CrmService {
         expectedCloseDate: this.parseDate(dto.expectedCloseDate) ?? null,
         assignedUserId,
         notes: dto.notes?.trim() || null,
-        source: dto.source || null,
+        source: dto.source || (sourceTranscript ? 'VOICE' : null),
+        sourceTranscript,
         priority: dto.priority || 'NORMAL',
         activities: {
           create: {
@@ -188,6 +217,8 @@ export class CrmService {
     if (dto.probability !== undefined) data.probability = dto.probability;
     if (dto.priority !== undefined) data.priority = dto.priority;
     if (dto.source !== undefined) data.source = dto.source || null;
+    if (dto.sourceTranscript !== undefined)
+      data.sourceTranscript = dto.sourceTranscript?.trim() || null;
 
     if (dto.customerId !== undefined) {
       data.customerId = await this.resolveCustomerId(dto.customerId);
@@ -379,6 +410,136 @@ export class CrmService {
     });
   }
 
+  /** آمار قیف فروش، پیش‌بینی نقدینگی وزنی و پیگیری‌های سررسیدشده. */
+  async getAnalytics(now = new Date()) {
+    const leads = await this.prisma.crmLead.findMany({
+      where: { archivedAt: null },
+      select: {
+        id: true,
+        stage: true,
+        estimatedValue: true,
+        probability: true,
+        nextFollowUp: true,
+      },
+    });
+
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+    const endOfToday = new Date(now);
+    endOfToday.setHours(23, 59, 59, 999);
+
+    const totalLeads = leads.length;
+    const wonLeads = leads.filter((l) => l.stage === 'WON').length;
+    const lostLeads = leads.filter((l) => l.stage === 'LOST').length;
+    const activeLeads = leads.filter(
+      (l) => l.stage !== 'WON' && l.stage !== 'LOST',
+    ).length;
+    const closedCount = wonLeads + lostLeads;
+    const winRatePercent =
+      closedCount > 0 ? Math.round((wonLeads / closedCount) * 100) : 0;
+
+    let totalPipelineValue = 0;
+    let weightedForecastValue = 0;
+    let followUpsDueToday = 0;
+    let followUpsOverdue = 0;
+
+    const stageMap = new Map<
+      string,
+      { count: number; totalValue: number; weightedValue: number }
+    >();
+    for (const s of CRM_STAGES) {
+      stageMap.set(s, { count: 0, totalValue: 0, weightedValue: 0 });
+    }
+
+    for (const lead of leads) {
+      const value = Number(lead.estimatedValue || 0);
+      const prob = lead.probability ?? 50;
+      const weighted = (value * prob) / 100;
+
+      if (lead.stage !== 'LOST') {
+        totalPipelineValue += value;
+        weightedForecastValue += weighted;
+      }
+
+      if (
+        lead.stage !== 'WON' &&
+        lead.stage !== 'LOST' &&
+        lead.nextFollowUp
+      ) {
+        const dueAt = new Date(lead.nextFollowUp).getTime();
+        if (dueAt < startOfToday.getTime()) {
+          followUpsOverdue += 1;
+        } else if (dueAt <= endOfToday.getTime()) {
+          followUpsDueToday += 1;
+        }
+      }
+
+      const bucket = stageMap.get(lead.stage) ?? {
+        count: 0,
+        totalValue: 0,
+        weightedValue: 0,
+      };
+      bucket.count += 1;
+      bucket.totalValue += value;
+      bucket.weightedValue += lead.stage === 'LOST' ? 0 : weighted;
+      stageMap.set(lead.stage, bucket);
+    }
+
+    const nonLostTotal = Math.max(1, totalLeads - lostLeads);
+    const pipelineOrder: string[] = [
+      'LEAD',
+      'MEASUREMENT',
+      'DESIGN_3D',
+      'QUOTATION',
+      'NEGOTIATION',
+      'WON',
+    ];
+
+    const byStage = CRM_STAGES.map((stage) => {
+      const stats = stageMap.get(stage) ?? {
+        count: 0,
+        totalValue: 0,
+        weightedValue: 0,
+      };
+      const idx = pipelineOrder.indexOf(stage);
+      let conversionRatePercent = 0;
+      if (totalLeads > 0) {
+        if (stage === 'LOST') {
+          conversionRatePercent = Math.round((stats.count / totalLeads) * 100);
+        } else if (idx >= 0) {
+          const reachedCount = pipelineOrder
+            .slice(idx)
+            .reduce(
+              (sum, st) => sum + (stageMap.get(st)?.count ?? 0),
+              0,
+            );
+          conversionRatePercent = Math.round((reachedCount / nonLostTotal) * 100);
+        }
+      }
+      return {
+        stage,
+        count: stats.count,
+        totalValue: Math.round(stats.totalValue),
+        weightedValue: Math.round(stats.weightedValue),
+        conversionRatePercent,
+      };
+    });
+
+    return {
+      totalLeads,
+      activeLeads,
+      wonLeads,
+      lostLeads,
+      winRatePercent,
+      totalPipelineValue: Math.round(totalPipelineValue),
+      weightedForecastValue: Math.round(weightedForecastValue),
+      followUpsDueToday,
+      followUpsOverdue,
+      followUpsDueCount: followUpsDueToday + followUpsOverdue,
+      byStage,
+    };
+  }
+
   // ───────────────────────── تیکت‌های پشتیبانی و گارانتی دیجیتال (Tickets) ─────────────────────────
 
   async getTickets(filters: TicketFilters = {}) {
@@ -471,17 +632,23 @@ export class CrmService {
     if (!ticket) throw new NotFoundException('تیکت پشتیبانی یافت نشد.');
 
     const isInternal = dto.isInternal === true;
+    if (!isInternal && ticket.status === 'CLOSED') {
+      throw new BadRequestException(
+        'این تیکت بسته شده است؛ برای ارسال پاسخ ابتدا آن را بازگشایی کنید یا تیکت جدید ثبت نمایید.',
+      );
+    }
+
     const data: Prisma.CustomerTicketUpdateInput = {};
 
-    // یادداشت داخلی هیچ اثری روی وضعیت و SLA ندارد.
+    // یادداشت داخلی هیچ اثری روی وضعیت و SLA ندارد؛ پاسخ علنی مهر حل/بسته‌شدن قبلی را پاک می‌کند.
     if (!isInternal) {
+      data.resolvedAt = null;
+      data.closedAt = null;
       if (dto.senderType === 'STAFF') {
         data.status = 'WAITING_CUSTOMER';
         if (!ticket.firstResponseAt) data.firstResponseAt = new Date();
       } else if (dto.senderType === 'CLIENT') {
         data.status = 'IN_PROGRESS';
-        data.resolvedAt = null;
-        data.closedAt = null;
       }
     }
 

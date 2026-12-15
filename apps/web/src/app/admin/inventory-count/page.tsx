@@ -10,6 +10,8 @@ import {
   Mic,
   Sparkles,
   ArrowLeft,
+  Warehouse,
+  PackagePlus,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -17,8 +19,11 @@ import {
   createInventoryCount,
   getInventoryCount,
   getLocations,
+  getWarehouses,
   startVoiceSession,
 } from "@/lib/api";
+import { toFa } from "@/lib/format";
+import { Badge } from "@/components/ui/badge";
 import type { CreateInventoryCountDto } from "@/lib/types";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
@@ -59,16 +64,29 @@ export default function InventoryCountListPage() {
   const canCreate = hasRole(...ALLOWED);
   const { toast } = useToast();
 
+  const [selectedWarehouseId, setSelectedWarehouseId] = React.useState<string>("");
   const [sessionId, setSessionId] = React.useState<string>("");
   const [locationId, setLocationId] = React.useState<string>("");
   const [formError, setFormError] = React.useState<string | null>(null);
   const [manualId, setManualId] = React.useState<string>("");
+
+  const warehousesQ = useQuery({
+    queryKey: ["warehouses"],
+    queryFn: () => getWarehouses(),
+  });
 
   // بارگذاری موقعیت‌ها — طبق بخش ۶.۶ — GET /locations
   const locationsQ = useQuery({
     queryKey: ["locations", "all"],
     queryFn: () => getLocations(),
   });
+
+  const warehouses = warehousesQ.data ?? [];
+  const filteredLocations = React.useMemo(() => {
+    const all = locationsQ.data ?? [];
+    if (!selectedWarehouseId) return all;
+    return all.filter((l) => l.warehouseId === selectedWarehouseId);
+  }, [locationsQ.data, selectedWarehouseId]);
 
   // ساخت سشن صوتی — طبق بخش ۶.۸ — POST /inventory-session/start
   const startSessionMut = useMutation({
@@ -165,11 +183,92 @@ export default function InventoryCountListPage() {
         <Sparkles className="h-4 w-4" />
         <AlertTitle>راهنما</AlertTitle>
         <AlertDescription>
-          برای شروع انبارگردانی ابتدا یک «سشن صوتی» بسازید (یا شناسه‌ی سشن
-          موجود را دستی وارد کنید)، سپس موقعیت انبار را انتخاب کرده و دکمه‌ی
-          «شروع» را بزنید. پس از ایجاد، به صفحه‌ی جزئیات منتقل می‌شوید.
+          برای شروع انبارگردانی یک انبار را انتخاب کرده، سشن شمارش بسازید و موقعیت مورد نظر را ثبت کنید. برای ثبت مستقیم موجودی بدون جلسه شمارش، از بخش «ورودی انبار / ثبت موجودی انبار» استفاده کنید.
         </AlertDescription>
       </Alert>
+
+      {/* انتخاب خطی انبارها + میانبر ورودی انبار / ثبت موجودی انبار */}
+      <Card className="shadow-sm">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Warehouse className="h-4 w-4 text-primary" />
+                انبارهای فعال (انتخاب انبار برای شمارش یا ثبت موجودی)
+              </CardTitle>
+              <CardDescription>
+                با کلیک روی هر انبار، موقعیت‌های همان انبار فیلتر می‌شوند یا می‌توانید مستقیم به «ورودی انبار / ثبت موجودی انبار» بروید.
+              </CardDescription>
+            </div>
+            <Link
+              href={`/admin/inventory?tab=operations${selectedWarehouseId ? `&warehouseId=${encodeURIComponent(selectedWarehouseId)}` : ""}`}
+            >
+              <Button variant="outline" size="sm" className="gap-1.5 text-xs">
+                <PackagePlus className="h-3.5 w-3.5 text-emerald-600" />
+                ورودی انبار / ثبت موجودی انبار
+              </Button>
+            </Link>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-stretch gap-3 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setSelectedWarehouseId("")}
+              className={`min-w-[140px] shrink-0 rounded-xl border p-3 text-start text-xs transition-all cursor-pointer ${
+                selectedWarehouseId === ""
+                  ? "border-primary bg-primary/10 font-bold text-primary"
+                  : "border-border bg-card text-muted-foreground hover:border-primary/40"
+              }`}
+            >
+              <div>همه انبارها</div>
+              <div className="mt-1 text-[11px] font-normal">
+                {toFa((locationsQ.data ?? []).length)} موقعیت
+              </div>
+            </button>
+            {warehouses.map((wh) => {
+              const isSelected = selectedWarehouseId === wh.id;
+              const locCount = (locationsQ.data ?? []).filter((l) => l.warehouseId === wh.id).length;
+              return (
+                <div
+                  key={wh.id}
+                  className={`flex min-w-[200px] shrink-0 flex-col justify-between rounded-xl border p-3 transition-all ${
+                    isSelected
+                      ? "border-primary bg-primary/10 ring-1 ring-primary/30"
+                      : "border-border bg-card hover:border-primary/40"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedWarehouseId(wh.id);
+                      setLocationId("");
+                    }}
+                    className="text-start cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-foreground">{wh.name}</span>
+                      <Badge variant={isSelected ? "default" : "outline"} className="font-mono text-[10px]">
+                        {wh.code}
+                      </Badge>
+                    </div>
+                    <div className="mt-1 text-[11px] text-muted-foreground">
+                      {toFa(locCount || wh.locationCount || 0)} موقعیت
+                    </div>
+                  </button>
+                  <Link
+                    href={`/admin/inventory?tab=operations&warehouseId=${encodeURIComponent(wh.id)}`}
+                    className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    <PackagePlus className="h-3 w-3" />
+                    ثبت موجودی انبار
+                  </Link>
+                </div>
+              );
+            })}
+          </div>
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         <Card className="shadow-sm lg:col-span-3">
@@ -236,12 +335,12 @@ export default function InventoryCountListPage() {
                     <SelectItem value="__error" disabled>
                       خطا در بارگذاری موقعیت‌ها
                     </SelectItem>
-                  ) : (locationsQ.data ?? []).length === 0 ? (
+                  ) : filteredLocations.length === 0 ? (
                     <SelectItem value="__empty" disabled>
                       موقعیتی ثبت نشده
                     </SelectItem>
                   ) : (
-                    (locationsQ.data ?? []).map((l) => (
+                    filteredLocations.map((l) => (
                       <SelectItem key={l.id} value={l.id}>
                         {l.name}
                         {l.code ? ` — ${l.code}` : ""}
@@ -322,39 +421,61 @@ export default function InventoryCountListPage() {
 // دکمه‌ی بررسی وجود یک شمارش (GET /inventory-count/:id) — طبق بخش ۶.۹
 function QuickVerifyButton({ id }: { id: string }) {
   const { toast } = useToast();
+  const [verifyError, setVerifyError] = React.useState<string | null>(null);
   const q = useQuery({
     queryKey: ["inventory-count", "verify", id],
     queryFn: () => getInventoryCount(id),
     enabled: false,
+    retry: false,
   });
 
-  const handleVerify = () => {
+  React.useEffect(() => {
+    setVerifyError(null);
+  }, [id]);
+
+  const handleVerify = async () => {
     if (!id) return;
-    q.refetch().then((res) => {
-      const data = res.data;
-      if (data) {
-        toast({
-          title: "انبارگردانی پیدا شد",
-          description: `موقعیت: ${data.location?.name ?? data.locationId ?? "—"}${
-            data.status ? ` — وضعیت: ${data.status}` : ""
-          }`,
-        });
-      }
+    setVerifyError(null);
+    const res = await q.refetch();
+    const data = res.data;
+    if (res.isError || !data) {
+      const msg =
+        res.error instanceof ApiException
+          ? res.error.message
+          : "انبارگردانی با این شناسه یافت نشد.";
+      setVerifyError(msg);
+      toast({
+        title: "انبارگردانی پیدا نشد",
+        description: msg,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({
+      title: "انبارگردانی پیدا شد",
+      description: `موقعیت: ${data.location?.name ?? data.locationId ?? "—"}${
+        data.status ? ` — وضعیت: ${data.status}` : ""
+      }`,
     });
   };
 
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      disabled={!id || q.isFetching}
-      onClick={handleVerify}
-    >
-      {q.isFetching ? (
-        <LoadingState className="py-0" label="" />
-      ) : (
-        "بررسی وجود"
-      )}
-    </Button>
+    <div className="flex flex-col gap-1">
+      <Button
+        type="button"
+        variant="ghost"
+        disabled={!id || q.isFetching}
+        onClick={handleVerify}
+      >
+        {q.isFetching ? (
+          <LoadingState className="py-0" label="" />
+        ) : (
+          "بررسی وجود"
+        )}
+      </Button>
+      {verifyError ? (
+        <p className="text-center text-xs text-destructive">{verifyError}</p>
+      ) : null}
+    </div>
   );
 }

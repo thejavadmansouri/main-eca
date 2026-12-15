@@ -1,5 +1,10 @@
 package com.warehouseos.operator.ui.screens.shifthome
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,24 +20,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.EventNote
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -48,10 +60,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,15 +75,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.warehouseos.operator.R
 import com.warehouseos.operator.data.local.OutboxEntity
 import com.warehouseos.operator.data.local.OutboxType
 import com.warehouseos.operator.ui.components.ActionCard
 import com.warehouseos.operator.ui.components.BannerType
 import com.warehouseos.operator.ui.components.BrandMark
 import com.warehouseos.operator.ui.components.Dimens
+import com.warehouseos.operator.ui.components.KioskOperatorSwitchBar
 import com.warehouseos.operator.ui.components.PrimaryButton
 import com.warehouseos.operator.ui.components.StatusBanner
+import com.warehouseos.operator.ui.components.faNum
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,7 +94,6 @@ fun ShiftHomeScreen(
     onLocate: () -> Unit,
     onLinkBarcode: () -> Unit,
     onTransfer: () -> Unit,
-    onBlankQuote: () -> Unit,
     onMyWork: () -> Unit,
     onWorkTasks: () -> Unit,
     onTools: () -> Unit,
@@ -87,6 +101,12 @@ fun ShiftHomeScreen(
     onWorkshopStation: () -> Unit = {},
     onPaintStation: () -> Unit = {},
     onVeneerStation: () -> Unit = {},
+    onLeaveRequests: () -> Unit = {},
+    onAdvanceRequests: () -> Unit = {},
+    onControlCenter: () -> Unit = {},
+    onChat: () -> Unit = {},
+    onNotifications: () -> Unit = {},
+    onOfficeKartabl: () -> Unit = {},
     onSettings: () -> Unit,
     onLogout: () -> Unit,
     viewModel: ShiftHomeViewModel = hiltViewModel(),
@@ -96,17 +116,27 @@ fun ShiftHomeScreen(
     val pendingCount by viewModel.pendingCount.collectAsState()
     val pendingPhotoCount by viewModel.pendingPhotoCount.collectAsState()
     val pendingWorkCount by viewModel.pendingWorkCount.collectAsState()
+    val chatPendingOutbox by viewModel.chatPendingOutboxCount.collectAsState()
+    val activeKioskOperator by viewModel.activeKioskOperator.collectAsState()
     val failedItems by viewModel.failedItems.collectAsState()
     var showLogoutConfirm by remember { mutableStateOf(false) }
+
+    // ابزارهای انبار به صورت پیش‌فرض بسته است و فقط وقتی رویش کلیک کنیم باز می‌شود.
+    var warehouseToolsExpanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshControlCenterCount()
+        viewModel.refreshCommunicationBadges()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Warehouse OS", fontWeight = FontWeight.Bold)
+                        Text("کاردو • Kardo", fontWeight = FontWeight.Bold)
                         Text(
-                            "خانه اپراتور",
+                            "خانه کارگاه و انبار",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -137,11 +167,32 @@ fun ShiftHomeScreen(
         ) {
             GreetingHeader(viewModel.fullName, viewModel.roleLabel)
 
+            // تعویض سریع اپراتور با PIN روی تبلت مشترک ایستگاه (DEC-02)
+            KioskOperatorSwitchBar(
+                activeOperator = activeKioskOperator,
+                operators = uiState.kioskOperators,
+                isLoadingOperators = uiState.isLoadingKioskOperators,
+                isVerifying = uiState.isVerifyingKioskPin,
+                error = uiState.kioskError,
+                onOpenSelector = viewModel::loadKioskOperators,
+                onVerifyPin = viewModel::verifyKioskPin,
+                onClearOperator = viewModel::clearKioskOperator,
+                onClearError = viewModel::clearKioskError,
+            )
+
             if (pendingCount > 0) {
                 StatusBanner(
                     text = "${faNum(pendingCount)} عملیات در انتظار ارسال",
                     type = BannerType.Warning,
                     icon = Icons.Filled.CloudUpload,
+                    onClick = viewModel::syncNow,
+                )
+            }
+            if (chatPendingOutbox > 0) {
+                StatusBanner(
+                    text = "${faNum(chatPendingOutbox)} پیام چت در صف ارسال آفلاین",
+                    type = BannerType.Warning,
+                    icon = Icons.AutoMirrored.Filled.Chat,
                     onClick = viewModel::syncNow,
                 )
             }
@@ -156,18 +207,67 @@ fun ShiftHomeScreen(
                 FailedSyncSection(failedItems, viewModel::retryFailed, viewModel::discardFailed)
             }
 
-            /*
-             * برگه‌ی قیمت — عمداً **بیرون** از شرط شیفت.
-             *
-             * سازنده‌اش می‌تواند کارگر باشد یا فروشنده، و نه مسیر ساختش از
-             * `InventorySession` استفاده می‌کند و نه فروشنده (SALES) اصلاً اجازه‌ی
-             * شروع شیفت دارد. پس گره زدن این کارت به شیفت یعنی قفل کردنِ یک
-             * قابلیتِ مستقل پشت چیزی که به آن نیازی ندارد.
-             */
-            SectionLabel("برگه‌ی قیمت و خط تولید کارگاه")
+            // ── ارتباطات، پیام‌رسان و مرکز اعلان‌ها (فاز ۳) ──
+            SectionLabel("ارتباطات و اعلان‌ها")
             ActionCard(
-                title = "ایستگاه تولید و مشارکت همکار",
-                subtitle = "سالن رنگ، روکش، مونتاژ • ثبت همکار کمکی، درصد سهم و تحویل قطعه",
+                title = "پیام‌رسان کاردو",
+                subtitle = if (uiState.chatUnreadCount > 0) {
+                    "${faNum(uiState.chatUnreadCount)} پیام خوانده‌نشده • ارسال عکس، ویس و پیگیری سفارش"
+                } else {
+                    "کانال‌ها، گروه‌های پروژه، گفتگوی مستقیم، عکس و ویس کارگاهی"
+                },
+                icon = Icons.AutoMirrored.Filled.Chat,
+                accent = AccentChat,
+                badge = uiState.chatUnreadCount.takeIf { it > 0 },
+                highlighted = uiState.chatUnreadCount > 0,
+                onClick = onChat,
+            )
+            ActionCard(
+                title = "مرکز اعلان‌ها",
+                subtitle = if (uiState.notificationsUnreadCount > 0) {
+                    "${faNum(uiState.notificationsUnreadCount)} اعلان خوانده‌نشده از مدیران و سیستم"
+                } else {
+                    "اطلاعیه‌ها، ابلاغ‌ها و پیام‌های مدیریتی"
+                },
+                icon = Icons.Filled.Notifications,
+                accent = AccentNotifications,
+                badge = uiState.notificationsUnreadCount.takeIf { it > 0 },
+                highlighted = uiState.notificationsUnreadCount > 0,
+                onClick = onNotifications,
+            )
+            ActionCard(
+                title = "کارتابل اداری و دبیرخانه",
+                subtitle = if (uiState.officeKartablCount > 0) {
+                    "${faNum(uiState.officeKartablCount)} درخواست یا ارجاع منتظر اقدام شما"
+                } else {
+                    "ثبت درخواست اداری، گردش تأیید و ارجاعات دبیرخانه"
+                },
+                icon = Icons.AutoMirrored.Filled.Assignment,
+                accent = AccentChat,
+                badge = uiState.officeKartablCount.takeIf { it > 0 },
+                highlighted = uiState.officeKartablCount > 0,
+                onClick = onOfficeKartabl,
+            )
+
+            // ── مرکز کنترل مدیریت (ویژه مدیر کل و مدیر کارگاه/انبار) ──
+            if (viewModel.isManager) {
+                SectionLabel("مدیریت و نظارت")
+                ActionCard(
+                    title = "مرکز کنترل کارگاه و پرسنل",
+                    subtitle = "تعیین تکلیف ارجاعات کنترل کیفی قطعات، تایید مرخصی‌ها و مساعده‌های پرسنل",
+                    icon = Icons.Filled.AdminPanelSettings,
+                    accent = AccentControlCenter,
+                    badge = uiState.controlCenterPendingCount.takeIf { it > 0 },
+                    highlighted = uiState.controlCenterPendingCount > 0,
+                    onClick = onControlCenter,
+                )
+            }
+
+            // ── ۱. خط تولید و ایستگاه‌های کارگاه ──
+            SectionLabel("۱. خط تولید و ایستگاه‌های کارگاه")
+            ActionCard(
+                title = "ایستگاه تولید، نقشه برش/CNC و کنترل کیفیت",
+                subtitle = "نقشه اسمارت‌کات برش و CNC، چاپ لیبل تکی/انتخابی/دسته‌ای، گیت تایید کیفی و مشارکت همکار",
                 icon = Icons.Filled.Group,
                 accent = AccentWorkshop,
                 onClick = onWorkshopStation,
@@ -186,31 +286,81 @@ fun ShiftHomeScreen(
                 accent = AccentVeneer,
                 onClick = onVeneerStation,
             )
+
+            // ── ۲. نگهداری ابزار و ماشین‌آلات ──
+            SectionLabel("۲. نگهداری ابزار و ماشین‌آلات")
             ActionCard(
-                title = "فاکتور سفید",
-                subtitle = "نام و تعداد را بگو؛ قیمت با مدیر",
-                icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                accent = AccentBlank,
-                onClick = onBlankQuote,
+                title = "ابزار کارگاه",
+                subtitle = "کنتور کارکرد، تیزکاری و اسکن برچسب ابزار",
+                icon = Icons.Filled.Build,
+                accent = AccentTools,
+                onClick = onTools,
+            )
+            ActionCard(
+                title = "سرویس دستگاه",
+                subtitle = "روغن‌کاری، چک‌لیست سرویس دوره‌ای و اسکن دستگاه",
+                icon = Icons.Filled.Settings,
+                accent = AccentMachines,
+                onClick = onMachines,
             )
 
+            // ── ۳. امور پرسنلی و منابع انسانی ──
+            SectionLabel("۳. امور پرسنلی و رفاهی")
+            ActionCard(
+                title = "درخواست مرخصی",
+                subtitle = "ثبت مرخصی روزانه، ساعتی، استعلاجی با عکس گواهی و مشاهده مانده مرخصی",
+                icon = Icons.Filled.EventNote,
+                accent = AccentLeave,
+                onClick = onLeaveRequests,
+            )
+            ActionCard(
+                title = "درخواست مساعده",
+                subtitle = "ثبت تقاضای مساعده حقوق، انتخاب ماه فیش و پیگیری وضعیت پرداخت",
+                icon = Icons.Filled.AccountBalanceWallet,
+                accent = AccentAdvance,
+                onClick = onAdvanceRequests,
+            )
+
+            // ── ۴. عملیات شیفت و انبارداری ──
+            SectionLabel("۴. عملیات شیفت و انبارداری")
             if (sessionId == null) {
                 NoSessionContent(uiState.isStarting, uiState.error, viewModel::startShift)
             } else {
-                ActiveSessionContent(
-                    isStarting = uiState.isStarting,
-                    onStockIn = onStockIn,
-                    onCount = onCount,
-                    onLocate = onLocate,
-                    onLinkBarcode = onLinkBarcode,
-                    onTransfer = onTransfer,
-                    onMyWork = onMyWork,
-                    onWorkTasks = onWorkTasks,
-                    onTools = onTools,
-                    onMachines = onMachines,
-                    pendingWorkCount = pendingWorkCount,
-                    onNewShift = viewModel::startShift,
+                PrimaryButton(
+                    text = "ثبت ورود کالا",
+                    onClick = onStockIn,
+                    icon = Icons.Filled.Add,
+                    height = Dimens.hugeActionHeight,
                 )
+            }
+
+            ActionCard(
+                title = "کارهای انبار",
+                subtitle = if (pendingWorkCount > 0) "${faNum(pendingWorkCount)} کار ارجاعی در جریان" else "برداشتن و چیدن کالاهای ارجاعی",
+                icon = Icons.AutoMirrored.Filled.Assignment,
+                badge = pendingWorkCount.takeIf { it > 0 },
+                accent = AccentWork,
+                highlighted = pendingWorkCount > 0,
+                onClick = onWorkTasks,
+            )
+
+            // بخش جمع‌شونده ابزارهای انبار — فقط با کلیک روی آن باز می‌شود.
+            CollapsibleWarehouseToolsCard(
+                expanded = warehouseToolsExpanded,
+                onToggle = { warehouseToolsExpanded = !warehouseToolsExpanded },
+                onCount = onCount,
+                onLocate = onLocate,
+                onLinkBarcode = onLinkBarcode,
+                onTransfer = onTransfer,
+                onMyWork = onMyWork,
+            )
+
+            if (sessionId != null) {
+                TextButton(
+                    onClick = viewModel::startShift,
+                    enabled = !uiState.isStarting,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("شروع شیفت جدید") }
             }
         }
     }
@@ -229,6 +379,101 @@ fun ShiftHomeScreen(
             },
             dismissButton = { TextButton(onClick = { showLogoutConfirm = false }) { Text("انصراف") } },
         )
+    }
+}
+
+@Composable
+private fun CollapsibleWarehouseToolsCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onCount: () -> Unit,
+    onLocate: () -> Unit,
+    onLinkBarcode: () -> Unit,
+    onTransfer: () -> Unit,
+    onMyWork: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Card(
+        onClick = onToggle,
+        shape = RoundedCornerShape(Dimens.corner),
+        colors = CardDefaults.cardColors(
+            containerColor = if (expanded) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surface,
+            contentColor = scheme.onSurface,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(Dimens.cardPadding),
+        ) {
+            Surface(
+                color = AccentWarehouseTools.copy(alpha = 0.16f),
+                contentColor = AccentWarehouseTools,
+                shape = CircleShape,
+            ) {
+                Box(
+                    modifier = Modifier.size(Dimens.iconHuge),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Inventory2,
+                        contentDescription = null,
+                        modifier = Modifier.size(Dimens.icon),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = Dimens.gap),
+            ) {
+                Text(
+                    text = "ابزارهای انبار",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = if (expanded) {
+                        "برای بستن ابزارهای انبار کلیک کنید"
+                    } else {
+                        "برای نمایش کلیک کنید • انبارگردانی، یافتن کالا، بارکد، انتقال قفسه"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurface.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (expanded) "بستن ابزارهای انبار" else "باز کردن ابزارهای انبار",
+                tint = AccentWarehouseTools,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = Dimens.gapSmall),
+            verticalArrangement = Arrangement.spacedBy(Dimens.gap),
+        ) {
+            ActionGrid(
+                listOf(
+                    HomeAction("انبارگردانی", "شمارش موجودی قفسه‌ها", Icons.Filled.Checklist, onCount, accent = AccentCount),
+                    HomeAction("یافتن کالا", "اسکن لیبل یا جستجو ← قفسه", Icons.Filled.Search, onLocate, accent = AccentFind),
+                    HomeAction("اتصال بارکد", "اتصال بارکد جعبه به کالا", Icons.Filled.QrCodeScanner, onLinkBarcode, accent = AccentBarcode),
+                    HomeAction("انتقال بین قفسه", "جابه‌جایی موجودی بین موقعیت‌ها", Icons.Filled.SwapHoriz, onTransfer, accent = AccentTransfer),
+                    HomeAction("کارهای من", "سابقه ثبت‌ها، چاپ و عکس‌ها", Icons.Filled.History, onMyWork, accent = AccentMine),
+                ),
+                highlightBadged = false,
+            )
+        }
     }
 }
 
@@ -281,19 +526,19 @@ private fun NoSessionContent(isStarting: Boolean, error: String?, onStartShift: 
         ) {
             BrandMark(size = Dimens.iconHuge)
             Text(
-                "شیفت کاری خود را آغاز کنید",
+                "شیفت ثبت ورود کالا",
                 style = MaterialTheme.typography.headlineSmall,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = Dimens.gap),
             )
             Text(
-                "برای شروع ثبت کالا، ابتدا یک شیفت جدید باز کنید",
+                "برای ثبت ورود کالا با بارکد و صدا، ابتدا شیفت انبار را باز کنید",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = Dimens.gapSmall, bottom = Dimens.gapLarge),
             )
-            PrimaryButton("شروع شیفت", onStartShift, loading = isStarting, icon = Icons.Filled.Add)
+            PrimaryButton("شروع شیفت انبار", onStartShift, loading = isStarting, icon = Icons.Filled.Add)
         }
     }
     if (error != null) StatusBanner(error, BannerType.Error)
@@ -308,29 +553,35 @@ private data class HomeAction(
     val accent: Color? = null,
 )
 
-/** iOS-like semantic accents — distinguishable at arm's length. */
-private val AccentPick = Color(0xFF007AFF)
+private val AccentControlCenter = Color(0xFFDC2626)
+private val AccentChat = Color(0xFF0284C7)
+private val AccentNotifications = Color(0xFFD97706)
 private val AccentWork = Color(0xFF5856D6)
+private val AccentWarehouseTools = Color(0xFF2563EB)
 private val AccentCount = Color(0xFFFF9500)
 private val AccentFind = Color(0xFF30B0C7)
 private val AccentBarcode = Color(0xFF34C759)
 private val AccentMine = Color(0xFF8E8E93)
 private val AccentTransfer = Color(0xFFFF2D55)
-private val AccentBlank = Color(0xFF64D2FF)
 private val AccentTools = Color(0xFFA2845E)
 private val AccentMachines = Color(0xFF5E6BA2)
 private val AccentWorkshop = Color(0xFF10B981)
 private val AccentPaint = Color(0xFFEC4899)
 private val AccentVeneer = Color(0xFF0EA5E9)
+private val AccentLeave = Color(0xFF7C3AED)
+private val AccentAdvance = Color(0xFF059669)
 
 @Composable
 private fun SectionLabel(text: String) {
+    Spacer(Modifier.height(2.dp))
     Text(
         text,
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(4.dp)),
     )
 }
 
@@ -347,84 +598,6 @@ private fun ActionGrid(actions: List<HomeAction>, highlightBadged: Boolean) {
             highlighted = highlightBadged && (action.badge ?: 0) > 0,
         )
     }
-}
-
-@Composable
-private fun ActiveSessionContent(
-    isStarting: Boolean,
-    onStockIn: () -> Unit,
-    onCount: () -> Unit,
-    onLocate: () -> Unit,
-    onLinkBarcode: () -> Unit,
-    onTransfer: () -> Unit,
-    onMyWork: () -> Unit,
-    onWorkTasks: () -> Unit,
-    onTools: () -> Unit,
-    onMachines: () -> Unit,
-    pendingWorkCount: Int,
-    onNewShift: () -> Unit,
-) {
-    PrimaryButton(
-        text = "ثبت ورود کالا",
-        onClick = onStockIn,
-        icon = Icons.Filled.Add,
-        height = Dimens.hugeActionHeight,
-    )
-
-    Spacer(Modifier.height(Dimens.gapSmall))
-    SectionLabel(if (pendingWorkCount > 0) "کارهای فوری" else "کارهای ارجاعی")
-    ActionGrid(
-        listOf(
-            HomeAction(
-                "کارهای انبار",
-                if (pendingWorkCount > 0) "${faNum(pendingWorkCount)} کار در جریان" else "برداشتن و چیدن کالا",
-                Icons.AutoMirrored.Filled.Assignment,
-                onWorkTasks,
-                pendingWorkCount,
-                AccentWork,
-            ),
-        ),
-        highlightBadged = true,
-    )
-
-    SectionLabel("ابزارهای انبار")
-    ActionGrid(
-        listOf(
-            HomeAction("انبارگردانی", "شمارش موجودی", Icons.Filled.Checklist, onCount, accent = AccentCount),
-            HomeAction("یافتن کالا", "اسکن لیبل یا جستجو → قفسه", Icons.Filled.Search, onLocate, accent = AccentFind),
-            HomeAction("اتصال بارکد", "اتصال بارکد جعبه به کالا", Icons.Filled.QrCodeScanner, onLinkBarcode, accent = AccentBarcode),
-            HomeAction("انتقال بین قفسه", "جابه‌جایی موجودی", Icons.Filled.SwapHoriz, onTransfer, accent = AccentTransfer),
-            HomeAction("کارهای من", "ثبت، چاپ، عکس", Icons.Filled.History, onMyWork, accent = AccentMine),
-        ),
-        highlightBadged = false,
-    )
-
-    SectionLabel("ابزارآلات و ماشین‌کاری")
-    ActionGrid(
-        listOf(
-            HomeAction(
-                "ابزار کارگاه",
-                "کنتور کارکرد، تیزکاری، اسکن برچسب ابزار",
-                Icons.Filled.Build,
-                onTools,
-                accent = AccentTools,
-            ),
-            HomeAction(
-                "سرویس دستگاه",
-                "روغن‌کاری، چک‌لیست سرویس دوره‌ای، اسکن دستگاه",
-                Icons.Filled.Settings,
-                onMachines,
-                accent = AccentMachines,
-            ),
-        ),
-        highlightBadged = false,
-    )
-
-    TextButton(
-        onClick = onNewShift,
-        enabled = !isStarting,
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("شروع شیفت جدید") }
 }
 
 @Composable
@@ -467,9 +640,6 @@ private fun FailedSyncSection(
     }
 }
 
-private const val FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
-private fun faNum(n: Int): String = n.toString().map { if (it.isDigit()) FA_DIGITS[it - '0'] else it }.joinToString("")
-
 private fun OutboxEntity.label(): String {
     val where = locationBarcode.takeIf { it.isNotBlank() }?.let { " · قفسه $it" } ?: ""
     return when (type) {
@@ -477,7 +647,6 @@ private fun OutboxEntity.label(): String {
         OutboxType.IN -> "ثبت کالا$where"
         OutboxType.COUNT -> "انبارگردانی$where"
         OutboxType.WORK_TASK_TICK -> "تیک کار انبار"
-        OutboxType.BLANK_QUOTATION -> "فاکتور سفید"
         else -> "عملیات$where"
     }
 }

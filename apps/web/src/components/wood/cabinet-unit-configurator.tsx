@@ -4,33 +4,16 @@ import * as React from "react";
 import {
   Box,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Cpu,
   DoorClosed,
   DoorOpen,
-  Eye,
   FileSpreadsheet,
-  FileText,
-  Info,
-  Layers,
   LayoutGrid,
   Maximize2,
-  Minimize2,
-  Package,
-  Palette,
-  Pencil,
   Plus,
   RotateCcw,
   Ruler,
-  Scan,
-  Scissors,
   ShieldAlert,
-  ShieldCheck,
-  Sliders,
-  Sparkles,
   Split,
-  Trash2,
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -38,22 +21,16 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { Slider } from "@/components/ui/slider";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import {
   buildTemplate,
-  getTemplate,
-  listTemplates,
+  styleLabel,
   toAppliedParts,
-  type AppliedDesignPart,
   type DesignBuild,
-  type DesignPart,
   type FacadeStyle,
-  type ParamValue,
-  type UnitLeafConfig,
 } from "@/lib/design-library";
 import {
   auditCabinetCollisions,
@@ -64,6 +41,10 @@ import {
   selectBlumRunnerLength,
   type CollisionIssue,
 } from "@/lib/design-library/hardware";
+import { getPlusChoobDoorByCode, type PlusChoobDoorEntry } from "@/lib/plus-choob-catalog";
+import { toFa } from "@/lib/format";
+import { PlusChoobDoorGallery } from "./door-catalog-photo";
+import { RalColorSection, type ColorAssignmentMode } from "./ral-color-section";
 import type { CustomPartItem } from "./step2-smart-product-configurator";
 
 export type CabinetUnitType = "BASE" | "WALL" | "TALL" | "DRAWER" | "SINK" | "CORNER";
@@ -123,22 +104,57 @@ const UNIT_FAMILIES: CabinetUnitFamilyDef[] = [
 
 interface Part3DDef {
   id: string;
-  name: string;
   nameFa: string;
   category: string;
-  pos: [number, number, number]; // [x, y, z] cm
-  size: [number, number, number]; // [w, h, d] cm
+  pos: [number, number, number]; // [x, y, z] cm (+X راست، +Y بالا، +Z جلو)
+  planeSize: [number, number]; // [planeW, planeH] cm پیش از دوران
+  rotX?: number;
+  rotY?: number;
   explodeDir: [number, number, number];
   color: string;
   isFront?: boolean;
   swing?: "LEFT" | "RIGHT" | "TOP" | "DRAWER";
   drawerSlide?: number;
+  dimsMm: [number, number];
+}
+
+function categoryLabelFa(category: string): string {
+  switch (category) {
+    case "CARCASS":
+      return "بدنه";
+    case "FRONT":
+      return "نما / درب";
+    case "SHELF":
+      return "طبقه";
+    case "BACK":
+      return "پشت‌بند";
+    case "GLASS":
+      return "شیشه";
+    case "ACCESSORY":
+      return "اکسسوری";
+    default:
+      return category;
+  }
+}
+
+function grainLabelFa(grain: string): string {
+  switch (grain) {
+    case "VERTICAL":
+      return "طولی";
+    case "HORIZONTAL":
+      return "عرضی";
+    case "NONE":
+      return "بدون رگه";
+    default:
+      return grain;
+  }
 }
 
 export interface CabinetUnitConfiguratorProps {
   onAddParts: (parts: CustomPartItem[], unitName: string) => void;
   doorMaterial?: string;
   bodyMaterial?: string;
+  hardwareScope?: "WORKSHOP" | "ON_SITE" | "INSTALLER" | "NONE";
   className?: string;
 }
 
@@ -146,8 +162,10 @@ export function CabinetUnitConfigurator({
   onAddParts,
   doorMaterial = "MDF ۱۶ میل فرامید کتان",
   bodyMaterial = "ملامینه سفید صابونی ۱۶ میل",
+  hardwareScope = "WORKSHOP",
   className,
 }: CabinetUnitConfiguratorProps) {
+  const hideHardware = hardwareScope === "NONE";
   // ۱. انتخاب نوع یونیت
   const [selectedType, setSelectedType] = React.useState<CabinetUnitType>("BASE");
   const currentFamily = UNIT_FAMILIES.find((f) => f.type === selectedType) ?? UNIT_FAMILIES[0];
@@ -156,6 +174,7 @@ export function CabinetUnitConfigurator({
   const [widthMm, setWidthMm] = React.useState<number>(currentFamily.defaultDims.width);
   const [heightMm, setHeightMm] = React.useState<number>(currentFamily.defaultDims.height);
   const [depthMm, setDepthMm] = React.useState<number>(currentFamily.defaultDims.depth);
+  const [rightArmWidthMm, setRightArmWidthMm] = React.useState<number>(900);
   const [carcassThicknessMm, setCarcassThicknessMm] = React.useState<number>(18);
   const [frontThicknessMm, setFrontThicknessMm] = React.useState<number>(18);
   const [backThicknessMm, setBackThicknessMm] = React.useState<number>(3);
@@ -175,17 +194,41 @@ export function CabinetUnitConfigurator({
   const [sideClearance, setSideClearance] = React.useState<number>(1.5);
   const [continuousGrain, setContinuousGrain] = React.useState<boolean>(false);
   const [toeKickMm, setToeKickMm] = React.useState<number>(selectedType === "WALL" ? 0 : 100);
+  const [selectedPlusChoobCode, setSelectedPlusChoobCode] = React.useState<string | null>(null);
+  const [showDoorPicker, setShowDoorPicker] = React.useState<boolean>(false);
+  const [ralState, setRalState] = React.useState<{
+    mode: ColorAssignmentMode;
+    ralCode: string;
+    ralNameFa: string;
+    hex: string;
+  }>({ mode: "UNASSIGNED", ralCode: "", ralNameFa: "", hex: "" });
+
+  const selectedPlusChoobDoor = React.useMemo(
+    () => getPlusChoobDoorByCode(selectedPlusChoobCode ?? undefined),
+    [selectedPlusChoobCode],
+  );
+
+  const handleSelectPlusChoobDoor = React.useCallback((door: PlusChoobDoorEntry) => {
+    setSelectedPlusChoobCode(door.code);
+    setFrontStyle(door.series === "DL" ? "GROOVE_V" : "SHAKER_CNC");
+    setFrontThicknessMm(door.thicknessesMm[0] ?? 18);
+  }, []);
 
   // ۵. اکسسوری جانبی
   const [leftEndPanel, setLeftEndPanel] = React.useState<boolean>(false);
   const [rightEndPanel, setRightEndPanel] = React.useState<boolean>(false);
-  const [hasAdjacentColumn, setHasAdjacentColumn] = React.useState<boolean>(false);
-  const [leftFillerMm, setLeftFillerMm] = React.useState<number>(0);
+  const [hasAdjacentColumn] = React.useState<boolean>(false);
+  const [leftFillerMm] = React.useState<number>(0);
   const [unitCount, setUnitCount] = React.useState<number>(1);
   const [unitLabel, setUnitLabel] = React.useState<string>(currentFamily.nameFa);
 
   // تب فعال نمایش
   const [activeTab, setActiveTab] = React.useState<"3D" | "CAD" | "CUT_LIST" | "HARDWARE">("3D");
+  React.useEffect(() => {
+    if (hideHardware && activeTab === "HARDWARE") {
+      setActiveTab("3D");
+    }
+  }, [hideHardware, activeTab]);
 
   // کنترل‌های سه‌بعدی
   const [doorsOpen, setDoorsOpen] = React.useState<boolean>(false);
@@ -205,24 +248,37 @@ export function CabinetUnitConfigurator({
     setHeightMm(fam.defaultDims.height);
     setDepthMm(fam.defaultDims.depth);
     setUnitLabel(fam.nameFa);
+    if (type === "CORNER") {
+      setRightArmWidthMm(900);
+    }
     if (type === "DRAWER") {
       setFrontLeaves(0);
       setDrawerCount(3);
+      setBackMode("GROOVED_3MM");
     } else if (type === "WALL") {
       setFrontLeaves(2);
       setDrawerCount(0);
       setToeKickMm(0);
       setShelfCount(2);
+      setBackMode("GROOVED_3MM");
     } else if (type === "TALL") {
       setFrontLeaves(2);
       setDrawerCount(0);
       setShelfCount(3);
       setFixedShelfCount(1);
+      setBackMode("GROOVED_3MM");
+    } else if (type === "SINK") {
+      setFrontLeaves(2);
+      setDrawerCount(0);
+      setToeKickMm(100);
+      setShelfCount(0);
+      setBackMode("NONE");
     } else {
       setFrontLeaves(2);
       setDrawerCount(0);
       setToeKickMm(100);
       setShelfCount(1);
+      setBackMode("GROOVED_3MM");
     }
   };
 
@@ -232,6 +288,7 @@ export function CabinetUnitConfigurator({
       width: widthMm,
       height: heightMm,
       depth: depthMm,
+      ...(selectedType === "CORNER" ? { rightArmWidth: rightArmWidthMm } : {}),
       carcassThickness: carcassThicknessMm,
       frontThickness: frontThicknessMm,
       backThickness: backThicknessMm,
@@ -252,12 +309,38 @@ export function CabinetUnitConfigurator({
       hasAdjacentColumn,
       continuousGrain,
       unitName: unitLabel,
+      doorMaterial,
+      bodyMaterial,
+      core: selectedType === "SINK" || /pvc|فومیزه/i.test(bodyMaterial) ? "PVC" : "MDF",
+      ...(selectedPlusChoobDoor
+        ? {
+            doorModelCode: selectedPlusChoobDoor.code,
+            ...(typeof selectedPlusChoobDoor.kardoTemplateParams.frameWidth === "number"
+              ? { frameWidth: selectedPlusChoobDoor.kardoTemplateParams.frameWidth }
+              : {}),
+            ...(typeof selectedPlusChoobDoor.kardoTemplateParams.grooveCount === "number"
+              ? { grooveCount: selectedPlusChoobDoor.kardoTemplateParams.grooveCount }
+              : {}),
+          }
+        : {}),
+      ...(ralState.mode !== "UNASSIGNED" && ralState.ralCode
+        ? {
+            ralCode: ralState.ralCode,
+            ralNameFa: ralState.ralNameFa,
+            colorAssignMode: ralState.mode,
+            displayColor: ralState.hex,
+          }
+        : selectedPlusChoobDoor
+          ? { displayColor: selectedPlusChoobDoor.defaultColorHex, colorAssignMode: "UNASSIGNED" }
+          : { colorAssignMode: "UNASSIGNED" }),
     });
   }, [
     currentFamily.templateCode,
+    selectedType,
     widthMm,
     heightMm,
     depthMm,
+    rightArmWidthMm,
     carcassThicknessMm,
     frontThicknessMm,
     backThicknessMm,
@@ -278,12 +361,20 @@ export function CabinetUnitConfigurator({
     hasAdjacentColumn,
     continuousGrain,
     unitLabel,
+    doorMaterial,
+    bodyMaterial,
+    selectedPlusChoobDoor,
+    ralState,
   ]);
 
   // استخراج فضای مفید داخل و محاسبات میلی‌متری
   const innerWidthMm = Math.max(1, widthMm - 2 * carcassThicknessMm);
   const bodyHeightMm = Math.max(1, heightMm - toeKickMm);
-  const shelfWidthMm = Math.max(1, innerWidthMm - 2); // لقی نصب ۲ میل
+  const clearSpanMm =
+    verticalDividers > 0
+      ? Math.max(1, (innerWidthMm - verticalDividers * carcassThicknessMm) / (verticalDividers + 1))
+      : innerWidthMm;
+  const shelfWidthMm = Math.max(1, Math.round(clearSpanMm - 2)); // لقی نصب ۲ میل
   const doorWidthMm =
     frontLeaves > 0
       ? Math.round((Math.max(1, (mountMode === "INSET" ? innerWidthMm : widthMm) - 2 * sideClearance) - frontGap * (frontLeaves - 1)) / frontLeaves)
@@ -325,6 +416,7 @@ export function CabinetUnitConfigurator({
       shelfPositionsYMm,
       leftFillerMm,
       hasLeftProtrusion: leftEndPanel || hasAdjacentColumn,
+      hasRightProtrusion: rightEndPanel || hasAdjacentColumn,
       leaves,
     });
   }, [
@@ -340,10 +432,11 @@ export function CabinetUnitConfigurator({
     carcassThicknessMm,
     leftFillerMm,
     leftEndPanel,
+    rightEndPanel,
     hasAdjacentColumn,
   ]);
 
-  // تبدیل قطعات به مدل سه‌بعدی تعاملی
+  // تبدیل قطعات به مدل سه‌بعدی تعاملی با دوران‌های واقعی CSS 3D
   const parts3D = React.useMemo<Part3DDef[]>(() => {
     const p3: Part3DDef[] = [];
     const scale = 0.1; // هر سانتی‌متر = ۱۰ میلی‌متر
@@ -353,124 +446,311 @@ export function CabinetUnitConfigurator({
     const CT = carcassThicknessMm * scale;
     const FT = frontThicknessMm * scale;
     const BT = backThicknessMm * scale;
+    const TK = toeKickMm * scale;
+    const facadeStyleFa = styleLabel(frontStyle);
 
-    // بدنه چپ
+    // بدنه چپ (دوران -۹۰ درجه حول محور Y)
     p3.push({
       id: "carcass-left",
-      name: "Left Carcass",
       nameFa: "بدنه چپ یونیت",
       category: "CARCASS",
-      pos: [-W / 2 + CT / 2, 0, 0],
-      size: [CT, H, D],
+      pos: [-W / 2, 0, 0],
+      planeSize: [D, H],
+      rotY: -90,
       explodeDir: [-30, 0, 0],
       color: "#e2e8f0",
+      dimsMm: [depthMm, bodyHeightMm],
     });
 
-    // بدنه راست
+    // بدنه راست (دوران +۹۰ درجه حول محور Y)
     p3.push({
       id: "carcass-right",
-      name: "Right Carcass",
       nameFa: "بدنه راست یونیت",
       category: "CARCASS",
-      pos: [W / 2 - CT / 2, 0, 0],
-      size: [CT, H, D],
+      pos: [W / 2, 0, 0],
+      planeSize: [D, H],
+      rotY: 90,
       explodeDir: [30, 0, 0],
       color: "#e2e8f0",
+      dimsMm: [depthMm, bodyHeightMm],
     });
 
-    // کف یونیت
+    // کف یونیت (دوران -۹۰ درجه حول محور X)
     p3.push({
       id: "bottom",
-      name: "Bottom Panel",
       nameFa: "کف یونیت",
       category: "CARCASS",
-      pos: [0, -H / 2 + CT / 2, 0],
-      size: [W - 2 * CT, CT, D],
+      pos: [0, -H / 2, 0],
+      planeSize: [W, D],
+      rotX: -90,
       explodeDir: [0, -25, 0],
       color: "#cbd5e1",
+      dimsMm: [innerWidthMm, depthMm],
     });
 
-    // طاق یا تیرک‌های بالا
+    // طاق یا قیدهای بالا (دوران +۹۰ درجه حول محور X)
     const isSinkOrBase = selectedType === "BASE" || selectedType === "SINK" || selectedType === "DRAWER";
-    p3.push({
-      id: "top",
-      name: isSinkOrBase ? "Top Rails" : "Top Panel",
-      nameFa: isSinkOrBase ? "قیدهای مهار طاق" : "طاق یونیت",
-      category: "CARCASS",
-      pos: [0, H / 2 - CT / 2, 0],
-      size: [W - 2 * CT, CT, isSinkOrBase ? D * 0.25 : D],
-      explodeDir: [0, 25, 0],
-      color: "#cbd5e1",
-    });
+    if (isSinkOrBase) {
+      const railDepth = Math.max(8, D * 0.2);
+      p3.push({
+        id: "top",
+        nameFa: "قید جلوی مهار طاق",
+        category: "CARCASS",
+        pos: [0, H / 2, D / 2 - railDepth / 2],
+        planeSize: [W, railDepth],
+        rotX: 90,
+        explodeDir: [0, 25, 10],
+        color: "#cbd5e1",
+        dimsMm: [innerWidthMm, Math.round(railDepth * 10)],
+      });
+      p3.push({
+        id: "top-back-rail",
+        nameFa: "قید عقب مهار طاق",
+        category: "CARCASS",
+        pos: [0, H / 2, -D / 2 + railDepth / 2],
+        planeSize: [W, railDepth],
+        rotX: 90,
+        explodeDir: [0, 25, -10],
+        color: "#cbd5e1",
+        dimsMm: [innerWidthMm, Math.round(railDepth * 10)],
+      });
+    } else {
+      p3.push({
+        id: "top",
+        nameFa: "طاق یونیت",
+        category: "CARCASS",
+        pos: [0, H / 2, 0],
+        planeSize: [W, D],
+        rotX: 90,
+        explodeDir: [0, 25, 0],
+        color: "#cbd5e1",
+        dimsMm: [innerWidthMm, depthMm],
+      });
+    }
 
     // پشت‌بند
     if (backMode !== "NONE") {
       p3.push({
         id: "back",
-        name: "Back Panel",
         nameFa: "پشت‌بند یونیت",
         category: "BACK",
         pos: [0, 0, -D / 2 + BT / 2],
-        size: [W - 2 * CT + 1.4, H - 1.4, BT],
+        planeSize: [W, H],
         explodeDir: [0, 0, -35],
         color: "#f8fafc",
+        dimsMm: [innerWidthMm, bodyHeightMm],
       });
     }
 
-    // طبقات متحرک
+    // پاخور / پایه
+    if (TK > 0) {
+      p3.push({
+        id: "toe-kick",
+        nameFa: "پاخور / پایه جلویی",
+        category: "CARCASS",
+        pos: [0, -H / 2 - TK / 2, D / 2 - 3],
+        planeSize: [W, TK],
+        explodeDir: [0, -30, 15],
+        color: "#94a3b8",
+        dimsMm: [widthMm, toeKickMm],
+      });
+    }
+
+    // وادارهای عمودی (دوران +۹۰ درجه حول محور Y)
+    const clearSpanCm = Math.max(1, (W - 2 * CT - verticalDividers * CT) / (verticalDividers + 1));
+    for (let vd = 0; vd < verticalDividers; vd++) {
+      const divX = -W / 2 + CT + (vd + 1) * clearSpanCm + vd * CT + CT / 2;
+      p3.push({
+        id: `divider-${vd + 1}`,
+        nameFa: `وادار عمودی ${vd + 1}`,
+        category: "CARCASS",
+        pos: [divX, 0, -0.5],
+        planeSize: [Math.max(2, D - 1), Math.max(2, H - 2 * CT)],
+        rotY: 90,
+        explodeDir: [0, 0, 18],
+        color: "#cbd5e1",
+        dimsMm: [Math.max(10, depthMm - 10), Math.max(10, bodyHeightMm - 2 * carcassThicknessMm)],
+      });
+    }
+
+    // طبقات متحرک و ثابت (دوران -۹۰ درجه حول محور X)
     const totalDiv = shelfCount + fixedShelfCount + 1;
     for (let s = 1; s <= shelfCount + fixedShelfCount; s++) {
       const yRel = -H / 2 + (H * s) / totalDiv;
-      p3.push({
-        id: `shelf-${s}`,
-        name: `Shelf ${s}`,
-        nameFa: `طبقه متحرک ${s}`,
-        category: "SHELF",
-        pos: [0, yRel, 1],
-        size: [W - 2 * CT - 0.2, CT, D - 3],
-        explodeDir: [0, 10, 20],
-        color: "#cbd5e1",
-      });
-    }
-
-    // نماهای درب
-    if (frontLeaves > 0) {
-      const doorW = (W - (frontLeaves - 1) * (frontGap * scale)) / frontLeaves;
-      for (let i = 0; i < frontLeaves; i++) {
-        const xOffset = -W / 2 + doorW / 2 + i * (doorW + frontGap * scale);
-        const swing: "LEFT" | "RIGHT" = frontLeaves === 1 ? "RIGHT" : i === 0 ? "LEFT" : "RIGHT";
+      if (verticalDividers > 0) {
+        for (let bay = 0; bay <= verticalDividers; bay++) {
+          const bayX = -W / 2 + CT + bay * (clearSpanCm + CT) + clearSpanCm / 2;
+          p3.push({
+            id: `shelf-${s}-bay-${bay + 1}`,
+            nameFa: `طبقه ${s} (دهانه ${bay + 1})`,
+            category: "SHELF",
+            pos: [bayX, yRel, 0.5],
+            planeSize: [Math.max(2, clearSpanCm - 0.2), Math.max(2, D - 3)],
+            rotX: -90,
+            explodeDir: [0, 10, 20],
+            color: "#cbd5e1",
+            dimsMm: [shelfWidthMm, Math.max(10, depthMm - 30)],
+          });
+        }
+      } else {
         p3.push({
-          id: `front-${i + 1}`,
-          name: `Door ${i + 1}`,
-          nameFa: `درب ${i === 0 ? "چپ" : "راست"} (${frontStyle})`,
-          category: "FRONT",
-          pos: [xOffset, 0, D / 2 + FT / 2],
-          size: [doorW - 0.3, H - 0.4, FT],
-          explodeDir: [i === 0 ? -20 : 20, 0, 40],
-          color: frontStyle === "GLASS" ? "rgba(186, 230, 253, 0.65)" : "#f1f5f9",
-          isFront: true,
-          swing,
+          id: `shelf-${s}`,
+          nameFa: `طبقه ${s}`,
+          category: "SHELF",
+          pos: [0, yRel, 0.5],
+          planeSize: [Math.max(2, W - 2 * CT - 0.2), Math.max(2, D - 3)],
+          rotX: -90,
+          explodeDir: [0, 10, 20],
+          color: "#cbd5e1",
+          dimsMm: [shelfWidthMm, Math.max(10, depthMm - 30)],
         });
       }
     }
 
+    // نمای انتهایی چپ و راست
+    if (leftEndPanel) {
+      p3.push({
+        id: "end-panel-left",
+        nameFa: "نمای انتهایی چپ",
+        category: "FRONT",
+        pos: [-W / 2 - FT, -TK / 2, FT / 2],
+        planeSize: [D + FT, H + TK],
+        rotY: -90,
+        explodeDir: [-45, 0, 0],
+        color: "#e2e8f0",
+        dimsMm: [depthMm + frontThicknessMm, heightMm],
+      });
+    }
+    if (rightEndPanel) {
+      p3.push({
+        id: "end-panel-right",
+        nameFa: "نمای انتهایی راست",
+        category: "FRONT",
+        pos: [W / 2 + FT, -TK / 2, FT / 2],
+        planeSize: [D + FT, H + TK],
+        rotY: 90,
+        explodeDir: [45, 0, 0],
+        color: "#e2e8f0",
+        dimsMm: [depthMm + frontThicknessMm, heightMm],
+      });
+    }
+
+    // بال دوم یونیت کنج (L شکل)
+    if (selectedType === "CORNER") {
+      const arm2Ext = Math.max(10, (rightArmWidthMm - depthMm) * scale);
+      p3.push({
+        id: "corner-return-outer",
+        nameFa: "بدنه بیرونی بال دوم کنج",
+        category: "CARCASS",
+        pos: [W / 2, 0, D / 2 + arm2Ext / 2],
+        planeSize: [arm2Ext, H],
+        rotY: 90,
+        explodeDir: [30, 0, 20],
+        color: "#cbd5e1",
+        dimsMm: [Math.max(100, rightArmWidthMm - depthMm), bodyHeightMm],
+      });
+      p3.push({
+        id: "corner-return-inner",
+        nameFa: "بدنه داخلی بال دوم کنج",
+        category: "CARCASS",
+        pos: [W / 2 - D, 0, D / 2 + arm2Ext / 2],
+        planeSize: [arm2Ext, H],
+        rotY: -90,
+        explodeDir: [-15, 0, 20],
+        color: "#e2e8f0",
+        dimsMm: [Math.max(100, rightArmWidthMm - depthMm), bodyHeightMm],
+      });
+      p3.push({
+        id: "corner-return-end",
+        nameFa: "دیواره انتهایی بال دوم کنج",
+        category: "CARCASS",
+        pos: [W / 2 - D / 2, 0, D / 2 + arm2Ext],
+        planeSize: [D, H],
+        explodeDir: [0, 0, 40],
+        color: "#e2e8f0",
+        dimsMm: [depthMm, bodyHeightMm],
+      });
+      p3.push({
+        id: "corner-return-bottom",
+        nameFa: "کف بال دوم کنج",
+        category: "CARCASS",
+        pos: [W / 2 - D / 2, -H / 2, D / 2 + arm2Ext / 2],
+        planeSize: [D, arm2Ext],
+        rotX: -90,
+        explodeDir: [0, -25, 20],
+        color: "#cbd5e1",
+        dimsMm: [depthMm, Math.max(100, rightArmWidthMm - depthMm)],
+      });
+      p3.push({
+        id: "corner-return-top",
+        nameFa: "طاق بال دوم کنج",
+        category: "CARCASS",
+        pos: [W / 2 - D / 2, H / 2, D / 2 + arm2Ext / 2],
+        planeSize: [D, arm2Ext],
+        rotX: 90,
+        explodeDir: [0, 25, 20],
+        color: "#cbd5e1",
+        dimsMm: [depthMm, Math.max(100, rightArmWidthMm - depthMm)],
+      });
+    }
+
+    // تقسیم ارتفاع نما بین کشوها و درب‌ها تا روی هم نیفتند
+    const gapCm = frontGap * scale;
+    const drawerAreaH =
+      drawerCount > 0
+        ? frontLeaves > 0
+          ? Math.min(H * 0.45, drawerCount * 16)
+          : H
+        : 0;
+    const doorAreaH =
+      frontLeaves > 0 ? Math.max(4, H - drawerAreaH - (drawerCount > 0 ? gapCm : 0)) : 0;
+
     // پیشانی کشوها
+    const activeFrontColor =
+      ralState.mode !== "UNASSIGNED" && ralState.hex
+        ? ralState.hex
+        : selectedPlusChoobDoor?.defaultColorHex;
     if (drawerCount > 0) {
-      const drwH = (H - (drawerCount - 1) * (frontGap * scale)) / drawerCount;
+      const drwH = (drawerAreaH - (drawerCount - 1) * gapCm) / drawerCount;
+      const topEdge = H / 2;
       for (let d = 0; d < drawerCount; d++) {
-        const yOffset = H / 2 - drwH / 2 - d * (drwH + frontGap * scale);
+        const yOffset = topEdge - drwH / 2 - d * (drwH + gapCm);
         p3.push({
           id: `drawer-${d + 1}`,
-          name: `Drawer Front ${d + 1}`,
           nameFa: `پیشانی کشو ${d + 1}`,
           category: "FRONT",
           pos: [0, yOffset, D / 2 + FT / 2],
-          size: [W - 0.4, drwH - 0.3, FT],
+          planeSize: [Math.max(2, W - 0.4), Math.max(2, drwH - 0.3)],
           explodeDir: [0, 0, 45 + d * 10],
-          color: "#e2e8f0",
+          color: activeFrontColor || "#e2e8f0",
           isFront: true,
           swing: "DRAWER",
           drawerSlide: 25 - d * 3,
+          dimsMm: [widthMm, Math.round(drwH * 10)],
+        });
+      }
+    }
+
+    // نماهای درب
+    if (frontLeaves > 0) {
+      const spanW = selectedType === "CORNER" ? Math.max(15, W - D) : W;
+      const spanStartX = -W / 2;
+      const doorW = (spanW - (frontLeaves - 1) * gapCm) / frontLeaves;
+      const doorCenterY = drawerCount > 0 ? -H / 2 + doorAreaH / 2 : 0;
+      for (let i = 0; i < frontLeaves; i++) {
+        const xOffset = spanStartX + doorW / 2 + i * (doorW + gapCm);
+        const swing: "LEFT" | "RIGHT" = frontLeaves === 1 ? "RIGHT" : i === 0 ? "LEFT" : "RIGHT";
+        p3.push({
+          id: `front-${i + 1}`,
+          nameFa: `درب ${frontLeaves === 1 ? "تک‌لنگه" : i === 0 ? "چپ" : "راست"} (${facadeStyleFa})`,
+          category: "FRONT",
+          pos: [xOffset, doorCenterY, D / 2 + FT / 2],
+          planeSize: [Math.max(2, doorW - 0.3), Math.max(2, doorAreaH - 0.4)],
+          explodeDir: [i === 0 ? -20 : 20, 0, 40],
+          color: frontStyle === "GLASS" ? "rgba(186, 230, 253, 0.65)" : activeFrontColor || "#f1f5f9",
+          isFront: true,
+          swing,
+          dimsMm: [Math.round(doorW * 10), Math.round(doorAreaH * 10)],
         });
       }
     }
@@ -479,18 +759,28 @@ export function CabinetUnitConfigurator({
   }, [
     widthMm,
     bodyHeightMm,
+    heightMm,
     depthMm,
+    rightArmWidthMm,
     carcassThicknessMm,
     frontThicknessMm,
     backThicknessMm,
+    toeKickMm,
     backMode,
     selectedType,
     shelfCount,
     fixedShelfCount,
+    verticalDividers,
+    shelfWidthMm,
+    innerWidthMm,
+    leftEndPanel,
+    rightEndPanel,
     frontLeaves,
     drawerCount,
     frontStyle,
     frontGap,
+    ralState,
+    selectedPlusChoobDoor,
   ]);
 
   // ثبت یونیت به عنوان قطعات سفارش
@@ -506,10 +796,43 @@ export function CabinetUnitConfigurator({
       unitName: unitLabel,
     });
 
-    const mappedParts: CustomPartItem[] = applied.map((p) => ({
-      ...p,
-      section: "CABINET",
-    }));
+    const assignedRalCode = ralState.mode !== "UNASSIGNED" && ralState.ralCode ? ralState.ralCode : undefined;
+    const assignedRalNameFa = assignedRalCode ? ralState.ralNameFa || undefined : undefined;
+    const doorModelCode = selectedPlusChoobDoor?.code;
+    const frontNotes = [
+      doorModelCode ? `مدل پلاس چوب: ${doorModelCode}` : "",
+      assignedRalCode ? `رنگ: ${assignedRalCode}${assignedRalNameFa ? ` (${assignedRalNameFa})` : ""}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const mappedParts: CustomPartItem[] = applied.map((p) => {
+      const nextMaterial =
+        p.partCategory === "FRONT" &&
+        p.partType !== "GLASS" &&
+        doorMaterial?.trim() &&
+        /^(MDF|PVC)-\d+-COL1(?:-DRAWER)?$/i.test(p.material)
+          ? doorMaterial.trim()
+          : (p.partCategory === "CARCASS" || p.partCategory === "SHELF" || (p.partCategory === "BACK" && backMode === "FULL_16MM")) &&
+              bodyMaterial?.trim() &&
+              /^(MDF|PVC)-\d+-CARCASS$/i.test(p.material)
+            ? bodyMaterial.trim()
+            : p.material;
+      const isFrontNonGlass = p.partCategory === "FRONT" && p.partType !== "GLASS";
+      return {
+        ...p,
+        material: nextMaterial,
+        rawMaterial: nextMaterial,
+        ...(isFrontNonGlass && doorModelCode ? { doorModelCode, isCnc: true } : {}),
+        ...(isFrontNonGlass && assignedRalCode
+          ? { ralCode: assignedRalCode, ralNameFa: assignedRalNameFa, colorAssignMode: ralState.mode }
+          : isFrontNonGlass
+            ? { colorAssignMode: "UNASSIGNED" as ColorAssignmentMode }
+            : {}),
+        ...(isFrontNonGlass && frontNotes ? { notes: frontNotes } : {}),
+        section: "CABINET",
+      };
+    });
 
     onAddParts(mappedParts, unitLabel);
     toast.success(`یونیت «${unitLabel}» با ${applied.length} قطعه مهندسی به سبد سفارش افزوده شد.`);
@@ -543,13 +866,12 @@ export function CabinetUnitConfigurator({
           />
           <div className="flex items-center gap-1 border rounded-lg px-2 py-1 text-xs">
             <span>تعداد:</span>
-            <input
-              type="number"
+            <NumericInput
               min={1}
-              max={50}
+              max={500}
               value={unitCount}
-              onChange={(e) => setUnitCount(Math.max(1, parseInt(e.target.value) || 1))}
-              className="w-10 text-center font-bold bg-transparent border-0"
+              onChange={(val) => setUnitCount(val)}
+              className="w-12 h-6 px-1 text-center font-bold bg-transparent border-0 shadow-none"
             />
           </div>
           <Button onClick={handleAddToOrder} className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1 text-xs">
@@ -627,47 +949,68 @@ export function CabinetUnitConfigurator({
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <label htmlFor="unit-width-input" className="text-[10px] text-muted-foreground block mb-1 font-bold">عرض کل (W):</label>
-                <Input
+                <NumericInput
                   id="unit-width-input"
                   aria-label="عرض کل (W)"
-                  type="number"
-                  value={widthMm}
-                  onChange={(e) => setWidthMm(Math.max(100, parseInt(e.target.value) || 0))}
+                  min={50}
+                  max={10000}
                   step={10}
+                  value={widthMm}
+                  onChange={(val) => setWidthMm(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
               <div>
                 <label htmlFor="unit-height-input" className="text-[10px] text-muted-foreground block mb-1 font-bold">ارتفاع (H):</label>
-                <Input
+                <NumericInput
                   id="unit-height-input"
                   aria-label="ارتفاع (H)"
-                  type="number"
-                  value={heightMm}
-                  onChange={(e) => setHeightMm(Math.max(100, parseInt(e.target.value) || 0))}
+                  min={100}
+                  max={5000}
                   step={10}
+                  value={heightMm}
+                  onChange={(val) => setHeightMm(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
               <div>
                 <label htmlFor="unit-depth-input" className="text-[10px] text-muted-foreground block mb-1 font-bold">عمق (D):</label>
-                <Input
+                <NumericInput
                   id="unit-depth-input"
                   aria-label="عمق (D)"
-                  type="number"
-                  value={depthMm}
-                  onChange={(e) => setDepthMm(Math.max(100, parseInt(e.target.value) || 0))}
+                  min={50}
+                  max={3000}
                   step={10}
+                  value={depthMm}
+                  onChange={(val) => setDepthMm(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
             </div>
 
+            {selectedType === "CORNER" && (
+              <div>
+                <label htmlFor="unit-right-arm-input" className="text-[10px] text-muted-foreground block mb-1 font-bold">
+                  طول بال دوم کنج (mm):
+                </label>
+                <NumericInput
+                  id="unit-right-arm-input"
+                  aria-label="طول بال دوم کنج"
+                  min={200}
+                  max={5000}
+                  step={10}
+                  value={rightArmWidthMm}
+                  onChange={(val) => setRightArmWidthMm(val)}
+                  className="h-8 text-xs font-mono font-bold"
+                />
+              </div>
+            )}
+
             {/* کارت شفاف‌سازی ابعاد بدنه ۱۸ میل و فضای مفید */}
             <div className="rounded-lg border bg-card p-2 text-[11px] leading-relaxed space-y-0.5">
               <div className="flex justify-between font-mono text-muted-foreground" dir="ltr">
-                <span>W_outer = {widthMm}mm</span>
-                <span>Sides = 2 × {carcassThicknessMm}mm</span>
+                <span>عرض کل = {widthMm}mm</span>
+                <span>پهلوها = 2 × {carcassThicknessMm}mm</span>
                 <span className="font-bold text-foreground">Inner = {innerWidthMm}mm</span>
               </div>
               <div className="text-[10px] text-muted-foreground">
@@ -715,11 +1058,12 @@ export function CabinetUnitConfigurator({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-[10px] text-muted-foreground block mb-1 font-bold">پاخور / پایه (mm):</label>
-                <Input
-                  type="number"
-                  value={toeKickMm}
-                  onChange={(e) => setToeKickMm(Math.max(0, parseInt(e.target.value) || 0))}
+                <NumericInput
+                  min={0}
+                  max={500}
                   step={10}
+                  value={toeKickMm}
+                  onChange={(val) => setToeKickMm(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
@@ -753,34 +1097,33 @@ export function CabinetUnitConfigurator({
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="text-[10px] text-muted-foreground block mb-1 font-bold">طبقه متحرک:</label>
-                <Input
-                  type="number"
+                <NumericInput
                   min={0}
-                  max={6}
+                  max={12}
                   value={shelfCount}
-                  onChange={(e) => setShelfCount(Math.max(0, parseInt(e.target.value) || 0))}
+                  onChange={(val) => setShelfCount(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
               <div>
                 <label className="text-[10px] text-muted-foreground block mb-1 font-bold">طبقه ثابت:</label>
-                <Input
-                  type="number"
+                <NumericInput
                   min={0}
-                  max={4}
+                  max={8}
                   value={fixedShelfCount}
-                  onChange={(e) => setFixedShelfCount(Math.max(0, parseInt(e.target.value) || 0))}
+                  onChange={(val) => setFixedShelfCount(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
               <div>
-                <label className="text-[10px] text-muted-foreground block mb-1 font-bold">وادار عمودی:</label>
-                <Input
-                  type="number"
+                <label htmlFor="unit-vertical-dividers-input" className="text-[10px] text-muted-foreground block mb-1 font-bold">وادار عمودی:</label>
+                <NumericInput
+                  id="unit-vertical-dividers-input"
+                  aria-label="وادار عمودی"
                   min={0}
-                  max={3}
+                  max={6}
                   value={verticalDividers}
-                  onChange={(e) => setVerticalDividers(Math.max(0, parseInt(e.target.value) || 0))}
+                  onChange={(val) => setVerticalDividers(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
@@ -825,25 +1168,51 @@ export function CabinetUnitConfigurator({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-[10px] text-muted-foreground block mb-1 font-bold">تعداد کشو:</label>
-                <Input
-                  type="number"
+                <NumericInput
                   min={0}
-                  max={6}
+                  max={10}
                   value={drawerCount}
-                  onChange={(e) => setDrawerCount(Math.max(0, parseInt(e.target.value) || 0))}
+                  onChange={(val) => setDrawerCount(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
               <div>
                 <label className="text-[10px] text-muted-foreground block mb-1 font-bold">درز بین لنگه‌ها (mm):</label>
-                <Input
-                  type="number"
+                <NumericInput
+                  min={0}
+                  max={20}
                   step={0.5}
+                  allowDecimal
                   value={frontGap}
-                  onChange={(e) => setFrontGap(parseFloat(e.target.value) || 0)}
+                  onChange={(val) => setFrontGap(val)}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <label htmlFor="left-end-panel-toggle" className="flex items-center gap-2 text-[11px] font-bold text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  id="left-end-panel-toggle"
+                  aria-label="نمای انتهایی چپ"
+                  checked={leftEndPanel}
+                  onChange={(e) => setLeftEndPanel(e.target.checked)}
+                  className="size-4 rounded accent-violet-600"
+                />
+                <span>نمای انتهایی چپ</span>
+              </label>
+              <label htmlFor="right-end-panel-toggle" className="flex items-center gap-2 text-[11px] font-bold text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  id="right-end-panel-toggle"
+                  aria-label="نمای انتهایی راست"
+                  checked={rightEndPanel}
+                  onChange={(e) => setRightEndPanel(e.target.checked)}
+                  className="size-4 rounded accent-violet-600"
+                />
+                <span>نمای انتهایی راست</span>
+              </label>
             </div>
 
             <div className="flex items-center gap-2 pt-1">
@@ -855,9 +1224,97 @@ export function CabinetUnitConfigurator({
                 className="size-4 rounded accent-violet-600"
               />
               <label htmlFor="continuous-grain-toggle" className="text-[11px] font-bold text-foreground cursor-pointer">
-                تداوم رگهٔ چوب در عرض یونیت (Continuous Grain)
+                تداوم رگهٔ چوب در عرض یونیت
               </label>
             </div>
+
+            {(frontLeaves > 0 || drawerCount > 0) && (
+              <div className="space-y-3 border-t pt-3">
+                <div>
+                  <span className="text-[10px] text-muted-foreground block mb-1 font-bold">ضخامت ورق درب و نما (mm):</span>
+                  <div className="flex rounded-md border p-0.5" role="group" aria-label="ضخامت ورق درب و نما">
+                    {[16, 18, 25].map((th) => {
+                      const allowed = !selectedPlusChoobDoor || selectedPlusChoobDoor.thicknessesMm.includes(th);
+                      return (
+                        <button
+                          key={th}
+                          type="button"
+                          disabled={!allowed}
+                          aria-pressed={frontThicknessMm === th}
+                          onClick={() => setFrontThicknessMm(th)}
+                          className={cn(
+                            "flex-1 rounded py-1 text-center font-bold text-[10px] transition-colors",
+                            frontThicknessMm === th
+                              ? "bg-violet-600 text-white"
+                              : allowed
+                                ? "text-muted-foreground hover:bg-muted"
+                                : "text-muted-foreground/40 line-through cursor-not-allowed",
+                          )}
+                        >
+                          {toFa(th)} میل
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border bg-background p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[11px] font-black text-foreground">طرح درب پلاس چوب (۳۴ مدل CNC)</span>
+                      <p className="text-[10px] text-muted-foreground">
+                        {selectedPlusChoobDoor
+                          ? `${selectedPlusChoobDoor.code} · ${selectedPlusChoobDoor.titleFa}`
+                          : "انتخاب طرح CNC برای درب‌های این یونیت"}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-[10px] font-bold"
+                      onClick={() => setShowDoorPicker((v) => !v)}
+                    >
+                      {showDoorPicker ? "بستن کاتالوگ" : "انتخاب طرح درب"}
+                    </Button>
+                  </div>
+                  {showDoorPicker && (
+                    <PlusChoobDoorGallery
+                      compact
+                      maxGridHeightClass="max-h-64"
+                      selectedCode={selectedPlusChoobCode}
+                      onSelectDoor={handleSelectPlusChoobDoor}
+                      onClearSelection={() => setSelectedPlusChoobCode(null)}
+                    />
+                  )}
+                </div>
+
+                <RalColorSection
+                  compact
+                  defaultOpen={false}
+                  value={ralState}
+                  onSelectRal={(entry) =>
+                    setRalState({
+                      mode: entry.system ?? "RAL",
+                      ralCode: entry.ralCode,
+                      ralNameFa: entry.nameFa,
+                      hex: entry.hex,
+                    })
+                  }
+                  onSelectCustom={(code, hex, nameFa) =>
+                    setRalState({
+                      mode: "CUSTOM",
+                      ralCode: code,
+                      ralNameFa: nameFa || code,
+                      hex,
+                    })
+                  }
+                  onDeferColor={() =>
+                    setRalState({ mode: "UNASSIGNED", ralCode: "", ralNameFa: "", hex: "" })
+                  }
+                />
+              </div>
+            )}
           </div>
         </div>
 
@@ -869,7 +1326,9 @@ export function CabinetUnitConfigurator({
                 { id: "3D", label: "نمای سه‌بعدی و انفجاری", icon: Box },
                 { id: "CAD", label: "نقشه ارتوگرافیک اندازه‌دار", icon: Ruler },
                 { id: "CUT_LIST", label: "لیست برش و نوار ۴ لبه", icon: FileSpreadsheet },
-                { id: "HARDWARE", label: "یراق‌آلات و کاتالوگ بلوم", icon: Wrench },
+                ...(!hideHardware
+                  ? [{ id: "HARDWARE", label: "یراق‌آلات و کاتالوگ بلوم", icon: Wrench }]
+                  : []),
               ].map((tab) => {
                 const Icon = tab.icon;
                 const isActive = activeTab === tab.id;
@@ -960,55 +1419,79 @@ export function CabinetUnitConfigurator({
                     }}
                     className="relative size-0 flex items-center justify-center pointer-events-none"
                   >
-                    {parts3D.map((part) => {
-                      const ex = explodeFactor;
-                      const [posX, posY, posZ] = part.pos;
-                      const [szW, szH, szD] = part.size;
-                      const [dirX, dirY, dirZ] = part.explodeDir;
-
-                      // محاسبه انیمیشن بازشوی درب
-                      let rotDoor = 0;
-                      let slideDrawer = 0;
-                      if (doorsOpen && part.isFront) {
-                        if (part.swing === "LEFT") rotDoor = -105;
-                        else if (part.swing === "RIGHT") rotDoor = 105;
-                        else if (part.swing === "DRAWER") slideDrawer = part.drawerSlide ?? 20;
-                      }
-
-                      const finalX = (posX + dirX * ex) * 4;
-                      const finalY = (-posY + dirY * ex) * 4;
-                      const finalZ = (posZ + dirZ * ex + slideDrawer) * 4;
-                      const isSelected = selectedPartKey === part.id;
-
-                      return (
-                        <div
-                          key={part.id}
-                          style={{
-                            width: `${szW * 4}px`,
-                            height: `${szH * 4}px`,
-                            position: "absolute",
-                            transform: `translate3d(${finalX}px, ${finalY}px, ${finalZ}px) rotateY(${rotDoor}deg)`,
-                            transformOrigin: part.swing === "LEFT" ? "left center" : part.swing === "RIGHT" ? "right center" : "center center",
-                            transformStyle: "preserve-3d",
-                            backgroundColor: part.color,
-                            border: isSelected ? "2px solid #a855f7" : "1px solid rgba(15, 23, 42, 0.4)",
-                            boxShadow: "0 4px 12px rgba(0,0,0,0.25)",
-                            borderRadius: "2px",
-                            pointerEvents: "auto",
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedPartKey(part.id);
-                          }}
-                          className="transition-all duration-200 hover:brightness-110 flex items-center justify-center"
-                          title={`${part.nameFa} (${Math.round(szW * 10)}×${Math.round(szH * 10)} mm)`}
-                        >
-                          <span className="text-[8px] font-mono font-bold text-slate-800 opacity-60 pointer-events-none select-none">
-                            {part.nameFa.slice(0, 10)}
-                          </span>
-                        </div>
+                    {(() => {
+                      const maxDimCm = Math.max(
+                        widthMm * 0.1,
+                        bodyHeightMm * 0.1,
+                        depthMm * 0.1,
+                        selectedType === "CORNER" ? rightArmWidthMm * 0.1 : 0,
                       );
-                    })}
+                      const pxScale = Math.min(4, 240 / Math.max(10, maxDimCm));
+
+                      return parts3D.map((part) => {
+                        const ex = explodeFactor;
+                        const [posX, posY, posZ] = part.pos;
+                        const [planeW, planeH] = part.planeSize;
+                        const [dirX, dirY, dirZ] = part.explodeDir;
+
+                        // محاسبه انیمیشن بازشوی درب
+                        let rotDoor = 0;
+                        let slideDrawer = 0;
+                        if (doorsOpen && part.isFront) {
+                          if (part.swing === "LEFT") rotDoor = -105;
+                          else if (part.swing === "RIGHT") rotDoor = 105;
+                          else if (part.swing === "DRAWER") slideDrawer = part.drawerSlide ?? 20;
+                        }
+
+                        const finalX = (posX + dirX * ex) * pxScale;
+                        const finalY = (-posY - dirY * ex) * pxScale;
+                        const finalZ = (posZ + dirZ * ex + slideDrawer) * pxScale;
+                        const wPx = planeW * pxScale;
+                        const hPx = planeH * pxScale;
+                        const rotateXDeg = part.rotX ?? 0;
+                        const rotateYDeg = (part.rotY ?? 0) + rotDoor;
+
+                        const transformSegments = [
+                          `translate3d(${finalX}px, ${finalY}px, ${finalZ}px)`,
+                          ...(rotateXDeg !== 0 ? [`rotateX(${rotateXDeg}deg)`] : []),
+                          ...(rotateYDeg !== 0 ? [`rotateY(${rotateYDeg}deg)`] : []),
+                        ];
+                        const isSelected = selectedPartKey === part.id;
+
+                        return (
+                          <div
+                            key={part.id}
+                            data-part-id={part.id}
+                            style={{
+                              width: `${wPx}px`,
+                              height: `${hPx}px`,
+                              left: `${-wPx / 2}px`,
+                              top: `${-hPx / 2}px`,
+                              position: "absolute",
+                              transform: transformSegments.join(" "),
+                              transformOrigin: part.swing === "LEFT" ? "left center" : part.swing === "RIGHT" ? "right center" : "center center",
+                              transformStyle: "preserve-3d",
+                              backgroundColor: part.color,
+                              border: isSelected ? "2px solid #a855f7" : "1px solid rgba(15, 23, 42, 0.45)",
+                              boxShadow: "0 4px 12px rgba(0,0,0,0.22)",
+                              borderRadius: "2px",
+                              pointerEvents: "auto",
+                              opacity: part.isFront ? 0.94 : 0.88,
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedPartKey(part.id);
+                            }}
+                            className="transition-all duration-200 hover:brightness-110 flex items-center justify-center"
+                            title={`${part.nameFa} (${Math.round(part.dimsMm[0])}×${Math.round(part.dimsMm[1])} mm)`}
+                          >
+                            <span className="text-[8px] font-mono font-bold text-slate-800 opacity-65 pointer-events-none select-none">
+                              {part.nameFa.slice(0, 14)}
+                            </span>
+                          </div>
+                        );
+                      });
+                    })()}
                   </div>
 
                   {/* شناور قطعه انتخابی */}
@@ -1058,146 +1541,299 @@ export function CabinetUnitConfigurator({
             )}
 
             {/* ۲. نقشه ارتوگرافیک مهندسی (CAD 2D Blueprint) */}
-            {activeTab === "CAD" && (
-              <div className="space-y-3 flex-1 flex flex-col items-center justify-center">
-                <div className="w-full max-w-xl aspect-[4/3] rounded-xl border bg-slate-950 p-4 relative overflow-hidden flex items-center justify-center">
-                  <svg
-                    viewBox={`-50 -50 ${widthMm + 100} ${heightMm + 100}`}
-                    className="w-full h-full text-slate-100"
-                    style={{ maxHeight: "400px" }}
-                  >
-                    {/* کادر بدنه یونیت */}
-                    <rect
-                      x={0}
-                      y={0}
-                      width={widthMm}
-                      height={bodyHeightMm}
-                      fill="none"
-                      stroke="#94a3b8"
-                      strokeWidth={2}
-                    />
+            {activeTab === "CAD" && (() => {
+              const leftPad = (leftEndPanel ? frontThicknessMm : 0) + 60;
+              const rightPad = (rightEndPanel ? frontThicknessMm : 0) + 140;
+              const planOffsetY = bodyHeightMm + (toeKickMm > 0 ? toeKickMm : 0) + 80;
+              const totalSvgH =
+                selectedType === "CORNER"
+                  ? planOffsetY + rightArmWidthMm + 70
+                  : heightMm + 110;
+              const totalSvgW = widthMm + leftPad + rightPad;
+              const planOriginX = Math.max(0, (widthMm - widthMm) / 2);
 
-                    {/* پهلوهای چپ و راست */}
-                    <rect
-                      x={0}
-                      y={0}
-                      width={carcassThicknessMm}
-                      height={bodyHeightMm}
-                      fill="#334155"
-                      stroke="#64748b"
-                      strokeWidth={1}
-                    />
-                    <rect
-                      x={widthMm - carcassThicknessMm}
-                      y={0}
-                      width={carcassThicknessMm}
-                      height={bodyHeightMm}
-                      fill="#334155"
-                      stroke="#64748b"
-                      strokeWidth={1}
-                    />
+              return (
+                <div className="space-y-3 flex-1 flex flex-col items-center justify-center">
+                  <div className="w-full max-w-xl aspect-[4/3] rounded-xl border bg-slate-950 p-4 relative overflow-hidden flex items-center justify-center">
+                    <svg
+                      viewBox={`${-leftPad} -55 ${totalSvgW} ${totalSvgH}`}
+                      className="w-full h-full text-slate-100"
+                      style={{ maxHeight: "420px" }}
+                    >
+                      {/* کادر بدنه یونیت */}
+                      <rect
+                        x={0}
+                        y={0}
+                        width={widthMm}
+                        height={bodyHeightMm}
+                        fill="none"
+                        stroke="#94a3b8"
+                        strokeWidth={2}
+                      />
 
-                    {/* کف و طاق */}
-                    <rect
-                      x={carcassThicknessMm}
-                      y={bodyHeightMm - carcassThicknessMm}
-                      width={innerWidthMm}
-                      height={carcassThicknessMm}
-                      fill="#475569"
-                    />
-                    <rect
-                      x={carcassThicknessMm}
-                      y={0}
-                      width={innerWidthMm}
-                      height={carcassThicknessMm}
-                      fill="#475569"
-                    />
-
-                    {/* طبقات */}
-                    {Array.from({ length: shelfCount + fixedShelfCount }).map((_, s) => {
-                      const totalDiv = shelfCount + fixedShelfCount + 1;
-                      const sY = Math.round((bodyHeightMm * (s + 1)) / totalDiv);
-                      return (
-                        <g key={s}>
+                      {/* نمای انتهایی چپ */}
+                      {leftEndPanel && (
+                        <g data-testid="cad-left-end-panel">
                           <rect
-                            x={carcassThicknessMm + 1}
-                            y={sY - carcassThicknessMm / 2}
-                            width={shelfWidthMm}
-                            height={carcassThicknessMm}
-                            fill="#64748b"
-                            stroke="#cbd5e1"
-                            strokeDasharray="4 2"
+                            x={-frontThicknessMm}
+                            y={0}
+                            width={frontThicknessMm}
+                            height={heightMm}
+                            fill="#6366f1"
+                            fillOpacity={0.35}
+                            stroke="#818cf8"
+                            strokeWidth={1.5}
+                          />
+                          <text
+                            x={-frontThicknessMm - 6}
+                            y={heightMm / 2}
+                            fill="#a5b4fc"
+                            fontSize={12}
+                            textAnchor="end"
+                          >
+                            نمای چپ
+                          </text>
+                        </g>
+                      )}
+
+                      {/* نمای انتهایی راست */}
+                      {rightEndPanel && (
+                        <g data-testid="cad-right-end-panel">
+                          <rect
+                            x={widthMm}
+                            y={0}
+                            width={frontThicknessMm}
+                            height={heightMm}
+                            fill="#6366f1"
+                            fillOpacity={0.35}
+                            stroke="#818cf8"
+                            strokeWidth={1.5}
+                          />
+                          <text
+                            x={widthMm + frontThicknessMm + 6}
+                            y={heightMm / 2}
+                            fill="#a5b4fc"
+                            fontSize={12}
+                            textAnchor="start"
+                          >
+                            نمای راست
+                          </text>
+                        </g>
+                      )}
+
+                      {/* پهلوهای چپ و راست */}
+                      <rect
+                        x={0}
+                        y={0}
+                        width={carcassThicknessMm}
+                        height={bodyHeightMm}
+                        fill="#334155"
+                        stroke="#64748b"
+                        strokeWidth={1}
+                      />
+                      <rect
+                        x={widthMm - carcassThicknessMm}
+                        y={0}
+                        width={carcassThicknessMm}
+                        height={bodyHeightMm}
+                        fill="#334155"
+                        stroke="#64748b"
+                        strokeWidth={1}
+                      />
+
+                      {/* کف و طاق */}
+                      <rect
+                        x={carcassThicknessMm}
+                        y={bodyHeightMm - carcassThicknessMm}
+                        width={innerWidthMm}
+                        height={carcassThicknessMm}
+                        fill="#475569"
+                      />
+                      <rect
+                        x={carcassThicknessMm}
+                        y={0}
+                        width={innerWidthMm}
+                        height={carcassThicknessMm}
+                        fill="#475569"
+                      />
+
+                      {/* وادارهای عمودی */}
+                      {Array.from({ length: verticalDividers }).map((_, vd) => {
+                        const divX = Math.round(
+                          carcassThicknessMm + (vd + 1) * clearSpanMm + vd * carcassThicknessMm,
+                        );
+                        return (
+                          <g key={`div-${vd}`} data-testid={`cad-divider-${vd + 1}`}>
+                            <rect
+                              x={divX}
+                              y={carcassThicknessMm}
+                              width={carcassThicknessMm}
+                              height={Math.max(1, bodyHeightMm - 2 * carcassThicknessMm)}
+                              fill="#334155"
+                              stroke="#cbd5e1"
+                              strokeWidth={1}
+                            />
+                            <text
+                              x={divX + carcassThicknessMm / 2}
+                              y={bodyHeightMm - carcassThicknessMm - 8}
+                              fill="#cbd5e1"
+                              fontSize={11}
+                              textAnchor="middle"
+                            >
+                              وادار {vd + 1}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* طبقات (تفکیک در دهانه‌ها در صورت وجود وادار) */}
+                      {Array.from({ length: shelfCount + fixedShelfCount }).map((_, s) => {
+                        const totalDiv = shelfCount + fixedShelfCount + 1;
+                        const sY = Math.round((bodyHeightMm * (s + 1)) / totalDiv);
+                        if (verticalDividers > 0) {
+                          return (
+                            <g key={s}>
+                              {Array.from({ length: verticalDividers + 1 }).map((__, bay) => {
+                                const bayX = Math.round(
+                                  carcassThicknessMm + bay * (clearSpanMm + carcassThicknessMm) + 1,
+                                );
+                                return (
+                                  <rect
+                                    key={`${s}-${bay}`}
+                                    x={bayX}
+                                    y={sY - carcassThicknessMm / 2}
+                                    width={shelfWidthMm}
+                                    height={carcassThicknessMm}
+                                    fill="#64748b"
+                                    stroke="#cbd5e1"
+                                    strokeDasharray="4 2"
+                                  />
+                                );
+                              })}
+                              <text
+                                x={widthMm / 2}
+                                y={sY - 6}
+                                fill="#94a3b8"
+                                fontSize={12}
+                                textAnchor="middle"
+                              >
+                                طبقه {s + 1} (دهانه {shelfWidthMm} mm)
+                              </text>
+                            </g>
+                          );
+                        }
+                        return (
+                          <g key={s}>
+                            <rect
+                              x={carcassThicknessMm + 1}
+                              y={sY - carcassThicknessMm / 2}
+                              width={shelfWidthMm}
+                              height={carcassThicknessMm}
+                              fill="#64748b"
+                              stroke="#cbd5e1"
+                              strokeDasharray="4 2"
+                            />
+                            <text
+                              x={widthMm / 2}
+                              y={sY - 4}
+                              fill="#94a3b8"
+                              fontSize={12}
+                              textAnchor="middle"
+                              fontFamily="monospace"
+                            >
+                              طبقه {s + 1} ({shelfWidthMm} mm)
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* خطوط اندازه بیرونی عرض */}
+                      <line x1={0} y1={-25} x2={widthMm} y2={-25} stroke="#38bdf8" strokeWidth={1.5} />
+                      <line x1={0} y1={-30} x2={0} y2={-15} stroke="#38bdf8" strokeWidth={1.5} />
+                      <line x1={widthMm} y1={-30} x2={widthMm} y2={-15} stroke="#38bdf8" strokeWidth={1.5} />
+                      <text
+                        x={widthMm / 2}
+                        y={-32}
+                        fill="#38bdf8"
+                        fontSize={16}
+                        fontWeight="bold"
+                        textAnchor="middle"
+                        fontFamily="monospace"
+                      >
+                        W = {widthMm} mm
+                      </text>
+
+                      {/* خط اندازه مفید داخلی */}
+                      <line
+                        x1={carcassThicknessMm}
+                        y1={bodyHeightMm / 2}
+                        x2={widthMm - carcassThicknessMm}
+                        y2={bodyHeightMm / 2}
+                        stroke="#4ade80"
+                        strokeWidth={1.5}
+                        strokeDasharray="3 3"
+                      />
+                      <text
+                        x={widthMm / 2}
+                        y={bodyHeightMm / 2 - 8}
+                        fill="#4ade80"
+                        fontSize={15}
+                        fontWeight="bold"
+                        textAnchor="middle"
+                        fontFamily="monospace"
+                      >
+                        فضای مفید بین پهلوها: {innerWidthMm} mm
+                      </text>
+
+                      {/* خط اندازه ارتفاع */}
+                      <line x1={widthMm + (rightEndPanel ? frontThicknessMm + 25 : 25)} y1={0} x2={widthMm + (rightEndPanel ? frontThicknessMm + 25 : 25)} y2={bodyHeightMm} stroke="#38bdf8" strokeWidth={1.5} />
+                      <line x1={widthMm + (rightEndPanel ? frontThicknessMm + 20 : 20)} y1={0} x2={widthMm + (rightEndPanel ? frontThicknessMm + 30 : 30)} y2={0} stroke="#38bdf8" strokeWidth={1.5} />
+                      <line x1={widthMm + (rightEndPanel ? frontThicknessMm + 20 : 20)} y1={bodyHeightMm} x2={widthMm + (rightEndPanel ? frontThicknessMm + 30 : 30)} y2={bodyHeightMm} stroke="#38bdf8" strokeWidth={1.5} />
+                      <text
+                        x={widthMm + (rightEndPanel ? frontThicknessMm + 35 : 35)}
+                        y={bodyHeightMm / 2}
+                        fill="#38bdf8"
+                        fontSize={14}
+                        fontWeight="bold"
+                      >
+                        ارتفاع = {bodyHeightMm} mm
+                      </text>
+
+                      {/* نمای پلان L شکل از بالا برای یونیت کنج */}
+                      {selectedType === "CORNER" && (
+                        <g data-testid="cad-corner-l-plan" transform={`translate(${planOriginX}, ${planOffsetY})`}>
+                          <text
+                            x={widthMm / 2}
+                            y={-18}
+                            fill="#c4b5fd"
+                            fontSize={16}
+                            fontWeight="bold"
+                            textAnchor="middle"
+                          >
+                            نمای پلان L شکل از بالا (بال اول {widthMm} × بال دوم {rightArmWidthMm} mm)
+                          </text>
+                          <path
+                            d={`M 0 0 H ${widthMm} V ${rightArmWidthMm} H ${Math.max(0, widthMm - depthMm)} V ${depthMm} H 0 Z`}
+                            fill="#1e293b"
+                            stroke="#a78bfa"
+                            strokeWidth={3}
                           />
                           <text
                             x={widthMm / 2}
-                            y={sY - 4}
-                            fill="#94a3b8"
-                            fontSize={12}
+                            y={depthMm / 2}
+                            fill="#e2e8f0"
+                            fontSize={14}
                             textAnchor="middle"
-                            fontFamily="monospace"
                           >
-                            طبقه {s + 1} ({shelfWidthMm} mm)
+                            عمق بال: {depthMm} mm
                           </text>
                         </g>
-                      );
-                    })}
-
-                    {/* خطوط اندازه بیرونی W */}
-                    <line x1={0} y1={-25} x2={widthMm} y2={-25} stroke="#38bdf8" strokeWidth={1.5} />
-                    <line x1={0} y1={-30} x2={0} y2={-15} stroke="#38bdf8" strokeWidth={1.5} />
-                    <line x1={widthMm} y1={-30} x2={widthMm} y2={-15} stroke="#38bdf8" strokeWidth={1.5} />
-                    <text
-                      x={widthMm / 2}
-                      y={-32}
-                      fill="#38bdf8"
-                      fontSize={16}
-                      fontWeight="bold"
-                      textAnchor="middle"
-                      fontFamily="monospace"
-                    >
-                      W = {widthMm} mm
-                    </text>
-
-                    {/* خط اندازه مفید داخلی */}
-                    <line
-                      x1={carcassThicknessMm}
-                      y1={bodyHeightMm / 2}
-                      x2={widthMm - carcassThicknessMm}
-                      y2={bodyHeightMm / 2}
-                      stroke="#4ade80"
-                      strokeWidth={1.5}
-                      strokeDasharray="3 3"
-                    />
-                    <text
-                      x={widthMm / 2}
-                      y={bodyHeightMm / 2 - 8}
-                      fill="#4ade80"
-                      fontSize={15}
-                      fontWeight="bold"
-                      textAnchor="middle"
-                      fontFamily="monospace"
-                    >
-                      فضای مفید بین پهلوها: {innerWidthMm} mm
-                    </text>
-
-                    {/* خط اندازه ارتفاع H */}
-                    <line x1={widthMm + 25} y1={0} x2={widthMm + 25} y2={bodyHeightMm} stroke="#38bdf8" strokeWidth={1.5} />
-                    <line x1={widthMm + 20} y1={0} x2={widthMm + 30} y2={0} stroke="#38bdf8" strokeWidth={1.5} />
-                    <line x1={widthMm + 20} y1={bodyHeightMm} x2={widthMm + 30} y2={bodyHeightMm} stroke="#38bdf8" strokeWidth={1.5} />
-                    <text
-                      x={widthMm + 35}
-                      y={bodyHeightMm / 2}
-                      fill="#38bdf8"
-                      fontSize={14}
-                      fontWeight="bold"
-                      fontFamily="monospace"
-                    >
-                      H = {bodyHeightMm} mm
-                    </text>
-                  </svg>
+                      )}
+                    </svg>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* ۳. لیست مهندسی برش و نوار ۴ لبه */}
             {activeTab === "CUT_LIST" && (
@@ -1226,14 +1862,14 @@ export function CabinetUnitConfigurator({
                           <td className="p-2 border font-bold">{part.name}</td>
                           <td className="p-2 border">
                             <Badge variant="outline" className="text-[10px]">
-                              {part.category}
+                              {categoryLabelFa(part.category)}
                             </Badge>
                           </td>
                           <td className="p-2 border font-mono font-bold">{part.final.lengthMm} mm</td>
                           <td className="p-2 border font-mono font-bold">{part.final.widthMm} mm</td>
                           <td className="p-2 border font-mono">{part.final.thicknessMm} mm</td>
                           <td className="p-2 border font-bold text-center">{part.quantityPerUnit * unitCount}</td>
-                          <td className="p-2 border text-muted-foreground">{part.grain}</td>
+                          <td className="p-2 border text-muted-foreground">{grainLabelFa(part.grain)}</td>
                           <td className="p-2 border font-mono text-[10px]">
                             {part.edge.L1 || "-"} / {part.edge.L2 || "-"}
                           </td>

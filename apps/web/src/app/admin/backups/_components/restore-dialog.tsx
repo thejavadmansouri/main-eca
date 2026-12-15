@@ -71,6 +71,11 @@ export function RestoreDialog({
                     {" — "}
                     حجم: {money(Math.round(file.sizeBytes / 1048576))} مگابایت
                   </div>
+                  <div className="mt-1 text-[11px] text-muted-foreground">
+                    {file.hasStorageArchive
+                      ? "پوشش: پایگاه داده + فایل‌های عمومی و مدارک پرسنلی"
+                      : "پوشش: فقط پایگاه داده (فایل‌های فعلی سرور حفظ می‌شوند)"}
+                  </div>
                 </div>
               ) : null}
 
@@ -124,6 +129,8 @@ export function RestoreResultCard({
     sourceFile: string;
     preRestoreFile: string | null;
     counts: { products: number; users: number };
+    storageRestored?: boolean;
+    restoredStorageDirs?: string[];
     pendingMigrations: string[];
     message: string;
   };
@@ -144,6 +151,12 @@ export function RestoreResultCard({
         <li>از فایل: {result.sourceFile}</li>
         <li>
           کالاها: {money(result.counts.products)} — کاربران: {money(result.counts.users)}
+        </li>
+        <li>
+          فایل‌ها و مدارک:{" "}
+          {result.storageRestored
+            ? `بازیابی شد (${(result.restoredStorageDirs ?? []).join("، ") || "کامل"})`
+            : "در این بک‌آپ نبود (فایل‌های فعلی دست‌نخورده ماندند)"}
         </li>
         {result.preRestoreFile ? (
           <li>پشتیبانِ پیش از بازیابی: {result.preRestoreFile}</li>

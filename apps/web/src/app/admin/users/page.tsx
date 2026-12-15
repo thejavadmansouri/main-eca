@@ -19,6 +19,13 @@ import {
   UserX,
   Sparkles,
   ExternalLink,
+  Eye,
+  EyeOff,
+  RefreshCw,
+  Copy,
+  Check,
+  X,
+  AlertTriangle,
 } from "lucide-react";
 import { useAuthStore } from "@/lib/auth-store";
 import {
@@ -82,6 +89,26 @@ const ROLE_BADGE_CLASS: Record<Role, string> = {
   SALES: "bg-sky-100 text-sky-700 border-sky-200",
 };
 
+const PERSIAN_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+/** تولید رمز خوانا و ساده برای تایپ راحت اپراتور روی موبایل/تبلت (۴ حرف + ۴ رقم، بدون کاراکترهای مشابه مثل 0/O و 1/l) */
+function generateReadablePassword(): string {
+  const letters = "abcdefghjkmnpqrstuvwxyz";
+  const digits = "23456789";
+  const rand = (max: number) => {
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return buf[0]! % max;
+    }
+    return Math.floor(Math.random() * max);
+  };
+  let out = "";
+  for (let i = 0; i < 4; i++) out += letters[rand(letters.length)];
+  for (let i = 0; i < 4; i++) out += digits[rand(digits.length)];
+  return out;
+}
+
 /** داخلِ صفحه‌ی میزبان سرتیترِ خودش را نشان نمی‌دهد. */
 export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
   const currentUser = useAuthStore((s) => s.user);
@@ -107,6 +134,7 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
 
   // ----- state دیالوگ‌ها -----
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [showCreatePwd, setShowCreatePwd] = React.useState(true);
   const [createForm, setCreateForm] = React.useState<CreateUserDto>({
     username: "",
     password: "",
@@ -122,9 +150,50 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
   const [roleTarget, setRoleTarget] = React.useState<User | null>(null);
   const [roleValue, setRoleValue] = React.useState<Role>("STAFF");
 
-  // دیالوگ بازنشانی رمز
+  // دیالوگ تغییر / بازنشانی رمز عبور
   const [pwdTarget, setPwdTarget] = React.useState<User | null>(null);
   const [pwdValue, setPwdValue] = React.useState("");
+  const [showResetPwd, setShowResetPwd] = React.useState(true);
+  const [pwdSavedResult, setPwdSavedResult] = React.useState<{
+    username: string;
+    fullName: string;
+    password: string;
+  } | null>(null);
+  const [copiedField, setCopiedField] = React.useState<"username" | "password" | "both" | null>(null);
+
+  // وقتی هر دیالوگی باز است، فیلد جستجوی جدول قفل می‌شود تا Autofill مرورگر نام کاربری ادمین را داخل جستجو نریزد
+  const anyDialogOpen = Boolean(pwdTarget || createOpen || roleTarget || permissionsTarget);
+
+  const copyText = React.useCallback(
+    async (text: string, field: "username" | "password" | "both", label: string) => {
+      try {
+        await navigator.clipboard?.writeText(text);
+        setCopiedField(field);
+        toast({ title: `${label} کپی شد` });
+        setTimeout(() => {
+          setCopiedField((prev) => (prev === field ? null : prev));
+        }, 2000);
+      } catch {
+        toast({ variant: "destructive", title: "کپی خودکار انجام نشد؛ متن را دستی انتخاب و کپی کنید" });
+      }
+    },
+    [toast],
+  );
+
+  const openPasswordDialog = React.useCallback((u: User) => {
+    setPwdTarget(u);
+    setPwdValue("");
+    setShowResetPwd(true);
+    setPwdSavedResult(null);
+    setCopiedField(null);
+  }, []);
+
+  const closePasswordDialog = React.useCallback(() => {
+    setPwdTarget(null);
+    setPwdValue("");
+    setPwdSavedResult(null);
+    setCopiedField(null);
+  }, []);
 
   // ----- دسترسی به فروشگاه اینترنتی (مستقل از نقش) -----
   const siteAccessMut = useMutation({
@@ -158,7 +227,12 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
 
   // POST /users
   const createMut = useMutation({
-    mutationFn: () => createUser(createForm),
+    mutationFn: () =>
+      createUser({
+        ...createForm,
+        username: createForm.username.trim(),
+        password: createForm.password.trim(),
+      }),
     onSuccess: (createdUser) => {
       toast({ title: "کاربر با موفقیت ساخته و به پرونده پرسنلی متصل شد" });
       qc.invalidateQueries({ queryKey: ["users"] });
@@ -193,15 +267,27 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
 
   // PATCH /users/:id/password
   const pwdMut = useMutation({
-    mutationFn: () => updateUserPassword(pwdTarget!.id, { password: pwdValue }),
+    mutationFn: () => {
+      if (!pwdTarget) throw new Error("کاربری انتخاب نشده است");
+      return updateUserPassword(pwdTarget.id, { password: pwdValue.trim() });
+    },
     onSuccess: () => {
-      toast({ title: "رمز عبور با موفقیت بازنشانی شد" });
-      setPwdTarget(null);
+      const cleanPassword = pwdValue.trim();
+      toast({
+        title: `رمز عبور «${pwdTarget?.fullName || pwdTarget?.username}» تغییر کرد`,
+      });
+      if (pwdTarget) {
+        setPwdSavedResult({
+          username: pwdTarget.username,
+          fullName: pwdTarget.fullName,
+          password: cleanPassword,
+        });
+      }
       setPwdValue("");
     },
     onError: (e: unknown) => {
       const msg =
-        e instanceof ApiException ? e.message : "خطا در بازنشانی رمز";
+        e instanceof ApiException ? e.message : "خطا در تغییر رمز عبور";
       toast({ variant: "destructive", title: "خطا", description: msg });
     },
   });
@@ -327,13 +413,37 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
         <CardContent className="p-4">
           <div className="flex flex-col md:flex-row items-center gap-3">
             <div className="relative flex-1 w-full">
-              <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Search className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
               <Input
+                type="search"
+                name="kardo-users-filter-query"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
+                readOnly={anyDialogOpen}
                 placeholder="جستجوی نام یا نام کاربری..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pr-9"
+                onChange={(e) => {
+                  if (anyDialogOpen) return;
+                  setSearchQuery(e.target.value);
+                }}
+                className="ps-9 pe-9"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  title="پاک کردن جستجو"
+                  aria-label="پاک کردن جستجو"
+                  className="absolute end-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-2 w-full md:w-auto">
               <Select value={roleFilter} onValueChange={setRoleFilter}>
@@ -382,10 +492,24 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                 ? "با فیلترهای انتخابی کاربری پیدا نشد."
                 : "برای شروع، اولین کاربر را بسازید."}
               action={
-                <Button onClick={() => setCreateOpen(true)}>
-                  <UserPlus className="h-4 w-4" />
-                  کاربر جدید
-                </Button>
+                searchQuery || roleFilter !== "ALL" || statusFilter !== "ALL" ? (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setRoleFilter("ALL");
+                      setStatusFilter("ALL");
+                    }}
+                  >
+                    <X className="h-4 w-4" />
+                    پاک کردن جستجو و فیلترها
+                  </Button>
+                ) : (
+                  <Button onClick={() => setCreateOpen(true)}>
+                    <UserPlus className="h-4 w-4" />
+                    کاربر جدید
+                  </Button>
+                )
               }
             />
           ) : (
@@ -529,14 +653,12 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                             <Button
                               variant="outline"
                               size="sm"
-                              className="h-7 text-[11px] px-2 gap-1"
-                              onClick={() => {
-                                setPwdTarget(u);
-                                setPwdValue("");
-                              }}
+                              className="h-7 text-[11px] px-2.5 gap-1 border-amber-200 text-amber-800 bg-amber-50/40 hover:bg-amber-100/70 font-medium"
+                              title={`تغییر رمز عبور برای ${u.username}`}
+                              onClick={() => openPasswordDialog(u)}
                             >
-                              <KeyRound className="h-3 w-3" />
-                              رمز
+                              <KeyRound className="h-3 w-3 text-amber-700" />
+                              تغییر رمز
                             </Button>
                           </div>
                         </TableCell>
@@ -566,7 +688,23 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
               مشخصات حساب کاربری را وارد کنید. پس از ساخت، می‌توانید مجوزهای بخش‌های سیستم را نیز سفارشی کنید.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-3">
+          <form
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (
+                createMut.isPending ||
+                !createForm.employeeId ||
+                !createForm.username.trim() ||
+                createForm.password.trim().length < 6 ||
+                !createForm.fullName.trim()
+              ) {
+                return;
+              }
+              createMut.mutate();
+            }}
+            className="flex flex-col gap-3"
+          >
             <div className="flex flex-col gap-2">
               <Label>پرونده پرسنلی مرتبط (منابع انسانی) *</Label>
               <Select
@@ -623,25 +761,68 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
               <Label htmlFor="u-username">نام کاربری سامانه *</Label>
               <Input
                 id="u-username"
+                name="create-staff-login-id"
+                dir="ltr"
+                className="font-mono text-left"
                 value={createForm.username}
                 onChange={(e) =>
                   setCreateForm((f) => ({ ...f, username: e.target.value }))
                 }
                 placeholder="ali.1001"
                 autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
               />
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="u-password">رمز عبور ورود *</Label>
-              <Input
-                id="u-password"
-                type="password"
-                value={createForm.password}
-                onChange={(e) =>
-                  setCreateForm((f) => ({ ...f, password: e.target.value }))
-                }
-                placeholder="حداقل ۶ کاراکتر"
-              />
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Input
+                    id="u-password"
+                    name="create-staff-initial-secret"
+                    type={showCreatePwd ? "text" : "password"}
+                    dir="ltr"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
+                    className="font-mono text-left pe-9"
+                    value={createForm.password}
+                    onChange={(e) =>
+                      setCreateForm((f) => ({ ...f, password: e.target.value }))
+                    }
+                    placeholder="حداقل ۶ کاراکتر انگلیسی یا عدد"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCreatePwd((s) => !s)}
+                    title={showCreatePwd ? "مخفی کردن رمز" : "نمایش رمز"}
+                    className="absolute end-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    {showCreatePwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 gap-1.5 text-xs shrink-0"
+                  onClick={() => {
+                    setCreateForm((f) => ({ ...f, password: generateReadablePassword() }));
+                    setShowCreatePwd(true);
+                  }}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  پیشنهاد رمز
+                </Button>
+              </div>
+              {PERSIAN_SCRIPT_RE.test(createForm.password) && (
+                <p className="text-[11px] text-amber-700 flex items-center gap-1">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  کیبورد شما فارسی است؛ بهتر است رمز انگلیسی یا عددی باشد.
+                </p>
+              )}
             </div>
             <div className="flex flex-col gap-2">
               <Label>نقش سازمانی *</Label>
@@ -663,28 +844,30 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
                 </SelectContent>
               </Select>
             </div>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setCreateOpen(false)}
-              disabled={createMut.isPending}
-            >
-              انصراف
-            </Button>
-            <Button
-              onClick={() => createMut.mutate()}
-              disabled={
-                createMut.isPending ||
-                !createForm.employeeId ||
-                !createForm.username.trim() ||
-                !createForm.password.trim() ||
-                !createForm.fullName.trim()
-              }
-            >
-              {createMut.isPending ? "در حال ساخت..." : "ساخت کاربر"}
-            </Button>
-          </DialogFooter>
+
+            <DialogFooter className="pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCreateOpen(false)}
+                disabled={createMut.isPending}
+              >
+                انصراف
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  createMut.isPending ||
+                  !createForm.employeeId ||
+                  !createForm.username.trim() ||
+                  createForm.password.trim().length < 6 ||
+                  !createForm.fullName.trim()
+                }
+              >
+                {createMut.isPending ? "در حال ساخت..." : "ساخت کاربر"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -736,43 +919,246 @@ export function UsersPanel({ embedded }: { embedded?: boolean } = {}) {
         </DialogContent>
       </Dialog>
 
-      {/* دیالوگ بازنشانی رمز */}
+      {/* دیالوگ تغییر / بازنشانی رمز عبور */}
       <Dialog
         open={!!pwdTarget}
-        onOpenChange={(o) => !o && setPwdTarget(null)}
+        onOpenChange={(o) => {
+          if (!o && !pwdMut.isPending) closePasswordDialog();
+        }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>بازنشانی رمز عبور</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-amber-600" />
+              {pwdSavedResult ? "رمز عبور با موفقیت تغییر کرد" : "تغییر رمز عبور کاربر"}
+            </DialogTitle>
             <DialogDescription>
-              رمز عبور جدید را برای «{pwdTarget?.fullName}» وارد کنید.
+              {pwdSavedResult
+                ? "مشخصات ورود زیر از همین لحظه فعال است؛ آن را کپی کرده و در اختیار کاربر قرار دهید."
+                : "رمز عبور جدید را برای حساب انتخاب‌شده تعیین کنید. رمز قبلی بلافاصله جایگزین می‌شود."}
             </DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="new-pwd">رمز جدید *</Label>
-            <Input
-              id="new-pwd"
-              type="password"
-              value={pwdValue}
-              onChange={(e) => setPwdValue(e.target.value)}
-              placeholder="حداقل ۶ کاراکتر"
-            />
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setPwdTarget(null)}
-              disabled={pwdMut.isPending}
+
+          {pwdSavedResult ? (
+            <div className="flex flex-col gap-4">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+                <div className="flex items-center gap-2 text-emerald-800 font-bold text-xs">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span>رمز جدید برای «{pwdSavedResult.fullName}» ثبت و فعال شد</span>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200/80 bg-white px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-muted-foreground">نام کاربری ورود</div>
+                      <div dir="ltr" className="font-mono text-xs font-bold text-slate-900 text-left truncate">
+                        {pwdSavedResult.username}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs gap-1 shrink-0"
+                      onClick={() => copyText(pwdSavedResult.username, "username", "نام کاربری")}
+                    >
+                      {copiedField === "username" ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                      کپی
+                    </Button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200/80 bg-white px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-muted-foreground">رمز عبور جدید</div>
+                      <div dir="ltr" className="font-mono text-sm font-black text-emerald-700 text-left break-all">
+                        {pwdSavedResult.password}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs gap-1 shrink-0"
+                      onClick={() => copyText(pwdSavedResult.password, "password", "رمز عبور جدید")}
+                    >
+                      {copiedField === "password" ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                      کپی
+                    </Button>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full gap-1.5 border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100/60 text-xs font-bold"
+                  onClick={() =>
+                    copyText(
+                      `نام کاربری: ${pwdSavedResult.username}\nرمز عبور: ${pwdSavedResult.password}`,
+                      "both",
+                      "نام کاربری و رمز عبور",
+                    )
+                  }
+                >
+                  {copiedField === "both" ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                  کپی نام کاربری و رمز با هم
+                </Button>
+              </div>
+
+              <DialogFooter className="gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setPwdSavedResult(null);
+                    setPwdValue("");
+                    setShowResetPwd(true);
+                  }}
+                >
+                  تغییر مجدد رمز
+                </Button>
+                <Button type="button" onClick={closePasswordDialog}>
+                  متوجه شدم، بستن
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <form
+              autoComplete="off"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (pwdMut.isPending || pwdValue.trim().length < 6) return;
+                pwdMut.mutate();
+              }}
+              className="flex flex-col gap-4"
             >
-              انصراف
-            </Button>
-            <Button
-              onClick={() => pwdMut.mutate()}
-              disabled={pwdMut.isPending || pwdValue.trim().length < 6}
-            >
-              {pwdMut.isPending ? "در حال ذخیره..." : "بازنشانی رمز"}
-            </Button>
-          </DialogFooter>
+              {/* کارت هویت کاربر هدف — کاملاً مشخص می‌کند رمز کدام حساب در حال تغییر است */}
+              {pwdTarget && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">{pwdTarget.fullName}</span>
+                    <Badge className={cn("border font-normal text-[11px]", ROLE_BADGE_CLASS[pwdTarget.role])}>
+                      {ROLE_LABELS[pwdTarget.role] ?? pwdTarget.role}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[11px] text-muted-foreground shrink-0">نام کاربری ورود:</span>
+                      <span
+                        dir="ltr"
+                        data-testid="pwd-target-username"
+                        className="font-mono text-xs font-bold text-slate-900 truncate"
+                      >
+                        {pwdTarget.username}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText(pwdTarget.username, "username", "نام کاربری")}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-slate-100 hover:text-foreground shrink-0"
+                      title="کپی نام کاربری"
+                    >
+                      {copiedField === "username" ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                      کپی
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="new-pwd" className="font-bold">
+                    رمز عبور جدید *
+                  </Label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs gap-1 text-primary hover:text-primary"
+                    onClick={() => {
+                      setPwdValue(generateReadablePassword());
+                      setShowResetPwd(true);
+                    }}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    پیشنهاد رمز خودکار
+                  </Button>
+                </div>
+
+                <div className="relative">
+                  <Input
+                    id="new-pwd"
+                    name="target-user-reset-secret"
+                    type={showResetPwd ? "text" : "password"}
+                    dir="ltr"
+                    autoFocus
+                    autoComplete="new-password"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
+                    className="font-mono text-left pe-10"
+                    value={pwdValue}
+                    onChange={(e) => setPwdValue(e.target.value)}
+                    placeholder="مثلاً saw1405 (حداقل ۶ کاراکتر)"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPwd((s) => !s)}
+                    title={showResetPwd ? "مخفی کردن رمز" : "نمایش رمز"}
+                    aria-label={showResetPwd ? "مخفی کردن رمز" : "نمایش رمز"}
+                    className="absolute end-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                  >
+                    {showResetPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+
+                {/* راهنمای زنده اعتبارسنجی و هشدار کیبورد فارسی */}
+                {PERSIAN_SCRIPT_RE.test(pwdValue) ? (
+                  <div className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800">
+                    <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
+                    <span>
+                      کیبورد شما فارسی است! برای اینکه کاربر هنگام ورود روی موبایل یا تبلت دچار مشکل نشود، زبان کیبورد را انگلیسی (EN) کنید.
+                    </span>
+                  </div>
+                ) : pwdValue.trim().length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    حداقل ۶ حرف انگلیسی یا عدد وارد کنید، یا دکمه «پیشنهاد رمز خودکار» را بزنید.
+                  </p>
+                ) : pwdValue.trim().length < 6 ? (
+                  <p className="text-[11px] text-amber-700 font-medium">
+                    رمز کوتاه است — حداقل ۶ کاراکتر لازم است ({toFa(6 - pwdValue.trim().length)} کاراکتر دیگر وارد کنید).
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-emerald-700 font-medium flex items-center gap-1">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    رمز معتبر است ({toFa(pwdValue.trim().length)} کاراکتر) — با زدن دکمه زیر بلافاصله اعمال می‌شود.
+                  </p>
+                )}
+              </div>
+
+              <DialogFooter className="gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={closePasswordDialog}
+                  disabled={pwdMut.isPending}
+                >
+                  انصراف
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={pwdMut.isPending || pwdValue.trim().length < 6}
+                  className="gap-1.5"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  {pwdMut.isPending ? "در حال ثبت رمز جدید..." : "ثبت و تغییر رمز عبور"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>

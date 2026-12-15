@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Optional,
   Param,
   ParseIntPipe,
   ParseUUIDPipe,
@@ -40,10 +41,12 @@ import {
   CreateContractDto,
   CreateDepartmentDto,
   CreateEmployeeDto,
+  CreateHrRulingTypeDto,
   CreatePayrollPeriodDto,
   UpdateContractDto,
   UpdateDepartmentDto,
   UpdateEmployeeDto,
+  UpdateHrRulingTypeDto,
   CreateLeaveDto,
   UpdateLeaveStatusDto,
   CreateSalaryAdvanceDto,
@@ -52,6 +55,18 @@ import {
   UpdatePayrollSlipDto,
 } from './dto/hr.dto';
 import { HrService } from './hr.service';
+import { HrSummaryService } from './hr-summary.service';
+import {
+  CreateProfileRecordDto,
+  DecideHrWorkflowDto,
+  EmployeeSummaryQueryDto,
+  MarkAdvancePaidDto,
+  SubmitAdvanceWithWorkflowDto,
+  SubmitLeaveWithWorkflowDto,
+  UpsertAttendanceDto,
+} from './dto/hr-phase6.dto';
+import { UploadsService } from '../uploads/uploads.service';
+import { SetKioskPinDto } from '../auth/dto/kiosk-pin.dto';
 
 /** کاربرِ احراز‌شده در درخواست (خروجی JwtStrategy). */
 interface HrRequestUser {
@@ -86,6 +101,8 @@ export class HrController {
   constructor(
     private readonly hrService: HrService,
     private readonly hrDocuments: HrDocumentsService,
+    private readonly uploads: UploadsService,
+    @Optional() private readonly hrSummary?: HrSummaryService,
   ) {}
 
   // ───────────────────────── استخدام و مدارک پرونده ─────────────────────────
@@ -199,6 +216,17 @@ export class HrController {
     return this.hrDocuments.manageAccount(id, dto, req.user);
   }
 
+  /** تنظیم یا حذف پین تبلت مشترک کارگاه برای اپراتور (DEC-02). */
+  @Patch('employees/:id/kiosk-pin')
+  @HrPermission('manage')
+  setEmployeeKioskPin(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: SetKioskPinDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrService.setEmployeeKioskPin(id, dto, req.user?.userId);
+  }
+
   // ───────────────────────── آمار و شاخص‌های کلیدی ─────────────────────────
   @Get('stats')
   async getHrStats() {
@@ -274,6 +302,51 @@ export class HrController {
     return this.hrService.deleteEmployee(id);
   }
 
+  @Post('employees/:id/avatar')
+  @HrPermission('manage')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  uploadEmployeeAvatar(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.uploads.uploadEmployeeAvatar(id, file);
+  }
+
+  @Delete('employees/:id/avatar')
+  @HrPermission('manage')
+  deleteEmployeeAvatar(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.uploads.deleteEmployeeAvatar(id);
+  }
+
+  // ───────────────────────── انواع احکام و قراردادها (تنظیمات کارگزینی) ─────────────────────────
+  @Get('ruling-types')
+  async getRulingTypes(@Query('category') category?: string) {
+    return this.hrService.getRulingTypes(category);
+  }
+
+  @Post('ruling-types')
+  @HrPermission('manage')
+  async createRulingType(@Body() dto: CreateHrRulingTypeDto) {
+    return this.hrService.createRulingType(dto);
+  }
+
+  @Patch('ruling-types/:id')
+  @HrPermission('manage')
+  async updateRulingType(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateHrRulingTypeDto,
+  ) {
+    return this.hrService.updateRulingType(id, dto);
+  }
+
+  @Delete('ruling-types/:id')
+  @HrPermission('manage')
+  async deleteRulingType(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.hrService.deleteRulingType(id);
+  }
+
   // ───────────────────────── احکام کارگزینی (Staff Decrees) ─────────────────────────
   @Get('contracts')
   async getContracts(
@@ -313,12 +386,13 @@ export class HrController {
 
   // ───────────────────────── دوره‌ها و فیش‌های حقوقی ─────────────────────────
   @Get('payroll-periods')
+  @HrPermission('payroll')
   async getPayrollPeriods() {
     return this.hrService.getPayrollPeriods();
   }
 
   @Post('payroll-periods')
-  @HrPermission('manage')
+  @HrPermission('payroll')
   async createPayrollPeriod(@Body() body: CreatePayrollPeriodDto) {
     return this.hrService.createPayrollPeriod(
       body.year,
@@ -327,15 +401,15 @@ export class HrController {
     );
   }
 
-  /** نرخ‌های قانونی سال (حداقل دستمزد، معافیت و پله‌های مالیات). */
+  /** نرخ‌ها و قوانین حقوق سال (حداقل دستمزد، بیمه، ضرایب، مرخصی، معافیت و پله‌های مالیات). */
   @Get('payroll-settings')
-  @HrPermission('view')
+  @HrPermission('rates_read')
   async getPayrollSetting(@Query('year') year?: string) {
     return this.hrService.getPayrollSetting(year);
   }
 
   @Put('payroll-settings/:year')
-  @HrPermission('manage')
+  @HrPermission('payroll')
   async updatePayrollSetting(
     @Param('year', new ParseIntPipe()) year: number,
     @Body() dto: UpdatePayrollSettingDto,
@@ -344,18 +418,19 @@ export class HrController {
   }
 
   @Get('payroll-periods/:id/slips')
+  @HrPermission('payroll')
   async getPayrollSlips(@Param('id') periodId: string) {
     return this.hrService.getPayrollSlips(periodId);
   }
 
   @Post('payroll-slips/calculate')
-  @HrPermission('manage')
+  @HrPermission('payroll')
   async calculatePayrollSlip(@Body() dto: CalculateSlipDto) {
     return this.hrService.calculatePayrollSlip(dto);
   }
 
   @Post('payroll-slips/batch')
-  @HrPermission('manage')
+  @HrPermission('payroll')
   async batchCalculatePayrollSlip(@Body() dto: BatchCalculateSlipsDto) {
     return this.hrService.batchCalculatePayroll(
       dto.periodId,
@@ -364,12 +439,13 @@ export class HrController {
   }
 
   @Get('payroll-slips/:id')
+  @HrPermission('payroll')
   async getPayrollSlipById(@Param('id') id: string) {
     return this.hrService.getPayrollSlipById(id);
   }
 
   @Patch('payroll-slips/:id')
-  @HrPermission('manage')
+  @HrPermission('payroll')
   async updatePayrollSlip(
     @Param('id') id: string,
     @Body() dto: UpdatePayrollSlipDto,
@@ -378,11 +454,13 @@ export class HrController {
   }
 
   @Get('payroll-periods/:id/tamin-diskette')
+  @HrPermission('payroll')
   async getTaminDiskette(@Param('id') periodId: string) {
     return this.hrService.generateTaminDiskette(periodId);
   }
 
   @Get('payroll-periods/:id/paya-file')
+  @HrPermission('payroll')
   async getPayaPaymentFile(@Param('id') periodId: string) {
     return this.hrService.generatePayaPaymentFile(periodId);
   }
@@ -476,7 +554,122 @@ export class HrController {
   async updateSalaryAdvanceStatus(
     @Param('id') id: string,
     @Body() dto: UpdateSalaryAdvanceStatusDto,
+    @Req() req: HrRequest,
   ) {
-    return this.hrService.updateSalaryAdvanceStatus(id, dto);
+    return this.hrService.updateSalaryAdvanceStatus(id, dto, req.user?.userId);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // فاز ۶: پروندهٔ خلاصهٔ بازه‌دار، حضور و غیاب، سوابق پرسنلی و پُل گردش کار
+  // ══════════════════════════════════════════════════════════════════════════
+
+  private summaryActor(req: HrRequest) {
+    return {
+      userId: String(req.user?.userId ?? ''),
+      role: req.user?.role,
+      permissions: req.user?.permissions,
+      canManageSite: req.user?.canManageSite,
+    };
+  }
+
+  @Get('employees/:id/summary')
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async getEmployeeSummary(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: EmployeeSummaryQueryDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.getEmployeeSummary(this.summaryActor(req), id, query);
+  }
+
+  @Get('employees/:id/attendance')
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async listEmployeeAttendance(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.listAttendance(this.summaryActor(req), id, from, to);
+  }
+
+  @Put('attendance')
+  @HrPermission('manage')
+  async upsertAttendance(@Body() dto: UpsertAttendanceDto, @Req() req: HrRequest) {
+    return this.hrSummary!.upsertAttendance(this.summaryActor(req), dto);
+  }
+
+  @Post('employees/:id/records')
+  @HrPermission('manage')
+  async createEmployeeRecord(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateProfileRecordDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.createProfileRecord(this.summaryActor(req), id, dto);
+  }
+
+  @Delete('records/:recordId')
+  @HrPermission('manage')
+  async deleteEmployeeRecord(
+    @Param('recordId', ParseUUIDPipe) recordId: string,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.deleteProfileRecord(this.summaryActor(req), recordId);
+  }
+
+  @Post('leaves/workflow')
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async submitLeaveWithWorkflow(
+    @Body() dto: SubmitLeaveWithWorkflowDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.submitLeaveWithWorkflow(this.summaryActor(req), dto);
+  }
+
+  @Post('leaves/:id/decide')
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async decideLeaveWorkflow(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DecideHrWorkflowDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.decideLeaveWorkflow(this.summaryActor(req), id, dto);
+  }
+
+  @Post('advances/workflow')
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async submitAdvanceWithWorkflow(
+    @Body() dto: SubmitAdvanceWithWorkflowDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.submitAdvanceWithWorkflow(this.summaryActor(req), dto);
+  }
+
+  @Post('advances/:id/decide')
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async decideAdvanceWorkflow(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DecideHrWorkflowDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.decideAdvanceWorkflow(this.summaryActor(req), id, dto);
+  }
+
+  @Post('advances/:id/pay')
+  @HrPermission('self')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async markAdvancePaid(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: MarkAdvancePaidDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.markAdvancePaid(this.summaryActor(req), id, dto);
   }
 }

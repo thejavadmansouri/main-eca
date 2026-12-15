@@ -124,6 +124,16 @@ export interface GeneralLedgerReport {
   entries: GeneralLedgerEntry[];
 }
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseToEndDate(to: string): Date {
+  const trimmed = to.trim();
+  if (DATE_ONLY_RE.test(trimmed)) {
+    return new Date(`${trimmed}T23:59:59.999Z`);
+  }
+  return new Date(trimmed);
+}
+
 @Injectable()
 export class TrialBalanceService {
   constructor(private prisma: PrismaService) {}
@@ -137,8 +147,8 @@ export class TrialBalanceService {
     includeZero?: boolean;
     includeCustomerDetails?: boolean;
   }): Promise<TrialBalanceReport> {
-    const fromDate = params.from ? new Date(params.from) : null;
-    const toDate = params.to ? new Date(params.to) : null;
+    const fromDate = params.from ? new Date(params.from.trim()) : null;
+    const toDate = params.to ? parseToEndDate(params.to) : null;
     const includeZero = params.includeZero ?? false;
     const includeCustomerDetails = params.includeCustomerDetails ?? true;
 
@@ -522,8 +532,8 @@ export class TrialBalanceService {
       throw new NotFoundException(`حساب ${account} تعریف نشده است`);
     }
 
-    const fromDate = params.from ? new Date(params.from) : null;
-    const toDate = params.to ? new Date(params.to) : null;
+    const fromDate = params.from ? new Date(params.from.trim()) : null;
+    const toDate = params.to ? parseToEndDate(params.to) : null;
 
     // ۱. محاسبه مانده ابتدای دوره (قبل از from)
     let openingAmount = 0;

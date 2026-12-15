@@ -22,6 +22,11 @@ import { StorefrontOrderService } from './storefront-order.service';
 import { StorefrontFavoritesService } from './storefront-favorites.service';
 import { StorefrontReviewsService } from './storefront-reviews.service';
 import { StorefrontStockNotifyService } from './storefront-stock-notify.service';
+import { StorefrontPaymentService } from './storefront-payment.service';
+import {
+  StorefrontContentService,
+  type CustomWoodInquiryInput,
+} from './storefront-content.service';
 import { CreateReviewDto } from './dto/create-review.dto';
 import { NotifyStockDto } from './dto/notify-stock.dto';
 import { CatalogQueryDto } from './dto/catalog-query.dto';
@@ -53,6 +58,8 @@ export class StorefrontController {
     private readonly favorites: StorefrontFavoritesService,
     private readonly reviews: StorefrontReviewsService,
     private readonly stockNotify: StorefrontStockNotifyService,
+    private readonly payments: StorefrontPaymentService,
+    private readonly content: StorefrontContentService,
   ) {}
 
   // ─────────── کاتالوگ (بدون ورود) ───────────
@@ -134,6 +141,24 @@ export class StorefrontController {
     return this.catalog.shippingZones();
   }
 
+  // ─────────── مجله تخصصی و سفارش برش/درب سفارشی (بدون ورود) ───────────
+
+  @Get('content')
+  listContent(@Query('kind') kind?: 'ARTICLE' | 'PAGE') {
+    return this.content.listContent(kind === 'PAGE' ? 'PAGE' : 'ARTICLE');
+  }
+
+  @Get('content/:slug')
+  getContent(@Param('slug') slug: string) {
+    return this.content.getArticle(slug);
+  }
+
+  @Throttle({ default: { limit: 6, ttl: 60_000 } })
+  @Post('custom-inquiry')
+  submitCustomInquiry(@Body() body: CustomWoodInquiryInput) {
+    return this.content.submitCustomInquiry(body);
+  }
+
   // ─────────── ورود با کد پیامکی ───────────
 
   /**
@@ -203,6 +228,31 @@ export class StorefrontController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.orders.cancel(me.customerId, id);
+  }
+
+  // ─────────── درگاه پرداخت اینترنتی (نیازمند ورود) ───────────
+
+  @UseGuards(CustomerAuthGuard)
+  @Post('orders/:id/pay')
+  startOrderPayment(
+    @CurrentCustomer() me: CustomerPrincipal,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body?: { callbackOrigin?: string },
+  ) {
+    return this.payments.startPayment(me.customerId, id, body?.callbackOrigin);
+  }
+
+  @UseGuards(CustomerAuthGuard)
+  @Post('payments/verify')
+  verifyOrderPayment(
+    @CurrentCustomer() me: CustomerPrincipal,
+    @Body() body: { authority: string; status?: 'OK' | 'NOK' },
+  ) {
+    return this.payments.verifyPayment(
+      me.customerId,
+      body?.authority ?? '',
+      body?.status ?? 'OK',
+    );
   }
 
   // ─────────── علاقه‌مندی (نیازمند ورود) ───────────

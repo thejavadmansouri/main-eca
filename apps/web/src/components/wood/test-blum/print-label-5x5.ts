@@ -3,6 +3,17 @@
  */
 
 import QRCode from 'qrcode';
+import {
+  buildPieceLabelData,
+  normalizeEdgeBand,
+  type LabelOrderLike,
+  type PieceLabelData,
+} from '@/lib/piece-label';
+import {
+  formatLinerLabelFa,
+  formatMiterLabelFa,
+  formatSteelStripLabelFa,
+} from '@/lib/door-spec-metadata';
 import { getNextStation, type WorkflowStep } from './workflow-generator';
 import type { PlacedPart } from './nesting-engine';
 
@@ -22,6 +33,7 @@ export interface LabelData {
   pvcEdgesText: string;
   features: string[];
   barcode: string;
+  pieceLabel: PieceLabelData;
 }
 
 export async function generatePartLabelData({
@@ -29,27 +41,49 @@ export async function generatePartLabelData({
   orderName = 'سفارش کارگاه کاردو',
   workflow,
   orderCode = '',
+  order,
 }: {
   part: PlacedPart | any;
   orderName?: string;
   workflow?: WorkflowStep[];
   orderCode?: string;
+  order?: LabelOrderLike | null;
 }): Promise<LabelData> {
-  const wf = workflow || part.workflow;
-  const next = getNextStation(wf);
+  const wf = workflow || part.workflow || part.customWorkflowSteps;
+  const pieceIndex = Number(part.pieceIndex) || 1;
+  const pieceLabel = buildPieceLabelData(
+    order
+      ? {
+          ...order,
+          code: order.code || orderCode,
+          projectTitle: order.projectTitle || orderName,
+        }
+      : {
+          code: orderCode,
+          projectTitle: orderName,
+        },
+    {
+      ...part,
+      workflow: wf,
+    },
+    pieceIndex,
+  );
 
-  const barcodeStr = part.barcode || part.id || `CUT-${orderCode || 'ORD'}-${Math.floor(Math.random() * 10000)}`;
+  const next = wf?.length
+    ? getNextStation(wf)
+    : {
+        key: pieceLabel.nextStationCode.toLowerCase(),
+        stationCode: pieceLabel.nextStationCode,
+        badge: pieceLabel.nextStationBadge,
+        title: pieceLabel.nextStationTitle,
+      };
+
+  const barcodeStr = pieceLabel.pieceCode;
 
   let qrDataUrl = '';
   try {
-    const qrPayload = JSON.stringify({
-      code: barcodeStr,
-      order: orderName,
-      part: part.name,
-      dims: `${part.finishedHeight || part.height || part.lengthMm}x${part.finishedWidth || part.width || part.widthMm}`,
-      next: next.stationCode,
-    });
-    qrDataUrl = await QRCode.toDataURL(qrPayload, {
+    // QR حاوی رشتهٔ خام کد قطعه (هرگز JSON نیست)
+    qrDataUrl = await QRCode.toDataURL(barcodeStr, {
       width: 140,
       margin: 0,
       errorCorrectionLevel: 'M',
@@ -59,12 +93,12 @@ export async function generatePartLabelData({
     console.error('Failed to generate QR code:', err);
   }
 
-  // تحلیل ۴ لبه PVC
+  // تحلیل ۴ لبه PVC با رعایت منطق edgeBand
   const edges = part.edges || {};
-  const hasTop = Boolean(edges.top || part.pvc1mm);
-  const hasBottom = Boolean(edges.bottom || part.pvc2mm || part.pvc1mm);
-  const hasLeft = Boolean(edges.left || part.pvc1mm);
-  const hasRight = Boolean(edges.right || part.pvc1mm);
+  const hasTop = Boolean(normalizeEdgeBand(edges.top ?? part.edgeL1) || part.pvc1mm);
+  const hasBottom = Boolean(normalizeEdgeBand(edges.bottom ?? part.edgeL2) || part.pvc2mm || part.pvc1mm);
+  const hasLeft = Boolean(normalizeEdgeBand(edges.left ?? part.edgeW1) || part.pvc1mm);
+  const hasRight = Boolean(normalizeEdgeBand(edges.right ?? part.edgeW2) || part.pvc1mm);
 
   const pvcParts: string[] = [];
   if (hasTop && hasBottom && hasLeft && hasRight) {
@@ -76,26 +110,30 @@ export async function generatePartLabelData({
   const pvcEdgesText = pvcParts.length > 0 ? pvcParts.join(' + ') : 'بدون نوار';
 
   const features: string[] = [];
-  if (part.miter && part.miter !== 'none') features.push(`فارسی‌بر (${part.miter})`);
-  if (part.liner && part.liner !== 'none') features.push(`لاینر (${part.liner === 'recessed' ? 'توکار' : 'روکار'})`);
-  if (part.steelStrip && part.steelStrip !== 'none') features.push(`استیل (${part.steelStrip})`);
-  if (part.isCnc) features.push('ابزار CNC');
+  const miterFeature = formatMiterLabelFa(part.miter);
+  const linerFeature = formatLinerLabelFa(part.liner);
+  const steelFeature = formatSteelStripLabelFa(part.steelStrip);
+  if (miterFeature) features.push(miterFeature);
+  if (linerFeature) features.push(linerFeature);
+  if (steelFeature) features.push(steelFeature);
+  if (pieceLabel.isCnc) features.push('ابزار CNC');
 
   return {
     orderName,
-    partId: part.id,
-    partName: part.name || part.partName || 'قطعه کارگاهی',
-    pieceIndex: part.pieceIndex || 1,
-    totalPieces: part.totalPieces || part.count || 1,
-    lengthMm: Number(part.finishedHeight || part.height || part.lengthMm || 0),
-    widthMm: Number(part.finishedWidth || part.width || part.widthMm || 0),
-    thicknessMm: Number(part.thickness || part.thicknessMm || 16),
-    material: part.material || part.materialType || 'MDF ۱۶ میل',
+    partId: part.id || part.baseId || barcodeStr,
+    partName: pieceLabel.partName,
+    pieceIndex: pieceLabel.pieceIndex,
+    totalPieces: pieceLabel.orderTotal,
+    lengthMm: pieceLabel.lengthMm,
+    widthMm: pieceLabel.widthMm,
+    thicknessMm: pieceLabel.thicknessMm,
+    material: pieceLabel.material,
     nextStationBadge: next.badge,
     nextStationTitle: next.title,
     qrDataUrl,
     pvcEdgesText,
     features,
     barcode: barcodeStr,
+    pieceLabel,
   };
 }

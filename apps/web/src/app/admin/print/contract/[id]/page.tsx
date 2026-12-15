@@ -5,7 +5,9 @@ import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { Printer, ArrowRight, FileDown, CheckCircle2 } from "lucide-react";
 import { getProjectContract } from "@/lib/api";
+import { sanitizeExportFilename } from "@/lib/document-export";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ContractSheet } from "../../_components/contract-sheet";
 import type { PaperSize } from "../../_components/print-styles";
 
@@ -90,18 +92,26 @@ export default function ContractPrintPage({
           </div>
 
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700 select-none">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={showTermsDetail}
-              onChange={(e) => setShowTermsDetail(e.target.checked)}
-              className="size-4 rounded border-slate-300 accent-primary"
+              onCheckedChange={(checked) => setShowTermsDetail(Boolean(checked))}
             />
             <span>بندهای گارانتی و تاخیر</span>
           </label>
 
           <Button
             size="sm"
-            onClick={() => window.print()}
+            onClick={() => {
+              const prev = document.title;
+              document.title = sanitizeExportFilename(`قرارداد-${contract.contractNumber}`);
+              try {
+                window.print();
+              } finally {
+                window.setTimeout(() => {
+                  document.title = prev;
+                }, 300);
+              }
+            }}
             className="h-8 gap-2 bg-primary px-4 font-bold text-primary-foreground shadow-xs cursor-pointer"
           >
             <Printer className="size-4" />

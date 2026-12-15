@@ -10,6 +10,11 @@
     "schema": "apps/api/prisma/schema.prisma"
   },
   "scripts": {
+    "build:wood-engine": "npm run build --workspace=@warehouse-os/wood-engine",
+    "build": "npm run build:wood-engine && npm run build:api && npm run build:web",
+    "typecheck:wood-engine": "npm run typecheck --workspace=@warehouse-os/wood-engine",
+    "test:wood-engine": "npm test --workspace=@warehouse-os/wood-engine",
+    "test:designer": "npm --prefix \"test blum\" test",
     "dev:api": "npm run start:dev --workspace=@warehouse-os/api",
     "dev:web": "npm run dev --workspace=@warehouse-os/web",
     "build:api": "npm run build --workspace=@warehouse-os/api",
@@ -19,14 +24,15 @@
     "db:studio": "prisma studio",
     "typecheck:api": "tsc --noEmit -p apps/api/tsconfig.json",
     "typecheck:web": "tsc --noEmit -p apps/web/tsconfig.json",
-    "typecheck": "npm run typecheck:api && npm run typecheck:web",
-    "test:api": "npm test --workspace=@warehouse-os/api",
-    "test:web": "npm test --workspace=@warehouse-os/web",
-    "test": "npm run test:api && npm run test:web",
+    "typecheck": "npm run typecheck:wood-engine && npm run typecheck:api && npm run typecheck:web",
+    "test:api": "npm test --workspace=@warehouse-os/api --",
+    "test:web": "npm test --workspace=@warehouse-os/web --",
+    "test": "npm run test:wood-engine && npm run test:designer && npm run test:api -- --runInBand && npm run test:web -- --maxWorkers=2",
     "lint:api": "npm run lint --workspace=@warehouse-os/api",
     "lint:web": "npm run lint --workspace=@warehouse-os/web",
     "lint": "npm run lint:web && npm run lint:api",
-    "verify": "npm run typecheck && npm run test"
+    "verify": "npm run typecheck && npm run test",
+    "pretypecheck": "npm run build:wood-engine"
   },
   "devDependencies": {
     "@types/multer": "^2.2.0",

@@ -161,4 +161,34 @@ describe("Onboarding Header & Readiness Components", () => {
 
     expect(screen.getByText("شروع اولین سفارش کارگاه")).toBeDefined();
   });
+
+  it("prompts for missing shop name, employees, and workers in readiness footer", () => {
+    const onOpenStep = vi.fn();
+    render(
+      <OnboardingReadinessFooter
+        hasShopName={false}
+        hasCustomers={true}
+        hasAccounts={true}
+        hasWarehouses={true}
+        hasEmployees={false}
+        hasWorkers={false}
+        customersCount={1}
+        accountsCount={1}
+        warehousesCount={1}
+        employeesCount={0}
+        workersCount={0}
+        onOpenStepForm={onOpenStep}
+        onDismiss={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByText("تکمیل نام فروشگاه"));
+    expect(onOpenStep).toHaveBeenCalledWith("shop");
+
+    fireEvent.click(screen.getByText("ثبت پرسنل"));
+    expect(onOpenStep).toHaveBeenCalledWith("employees");
+
+    fireEvent.click(screen.getByText("تعریف کاربر / کارگر"));
+    expect(onOpenStep).toHaveBeenCalledWith("workers");
+  });
 });

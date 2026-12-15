@@ -1,9 +1,13 @@
 "use client";
 
 import { use, useState } from "react";
+import { useRouter } from "next/navigation";
+import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getOpenAccountSheet } from "@/lib/api";
+import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
+import { faDate } from "@/lib/format";
 import {
   OpenAccountSheet,
   type PaperSize,
@@ -24,6 +28,7 @@ export default function OpenAccountPrintPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  const router = useRouter();
   const { id } = use(params);
   // اندازه از کوئری‌استرینگ خوانده می‌شود — lazy init، نه effect (سبزِ lint).
   const [size, setSize] = useState<PaperSize>(() => {
@@ -43,7 +48,15 @@ export default function OpenAccountPrintPage({
 
   return (
     <>
-      <div className="no-print flex items-center gap-2 border-b bg-white px-4 py-2.5 text-sm">
+      <div className="no-print sticky top-0 z-50 flex items-center gap-2 border-b bg-white/95 px-4 py-2.5 text-sm backdrop-blur-xs shadow-xs" dir="rtl">
+        <button
+          type="button"
+          onClick={() => router.back()}
+          className="me-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 font-bold text-slate-700 hover:bg-slate-100 transition-colors"
+        >
+          <ArrowRight className="size-4" />
+          <span>بازگشت</span>
+        </button>
         <span className="text-slate-600">اندازه‌ی کاغذ:</span>
         {(["a4", "a5"] as const).map((s) => (
           <button
@@ -59,13 +72,76 @@ export default function OpenAccountPrintPage({
             {s.toUpperCase()}
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="ms-auto rounded-md bg-blue-600 px-4 py-1.5 text-white"
-        >
-          چاپ
-        </button>
+        <div className="ms-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const sData = sheet.data;
+              let idx = 0;
+              const rows = sData.visits.flatMap((v) =>
+                v.lines.map((l) => ({
+                  idx: ++idx,
+                  visit: `نوبت ${v.number} (${faDate(v.createdAt)})`,
+                  product: l.productName,
+                  sku: l.sku ?? "—",
+                  qty: Math.max(0, l.effectiveQuantity),
+                  unit: l.unit ?? "",
+                  unitPrice: l.unitPrice,
+                  returned: l.returnedQuantity,
+                  total: Math.max(0, l.lineTotal),
+                })),
+              );
+              void exportStructuredExcel({
+                filename: `صورت-حساب-باز-${sData.number}`,
+                sheetName: "حساب باز",
+                title: `صورت‌حساب کلی حساب باز شماره ${sData.number}`,
+                meta: [
+                  ["خریدار", sData.customerName],
+                  ["تاریخ باز شدن", faDate(sData.createdAt)],
+                ],
+                columns: [
+                  { header: "ردیف", key: "idx", width: 8 },
+                  { header: "نوبت خرید", key: "visit", width: 22 },
+                  { header: "شرح کالا", key: "product", width: 30 },
+                  { header: "کد کالا", key: "sku", width: 16 },
+                  { header: "تعداد", key: "qty", width: 10 },
+                  { header: "واحد", key: "unit", width: 10 },
+                  { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
+                  { header: "مرجوعی", key: "returned", width: 10 },
+                  { header: "مبلغ (تومان)", key: "total", width: 18 },
+                ],
+                rows,
+                summaryRows: [
+                  ["مبلغ قابل پرداخت", sData.totals.net],
+                  ["پرداخت‌شده", sData.totals.paid],
+                  ["مانده", sData.totals.remaining],
+                ],
+              });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100 transition-colors"
+          >
+            <FileSpreadsheet className="size-4" />
+            <span>خروجی اکسل</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const prev = document.title;
+              document.title = sanitizeExportFilename(`صورت-حساب-باز-${sheet.data.number}`);
+              try {
+                window.print();
+              } finally {
+                window.setTimeout(() => {
+                  document.title = prev;
+                }, 300);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-700 transition-colors"
+          >
+            <Printer className="size-4" />
+            <span>چاپ / ذخیره PDF</span>
+          </button>
+        </div>
       </div>
 
       <OpenAccountSheet sheet={sheet.data} size={size} />

@@ -345,8 +345,20 @@ export default function InvoiceDetailPage() {
                 <TableRow key={l.id}>
                   <TableCell className="font-medium">
                     <div className="max-w-[20rem] truncate">{l.product.name}</div>
-                    <div className="text-xs tabular-nums text-muted-foreground">
-                      {toFa(l.product.sku ?? "")}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs tabular-nums text-muted-foreground">
+                      <span>{toFa(l.product.sku ?? "")}</span>
+                      {(l.product as any).material && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">{(l.product as any).material}</span>
+                      )}
+                      {(l.product as any).color && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">{(l.product as any).color}</span>
+                      )}
+                      {(l.product as any).dimensions && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono" dir="ltr">{(l.product as any).dimensions}</span>
+                      )}
+                      {(l.product as any).thicknessMm != null && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">{toFa((l.product as any).thicknessMm)} میل</span>
+                      )}
                     </div>
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">

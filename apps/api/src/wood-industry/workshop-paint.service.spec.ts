@@ -206,4 +206,72 @@ describe('WorkshopPaintService (Phase 3 Paint Scale & Stock)', () => {
     expect(retryRes.id).toBe('pb-new');
     expect(inventoryOperation.execute).toHaveBeenCalledTimes(2);
   });
+
+  it('auto-prints PAINT_BATCH label after creation, stays non-fatal on printer failure, and respects autoPrintLabel=false', async () => {
+    const labelsService = {
+      printWorkshopLabelDirect: jest.fn().mockResolvedValue({ printed: true }),
+    };
+    const prisma: any = {
+      paintMixingBatch: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({
+          id: 'pb-auto-1',
+          batchNumber: 'PNT-2612-9001',
+          colorCode: 'RAL 9010',
+          actualWeightGrams: 1750,
+          curingMinutes: 240,
+        }),
+      },
+      productionOrder: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'ord-1', code: 'WO-100' }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      productionStageUpdate: { create: jest.fn().mockResolvedValue({}) },
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+    };
+    const inventoryOperation = { execute: jest.fn() };
+    const service = new WorkshopPaintService(
+      prisma,
+      inventoryOperation as any,
+      labelsService as any,
+    );
+
+    const dto = {
+      productionOrderId: 'ord-1',
+      coatingType: 'POLYURETHANE',
+      colorCode: 'RAL 9010',
+      surfaceAreaSqM: 5,
+      baseWeightGrams: 1000,
+      hardenerWeightGrams: 500,
+      thinnerWeightGrams: 250,
+    };
+
+    const res = await service.createPaintBatchWithStock(dto, {
+      userId: 'u-painter',
+      fullName: 'مرادی',
+    });
+    expect(res.autoLabelPrinted).toBe(true);
+    expect(res.labelPrintError).toBeNull();
+    expect(labelsService.printWorkshopLabelDirect).toHaveBeenCalledWith(
+      { kind: 'PAINT_BATCH', paintBatchId: 'pb-auto-1' },
+      { userId: 'u-painter', fullName: 'مرادی' },
+    );
+
+    labelsService.printWorkshopLabelDirect.mockRejectedValueOnce(
+      new Error('PRINTER_NOT_CONFIGURED'),
+    );
+    const offlineRes = await service.createPaintBatchWithStock(dto);
+    expect(offlineRes.id).toBe('pb-auto-1');
+    expect(offlineRes.autoLabelPrinted).toBe(false);
+    expect(offlineRes.labelPrintError).toBe('PRINTER_NOT_CONFIGURED');
+
+    labelsService.printWorkshopLabelDirect.mockClear();
+    const skippedRes = await service.createPaintBatchWithStock({
+      ...dto,
+      autoPrintLabel: false,
+    });
+    expect(skippedRes.autoLabelPrinted).toBe(false);
+    expect(skippedRes.labelPrintError).toBeNull();
+    expect(labelsService.printWorkshopLabelDirect).not.toHaveBeenCalled();
+  });
 });

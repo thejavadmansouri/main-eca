@@ -1,0 +1,29 @@
+-- Phase 1 HR Payroll Integrity & Tamin Workshop Metadata
+ALTER TABLE "PayrollSetting"
+  ADD COLUMN IF NOT EXISTS "taminWorkshopCode" TEXT,
+  ADD COLUMN IF NOT EXISTS "taminWorkshopName" TEXT;
+
+ALTER TABLE "PayrollSlip"
+  ADD COLUMN IF NOT EXISTS "contractId" TEXT,
+  ADD COLUMN IF NOT EXISTS "holidayHours" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "nightShiftHours" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "holidayPay" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "nightShiftPay" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "missionAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "delayDeduction" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "unpaidLeaveDays" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "isManuallyEdited" BOOLEAN NOT NULL DEFAULT false;
+
+CREATE INDEX IF NOT EXISTS "PayrollSlip_contractId_idx" ON "PayrollSlip"("contractId");
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'PayrollSlip_contractId_fkey'
+  ) THEN
+    ALTER TABLE "PayrollSlip"
+      ADD CONSTRAINT "PayrollSlip_contractId_fkey"
+      FOREIGN KEY ("contractId") REFERENCES "EmployeeContract"("id")
+      ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END $$;

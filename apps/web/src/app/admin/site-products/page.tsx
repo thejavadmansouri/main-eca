@@ -28,16 +28,90 @@ import {
   type SiteReadyProduct,
 } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
+import { useAuthStore } from "@/lib/auth-store";
 import { qty, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type FilterTab = "ALL" | "READY" | "PUBLISHED" | "INCOMPLETE";
 
-function thumbSrc(path: string | null): string | null {
+function resolveThumbRequest(path: string | null): { url: string; protected: boolean } | null {
   if (!path) return null;
-  if (path.startsWith("http")) return path;
-  const clean = path.replace(/^\/+/, "");
-  return `${apiUrl()}/admin/product-images/file/${clean}`;
+  const normalized = path.replace(/\\/g, "/");
+  if (/^https?:\/\//i.test(normalized)) return { url: normalized, protected: false };
+  const clean = normalized.replace(/^\/+/, "");
+  if (clean.startsWith("admin/product-images/file/")) {
+    return { url: `${apiUrl()}/${clean}`, protected: true };
+  }
+  if (clean.startsWith("storage/staging/")) {
+    return { url: `${apiUrl()}/admin/product-images/file/${clean}`, protected: true };
+  }
+  if (clean.startsWith("storage/products/") || clean.startsWith("storage/")) {
+    return { url: `${apiUrl()}/${clean}`, protected: false };
+  }
+  return { url: `${apiUrl()}/storage/products/${clean}`, protected: false };
+}
+
+function ProductThumb({ path }: { path: string | null }) {
+  const token = useAuthStore((s) => s.token);
+  const resolved = React.useMemo(() => resolveThumbRequest(path), [path]);
+  const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
+  const [failed, setFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setFailed(false);
+    setBlobUrl(null);
+    if (!resolved || !resolved.protected) return;
+
+    const controller = new AbortController();
+    let createdUrl: string | null = null;
+
+    fetch(resolved.url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: "include",
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.blob();
+      })
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        createdUrl = URL.createObjectURL(blob);
+        setBlobUrl(createdUrl);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || err?.name === "AbortError") return;
+        setFailed(true);
+      });
+
+    return () => {
+      controller.abort();
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [resolved, token]);
+
+  if (!resolved || failed) {
+    return (
+      <div className="flex size-11 shrink-0 items-center justify-center rounded-md border border-dashed bg-muted text-muted-foreground">
+        <ImagePlus className="size-4" />
+      </div>
+    );
+  }
+
+  const src = resolved.protected ? blobUrl : resolved.url;
+  if (!src) {
+    return <div className="size-11 shrink-0 rounded-md border bg-muted/40 animate-pulse" />;
+  }
+
+  return (
+    <img
+      src={src}
+      alt=""
+      className="size-11 rounded-md border object-cover shrink-0"
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
 export default function SiteProductsPage() {
@@ -181,24 +255,13 @@ export default function SiteProductsPage() {
             </TableHeader>
             <TableBody>
               {filteredRows.map((p) => {
-                const src = thumbSrc(p.image);
                 const isPending = busyId === p.id;
                 return (
                   <TableRow key={p.id} className="hover:bg-muted/20">
                     {/* ستون ادغام‌شده: عکس + نام + SKU */}
                     <TableCell>
                       <div className="flex items-center gap-3">
-                        {src ? (
-                          <img
-                            src={src}
-                            alt=""
-                            className="size-11 rounded-md border object-cover shrink-0"
-                          />
-                        ) : (
-                          <div className="flex size-11 shrink-0 items-center justify-center rounded-md border border-dashed bg-muted text-muted-foreground">
-                            <ImagePlus className="size-4" />
-                          </div>
-                        )}
+                        <ProductThumb path={p.image} />
                         <div>
                           <p className="font-bold text-foreground text-[13px]">{p.name}</p>
                           <div className="flex items-center gap-2 mt-0.5" dir="ltr">

@@ -8,7 +8,6 @@ import {
   Printer,
   Download,
   Recycle,
-  Sparkles,
   AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -26,13 +25,6 @@ import {
 import { build1DReportHtml, openPrintableCuttingReport } from "./cutting-report-pdf";
 import { triggerTextDownload } from "./sheet-dxf-exporter";
 
-const DEMO_1D_PARTS: LinearPartInput[] = [
-  { id: "l1", name: "پروفیل فریم درب شیشه‌ای (قدی)", lengthMm: 2150, count: 4, material: "پروفیل آلومینیوم مشکی" },
-  { id: "l2", name: "پروفیل افقی فریم شیشه‌ای", lengthMm: 520, count: 4, material: "پروفیل آلومینیوم مشکی" },
-  { id: "l3", name: "دستگیره شاخه‌ای مخفی G", lengthMm: 896, count: 4, material: "پروفیل دستگیره G شامپاینی" },
-  { id: "l4", name: "دستگیره شاخه‌ای کشو", lengthMm: 596, count: 6, material: "پروفیل دستگیره G شامپاینی" },
-];
-
 interface LinearOptimizerWorkspaceProps {
   orderName?: string;
   initialParts?: LinearPartInput[];
@@ -45,8 +37,22 @@ export function LinearOptimizerWorkspace({
   initialStockBars,
 }: LinearOptimizerWorkspaceProps) {
   const [parts, setParts] = React.useState<LinearPartInput[]>(() =>
-    initialParts && initialParts.length > 0 ? initialParts : DEMO_1D_PARTS,
+    initialParts && initialParts.length > 0 ? initialParts : [],
   );
+  const initialPartsSig = React.useMemo(
+    () => JSON.stringify(initialParts ?? []),
+    [initialParts],
+  );
+  const lastInitialSigRef = React.useRef(initialPartsSig);
+
+  React.useEffect(() => {
+    if (initialPartsSig === lastInitialSigRef.current) return;
+    lastInitialSigRef.current = initialPartsSig;
+    setParts((prev) => {
+      const manual = prev.filter((p) => p.id?.startsWith("1d-manual-"));
+      return [...(initialParts ?? []), ...manual];
+    });
+  }, [initialPartsSig, initialParts]);
   const [stockLengthMm, setStockLengthMm] = React.useState<number>(6000);
   const [offcutBars, setOffcutBars] = React.useState<LinearStockInput[]>([]);
   const [kerfMm, setKerfMm] = React.useState<number>(3);
@@ -84,15 +90,15 @@ export function LinearOptimizerWorkspace({
   );
 
   const handleAddPart = () => {
-    if (newLen <= 0) return;
+    if (!Number.isFinite(newLen) || newLen <= 0) return;
     setParts((prev) => [
       ...prev,
       {
-        id: `1d-${Date.now()}`,
+        id: `1d-manual-${Date.now()}`,
         name: newName.trim() || "قطعه خطی",
         material: newMat.trim() || "عمومی",
         lengthMm: newLen,
-        count: Math.max(1, newCount),
+        count: Math.max(1, Number.isFinite(newCount) ? Math.floor(newCount) : 1),
       },
     ]);
   };
@@ -156,30 +162,23 @@ export function LinearOptimizerWorkspace({
           <Card className="p-3.5 rounded-2xl border border-border/70 space-y-2.5 text-xs">
             <div className="font-bold flex items-center justify-between">
               <span>تنظیمات شاخه و اره فارسی‌بر</span>
-              <button
-                type="button"
-                onClick={() => setParts(DEMO_1D_PARTS)}
-                className="text-[11px] text-primary hover:underline flex items-center gap-1"
-              >
-                <Sparkles className="size-3" /> نمونه پروفیل و دستگیره
-              </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">طول شاخه نو (mm)</span>
-                <Input type="number" value={stockLengthMm} onChange={(e) => setStockLengthMm(Number(e.target.value) || 6000)} className="h-8 text-xs font-mono" />
+                <Input type="number" min={100} value={stockLengthMm} onChange={(e) => { const n = Number(e.target.value); setStockLengthMm(Number.isFinite(n) && n > 0 ? n : 6000); }} className="h-8 text-xs font-mono" />
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">تیغه اره (mm)</span>
-                <Input type="number" value={kerfMm} onChange={(e) => setKerfMm(Math.max(0, Number(e.target.value)))} className="h-8 text-xs font-mono" />
+                <Input type="number" min={0} value={kerfMm} onChange={(e) => { const n = Number(e.target.value); setKerfMm(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-8 text-xs font-mono" />
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">سرشاخه Trim (mm)</span>
-                <Input type="number" value={trimStartMm} onChange={(e) => setTrimStartMm(Math.max(0, Number(e.target.value)))} className="h-8 text-xs font-mono" />
+                <Input type="number" min={0} value={trimStartMm} onChange={(e) => { const n = Number(e.target.value); setTrimStartMm(Number.isFinite(n) ? Math.max(0, n) : 0); }} className="h-8 text-xs font-mono" />
               </label>
               <label className="space-y-1">
                 <span className="text-[10px] text-muted-foreground">حداقل پرتی مفید</span>
-                <Input type="number" value={minReusableRemnantMm} onChange={(e) => setMinReusableRemnantMm(Math.max(50, Number(e.target.value)))} className="h-8 text-xs font-mono" />
+                <Input type="number" min={50} value={minReusableRemnantMm} onChange={(e) => { const n = Number(e.target.value); setMinReusableRemnantMm(Number.isFinite(n) ? Math.max(50, n) : 50); }} className="h-8 text-xs font-mono" />
               </label>
             </div>
           </Card>
@@ -247,6 +246,11 @@ export function LinearOptimizerWorkspace({
 
         {/* نمودار شاخه‌ها */}
         <div className="lg:col-span-7 space-y-3">
+          {result.groups.length === 0 && (
+            <Card className="p-8 text-center text-xs text-muted-foreground border-dashed">
+              هنوز قطعه‌ای برای برش شاخه‌ای اضافه نشده است. از بخش مقابل ابعاد و تعداد پروفیل را وارد کنید.
+            </Card>
+          )}
           {result.groups.map((group) => (
             <Card key={group.groupKey} className="p-4 rounded-2xl border border-border/70 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/60">

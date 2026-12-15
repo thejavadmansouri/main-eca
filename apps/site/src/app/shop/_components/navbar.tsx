@@ -1,12 +1,19 @@
 "use client";
 
-// نوار بالای سایت: بنر مغازه، جستجو، سبد، ورود/اکانت.
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { LogOut, Package, Search, ShoppingBag, Store, UserRound } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  GitCompareArrows,
+  Layers,
+  LogOut,
+  Package,
+  Search,
+  ShoppingBag,
+  UserRound,
+  X,
+} from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
@@ -21,14 +28,24 @@ import {
 import { useShopSettings } from "./settings";
 import { OtpDialog } from "./otp-dialog";
 import { cartCount, useShopCart } from "@/lib/shop-cart";
+import { useShopCompare } from "@/lib/shop-compare";
 import { useShopAuth } from "@/lib/shop-auth";
 import { useShopLogin } from "@/lib/shop-login-ui";
 import { toFa } from "@/lib/format";
 
+const NAV_LINKS = [
+  { href: "/shop", label: "فروشگاه", exact: true },
+  { href: "/shop/doors", label: "درب‌های CNC", exact: false },
+  { href: "/shop/custom-order", label: "سفارش برش", exact: false },
+  { href: "/shop/blog", label: "مجله و راهنما", exact: false },
+];
+
 export function ShopNavbar() {
   const { settings } = useShopSettings();
   const router = useRouter();
+  const pathname = usePathname();
   const items = useShopCart((s) => s.items);
+  const compareIds = useShopCompare((s) => s.ids);
   const { token, customer, clear } = useShopAuth();
   const [q, setQ] = React.useState("");
   const loginOpen = useShopLogin((s) => s.open);
@@ -37,6 +54,7 @@ export function ShopNavbar() {
   const loginOnSuccess = useShopLogin((s) => s.onSuccess);
 
   const count = cartCount(items);
+  const compareCount = compareIds.length;
 
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,86 +63,168 @@ export function ShopNavbar() {
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3">
-        <Link href="/shop" className="flex items-center gap-2 font-bold text-primary">
-          <Store className="size-5" aria-hidden />
-          <span className="truncate">{settings?.name ?? "فروشگاه اینترنتی"}</span>
+    <header className="kardo-glass sticky top-0 z-40">
+      <div className="mx-auto flex h-15 max-w-7xl items-center gap-4 px-4">
+        {/* لوگو و نام فروشگاه */}
+        <Link
+          href="/shop"
+          className="flex shrink-0 items-center gap-2.5 font-extrabold tracking-tight text-[#0C333A] transition-opacity hover:opacity-85 dark:text-white"
+        >
+          <span className="flex size-8.5 items-center justify-center rounded-xl bg-[#0C333A] text-[#EBAA84]">
+            <Layers className="size-4" aria-hidden />
+          </span>
+          <span className="max-w-[170px] truncate text-sm sm:max-w-none sm:text-[15px]">
+            {settings?.name ?? "فروشگاه صنایع چوب"}
+          </span>
         </Link>
 
-        <form onSubmit={submitSearch} className="relative ml-auto hidden flex-1 sm:block">
-          <Search className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+        {/* لینک‌های یکدست ناوبری */}
+        <nav aria-label="بخش‌های فروشگاه" className="hidden items-center gap-1 lg:flex">
+          {NAV_LINKS.map(({ href, label, exact }) => {
+            const active = exact ? pathname === href : pathname?.startsWith(href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                className={`rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
+                  active
+                    ? "bg-[#0C333A] text-white"
+                    : "text-foreground/80 hover:bg-muted hover:text-foreground"
+                }`}
+              >
+                {label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        {/* جستجوی دسکتاپ با عرض کافی تا متن بریده نشود */}
+        <form onSubmit={submitSearch} className="relative mx-auto hidden max-w-md flex-1 sm:block">
+          <Search
+            className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
           <Input
-            className="pr-9"
+            className="h-9 rounded-xl border-border bg-card pr-9 pl-8 text-xs focus:border-[#0C333A]"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="جستجوی کالا…"
+            placeholder="جستجوی ورق، یراق یا کد کالا…"
             aria-label="جستجوی کالا"
           />
+          {q && (
+            <button
+              type="button"
+              onClick={() => {
+                setQ("");
+                router.push("/shop");
+              }}
+              aria-label="پاک کردن جستجو"
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          )}
         </form>
 
-        <nav className="ml-auto flex items-center gap-1 sm:ml-0">
-          <Button asChild variant="ghost" size="sm" className="hidden md:inline-flex">
-            <Link href="/shop/orders">
-              <Package className="size-4" aria-hidden /> سفارش‌ها
-            </Link>
-          </Button>
+        {/* اکشن‌های سمت چپ */}
+        <div className="ms-auto flex shrink-0 items-center gap-1.5 sm:ms-0">
+          <Link
+            href="/shop/compare"
+            aria-label="مقایسه کالاها"
+            className="relative hidden h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-bold text-foreground/85 transition-colors hover:bg-muted sm:inline-flex"
+          >
+            <GitCompareArrows className="size-4 text-[#195A63]" aria-hidden />
+            <span className="hidden xl:inline">مقایسه</span>
+            {compareCount > 0 && (
+              <Badge className="h-4.5 min-w-4.5 rounded-full bg-[#B8643B] px-1.5 text-[11px] font-bold text-white">
+                {toFa(compareCount)}
+              </Badge>
+            )}
+          </Link>
 
-          <Button asChild variant="ghost" size="icon" className="relative">
-            <Link href="/shop/cart" aria-label="سبد خرید">
-              <ShoppingBag className="size-5" aria-hidden />
-              {count > 0 && (
-                <Badge className="absolute -left-1 -top-1 h-5 min-w-5 rounded-full px-1 text-[11px]">
-                  {toFa(count)}
-                </Badge>
-              )}
-            </Link>
-          </Button>
+          <Link
+            href="/shop/orders"
+            className="hidden h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-bold text-foreground/85 transition-colors hover:bg-muted md:inline-flex"
+          >
+            <Package className="size-4 text-[#195A63]" aria-hidden />
+            <span>سفارش‌ها</span>
+          </Link>
+
+          <Link
+            href="/shop/cart"
+            aria-label="سبد خرید"
+            className="relative flex size-9 items-center justify-center rounded-xl border border-border bg-card text-[#0C333A] transition-colors hover:border-[#0C333A]"
+          >
+            <ShoppingBag className="size-4.5" aria-hidden />
+            {count > 0 && (
+              <span className="absolute -left-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#B8643B] px-1 text-[11px] font-black text-white">
+                {toFa(count)}
+              </span>
+            )}
+          </Link>
 
           {token ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" aria-label="منوی حساب مشتری" className="gap-1.5">
+                <button
+                  type="button"
+                  aria-label="منوی حساب مشتری"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-card px-3 text-xs font-bold text-foreground hover:border-[#0C333A]"
+                >
                   <UserRound className="size-4" aria-hidden />
-                  <span className="hidden sm:inline">{customer?.firstName ?? "حساب من"}</span>
-                </Button>
+                  <span className="hidden sm:inline">
+                    {customer?.firstName ?? "حساب من"}
+                  </span>
+                </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuLabel>{customer?.phone}</DropdownMenuLabel>
+              <DropdownMenuContent align="end" className="w-52 rounded-2xl">
+                <DropdownMenuLabel className="font-mono text-xs" dir="ltr">
+                  {customer?.phone}
+                </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem asChild>
-                  <Link href="/shop/account">حساب من / علاقه‌مندی</Link>
+                  <Link href="/shop/account">حساب کاربری و علاقه‌مندی‌ها</Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>
                   <Link href="/shop/orders">سفارش‌های من</Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href="/shop/custom-order">ثبت سفارش برش و درب</Link>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-destructive"
                   onSelect={() => clear()}
                 >
-                  <LogOut className="size-4" aria-hidden /> خروج
+                  <LogOut className="size-4" aria-hidden /> خروج از حساب
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <Button variant="default" size="sm" onClick={() => requestLogin()}>
+            <button
+              type="button"
+              onClick={() => requestLogin()}
+              className="pc-btn pc-btn-primary h-9 rounded-xl px-3.5 py-1 text-xs"
+            >
               ورود
-            </Button>
+            </button>
           )}
-        </nav>
+        </div>
       </div>
 
-      {/* جستجوی موبایل زیر نوار */}
-      <form onSubmit={submitSearch} className="border-t bg-background px-4 py-2 sm:hidden">
+      {/* جستجوی موبایل */}
+      <form onSubmit={submitSearch} className="border-t border-border/60 px-4 py-2 sm:hidden">
         <div className="relative">
-          <Search className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Search
+            className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
           <Input
-            className="pr-9"
+            className="h-9 rounded-xl border-border bg-card pr-9 pl-8 text-xs"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="جستجوی کالا…"
-            aria-label="جستجوی کالا"
+            placeholder="جستجوی ورق، یراق یا کد کالا…"
+            aria-label="جستجوی کالا در موبایل"
           />
         </div>
       </form>

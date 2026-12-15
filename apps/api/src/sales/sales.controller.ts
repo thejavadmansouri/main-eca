@@ -17,7 +17,11 @@ import { Role } from '@prisma/client';
 import { Roles } from '../auth/roles.decorator';
 
 import { SalesService } from './sales.service';
-import { CustomersService, type CustomerSort } from './customers.service';
+import {
+  CustomersService,
+  type CustomerSegment,
+  type CustomerSort,
+} from './customers.service';
 import { CustomerCategoriesService } from './customer-categories.service';
 import { ReceiptsService } from './receipts.service';
 import { PayoutsService } from './payouts.service';
@@ -166,11 +170,15 @@ export class SalesController {
   @Get('receipts')
   listReceipts(
     @Query('customerId') customerId?: string,
+    @Query('employeeId') employeeId?: string,
+    @Query('receiptKind') receiptKind?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
     return this.receipts.findAll({
       customerId,
+      employeeId,
+      receiptKind,
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 20,
     });
@@ -613,7 +621,10 @@ export class SalesController {
     @Query('sortBy') sortBy?: string,
     @Query('categoryId') categoryId?: string,
     @Query('onlyDebtors') onlyDebtors?: string,
+    @Query('segment') segment?: string,
   ) {
+    const seg: CustomerSegment | undefined =
+      segment === 'RETAIL' || segment === 'WHOLESALE' ? segment : undefined;
     return this.customers.search(
       q,
       page ? Number(page) : 1,
@@ -621,7 +632,14 @@ export class SalesController {
       sortBy as CustomerSort | undefined,
       categoryId,
       onlyDebtors === 'true',
+      seg,
     );
+  }
+
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
+  @Get('customers/hub-stats')
+  customerHubStats() {
+    return this.customers.hubStats();
   }
 
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)

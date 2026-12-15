@@ -247,7 +247,7 @@ export const DEFAULT_ORDERS: WorkshopOrder[] = [
   {
     id: "WOOD-1405-9907",
     customer: "منصوری",
-    project: "کابینت تست ۲ آذر",
+    project: "کابینت آشپزخانه نئوکلاسیک",
     stationId: "cut",
     pieces: 11,
     isActive: true,

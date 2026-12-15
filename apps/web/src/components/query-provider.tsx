@@ -5,7 +5,30 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { DirectionProvider } from "@radix-ui/react-direction";
 import { useLiveEvents } from "@/lib/use-live-events";
 import { setCurrencyConfig } from "@/lib/currency";
-import { getShopSettings } from "@/lib/api";
+import { clearClientMediaCaches, getShopSettings } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
+import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
+
+/**
+ * ایزوله‌سازی کامل کش React Query و کش رسانه‌های Blob به حساب کاربر جاری.
+ * با هر تغییر حساب یا خروج روی مرورگر/تبلت مشترک، کل کش کاربر قبلی پاک می‌شود.
+ */
+function SessionIsolationBridge({ client }: { client: QueryClient }) {
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+  const prevUserIdRef = React.useRef<string | null | undefined>(undefined);
+
+  React.useEffect(() => {
+    const prev = prevUserIdRef.current;
+    prevUserIdRef.current = userId;
+    if (prev !== undefined && prev !== userId) {
+      client.clear();
+      clearClientMediaCaches();
+      useKioskOperatorStore.getState().clear();
+    }
+  }, [userId, client]);
+
+  return null;
+}
 
 /**
  * داخلِ Provider mount می‌شود تا useQueryClient از context به همان client برسد.
@@ -83,6 +106,7 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={client}>
       <DirectionProvider dir="rtl">
+        <SessionIsolationBridge client={client} />
         <LiveEventsBridge />
         <CurrencyBridge onConversionActive={bumpEpoch} />
         <React.Fragment key={currencyEpoch}>{children}</React.Fragment>

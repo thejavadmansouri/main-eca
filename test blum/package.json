@@ -1,0 +1,35 @@
+{
+  "name": "kardo-ai",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "prebuild": "node ../packages/wood-engine/build.mjs",
+    "pretest": "node ../packages/wood-engine/build.mjs",
+    "predev": "node ../packages/wood-engine/build.mjs",
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "node -e \"const fs=require('fs'),cp=require('child_process');const files=[...fs.readdirSync('src',{recursive:true}).map(f=>'src/'+f),...fs.readdirSync('test',{recursive:true}).map(f=>'test/'+f)].filter(f=>/\\.(js|jsx|mjs)$/.test(f));const r=cp.spawnSync(process.execPath,['node_modules/oxlint/bin/oxlint',...files],{stdio:'inherit'});process.exit(r.status??0)\"",
+    "test": "node --test --test-concurrency=4 test/projectIo.test.js test/desktopBridge.test.js test/designValidation.test.js test/kardoStock.test.js test/grainValidation.test.js test/productionPackage.test.js test/toolLibrary.test.js test/cncGcode.test.js test/roomLayout.test.js test/pbrMaterials.test.js test/kardoBridge.test.js test/edgeDeduction.test.js test/importIntelligenceAndStaging.test.js test/m1Engines.test.js test/m2UiResilience.test.js test/m3ErpLabel.test.js test/acceptanceIntegration.test.js test/challengerCamAndGeometry.test.js test/gate2Challenge.test.js test/plusChoobAndRal.test.js test/polyboardAndSmartDxf.test.js test/catalog500Units.test.js test/partEditorAndPhotoAnalyzer.test.js test/uniqueCatalog5500.test.js test/phase1Voice003.test.js test/roomGeometryEdge.test.js test/cadEngineEdge.test.js test/storeEdge.test.js test/kernelParity.test.js test/canvas2dCamera.test.js test/cadShortcuts.test.js test/planCanvasRenderer.test.js test/renderer3dFactory.test.js test/scene3dSync.test.js test/uiRedesign.test.js test/utilityParallax.test.js test/studioUpgrade20Tools.test.js test/kardoStudioRedesign.test.js test/royalClassicKitchen.test.js test/studioDesignVariants.test.js test/woodEngine.test.js",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
+    "@warehouse-os/wood-engine": "file:../packages/wood-engine",
+    "lucide-react": "^1.77.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0",
+    "xlsx": "^0.18.5",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "oxlint": "^1.90.0",
+    "vite": "^8.3.6"
+  }
+}

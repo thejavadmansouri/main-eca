@@ -27,12 +27,18 @@ class AuthInterceptor @Inject constructor(
             original
         } else {
             val token = tokenProvider.currentToken()
-            if (token.isNullOrBlank()) {
+            val operatorToken = tokenProvider.currentOperatorToken()
+            if (token.isNullOrBlank() && operatorToken.isNullOrBlank()) {
                 original
             } else {
-                original.newBuilder()
-                    .header("Authorization", "Bearer $token")
-                    .build()
+                original.newBuilder().apply {
+                    if (!token.isNullOrBlank()) {
+                        header("Authorization", "Bearer $token")
+                    }
+                    if (!operatorToken.isNullOrBlank()) {
+                        header(HEADER_OPERATOR_TOKEN, operatorToken)
+                    }
+                }.build()
             }
         }
 
@@ -44,7 +50,7 @@ class AuthInterceptor @Inject constructor(
             if (refreshed.isNotBlank()) tokenProvider.updateToken(refreshed)
         }
 
-        if (response.code == 401) {
+        if (response.code == 401 && !original.isAuthFree()) {
             authEventBus.emit(AuthEvent.Unauthorized)
         }
         return response
@@ -56,5 +62,6 @@ class AuthInterceptor @Inject constructor(
 
     private companion object {
         const val HEADER_REFRESHED_TOKEN = "X-Refreshed-Token"
+        const val HEADER_OPERATOR_TOKEN = "X-Operator-Token"
     }
 }

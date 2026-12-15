@@ -89,8 +89,33 @@ export class SeoService {
       );
     };
 
+    const contentRows =
+      shop?.onlineEnabled && this.prisma.shopContent
+        ? await this.prisma.shopContent.findMany({
+            where: { status: 'PUBLISHED' },
+            select: { slug: true, kind: true, updatedAt: true },
+            orderBy: { updatedAt: 'desc' },
+            take: 500,
+          })
+        : [];
+
     const entries = [
       url(`${origin}/`, undefined, '1.0'),
+      ...(shop?.onlineEnabled
+        ? [
+            url(`${origin}/shop/doors`, undefined, '0.8'),
+            url(`${origin}/shop/blog`, undefined, '0.8'),
+          ]
+        : []),
+      ...contentRows.map((c) =>
+        url(
+          c.kind === 'PAGE'
+            ? `${origin}/shop/page/${encodeURIComponent(c.slug)}`
+            : `${origin}/shop/blog/${encodeURIComponent(c.slug)}`,
+          c.updatedAt,
+          '0.7',
+        ),
+      ),
       ...rows.map((p) => urlWithImage(p)),
     ];
 

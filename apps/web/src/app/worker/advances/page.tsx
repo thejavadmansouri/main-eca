@@ -25,12 +25,14 @@ import {
 
 import { useAuthStore } from "@/lib/auth-store";
 import { getSalaryAdvances, createSalaryAdvance, getMyProfile } from "@/lib/api";
-import { amount, faDate, money, toFa } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
+import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -70,11 +72,12 @@ export default function WorkerAdvancesPage() {
   const qc = useQueryClient();
 
   const [isOpenNewModal, setIsOpenNewModal] = React.useState(false);
-  const [amountInput, setAmountInput] = React.useState<string>("");
+  const [amountValue, setAmountValue] = React.useState<number>(0);
   const [periodYear, setPeriodYear] = React.useState<number>(1405);
   const [periodMonth, setPeriodMonth] = React.useState<number>(8);
   const [reason, setReason] = React.useState("");
   const [paymentMethod, setPaymentMethod] = React.useState("CARD");
+  const [submitError, setSubmitError] = React.useState<string | null>(null);
 
   // دریافت اطلاعات پروفایل پرسنلی
   const profileQ = useQuery({
@@ -84,6 +87,7 @@ export default function WorkerAdvancesPage() {
 
   const employee = profileQ.data?.employee;
   const employeeId = employee?.id;
+  const missingEmployeeProfile = !profileQ.isLoading && !employeeId;
 
   // دریافت سوابق مساعده‌های پرسنل
   const advancesQ = useQuery({
@@ -104,44 +108,59 @@ export default function WorkerAdvancesPage() {
       resetForm();
       qc.invalidateQueries({ queryKey: ["my-advances"] });
     },
-    onError: (err: any) => {
+    onError: (err: unknown) => {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "لطفاً ورودی‌ها را بررسی و مجدداً تلاش نمایید.";
+      setSubmitError(msg);
       toast({
         variant: "destructive",
         title: "خطا در ثبت درخواست",
-        description: err.message || "لطفاً ورودی‌ها را بررسی و مجدداً تلاش نمایید.",
+        description: msg,
       });
     },
   });
 
   function resetForm() {
-    setAmountInput("");
+    setAmountValue(0);
     setReason("");
     setPaymentMethod("CARD");
+    setSubmitError(null);
+  }
+
+  function openNewAdvanceModal() {
+    setSubmitError(null);
+    setIsOpenNewModal(true);
   }
 
   function handleSubmit() {
+    setSubmitError(null);
     if (!employeeId) {
+      const msg = "پرونده پرسنلی شما هنوز ثبت نشده؛ لطفاً به مدیر اطلاع دهید";
+      setSubmitError(msg);
       toast({
         variant: "destructive",
         title: "پرونده پرسنلی یافت نشد",
-        description: "حساب کاربری شما هنوز به پرونده پرسنلی در کارگزینی متصل نشده است.",
+        description: msg,
       });
       return;
     }
 
-    const numAmount = Number(amountInput.replace(/,/g, ""));
-    if (!numAmount || numAmount <= 0) {
+    if (!amountValue || amountValue <= 0) {
+      const msg = `لطفاً مبلغ مساعده درخواستی را به ${unitLabel()} مشخص فرمایید.`;
+      setSubmitError(msg);
       toast({
         variant: "destructive",
         title: "مبلغ نامعتبر است",
-        description: "لطفاً مبلغ مساعده درخواستی را به ریال مشخص فرمایید.",
+        description: msg,
       });
       return;
     }
 
     createMutation.mutate({
       employeeId,
-      amount: numAmount,
+      amount: amountValue,
       periodYear,
       periodMonth,
       reason,
@@ -150,7 +169,6 @@ export default function WorkerAdvancesPage() {
   }
 
   const advances = advancesQ.data || [];
-  const parsedAmount = Number(amountInput.replace(/,/g, "")) || 0;
 
   // محاسبه مجموع مساعده‌های تاییدشده دوره جاری
   const totalApprovedThisMonth = advances
@@ -176,8 +194,8 @@ export default function WorkerAdvancesPage() {
 
         <Button
           size="sm"
-          onClick={() => setIsOpenNewModal(true)}
-          className="h-8 rounded-xl font-bold gap-1 text-xs shadow-xs"
+          onClick={openNewAdvanceModal}
+          className="min-h-[44px] rounded-xl font-bold gap-1 text-[13px] shadow-xs"
         >
           <PlusCircle className="size-3.5" />
           درخواست مساعده
@@ -206,7 +224,7 @@ export default function WorkerAdvancesPage() {
               <div className="p-3 rounded-xl bg-background border border-border/60">
                 <p className="text-[11px] text-muted-foreground font-medium">کل مساعده دریافتی این ماه</p>
                 <p className="text-base font-black text-emerald-700 mt-1 font-mono">
-                  {money(totalApprovedThisMonth)} <span className="text-[10px] font-normal">ریال</span>
+                  {money(totalApprovedThisMonth)} <span className="text-[10px] font-normal">{unitLabel()}</span>
                 </p>
               </div>
 
@@ -251,8 +269,8 @@ export default function WorkerAdvancesPage() {
               </p>
               <Button
                 size="sm"
-                onClick={() => setIsOpenNewModal(true)}
-                className="mt-4 rounded-xl text-xs font-bold"
+                onClick={openNewAdvanceModal}
+                className="mt-4 min-h-[44px] rounded-xl text-[13px] font-bold"
               >
                 ثبت درخواست مساعده
               </Button>
@@ -272,11 +290,8 @@ export default function WorkerAdvancesPage() {
                         <div className="space-y-0.5">
                           <span className="text-[11px] text-muted-foreground">مبلغ درخواستی:</span>
                           <p className="text-lg font-black text-foreground font-mono">
-                            {money(adv.amount)} <span className="text-xs font-normal">ریال</span>
+                            {money(adv.amount)} <span className="text-xs font-normal">{unitLabel()}</span>
                           </p>
-                          <span className="text-[11px] text-muted-foreground font-bold">
-                            ({money(Math.round(adv.amount / 10))} تومان)
-                          </span>
                         </div>
 
                         <Badge variant="outline" className={cn("text-xs font-bold px-2.5 py-1", statusMeta.color)}>
@@ -329,7 +344,13 @@ export default function WorkerAdvancesPage() {
       </main>
 
       {/* ───────────────────────── دیالوگ ثبت مساعده جدید ───────────────────────── */}
-      <Dialog open={isOpenNewModal} onOpenChange={setIsOpenNewModal}>
+      <Dialog
+        open={isOpenNewModal}
+        onOpenChange={(open) => {
+          setIsOpenNewModal(open);
+          if (!open) setSubmitError(null);
+        }}
+      >
         <DialogContent className="max-w-md w-full rounded-3xl p-5 select-none" dir="rtl">
           <DialogHeader className="text-start">
             <DialogTitle className="text-base font-black flex items-center gap-2">
@@ -342,25 +363,24 @@ export default function WorkerAdvancesPage() {
           </DialogHeader>
 
           <div className="space-y-4 py-2 text-start">
-            {/* مبلغ به ریال */}
+            {missingEmployeeProfile ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[13px] font-semibold text-amber-800 dark:text-amber-300"
+              >
+                <AlertCircle className="size-4 shrink-0 mt-0.5" />
+                <span>پرونده پرسنلی شما هنوز ثبت نشده؛ لطفاً به مدیر اطلاع دهید</span>
+              </div>
+            ) : null}
+
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold">مبلغ مساعده درخواستی (ریال):</Label>
-              <Input
-                type="text"
-                inputMode="numeric"
-                placeholder="۱۵۰,۰۰۰,۰۰۰"
-                value={amountInput}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9]/g, "");
-                  setAmountInput(raw ? Number(raw).toLocaleString("en-US") : "");
-                }}
+              <Label className="text-xs font-bold">مبلغ مساعده درخواستی ({unitLabel()}):</Label>
+              <MoneyInput
+                placeholder="۰"
+                value={amountValue}
+                onChange={(n) => setAmountValue(Math.max(0, n))}
                 className="h-11 rounded-xl text-sm font-bold font-mono text-start"
               />
-              {parsedAmount > 0 && (
-                <p className="text-[11px] text-emerald-700 font-bold px-1">
-                  معادل: {money(Math.round(parsedAmount / 10))} تومان
-                </p>
-              )}
             </div>
 
             {/* دوره حقوق و دستمزد */}
@@ -420,18 +440,28 @@ export default function WorkerAdvancesPage() {
             </div>
           </div>
 
+          {submitError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-[13px] font-semibold text-destructive"
+            >
+              <AlertCircle className="size-4 shrink-0 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          ) : null}
+
           <DialogFooter className="gap-2 sm:gap-0 pt-2 border-t border-border/40">
             <Button
               variant="outline"
               onClick={() => setIsOpenNewModal(false)}
-              className="rounded-xl text-xs font-bold h-10"
+              className="rounded-xl text-[13px] font-bold min-h-[44px]"
             >
               انصراف
             </Button>
             <Button
               onClick={handleSubmit}
-              disabled={createMutation.isPending}
-              className="rounded-xl text-xs font-bold h-10 gap-1.5 shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white"
+              disabled={createMutation.isPending || profileQ.isLoading || !employeeId}
+              className="rounded-xl text-[13px] font-bold min-h-[44px] gap-1.5 shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white"
             >
               {createMutation.isPending && <Loader2 className="size-3.5 animate-spin" />}
               ثبت و ارسال درخواست

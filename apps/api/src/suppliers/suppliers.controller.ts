@@ -1,7 +1,10 @@
 import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import { Role } from '@prisma/client';
+import { Roles } from '../auth/roles.decorator';
 import { SuppliersService, type SupplierInput } from './suppliers.service';
 
 @Controller('suppliers')
+@Roles(Role.ADMIN, Role.MANAGER)
 export class SuppliersController {
   constructor(private service: SuppliersService) {}
 

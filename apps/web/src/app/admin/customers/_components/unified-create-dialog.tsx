@@ -25,6 +25,8 @@ import {
 import { ApiException } from "@/lib/api-error-messages";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
+import { unitLabel } from "@/lib/currency";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -87,7 +89,7 @@ export function UnifiedCreateDialog({
   const [secondaryPhone, setSecondaryPhone] = React.useState("");
   const [nationalId, setNationalId] = React.useState("");
   const [address, setAddress] = React.useState("");
-  const [creditLimitTomans, setCreditLimitTomans] = React.useState<number | "">("");
+  const [creditLimit, setCreditLimit] = React.useState<number>(0);
   const [creditDays, setCreditDays] = React.useState<number | "">("");
   const [chequeRateBp, setChequeRateBp] = React.useState<number | "">("");
   const [customerCategoryId, setCustomerCategoryId] = React.useState<string>("");
@@ -113,7 +115,7 @@ export function UnifiedCreateDialog({
     setSecondaryPhone("");
     setNationalId("");
     setAddress("");
-    setCreditLimitTomans("");
+    setCreditLimit(0);
     setCreditDays("");
     setChequeRateBp("");
     setCustomerCategoryId("");
@@ -190,8 +192,8 @@ export function UnifiedCreateDialog({
       }
 
       const creditLimitRials =
-        typeof creditLimitTomans === "number" && creditLimitTomans > 0
-          ? Math.min(Math.round(creditLimitTomans * 10), 2000000000)
+        creditLimit > 0
+          ? Math.min(Math.round(creditLimit), 2000000000)
           : undefined;
 
       const phones: { phone: string; isPrimary: boolean; label: string }[] = [];
@@ -239,7 +241,7 @@ export function UnifiedCreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto" dir="rtl">
+      <DialogContent className="w-[min(96vw,64rem)] max-w-none p-5" dir="rtl">
         <DialogHeader className="text-right border-b pb-3">
           <DialogTitle className="text-base font-black flex items-center gap-2">
             <Plus className="size-5 text-primary" />
@@ -300,8 +302,8 @@ export function UnifiedCreateDialog({
         <form onSubmit={handleSubmit} className="space-y-4 pt-2">
           {/* فرم مشتریان عادی */}
           {activeType === "RETAIL" && (
-            <div className="space-y-3.5 animate-in fade-in-50 duration-200">
-              <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-3 animate-in fade-in-50 duration-200">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs font-semibold">نام <span className="text-destructive">*</span></Label>
                   <Input
@@ -318,51 +320,6 @@ export function UnifiedCreateDialog({
                     value={lastName}
                     onChange={(e) => setLastName(e.target.value)}
                     placeholder="مثال: محمدی"
-                    className="h-8.5 text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label className="text-xs font-semibold flex items-center gap-1">
-                    <Phone className="size-3 text-muted-foreground" />
-                    شماره موبایل اصلی
-                  </Label>
-                  <Input
-                    dir="ltr"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="0912..."
-                    className="h-8.5 text-xs"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs font-semibold">کد ملی</Label>
-                  <Input
-                    dir="ltr"
-                    value={nationalId}
-                    onChange={(e) => setNationalId(e.target.value)}
-                    placeholder="کد ملی ۱۰ رقمی"
-                    className="h-8.5 text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label className="text-xs font-semibold flex items-center gap-1">
-                    <CreditCard className="size-3 text-muted-foreground" />
-                    سقف اعتبار حساب‌باز (تومان)
-                  </Label>
-                  <Input
-                    type="number"
-                    dir="ltr"
-                    value={creditLimitTomans}
-                    onChange={(e) =>
-                      setCreditLimitTomans(e.target.value ? Number(e.target.value) : "")
-                    }
-                    placeholder="مثال: 50,000,000"
                     className="h-8.5 text-xs"
                   />
                 </div>
@@ -386,26 +343,87 @@ export function UnifiedCreateDialog({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <Label className="text-xs font-semibold flex items-center gap-1">
-                  <MapPin className="size-3 text-muted-foreground" />
-                  آدرس و اطلاعات تحویل
-                </Label>
-                <Input
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="آدرس دقیق، پلاک، طبقه و واحد"
-                  className="h-8.5 text-xs"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold flex items-center gap-1">
+                    <Phone className="size-3 text-muted-foreground" />
+                    شماره موبایل اصلی
+                  </Label>
+                  <Input
+                    dir="ltr"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="0912..."
+                    className="h-8.5 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">شماره تماس دوم</Label>
+                  <Input
+                    dir="ltr"
+                    value={secondaryPhone}
+                    onChange={(e) => setSecondaryPhone(e.target.value)}
+                    placeholder="تلفن ثابت یا همراه دوم"
+                    className="h-8.5 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">کد ملی</Label>
+                  <Input
+                    dir="ltr"
+                    value={nationalId}
+                    onChange={(e) => setNationalId(e.target.value)}
+                    placeholder="کد ملی ۱۰ رقمی"
+                    className="h-8.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold flex items-center gap-1">
+                    <CreditCard className="size-3 text-muted-foreground" />
+                    سقف اعتبار حساب‌باز ({unitLabel()})
+                  </Label>
+                  <MoneyInput
+                    value={creditLimit}
+                    onChange={setCreditLimit}
+                    placeholder="مثال: 50,000,000"
+                    className="h-8.5 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">مهلت تسویه (روز)</Label>
+                  <Input
+                    type="number"
+                    dir="ltr"
+                    value={creditDays}
+                    onChange={(e) => setCreditDays(e.target.value ? Number(e.target.value) : "")}
+                    placeholder="مثال: 30"
+                    className="h-8.5 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold flex items-center gap-1">
+                    <MapPin className="size-3 text-muted-foreground" />
+                    آدرس و اطلاعات تحویل
+                  </Label>
+                  <Input
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="آدرس دقیق، پلاک، طبقه و واحد"
+                    className="h-8.5 text-xs"
+                  />
+                </div>
               </div>
 
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">یادداشت‌های اختصاصی و توضیحات</Label>
-                <Textarea
+                <Input
                   value={customerNote}
                   onChange={(e) => setCustomerNote(e.target.value)}
                   placeholder="نکات فنی، ترجیحات یراق، نحوه آشنایی و..."
-                  className="text-xs min-h-[60px]"
+                  className="h-8.5 text-xs"
                 />
               </div>
             </div>
@@ -469,14 +487,10 @@ export function UnifiedCreateDialog({
 
               <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1">
-                  <Label className="text-xs font-semibold">سقف اعتبار تجاری (تومان)</Label>
-                  <Input
-                    type="number"
-                    dir="ltr"
-                    value={creditLimitTomans}
-                    onChange={(e) =>
-                      setCreditLimitTomans(e.target.value ? Number(e.target.value) : "")
-                    }
+                  <Label className="text-xs font-semibold">سقف اعتبار تجاری ({unitLabel()})</Label>
+                  <MoneyInput
+                    value={creditLimit}
+                    onChange={setCreditLimit}
                     placeholder="مثال: 200,000,000"
                     className="h-8.5 text-xs"
                   />

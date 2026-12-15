@@ -1,16 +1,19 @@
 package com.warehouseos.operator.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
  * Cache محلیِ «کارهای انبار» (WorkTask) که از GET /work-tasks/mine می‌آید.
  *
- * ردیف‌ها فقط برای نمایش آفلاین و پیشرفتِ زنده‌ی محلی هستند — منبعِ حقیقت سرور
- * است. هر تیکِ کارگر در [OutboxEntity] با نوع WORK_TASK_TICK می‌نشیند و sync
- * شبانه آن را به POST /work-tasks/sync می‌برد. این جدول هیچ ربطی به موجودی ندارد.
+ * ردیف‌ها با [userId] به حساب کاربری جاری محدود می‌شوند تا تبلت مشترک داده‌های
+ * وظایف یک کاربر را به کاربر بعدی نمایش ندهد.
  */
-@Entity(tableName = "work_task")
+@Entity(
+    tableName = "work_task",
+    indices = [Index("userId")],
+)
 data class WorkTaskEntity(
     @PrimaryKey val id: String,
     /** PENDING | IN_PROGRESS | COMPLETED | CANCELLED */
@@ -26,10 +29,14 @@ data class WorkTaskEntity(
     val totalItems: Int,
     val createdAt: Long,
     val updatedAt: Long,
+    val userId: String = "",
 )
 
 /** یک قلم از کار — با موقعیت قفسه تا کارگر بدون اسکن پیدایش کند. */
-@Entity(tableName = "work_task_item")
+@Entity(
+    tableName = "work_task_item",
+    indices = [Index("taskId"), Index("userId")],
+)
 data class WorkTaskItemEntity(
     @PrimaryKey val id: String,
     val taskId: String,
@@ -45,4 +52,5 @@ data class WorkTaskItemEntity(
     val locationBarcode: String?,
     val locationPath: String?,
     val doneById: String?,
+    val userId: String = "",
 )

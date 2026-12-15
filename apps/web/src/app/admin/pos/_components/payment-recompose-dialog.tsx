@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { MoneyInput } from "@/components/money-input";
+import { unitLabel } from "@/lib/currency";
 import { money, PAYMENT_LABELS, toFa } from "@/lib/format";
 import { getInvoiceSettlement, recomposeInvoicePayments } from "@/lib/api";
 import type { Customer } from "@/lib/types";
@@ -71,11 +72,11 @@ export function PaymentRecomposeDialog({
   const received = cash + card;
   /** نسیه از باقی‌مانده حساب می‌شود، نه از ورودیِ کاربر. */
   const credit = Math.max(0, total - received);
-  const overpaid = received > total;
 
   const currentOf = (m: "CASH" | "CARD" | "CREDIT") =>
     data?.byMethod.find((b) => b.method === m)?.amount ?? 0;
   const currentReceived = currentOf("CASH") + currentOf("CARD");
+  const overpaid = received > Math.max(total, currentReceived);
 
   /*
    * تقسیمِ فعلیِ فاکتور، به‌محضِ رسیدنِ داده، یک‌بار روی دو عدد می‌نشیند.
@@ -103,7 +104,10 @@ export function PaymentRecomposeDialog({
    * لحظه ببیند دکمه خاموش است. تنها استثنا: وصل‌کردنِ فاکتور به یک مشتری —
    * خودش یک تغییرِ واقعی است.
    */
-  const unchanged = received === currentReceived && !attachingCustomer;
+  const unchanged =
+    cash === currentOf("CASH") &&
+    card === currentOf("CARD") &&
+    !attachingCustomer;
 
   const blocked = data ? !data.canRecompose : false;
   const invalid = isLoading || blocked || overpaid || needsCustomer || unchanged;
@@ -127,7 +131,7 @@ export function PaymentRecomposeDialog({
       toast.success(
         `نحوهٔ پرداخت فاکتور ${toFa(res.invoice.number)} اصلاح شد — ` +
           (res.invoice.dueAmount > 0
-            ? `نسیهٔ جدید: ${money(res.invoice.dueAmount)} ریال`
+            ? `نسیهٔ جدید: ${money(res.invoice.dueAmount)} ${unitLabel()}`
             : "دیگر نسیه‌ای ندارد"),
         {
           duration: 9000,
@@ -225,7 +229,7 @@ export function PaymentRecomposeDialog({
             {data ? ` — فاکتور ${toFa(data.invoice.number)}` : ""}
           </div>
           <div className="mt-2 text-2xl font-bold tabular-nums">
-            {money(total)} <span className="text-sm font-normal text-muted-foreground">ریال</span>
+            {money(total)} <span className="text-sm font-normal text-muted-foreground">{unitLabel()}</span>
           </div>
           {data && (
             <div className="mt-1 text-[11px] text-muted-foreground">

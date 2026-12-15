@@ -944,8 +944,10 @@ export class ProductImagesService {
           where.confidenceLevel = 'LOW';
           break;
         case 'NO_IMAGE_FOUND':
-          // Products with no candidates at all
-          where.candidates = { none: {} };
+          where.product = {
+            ...where.product,
+            assets: { none: { type: 'PRODUCT_IMAGE' } },
+          };
           break;
       }
     }

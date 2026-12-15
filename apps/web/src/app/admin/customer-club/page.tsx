@@ -28,6 +28,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { PageHeader } from "@/components/page-header";
 import {
   getLoyaltyTiers,
   createLoyaltyTier,
@@ -56,6 +57,7 @@ export default function CustomerClubPage() {
   const [editingTier, setEditingTier] = React.useState<CustomerLoyaltyTierRow | null>(null);
   const [tierForm, setTierForm] = React.useState({
     name: "",
+    sortOrder: 1,
     minSpend: 0,
     minAreaSqM: 0,
     discountPercent: 0,
@@ -112,26 +114,20 @@ export default function CustomerClubPage() {
   const saveTierMutation = useMutation({
     mutationFn: async () => {
       const perks = tierForm.perksString;
+      const payload = {
+        name: tierForm.name,
+        sortOrder: Math.max(0, Math.round(Number(tierForm.sortOrder) || 0)),
+        minSpend: Number(tierForm.minSpend),
+        minAreaSqM: Number(tierForm.minAreaSqM),
+        discountPercent: Number(tierForm.discountPercent),
+        pointsMultiplier: Number(tierForm.pointsMultiplier),
+        color: tierForm.color,
+        perks,
+      };
       if (editingTier) {
-        return updateLoyaltyTier(editingTier.id, {
-          name: tierForm.name,
-          minSpend: Number(tierForm.minSpend),
-          minAreaSqM: Number(tierForm.minAreaSqM),
-          discountPercent: Number(tierForm.discountPercent),
-          pointsMultiplier: Number(tierForm.pointsMultiplier),
-          color: tierForm.color,
-          perks,
-        });
+        return updateLoyaltyTier(editingTier.id, payload);
       } else {
-        return createLoyaltyTier({
-          name: tierForm.name,
-          minSpend: Number(tierForm.minSpend),
-          minAreaSqM: Number(tierForm.minAreaSqM),
-          discountPercent: Number(tierForm.discountPercent),
-          pointsMultiplier: Number(tierForm.pointsMultiplier),
-          color: tierForm.color,
-          perks,
-        });
+        return createLoyaltyTier(payload);
       }
     },
     onSuccess: () => {
@@ -156,6 +152,7 @@ export default function CustomerClubPage() {
       if (!localSettings) return;
       return updateClubSettings({
         scoringBasis: localSettings.scoringBasis,
+        pointsPerRial: Number(localSettings.pointsPerRial),
         pointToRialRate: Number(localSettings.pointToRialRate),
         pointsPerSheet: Number(localSettings.pointsPerSheet),
         maxDiscountPercent: Number(localSettings.maxDiscountPercent),
@@ -184,8 +181,8 @@ export default function CustomerClubPage() {
     mutationFn: async () => {
       if (!selectedCustomerId) throw new Error("مشتری انتخاب نشده است.");
       return adjustCustomerPoints(selectedCustomerId, {
-        pointsDelta: Number(pointsDelta),
-        reason: pointsReason,
+        points: Math.round(Number(pointsDelta)),
+        notes: pointsReason,
       });
     },
     onSuccess: (res) => {
@@ -208,6 +205,7 @@ export default function CustomerClubPage() {
     setEditingTier(null);
     setTierForm({
       name: "",
+      sortOrder: tiers.length + 1,
       minSpend: 0,
       minAreaSqM: 0,
       discountPercent: 0,
@@ -222,6 +220,7 @@ export default function CustomerClubPage() {
     setEditingTier(tier);
     setTierForm({
       name: tier.name,
+      sortOrder: tier.sortOrder ?? 1,
       minSpend: tier.minSpend,
       minAreaSqM: tier.minAreaSqM,
       discountPercent: tier.discountPercent,
@@ -233,36 +232,22 @@ export default function CustomerClubPage() {
   };
 
   return (
-    <div className="p-4 md:p-6 space-y-6 max-w-7xl mx-auto bg-background text-foreground" dir="rtl">
-      {/* ───────────────────────── هدر صفحه ───────────────────────── */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-card border border-border/80 rounded-2xl p-6 shadow-xs relative overflow-hidden">
-        <div className="relative z-10 flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400 shadow-xs">
-            <Crown className="w-8 h-8" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="text-2xl font-black text-foreground tracking-tight">باشگاه مشتریان و رده‌های وفاداری کاردو</h1>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
-                سیستم وفاداری هوشمند صنایع چوب
-              </span>
-            </div>
-            <p className="text-sm text-muted-foreground mt-1">
-              مدیریت رده‌های مشتریان (برنزی تا VIP)، تخفیف‌های خدمات برش و لبه‌چسبان، شارژ خودکار کیف‌پول و بونوس وفاداری
-            </p>
-          </div>
-        </div>
-
-        <div className="relative z-10 flex items-center gap-2">
+    <div className="space-y-5 bg-background text-foreground" dir="rtl">
+      <PageHeader
+        title="باشگاه مشتریان و رده‌های وفاداری"
+        description="مدیریت رده‌های مشتریان، تخفیف‌های خدمات برش و لبه‌چسبان، شارژ خودکار کیف‌پول و پاداش وفاداری"
+        icon={Crown}
+        actions={
           <button
+            type="button"
             onClick={openCreateTier}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-bold text-xs shadow-xs transition-all hover:scale-[1.01]"
+            className="flex h-8 items-center gap-1.5 rounded-[10px] bg-amber-500 px-3.5 text-xs font-bold text-stone-950 shadow-xs transition-colors hover:bg-amber-600 cursor-pointer"
           >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <Plus className="size-3.5 stroke-[2.5]" />
             تعریف رده وفاداری جدید
           </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* ───────────────────────── کارت‌های وضعیت خلاصه (KPI Cards) ───────────────────────── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -491,6 +476,26 @@ export default function CustomerClubPage() {
               </select>
               <p className="text-[11px] text-muted-foreground">
                 در حالت ترکیبی، هر کابینت‌کار با رسیدن به حد نصاب مالی یا متراژ کاری فوراً ارتقا می‌یابد.
+              </p>
+            </div>
+
+            {/* ضریب امتیاز به ازای مبلغ خرید ریالی */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                امتیاز به ازای هر ریال خرید (Points Per Rial)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.0001"
+                value={localSettings.pointsPerRial}
+                onChange={(e) =>
+                  setLocalSettings({ ...localSettings, pointsPerRial: Number(e.target.value) })
+                }
+                className="w-full bg-muted/40 border border-border/80 rounded-xl px-4 py-2.5 text-xs text-foreground focus:outline-none focus:border-primary font-mono"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                مثال: ۰.۰۰۰۱ یعنی به ازای هر ۱۰,۰۰۰ ریال خرید، ۱ امتیاز اعطا می‌شود.
               </p>
             </div>
 
@@ -843,15 +848,28 @@ export default function CustomerClubPage() {
             </div>
 
             <div className="space-y-4 text-xs">
-              <div>
-                <label className="text-foreground block mb-1 font-bold">نام رده:</label>
-                <input
-                  type="text"
-                  value={tierForm.name}
-                  onChange={(e) => setTierForm({ ...tierForm, name: e.target.value })}
-                  placeholder="طلایی یا VIP"
-                  className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground focus:outline-none focus:border-primary"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="text-foreground block mb-1 font-bold">نام رده:</label>
+                  <input
+                    type="text"
+                    value={tierForm.name}
+                    onChange={(e) => setTierForm({ ...tierForm, name: e.target.value })}
+                    placeholder="طلایی یا VIP"
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-foreground block mb-1 font-bold">ترتیب سطح (Sort Order):</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={tierForm.sortOrder}
+                    onChange={(e) => setTierForm({ ...tierForm, sortOrder: Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

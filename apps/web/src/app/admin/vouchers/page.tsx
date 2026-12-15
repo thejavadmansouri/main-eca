@@ -3,21 +3,35 @@
 import { usePageTab } from "@/hooks/use-page-tab";
 import * as React from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
   ChevronDown,
   ChevronLeft,
   ExternalLink,
   Layers,
+  Plus,
   Scale,
   ScrollText,
+  Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { PageHeader } from "@/components/page-header";
 import { LoadingState, ErrorState, EmptyState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import {
   Select,
   SelectContent,
@@ -36,21 +50,32 @@ import {
 } from "@/components/ui/table";
 import { DataTablePagination } from "@/components/data-table-pagination";
 import { ActiveFilters, ListToolbar, type ActiveFilter } from "@/components/list-toolbar";
-import { JalaliDateInput } from "@/components/jalali-date-input";
+import { JalaliDateRangePicker } from "@/components/jalali-date-range-picker";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { sourceHrefFor } from "@/components/voucher-card";
 import { useAuthStore } from "@/lib/auth-store";
-import { getVouchers } from "@/lib/api";
+import {
+  createManualVoucher,
+  getChartOfAccounts,
+  getTreasuryAccounts,
+  getVouchers,
+} from "@/lib/api";
+import { ApiException } from "@/lib/api-error-messages";
 import { faDate, faTime, money, toFa } from "@/lib/format";
+import { uuid } from "@/lib/uuid";
 import { cn } from "@/lib/utils";
-import type { VoucherRow, VoucherSourceType } from "@/lib/types";
+import type {
+  ManualVoucherLineInput,
+  VoucherRow,
+  VoucherSourceType,
+} from "@/lib/types";
 
 import { ReconciliationView } from "./reconciliation-view";
 import { TrialBalanceView } from "./trial-balance-view";
 import { GeneralLedgerView } from "./general-ledger-view";
 import { ChartOfAccountsView } from "./chart-of-accounts-view";
 
-/** برچسب فارسیِ نوع سند — با enum سمت سرور هماهنگ. */
+/** برچسب فارسیِ نوع سند — با enum سمت سرور هماهنگ (تمام ۲۰ نوع). */
 const SOURCE_LABELS: Record<string, string> = {
   SALE_INVOICE: "فاکتور فروش",
   SALE_CANCEL: "ابطال فاکتور",
@@ -59,6 +84,19 @@ const SOURCE_LABELS: Record<string, string> = {
   SALE_CORRECTION: "اصلاحیه",
   PURCHASE_INVOICE: "فاکتور خرید",
   PURCHASE_CANCEL: "ابطال فاکتور خرید",
+  CHEQUE_DEPOSIT: "سپردن چک به بانک",
+  CHEQUE_BOUNCED: "برگشت چک",
+  CHEQUE_CASHED: "وصول چک",
+  CUSTOMER_PAYOUT: "پرداخت به مشتری",
+  PAYMENT_REVERSAL: "برگشت پرداخت",
+  PAYMENT_RECOMPOSE: "اصلاح نحوهٔ پرداخت",
+  TREASURY_TRANSFER: "انتقال وجه خزانه",
+  TREASURY_CHEQUE: "چک دستی خزانه",
+  TREASURY_OPENING: "ماندهٔ افتتاحیهٔ خزانه",
+  PROJECT_PAYMENT: "دریافت وجه قرارداد پروژه",
+  PROJECT_CONTRACT: "قرارداد پروژه",
+  MANUAL: "سند حسابداری دستی",
+  EMPLOYEE_RECEIPT: "دریافت / پرداخت وجه پرسنلی",
 };
 
 const PAGE_SIZE = 20;
@@ -79,19 +117,127 @@ const NUM = "text-end tabular-nums";
 export default function VouchersPage() {
   const role = useAuthStore((s) => s.user?.role);
   const isManager = role === "ADMIN" || role === "MANAGER";
+  const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = usePageTab("trial-balance", ["trial-balance", "journal", "general-ledger", "chart-of-accounts", "reconcile"], { ledger: "general-ledger", chart: "chart-of-accounts" });
   const [selectedLedgerAccount, setSelectedLedgerAccount] = React.useState("CUSTOMERS");
 
-  const [sourceType, setSourceType] = React.useState<VoucherSourceType | "">("");
+  const [sourceType, setSourceType] = React.useState<string>("");
   const [from, setFrom] = React.useState<string | undefined>(undefined);
   const [to, setTo] = React.useState<string | undefined>(undefined);
   const [page, setPage] = React.useState(1);
   const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
+  const [isManualOpen, setIsManualOpen] = React.useState(false);
+  const [manualNote, setManualNote] = React.useState("");
+  const [manualLines, setManualLines] = React.useState<ManualVoucherLineInput[]>([
+    { account: "OPERATING_EXPENSE", debit: 0, credit: 0, note: "" },
+    { account: "CASH", debit: 0, credit: 0, note: "" },
+  ]);
+
+  const coaQuery = useQuery({
+    queryKey: ["chart-of-accounts"],
+    queryFn: getChartOfAccounts,
+    enabled: isManager && isManualOpen,
+  });
+
+  const treasuryQuery = useQuery({
+    queryKey: ["treasury-accounts-for-vouchers"],
+    queryFn: getTreasuryAccounts,
+    enabled: isManager && isManualOpen,
+  });
+
+  const accountOptions = React.useMemo(() => {
+    const groups = coaQuery.data?.groups ?? [];
+    const out: Array<{ code: string; moeinCode: string; label: string }> = [];
+    for (const g of groups) {
+      for (const k of g.kols) {
+        for (const m of k.moeins) {
+          out.push({
+            code: m.fixedAccount,
+            moeinCode: m.moeinCode,
+            label: `${m.moeinCode} — ${m.moeinName}`,
+          });
+        }
+      }
+    }
+    return out;
+  }, [coaQuery.data]);
+
+  const manualTotals = React.useMemo(() => {
+    let debit = 0;
+    let credit = 0;
+    for (const l of manualLines) {
+      debit += Number(l.debit || 0);
+      credit += Number(l.credit || 0);
+    }
+    return { debit, credit, diff: Math.abs(debit - credit) };
+  }, [manualLines]);
+
+  const manualValidLines = React.useMemo(
+    () =>
+      manualLines.filter(
+        (l) =>
+          !!l.account &&
+          ((Number(l.debit || 0) > 0 && Number(l.credit || 0) === 0) ||
+            (Number(l.credit || 0) > 0 && Number(l.debit || 0) === 0)),
+      ),
+    [manualLines],
+  );
+
+  const canSubmitManual =
+    manualLines.length >= 2 &&
+    manualValidLines.length === manualLines.length &&
+    manualTotals.debit > 0 &&
+    manualTotals.debit === manualTotals.credit;
+
+  const createManualMutation = useMutation({
+    mutationFn: () =>
+      createManualVoucher({
+        note: manualNote.trim() || undefined,
+        idempotencyKey: uuid(),
+        lines: manualLines.map((l) => ({
+          account: l.account,
+          debit: Number(l.debit || 0),
+          credit: Number(l.credit || 0),
+          ...(l.treasuryAccountId ? { treasuryAccountId: l.treasuryAccountId } : {}),
+          ...(l.note?.trim() ? { note: l.note.trim() } : {}),
+        })),
+      }),
+    onSuccess: (created) => {
+      toast.success(`سند دستی شماره ${toFa(created.number)} ثبت شد.`);
+      queryClient.invalidateQueries({ queryKey: ["vouchers"] });
+      queryClient.invalidateQueries({ queryKey: ["trial-balance"] });
+      queryClient.invalidateQueries({ queryKey: ["general-ledger"] });
+      queryClient.invalidateQueries({ queryKey: ["reconcile"] });
+      setIsManualOpen(false);
+      setManualNote("");
+      setManualLines([
+        { account: "OPERATING_EXPENSE", debit: 0, credit: 0, note: "" },
+        { account: "CASH", debit: 0, credit: 0, note: "" },
+      ]);
+      setActiveTab("journal");
+    },
+    onError: (err: unknown) => {
+      toast.error(
+        err instanceof ApiException
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "ثبت سند دستی ناموفق بود.",
+      );
+    },
+  });
 
   const list = useQuery({
     queryKey: ["vouchers", sourceType, from, to, page],
-    queryFn: () => getVouchers({ sourceType, from, to, page, limit: PAGE_SIZE }),
+    queryFn: () =>
+      getVouchers({
+        sourceType: (sourceType || undefined) as VoucherSourceType | undefined,
+        from,
+        to,
+        page,
+        limit: PAGE_SIZE,
+      }),
     enabled: isManager && activeTab === "journal",
   });
 
@@ -173,6 +319,18 @@ export default function VouchersPage() {
         title="حسابداری و دفاتر مالی"
         description="دفتر روزنامه، تراز آزمایشی ۴ و ۸ ستونی، دفتر معین و ساختار کدینگ حسابداری استاندارد ایران"
         icon={ScrollText}
+        actions={
+          isManager ? (
+            <Button
+              size="sm"
+              onClick={() => setIsManualOpen(true)}
+              className="gap-1.5 text-xs h-8 font-bold"
+            >
+              <Plus className="size-3.5" />
+              ثبت سند دستی
+            </Button>
+          ) : null
+        }
       />
 
       {!isManager ? (
@@ -229,7 +387,7 @@ export default function VouchersPage() {
                 <Select
                   value={sourceType || "all"}
                   onValueChange={(v) => {
-                    setSourceType(v === "all" ? "" : (v as VoucherSourceType));
+                    setSourceType(v === "all" ? "" : v);
                     setPage(1);
                   }}
                 >
@@ -246,27 +404,15 @@ export default function VouchersPage() {
                   </SelectContent>
                 </Select>
 
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">از</span>
-                  <JalaliDateInput
-                    value={from}
-                    onChange={(iso) => {
-                      setFrom(iso);
-                      setPage(1);
-                    }}
-                  />
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">تا</span>
-                  <JalaliDateInput
-                    value={to}
-                    onChange={(iso) => {
-                      setTo(iso);
-                      setPage(1);
-                    }}
-                  />
-                </div>
+                <JalaliDateRangePicker
+                  from={from}
+                  to={to}
+                  onChange={(range) => {
+                    setFrom(range.from);
+                    setTo(range.to);
+                    setPage(1);
+                  }}
+                />
               </ListToolbar>
 
               <ActiveFilters filters={activeFilters} onClearAll={reset} />
@@ -365,6 +511,216 @@ export default function VouchersPage() {
           </TabsContent>
         </Tabs>
       )}
+
+      {/* مودال ثبت سند حسابداری دستی */}
+      <Dialog open={isManualOpen} onOpenChange={setIsManualOpen}>
+        <DialogContent className="sm:max-w-3xl" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">ثبت سند حسابداری دستی</DialogTitle>
+            <DialogDescription className="text-xs">
+              حداقل ۲ سطر متوازن وارد کنید (جمع بدهکار باید دقیقاً برابر جمع بستانکار و بزرگ‌تر از صفر باشد). اسناد خودکار سیستم غیرقابل تغییر (append-only) باقی می‌مانند.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="font-bold block mb-1">شرح کلی سند</label>
+              <Input
+                value={manualNote}
+                onChange={(e) => setManualNote(e.target.value)}
+                placeholder="بابت اصلاح حساب، ثبت هزینه یا سند افتتاحیه..."
+                className="h-9 text-xs"
+              />
+            </div>
+
+            <div className="rounded-lg border overflow-hidden">
+              <div className="bg-muted/50 px-3 py-2 flex items-center justify-between border-b">
+                <span className="font-bold">ردیف‌های سند</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  onClick={() =>
+                    setManualLines((prev) => [
+                      ...prev,
+                      { account: "CASH", debit: 0, credit: 0, note: "" },
+                    ])
+                  }
+                >
+                  <Plus className="size-3.5" />
+                  افزودن ردیف
+                </Button>
+              </div>
+
+              <div className="max-h-72 overflow-y-auto divide-y">
+                {manualLines.map((line, idx) => {
+                  const isTreasuryAccount = line.account === "CASH" || line.account === "BANK";
+                  return (
+                    <div key={idx} className="p-2.5 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                      <div className="sm:col-span-4 space-y-1">
+                        <select
+                          aria-label={`حساب ردیف ${idx + 1}`}
+                          value={line.account}
+                          onChange={(e) =>
+                            setManualLines((prev) =>
+                              prev.map((row, j) =>
+                                j === idx
+                                  ? { ...row, account: e.target.value, treasuryAccountId: undefined }
+                                  : row,
+                              ),
+                            )
+                          }
+                          className="h-8.5 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold"
+                        >
+                          {accountOptions.length > 0 ? (
+                            accountOptions.map((opt) => (
+                              <option key={opt.code} value={opt.code}>
+                                {opt.label}
+                              </option>
+                            ))
+                          ) : (
+                            <>
+                              <option value="CASH">صندوق</option>
+                              <option value="BANK">بانک</option>
+                              <option value="STAFF_ADVANCE">مساعده و تنخواه پرسنل</option>
+                              <option value="OPERATING_EXPENSE">هزینه‌های عملیاتی و پرسنلی</option>
+                              <option value="OPENING_BALANCE">ماندهٔ افتتاحیه</option>
+                            </>
+                          )}
+                        </select>
+                        {isTreasuryAccount && (treasuryQuery.data?.length ?? 0) > 0 && (
+                          <select
+                            aria-label={`حساب خزانه ردیف ${idx + 1}`}
+                            value={line.treasuryAccountId ?? ""}
+                            onChange={(e) =>
+                              setManualLines((prev) =>
+                                prev.map((row, j) =>
+                                  j === idx
+                                    ? { ...row, treasuryAccountId: e.target.value || undefined }
+                                    : row,
+                                ),
+                              )
+                            }
+                            className="h-7 w-full rounded-md border border-input bg-muted/40 px-2 text-[11px]"
+                          >
+                            <option value="">بدون حساب خزانه تفصیلی</option>
+                            {(treasuryQuery.data ?? [])
+                              .filter((a) => a.isActive)
+                              .map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name}
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <MoneyInput
+                          value={Number(line.debit || 0)}
+                          placeholder="بدهکار"
+                          onChange={(val) =>
+                            setManualLines((prev) =>
+                              prev.map((row, j) =>
+                                j === idx ? { ...row, debit: val, credit: val > 0 ? 0 : row.credit } : row,
+                              ),
+                            )
+                          }
+                          className="h-8.5 text-xs font-mono"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <MoneyInput
+                          value={Number(line.credit || 0)}
+                          placeholder="بستانکار"
+                          onChange={(val) =>
+                            setManualLines((prev) =>
+                              prev.map((row, j) =>
+                                j === idx ? { ...row, credit: val, debit: val > 0 ? 0 : row.debit } : row,
+                              ),
+                            )
+                          }
+                          className="h-8.5 text-xs font-mono"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <Input
+                          value={line.note ?? ""}
+                          onChange={(e) =>
+                            setManualLines((prev) =>
+                              prev.map((row, j) => (j === idx ? { ...row, note: e.target.value } : row)),
+                            )
+                          }
+                          placeholder="شرح ردیف..."
+                          className="h-8.5 text-xs"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-1 flex justify-end">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          disabled={manualLines.length <= 2}
+                          onClick={() =>
+                            setManualLines((prev) => prev.filter((_, j) => j !== idx))
+                          }
+                          className="size-8 text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="bg-muted/40 border-t px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                <div className="flex items-center gap-4">
+                  <span>
+                    جمع بدهکار:{" "}
+                    <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                      {money(manualTotals.debit)}
+                    </span>
+                  </span>
+                  <span>
+                    جمع بستانکار:{" "}
+                    <span className="font-mono text-amber-700 dark:text-amber-400">
+                      {money(manualTotals.credit)}
+                    </span>
+                  </span>
+                </div>
+                {canSubmitManual ? (
+                  <span className="text-emerald-600">سند متوازن و آماده ثبت است</span>
+                ) : (
+                  <span className="text-destructive">
+                    {manualTotals.diff > 0
+                      ? `اختلاف تراز: ${money(manualTotals.diff)}`
+                      : "مقادیر بدهکار/بستانکار را تکمیل کنید"}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setIsManualOpen(false)}>
+              انصراف
+            </Button>
+            <Button
+              size="sm"
+              disabled={!canSubmitManual || createManualMutation.isPending}
+              onClick={() => createManualMutation.mutate()}
+              className="font-bold"
+            >
+              {createManualMutation.isPending ? "در حال ثبت..." : "ثبت قطعی سند دستی"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

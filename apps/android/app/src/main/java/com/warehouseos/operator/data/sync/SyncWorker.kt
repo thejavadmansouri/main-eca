@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.warehouseos.operator.data.repository.ChatRepository
 import com.warehouseos.operator.data.repository.OutboxRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -18,15 +19,17 @@ class SyncWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
     private val outbox: OutboxRepository,
+    private val chatRepository: ChatRepository,
     private val photoUploads: PhotoUploadScheduler,
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val reachedServer = outbox.sync()
+        val reachedServerOps = outbox.sync()
+        val reachedServerChat = chatRepository.drainOutbox()
         // Photos can only be accepted once their operation exists server-side, so
         // they follow the drain rather than racing it. The photo job carries its
         // own Wi-Fi constraint, so this stays a no-op out on mobile data.
-        if (reachedServer) photoUploads.requestUpload()
-        return if (reachedServer) Result.success() else Result.retry()
+        if (reachedServerOps) photoUploads.requestUpload()
+        return if (reachedServerOps && reachedServerChat) Result.success() else Result.retry()
     }
 }

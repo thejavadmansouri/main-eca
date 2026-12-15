@@ -12,6 +12,7 @@ import {
   StartWorkSessionDto,
 } from './dto/workshop-tracking.dto';
 import { normalizeStationCode } from './wood-industry.service';
+import { resolveOrderPieceSeq, resolvePieceBarcode } from './order-code';
 
 type Operator = {
   userId?: string;
@@ -151,7 +152,7 @@ export class WorkshopTrackingService {
         if (orderId) {
           const order = await tx.productionOrder.findUnique({
             where: { id: orderId },
-            select: { id: true, status: true, code: true },
+            select: { id: true, status: true, code: true, isPaused: true },
           });
           if (!order) throw new NotFoundException('سفارش تولید یافت نشد.');
           if (order.status === 'DRAFT') {
@@ -160,6 +161,9 @@ export class WorkshopTrackingService {
               message:
                 'سفارش در وضعیت پیش‌فاکتور است و جلسهٔ کار فقط پس از آزادسازی تولید آغاز می‌شود.',
             });
+          }
+          if ((order as any).isPaused === true) {
+            throw new BadRequestException('این سفارش متوقف شده است؛ تا فعال‌سازی دوباره امکان ثبت کار نیست');
           }
           if (['COMPLETED', 'CANCELLED'].includes(order.status) && !dto.partId) {
             throw new BadRequestException('سفارش بسته شده است.');
@@ -294,7 +298,13 @@ export class WorkshopTrackingService {
           where: { id: partId },
           include: {
             productionOrder: {
-              select: { id: true, code: true, customerName: true },
+              select: {
+                id: true,
+                code: true,
+                customerName: true,
+                projectTitle: true,
+                lastPieceNumber: true,
+              },
             },
           },
         });
@@ -334,11 +344,23 @@ export class WorkshopTrackingService {
           (previous > 0 ? 'REPRINT' : 'ISSUE');
         const printedBy = dto.printedBy || this.actorName(user, 'اپراتور چاپ لیبل');
 
+        const pieceBarcode = resolvePieceBarcode(part, pieceIndex);
+        const orderPieceSeq = resolveOrderPieceSeq(
+          part,
+          pieceIndex,
+          part.productionOrder?.code,
+        );
+        const totalOrderPieces =
+          part.productionOrder?.lastPieceNumber &&
+          part.productionOrder.lastPieceNumber > 0
+            ? part.productionOrder.lastPieceNumber
+            : null;
+
         if (!replay) {
           await tx.partBarcodePrintLog.create({
             data: {
               partId,
-              barcode: `${part.barcode}-${pieceIndex}`,
+              barcode: pieceBarcode,
               printedBy,
               userId: this.actorId(user),
               action,
@@ -388,7 +410,7 @@ export class WorkshopTrackingService {
           rowPrintCount,
           part: fresh,
           printData: {
-            barcode: `${part.barcode}-${pieceIndex}`,
+            barcode: pieceBarcode,
             partName: part.partName,
             orderCode: part.productionOrder?.code || 'ORD',
             dimensions: `${part.lengthMm} × ${part.widthMm} × ${part.thicknessMm}`,
@@ -407,6 +429,8 @@ export class WorkshopTrackingService {
             templateVersion:
               (part.designSnapshot as any)?.templateVersion || null,
             pieceIndex,
+            orderPieceSeq: orderPieceSeq ?? undefined,
+            totalOrderPieces: totalOrderPieces ?? undefined,
             piecePrintCount,
             rowPrintCount,
             printCount: piecePrintCount,
@@ -434,15 +458,26 @@ export class WorkshopTrackingService {
           const count = await this.prisma.partBarcodePrintLog.count({
             where: { partId, pieceIndex: replay.pieceIndex },
           });
+          const rowPrintCount = await this.prisma.partBarcodePrintLog.count({
+            where: { partId },
+          });
+          const replayOrderPieceSeq = resolveOrderPieceSeq(
+            part,
+            replay.pieceIndex,
+            part.productionOrder?.code,
+          );
+          const replayTotalOrderPieces =
+            part.productionOrder?.lastPieceNumber &&
+            part.productionOrder.lastPieceNumber > 0
+              ? part.productionOrder.lastPieceNumber
+              : null;
           return {
             success: true,
             message: 'این درخواست قبلاً ثبت شده است.',
             action: replay.action,
             pieceIndex: replay.pieceIndex,
             piecePrintCount: count,
-            rowPrintCount: await this.prisma.partBarcodePrintLog.count({
-              where: { partId },
-            }),
+            rowPrintCount,
             part,
             printData: {
               barcode: replay.barcode,
@@ -450,8 +485,24 @@ export class WorkshopTrackingService {
               orderCode: part.productionOrder?.code || 'ORD',
               dimensions: `${part.lengthMm} × ${part.widthMm} × ${part.thicknessMm}`,
               edges: `L1: ${part.edgeL1 || 'بدون نوار'} | L2: ${part.edgeL2 || 'بدون نوار'} | W1: ${part.edgeW1 || 'بدون نوار'} | W2: ${part.edgeW2 || 'بدون نوار'}`,
+              unitName:
+                (part.designSnapshot as any)?.installMeta?.unitName ||
+                (part.designSnapshot as any)?.nameFa ||
+                null,
+              leafSide:
+                (part.designSnapshot as any)?.installMeta?.leafSide || null,
+              installPosition:
+                (part.designSnapshot as any)?.installMeta?.installPosition ||
+                (part.designSnapshot as any)?.installMeta?.installLabelText ||
+                null,
+              templateCode: (part.designSnapshot as any)?.templateCode || null,
+              templateVersion:
+                (part.designSnapshot as any)?.templateVersion || null,
               pieceIndex: replay.pieceIndex,
+              orderPieceSeq: replayOrderPieceSeq ?? undefined,
+              totalOrderPieces: replayTotalOrderPieces ?? undefined,
               piecePrintCount: count,
+              rowPrintCount,
               printCount: count,
               reprintReason: replay.reason,
             },
@@ -467,7 +518,11 @@ export class WorkshopTrackingService {
   async partLabels(partId: string) {
     const part = await this.prisma.cuttingListItem.findUnique({
       where: { id: partId },
-      include: { productionOrder: { select: { id: true, code: true } } },
+      include: {
+        productionOrder: {
+          select: { id: true, code: true, lastPieceNumber: true },
+        },
+      },
     });
     if (!part) throw new NotFoundException('قطعه مورد نظر یافت نشد.');
     const logs = await this.prisma.partBarcodePrintLog.findMany({
@@ -480,7 +535,12 @@ export class WorkshopTrackingService {
       const rows = logs.filter((row) => row.pieceIndex === pieceIndex);
       return {
         pieceIndex,
-        barcode: `${part.barcode}-${pieceIndex}`,
+        orderPieceSeq: resolveOrderPieceSeq(
+          part,
+          pieceIndex,
+          part.productionOrder?.code,
+        ),
+        barcode: resolvePieceBarcode(part, pieceIndex),
         issueCount: rows.filter((row) => row.action === 'ISSUE').length,
         reprintCount: rows.filter((row) => row.action === 'REPRINT').length,
         totalCount: rows.length,

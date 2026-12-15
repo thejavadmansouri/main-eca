@@ -1,0 +1,22 @@
+[
+  {
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "main",
+    "description": "مجوزهای پنجره اصلی کاردو دیزاین (کاملاً محلی و آفلاین؛ بدون دسترسی از URLهای remote).",
+    "windows": ["main"],
+    "local": true,
+    "permissions": [
+      "core:default",
+      "allow-save-project-file",
+      "allow-open-project-file",
+      "allow-save-text-file-dialog",
+      "allow-read-autosave-draft",
+      "allow-write-autosave-draft",
+      "allow-native-nest-sheets",
+      "allow-native-export-dxf",
+      "allow-native-export-gcode",
+      "allow-toggle-fullscreen",
+      "allow-get-desktop-info"
+    ]
+  }
+]

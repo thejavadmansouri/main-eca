@@ -55,6 +55,7 @@ import type { Product, CreateProductDto, UpdateProductDto } from "@/lib/types";
 
 import { unitLabel } from "@/lib/currency";
 import { JalaliDateInput } from "@/components/jalali-date-input";
+import { MoneyInput } from "@/components/money-input";
 
 function todayIsoDate(): string {
   const d = new Date();
@@ -88,9 +89,14 @@ const productSchema = z.object({
   description: z.string().optional(),
   unit: z.string().optional(),
   weight: optionalNumber,
+  dimensions: z.string().optional(),
+  material: z.string().optional(),
+  color: z.string().optional(),
+  thicknessMm: optionalNumber,
+  attributesText: z.string().optional(),
   brandId: z.string().optional(),
   vehicleModelId: z.string().optional(),
-  categoryId: z.string().optional(),
+  categoryId: z.string().min(1, "انتخاب دسته‌بندی محصول الزامی است"),
   supplierId: z.string().optional(),
   purchasePrice: optionalNumber,
   /** تاریخ اثر قیمت خرید — ISO YYYY-MM-DD */
@@ -103,6 +109,34 @@ const productSchema = z.object({
   isActive: z.boolean(),
   showOnline: z.boolean(),
 });
+
+function formatAttributesText(attrs?: Record<string, unknown> | null): string {
+  if (!attrs || typeof attrs !== "object") return "";
+  return Object.entries(attrs)
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "")
+    .map(([k, v]) => `${k}: ${String(v)}`)
+    .join("\n");
+}
+
+function parseAttributesText(text?: string): Record<string, unknown> | undefined {
+  const lines = (text ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const line of lines) {
+    const idx = line.indexOf(":");
+    if (idx > 0) {
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k && v) out[k] = v;
+    } else {
+      out[`ویژگی ${Object.keys(out).length + 1}`] = line;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 type FormValues = z.infer<typeof productSchema>;
 
@@ -163,6 +197,10 @@ export function ProductFormDialog({
     staleTime: 60_000,
   });
   const categories = categoriesQ.data ?? [];
+  const defaultGeneralCategoryId = React.useMemo(() => {
+    const general = categories.find((c) => c.name === "عمومی" || c.code === "GENERAL");
+    return general?.id ?? categories[0]?.id ?? "";
+  }, [categories]);
 
   const defaults: FormValues = React.useMemo(
     () => ({
@@ -174,6 +212,11 @@ export function ProductFormDialog({
       description: "",
       unit: "",
       weight: undefined,
+      dimensions: "",
+      material: "",
+      color: "",
+      thicknessMm: undefined,
+      attributesText: "",
       brandId: undefined,
       vehicleModelId: undefined,
       categoryId: "",
@@ -192,42 +235,53 @@ export function ProductFormDialog({
   );
 
   // مقادیر اولیه برای حالت ویرایش — memoize تا reset اضافی رخ ندهد
-  const editValues: FormValues = React.useMemo(
-    () =>
-      isEdit && initial
-        ? {
-            name: initial.name ?? "",
-            sku: initial.sku ?? "",
-            internalBarcode: initial.internalBarcode ?? "",
-            factoryBarcode: initial.factoryBarcode ?? "",
-            partNumber: initial.partNumber ?? "",
-            description: initial.description ?? "",
-            unit: initial.unit ?? "",
-            weight: initial.weight ?? undefined,
-            brandId: initial.brandId ?? undefined,
-            vehicleModelId: initial.vehicleModelId ?? undefined,
-            categoryId: initial.categoryId ?? "",
-            supplierId: initial.supplierId ?? "",
-            purchasePrice: initial.purchasePrice ?? undefined,
-            purchasePriceAt:
-              toIsoDateOnly(initial.prices?.[0]?.purchasePriceAt) ??
-              toIsoDateOnly(initial.prices?.[0]?.createdAt) ??
-              todayIsoDate(),
-            salePrice: initial.salePrice ?? undefined,
-            wholesalePrice: initial.wholesalePrice ?? undefined,
-            managerPrice: initial.managerPrice ?? undefined,
-            compareAtPrice: initial.compareAtPrice ?? undefined,
-            minStock: initial.minStock ?? undefined,
-            isActive: initial.isActive ?? true,
-            showOnline: initial.showOnline ?? false,
-          }
-        : {
-            ...defaults,
-            sku: identifiersQ.data?.sku ?? defaults.sku,
-            internalBarcode: identifiersQ.data?.internalBarcode ?? defaults.internalBarcode,
-          },
-    [isEdit, initial, defaults, identifiersQ.data]
-  );
+  const editValues: FormValues = React.useMemo(() => {
+    if (isEdit && initial) {
+      const latestPrice = initial.prices?.[0] as
+        | (NonNullable<Product["prices"]>[number] & { compareAtPrice?: number | null })
+        | undefined;
+      const factoryBc =
+        initial.barcodes?.find((b) => b.type === "FACTORY")?.barcode ??
+        initial.factoryBarcode ??
+        "";
+      return {
+        name: initial.name ?? "",
+        sku: initial.sku ?? "",
+        internalBarcode: initial.internalBarcode ?? "",
+        factoryBarcode: factoryBc,
+        partNumber: initial.partNumber ?? "",
+        description: initial.description ?? "",
+        unit: initial.unit ?? "",
+        weight: initial.weight ?? undefined,
+        dimensions: initial.dimensions ?? "",
+        material: initial.material ?? "",
+        color: initial.color ?? "",
+        thicknessMm: initial.thicknessMm ?? undefined,
+        attributesText: formatAttributesText(initial.attributes),
+        brandId: initial.brandId ?? undefined,
+        vehicleModelId: initial.vehicleModelId ?? undefined,
+        categoryId: initial.categoryId ?? "",
+        supplierId: initial.supplierId ?? "",
+        purchasePrice:
+          latestPrice?.purchasePrice ?? initial.purchasePrice ?? undefined,
+        purchasePriceAt:
+          toIsoDateOnly(latestPrice?.purchasePriceAt) ??
+          toIsoDateOnly(latestPrice?.createdAt) ??
+          todayIsoDate(),
+        salePrice: latestPrice?.salePrice ?? initial.salePrice ?? undefined,
+        wholesalePrice:
+          latestPrice?.wholesalePrice ?? initial.wholesalePrice ?? undefined,
+        managerPrice:
+          latestPrice?.managerPrice ?? initial.managerPrice ?? undefined,
+        compareAtPrice:
+          latestPrice?.compareAtPrice ?? initial.compareAtPrice ?? undefined,
+        minStock: initial.minStock ?? undefined,
+        isActive: initial.isActive ?? true,
+        showOnline: initial.showOnline ?? false,
+      };
+    }
+    return defaults;
+  }, [isEdit, initial, defaults]);
 
   const form = useForm<
     z.input<typeof productSchema>,
@@ -236,15 +290,33 @@ export function ProductFormDialog({
   >({
     resolver: zodResolver(productSchema),
     defaultValues: defaults,
-    values: editValues,
     mode: "onSubmit",
   });
 
-  // ریست صریح هنگام باز/بسته شدن دیالوگ
+  // ریست صریح فقط هنگام باز شدن دیالوگ یا تغییر محصول هدف
   React.useEffect(() => {
     if (!open) return;
     form.reset(editValues);
   }, [open, editValues, form]);
+
+  // پر کردن شناسه‌های پیشنهادی بدون ریست کردن فیلدهایی که کاربر در حال تایپ است
+  React.useEffect(() => {
+    if (!open || isEdit || !identifiersQ.data) return;
+    if (!form.getValues("sku") && identifiersQ.data.sku) {
+      form.setValue("sku", identifiersQ.data.sku);
+    }
+    if (!form.getValues("internalBarcode") && identifiersQ.data.internalBarcode) {
+      form.setValue("internalBarcode", identifiersQ.data.internalBarcode);
+    }
+  }, [open, isEdit, identifiersQ.data, form]);
+
+  // پیش‌انتخاب دسته‌بندی «عمومی» بدون ریست کردن فرم
+  React.useEffect(() => {
+    if (!open || !defaultGeneralCategoryId) return;
+    if (!form.getValues("categoryId")) {
+      form.setValue("categoryId", defaultGeneralCategoryId);
+    }
+  }, [open, defaultGeneralCategoryId, form]);
 
   /*
    * عکس تا وقتی کالا شناسه نگرفته نمی‌تواند آپلود شود — اندپوینتش روی
@@ -340,9 +412,14 @@ export function ProductFormDialog({
       description: emptyToUndefined(values.description),
       unit: emptyToUndefined(values.unit),
       weight: values.weight ?? undefined,
+      dimensions: emptyToUndefined(values.dimensions),
+      material: emptyToUndefined(values.material),
+      color: emptyToUndefined(values.color),
+      thicknessMm: values.thicknessMm ?? undefined,
+      attributes: parseAttributesText(values.attributesText),
       brandId: values.brandId || undefined,
       vehicleModelId: values.vehicleModelId || undefined,
-      categoryId: emptyToUndefined(values.categoryId),
+      categoryId: values.categoryId.trim(),
       supplierId: emptyToUndefined(values.supplierId),
       purchasePrice: values.purchasePrice ?? undefined,
       purchasePriceAt:
@@ -439,7 +516,7 @@ export function ProductFormDialog({
                       </FormLabel>
                       <FormControl>
                         <Input
-                          placeholder="فیلتر روغن پراید"
+                          placeholder="مثلاً: ورق MDF مغز سبز ۶ میل، چسب چوب یا لولا آرام‌بند"
                           {...field}
                         />
                       </FormControl>
@@ -561,27 +638,26 @@ export function ProductFormDialog({
                   )}
                 />
 
-                {/* دسته‌بندی کالا */}
+                {/* دسته‌بندی کالا (الزامی، پیش‌فرض عمومی) */}
                 <FormField
                   control={form.control}
                   name="categoryId"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>دسته‌بندی محصول</FormLabel>
+                      <FormLabel>
+                        دسته‌بندی محصول <span className="text-destructive">*</span>
+                      </FormLabel>
                       <Select
                         dir="rtl"
-                        value={field.value || "NONE"}
-                        onValueChange={(val) =>
-                          field.onChange(val === "NONE" ? "" : val)
-                        }
+                        value={field.value || defaultGeneralCategoryId}
+                        onValueChange={field.onChange}
                       >
                         <FormControl>
                           <SelectTrigger className="text-xs">
-                            <SelectValue placeholder="انتخاب دسته‌بندی..." />
+                            <SelectValue placeholder="انتخاب دسته‌بندی (پیش‌فرض: عمومی)..." />
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          <SelectItem value="NONE">بدون دسته‌بندی</SelectItem>
                           {categories.map((c) => (
                             <SelectItem key={c.id} value={c.id}>
                               {c.name} {c.code ? `(${c.code})` : ""}
@@ -666,6 +742,89 @@ export function ProductFormDialog({
                   )}
                 />
 
+                {/* مشخصات فنی تخصصی (ورق، چوب، رنگ، چسب و یراق) */}
+                <div className="sm:col-span-2 rounded-lg border bg-muted/25 p-3.5 space-y-3">
+                  <div className="text-xs font-bold text-foreground">
+                    مشخصات فنی کالا (ابعاد، ضخامت، جنس و رنگ)
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <FormField
+                      control={form.control}
+                      name="dimensions"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>ابعاد</FormLabel>
+                          <FormControl>
+                            <Input placeholder="مثلاً: 244×122 سانتی‌متر" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="thicknessMm"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>ضخامت (میلی‌متر)</FormLabel>
+                          <FormControl>
+                            <Input
+                              placeholder="مثلاً: 6 یا 16"
+                              step="0.1"
+                              min="0"
+                              {...numberFieldProps(field)}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="material"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>جنس / متریال</FormLabel>
+                          <FormControl>
+                            <Input placeholder="مثلاً: MDF مغز سبز ضد رطوبت / چسب پلی‌اورتان" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="color"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>رنگ / کد رنگ</FormLabel>
+                          <FormControl>
+                            <Input placeholder="مثلاً: سفید صابونی / سبز خام" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="attributesText"
+                      render={({ field }) => (
+                        <FormItem className="sm:col-span-2">
+                          <FormLabel>سایر ویژگی‌های فنی (هر سطر به شکل کلید: مقدار)</FormLabel>
+                          <FormControl>
+                            <Textarea
+                              rows={2}
+                              placeholder={"نوع مغز: سبز ضد رطوبت\nروکش: ملامینه مات"}
+                              {...field}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+                </div>
+
                 {/* قیمت خرید + تاریخ اثر */}
                 <FormField
                   control={form.control}
@@ -674,10 +833,10 @@ export function ProductFormDialog({
                     <FormItem>
                       <FormLabel>قیمت خرید ({unitLabel()})</FormLabel>
                       <FormControl>
-                        <Input
+                        <MoneyInput
                           placeholder="0"
-                          min="0"
-                          {...numberFieldProps(field)}
+                          value={typeof field.value === "number" ? field.value : 0}
+                          onChange={(v) => field.onChange(v > 0 ? v : undefined)}
                         />
                       </FormControl>
                       <FormMessage />
@@ -710,10 +869,10 @@ export function ProductFormDialog({
                     <FormItem>
                       <FormLabel>قیمت فروش ({unitLabel()})</FormLabel>
                       <FormControl>
-                        <Input
+                        <MoneyInput
                           placeholder="0"
-                          min="0"
-                          {...numberFieldProps(field)}
+                          value={typeof field.value === "number" ? field.value : 0}
+                          onChange={(v) => field.onChange(v > 0 ? v : undefined)}
                         />
                       </FormControl>
                       <FormMessage />
@@ -729,10 +888,10 @@ export function ProductFormDialog({
                     <FormItem>
                       <FormLabel>قیمت مدیر ({unitLabel()})</FormLabel>
                       <FormControl>
-                        <Input
+                        <MoneyInput
                           placeholder="0"
-                          min="0"
-                          {...numberFieldProps(field)}
+                          value={typeof field.value === "number" ? field.value : 0}
+                          onChange={(v) => field.onChange(v > 0 ? v : undefined)}
                         />
                       </FormControl>
                       <FormMessage />
@@ -748,10 +907,10 @@ export function ProductFormDialog({
                     <FormItem>
                       <FormLabel>قیمت عمده‌فروشی ({unitLabel()})</FormLabel>
                       <FormControl>
-                        <Input
+                        <MoneyInput
                           placeholder="0"
-                          min="0"
-                          {...numberFieldProps(field)}
+                          value={typeof field.value === "number" ? field.value : 0}
+                          onChange={(v) => field.onChange(v > 0 ? v : undefined)}
                         />
                       </FormControl>
                       <FormMessage />
@@ -775,10 +934,10 @@ export function ProductFormDialog({
                         قیمت پیش از تخفیف ({unitLabel()})
                       </FormLabel>
                       <FormControl>
-                        <Input
+                        <MoneyInput
                           placeholder="بدون تخفیف"
-                          min="0"
-                          {...numberFieldProps(field)}
+                          value={typeof field.value === "number" ? field.value : 0}
+                          onChange={(v) => field.onChange(v > 0 ? v : undefined)}
                         />
                       </FormControl>
                       <p className="text-xs text-muted-foreground">

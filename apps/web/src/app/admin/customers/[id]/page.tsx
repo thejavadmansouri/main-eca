@@ -39,6 +39,7 @@ import { LoadingState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { JalaliDateInput } from "@/components/jalali-date-input";
 import { StatusBadge } from "@/components/status-badge";
 import { CustomerCategoryBadge } from "@/components/customer-category-badge";
@@ -76,7 +77,7 @@ import { OverlayPanel } from "@/components/document/icon-bar";
 import { cn } from "@/lib/utils";
 import type { Customer, Invoice } from "@/lib/types";
 
-import { unitLabel } from "@/lib/currency";
+import { unitLabel, fromDisplay } from "@/lib/currency";
 /** فیلتر فاکتورهای مشتری — پیش‌فرض «امروز» با ردیف‌های باز. */
 type InvoiceFilter = "today" | "all" | "range";
 const INVOICE_FILTERS: { key: InvoiceFilter; label: string }[] = [
@@ -1754,11 +1755,10 @@ function CreditSettings({
           <label className="mb-1 block text-sm font-medium">
             سقف اعتبار ({unitLabel()})
           </label>
-          <Input
-            dir="ltr"
+          <MoneyInput
             className="h-10 w-48 text-right tabular-nums"
-            value={limit ? money(limit) : ""}
-            onChange={(e) => setLimit(parseNum(e.target.value))}
+            value={limit}
+            onChange={setLimit}
             placeholder="۰ = بدون سقف"
           />
         </div>
@@ -1959,11 +1959,10 @@ function ManagerActions({
               بدهی این مشتری از پیش از نرم‌افزار. فقط یک بار ثبت می‌شود.
             </p>
             <div className="flex gap-2">
-              <Input
-                dir="ltr"
+              <MoneyInput
                 className="h-10 text-right tabular-nums"
-                value={openingAmount ? money(openingAmount) : ""}
-                onChange={(e) => setOpeningAmount(parseNum(e.target.value))}
+                value={openingAmount}
+                onChange={setOpeningAmount}
                 placeholder="۰"
               />
               <Button
@@ -1986,7 +1985,7 @@ function ManagerActions({
               dir="ltr"
               className="h-10 w-36 text-right tabular-nums"
               value={adjustAmount ? money(adjustAmount) : ""}
-              onChange={(e) => setAdjustAmount(parseNum(e.target.value))}
+              onChange={(e) => setAdjustAmount(fromDisplay(parseNum(e.target.value)))}
               placeholder="۰"
             />
             <Input

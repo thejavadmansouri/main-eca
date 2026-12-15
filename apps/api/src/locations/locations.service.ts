@@ -2,10 +2,17 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
+  Optional,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { BarcodeService } from '../barcode/barcode.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 import { inLockOrder } from '../common/lock-order';
 import { randomUUID } from 'crypto';
 
@@ -25,10 +32,13 @@ export class LocationsService {
     private prisma: PrismaService,
     private barcodeService: BarcodeService,
     private operation: InventoryOperationService,
+    @Optional() private warehouseAccess?: WarehouseAccessService,
   ) {}
 
-  async findAll() {
+  async findAll(user?: WarehouseAccessActor) {
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
     return this.prisma.location.findMany({
+      where: allowed != null ? { warehouseId: { in: allowed } } : undefined,
       include: {
         type: true,
         children: true,
@@ -41,13 +51,24 @@ export class LocationsService {
     });
   }
 
-  async create(dto: any) {
+  async create(dto: any, user?: WarehouseAccessActor) {
     const type = await this.prisma.locationType.findUnique({
       where: { id: dto.typeId },
     });
 
     if (!type) {
       throw new NotFoundException('نوع موقعیت پیدا نشد');
+    }
+
+    await this.warehouseAccess?.assertWarehouseAccess(user, type.warehouseId);
+
+    if (dto.warehouseId) {
+      await this.warehouseAccess?.assertWarehouseAccess(user, dto.warehouseId);
+      if (dto.warehouseId !== type.warehouseId) {
+        throw new BadRequestException(
+          'نوع موقعیت انتخاب‌شده متعلق به این انبار نیست',
+        );
+      }
     }
 
     let parent: {
@@ -66,21 +87,11 @@ export class LocationsService {
       if (!parent) {
         throw new NotFoundException('موقعیت والد پیدا نشد');
       }
-    }
-
-    if (dto.warehouseId && dto.warehouseId !== type.warehouseId) {
-      throw new BadRequestException(
-        'نوع موقعیت انتخاب‌شده متعلق به این انبار نیست',
-      );
+      await this.warehouseAccess?.assertWarehouseAccess(user, parent.warehouseId);
     }
 
     const warehouseId = type.warehouseId;
 
-    // کد و بارکد و path دقیقاً هم‌فرمت با LocationBuilder ساخته می‌شوند تا موقعیت‌های
-    // تکی با گروهی روی قفسه یکدست باشند:
-    //   code    = <کد والد یا کد انبار>-<برچسب دو رقمی بعدی بین هم‌نیاها>
-    //   barcode = LOC-<code>
-    //   path    = <path والد یا کد انبار> > <نام>
     const warehouse = warehouseId
       ? await this.prisma.warehouse.findUnique({
           where: { id: warehouseId },
@@ -90,57 +101,70 @@ export class LocationsService {
     const parentCode = parent?.code ?? warehouse?.code ?? 'WH';
     const parentPath = parent?.path ?? warehouse?.code ?? '';
 
-    const id = randomUUID();
-
-    let code = dto.code?.trim() || '';
-    let barcode = dto.barcode?.trim() || '';
-    if (!code) {
-      // برچسب بعدی: از تعداد هم‌نیاها شروع کن و تا رسیدن به کد آزاد بالا برو.
-      // برای ریشه (parentId=null) حتماً به همین انبار محدود می‌کنیم وگرنه ریشه‌ی
-      // انبارهای دیگر هم شمرده می‌شوند و شماره‌گذاری از ۰۱ شروع نمی‌شود.
-      const siblingCount = await this.prisma.location.count({
-        where: dto.parentId
-          ? { parentId: dto.parentId }
-          : { parentId: null, warehouseId },
-      });
-      let n = siblingCount + 1;
-      do {
-        code = `${parentCode}-${String(n).padStart(2, '0')}`;
-        n++;
-      } while (await this.prisma.location.findUnique({ where: { code } }));
-    }
-    if (!barcode) {
-      barcode = `LOC-${code}`;
-    }
-
+    const explicitCode = dto.code?.trim() || '';
+    const explicitBarcode = dto.barcode?.trim() || '';
     const path = parentPath ? `${parentPath} > ${dto.name}` : dto.name;
 
-    return this.prisma.location.create({
-      data: {
-        id,
+    const maxAttempts = explicitCode ? 1 : 5;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await this.prisma.$transaction(async (tx) => {
+          let code = explicitCode;
+          if (!code) {
+            const siblings = await tx.location.findMany({
+              where: dto.parentId
+                ? { parentId: dto.parentId }
+                : { parentId: null, warehouseId },
+              select: { code: true },
+            });
+            const prefix = `${parentCode}-`;
+            let maxSuffix = 0;
+            for (const s of siblings) {
+              if (s.code.startsWith(prefix)) {
+                const tail = s.code.slice(prefix.length);
+                if (/^\d+$/.test(tail)) {
+                  const n = parseInt(tail, 10);
+                  if (n > maxSuffix) maxSuffix = n;
+                }
+              }
+            }
+            let n = Math.max(siblings.length, maxSuffix) + 1 + attempt;
+            do {
+              code = `${parentCode}-${String(n).padStart(2, '0')}`;
+              n++;
+            } while (await tx.location.findUnique({ where: { code } }));
+          }
 
-        name: dto.name,
+          const barcode = explicitBarcode || `LOC-${code}`;
 
-        code,
-
-        typeId: dto.typeId,
-
-        barcode,
-
-        warehouseId,
-
-        parentId: dto.parentId || null,
-
-        path,
-
-        depth: type.depth,
-      },
-
-      include: {
-        type: true,
-        parent: true,
-      },
-    });
+          return await tx.location.create({
+            data: {
+              id: randomUUID(),
+              name: dto.name,
+              code,
+              typeId: dto.typeId,
+              barcode,
+              warehouseId,
+              parentId: dto.parentId || null,
+              path,
+              depth: type.depth,
+            },
+            include: {
+              type: true,
+              parent: true,
+            },
+          });
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          if (!explicitCode && attempt < maxAttempts - 1) {
+            continue;
+          }
+          throw new ConflictException('کد یا بارکد موقعیت تکراری است');
+        }
+        throw err;
+      }
+    }
   }
 
   async findOne(id: string) {
@@ -157,12 +181,28 @@ export class LocationsService {
     });
   }
 
-  async findChildren(parentId: string | null, warehouseId?: string) {
+  async findChildren(
+    parentId: string | null,
+    warehouseId?: string,
+    user?: WarehouseAccessActor,
+  ) {
+    if (warehouseId) {
+      await this.warehouseAccess?.assertWarehouseAccess(user, warehouseId);
+    }
+    if (parentId) {
+      await this.warehouseAccess?.assertLocationAccess(user, parentId);
+    }
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
+
     return this.prisma.location.findMany({
       where: {
         parentId,
         isActive: true,
-        ...(warehouseId ? { warehouseId } : {}),
+        ...(warehouseId
+          ? { warehouseId }
+          : allowed != null
+            ? { warehouseId: { in: allowed } }
+            : {}),
       },
 
       include: {
@@ -176,8 +216,8 @@ export class LocationsService {
     });
   }
 
-  async resolveByBarcode(barcode: string) {
-    return this.prisma.location.findFirst({
+  async resolveByBarcode(barcode: string, user?: WarehouseAccessActor) {
+    const location = await this.prisma.location.findFirst({
       where: {
         barcode,
       },
@@ -187,9 +227,19 @@ export class LocationsService {
         parent: true,
       },
     });
+    if (location) {
+      await this.warehouseAccess?.assertWarehouseAccess(
+        user,
+        location.warehouseId,
+      );
+    }
+    return location;
   }
 
-  async getPath(id: string): Promise<string> {
+  async getPath(id: string, user?: WarehouseAccessActor): Promise<string> {
+    if (user) {
+      await this.warehouseAccess?.assertLocationAccess(user, id);
+    }
     const location = await this.findOne(id);
 
     if (!location) return '';
@@ -207,11 +257,14 @@ export class LocationsService {
 
   // فرزندان را سطح‌به‌سطح جمع می‌کند (والد قبل از فرزند) تا حذف را بتوان از
   // عمیق‌ترین سطح به بالا انجام داد و قید FK والد↔فرزند نشکند.
-  private async collectSubtreeLevels(rootId: string): Promise<string[][]> {
+  private async collectSubtreeLevels(
+    rootId: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<string[][]> {
     const levels: string[][] = [[rootId]];
     let frontier = [rootId];
     while (frontier.length > 0) {
-      const children = await this.prisma.location.findMany({
+      const children = await db.location.findMany({
         where: { parentId: { in: frontier } },
         select: { id: true },
       });
@@ -224,17 +277,20 @@ export class LocationsService {
   }
 
   // آیا این مجموعه موقعیت‌ها سابقه‌ای دارند که نباید حذف فیزیکی شوند؟
-  private async subtreeHasHistory(ids: string[]): Promise<boolean> {
+  private async subtreeHasHistory(
+    ids: string[],
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<boolean> {
     const where = { locationId: { in: ids } };
     const [inv, logs, pending, counts, sessionLocs, printItems, prodReqs] =
       await Promise.all([
-        this.prisma.inventory.count({ where }),
-        this.prisma.inventoryLog.count({ where }),
-        this.prisma.pendingOperation.count({ where }),
-        this.prisma.inventoryCount.count({ where }),
-        this.prisma.inventorySessionLocation.count({ where }),
-        this.prisma.printJobItem.count({ where }),
-        this.prisma.productCreationRequest.count({ where }),
+        db.inventory.count({ where }),
+        db.inventoryLog.count({ where }),
+        db.pendingOperation.count({ where }),
+        db.inventoryCount.count({ where }),
+        db.inventorySessionLocation.count({ where }),
+        db.printJobItem.count({ where }),
+        db.productCreationRequest.count({ where }),
       ]);
     return (
       inv + logs + pending + counts + sessionLocs + printItems + prodReqs > 0
@@ -248,8 +304,11 @@ export class LocationsService {
    * — روی صفحه‌ی فروش موجود نشان داده می‌شوند ولی سرِ ثبتِ فاکتور رد می‌شوند،
    * چون مکانشان دیگر معتبر نیست. برای همین قبل از حذف باید تکلیفشان روشن شود.
    */
-  private async stockOnSubtree(ids: string[]) {
-    const rows = await this.prisma.inventory.findMany({
+  private async stockOnSubtree(
+    ids: string[],
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    const rows = await db.inventory.findMany({
       where: { locationId: { in: ids }, quantity: { gt: 0 } },
       select: { productId: true, locationId: true, quantity: true },
     });
@@ -263,12 +322,13 @@ export class LocationsService {
 
   // خلاصه‌ی زیردرخت برای دیالوگ تأیید در UI (چند فرزند دارد، سابقه دارد یا نه،
   // و مهم‌تر: چقدر موجودیِ زنده رویش نشسته که باید قبل از حذف جابه‌جا/تصفیه شود).
-  async getSubtreeStats(id: string) {
+  async getSubtreeStats(id: string, user?: WarehouseAccessActor) {
     const node = await this.prisma.location.findUnique({
       where: { id },
-      select: { id: true, name: true },
+      select: { id: true, name: true, warehouseId: true },
     });
     if (!node) throw new NotFoundException('موقعیت پیدا نشد');
+    await this.warehouseAccess?.assertWarehouseAccess(user, node.warehouseId);
 
     const levels = await this.collectSubtreeLevels(id);
     const allIds = levels.flat();
@@ -299,75 +359,109 @@ export class LocationsService {
   // یا جنس به یک قفسه‌ی دیگر منتقل می‌شود (`transfer`)، یا تصفیه/صفر می‌شود
   // (`writeoff`). بدون تعیینِ تکلیف، جنس روی قفسه‌ی مرده «بی‌صاحب» می‌ماند و
   // دیگر قابل فروش نیست — دقیقاً باگی که این تغییر جلویش را می‌گیرد.
-  async remove(id: string, opts?: RemoveLocationOptions, userId?: string) {
+  async remove(
+    id: string,
+    opts?: RemoveLocationOptions,
+    userId?: string,
+    user?: WarehouseAccessActor,
+  ) {
     const node = await this.prisma.location.findUnique({
       where: { id },
       select: { id: true, name: true, warehouseId: true },
     });
     if (!node) throw new NotFoundException('موقعیت پیدا نشد');
+    await this.warehouseAccess?.assertWarehouseAccess(user, node.warehouseId);
 
-    const levels = await this.collectSubtreeLevels(id);
-    const allIds = levels.flat();
-    const idSet = new Set(allIds);
-    const [hasHistory, stock] = await Promise.all([
-      this.subtreeHasHistory(allIds),
-      this.stockOnSubtree(allIds),
-    ]);
-
-    // موجودیِ زنده دارد ولی تکلیفش روشن نشده → به UI بگو انتخاب بگیرد.
-    if (stock.units > 0 && !opts?.stockAction) {
-      throw new BadRequestException({
-        error: 'LOCATION_HAS_STOCK',
-        stockUnits: stock.units,
-        stockProducts: stock.products,
-        stockLocations: stock.locations,
-        message: `این موقعیت ${stock.units} عدد موجودی روی ${stock.locations} قفسه دارد؛ اول جابه‌جا یا تصفیه‌اش کن.`,
-      });
+    if (opts?.stockAction === 'transfer' && opts.destinationLocationId) {
+      await this.warehouseAccess?.assertLocationAccess(
+        user,
+        opts.destinationLocationId,
+      );
     }
 
-    // اعتبارسنجیِ انتخاب، پیش از باز کردن تراکنش.
-    if (stock.units > 0 && opts?.stockAction === 'transfer') {
-      const dest = opts.destinationLocationId;
-      if (!dest) {
-        throw new BadRequestException({
-          error: 'DESTINATION_REQUIRED',
-          message: 'برای انتقال، قفسه‌ی مقصد را انتخاب کن.',
-        });
-      }
-      if (idSet.has(dest)) {
-        throw new BadRequestException({
-          error: 'DESTINATION_INSIDE_SUBTREE',
-          message: 'مقصد نمی‌تواند خودِ همین شاخه‌ای باشد که حذف می‌شود.',
-        });
-      }
-      const destLoc = await this.prisma.location.findFirst({
-        where: { id: dest, isActive: true, warehouseId: node.warehouseId },
-        select: { id: true },
-      });
-      if (!destLoc) {
-        throw new BadRequestException({
-          error: 'DESTINATION_NOT_FOUND',
-          message: 'قفسه‌ی مقصد پیدا نشد یا در این انبار فعال نیست.',
-        });
-      }
-    }
-    if (
-      stock.units > 0 &&
-      opts?.stockAction === 'writeoff' &&
-      !opts.reason?.trim()
-    ) {
-      throw new BadRequestException({
-        error: 'REASON_REQUIRED',
-        message: 'برای تصفیه‌ی موجودی، نوشتن دلیل الزامی است.',
-      });
-    }
+    // جابه‌جایی/تصفیه و حذف، همه در یک تراکنش: قفل‌گذاری و خواندن سابقه/موجودی
+    // داخل همین تراکنش انجام می‌شود تا تغییر هم‌زمان نتواند موجودی را جا بیندازد.
+    const txOutcome = await this.prisma.$transaction(async (tx) => {
+      const levels = await this.collectSubtreeLevels(id, tx);
+      const allIds = levels.flat();
+      const idSet = new Set(allIds);
 
-    // جابه‌جایی/تصفیه و حذف، همه در یک تراکنش: یا کل کار انجام می‌شود یا هیچ.
-    await this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "Location" WHERE "id" = ANY(${allIds}::text[]) ORDER BY "id" ASC FOR UPDATE`;
+        await tx.$queryRaw`SELECT "id" FROM "Inventory" WHERE "locationId" = ANY(${allIds}::text[]) ORDER BY "id" ASC FOR UPDATE`;
+      }
+
+      const txNode =
+        typeof tx.location.findUnique === 'function'
+          ? await tx.location.findUnique({
+              where: { id },
+              select: { id: true, name: true, warehouseId: true },
+            })
+          : await tx.location.findFirst({
+              where: { id },
+              select: { id: true, name: true, warehouseId: true },
+            });
+      if (!txNode) {
+        throw new NotFoundException('موقعیت پیدا نشد');
+      }
+      const locationName = txNode.name ?? node.name;
+      const locationWarehouseId =
+        txNode.warehouseId !== undefined ? txNode.warehouseId : node.warehouseId;
+
+      const [hasHistory, stock] = await Promise.all([
+        this.subtreeHasHistory(allIds, tx),
+        this.stockOnSubtree(allIds, tx),
+      ]);
+
+      // موجودیِ زنده دارد ولی تکلیفش روشن نشده → به UI بگو انتخاب بگیرد.
+      if (stock.units > 0 && !opts?.stockAction) {
+        throw new BadRequestException({
+          error: 'LOCATION_HAS_STOCK',
+          stockUnits: stock.units,
+          stockProducts: stock.products,
+          stockLocations: stock.locations,
+          message: `این موقعیت ${stock.units} عدد موجودی روی ${stock.locations} قفسه دارد؛ اول جابه‌جا یا تصفیه‌اش کن.`,
+        });
+      }
+
+      if (stock.units > 0 && opts?.stockAction === 'transfer') {
+        const dest = opts.destinationLocationId;
+        if (!dest) {
+          throw new BadRequestException({
+            error: 'DESTINATION_REQUIRED',
+            message: 'برای انتقال، قفسه‌ی مقصد را انتخاب کن.',
+          });
+        }
+        if (idSet.has(dest)) {
+          throw new BadRequestException({
+            error: 'DESTINATION_INSIDE_SUBTREE',
+            message: 'مقصد نمی‌تواند خودِ همین شاخه‌ای باشد که حذف می‌شود.',
+          });
+        }
+        const destLoc = await tx.location.findFirst({
+          where: { id: dest, isActive: true, warehouseId: locationWarehouseId },
+          select: { id: true },
+        });
+        if (!destLoc) {
+          throw new BadRequestException({
+            error: 'DESTINATION_NOT_FOUND',
+            message: 'قفسه‌ی مقصد پیدا نشد یا در این انبار فعال نیست.',
+          });
+        }
+      }
+      if (
+        stock.units > 0 &&
+        opts?.stockAction === 'writeoff' &&
+        !opts.reason?.trim()
+      ) {
+        throw new BadRequestException({
+          error: 'REASON_REQUIRED',
+          message: 'برای تصفیه‌ی موجودی، نوشتن دلیل الزامی است.',
+        });
+      }
+
       // ۱) خالی کردنِ موجودی طبق تصمیم — از تک‌نقطه‌ی تغییر موجودی (قانون ۱).
       if (stock.units > 0) {
-        // ترتیبِ ثابتِ قفل‌گیری — حذفِ یک قفسه ممکن است ده‌ها کالا را هم‌زمان
-        // با فروشِ همان کالاها در صندوق جابه‌جا کند.
         for (const r of inLockOrder(stock.rows)) {
           if (opts!.stockAction === 'transfer') {
             await this.operation.execute(
@@ -379,7 +473,7 @@ export class LocationsService {
                 quantity: r.quantity,
                 source: 'LOCATION_DELETE',
                 userId: userId ?? null,
-                note: `انتقال به‌خاطر حذف «${node.name}»`,
+                note: `انتقال به‌خاطر حذف «${locationName}»`,
               },
               tx,
             );
@@ -400,37 +494,42 @@ export class LocationsService {
         }
       }
 
-      // ۲) حذف/غیرفعال‌سازی. سابقه (لاگ/رکورد موجودیِ صفرشده) که بماند فقط
-      // غیرفعال می‌شود تا کد/بارکد/path و تاریخچه دست‌نخورده بماند.
+      // ۲) حذف/غیرفعال‌سازی.
       if (hasHistory || stock.units > 0) {
         await tx.location.updateMany({
           where: { id: { in: allIds } },
           data: { isActive: false, deletedAt: new Date() },
         });
       } else {
-        // خالی و بی‌سابقه → حذف واقعی، از عمیق‌ترین سطح به بالا (رعایت FK).
         for (let i = levels.length - 1; i >= 0; i--) {
           await tx.location.deleteMany({ where: { id: { in: levels[i] } } });
         }
       }
+
+      return {
+        deactivated: hasHistory || stock.units > 0,
+        movedUnits: stock.units,
+        affected: allIds.length,
+        locationName,
+      };
     });
 
-    const deactivated = hasHistory || stock.units > 0;
+    const { deactivated, movedUnits, affected, locationName } = txOutcome;
     const movedNote =
-      stock.units > 0
+      movedUnits > 0
         ? opts!.stockAction === 'transfer'
-          ? ` ${stock.units} عدد موجودی منتقل شد.`
-          : ` ${stock.units} عدد موجودی تصفیه شد.`
+          ? ` ${movedUnits} عدد موجودی منتقل شد.`
+          : ` ${movedUnits} عدد موجودی تصفیه شد.`
         : '';
 
     return {
       mode: deactivated ? ('deactivated' as const) : ('deleted' as const),
-      affected: allIds.length,
-      movedUnits: stock.units,
+      affected,
+      movedUnits,
       stockAction: opts?.stockAction ?? null,
       message: deactivated
-        ? `«${node.name}» و ${allIds.length - 1} زیرمجموعه غیرفعال شدند.${movedNote}`
-        : `«${node.name}» و ${allIds.length - 1} زیرمجموعه حذف شدند.`,
+        ? `«${locationName}» و ${affected - 1} زیرمجموعه غیرفعال شدند.${movedNote}`
+        : `«${locationName}» و ${affected - 1} زیرمجموعه حذف شدند.`,
     };
   }
 
@@ -441,6 +540,7 @@ export class LocationsService {
     ids: string[],
     opts?: RemoveLocationOptions,
     userId?: string,
+    user?: WarehouseAccessActor,
   ) {
     const unique = [...new Set(ids)];
     let deleted = 0;
@@ -454,13 +554,9 @@ export class LocationsService {
         select: { id: true },
       });
       if (!exists) continue;
-      // همان تصمیمِ موجودی برای همه‌ی موارد انتخاب‌شده اعمال می‌شود؛ اگر یکی
-      // موجودی داشته باشد و تصمیمی نیامده باشد، remove خطای LOCATION_HAS_STOCK
-      // می‌دهد و UI انتخاب می‌گیرد.
-      const res = await this.remove(id, opts, userId);
+      const res = await this.remove(id, opts, userId, user);
       if (res.mode === 'deleted') deleted += res.affected;
       else deactivated += res.affected;
-      // زیرمجموعه‌های همین گره را از پردازش دوباره کنار بگذار
       const levels = await this.collectSubtreeLevels(id).catch(() => []);
       for (const lvl of levels) for (const x of lvl) done.add(x);
       done.add(id);

@@ -92,15 +92,38 @@ data class PaintStationUiState(
     val readingStep: PaintStepComponent? = null,
     val isSubmitting: Boolean = false,
     val printingBatchId: String? = null,
+    val draftRequestId: String = UUID.randomUUID().toString(),
     val error: String? = null,
     val successMessage: String? = null,
 ) {
     val currentRecipe: CalculatedPaintRecipe
         get() {
-            val area = areaInput.toDoubleOrNull()?.coerceAtLeast(0.1) ?: 10.0
-            val coats = coatsInput.toIntOrNull()?.coerceIn(1, 8) ?: 2
-            val actualBase = actualBaseInput.toDoubleOrNull()
+            val area = WorkshopLabelPrinter.parseNormalizedDouble(areaInput)?.coerceAtLeast(0.1) ?: 10.0
+            val coats = WorkshopLabelPrinter.parseNormalizedInt(coatsInput)?.coerceIn(1, 8) ?: 2
+            val actualBase = WorkshopLabelPrinter.parseNormalizedDouble(actualBaseInput)
             return PaintStationViewModel.calculateRecipe(coatingType, area, coats, actualBase)
+        }
+
+    /** مجموع وزن مصرفی (گرم) این بچ بر اساس مقادیر واقعی ترازو/ورودی */
+    val actualTotalWeightGrams: Int
+        get() {
+            val rec = currentRecipe
+            val b = WorkshopLabelPrinter.parseNormalizedDouble(actualBaseInput) ?: rec.baseGrams.toDouble()
+            val h = WorkshopLabelPrinter.parseNormalizedDouble(actualHardenerInput) ?: rec.adjustedHardenerGrams.toDouble()
+            val t = WorkshopLabelPrinter.parseNormalizedDouble(actualThinnerInput) ?: rec.adjustedThinnerGrams.toDouble()
+            return (b + h + t).roundToInt().coerceAtLeast(0)
+        }
+
+    /** مانده وزنی (گرم) از قفسه انتخابی رنگ پایه پس از کسر این بچ (یا کل موجودی انبار رنگ) */
+    val remainingStockWeightGrams: Int
+        get() {
+            val b = (WorkshopLabelPrinter.parseNormalizedDouble(actualBaseInput) ?: currentRecipe.baseGrams.toDouble()).roundToInt()
+            val selectedQty = baseStock?.location?.quantity
+            return if (selectedQty != null) {
+                (selectedQty - b).coerceAtLeast(0)
+            } else {
+                inventory.sumOf { it.totalQuantityGrams.coerceAtLeast(0) }
+            }
         }
 }
 
@@ -178,11 +201,13 @@ class PaintStationViewModel @Inject constructor(
             val selectedOpt = combined.firstOrNull { it.id == currentSelected }
 
             _uiState.update { cur ->
-                val nextArea = if (cur.selectedOrderId.isBlank() && selectedOpt != null) {
-                    selectedOpt.defaultAreaSqM.toString()
+                val isInitialOrder = cur.selectedOrderId.isBlank() && selectedOpt != null
+                val nextArea = if (isInitialOrder) {
+                    selectedOpt!!.defaultAreaSqM.toString()
                 } else {
                     cur.areaInput
                 }
+                val orderChanged = currentSelected != cur.selectedOrderId && cur.selectedOrderId.isNotBlank()
                 val nextState = cur.copy(
                     isLoading = false,
                     orders = combined,
@@ -190,6 +215,7 @@ class PaintStationViewModel @Inject constructor(
                     areaInput = nextArea,
                     inventory = (invRes as? ApiResult.Success)?.data.orEmpty(),
                     recentBatches = (batchesRes as? ApiResult.Success)?.data?.take(12).orEmpty(),
+                    draftRequestId = if (orderChanged) UUID.randomUUID().toString() else cur.draftRequestId,
                     error = if (queueRes is ApiResult.NetworkError && allOrdersRes is ApiResult.NetworkError) {
                         "اتصال به سرور کارگاه برقرار نشد"
                     } else {
@@ -204,9 +230,11 @@ class PaintStationViewModel @Inject constructor(
     fun selectOrder(orderId: String) {
         val opt = _uiState.value.orders.firstOrNull { it.id == orderId } ?: return
         _uiState.update { cur ->
+            val changed = orderId != cur.selectedOrderId
             val next = cur.copy(
                 selectedOrderId = orderId,
                 areaInput = opt.defaultAreaSqM.toString(),
+                draftRequestId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId,
             )
             syncDraftWeightsWithRecipe(next, resetManual = true)
         }
@@ -214,23 +242,37 @@ class PaintStationViewModel @Inject constructor(
 
     fun selectCoatingType(type: CoatingType) {
         _uiState.update { cur ->
-            val next = cur.copy(coatingType = type)
+            val changed = type != cur.coatingType
+            val next = cur.copy(
+                coatingType = type,
+                draftRequestId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId,
+            )
             syncDraftWeightsWithRecipe(next, resetManual = true)
         }
     }
 
-    fun onColorCodeChange(v: String) = _uiState.update { it.copy(colorCode = v) }
+    fun onColorCodeChange(v: String) = _uiState.update { cur ->
+        if (v == cur.colorCode) cur else cur.copy(colorCode = v, draftRequestId = UUID.randomUUID().toString())
+    }
 
     fun onAreaChange(v: String) {
         _uiState.update { cur ->
-            val next = cur.copy(areaInput = v)
+            val changed = v != cur.areaInput
+            val next = cur.copy(
+                areaInput = v,
+                draftRequestId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId,
+            )
             syncDraftWeightsWithRecipe(next, resetManual = true)
         }
     }
 
     fun onCoatsChange(v: String) {
         _uiState.update { cur ->
-            val next = cur.copy(coatsInput = v)
+            val changed = v != cur.coatsInput
+            val next = cur.copy(
+                coatsInput = v,
+                draftRequestId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId,
+            )
             syncDraftWeightsWithRecipe(next, resetManual = true)
         }
     }
@@ -241,12 +283,18 @@ class PaintStationViewModel @Inject constructor(
     }
 
     fun onComponentWeightChange(step: PaintStepComponent, raw: String) {
-        val clean = WorkshopLabelPrinter.normalizeDigits(raw)
+        val clean = WorkshopLabelPrinter.normalizeNumberInput(raw)
         _uiState.update { cur ->
+            val changed = when (step) {
+                PaintStepComponent.BASE -> clean != cur.actualBaseInput
+                PaintStepComponent.HARDENER -> clean != cur.actualHardenerInput
+                PaintStepComponent.THINNER -> clean != cur.actualThinnerInput
+            }
+            val nextId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId
             when (step) {
-                PaintStepComponent.BASE -> cur.copy(actualBaseInput = clean, lastScaleSource = "MANUAL")
-                PaintStepComponent.HARDENER -> cur.copy(actualHardenerInput = clean, lastScaleSource = "MANUAL")
-                PaintStepComponent.THINNER -> cur.copy(actualThinnerInput = clean, lastScaleSource = "MANUAL")
+                PaintStepComponent.BASE -> cur.copy(actualBaseInput = clean, lastScaleSource = "MANUAL", draftRequestId = nextId)
+                PaintStepComponent.HARDENER -> cur.copy(actualHardenerInput = clean, lastScaleSource = "MANUAL", draftRequestId = nextId)
+                PaintStepComponent.THINNER -> cur.copy(actualThinnerInput = clean, lastScaleSource = "MANUAL", draftRequestId = nextId)
             }
         }
     }
@@ -254,9 +302,13 @@ class PaintStationViewModel @Inject constructor(
     fun applyAdjustedRatioFromBase() {
         _uiState.update { cur ->
             val rec = cur.currentRecipe
+            val nextHardener = rec.adjustedHardenerGrams.toString()
+            val nextThinner = rec.adjustedThinnerGrams.toString()
+            val changed = nextHardener != cur.actualHardenerInput || nextThinner != cur.actualThinnerInput
             cur.copy(
-                actualHardenerInput = rec.adjustedHardenerGrams.toString(),
-                actualThinnerInput = rec.adjustedThinnerGrams.toString(),
+                actualHardenerInput = nextHardener,
+                actualThinnerInput = nextThinner,
+                draftRequestId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId,
                 successMessage = "نسبت هاردنر و تینر بر اساس وزن واقعی پایه تنظیم شد",
             )
         }
@@ -264,10 +316,16 @@ class PaintStationViewModel @Inject constructor(
 
     fun selectStock(step: PaintStepComponent, stock: SelectedPaintStock?) {
         _uiState.update { cur ->
+            val changed = when (step) {
+                PaintStepComponent.BASE -> stock != cur.baseStock
+                PaintStepComponent.HARDENER -> stock != cur.hardenerStock
+                PaintStepComponent.THINNER -> stock != cur.thinnerStock
+            }
+            val nextId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId
             when (step) {
-                PaintStepComponent.BASE -> cur.copy(baseStock = stock)
-                PaintStepComponent.HARDENER -> cur.copy(hardenerStock = stock)
-                PaintStepComponent.THINNER -> cur.copy(thinnerStock = stock)
+                PaintStepComponent.BASE -> cur.copy(baseStock = stock, draftRequestId = nextId)
+                PaintStepComponent.HARDENER -> cur.copy(hardenerStock = stock, draftRequestId = nextId)
+                PaintStepComponent.THINNER -> cur.copy(thinnerStock = stock, draftRequestId = nextId)
             }
         }
     }
@@ -300,6 +358,11 @@ class PaintStationViewModel @Inject constructor(
                     val net = netAfterTare(res.data.weightGrams, _uiState.value.tareBaselineGrams)
                     val rounded = net.roundToInt().toString()
                     _uiState.update { cur ->
+                        val changed = when (step) {
+                            PaintStepComponent.BASE -> rounded != cur.actualBaseInput
+                            PaintStepComponent.HARDENER -> rounded != cur.actualHardenerInput
+                            PaintStepComponent.THINNER -> rounded != cur.actualThinnerInput
+                        }
                         val updated = when (step) {
                             PaintStepComponent.BASE -> cur.copy(actualBaseInput = rounded)
                             PaintStepComponent.HARDENER -> cur.copy(actualHardenerInput = rounded)
@@ -310,6 +373,7 @@ class PaintStationViewModel @Inject constructor(
                             lastScaleSource = res.data.source,
                             lastScaleRaw = res.data.raw,
                             lastScaleStable = res.data.stable,
+                            draftRequestId = if (changed) UUID.randomUUID().toString() else cur.draftRequestId,
                             successMessage = "وزن خالص ${rounded} گرم از ترازو خوانده شد",
                         )
                     }
@@ -323,26 +387,27 @@ class PaintStationViewModel @Inject constructor(
 
     fun submitBatchAndPrintLabel() {
         val state = _uiState.value
+        if (state.isSubmitting) return
         if (state.selectedOrderId.isBlank()) {
             _uiState.update { it.copy(error = "ابتدا سفارش مقصد را انتخاب کنید") }
             return
         }
         val recipe = state.currentRecipe
-        val actualBase = state.actualBaseInput.toDoubleOrNull() ?: recipe.baseGrams.toDouble()
-        val actualHardener = state.actualHardenerInput.toDoubleOrNull() ?: recipe.adjustedHardenerGrams.toDouble()
-        val actualThinner = state.actualThinnerInput.toDoubleOrNull() ?: recipe.adjustedThinnerGrams.toDouble()
+        val actualBase = WorkshopLabelPrinter.parseNormalizedDouble(state.actualBaseInput) ?: recipe.baseGrams.toDouble()
+        val actualHardener = WorkshopLabelPrinter.parseNormalizedDouble(state.actualHardenerInput) ?: recipe.adjustedHardenerGrams.toDouble()
+        val actualThinner = WorkshopLabelPrinter.parseNormalizedDouble(state.actualThinnerInput) ?: recipe.adjustedThinnerGrams.toDouble()
         val actualTotal = actualBase + actualHardener + actualThinner
 
         val req = CreatePaintBatchRequest(
-            requestId = UUID.randomUUID().toString(),
+            requestId = state.draftRequestId,
             productionOrderId = state.selectedOrderId,
             warehouseId = state.baseStock?.location?.warehouseId
                 ?: state.hardenerStock?.location?.warehouseId
                 ?: state.thinnerStock?.location?.warehouseId,
             coatingType = state.coatingType.apiValue,
             colorCode = state.colorCode.ifBlank { "رنگ سفارشی" },
-            surfaceAreaSqM = state.areaInput.toDoubleOrNull()?.coerceAtLeast(0.1) ?: 10.0,
-            coatsCount = state.coatsInput.toIntOrNull()?.coerceIn(1, 8) ?: 2,
+            surfaceAreaSqM = WorkshopLabelPrinter.parseNormalizedDouble(state.areaInput)?.coerceAtLeast(0.1) ?: 10.0,
+            coatsCount = WorkshopLabelPrinter.parseNormalizedInt(state.coatsInput)?.coerceIn(1, 8) ?: 2,
             baseWeightGrams = recipe.baseGrams.toDouble(),
             hardenerWeightGrams = recipe.hardenerGrams.toDouble(),
             thinnerWeightGrams = recipe.thinnerGrams.toDouble(),
@@ -363,6 +428,7 @@ class PaintStationViewModel @Inject constructor(
             thinnerLocationId = state.thinnerStock?.location?.locationId,
             thinnerLotId = state.thinnerStock?.item?.lots?.firstOrNull()?.id,
             operatorName = operatorName,
+            autoPrintLabel = true,
         )
 
         _uiState.update { it.copy(isSubmitting = true, error = null) }
@@ -370,15 +436,19 @@ class PaintStationViewModel @Inject constructor(
             when (val res = safeApiCall { api.createPaintBatch(req) }) {
                 is ApiResult.Success -> {
                     val created = res.data
-                    val printRes = labelPrinter.printPaintBatch(created.id)
-                    val msg = when (printRes) {
-                        is ApiResult.Success -> "بچ ${created.batchNumber} ثبت و لیبل قوطی چاپ شد"
-                        else -> "بچ ${created.batchNumber} با موفقیت ثبت شد (لیبل چاپ نشد: پرینتر تنظیم یا روشن نیست)"
+                    val msg = if (created.labelPrinted == true) {
+                        "بچ ${created.batchNumber} ثبت و لیبل قوطی به‌صورت خودکار چاپ شد"
+                    } else {
+                        when (labelPrinter.printPaintBatch(created.id)) {
+                            is ApiResult.Success -> "بچ ${created.batchNumber} ثبت و لیبل قوطی چاپ شد"
+                            else -> "بچ ${created.batchNumber} با موفقیت ثبت شد (لیبل چاپ نشد: پرینتر تنظیم یا روشن نیست)"
+                        }
                     }
                     _uiState.update { cur ->
                         cur.copy(
                             isSubmitting = false,
                             recentBatches = listOf(created) + cur.recentBatches.filterNot { it.id == created.id }.take(11),
+                            draftRequestId = UUID.randomUUID().toString(),
                             successMessage = msg,
                         )
                     }

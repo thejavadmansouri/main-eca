@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ربات پایش ستاد ایران و اتصال به CRM دیدار</title>
+  <style>
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('/fonts/Vazirmatn-arabic.woff2') format('woff2');
+      font-weight: 100 900;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      src: url('/fonts/Vazirmatn-latin.woff2') format('woff2');
+      font-weight: 100 900;
+      font-display: swap;
+      unicode-range: U+0000-00FF;
+    }
+    :root {
+      --navy: #0f2942;
+      --navy-2: #173a5e;
+      --gold: #c89b3c;
+      --bg: #f3f6fa;
+      --card: #ffffff;
+      --border: #d7e0ea;
+      --text: #1b2a3b;
+      --muted: #5a6c7f;
+      --ok: #127c44;
+      --ok-bg: #e7f6ee;
+      --err: #b42318;
+      --err-bg: #fef3f2;
+      --warn: #b54708;
+      --warn-bg: #fffaeb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Vazirmatn', Tahoma, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .topbar {
+      background: linear-gradient(135deg, var(--navy), var(--navy-2));
+      color: #fff;
+      padding: 14px 24px;
+      border-bottom: 3px solid var(--gold);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .topbar h1 { margin: 0; font-size: 1.15rem; font-weight: 800; }
+    .topbar p { margin: 2px 0 0; font-size: 0.82rem; color: #d3e1ef; }
+    .status-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.22);
+    }
+    .pill.ok { background: #125836; border-color: #2fb673; }
+    .pill.err { background: #7f1d1d; border-color: #f87171; }
+    .container { max-width: 1360px; margin: 18px auto; padding: 0 18px 40px; }
+    .grid-2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
+    @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+      box-shadow: 0 1px 3px rgba(15, 41, 66, 0.05);
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 0.98rem;
+      font-weight: 800;
+      color: var(--navy);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 7px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+    .form-group { display: flex; flex-direction: column; gap: 4px; }
+    .form-group.full { grid-column: 1 / -1; }
+    label { font-size: 0.8rem; font-weight: 700; color: #314457; }
+    input[type="text"], input[type="number"], select, textarea {
+      font-family: inherit;
+      font-size: 0.84rem;
+      padding: 7px 10px;
+      border: 1px solid #c9d5e2;
+      border-radius: 6px;
+      background: #fff;
+      color: var(--text);
+    }
+    select[multiple] { height: 110px; }
+    textarea { resize: vertical; min-height: 54px; }
+    .check-row { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; }
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      background: #f6f8fb;
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 6px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    button {
+      font-family: inherit;
+      font-size: 0.84rem;
+      font-weight: 700;
+      border: none;
+      border-radius: 7px;
+      padding: 8px 16px;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    .btn-primary { background: var(--navy); color: #fff; }
+    .btn-gold { background: #b4831f; color: #fff; }
+    .btn-outline { background: #fff; color: var(--navy); border: 1px solid var(--navy); }
+    .btn-sm { padding: 4px 10px; font-size: 0.76rem; border-radius: 5px; }
+    .banner {
+      padding: 9px 14px;
+      border-radius: 7px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .banner.show { display: block; }
+    .banner.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #a7dfc0; }
+    .banner.err { background: var(--err-bg); color: var(--err); border: 1px solid #f7b8b3; }
+    .banner.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid #f7d99c; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    th, td { padding: 8px 9px; border-bottom: 1px solid #e6edf4; text-align: right; vertical-align: top; }
+    th { background: #f7f9fc; color: #364b60; font-weight: 700; white-space: nowrap; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.73rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge-new { background: #e8f1fb; color: #164e87; }
+    .badge-synced { background: var(--ok-bg); color: var(--ok); }
+    .badge-type { background: #f2f4f7; color: #344054; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+    .tab-btn { background: #eef3f8; color: var(--navy); padding: 6px 14px; border-radius: 6px; font-size: 0.8rem; }
+    .tab-btn.active { background: var(--navy); color: #fff; }
+    .muted { color: var(--muted); font-size: 0.78rem; }
+    a { color: #0b5cab; text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>ربات هوشمند ستاد ایران ← CRM دیدار</h1>
+      <p>پایش فرصت‌های برد اعلان عمومی از طریق تونل سرور ایران و ثبت خودکار بدون تکرار در دیدار</p>
+    </div>
+    <div class="status-pills">
+      <span id="pillTunnel" class="pill">تونل VPS: در حال بررسی...</span>
+      <span id="pillDidar" class="pill">اتصال دیدار: در حال بررسی...</span>
+      <span id="pillCount" class="pill">ثبت‌شده: ۰</span>
+      <span id="pillSched" class="pill">زمان‌بند: غیرفعال</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="alertBanner" class="banner"></div>
+
+    <div class="grid-2">
+      <!-- Setad Filter Rules -->
+      <section class="card">
+        <h2>۱. تنظیمات فیلتر فرصت‌های ستاد ایران</h2>
+        <div class="form-grid">
+          <div class="form-group full">
+            <label>نوع معاملات هدف</label>
+            <div class="check-row">
+              <label class="check-label"><input type="checkbox" class="board-cb" value="2" checked /> مناقصه</label>
+              <label class="check-label"><input type="checkbox" class="board-cb" value="3" checked /> مزایده</label>
+              <label class="check-label"><input type="checkbox" class="board-cb" value="1" checked /> خرید جزئی و متوسط</label>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="includeKeywords">کلیدواژه‌های مثبت (هر مورد با ویرگول یا خط جدید)</label>
+            <textarea id="includeKeywords" placeholder="مثلاً: سرور، شبکه، نرم‌افزار، دوربین"></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="excludeKeywords">کلیدواژه‌های حذفی / منفی</label>
+            <textarea id="excludeKeywords" placeholder="مثلاً: اسقاط، پلاک ثبتی، حراج ملک"></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="provinces">استان‌ها (بدون انتخاب = همه استان‌ها)</label>
+            <select id="provinces" multiple></select>
+          </div>
+
+          <div class="form-group">
+            <label for="categoryIds">دسته‌بندی کالا/خدمات (بدون انتخاب = همه)</label>
+            <select id="categoryIds" multiple></select>
+          </div>
+
+          <div class="form-group">
+            <label for="minPrice">حداقل مبلغ پایه (ریال - ۰ یعنی بدون محدودیت)</label>
+            <input id="minPrice" type="number" min="0" value="0" />
+          </div>
+
+          <div class="form-group">
+            <label for="maxPrice">حداکثر مبلغ پایه (ریال - ۰ یعنی بدون محدودیت)</label>
+            <input id="maxPrice" type="number" min="0" value="0" />
+          </div>
+
+          <div class="form-group">
+            <label for="maxPages">تعداد صفحات بررسی در هر نوبت (۱ تا ۱۰)</label>
+            <input id="maxPages" type="number" min="1" max="10" value="3" />
+          </div>
+
+          <div class="form-group">
+            <label for="sortOrder">مرتب‌سازی ستاد</label>
+            <select id="sortOrder">
+              <option value="newerInsertDate">جدیدترین انتشار</option>
+              <option value="olderJalaliSendDeadLineDate">نزدیک‌ترین مهلت ارسال</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Didar & Scheduler Settings -->
+      <section class="card">
+        <h2>۲. تنظیمات CRM دیدار و زمان‌بندی اجرا</h2>
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="pipelineId">کاریز هدف در دیدار</label>
+            <select id="pipelineId"></select>
+          </div>
+
+          <div class="form-group full">
+            <label for="pipelineStageId">مرحله شروع معامله</label>
+            <select id="pipelineStageId"></select>
+          </div>
+
+          <div class="form-group full">
+            <label for="ownerId">کارشناس مسئول (Owner)</label>
+            <select id="ownerId"></select>
+          </div>
+
+          <div class="form-group full">
+            <div class="check-row">
+              <label class="check-label"><input id="createCompany" type="checkbox" checked /> ثبت/تطبیق خودکار نام دستگاه اجرایی به‌عنوان شرکت در دیدار</label>
+              <label class="check-label"><input id="titlePrefix" type="checkbox" checked /> درج پیشوند [مناقصه/مزایده/خرید] در عنوان معامله</label>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="check-label" style="margin-top:18px;">
+              <input id="schedulerEnabled" type="checkbox" /> فعال‌سازی پایش خودکار زمان‌بندی‌شده
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label for="intervalMinutes">بازه اجرا (دقیقه)</label>
+            <input id="intervalMinutes" type="number" min="5" max="1440" value="30" />
+          </div>
+        </div>
+
+        <div class="actions" style="margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px;">
+          <button id="btnSave" class="btn-outline" onclick="saveConfig()">ذخیره تنظیمات</button>
+          <button id="btnPreview" class="btn-primary" onclick="runPreview()">پیش‌نمایش فرصت‌ها (بدون ثبت)</button>
+          <button id="btnSync" class="btn-gold" onclick="runSync()">ثبت فرصت‌های جدید در دیدار</button>
+          <span class="muted">سقف ثبت در این اجرا:</span>
+          <input id="syncLimit" type="number" min="1" max="100" value="10" style="width: 72px;" />
+        </div>
+      </section>
+    </div>
+
+    <!-- Preview Results -->
+    <section class="card">
+      <h2>
+        <span>۳. نتایج پیش‌نمایش زنده از ستاد ایران</span>
+        <span id="previewSummary" class="muted">برای مشاهده لیست، دکمه «پیش‌نمایش فرصت‌ها» را بزنید.</span>
+      </h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>وضعیت</th>
+              <th>نوع</th>
+              <th>شماره معامله</th>
+              <th>عنوان فرصت</th>
+              <th>دستگاه اجرایی</th>
+              <th>استان / شهر</th>
+              <th>مبلغ پایه (ریال)</th>
+              <th>مهلت ارسال پیشنهاد</th>
+              <th>عملیات</th>
+            </tr>
+          </thead>
+          <tbody id="previewBody">
+            <tr><td colspan="9" class="muted" style="text-align:center;">هنوز پیش‌نمایشی گرفته نشده است.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- History & Logs -->
+    <section class="card">
+      <div class="tabs">
+        <button class="tab-btn active" onclick="switchTab('synced', this)">۴. فرصت‌های ثبت‌شده در دیدار</button>
+        <button class="tab-btn" onclick="switchTab('runs', this)">لاگ اجراهای ربات</button>
+      </div>
+      <div id="tabSynced" class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>زمان ثبت</th>
+              <th>شماره ستاد</th>
+              <th>نوع</th>
+              <th>عنوان</th>
+              <th>دستگاه اجرایی</th>
+              <th>شناسه معامله دیدار</th>
+              <th>لینک ستاد</th>
+            </tr>
+          </thead>
+          <tbody id="syncedBody"></tbody>
+        </table>
+      </div>
+      <div id="tabRuns" class="table-wrap" style="display:none;">
+        <table>
+          <thead>
+            <tr>
+              <th>زمان شروع</th>
+              <th>نوع اجرا</th>
+              <th>وضعیت</th>
+              <th>گزارش</th>
+            </tr>
+          </thead>
+          <tbody id="runsBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let META = { pipelines: [], users: [], categories: [], provinces: [] };
+    let PREVIEW_ITEMS = [];
+
+    function showBanner(msg, type = 'ok') {
+      const el = document.getElementById('alertBanner');
+      el.textContent = msg;
+      el.className = 'banner show ' + type;
+    }
+
+    function parseKeywords(text) {
+      return (text || '').split(/[\n,،]+/).map(s => s.trim()).filter(Boolean);
+    }
+
+    function fmtNum(v) {
+      if (!v || Number(v) <= 0) return '-';
+      return Number(v).toLocaleString('fa-IR');
+    }
+
+    function getFormConfig() {
+      const boardCodes = Array.from(document.querySelectorAll('.board-cb:checked')).map(cb => Number(cb.value));
+      const provinces = Array.from(document.getElementById('provinces').selectedOptions).map(o => o.value);
+      const categoryIds = Array.from(document.getElementById('categoryIds').selectedOptions).map(o => o.value);
+      return {
+        boardCodes,
+        includeKeywords: parseKeywords(document.getElementById('includeKeywords').value),
+        excludeKeywords: parseKeywords(document.getElementById('excludeKeywords').value),
+        provinces,
+        categoryIds,
+        minPrice: Number(document.getElementById('minPrice').value || 0),
+        maxPrice: Number(document.getElementById('maxPrice').value || 0),
+        maxPages: Number(document.getElementById('maxPages').value || 3),
+        sort: document.getElementById('sortOrder').value || 'newerInsertDate',
+        didar: {
+          pipelineId: document.getElementById('pipelineId').value,
+          pipelineStageId: document.getElementById('pipelineStageId').value,
+          ownerId: document.getElementById('ownerId').value,
+          createCompany: document.getElementById('createCompany').checked,
+          titlePrefix: document.getElementById('titlePrefix').checked,
+        },
+        scheduler: {
+          enabled: document.getElementById('schedulerEnabled').checked,
+          intervalMinutes: Number(document.getElementById('intervalMinutes').value || 30),
+        }
+      };
+    }
+
+    function renderStages(selectedStageId) {
+      const pid = document.getElementById('pipelineId').value;
+      const pipe = (META.pipelines || []).find(p => p.Id === pid) || (META.pipelines || [])[0];
+      const stageSel = document.getElementById('pipelineStageId');
+      stageSel.innerHTML = '';
+      if (!pipe) return;
+      (pipe.Stages || []).forEach(st => {
+        const opt = document.createElement('option');
+        opt.value = st.Id;
+        opt.textContent = st.Title;
+        if (st.Id === selectedStageId) opt.selected = true;
+        stageSel.appendChild(opt);
+      });
+    }
+
+    function applyConfigToForm(cfg) {
+      const boards = new Set((cfg.boardCodes || []).map(Number));
+      document.querySelectorAll('.board-cb').forEach(cb => { cb.checked = boards.has(Number(cb.value)); });
+      document.getElementById('includeKeywords').value = (cfg.includeKeywords || []).join('، ');
+      document.getElementById('excludeKeywords').value = (cfg.excludeKeywords || []).join('، ');
+      document.getElementById('minPrice').value = cfg.minPrice || 0;
+      document.getElementById('maxPrice').value = cfg.maxPrice || 0;
+      document.getElementById('maxPages').value = cfg.maxPages || 3;
+      document.getElementById('sortOrder').value = cfg.sort || 'newerInsertDate';
+
+      const provSet = new Set(cfg.provinces || []);
+      Array.from(document.getElementById('provinces').options).forEach(o => { o.selected = provSet.has(o.value); });
+      const catSet = new Set((cfg.categoryIds || []).map(String));
+      Array.from(document.getElementById('categoryIds').options).forEach(o => { o.selected = catSet.has(o.value); });
+
+      const d = cfg.didar || {};
+      if (d.pipelineId) document.getElementById('pipelineId').value = d.pipelineId;
+      renderStages(d.pipelineStageId);
+      if (d.ownerId) document.getElementById('ownerId').value = d.ownerId;
+      document.getElementById('createCompany').checked = d.createCompany !== false;
+      document.getElementById('titlePrefix').checked = d.titlePrefix !== false;
+
+      const s = cfg.scheduler || {};
+      document.getElementById('schedulerEnabled').checked = !!s.enabled;
+      document.getElementById('intervalMinutes').value = s.intervalMinutes || 30;
+    }
+
+    async function refreshStatus() {
+      try {
+        const r = await fetch('/api/status').then(x => x.json());
+        const pt = document.getElementById('pillTunnel');
+        if (r.tunnel && r.tunnel.connected) {
+          pt.className = 'pill ok';
+          pt.textContent = r.tunnel.mode === 'vps_tunnel' ? `تونل VPS متصل (${r.tunnel.vpsHost})` : 'اتصال مستقیم فعال';
+        } else {
+          pt.className = 'pill err';
+          pt.textContent = 'تونل VPS قطع است';
+        }
+        const pd = document.getElementById('pillDidar');
+        if (r.didar && r.didar.ok) {
+          pd.className = 'pill ok';
+          pd.textContent = `دیدار متصل (${r.didar.pipelineCount} کاریز)`;
+        } else {
+          pd.className = 'pill err';
+          pd.textContent = 'خطا در اتصال دیدار';
+        }
+        document.getElementById('pillCount').textContent = `ثبت‌شده: ${r.totalSynced || 0}`;
+        const ps = document.getElementById('pillSched');
+        ps.textContent = r.scheduler && r.scheduler.enabled ? `زمان‌بند: فعال (هر ${r.scheduler.intervalMinutes} دقیقه)` : 'زمان‌بند: غیرفعال';
+      } catch (e) {}
+    }
+
+    async function loadHistory() {
+      const h = await fetch('/api/history').then(x => x.json());
+      const sb = document.getElementById('syncedBody');
+      sb.innerHTML = '';
+      if (!h.opportunities || !h.opportunities.length) {
+        sb.innerHTML = '<tr><td colspan="7" class="muted" style="text-align:center;">هنوز فرصتی ثبت نشده است.</td></tr>';
+      } else {
+        h.opportunities.forEach(o => {
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td class="muted">${(o.created_at || '').replace('T',' ').slice(0,19)}</td>
+            <td>${o.setad_number}</td>
+            <td><span class="badge badge-type">${o.board_name || '-'}</span></td>
+            <td>${o.title || '-'}</td>
+            <td>${o.org_name || '-'}</td>
+            <td style="direction:ltr; font-size:0.74rem;">${o.didar_deal_id || '-'}</td>
+            <td><a href="${o.direct_url}" target="_blank">مشاهده در ستاد</a></td>
+          `;
+          sb.appendChild(tr);
+        });
+      }
+      const rb = document.getElementById('runsBody');
+      rb.innerHTML = '';
+      (h.runs || []).forEach(run => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="muted">${(run.started_at || '').replace('T',' ').slice(0,19)}</td>
+          <td>${run.trigger_type}</td>
+          <td>${run.status}</td>
+          <td>${run.message}</td>
+        `;
+        rb.appendChild(tr);
+      });
+    }
+
+    async function saveConfig() {
+      const cfg = getFormConfig();
+      const r = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg),
+      }).then(x => x.json());
+      if (r.ok) {
+        showBanner('تنظیمات با موفقیت ذخیره شد.', 'ok');
+        refreshStatus();
+      } else {
+        showBanner(r.error || 'خطا در ذخیره تنظیمات', 'err');
+      }
+    }
+
+    function renderPreviewRows() {
+      const tbody = document.getElementById('previewBody');
+      tbody.innerHTML = '';
+      if (!PREVIEW_ITEMS.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center;">موردی مطابق فیلترهای شما پیدا نشد.</td></tr>';
+        return;
+      }
+      PREVIEW_ITEMS.forEach((item, idx) => {
+        const tr = document.createElement('tr');
+        const statusBadge = item.alreadySynced
+          ? '<span class="badge badge-synced">ثبت‌شده</span>'
+          : '<span class="badge badge-new">جدید</span>';
+        const btn = item.alreadySynced
+          ? '<span class="muted">تکراری</span>'
+          : `<button class="btn-gold btn-sm" onclick="importOne(${idx}, this)">ثبت در دیدار</button>`;
+        tr.innerHTML = `
+          <td>${statusBadge}</td>
+          <td><span class="badge badge-type">${item.boardName || '-'}</span></td>
+          <td><a href="${item.directUrl}" target="_blank">${item.number}</a></td>
+          <td>${item.title || '-'}</td>
+          <td>${item.orgName || '-'}</td>
+          <td>${item.provinceName || '-'} ${item.cityName ? '/ ' + item.cityName : ''}</td>
+          <td>${fmtNum(item.basePrice)}</td>
+          <td>${item.jalaliSendDeadlineDate || '-'}</td>
+          <td>${btn}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    async function runPreview() {
+      const btn = document.getElementById('btnPreview');
+      btn.disabled = true;
+      showBanner('در حال دریافت زنده فرصت‌ها از ستاد ایران (از طریق سرور ایران)...', 'warn');
+      try {
+        const r = await fetch('/api/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ config: getFormConfig() }),
+        }).then(x => x.json());
+        if (!r.ok) throw new Error(r.error || 'خطا در پیش‌نمایش');
+        PREVIEW_ITEMS = r.items || [];
+        document.getElementById('previewSummary').textContent =
+          `بررسی‌شده: ${r.fetchedCount} | منطبق با فیلتر: ${r.matchedCount}` + (r.rateLimited ? ' (هشدار محدودیت نرخ ستاد)' : '');
+        renderPreviewRows();
+        showBanner(`پیش‌نمایش آماده شد: ${r.matchedCount} فرصت منطبق یافت شد.`, r.rateLimited ? 'warn' : 'ok');
+      } catch (e) {
+        showBanner(e.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function importOne(idx, btn) {
+      const item = PREVIEW_ITEMS[idx];
+      if (!item) return;
+      btn.disabled = true;
+      try {
+        const r = await fetch('/api/import-one', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ item }),
+        }).then(x => x.json());
+        if (!r.ok) throw new Error(r.error || 'خطا در ثبت دیدار');
+        item.alreadySynced = true;
+        renderPreviewRows();
+        await Promise.all([loadHistory(), refreshStatus()]);
+        showBanner(`فراخوان ${item.number} در دیدار ثبت شد (شناسه: ${r.didarDealId || 'ثبت قبلی'}).`, 'ok');
+      } catch (e) {
+        showBanner(e.message, 'err');
+        btn.disabled = false;
+      }
+    }
+
+    async function runSync() {
+      const btn = document.getElementById('btnSync');
+      btn.disabled = true;
+      const limit = Number(document.getElementById('syncLimit').value || 10);
+      showBanner('در حال دریافت فرصت‌ها و ثبت موارد جدید در CRM دیدار...', 'warn');
+      try {
+        const r = await fetch('/api/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ config: getFormConfig(), limit }),
+        }).then(x => x.json());
+        if (!r.ok) throw new Error(r.error || 'خطا در همگام‌سازی');
+        showBanner(r.message, r.errorCount ? 'warn' : 'ok');
+        await Promise.all([loadHistory(), refreshStatus()]);
+      } catch (e) {
+        showBanner(e.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function switchTab(tab, btn) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tabSynced').style.display = tab === 'synced' ? 'block' : 'none';
+      document.getElementById('tabRuns').style.display = tab === 'runs' ? 'block' : 'none';
+    }
+
+    async function init() {
+      const [meta, cfg] = await Promise.all([
+        fetch('/api/meta').then(x => x.json()),
+        fetch('/api/config').then(x => x.json()),
+      ]);
+      META = meta;
+
+      const provSel = document.getElementById('provinces');
+      (meta.provinces || []).forEach(p => {
+        const o = document.createElement('option');
+        o.value = p; o.textContent = p;
+        provSel.appendChild(o);
+      });
+
+      const catSel = document.getElementById('categoryIds');
+      (meta.categories || []).forEach(c => {
+        const o = document.createElement('option');
+        o.value = c.id; o.textContent = c.name;
+        catSel.appendChild(o);
+      });
+
+      const pipeSel = document.getElementById('pipelineId');
+      (meta.pipelines || []).forEach(p => {
+        const o = document.createElement('option');
+        o.value = p.Id; o.textContent = p.Title;
+        pipeSel.appendChild(o);
+      });
+      pipeSel.addEventListener('change', () => renderStages(null));
+
+      const userSel = document.getElementById('ownerId');
+      (meta.users || []).forEach(u => {
+        const o = document.createElement('option');
+        o.value = u.UserId || u.Id;
+        o.textContent = `${(u.DisplayName || u.UserName || '').trim()} (${u.UserName || ''})`;
+        userSel.appendChild(o);
+      });
+
+      applyConfigToForm(cfg);
+      await Promise.all([refreshStatus(), loadHistory()]);
+      setInterval(refreshStatus, 25000);
+    }
+
+    init();
+  </script>
+</body>
+</html>

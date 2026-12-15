@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 /** چسباندنِ یک بارکدِ بیرونی (کارخانه/تأمین‌کننده) به کالای موجود. */
 export class LinkBarcodeDto {
@@ -17,4 +17,10 @@ export class LinkBarcodeDto {
   @IsOptional()
   @IsIn(['FACTORY', 'QR', 'OTHER'])
   type?: 'FACTORY' | 'QR' | 'OTHER';
+
+  /** کلید یکتای آفلاین کلاینت برای همگام‌سازی بدون تکرار. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  clientRequestId?: string;
 }

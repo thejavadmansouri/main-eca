@@ -125,19 +125,51 @@ export class CustomerClubService {
   }
 
   async adjustCustomerPoints(customerId: string, dto: AdjustCustomerPointsDto) {
-    const customer = await this.prisma.customer.findUnique({ where: { id: customerId } });
-    if (!customer) throw new NotFoundException('مشتری یافت نشد.');
+    if (dto.points === 0) {
+      throw new BadRequestException('مقدار تغییر امتیاز نمی‌تواند صفر باشد.');
+    }
 
     const settings = await this.getSettings();
-    const newPoints = Math.max(0, customer.loyaltyPoints + dto.points);
     const amountRials = dto.points * settings.pointToRialRate;
 
-    const [updatedCustomer, tx] = await this.prisma.$transaction([
-      this.prisma.customer.update({
+    const { newPoints, tx } = await this.prisma.$transaction(async (txClient) => {
+      if (typeof (txClient as any).$queryRaw === 'function') {
+        await (txClient as any).$queryRaw`
+          SELECT "id" FROM "Customer" WHERE "id" = ${customerId} FOR UPDATE
+        `;
+      }
+
+      const customer = await txClient.customer.findUnique({
         where: { id: customerId },
-        data: { loyaltyPoints: newPoints },
-      }),
-      this.prisma.customerWalletTransaction.create({
+        select: { id: true, loyaltyPoints: true },
+      });
+      if (!customer) throw new NotFoundException('مشتری یافت نشد.');
+
+      if (dto.points < 0) {
+        const deduct = Math.abs(dto.points);
+        if (customer.loyaltyPoints < deduct) {
+          throw new BadRequestException('موجودی امتیاز کافی نیست');
+        }
+        const guarded = await txClient.customer.updateMany({
+          where: { id: customerId, loyaltyPoints: { gte: deduct } },
+          data: { loyaltyPoints: { decrement: deduct } },
+        });
+        if (guarded.count === 0) {
+          throw new BadRequestException('موجودی امتیاز کافی نیست');
+        }
+      } else {
+        await txClient.customer.update({
+          where: { id: customerId },
+          data: { loyaltyPoints: { increment: dto.points } },
+        });
+      }
+
+      const fresh = await txClient.customer.findUnique({
+        where: { id: customerId },
+        select: { loyaltyPoints: true },
+      });
+
+      const walletTx = await txClient.customerWalletTransaction.create({
         data: {
           customerId,
           type: dto.points >= 0 ? 'PROMOTION' : 'MANUAL_ADJUST',
@@ -145,15 +177,27 @@ export class CustomerClubService {
           amountRials,
           notes: dto.notes,
         },
-      }),
-    ]);
+      });
+
+      return {
+        newPoints: fresh?.loyaltyPoints ?? customer.loyaltyPoints + dto.points,
+        tx: walletTx,
+      };
+    });
 
     // بررسی ارتقای خودکار سطح
     await this.evaluateCustomerTier(customerId);
+    const updatedCustomer = await this.prisma.customer.findUnique({
+      where: { id: customerId },
+      include: { loyaltyTier: true },
+    });
+    const finalPoints = updatedCustomer?.loyaltyPoints ?? newPoints;
 
     return {
-      newPoints: updatedCustomer.loyaltyPoints,
-      walletBalanceRials: updatedCustomer.loyaltyPoints * settings.pointToRialRate,
+      success: true,
+      newPoints: finalPoints,
+      walletBalanceRials: finalPoints * settings.pointToRialRate,
+      tier: updatedCustomer?.loyaltyTier ?? null,
       transaction: tx,
     };
   }

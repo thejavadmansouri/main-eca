@@ -3,14 +3,21 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
+  ApplyStationTeamCollaborationDto,
   FinishCollaborationDto,
   JoinCollaborationDto,
   UpdateCollaborationSharesDto,
 } from './dto/workshop-collaboration.dto';
 import { normalizeStationCode } from './wood-industry.service';
+import {
+  loadWorkstationTeamRoster,
+  resolveEffectiveWorkstationTeamMembers,
+} from './workstation-team.store';
 
 export type CollaborationActor = {
   userId?: string;
@@ -86,7 +93,10 @@ export function computeEffectiveCollaboratorShares<T extends CollaboratorShareIn
 
 @Injectable()
 export class WorkshopCollaborationService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notifications?: NotificationsService,
+  ) {}
 
   private actorId(actor?: CollaborationActor): string | null {
     return actor?.userId ?? actor?.id ?? null;
@@ -97,8 +107,27 @@ export class WorkshopCollaborationService {
   }
 
   private enrichRows(rows: any[], now = new Date()) {
-    const shareMap = computeEffectiveCollaboratorShares(rows);
+    const rowsByStation = new Map<string, any[]>();
+    for (const row of rows) {
+      const stationKey = normalizeStationCode(row.stationCode);
+      const bucket = rowsByStation.get(stationKey);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        rowsByStation.set(stationKey, [row]);
+      }
+    }
+
+    const shareMap = new Map<string, number>();
+    for (const [stationKey, stationRows] of rowsByStation.entries()) {
+      const stationShares = computeEffectiveCollaboratorShares(stationRows);
+      for (const [userId, pct] of stationShares.entries()) {
+        shareMap.set(`${stationKey}::${userId}`, pct);
+      }
+    }
+
     return rows.map((row) => {
+      const stationKey = normalizeStationCode(row.stationCode);
       const activeElapsed =
         row.status === 'ACTIVE' && row.startedAt
           ? Math.max(0, (now.getTime() - new Date(row.startedAt).getTime()) / 60000)
@@ -107,7 +136,10 @@ export class WorkshopCollaborationService {
       return {
         ...row,
         liveMinutes,
-        effectiveSharePercent: row.status === 'ACTIVE' ? (shareMap.get(row.userId) ?? 0) : (row.sharePercent ?? 0),
+        effectiveSharePercent:
+          row.status === 'ACTIVE'
+            ? (shareMap.get(`${stationKey}::${row.userId}`) ?? 0)
+            : (row.sharePercent ?? 0),
       };
     });
   }
@@ -320,9 +352,204 @@ export class WorkshopCollaborationService {
     });
 
     const collaborators = await this.listOrderCollaborators(order.id, stationCode);
+    try {
+      const addedUserIds = [targetUser.id, ...(station?.assignedUserId ? [station.assignedUserId] : [])];
+      await this.notifications?.syncOrderProjectGroupMembers(
+        order.id,
+        addedUserIds,
+        undefined,
+        callerId,
+      );
+    } catch {}
     return {
       order,
       stationCode,
+      collaborators,
+    };
+  }
+
+  /**
+   * اعمال یک‌کلیکی کل تیم پیش‌فرض تعریف‌شده برای ایستگاه (مثل سالن رنگ، وکیوم یا پرس روکش)
+   * روی یک سفارش تولید مشخص با نقش‌ها و درصد سهم پیش‌فرض هر عضو.
+   */
+  async applyStationTeam(dto: ApplyStationTeamCollaborationDto, actor?: CollaborationActor) {
+    const stationCode = normalizeStationCode(dto.stationCode);
+    if (!stationCode) throw new BadRequestException('کد ایستگاه معتبر نیست.');
+
+    const callerId = this.actorId(actor);
+    if (!callerId) throw new ForbiddenException('شناسهٔ کاربر معتبر نیست.');
+
+    const order = await this.resolveOrder(dto);
+    if (order.status === 'DRAFT') {
+      throw new BadRequestException('سفارش در وضعیت پیش‌فاکتور است و هنوز وارد خط تولید نشده است.');
+    }
+    if (order.status === 'CANCELLED') {
+      throw new BadRequestException('امکان ثبت مشارکت روی سفارش لغوشده وجود ندارد.');
+    }
+
+    const station = await this.prisma.workstation.findFirst({
+      where: { OR: [{ code: stationCode }, { code: dto.stationCode }] },
+      select: { id: true, code: true, name: true, assignedUserId: true, assignedUserName: true },
+    });
+
+    const persistedRoster = await loadWorkstationTeamRoster(
+      this.prisma,
+      station?.code ?? stationCode,
+    );
+    const effectiveRoster = resolveEffectiveWorkstationTeamMembers(
+      station ?? { code: stationCode },
+      persistedRoster,
+    );
+
+    if (!this.isManager(actor)) {
+      const isStationLead =
+        station?.assignedUserId === callerId ||
+        effectiveRoster.some(
+          (m) => m.userId === callerId && m.role === 'LEAD' && m.isActive !== false,
+        );
+      const existingLead = await this.prisma.stationCollaborator.findFirst({
+        where: {
+          productionOrderId: order.id,
+          stationCode,
+          userId: callerId,
+          role: 'LEAD',
+          status: 'ACTIVE',
+        },
+      });
+      if (!isStationLead && !existingLead) {
+        throw new ForbiddenException(
+          'فقط مدیر یا سرپرست ایستگاه می‌تواند ترکیب تیم ایستگاه را روی سفارش اعمال کند.',
+        );
+      }
+    }
+
+    const activeRoster = effectiveRoster.filter((m) => m.isActive !== false && m.userId);
+    if (activeRoster.length === 0) {
+      throw new BadRequestException(
+        'برای این ایستگاه هنوز هیچ پرسنل فعالی در ترکیب تیم تعریف نشده است.',
+      );
+    }
+
+    const activeUsersMap = new Map<string, { id: string; username: string; fullName: string }>();
+    if (typeof this.prisma.user?.findMany === 'function') {
+      const users = await this.prisma.user.findMany({
+        where: { id: { in: activeRoster.map((m) => m.userId) }, isActive: true },
+        select: { id: true, username: true, fullName: true },
+      });
+      for (const u of users) activeUsersMap.set(u.id, u);
+    } else if (typeof this.prisma.user?.findUnique === 'function') {
+      for (const m of activeRoster) {
+        const u = await this.prisma.user.findUnique({
+          where: { id: m.userId },
+          select: { id: true, username: true, fullName: true, isActive: true },
+        });
+        if (u && u.isActive !== false) {
+          activeUsersMap.set(u.id, u);
+        }
+      }
+    }
+
+    const applicableMembers = activeRoster.filter((m) => activeUsersMap.has(m.userId));
+    if (applicableMembers.length === 0) {
+      throw new BadRequestException('هیچ کاربر فعالی از تیم این ایستگاه یافت نشد.');
+    }
+
+    const now = new Date();
+    const hasAnyExplicitShare = applicableMembers.some(
+      (m) => typeof m.defaultSharePercent === 'number' && Number.isFinite(m.defaultSharePercent),
+    );
+
+    await this.prisma.$transaction(async (tx) => {
+      if (!hasAnyExplicitShare) {
+        await tx.stationCollaborator.updateMany({
+          where: { productionOrderId: order.id, stationCode, status: 'ACTIVE' },
+          data: { sharePercent: null },
+        });
+      }
+
+      for (const member of applicableMembers) {
+        const user = activeUsersMap.get(member.userId)!;
+        const operatorName =
+          user.fullName || member.fullName || user.username || member.userId;
+        const role: 'LEAD' | 'HELPER' =
+          member.role === 'LEAD'
+            ? 'LEAD'
+            : station?.assignedUserId === member.userId
+              ? 'LEAD'
+              : 'HELPER';
+        const sharePercent =
+          typeof member.defaultSharePercent === 'number' &&
+          Number.isFinite(member.defaultSharePercent)
+            ? Math.round(member.defaultSharePercent * 100) / 100
+            : null;
+        const memberNote =
+          [member.roleTitle?.trim(), dto.notes?.trim()].filter(Boolean).join(' — ') || null;
+
+        const existing = await tx.stationCollaborator.findUnique({
+          where: {
+            productionOrderId_stationCode_userId: {
+              productionOrderId: order.id,
+              stationCode,
+              userId: member.userId,
+            },
+          },
+        });
+
+        if (!existing) {
+          await tx.stationCollaborator.create({
+            data: {
+              productionOrderId: order.id,
+              stationCode,
+              userId: member.userId,
+              operatorName,
+              role,
+              status: 'ACTIVE',
+              sharePercent,
+              startedAt: now,
+              addedByUserId: callerId,
+              notes: memberNote,
+            },
+          });
+        } else if (existing.status !== 'ACTIVE') {
+          await tx.stationCollaborator.update({
+            where: { id: existing.id },
+            data: {
+              status: 'ACTIVE',
+              role,
+              operatorName,
+              startedAt: now,
+              endedAt: null,
+              sharePercent,
+              notes: memberNote ?? existing.notes,
+            },
+          });
+        } else {
+          await tx.stationCollaborator.update({
+            where: { id: existing.id },
+            data: {
+              role,
+              operatorName,
+              ...(sharePercent !== null ? { sharePercent } : {}),
+              ...(memberNote ? { notes: memberNote } : {}),
+            },
+          });
+        }
+      }
+    });
+
+    const collaborators = await this.listOrderCollaborators(order.id, stationCode);
+    try {
+      await this.notifications?.syncOrderProjectGroupMembers(
+        order.id,
+        applicableMembers.map((m) => m.userId),
+        undefined,
+        callerId,
+      );
+    } catch {}
+    return {
+      order,
+      stationCode,
+      appliedCount: applicableMembers.length,
       collaborators,
     };
   }

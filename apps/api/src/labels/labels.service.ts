@@ -1,15 +1,22 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import * as QRCode from 'qrcode';
 import { PrismaService } from '../prisma/prisma.service';
-import { TsplService } from './tspl.service';
+import { TsplService, type WorkshopRichLabelInput } from './tspl.service';
+import { deriveCncDrawingSpec } from './label-drawing';
 import { PrinterTransportService } from './printer-transport.service';
 import { ProductImagesService } from '../product-images/product-images.service';
 import { isNumericSku } from '../products/sku.util';
+import {
+  resolveOrderPieceSeq,
+  resolvePieceBarcode,
+} from '../wood-industry/order-code';
 import {
   buildThermalLabelHtml,
   buildSheetLabelHtml,
@@ -26,6 +33,7 @@ import {
   type HalfSheetLocationOptions,
 } from './label-template';
 import { buildRollLocationPdf } from './roll-location-pdf';
+import { buildRollProductPdf } from './roll-product-pdf';
 import { shelfDisplayNumber } from './shelf-display-number';
 
 @Injectable()
@@ -230,7 +238,10 @@ export class LabelsService {
     // همهٔ کالاها در «یک» payload — صف ستون‌بندی‌شده روی رول، مثل چیدمان قفسه.
     // ارسال تک‌به‌تک یعنی هر کالا یک استیکر و بقیهٔ عرض رول هدر می‌رفت.
     const items = products.map((p) => ({
-      item: { barcode: p.sku || p.internalBarcode || '', name: p.name },
+      item: {
+        barcode: isNumericSku(p.sku) ? p.sku : p.internalBarcode,
+        name: p.name,
+      },
       copies,
     }));
     const payload = await this.tspl.buildProductRoll(items, size);
@@ -329,6 +340,8 @@ export class LabelsService {
   async printWorkshopLabelDirect(
     dto: {
       kind: 'PART_PIECE' | 'PAINT_BATCH' | 'OFFCUT' | 'VENEER_ROLL' | 'CUSTOM' | 'TEST';
+      requestId?: string;
+      qrOnly?: boolean;
       partId?: string;
       pieceIndex?: number;
       paintBatchId?: string;
@@ -350,10 +363,18 @@ export class LabelsService {
     actor?: { userId?: string; id?: string; fullName?: string; username?: string },
   ) {
     const copies = Math.max(1, Math.min(50, Math.floor(dto.copies ?? 1) || 1));
+    const requestId = dto.requestId?.trim() || null;
     let title = dto.title?.trim() || '';
     let subtitle = dto.subtitle?.trim() || '';
     let metaLine = dto.metaLine?.trim() || '';
     let barcode = dto.barcode?.trim() || '';
+    let richInput: WorkshopRichLabelInput | null = null;
+    let partContext: {
+      partId: string;
+      pieceIndex: number;
+      printCount: number;
+      existingLog: any | null;
+    } | null = null;
 
     if (dto.kind === 'TEST') {
       title = title || 'تست لیبل‌پرینتر کارگاه کاردو';
@@ -364,29 +385,218 @@ export class LabelsService {
       if (!dto.partId) throw new BadRequestException('شناسه قطعه الزامی است.');
       const part = await this.prisma.cuttingListItem.findUnique({
         where: { id: dto.partId },
-        include: { productionOrder: { select: { code: true, customerName: true, projectTitle: true } } },
+        include: {
+          productionOrder: {
+            select: {
+              id: true,
+              code: true,
+              customerName: true,
+              projectTitle: true,
+              customRoute: true,
+              lastPieceNumber: true,
+              cuttingListItems: { select: { quantity: true } },
+            },
+          },
+        },
       });
       if (!part) throw new NotFoundException('قطعه مورد نظر یافت نشد.');
-      const idx = Math.max(1, Math.min(part.quantity || 1, Math.floor(dto.pieceIndex ?? 1) || 1));
-      barcode = (part.quantity || 1) > 1 || dto.pieceIndex ? `${part.barcode}-${idx}` : part.barcode;
-      title = `${part.partName} (نسخه ${idx} از ${part.quantity || 1})`;
-      subtitle = `${part.productionOrder?.code || 'ORD'} • ${Math.round(part.lengthMm)}×${Math.round(part.widthMm)}×${Math.round(part.thicknessMm)}`;
-      const edges = [part.edgeL1, part.edgeL2, part.edgeW1, part.edgeW2].filter((e) => e && e !== 'بدون نوار').length;
-      metaLine = `${part.materialType || 'MDF'}${edges > 0 ? ` • نوار: ${edges} لبه` : ''}`;
+      const quantity = Math.max(1, part.quantity || 1);
+      const idx = Math.max(1, Math.min(quantity, Math.floor(dto.pieceIndex ?? 1) || 1));
+      barcode = resolvePieceBarcode(part, idx);
 
-      if ((this.prisma as any).partBarcodePrintLog?.create) {
-        await this.prisma.partBarcodePrintLog.create({
-          data: {
-            partId: part.id,
-            barcode,
-            pieceIndex: idx,
-            action: 'REPRINT',
-            printedBy: actor?.fullName || actor?.username || 'اپراتور کارگاه',
-            userId: actor?.userId ?? actor?.id ?? null,
-            reason: 'WORKSHOP_DIRECT_PRINT',
-          },
+      let existingLog: any = null;
+      if (requestId && (this.prisma as any).partBarcodePrintLog?.findUnique) {
+        existingLog = await this.prisma.partBarcodePrintLog.findUnique({
+          where: { requestId },
         });
+        if (
+          existingLog &&
+          (existingLog.partId !== part.id || existingLog.pieceIndex !== idx)
+        ) {
+          throw new ConflictException('درخواست تکراری چاپ با مشخصات متفاوت است.');
+        }
       }
+
+      const orderPieceSeq =
+        resolveOrderPieceSeq(part, idx, part.productionOrder?.code) ?? idx;
+      const sumOrderItems = Array.isArray(part.productionOrder?.cuttingListItems)
+        ? part.productionOrder.cuttingListItems.reduce(
+            (sum, row) => sum + Math.max(1, Number(row?.quantity) || 1),
+            0,
+          )
+        : 0;
+      const totalOrderPieces =
+        (part.productionOrder?.lastPieceNumber ?? 0) > 0
+          ? part.productionOrder!.lastPieceNumber
+          : sumOrderItems > 0
+            ? sumOrderItems
+            : quantity;
+
+      const installMeta = (part.designSnapshot as any)?.installMeta;
+      const leafSideMap: Record<string, string> = {
+        LEFT: 'لنگه چپ',
+        RIGHT: 'لنگه راست',
+        PAIR: 'جفت لنگه',
+        TOP: 'بالا / جکی',
+        BOTTOM: 'پایین',
+        CENTER: 'میانی',
+        SINGLE: 'تک‌لنگه',
+      };
+      const rawLeaf = String(installMeta?.leafSide || '').trim();
+      const leafLabel = rawLeaf
+        ? leafSideMap[rawLeaf.toUpperCase()] || rawLeaf
+        : '';
+      const installPosition = String(
+        installMeta?.installPosition || installMeta?.installLabelText || '',
+      ).trim();
+      const unitName = String(installMeta?.unitName || '').trim();
+      const installMetaLine =
+        [unitName, leafLabel, installPosition].filter(Boolean).join(' · ') || null;
+
+      const rawGrain = String(
+        part.grainDirection ||
+          (part.designSnapshot as any)?.material?.grain ||
+          '',
+      )
+        .trim()
+        .toUpperCase();
+      const grainArrow =
+        rawGrain === 'LENGTHWISE' ||
+        rawGrain === 'VERTICAL' ||
+        rawGrain === 'UP_DOWN' ||
+        rawGrain === 'طولی'
+          ? ' ↕'
+          : rawGrain === 'WIDTHWISE' ||
+              rawGrain === 'HORIZONTAL' ||
+              rawGrain === 'LEFT_RIGHT' ||
+              rawGrain === 'عرضی'
+            ? ' ↔'
+            : '';
+
+      const dimensionsLine = `${Math.round(part.lengthMm)}×${Math.round(part.widthMm)}×${Math.round(part.thicknessMm)} mm${grainArrow}`;
+      const rawMaterial = String(part.materialType || 'MDF')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const materialLine =
+        rawMaterial.length > 36 ? `${rawMaterial.slice(0, 35)}…` : rawMaterial;
+
+      const fmtEdge = (v?: string | null) => {
+        const s = String(v || '').trim();
+        if (
+          !s ||
+          s === '-' ||
+          s === '0' ||
+          s === 'بدون نوار' ||
+          s.toLowerCase() === 'none'
+        ) {
+          return '—';
+        }
+        return s.replace(/^PVC[_\s]*/i, '');
+      };
+      const edgesLine = `L1:${fmtEdge(part.edgeL1)}  L2:${fmtEdge(part.edgeL2)}  W1:${fmtEdge(part.edgeW1)}  W2:${fmtEdge(part.edgeW2)}`;
+
+      const stationAlias: Record<string, string> = {
+        CUTTING: 'SAW',
+        EDGE_BANDING: 'EDGE',
+        PVC: 'EDGE',
+        CNC_DRILLING: 'CNC',
+        ASSEMBLY: 'ASSM',
+        SAND: 'SANDING',
+        PACK: 'QC_PACK',
+        QC_PACKING: 'QC_PACK',
+        PACKING: 'QC_PACK',
+        FINISHING: 'PAINT',
+        INSTALLATION: 'INST',
+        INSTALLED: 'INST',
+      };
+      const snapSteps = Array.isArray((part.designSnapshot as any)?.route?.steps)
+        ? ((part.designSnapshot as any).route.steps as Array<{
+            stationCode?: string;
+            kind?: string;
+            required?: boolean;
+            active?: boolean;
+          }>)
+        : [];
+      const activeSnapSteps = snapSteps.filter((s) => s?.active !== false);
+      const rawRoute = (activeSnapSteps.length ? activeSnapSteps : snapSteps)
+        .map((s) => s?.stationCode)
+        .filter(Boolean) as string[];
+      const routeSource = rawRoute.length
+        ? rawRoute
+        : Array.isArray(part.productionOrder?.customRoute)
+          ? part.productionOrder.customRoute
+          : [];
+      const routeChips: string[] = [];
+      for (const rawStep of routeSource) {
+        const upper = String(rawStep || '').trim().toUpperCase();
+        const norm = stationAlias[upper] || upper;
+        if (norm && routeChips[routeChips.length - 1] !== norm) {
+          routeChips.push(norm);
+        }
+      }
+      const routeLine = routeChips.length ? routeChips.join('›') : null;
+
+      const cncOps = Array.isArray((part.designSnapshot as any)?.cncOps)
+        ? (part.designSnapshot as any).cncOps
+        : [];
+      const routeHasCncKind = activeSnapSteps.some(
+        (s) => String(s?.kind || '').trim().toUpperCase() === 'CNC',
+      );
+      const isCnc = routeChips.includes('CNC') || routeHasCncKind || cncOps.length > 0;
+      const cncSpecLine = isCnc
+        ? deriveCncDrawingSpec(part.designSnapshot, {
+            widthMm: part.widthMm,
+            heightMm: part.lengthMm,
+          }).specLine
+        : null;
+
+      const rawCust = String(part.productionOrder?.customerName || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const shortCust = rawCust.length > 18 ? `${rawCust.slice(0, 17)}…` : rawCust;
+      const rawProj = String(part.productionOrder?.projectTitle || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const shortProj = rawProj.length > 22 ? `${rawProj.slice(0, 21)}…` : rawProj;
+      const customerProjectLine =
+        [shortCust, shortProj].filter(Boolean).join(' · ') ||
+        part.productionOrder?.code ||
+        null;
+
+      title = `${part.partName} (${orderPieceSeq}/${totalOrderPieces})`;
+      subtitle = `${part.productionOrder?.code || 'ORD'} • ${dimensionsLine}`;
+      const bandedSidesCount = [part.edgeL1, part.edgeL2, part.edgeW1, part.edgeW2].filter(
+        (e) => fmtEdge(e) !== '—',
+      ).length;
+      metaLine = `${materialLine}${bandedSidesCount > 0 ? ` • ${edgesLine}` : ''}`;
+
+      richInput = {
+        title,
+        subtitle,
+        metaLine,
+        barcode,
+        qrOnly: true,
+        pieceSeq: orderPieceSeq,
+        totalOrderPieces,
+        partName: part.partName,
+        installMetaLine,
+        dimensionsLine,
+        materialLine,
+        edgesLine,
+        routeLine,
+        customerProjectLine,
+        isCnc,
+        designSnapshot: (part.designSnapshot as Record<string, any>) ?? null,
+        cncSpecLine,
+        partWidthMm: part.widthMm,
+        partLengthMm: part.lengthMm,
+      };
+      partContext = {
+        partId: part.id,
+        pieceIndex: idx,
+        printCount: part.printCount ?? 1,
+        existingLog,
+      };
     } else if (dto.kind === 'PAINT_BATCH') {
       if (!dto.paintBatchId) throw new BadRequestException('شناسه بچ رنگ الزامی است.');
       const batch = await this.prisma.paintMixingBatch.findUnique({
@@ -395,71 +605,253 @@ export class LabelsService {
       });
       if (!batch) throw new NotFoundException('بچ رنگ یافت نشد.');
       barcode = batch.batchNumber;
-      title = `بچ رنگ: ${batch.batchNumber}`;
-      subtitle = `${batch.productionOrder?.code || ''} • ${batch.colorCode}`;
+      title = title || `بچ رنگ: ${batch.batchNumber}`;
       const weight = Math.round(batch.actualWeightGrams ?? (batch.baseWeightGrams + batch.hardenerWeightGrams + batch.thinnerWeightGrams));
-      metaLine = `وزن: ${weight}g • خشک‌کن: ${batch.curingMinutes}د • ${batch.operatorName || 'سالن رنگ'}`;
+      subtitle = subtitle || `${batch.productionOrder?.code || ''} • ${batch.colorCode} • ${weight}g`;
+      metaLine = metaLine || `وزن کل: ${weight} گرم • خشک‌کن: ${batch.curingMinutes}د • ${batch.operatorName || 'سالن رنگ'}`;
     } else if (dto.kind === 'OFFCUT') {
       if (!dto.offcutId) throw new BadRequestException('شناسه پرتی الزامی است.');
       const offcut = await this.prisma.woodOffcut.findUnique({ where: { id: dto.offcutId } });
       if (!offcut) throw new NotFoundException('قطعه پرتی یافت نشد.');
       barcode = offcut.barcode;
-      title = `پرتی: ${offcut.materialType}`;
-      subtitle = `${Math.round(offcut.lengthMm)}×${Math.round(offcut.widthMm)}×${Math.round(offcut.thicknessMm)} mm`;
-      metaLine = `قفسه: ${offcut.shelfLocation || 'انبار پرتی'}`;
+      title = title || `پرتی: ${offcut.materialType}`;
+      const effectiveThickness =
+        (offcut as any).measuredThicknessMm ??
+        (offcut as any).nominalThicknessMm ??
+        offcut.thicknessMm;
+      const thicknessText =
+        effectiveThickness != null ? `×${Math.round(effectiveThickness)}` : '';
+      subtitle =
+        subtitle ||
+        `${Math.round(offcut.lengthMm)}×${Math.round(offcut.widthMm)}${thicknessText} mm`;
+      metaLine = metaLine || `قفسه: ${offcut.shelfLocation || 'انبار پرتی'}`;
     } else if (dto.kind === 'VENEER_ROLL' && dto.veneerRollId && (this.prisma as any).veneerStockItem?.findUnique) {
       const roll = await (this.prisma as any).veneerStockItem.findUnique({ where: { id: dto.veneerRollId } });
       if (!roll) throw new NotFoundException('رول/بسته روکش یافت نشد.');
       barcode = roll.barcode;
-      title = `روکش: ${roll.name} (${roll.colorCode})`;
-      subtitle = `عرض ${Math.round(roll.widthMm)}mm • مانده: ${(roll.remainingLengthMm / 1000).toFixed(1)} متر`;
-      metaLine = roll.shelfLocation ? `قفسه: ${roll.shelfLocation}` : `نوع: ${roll.stockKind}`;
+      title = title || `روکش: ${roll.name} (${roll.colorCode})`;
+      subtitle = subtitle || `عرض ${Math.round(roll.widthMm)}mm • مانده: ${(roll.remainingLengthMm / 1000).toFixed(1)} متر`;
+      metaLine = metaLine || (roll.shelfLocation ? `قفسه: ${roll.shelfLocation}` : `نوع: ${roll.stockKind}`);
     }
 
     if (!title || !barcode) {
       throw new BadRequestException('عنوان و بارکد برای چاپ لیبل کارگاهی الزامی است.');
     }
 
+    const isPartQr = dto.kind === 'PART_PIECE' || Boolean(dto.qrOnly);
+    const labelPayloadInput: WorkshopRichLabelInput = richInput ?? {
+      title,
+      subtitle,
+      metaLine,
+      barcode,
+      ...(dto.qrOnly ? { qrOnly: true } : {}),
+    };
     const payload = await this.tspl.buildWorkshopRichLabel(
-      { title, subtitle, metaLine, barcode },
+      labelPayloadInput,
       {
-        widthMm: dto.widthMm ?? 60,
-        heightMm: dto.heightMm ?? 40,
+        widthMm: dto.widthMm ?? (isPartQr ? 50 : 60),
+        heightMm: dto.heightMm ?? (isPartQr ? 50 : 40),
         gapMm: dto.gapMm ?? 2,
       },
       copies,
     );
 
     const tsplBase64 = payload.toString('base64');
-    if (dto.renderOnly) {
+    const labelSummary = richInput
+      ? {
+          title,
+          subtitle,
+          metaLine,
+          barcode,
+          qrOnly: true,
+          pieceSeq: richInput.pieceSeq,
+          totalOrderPieces: richInput.totalOrderPieces,
+          partName: richInput.partName,
+          installMetaLine: richInput.installMetaLine,
+          dimensionsLine: richInput.dimensionsLine,
+          materialLine: richInput.materialLine,
+          edgesLine: richInput.edgesLine,
+          routeLine: richInput.routeLine,
+          customerProjectLine: richInput.customerProjectLine,
+          isCnc: Boolean(richInput.isCnc),
+          ...(richInput.cncSpecLine ? { cncSpecLine: richInput.cncSpecLine } : {}),
+        }
+      : { title, subtitle, metaLine, barcode };
+
+    if (partContext?.existingLog) {
+      let targetLabel: string | undefined;
+      if (!dto.renderOnly) {
+        const settings = await this.getSettings();
+        const target = this.printerTarget(settings, {
+          printerName: dto.printerName,
+          printerHost: dto.printerHost,
+          printerPort: dto.printerPort,
+        });
+        targetLabel = target.host
+          ? `${target.host}:${target.port ?? 9100}`
+          : target.name ?? undefined;
+      }
       return {
-        printed: false,
-        renderOnly: true,
+        printed: !dto.renderOnly,
+        renderOnly: Boolean(dto.renderOnly),
+        idempotent: true,
+        action: partContext.existingLog.action,
+        pieceIndex: partContext.pieceIndex,
+        printCount: partContext.printCount,
         copies,
-        label: { title, subtitle, metaLine, barcode },
+        target: targetLabel,
+        label: labelSummary,
         tsplBase64,
       };
     }
 
-    const settings = await this.getSettings();
-    const target = this.printerTarget(settings, {
-      printerName: dto.printerName,
-      printerHost: dto.printerHost,
-      printerPort: dto.printerPort,
-    });
-    if (!target.name && !target.host) {
-      throw new BadRequestException({
-        error: 'PRINTER_NOT_CONFIGURED',
-        message: 'آدرس شبکه (IP) یا نام پرینتر لیبل تنظیم نشده است — در تنظیمات اپ یا پنل وارد کنید.',
+    let resolvedTargetLabel: string | undefined;
+    if (!dto.renderOnly) {
+      const settings = await this.getSettings();
+      const target = this.printerTarget(settings, {
+        printerName: dto.printerName,
+        printerHost: dto.printerHost,
+        printerPort: dto.printerPort,
       });
+      if (!target.name && !target.host) {
+        throw new BadRequestException({
+          error: 'PRINTER_NOT_CONFIGURED',
+          message:
+            'آدرس شبکه (IP) یا نام پرینتر لیبل تنظیم نشده است — در تنظیمات اپ یا پنل وارد کنید.',
+        });
+      }
+      await this.transport.send(payload, target);
+      resolvedTargetLabel = target.host
+        ? `${target.host}:${target.port ?? 9100}`
+        : target.name ?? undefined;
     }
 
-    await this.transport.send(payload, target);
+    let loggedAction: string | undefined;
+    let updatedPrintCount: number | undefined;
+    let idempotentFromRace = false;
+
+    if (partContext && (this.prisma as any).partBarcodePrintLog?.create) {
+      const printedBy =
+        actor?.fullName || actor?.username || 'اپراتور کارگاه';
+      const userId = actor?.userId ?? actor?.id ?? null;
+
+      const persistLog = async (tx: any) => {
+        if (tx.$queryRaw) {
+          await tx.$queryRaw`SELECT id FROM "CuttingListItem" WHERE id = ${partContext!.partId} FOR UPDATE`;
+        }
+        if (requestId && tx.partBarcodePrintLog?.findUnique) {
+          const replay = await tx.partBarcodePrintLog.findUnique({
+            where: { requestId },
+          });
+          if (replay) {
+            if (
+              replay.partId !== partContext!.partId ||
+              replay.pieceIndex !== partContext!.pieceIndex
+            ) {
+              throw new ConflictException('درخواست تکراری چاپ با مشخصات متفاوت است.');
+            }
+            return {
+              action: replay.action,
+              printCount: partContext!.printCount,
+              idempotent: true,
+            };
+          }
+        }
+
+        const previous = tx.partBarcodePrintLog?.count
+          ? await tx.partBarcodePrintLog.count({
+              where: {
+                partId: partContext!.partId,
+                pieceIndex: partContext!.pieceIndex,
+              },
+            })
+          : 0;
+        const action = previous > 0 ? 'REPRINT' : 'ISSUE';
+
+        await tx.partBarcodePrintLog.create({
+          data: {
+            partId: partContext!.partId,
+            barcode,
+            pieceIndex: partContext!.pieceIndex,
+            action,
+            ...(requestId ? { requestId } : {}),
+            printedBy,
+            userId,
+            reason: action === 'ISSUE' ? 'INITIAL' : 'WORKSHOP_DIRECT_PRINT',
+          },
+        });
+
+        let nextPrintCount = partContext!.printCount;
+        if (tx.cuttingListItem?.update) {
+          const updated = await tx.cuttingListItem.update({
+            where: { id: partContext!.partId },
+            data: {
+              lastPrintedAt: new Date(),
+              ...(action === 'REPRINT'
+                ? {
+                    printCount: { increment: 1 },
+                    reprintReason: 'WORKSHOP_DIRECT_PRINT',
+                  }
+                : {}),
+            },
+          });
+          if (typeof updated?.printCount === 'number') {
+            nextPrintCount = updated.printCount;
+          } else if (action === 'REPRINT') {
+            nextPrintCount = partContext!.printCount + 1;
+          }
+        }
+        return { action, printCount: nextPrintCount, idempotent: false };
+      };
+
+      try {
+        const persisted =
+          typeof (this.prisma as any).$transaction === 'function'
+            ? await this.prisma.$transaction((tx) => persistLog(tx))
+            : await persistLog(this.prisma);
+        loggedAction = persisted.action;
+        updatedPrintCount = persisted.printCount;
+        idempotentFromRace = persisted.idempotent;
+      } catch (err) {
+        if (
+          requestId &&
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2002'
+        ) {
+          const replay = await this.prisma.partBarcodePrintLog.findUnique({
+            where: { requestId },
+          });
+          if (replay) {
+            if (
+              replay.partId !== partContext.partId ||
+              replay.pieceIndex !== partContext.pieceIndex
+            ) {
+              throw new ConflictException('درخواست تکراری چاپ با مشخصات متفاوت است.');
+            }
+            loggedAction = replay.action;
+            updatedPrintCount = partContext.printCount;
+            idempotentFromRace = true;
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
+    }
+
     return {
-      printed: true,
+      printed: !dto.renderOnly,
+      renderOnly: Boolean(dto.renderOnly),
+      idempotent: idempotentFromRace,
+      action: loggedAction,
+      pieceIndex: partContext?.pieceIndex,
+      printCount: partContext
+        ? (updatedPrintCount ?? partContext.printCount)
+        : undefined,
       copies,
-      target: target.host ? `${target.host}:${target.port ?? 9100}` : target.name,
-      label: { title, subtitle, metaLine, barcode },
+      target: resolvedTargetLabel,
+      label: labelSummary,
       tsplBase64,
     };
   }
@@ -480,8 +872,7 @@ export class LabelsService {
         },
       });
     }
-    // عرض تکهٔ رول همیشه ۱۰۴mm (مثل 100200_big) — مقادیر قدیمی ۱۰۰/۱۰۵ هم نرمال می‌شوند.
-    if (existing.mediaWidthMm == null || existing.mediaWidthMm !== 104) {
+    if (existing.mediaWidthMm == null) {
       return this.prisma.labelSettings.update({
         where: { id: 'singleton' },
         data: { mediaWidthMm: 104 },
@@ -499,7 +890,6 @@ export class LabelsService {
     showBarcodeText?: boolean;
     cropMarks?: boolean;
     footerText?: string;
-    /** عرض فیزیکی رول — همیشه ۱۰۴mm (مثل 100200_big). */
     mediaWidthMm?: number | null;
     printerName?: string | null;
     printerHost?: string | null;
@@ -507,7 +897,10 @@ export class LabelsService {
   }) {
     await this.getSettings();
     // خالی‌کردنِ متن هم باید کار کند؛ null → پاک‌کردنِ مقدار قبلی.
-    const data: any = { ...dto, mediaWidthMm: 104 };
+    const data: any = { ...dto };
+    if (dto.mediaWidthMm !== undefined) {
+      data.mediaWidthMm = dto.mediaWidthMm ?? 104;
+    }
     if (data.footerText !== undefined) {
       data.footerText = data.footerText?.trim() ? data.footerText.trim() : null;
     }
@@ -792,7 +1185,7 @@ export class LabelsService {
     const ids = items.map((i) => i.productId);
     const products = await this.prisma.product.findMany({
       where: { id: { in: ids } },
-      select: { id: true, name: true, sku: true },
+      select: { id: true, name: true, sku: true, internalBarcode: true },
     });
     const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -800,7 +1193,10 @@ export class LabelsService {
     for (const item of items) {
       const p = byId.get(item.productId);
       if (!p) continue;
-      const label: ProductLabelData = { name: p.name, barcode: p.sku };
+      const label: ProductLabelData = {
+        name: p.name,
+        barcode: isNumericSku(p.sku) ? p.sku : p.internalBarcode,
+      };
       const copies = Math.max(1, Math.min(500, Math.floor(item.quantity) || 1));
       for (let i = 0; i < copies; i++) labels.push(label);
     }
@@ -842,7 +1238,7 @@ export class LabelsService {
   async rollLabelsPdf(
     items: { productId: string; quantity: number }[] | null,
     opts: RollSheetOptions,
-  ): Promise<string> {
+  ): Promise<Buffer> {
     let resolved = items;
     if (!resolved || resolved.length === 0) {
       const grouped = await this.prisma.inventory.groupBy({
@@ -859,7 +1255,7 @@ export class LabelsService {
     const ids = resolved.map((i) => i.productId);
     const products = await this.prisma.product.findMany({
       where: { id: { in: ids } },
-      select: { id: true, name: true, sku: true },
+      select: { id: true, name: true, sku: true, internalBarcode: true },
     });
     const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -867,7 +1263,10 @@ export class LabelsService {
     for (const item of resolved) {
       const p = byId.get(item.productId);
       if (!p) continue;
-      const label: ProductLabelData = { name: p.name, barcode: p.sku };
+      const label: ProductLabelData = {
+        name: p.name,
+        barcode: isNumericSku(p.sku) ? p.sku : p.internalBarcode,
+      };
       const copies = Math.max(1, Math.min(500, Math.floor(item.quantity) || 1));
       for (let i = 0; i < copies; i++) labels.push(label);
     }
@@ -876,7 +1275,7 @@ export class LabelsService {
       throw new NotFoundException('محصولی برای چاپ لیبل پیدا نشد');
     }
 
-    return buildRollLabelHtml(labels, opts);
+    return buildRollProductPdf(labels, opts);
   }
 
   /*

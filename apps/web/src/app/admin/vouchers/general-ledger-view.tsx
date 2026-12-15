@@ -48,6 +48,8 @@ const ACCOUNTS_LIST = [
   { value: "INVENTORY", label: "موجودی انبار کالا (۱۰۴۰۱)" },
   { value: "SUPPLIERS", label: "حساب تأمین‌کنندگان (۳۰۱۰۱)" },
   { value: "REFUND_PAYABLE", label: "بستانکاری مشتریان (۳۰۲۰۱)" },
+  { value: "CHEQUES_PAYABLE", label: "اسناد پرداختنی / چک‌های صادره (۳۰۲۰۲)" },
+  { value: "OPENING_BALANCE", label: "ماندهٔ افتتاحیه نقد و بانک (۴۰۱۰۱)" },
   { value: "SALES", label: "درآمد فروش کالا (۶۰۱۰۱)" },
   { value: "SALES_RETURN", label: "برگشت از فروش (۶۰۲۰۱)" },
   { value: "DISCOUNT", label: "تخفیفات اعطایی (۶۰۲۰۲)" },

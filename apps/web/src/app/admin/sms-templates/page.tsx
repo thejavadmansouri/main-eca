@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MessageSquareText, RotateCcw, Save, Send, Sparkles, Check } from "lucide-react";
+import { MessageSquareText, RotateCcw, Save, Send, Sparkles, SlidersHorizontal } from "lucide-react";
 
 import { useAuthStore } from "@/lib/auth-store";
 import { getSmsTemplates, updateSmsTemplate } from "@/lib/api";
@@ -10,6 +10,8 @@ import { useToast } from "@/hooks/use-toast";
 import { ApiException } from "@/lib/api-error-messages";
 import { PageHeader } from "@/components/page-header";
 import { ErrorState, LoadingState } from "@/components/states";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SmsConfigPanel } from "../settings/sms-config-panel";
 import {
   Card,
   CardContent,
@@ -314,6 +316,7 @@ function TemplateEditor({
 export function SmsTemplatesPanel({ embedded }: { embedded?: boolean } = {}) {
   const user = useAuthStore((s) => s.user);
   const qc = useQueryClient();
+  const isAdmin = user?.role === "ADMIN";
 
   const q = useQuery({
     queryKey: ["sms-templates"],
@@ -333,62 +336,87 @@ export function SmsTemplatesPanel({ embedded }: { embedded?: boolean } = {}) {
     );
   }
 
+  const templatesContent = q.isLoading ? (
+    <LoadingState label="در حال بارگذاری قالب‌ها..." />
+  ) : q.isError ? (
+    <ErrorState
+      message="خطا در بارگذاری قالب‌های پیامک"
+      onRetry={() => q.refetch()}
+    />
+  ) : (
+    <Card className="border-border/80 shadow-xs overflow-hidden">
+      <Accordion type="single" collapsible defaultValue={q.data?.[0]?.id} className="w-full">
+        {q.data?.map((t) => {
+          const { chars, parts } = getSmsParts(t.body.length);
+          return (
+            <AccordionItem key={t.id} value={t.id} className="px-4 border-b border-border/70 last:border-b-0">
+              <AccordionTrigger className="hover:no-underline py-3.5">
+                <div className="flex items-center justify-between w-full pl-3 gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-bold text-xs text-foreground text-right">{t.title || "بدون عنوان"}</span>
+                    <Badge
+                      variant={t.isActive ? "default" : "secondary"}
+                      className="text-[10px] h-4.5 px-1.5"
+                    >
+                      {t.isActive ? "فعال" : "غیرفعال"}
+                    </Badge>
+                  </div>
+
+                  <div className="flex items-center gap-2 mr-auto font-mono text-[11px] text-muted-foreground">
+                    <span className="hidden sm:inline bg-muted px-2 py-0.5 rounded-md text-[10px]">
+                      {toFa(chars)} کاراکتر • {toFa(parts)} پیامک
+                    </span>
+                    <span className="hidden md:inline text-[10px]" dir="ltr">
+                      {t.key}
+                    </span>
+                  </div>
+                </div>
+              </AccordionTrigger>
+              <AccordionContent className="pb-4">
+                <TemplateEditor
+                  template={t}
+                  onSaved={() => qc.invalidateQueries({ queryKey: ["sms-templates"] })}
+                />
+              </AccordionContent>
+            </AccordionItem>
+          );
+        })}
+      </Accordion>
+    </Card>
+  );
+
   return (
     <div className="flex flex-col gap-5">
       <PageHeader
         compact={embedded}
-        title="قالب‌های پیامک اطلاع‌رسانی"
-        description="متن پیامک‌های خودکار ارسالی به مشتریان و پیمانکاران در وضعیت‌های مختلف کارگاه"
+        title="قالب‌ها و تنظیمات درگاه پیامک"
+        description="متن پیامک‌های خودکار و پیکربندی API ارائه‌دهنده پیامک"
         icon={MessageSquareText}
       />
 
-      {q.isLoading ? (
-        <LoadingState label="در حال بارگذاری قالب‌ها..." />
-      ) : q.isError ? (
-        <ErrorState
-          message="خطا در بارگذاری قالب‌های پیامک"
-          onRetry={() => q.refetch()}
-        />
-      ) : (
-        <Card className="border-border/80 shadow-xs overflow-hidden">
-          <Accordion type="single" collapsible defaultValue={q.data?.[0]?.id} className="w-full">
-            {q.data?.map((t) => {
-              const { chars, parts } = getSmsParts(t.body.length);
-              return (
-                <AccordionItem key={t.id} value={t.id} className="px-4 border-b border-border/70 last:border-b-0">
-                  <AccordionTrigger className="hover:no-underline py-3.5">
-                    <div className="flex items-center justify-between w-full pl-3 gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <span className="font-bold text-xs text-foreground text-right">{t.title || "بدون عنوان"}</span>
-                        <Badge
-                          variant={t.isActive ? "default" : "secondary"}
-                          className="text-[10px] h-4.5 px-1.5"
-                        >
-                          {t.isActive ? "فعال" : "غیرفعال"}
-                        </Badge>
-                      </div>
+      {isAdmin && !embedded ? (
+        <Tabs defaultValue="templates" className="w-full">
+          <TabsList>
+            <TabsTrigger value="templates" className="gap-1.5 text-xs font-bold">
+              <MessageSquareText className="size-3.5" />
+              قالب‌های پیامک
+            </TabsTrigger>
+            <TabsTrigger value="gateway" className="gap-1.5 text-xs font-bold">
+              <SlidersHorizontal className="size-3.5" />
+              تنظیمات درگاه و API
+            </TabsTrigger>
+          </TabsList>
 
-                      <div className="flex items-center gap-2 mr-auto font-mono text-[11px] text-muted-foreground">
-                        <span className="hidden sm:inline bg-muted px-2 py-0.5 rounded-md text-[10px]">
-                          {toFa(chars)} کاراکتر • {toFa(parts)} پیامک
-                        </span>
-                        <span className="hidden md:inline text-[10px]" dir="ltr">
-                          {t.key}
-                        </span>
-                      </div>
-                    </div>
-                  </AccordionTrigger>
-                  <AccordionContent className="pb-4">
-                    <TemplateEditor
-                      template={t}
-                      onSaved={() => qc.invalidateQueries({ queryKey: ["sms-templates"] })}
-                    />
-                  </AccordionContent>
-                </AccordionItem>
-              );
-            })}
-          </Accordion>
-        </Card>
+          <TabsContent value="templates" className="mt-4">
+            {templatesContent}
+          </TabsContent>
+
+          <TabsContent value="gateway" className="mt-4">
+            <SmsConfigPanel compact />
+          </TabsContent>
+        </Tabs>
+      ) : (
+        templatesContent
       )}
     </div>
   );

@@ -4,7 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { OnlineOrderStatus, OnlinePayMethod } from '@prisma/client';
+import { OnlineOrderStatus, OnlinePayMethod, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../realtime/events.gateway';
@@ -46,8 +46,11 @@ export class StorefrontOrderService {
    * جمع می‌زند. تا وقتی نصب تک‌انباری است (حالت امروز) این درست است؛ روزی که
    * چند انبارِ فروشنده داشته باشیم، اینجا باید یک تنظیمِ صریح بشود نه حدس.
    */
-  private async defaultWarehouseId(): Promise<string> {
-    const w = await this.prisma.warehouse.findFirst({
+  private async defaultWarehouseId(
+    tx?: Prisma.TransactionClient,
+  ): Promise<string> {
+    const db = tx ?? this.prisma;
+    const w = await db.warehouse.findFirst({
       orderBy: { createdAt: 'asc' },
       select: { id: true },
     });
@@ -71,10 +74,14 @@ export class StorefrontOrderService {
    * ملاک `stockAppliedAt` است: به‌محض اینکه مغازه فاکتور زد و موجودیِ واقعی‌اش
    * کم شد، این رزرو برداشته می‌شود — وگرنه یک کالا دو بار کسر می‌شد.
    */
-  private async reserved(productIds: string[]): Promise<Map<string, number>> {
+  private async reserved(
+    productIds: string[],
+    tx?: Prisma.TransactionClient,
+  ): Promise<Map<string, number>> {
     if (!productIds.length) return new Map();
 
-    const rows = await this.prisma.onlineOrderLine.groupBy({
+    const db = tx ?? this.prisma;
+    const rows = await db.onlineOrderLine.groupBy({
       by: ['productId'],
       where: {
         productId: { in: productIds },
@@ -91,6 +98,14 @@ export class StorefrontOrderService {
 
   async create(siteCustomerId: string, dto: CreateOrderDto) {
     const shop = await this.catalog.assertOnline();
+
+    const phone = normalizePhone(dto.receiverPhone);
+    if (!phone) {
+      throw new BadRequestException({
+        error: 'BAD_PHONE',
+        message: 'شماره گیرنده معتبر نیست',
+      });
+    }
 
     /*
      * تکراری‌بودن پیش از هر کار دیگری بررسی می‌شود و همان سفارشِ قبلی برمی‌گردد
@@ -118,202 +133,237 @@ export class StorefrontOrderService {
     for (const l of dto.lines) {
       wanted.set(l.productId, (wanted.get(l.productId) ?? 0) + l.quantity);
     }
+    const productIds = [...wanted.keys()].sort();
 
-    const products = await this.prisma.product.findMany({
-      where: {
-        id: { in: [...wanted.keys()] },
-        showOnline: true,
-        isActive: true,
-        deletedAt: null,
-      },
-      select: {
-        id: true,
-        name: true,
-        unit: true,
-        prices: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          select: { salePrice: true },
+    const result = await this.prisma.$transaction(async (tx) => {
+      if (dto.idempotencyKey) {
+        const existing = await tx.onlineOrder.findUnique({
+          where: { idempotencyKey: dto.idempotencyKey },
+          select: { id: true, siteCustomerId: true },
+        });
+        if (existing) {
+          if (existing.siteCustomerId !== siteCustomerId) {
+            throw new BadRequestException({
+              error: 'KEY_TAKEN',
+              message: 'این درخواست قبلاً ثبت شده است',
+            });
+          }
+          return { kind: 'existing' as const, existingOrderId: existing.id };
+        }
+      }
+
+      if (productIds.length) {
+        // قفل ردیف‌های کالا به ترتیب قطعی برای جلوگیری از oversell هم‌زمان و deadlock
+        await tx.$queryRaw`
+          SELECT id FROM "Product"
+          WHERE id IN (${Prisma.join(productIds)})
+          ORDER BY id ASC
+          FOR UPDATE
+        `;
+        await tx.$queryRaw`
+          SELECT id FROM "Inventory"
+          WHERE "productId" IN (${Prisma.join(productIds)})
+          ORDER BY "productId" ASC, "locationId" ASC
+          FOR UPDATE
+        `;
+      }
+
+      const products = await tx.product.findMany({
+        where: {
+          id: { in: productIds },
+          showOnline: true,
+          isActive: true,
+          deletedAt: null,
         },
-        inventories: { select: { quantity: true } },
-      },
+        select: {
+          id: true,
+          name: true,
+          unit: true,
+          prices: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: { salePrice: true },
+          },
+          inventories: { select: { quantity: true } },
+        },
+      });
+
+      const byId = new Map(products.map((p) => [p.id, p]));
+      const reserved = await this.reserved(productIds, tx);
+
+      const lines: {
+        productId: string;
+        productName: string;
+        unit: string;
+        quantity: number;
+        unitPrice: number;
+        lineTotal: number;
+      }[] = [];
+
+      for (const [productId, quantity] of wanted) {
+        const p = byId.get(productId);
+
+        // کالایی که مدیر از سایت برداشته یا حذف کرده، انگار هیچ‌وقت نبوده.
+        if (!p) {
+          throw new BadRequestException({
+            error: 'PRODUCT_UNAVAILABLE',
+            message: 'یکی از کالاهای سبد دیگر در فروشگاه موجود نیست',
+          });
+        }
+
+        const raw = p.prices[0]?.salePrice ?? null;
+        if (raw == null || raw <= 0) {
+          throw new BadRequestException({
+            error: 'PRODUCT_UNPRICED',
+            message: `قیمت «${p.name}» مشخص نیست — لطفاً تماس بگیرید`,
+          });
+        }
+
+        const onHand = p.inventories.reduce((s, i) => s + i.quantity, 0);
+        const available = onHand - (reserved.get(productId) ?? 0);
+        if (available < quantity) {
+          throw new BadRequestException({
+            error: 'INSUFFICIENT_STOCK',
+            message: `موجودی «${p.name}» کافی نیست`,
+          });
+        }
+
+        /*
+         * قیمت از دیتابیس می‌آید، نه از کلاینت — و در همان لحظه به واحد سایت
+         * تبدیل می‌شود. تبدیلِ هر ردیف پیش از جمع انجام می‌شود تا ستونِ فاکتور
+         * با عددِ پایینش بخواند (همان قاعده‌ی `convertMoney`).
+         */
+        const unitPrice = convertMoney(raw, shop.storedUnit, shop.unit);
+
+        lines.push({
+          productId,
+          productName: p.name,
+          unit: p.unit,
+          quantity,
+          unitPrice,
+          lineTotal: unitPrice * quantity,
+        });
+      }
+
+      const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
+
+      let shippingFee: number;
+      let shippingZoneId: string | null = null;
+      const freeByShop = shop.freeShipOver > 0 && subtotal >= shop.freeShipOver;
+      if (dto.shippingZoneId) {
+        const zone = await tx.shippingZone.findFirst({
+          where: { id: dto.shippingZoneId, isActive: true },
+          select: { id: true, fee: true, freeOver: true },
+        });
+        if (!zone) {
+          throw new BadRequestException({
+            error: 'ZONE_INVALID',
+            message: 'منطقه‌ی ارسال نامعتبر است',
+          });
+        }
+        shippingZoneId = zone.id;
+        const zoneFee = convertMoney(zone.fee, shop.storedUnit, shop.unit);
+        const zoneFreeOver =
+          zone.freeOver != null
+            ? convertMoney(zone.freeOver, shop.storedUnit, shop.unit)
+            : null;
+        const freeByZone = zoneFreeOver != null && subtotal >= zoneFreeOver;
+        shippingFee = freeByZone || freeByShop ? 0 : zoneFee;
+      } else {
+        shippingFee = freeByShop ? 0 : shop.shippingFee;
+      }
+
+      let discount = 0;
+      let couponId: string | null = null;
+      let couponCode: string | null = null;
+      if (dto.couponCode) {
+        const r = await this.coupons.compute(
+          dto.couponCode,
+          subtotal,
+          siteCustomerId,
+          {
+            storedUnit: shop.storedUnit,
+            unit: shop.unit,
+          },
+          tx,
+        );
+        if (!r.ok) {
+          throw new BadRequestException({
+            error: 'COUPON_INVALID',
+            message: r.message,
+          });
+        }
+        const claimed = await this.coupons.markUsed(
+          r.couponId!,
+          tx,
+          r.usageLimit,
+        );
+        if (!claimed) {
+          throw new BadRequestException({
+            error: 'COUPON_INVALID',
+            message: 'ظرفیت این کد تخفیف تمام شده است',
+          });
+        }
+        discount = r.discount!;
+        couponId = r.couponId!;
+        couponCode = r.code!;
+      }
+
+      const warehouseId = await this.defaultWarehouseId(tx);
+      const total = subtotal + shippingFee - discount;
+
+      const order = await tx.onlineOrder.create({
+        data: {
+          idempotencyKey: dto.idempotencyKey ?? null,
+          siteCustomerId,
+          warehouseId,
+          // بدون «منتظر تأیید» — سفارش همان لحظه قطعی است.
+          status: OnlineOrderStatus.PLACED,
+          subtotal,
+          shippingFee,
+          discount,
+          couponId,
+          couponCode,
+          shippingZoneId,
+          total,
+          payMethod: dto.payMethod ?? OnlinePayMethod.ON_DELIVERY,
+          receiverName: dto.receiverName.trim(),
+          receiverPhone: phone,
+          address: dto.address.trim(),
+          note: dto.note?.trim() || null,
+          lines: { create: lines },
+          events: {
+            create: {
+              status: OnlineOrderStatus.PLACED,
+              note: 'ثبت قطعی سفارش توسط مشتری در فروشگاه آنلاین',
+            },
+          },
+        },
+        select: { id: true, number: true },
+      });
+
+      return { kind: 'created' as const, order, total, warehouseId };
     });
 
-    const byId = new Map(products.map((p) => [p.id, p]));
-    const reserved = await this.reserved([...wanted.keys()]);
-
-    const lines: {
-      productId: string;
-      productName: string;
-      unit: string;
-      quantity: number;
-      unitPrice: number;
-      lineTotal: number;
-    }[] = [];
-
-    for (const [productId, quantity] of wanted) {
-      const p = byId.get(productId);
-
-      // کالایی که مدیر از سایت برداشته یا حذف کرده، انگار هیچ‌وقت نبوده.
-      if (!p) {
-        throw new BadRequestException({
-          error: 'PRODUCT_UNAVAILABLE',
-          message: 'یکی از کالاهای سبد دیگر در فروشگاه موجود نیست',
-        });
-      }
-
-      const raw = p.prices[0]?.salePrice ?? null;
-      if (raw == null || raw <= 0) {
-        throw new BadRequestException({
-          error: 'PRODUCT_UNPRICED',
-          message: `قیمت «${p.name}» مشخص نیست — لطفاً تماس بگیرید`,
-        });
-      }
-
-      const onHand = p.inventories.reduce((s, i) => s + i.quantity, 0);
-      const available = onHand - (reserved.get(productId) ?? 0);
-      if (available < quantity) {
-        throw new BadRequestException({
-          error: 'INSUFFICIENT_STOCK',
-          message: `موجودی «${p.name}» کافی نیست`,
-        });
-      }
-
-      /*
-       * قیمت از دیتابیس می‌آید، نه از کلاینت — و در همان لحظه به واحد سایت
-       * تبدیل می‌شود. تبدیلِ هر ردیف پیش از جمع انجام می‌شود تا ستونِ فاکتور
-       * با عددِ پایینش بخواند (همان قاعده‌ی `convertMoney`).
-       */
-      const unitPrice = convertMoney(raw, shop.storedUnit, shop.unit);
-
-      lines.push({
-        productId,
-        productName: p.name,
-        unit: p.unit,
-        quantity,
-        unitPrice,
-        lineTotal: unitPrice * quantity,
-      });
+    if (result.kind === 'existing') {
+      return this.myOrder(siteCustomerId, result.existingOrderId);
     }
-
-    const subtotal = lines.reduce((s, l) => s + l.lineTotal, 0);
-
-    /*
-     * ارسال رایگان بالای سقف. `freeShipOver === 0` یعنی قاعده خاموش است، نه
-     * «همه‌چیز رایگان» — این تفاوت را اگر جا بیندازیم هر سفارشی رایگان می‌شود.
-     */
-    /*
-     * هزینه‌ی ارسال: اگر مشتری منطقه انتخاب کرده، نرخِ همان منطقه؛ وگرنه نرخِ
-     * ثابتِ فروشگاه (سازگاریِ عقب‌رو). رایگان‌شدن با آستانه‌ی منطقه یا آستانه‌ی
-     * کلیِ فروشگاه — هر کدام زودتر برسد.
-     */
-    let shippingFee: number;
-    let shippingZoneId: string | null = null;
-    const freeByShop = shop.freeShipOver > 0 && subtotal >= shop.freeShipOver;
-    if (dto.shippingZoneId) {
-      const zone = await this.prisma.shippingZone.findFirst({
-        where: { id: dto.shippingZoneId, isActive: true },
-        select: { id: true, fee: true, freeOver: true },
-      });
-      if (!zone) {
-        throw new BadRequestException({
-          error: 'ZONE_INVALID',
-          message: 'منطقه‌ی ارسال نامعتبر است',
-        });
-      }
-      shippingZoneId = zone.id;
-      const zoneFee = convertMoney(zone.fee, shop.storedUnit, shop.unit);
-      const zoneFreeOver =
-        zone.freeOver != null
-          ? convertMoney(zone.freeOver, shop.storedUnit, shop.unit)
-          : null;
-      const freeByZone = zoneFreeOver != null && subtotal >= zoneFreeOver;
-      shippingFee = freeByZone || freeByShop ? 0 : zoneFee;
-    } else {
-      shippingFee = freeByShop ? 0 : shop.shippingFee;
-    }
-
-    /*
-     * کوپن: تخفیف روی جمعِ کالاها (نه ارسال) و سمت سرور دوباره حساب می‌شود —
-     * چیزی که کلاینت در preview دیده فقط نمایشی است. اگر کد نامعتبر باشد ثبت
-     * سفارش می‌شکند تا مشتری با تخفیفِ خیالی جلو نرود.
-     */
-    let discount = 0;
-    let couponId: string | null = null;
-    let couponCode: string | null = null;
-    if (dto.couponCode) {
-      const r = await this.coupons.compute(
-        dto.couponCode,
-        subtotal,
-        siteCustomerId,
-        {
-          storedUnit: shop.storedUnit,
-          unit: shop.unit,
-        },
-      );
-      if (!r.ok) {
-        throw new BadRequestException({
-          error: 'COUPON_INVALID',
-          message: r.message,
-        });
-      }
-      discount = r.discount!;
-      couponId = r.couponId!;
-      couponCode = r.code!;
-    }
-
-    const phone = normalizePhone(dto.receiverPhone);
-    if (!phone) {
-      throw new BadRequestException({
-        error: 'BAD_PHONE',
-        message: 'شماره گیرنده معتبر نیست',
-      });
-    }
-
-    const warehouseId = await this.defaultWarehouseId();
-
-    const order = await this.prisma.onlineOrder.create({
-      data: {
-        idempotencyKey: dto.idempotencyKey ?? null,
-        siteCustomerId,
-        warehouseId,
-        // بدون «منتظر تأیید» — سفارش همان لحظه قطعی است.
-        status: OnlineOrderStatus.PLACED,
-        subtotal,
-        shippingFee,
-        discount,
-        couponId,
-        couponCode,
-        shippingZoneId,
-        total: subtotal + shippingFee - discount,
-        payMethod: dto.payMethod ?? OnlinePayMethod.ON_DELIVERY,
-        receiverName: dto.receiverName.trim(),
-        receiverPhone: phone,
-        address: dto.address.trim(),
-        note: dto.note?.trim() || null,
-        lines: { create: lines },
-      },
-      select: { id: true, number: true },
-    });
-
-    // شمارنده‌ی کوپن پس از قطعی‌شدنِ سفارش بالا می‌رود.
-    if (couponId) await this.coupons.markUsed(couponId);
 
     // پنل باید سفارش تازه را بدون رفرش ببیند؛ خودِ سفارش از REST گرفته می‌شود.
     this.events.broadcast({
       type: 'online-order.created',
-      orderId: order.id,
-      warehouseId,
+      orderId: result.order.id,
+      warehouseId: result.warehouseId,
     });
 
     // اطلاعِ پیامکیِ درجا نه — بگذار این روی پاسخِ سفارش اثر نگذارد.
     void this.notifyOwnerSms(
-      order.number,
-      subtotal + shippingFee - discount,
+      result.order.number,
+      result.total,
       shop.unit,
     ).catch(() => undefined);
 
-    return this.myOrder(siteCustomerId, order.id);
+    return this.myOrder(siteCustomerId, result.order.id);
   }
 
   /**
@@ -415,6 +465,11 @@ export class StorefrontOrderService {
         total: true,
         payMethod: true,
         createdAt: true,
+        payments: {
+          where: { status: 'SUCCEEDED' },
+          take: 1,
+          select: { refId: true },
+        },
         _count: { select: { lines: true } },
       },
     });
@@ -425,6 +480,8 @@ export class StorefrontOrderService {
       status: r.status,
       total: r.total,
       payMethod: r.payMethod,
+      isPaid: (r.payments ?? []).length > 0,
+      paymentRefId: r.payments?.[0]?.refId ?? null,
       createdAt: r.createdAt,
       lineCount: r._count.lines,
     }));
@@ -456,6 +513,28 @@ export class StorefrontOrderService {
         rejectReason: true,
         createdAt: true,
         decidedAt: true,
+        payments: {
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          select: {
+            id: true,
+            provider: true,
+            amount: true,
+            status: true,
+            refId: true,
+            createdAt: true,
+            settledAt: true,
+          },
+        },
+        events: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            status: true,
+            note: true,
+            createdAt: true,
+          },
+        },
         lines: {
           select: {
             productId: true,
@@ -485,20 +564,40 @@ export class StorefrontOrderService {
    * مسیر خودش را دارد و از سایت انجام نمی‌شود.
    */
   async cancel(siteCustomerId: string, id: string) {
-    const done = await this.prisma.onlineOrder.updateMany({
-      where: { id, siteCustomerId, status: OnlineOrderStatus.PLACED },
-      data: {
-        status: OnlineOrderStatus.CANCELLED,
-        decidedAt: new Date(),
-      },
-    });
-
-    if (done.count === 0) {
-      throw new BadRequestException({
-        error: 'NOT_CANCELLABLE',
-        message: 'این سفارش دیگر قابل لغو نیست',
+    await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.onlineOrder.findFirst({
+        where: { id, siteCustomerId, status: OnlineOrderStatus.PLACED },
+        select: { id: true, couponId: true },
       });
-    }
+      if (!existing) {
+        throw new BadRequestException({
+          error: 'NOT_CANCELLABLE',
+          message: 'این سفارش دیگر قابل لغو نیست',
+        });
+      }
+
+      const done = await tx.onlineOrder.updateMany({
+        where: { id, siteCustomerId, status: OnlineOrderStatus.PLACED },
+        data: {
+          status: OnlineOrderStatus.CANCELLED,
+          decidedAt: new Date(),
+        },
+      });
+
+      if (done.count === 0) {
+        throw new BadRequestException({
+          error: 'NOT_CANCELLABLE',
+          message: 'این سفارش دیگر قابل لغو نیست',
+        });
+      }
+
+      if (existing.couponId) {
+        await tx.coupon.updateMany({
+          where: { id: existing.couponId, usedCount: { gt: 0 } },
+          data: { usedCount: { decrement: 1 } },
+        });
+      }
+    });
 
     this.events.broadcast({
       type: 'online-order.decided',

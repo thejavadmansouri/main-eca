@@ -11,7 +11,8 @@ import {
 
 import { InvoiceStoryStrip } from "./_components/invoice-story-strip";
 import { toast } from "sonner";
-import { Search, Undo2 } from "lucide-react";
+import { Search, Undo2, Factory, Target } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { ActiveFilters, ListToolbar } from "@/components/list-toolbar";
@@ -41,7 +42,7 @@ import { getCustomer } from "@/lib/api";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ReturnDialog } from "@/app/admin/pos/_components/return-dialog";
 import { CorrectionDialog } from "@/app/admin/pos/_components/correction-dialog";
-import { getInvoices, cancelInvoice, getInvoiceStory } from "@/lib/api";
+import { getInvoices, cancelInvoice, getInvoiceStory, getCrmLeads, getProductionOrders } from "@/lib/api";
 import {
   faDate,
   faTime,
@@ -163,6 +164,47 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
 
   const rows = list.data?.data ?? [];
   const meta = list.data?.meta;
+
+  const crmLeadsQ = useQuery({
+    queryKey: ["invoices-crm-leads"],
+    queryFn: () => getCrmLeads({ includeArchived: false }),
+    staleTime: 60_000,
+  });
+
+  const ordersQ = useQuery({
+    queryKey: ["invoices-production-orders"],
+    queryFn: () => getProductionOrders(),
+    staleTime: 60_000,
+  });
+
+  const crmByCustomer = React.useMemo(() => {
+    const map = new Map<string, { title: string; stage: string }>();
+    for (const l of crmLeadsQ.data ?? []) {
+      if (l.customerId && l.stage !== "LOST" && !map.has(l.customerId)) {
+        map.set(l.customerId, { title: l.title, stage: l.stage });
+      }
+    }
+    return map;
+  }, [crmLeadsQ.data]);
+
+  const orderByCustomer = React.useMemo(() => {
+    const map = new Map<string, { code: string; status: string; progressPercent?: number }>();
+    for (const o of ordersQ.data ?? []) {
+      if (o.customerId && o.status !== "CANCELLED" && !map.has(o.customerId)) {
+        map.set(o.customerId, { code: o.code, status: o.status, progressPercent: o.progressPercent });
+      }
+    }
+    return map;
+  }, [ordersQ.data]);
+
+  const pendingWorkshopOrders = React.useMemo(
+    () => (ordersQ.data ?? []).filter((o) => o.status === "IN_PROGRESS" || o.status === "PLANNED" || o.status === "QUALITY_CHECK"),
+    [ordersQ.data],
+  );
+  const wonOrNegotiationLeads = React.useMemo(
+    () => (crmLeadsQ.data ?? []).filter((l) => l.stage === "WON" || l.stage === "NEGOTIATION"),
+    [crmLeadsQ.data],
+  );
 
   /* ردیفِ فعال — نوارِ ماندهٔ مشتری زیر جدول از همین ساخته می‌شود. */
   const activeInv = rows[row];
@@ -290,12 +332,12 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
         }
       >
         <div className="relative min-w-56 flex-1 basis-64">
-          <Search className="absolute end-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="نام مشتری، شماره فاکتور یا تلفن…"
-            className="h-8 pe-9 text-sm"
+            className="h-8 ps-9 text-sm"
           />
         </div>
 
@@ -390,6 +432,39 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
           setStatus("");
         }}
       />
+      {(pendingWorkshopOrders.length > 0 || wonOrNegotiationLeads.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-2.5 py-1.5 text-xs">
+          {pendingWorkshopOrders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => router.push("/admin/documents")}
+              className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/15"
+            >
+              <Factory className="size-3.5" />
+              <span>{toFa(pendingWorkshopOrders.length)} سفارش کارگاه در حال ساخت</span>
+            </button>
+          )}
+          {wonOrNegotiationLeads.length > 0 && (
+            <button
+              type="button"
+              onClick={() => router.push("/admin/crm")}
+              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/15"
+            >
+              <Target className="size-3.5" />
+              <span>{toFa(wonOrNegotiationLeads.length)} فرصت CRM آماده تسویه/قرارداد</span>
+            </button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="ms-auto h-6 px-2 text-[11px]"
+            onClick={() => router.push("/admin/pos")}
+          >
+            صدور فاکتور جدید در صندوق
+          </Button>
+        </div>
+      )}
       </div>
 
       {list.isError ? (
@@ -451,7 +526,19 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
                   {faTime(inv.createdAt)}
                 </TableCell>
                 <TableCell className="max-w-0 truncate px-2 py-1.5">
-                  {inv.customer?.fullName ?? "نقدی گذری"}
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span className="truncate">{inv.customer?.fullName ?? "نقدی گذری"}</span>
+                    {inv.customer?.id && crmByCustomer.get(inv.customer.id) && (
+                      <Badge variant="outline" className="shrink-0 border-primary/30 bg-primary/5 text-[10px] text-primary">
+                        CRM
+                      </Badge>
+                    )}
+                    {inv.customer?.id && orderByCustomer.get(inv.customer.id) && (
+                      <Badge variant="outline" className="shrink-0 border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-700">
+                        سفارش {orderByCustomer.get(inv.customer.id)!.code}
+                      </Badge>
+                    )}
+                  </div>
                 </TableCell>
                 <TableCell className="px-2 py-1.5 whitespace-normal">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -608,7 +695,7 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
           if (!v) setReceiving(null);
         }}
       >
-        <DialogContent className="sm:max-w-lg overflow-auto max-h-[90vh]">
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
               {receiving

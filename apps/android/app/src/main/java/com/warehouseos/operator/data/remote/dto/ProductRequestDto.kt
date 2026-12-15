@@ -20,6 +20,7 @@ data class CreateProductRequestBody(
      */
     val productBarcode: String? = null,
     val sessionId: String? = null,
+    val clientRequestId: String? = null,
 )
 
 @Serializable

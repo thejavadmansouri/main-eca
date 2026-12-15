@@ -1,5 +1,6 @@
 package com.warehouseos.operator.data.repository
 
+import com.warehouseos.operator.data.FakeSessionCleanup
 import com.warehouseos.operator.data.FakeSharedPreferences
 import com.warehouseos.operator.data.FakeWorkTaskWatcher
 import com.warehouseos.operator.data.remote.ApiResult
@@ -32,6 +33,7 @@ class AuthRepositoryTest {
     private lateinit var server: MockWebServer
     private lateinit var store: SecureTokenStore
     private lateinit var watcher: FakeWorkTaskWatcher
+    private lateinit var cleanup: FakeSessionCleanup
     private lateinit var repo: AuthRepository
 
     private val json = Json {
@@ -51,7 +53,8 @@ class AuthRepositoryTest {
             .create(ApiService::class.java)
         store = SecureTokenStore(FakeSharedPreferences())
         watcher = FakeWorkTaskWatcher()
-        repo = AuthRepository(api, store, watcher)
+        cleanup = FakeSessionCleanup()
+        repo = AuthRepository(api, store, watcher, cleanup)
     }
 
     @After
@@ -147,6 +150,7 @@ class AuthRepositoryTest {
         assertEquals(StartupDestination.LOGIN, repo.resolveStartDestination())
         assertNull(store.currentToken())
         assertNull(store.cachedUser())
+        assertEquals(listOf("u1"), cleanup.endedUserIds)
     }
 
     @Test
@@ -190,5 +194,6 @@ class AuthRepositoryTest {
 
         assertEquals("/auth/logout", server.takeRequest().path)
         assertNull(store.currentToken())
+        assertEquals(listOf("u1"), cleanup.endedUserIds)
     }
 }

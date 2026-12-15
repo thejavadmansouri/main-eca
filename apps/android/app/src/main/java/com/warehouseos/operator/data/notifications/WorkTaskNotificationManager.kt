@@ -99,6 +99,36 @@ class WorkTaskNotificationManager @Inject constructor(
                 enableVibration(false)
             },
         )
+
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHAT_CHANNEL_ID,
+                "پیام‌رسان کاردو",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "پیام‌های کانال‌ها، گروه‌های پروژه و گفتگوی مستقیم همکاران"
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                    Notification.AUDIO_ATTRIBUTES_DEFAULT,
+                )
+                enableVibration(true)
+            },
+        )
+
+        manager.createNotificationChannel(
+            NotificationChannel(
+                NOTIFICATIONS_CHANNEL_ID,
+                "اعلان‌ها و ابلاغ‌های سازمانی",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "اعلان‌های رسمی و پیام‌های مدیریتی کاردو"
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                    Notification.AUDIO_ATTRIBUTES_DEFAULT,
+                )
+                enableVibration(true)
+            },
+        )
     }
 
     /**
@@ -187,6 +217,75 @@ class WorkTaskNotificationManager @Inject constructor(
             .setContentIntent(openPickTasksIntent())
             .build()
 
+    /** اعلان محلی پیام تازه در پیام‌رسان کاردو با دیپ‌لینک به همان گفتگو. */
+    fun notifyChatMessage(
+        title: String,
+        body: String,
+        channelId: String?,
+        directUserId: String?,
+    ) {
+        if (!alertsEnabled()) return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (!channelId.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_OPEN_CHAT_CHANNEL, channelId)
+            } else if (!directUserId.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_OPEN_CHAT_DIRECT, directUserId)
+            }
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            CHAT_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHAT_CHANNEL_ID)
+            .setSmallIcon(com.warehouseos.operator.R.drawable.ic_stat_pick)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        try {
+            notificationManager.notify(CHAT_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // ignore
+        }
+    }
+
+    /** اعلان محلی برای اعلان‌های سازمانی و ابلاغ‌ها. */
+    fun notifyStaffAnnouncement(title: String, body: String) {
+        if (!alertsEnabled()) return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_OPEN_NOTIFICATIONS, true)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            STAFF_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, NOTIFICATIONS_CHANNEL_ID)
+            .setSmallIcon(com.warehouseos.operator.R.drawable.ic_stat_pick)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        try {
+            notificationManager.notify(STAFF_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // ignore
+        }
+    }
+
     private fun openPickTasksIntent(): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -203,12 +302,17 @@ class WorkTaskNotificationManager @Inject constructor(
     companion object {
         const val PICK_CHANNEL_ID = "pick_tasks"
         const val ONGOING_CHANNEL_ID = "pick_tasks_ongoing"
+        const val CHAT_CHANNEL_ID = "kardo_chat"
+        const val NOTIFICATIONS_CHANNEL_ID = "kardo_notifications"
 
         /** Foreground-service chip. Owned by the OS while the watcher runs. */
         const val ONGOING_NOTIFICATION_ID = 2001
 
         /** New-task alerts. Separate id — see notifyNewTasks. */
         const val ALERT_NOTIFICATION_ID = 2002
+
+        const val CHAT_NOTIFICATION_ID = 2003
+        const val STAFF_NOTIFICATION_ID = 2004
 
         private const val FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
         fun faNum(n: Int): String = faNum2(n.toString())

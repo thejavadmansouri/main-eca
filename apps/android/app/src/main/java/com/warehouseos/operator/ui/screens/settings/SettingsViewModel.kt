@@ -19,6 +19,7 @@ import javax.inject.Inject
 
 data class SettingsUiState(
     val baseUrl: String = "",
+    val baseUrlError: String? = null,
     val isTesting: Boolean = false,
     val testResult: String? = null,
     val testOk: Boolean? = null,
@@ -54,7 +55,15 @@ class SettingsViewModel @Inject constructor(
     val versionName: String get() = BuildConfig.VERSION_NAME
 
     fun onBaseUrlChange(value: String) {
-        _uiState.update { it.copy(baseUrl = value, savedMessage = null, testResult = null, testOk = null) }
+        _uiState.update {
+            it.copy(
+                baseUrl = value,
+                baseUrlError = null,
+                savedMessage = null,
+                testResult = null,
+                testOk = null,
+            )
+        }
     }
 
     fun onPrinterHostPortChange(value: String) {
@@ -85,6 +94,11 @@ class SettingsViewModel @Inject constructor(
 
     fun save() {
         val current = _uiState.value
+        val urlError = SettingsStore.validateBaseUrl(current.baseUrl)
+        if (urlError != null) {
+            _uiState.update { it.copy(baseUrlError = urlError, savedMessage = null) }
+            return
+        }
         settings.setBaseUrl(current.baseUrl)
         settings.setPrinterHostPort(current.printerHostPort)
         settings.setDirectSocketPrint(current.directSocketPrint)
@@ -93,6 +107,7 @@ class SettingsViewModel @Inject constructor(
             it.copy(
                 savedMessage = "تنظیمات سرور و تجهیزات کارگاه ذخیره شد",
                 baseUrl = settings.baseUrl(),
+                baseUrlError = null,
                 printerHostPort = settings.printerHostPort(),
                 directSocketPrint = settings.directSocketPrint(),
                 scaleEndpoint = settings.scaleEndpoint(),
@@ -106,8 +121,24 @@ class SettingsViewModel @Inject constructor(
      * means it isn't. Save first so the test targets the intended URL.
      */
     fun testConnection() {
-        settings.setBaseUrl(_uiState.value.baseUrl)
-        _uiState.update { it.copy(isTesting = true, testResult = null, testOk = null) }
+        val rawUrl = _uiState.value.baseUrl
+        val urlError = SettingsStore.validateBaseUrl(rawUrl)
+        if (urlError != null) {
+            _uiState.update {
+                it.copy(baseUrlError = urlError, isTesting = false, testResult = null, testOk = null)
+            }
+            return
+        }
+        settings.setBaseUrl(rawUrl)
+        _uiState.update {
+            it.copy(
+                baseUrl = settings.baseUrl(),
+                baseUrlError = null,
+                isTesting = true,
+                testResult = null,
+                testOk = null,
+            )
+        }
         viewModelScope.launch {
             val (ok, message) = when (safeApiCall { api.me() }) {
                 is ApiResult.Success -> true to "اتصال برقرار است"

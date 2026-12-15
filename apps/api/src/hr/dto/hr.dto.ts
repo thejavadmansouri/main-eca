@@ -74,6 +74,11 @@ export class CreateDepartmentDto {
   @IsString()
   @MaxLength(120)
   managerName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  managerUserId?: string | null;
 }
 
 export class UpdateDepartmentDto {
@@ -98,6 +103,11 @@ export class UpdateDepartmentDto {
   @IsString()
   @MaxLength(120)
   managerName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  managerUserId?: string | null;
 }
 
 export class CreateEmployeeDto {
@@ -205,6 +215,11 @@ export class CreateEmployeeDto {
   @IsString()
   @MaxLength(40)
   userId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  supervisorUserId?: string | null;
 
   /** تاریخ استخدام؛ ISO یا متن تاریخ. */
   @IsOptional()
@@ -325,6 +340,11 @@ export class UpdateEmployeeDto {
   userId?: string | null;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  supervisorUserId?: string | null;
+
+  @IsOptional()
   @IsBoolean()
   isActive?: boolean;
 
@@ -356,17 +376,31 @@ export class CreateContractDto {
   employeeId: string;
 
   @IsOptional()
-  @IsIn(CONTRACT_TYPES)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
   contractType?: string;
 
   @IsOptional()
-  @IsIn(DECREE_TYPES)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
   decreeType?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(200)
   decreeTitle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  customDecreeLabel?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  customContractLabel?: string;
 
   @IsString()
   @MinLength(1)
@@ -441,17 +475,37 @@ export class CreateContractDto {
 
 export class UpdateContractDto {
   @IsOptional()
-  @IsIn(CONTRACT_TYPES)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
+  contractNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
   contractType?: string;
 
   @IsOptional()
-  @IsIn(DECREE_TYPES)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
   decreeType?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(200)
   decreeTitle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  customDecreeLabel?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  customContractLabel?: string;
 
   @IsOptional()
   @IsString()
@@ -539,92 +593,136 @@ export class CalculateSlipDto {
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(31)
   workingDays?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(500)
   overtimeHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(500)
   holidayHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(500)
   nightShiftHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   bonusAndPerks?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   missionAllowance?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(744)
   delayHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(31)
   leaveDays?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(31)
   absenceDays?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   loanDeductions?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   otherDeductions?: number;
 }
 
 export class UpdatePayrollSlipDto {
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(31)
   workingDays?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(500)
   overtimeHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(500)
   holidayHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(500)
   nightShiftHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   bonusAndPerks?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   missionAllowance?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(744)
   delayHours?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(31)
   leaveDays?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(31)
   absenceDays?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   loanDeductions?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
   otherDeductions?: number;
 
   @IsOptional()
@@ -643,14 +741,20 @@ export class BatchCalculateSlipsDto {
 
   @IsOptional()
   @IsNumber()
+  @Min(1)
+  @Max(31)
   defaultWorkingDays?: number;
 }
 
 export class CreatePayrollPeriodDto {
   @IsNumber()
+  @Min(1300)
+  @Max(1500)
   year: number;
 
   @IsNumber()
+  @Min(1)
+  @Max(12)
   month: number;
 
   @IsOptional()
@@ -771,11 +875,117 @@ export class PayrollTaxBracketDto {
   rate: number;
 }
 
-/** نرخ‌های قانونی یک سال شمسی — فقط ADMIN/کارشناس با hr:manage. */
+/** نرخ‌ها، ضرایب و قوانین حقوق و دستمزد یک سال شمسی — قابل ویرایش توسط مدیر کل / ادمین. */
 export class UpdatePayrollSettingDto {
   @IsNumber()
   @Min(1)
   minimumDailyWage: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
+  housingAllowanceDefault?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
+  groceryAllowanceDefault?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
+  childAllowancePerChildDefault?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
+  maritalAllowanceDefault?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000_000_000)
+  seniorityAllowanceDefault?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  workerInsuranceRate?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  employerInsuranceRate?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  insuranceCeilingMultiplier?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  childAllowanceExemptFromInsurance?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(31)
+  standardWorkingDaysPerMonth?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(744)
+  monthlyWorkHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(24)
+  dailyWorkHours?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(10)
+  overtimeMultiplier?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(10)
+  holidayMultiplier?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(10)
+  nightShiftMultiplier?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(366)
+  annualLeaveEntitlementDays?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(90)
+  longTermLeaveThresholdDays?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(12)
+  maxHourlyLeaveHoursPerDay?: number;
 
   @IsNumber()
   @Min(0)
@@ -786,4 +996,67 @@ export class UpdatePayrollSettingDto {
   @ValidateNested({ each: true })
   @Type(() => PayrollTaxBracketDto)
   taxBrackets: PayrollTaxBracketDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  taminWorkshopCode?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  taminWorkshopName?: string;
+}
+
+export class CreateHrRulingTypeDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
+  code: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  label: string;
+
+  @IsIn(['DECREE', 'CONTRACT'])
+  category: 'DECREE' | 'CONTRACT';
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(9999)
+  sortOrder?: number;
+}
+
+export class UpdateHrRulingTypeDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
+  code?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  label?: string;
+
+  @IsOptional()
+  @IsIn(['DECREE', 'CONTRACT'])
+  category?: 'DECREE' | 'CONTRACT';
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(9999)
+  sortOrder?: number;
 }

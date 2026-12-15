@@ -1,9 +1,9 @@
 "use client";
 
-// دسترسی انبارها — انباردارِ چندانباره
-// هر کاربر به یک یا چند انبار وصل می‌شود؛ بدون تخصیص = دست به همه (سازگاری)
+// دسترسی انبارها — مدیریت یکپارچه دسترسی کاربران به انبارهای تعریف‌شده
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -12,13 +12,18 @@ import {
   Check,
   Loader2,
   ShieldCheck,
+  Layers,
+  Boxes,
+  PackagePlus,
 } from "lucide-react";
 
 import { getWarehouseAccess, setWarehouseAccess, getWarehouses } from "@/lib/api";
+import { toFa } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/page-header";
 import { useToast } from "@/hooks/use-toast";
 import type { WarehouseAccessRow } from "@/lib/types";
 
@@ -29,12 +34,13 @@ const ROLE_LABELS: Record<string, string> = {
   SALES: "فروشنده",
 };
 
-export default function WarehouseAccessPage() {
+function WarehouseAccessContent() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [search, setSearch] = React.useState("");
+  const params = useSearchParams();
+  const focusedWarehouseId = params?.get("warehouseId") ?? "";
 
-  // ویرایش درجریان هر کاربر — تغییرات محلی تا ذخیره
+  const [search, setSearch] = React.useState("");
   const [edits, setEdits] = React.useState<Record<string, string[]>>({});
 
   const { data: accessRows = [], isLoading } = useQuery({
@@ -55,12 +61,14 @@ export default function WarehouseAccessPage() {
       toast({ title: "ذخیره شد", description: "دسترسی انبار کاربر به‌روزرسانی شد." });
     },
     onError: (err: any) => {
-      toast({ title: "خطا", description: err?.message ?? "ذخیره نشد", variant: "destructive" });
+      toast({ title: "خطا", description: err?.message ?? "ذخیره نشد.", variant: "destructive" });
     },
   });
 
   const idsFor = (row: WarehouseAccessRow) =>
     edits[row.id] ?? row.warehouseIds;
+
+  const focusedWarehouse = warehouses.find((w) => w.id === focusedWarehouseId);
 
   const filtered = accessRows.filter((row) => {
     if (!search.trim()) return true;
@@ -72,33 +80,73 @@ export default function WarehouseAccessPage() {
   });
 
   return (
-    <div className="space-y-4 max-w-4xl">
-      <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
-        <div className="flex items-center gap-3">
-          <Link href="/admin/inventory">
-            <Button variant="outline" size="sm" className="gap-1.5 text-xs">
-              <ArrowRight className="size-4" /> بازگشت
-            </Button>
-          </Link>
-          <div>
-            <h1 className="text-sm font-black">دسترسی انبارها</h1>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              هر کاربر فقط در انبارهایی که وصل می‌شود کار می‌کند. ADMIN همیشه همه را می‌بیند.
-            </p>
-          </div>
-        </div>
-        <Badge variant="outline" className="text-[10px] gap-1">
-          <ShieldCheck className="size-3" />
-          {toFaFa(warehouses.length)} انبار
-        </Badge>
+    <div className="space-y-4">
+      <PageHeader
+        title="دسترسی انبارها و کاربران"
+        description="تعیین دسترسی عملیاتی هر کاربر به انبارهای تعریف‌شده سازمان"
+        icon={ShieldCheck}
+        backHref="/admin/inventory"
+        backLabel="بازگشت به موجودی انبار"
+        badge={
+          <Badge variant="outline" className="gap-1 text-[10.5px]">
+            <ShieldCheck className="size-3" />
+            {toFa(warehouses.length)} انبار فعال
+          </Badge>
+        }
+      />
+
+      {/* نوار ناوبری یکپارچه بین قفسه‌بندی، دسترسی انبارها و ثبت موجودی */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/40 p-1.5">
+        <Link
+          href="/admin/warehouses/builder"
+          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground transition-colors"
+        >
+          <Layers className="size-3.5" />
+          قفسه‌بندی و جانمایی انبار
+        </Link>
+        <Link
+          href="/admin/warehouses/access"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-background px-3 py-1.5 text-xs font-bold text-foreground shadow-xs"
+        >
+          <ShieldCheck className="size-3.5 text-primary" />
+          دسترسی انبارها و کاربران
+        </Link>
+        <Link
+          href="/admin/inventory?tab=operations"
+          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground transition-colors"
+        >
+          <PackagePlus className="size-3.5" />
+          ورودی انبار / ثبت موجودی انبار
+        </Link>
+        <Link
+          href="/admin/inventory"
+          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-background/60 hover:text-foreground transition-colors"
+        >
+          <Boxes className="size-3.5" />
+          موجودی و کاردکس
+        </Link>
       </div>
 
-      <Input
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        className="h-9 text-xs"
-        placeholder="جستجوی کاربر (نام یا نام کاربری)…"
-      />
+      {focusedWarehouse ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+          <span>
+            انبار انتخاب‌شده: <strong>{focusedWarehouse.name}</strong> ({focusedWarehouse.code})
+          </span>
+          <Link href="/admin/warehouses/access" className="text-primary underline-offset-4 hover:underline">
+            نمایش همه انبارها
+          </Link>
+        </div>
+      ) : null}
+
+      <div className="relative">
+        <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="h-9 ps-9 text-xs"
+          placeholder="جستجوی کاربر (نام یا نام کاربری)…"
+        />
+      </div>
 
       {isLoading ? (
         <div className="py-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
@@ -108,20 +156,22 @@ export default function WarehouseAccessPage() {
         <div className="space-y-3">
           {filtered.map((row) => {
             const selected = idsFor(row);
-            const dirty = JSON.stringify(selected.sort()) !== JSON.stringify([...row.warehouseIds].sort());
+            const dirty =
+              JSON.stringify([...selected].sort()) !==
+              JSON.stringify([...row.warehouseIds].sort());
             const isRestrictable = row.role !== "ADMIN";
             return (
               <Card key={row.id} className="p-3.5 border-border">
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold">{row.fullName || row.username}</span>
-                    <span className="font-mono text-[10px] text-muted-foreground">@{row.username}</span>
+                    <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">@{row.username}</span>
                     <Badge variant="outline" className="text-[9px]">
                       {ROLE_LABELS[row.role] ?? row.role}
                     </Badge>
                     {row.role === "ADMIN" ? (
                       <Badge variant="outline" className="text-[9px] text-emerald-700 bg-emerald-500/10 border-emerald-500/30">
-                        دسته به همه
+                        دسترسی به همه
                       </Badge>
                     ) : row.warehouseIds.length === 0 ? (
                       <Badge variant="outline" className="text-[9px] text-blue-700 bg-blue-500/10 border-blue-500/30">
@@ -129,7 +179,7 @@ export default function WarehouseAccessPage() {
                       </Badge>
                     ) : (
                       <Badge variant="outline" className="text-[9px] text-amber-700 bg-amber-500/10 border-amber-500/30">
-                        محدود به {toFaFa(row.warehouseIds.length)} انبار
+                        محدود به {toFa(row.warehouseIds.length)} انبار
                       </Badge>
                     )}
                   </div>
@@ -152,6 +202,7 @@ export default function WarehouseAccessPage() {
                   <div className="flex flex-wrap gap-1.5">
                     {warehouses.map((wh) => {
                       const active = selected.includes(wh.id);
+                      const isFocused = focusedWarehouseId === wh.id;
                       return (
                         <button
                           key={wh.id}
@@ -164,10 +215,12 @@ export default function WarehouseAccessPage() {
                                 : [...selected, wh.id],
                             }))
                           }
-                          className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition-colors ${
+                          className={`rounded-lg border px-2.5 py-1 text-[10px] font-bold transition-colors ${
                             active
                               ? "border-primary bg-primary/10 text-primary"
-                              : "border-border bg-card text-muted-foreground hover:border-primary/40"
+                              : isFocused
+                                ? "border-amber-500/60 bg-amber-500/5 text-foreground"
+                                : "border-border bg-card text-muted-foreground hover:border-primary/40"
                           }`}
                         >
                           <Warehouse className="inline size-3 ml-1" />
@@ -176,7 +229,12 @@ export default function WarehouseAccessPage() {
                       );
                     })}
                     {warehouses.length === 0 ? (
-                      <p className="text-[10px] text-muted-foreground">هنوز انباری تعریف نشده است.</p>
+                      <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                        <span>هنوز انباری تعریف نشده است.</span>
+                        <Link href="/admin/warehouses/builder" className="text-primary underline">
+                          تعریف انبار و قفسه‌بندی
+                        </Link>
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
@@ -189,6 +247,10 @@ export default function WarehouseAccessPage() {
   );
 }
 
-function toFaFa(n: number): string {
-  return n.toLocaleString("fa-IR");
+export default function WarehouseAccessPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <WarehouseAccessContent />
+    </React.Suspense>
+  );
 }

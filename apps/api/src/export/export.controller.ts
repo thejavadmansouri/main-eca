@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  ParseUUIDPipe,
   Query,
   Res,
   StreamableFile,
@@ -44,10 +45,19 @@ export class ExportController {
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get('kardex.xlsx')
   async kardex(
-    @Query('productId') productId: string,
+    @Query('productId', new ParseUUIDPipe()) productId: string,
     @Res({ passthrough: true }) res?: Response,
   ): Promise<StreamableFile> {
-    const buffer = await this.service.kardexXlsx(productId);
+    const { buffer, truncated, limit } =
+      await this.service.kardexXlsxWithMeta(productId);
+    if (truncated && res) {
+      res.setHeader('X-Export-Truncated', 'true');
+      res.setHeader('X-Export-Limit', String(limit));
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'X-Export-Truncated, X-Export-Limit',
+      );
+    }
     return this.send(res!, buffer, 'کاردکس.xlsx');
   }
 }

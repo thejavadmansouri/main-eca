@@ -52,8 +52,9 @@ export class UpdateOperationProgressDto {
 }
 
 export class RecordQualityCheckDto {
+  @IsOptional()
   @IsString()
-  inspectorName!: string;
+  inspectorName?: string;
 
   @IsBoolean()
   passed!: boolean;
@@ -69,10 +70,12 @@ export class RecordQualityCheckDto {
 
 export class CompleteOrderDto {
   @IsNumber()
+  @Min(0)
   completedQuantity!: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
   scrapQuantity?: number;
 
   @IsOptional()
@@ -81,9 +84,11 @@ export class CompleteOrderDto {
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
   laborCost?: number;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
   overheadCost?: number;
 }

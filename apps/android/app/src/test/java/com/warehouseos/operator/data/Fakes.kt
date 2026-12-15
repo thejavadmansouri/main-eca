@@ -1,31 +1,69 @@
 package com.warehouseos.operator.data
 
+import com.warehouseos.operator.data.chat.ChatAttachmentFileAccess
 import com.warehouseos.operator.data.local.CatalogDao
 import com.warehouseos.operator.data.local.CatalogProductEntity
+import com.warehouseos.operator.data.local.ChatDao
+import com.warehouseos.operator.data.local.ChatDraftEntity
+import com.warehouseos.operator.data.local.ChatOutboxEntity
+import com.warehouseos.operator.data.local.ChatOutboxStatus
 import com.warehouseos.operator.data.local.OutboxDao
 import com.warehouseos.operator.data.local.OutboxEntity
 import com.warehouseos.operator.data.local.OutboxStatus
+import com.warehouseos.operator.data.session.SessionCleanup
+import com.warehouseos.operator.data.session.TokenProvider
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 
 /**
- * In-memory [OutboxDao] for repository tests — same semantics as the Room DAO
- * (FIFO drain, status updates, flows), no Android required.
+ * In-memory [TokenProvider] for multi-user / shared-tablet repository tests.
+ */
+class FakeTokenProvider(
+    initialUserId: String? = "u1",
+    initialToken: String? = "tok-u1",
+) : TokenProvider {
+    private var token: String? = initialToken
+    private val _userId = MutableStateFlow(initialUserId)
+    override val activeUserIdFlow: StateFlow<String?> = _userId.asStateFlow()
+
+    override fun currentToken(): String? = token
+    override fun currentUserId(): String? = _userId.value
+
+    fun switchUser(userId: String?, token: String? = userId?.let { "tok-$it" }) {
+        this.token = token
+        _userId.value = userId
+    }
+}
+
+class FakeSessionCleanup : SessionCleanup {
+    val endedUserIds = mutableListOf<String?>()
+    override suspend fun onSessionEnded(previousUserId: String?) {
+        endedUserIds += previousUserId
+    }
+}
+
+/**
+ * In-memory [OutboxDao] for repository tests — mirrors user-scoped Room DAO
+ * semantics (FIFO drain, status updates, reactive flows per userId).
  */
 class FakeOutboxDao : OutboxDao {
 
     private val rows = LinkedHashMap<String, OutboxEntity>()
-    private val _unsynced = MutableStateFlow(0)
-    private val _failed = MutableStateFlow<List<OutboxEntity>>(emptyList())
+    private val revision = MutableStateFlow(0)
 
     override suspend fun insert(op: OutboxEntity) {
         rows.putIfAbsent(op.clientRequestId, op)
         recompute()
     }
 
-    override suspend fun getSyncable(): List<OutboxEntity> =
-        rows.values.filter { it.status == OutboxStatus.PENDING }.sortedBy { it.createdAt }
+    override suspend fun getSyncable(userId: String): List<OutboxEntity> =
+        rows.values
+            .filter { it.status == OutboxStatus.PENDING && it.userId == userId }
+            .sortedBy { it.createdAt }
 
     override suspend fun updateStatus(id: String, status: String, attempts: Int, error: String?) {
         val cur = rows[id] ?: return
@@ -39,23 +77,31 @@ class FakeOutboxDao : OutboxDao {
         recompute()
     }
 
-    override fun unsyncedCount(): Flow<Int> = _unsynced
+    override fun unsyncedCount(userId: String): Flow<Int> =
+        revision.map {
+            rows.values.count {
+                it.userId == userId && (it.status == OutboxStatus.PENDING || it.status == OutboxStatus.FAILED)
+            }
+        }
 
-    override fun failed(): Flow<List<OutboxEntity>> = _failed
-
-    /**
-     * ردیف‌های یک نوع، زنده — صفحه‌ی برگه‌ی سفید با این می‌بیند چه چیزی هنوز
-     * نرفته. با `revision` واقعاً به تغییرات واکنش می‌دهد (نسخه‌ی اول این بدل
-     * فقط لحظه‌ی صدا زدن را می‌دید و بعد از حذف/سینک کهنه می‌ماند).
-     */
-    override fun unsyncedOfType(type: String): Flow<List<OutboxEntity>> =
+    override fun failed(userId: String): Flow<List<OutboxEntity>> =
         revision.map {
             rows.values
-                .filter { it.type == type && it.status != OutboxStatus.SYNCED }
+                .filter { it.userId == userId && it.status == OutboxStatus.FAILED }
+                .sortedByDescending { it.createdAt }
+        }
+
+    override fun unsyncedOfType(type: String, userId: String): Flow<List<OutboxEntity>> =
+        revision.map {
+            rows.values
+                .filter { it.userId == userId && it.type == type && it.status != OutboxStatus.SYNCED }
                 .sortedBy { it.createdAt }
         }
 
-    private val revision = MutableStateFlow(0)
+    override suspend fun pendingOfType(type: String, userId: String): List<OutboxEntity> =
+        rows.values
+            .filter { it.userId == userId && it.type == type && it.status == OutboxStatus.PENDING }
+            .sortedBy { it.createdAt }
 
     override suspend fun delete(id: String): Int {
         val removed = rows.remove(id) != null
@@ -63,9 +109,8 @@ class FakeOutboxDao : OutboxDao {
         return if (removed) 1 else 0
     }
 
-
-    override suspend fun clearSynced() {
-        rows.entries.removeIf { it.value.status == OutboxStatus.SYNCED }
+    override suspend fun clearSynced(userId: String) {
+        rows.entries.removeIf { it.value.status == OutboxStatus.SYNCED && it.value.userId == userId }
         recompute()
     }
 
@@ -73,12 +118,6 @@ class FakeOutboxDao : OutboxDao {
 
     private fun recompute() {
         revision.value++
-        _unsynced.value = rows.values.count {
-            it.status == OutboxStatus.PENDING || it.status == OutboxStatus.FAILED
-        }
-        _failed.value = rows.values
-            .filter { it.status == OutboxStatus.FAILED }
-            .sortedByDescending { it.createdAt }
     }
 }
 
@@ -283,6 +322,115 @@ class FakeAppSettings(
     override fun baseUrl(): String = url
 
     override fun setBaseUrl(url: String) {
-        this.url = url.trim()
+        this.url = com.warehouseos.operator.data.settings.SettingsStore.normalizeBaseUrl(url)
+    }
+}
+
+/**
+ * In-memory [ChatDao] mirroring Room user-scoped outbox + draft semantics for JVM tests.
+ */
+class FakeChatDao : ChatDao {
+
+    private val outbox = LinkedHashMap<String, ChatOutboxEntity>()
+    private val drafts = LinkedHashMap<Pair<String, String>, String>()
+    private val rev = MutableStateFlow(0)
+
+    override suspend fun upsertOutbox(item: ChatOutboxEntity) {
+        outbox[item.clientMessageId] = item
+        rev.value++
+    }
+
+    override fun observeOutboxForConversation(
+        userId: String,
+        conversationKey: String,
+    ): Flow<List<ChatOutboxEntity>> = rev.map {
+        outbox.values
+            .filter { it.userId == userId && it.conversationKey == conversationKey }
+            .sortedBy { it.createdAt }
+    }
+
+    override fun observePendingCount(userId: String): Flow<Int> = rev.map {
+        outbox.values.count {
+            it.userId == userId && (it.status == ChatOutboxStatus.PENDING || it.status == ChatOutboxStatus.FAILED)
+        }
+    }
+
+    override suspend fun getPendingOutbox(userId: String): List<ChatOutboxEntity> =
+        outbox.values
+            .filter { it.userId == userId && it.status == ChatOutboxStatus.PENDING }
+            .sortedBy { it.createdAt }
+
+    override suspend fun getOutboxItem(clientMessageId: String, userId: String): ChatOutboxEntity? =
+        outbox[clientMessageId]?.takeIf { it.userId == userId }
+
+    override suspend fun updateOutboxAttachments(
+        clientMessageId: String,
+        userId: String,
+        attachmentsJson: String,
+    ) {
+        val cur = outbox[clientMessageId] ?: return
+        if (cur.userId != userId) return
+        outbox[clientMessageId] = cur.copy(localAttachmentsJson = attachmentsJson)
+        rev.value++
+    }
+
+    override suspend fun updateOutboxStatus(
+        clientMessageId: String,
+        userId: String,
+        status: String,
+        attempts: Int,
+        error: String?,
+    ) {
+        val cur = outbox[clientMessageId] ?: return
+        if (cur.userId != userId) return
+        outbox[clientMessageId] = cur.copy(status = status, attemptCount = attempts, lastError = error)
+        rev.value++
+    }
+
+    override suspend fun retryOutboxItem(clientMessageId: String, userId: String) {
+        val cur = outbox[clientMessageId] ?: return
+        if (cur.userId != userId) return
+        outbox[clientMessageId] = cur.copy(status = ChatOutboxStatus.PENDING, attemptCount = 0, lastError = null)
+        rev.value++
+    }
+
+    override suspend fun deleteOutboxItem(clientMessageId: String, userId: String): Int {
+        val cur = outbox[clientMessageId] ?: return 0
+        if (cur.userId != userId) return 0
+        outbox.remove(clientMessageId)
+        rev.value++
+        return 1
+    }
+
+    override suspend fun getDraft(userId: String, conversationKey: String): String? =
+        drafts[userId to conversationKey]
+
+    override suspend fun saveDraft(draft: ChatDraftEntity) {
+        drafts[draft.userId to draft.conversationKey] = draft.text
+    }
+
+    override suspend fun deleteDraft(userId: String, conversationKey: String) {
+        drafts.remove(userId to conversationKey)
+    }
+
+    fun allOutbox(): List<ChatOutboxEntity> = outbox.values.toList()
+}
+
+class FakeChatAttachmentFileAccess(
+    private val cacheRoot: File,
+) : ChatAttachmentFileAccess {
+    val deletedPaths = mutableListOf<String>()
+
+    override fun fileAt(path: String): File = File(path)
+
+    override fun deleteLocalFile(path: String) {
+        deletedPaths += path
+        runCatching { File(path).delete() }
+    }
+
+    override fun downloadedFileFor(userId: String, attachmentId: String, extHint: String): File {
+        val dir = File(cacheRoot, userId).apply { mkdirs() }
+        val name = if (extHint.isNotBlank()) "$attachmentId.$extHint" else attachmentId
+        return File(dir, name)
     }
 }

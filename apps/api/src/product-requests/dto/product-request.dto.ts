@@ -63,6 +63,12 @@ export class CreateProductRequestDto {
   @IsOptional()
   @IsString()
   sessionId?: string;
+
+  /** کلید یکتای آفلاین کلاینت برای جلوگیری از ثبت تکراری روی قطع‌ووصل شبکه. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  clientRequestId?: string;
 }
 
 /** Manager edits applied at approval time (all optional — corrects the request). */

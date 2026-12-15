@@ -2,10 +2,13 @@
 
 import { use, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getBlankQuotation } from "@/lib/api";
+import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
+import { faDate } from "@/lib/format";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { PaperSize } from "../../_components/print-styles";
 import { BlankQuotationSheet } from "../../_components/blank-quotation-sheet";
 
@@ -69,21 +72,69 @@ export default function BlankQuotationPrintPage({
           </button>
         ))}
         <label className="ms-2 inline-flex cursor-pointer items-center gap-2 text-slate-700">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={showLinkedName}
-            onChange={(e) => setShowLinkedName(e.target.checked)}
-            className="size-4 accent-blue-600"
+            onCheckedChange={(checked) => setShowLinkedName(Boolean(checked))}
           />
-          نمایش نام کالای وصل‌شده
+          <span>نمایش نام کالای وصل‌شده</span>
         </label>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="ms-auto rounded-md bg-blue-600 px-4 py-1.5 text-white"
-        >
-          چاپ
-        </button>
+        <div className="ms-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const q = blank.data;
+              void exportStructuredExcel({
+                filename: `پیش-فاکتور-سفید-${q.number}`,
+                sheetName: "برگه سفید",
+                title: `پیش‌فاکتور سفید شماره ${q.number}`,
+                meta: [
+                  ["مشتری", q.customerName ?? "—"],
+                  ["تاریخ صدور", faDate(q.createdAt)],
+                ],
+                columns: [
+                  { header: "ردیف", key: "idx", width: 8 },
+                  { header: "شرح", key: "text", width: 34 },
+                  { header: "کالای متصل", key: "product", width: 24 },
+                  { header: "تعداد", key: "qty", width: 12 },
+                  { header: "واحد", key: "unit", width: 10 },
+                  { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
+                  { header: "مبلغ (تومان)", key: "total", width: 20 },
+                ],
+                rows: (q.lines ?? []).map((l, i) => ({
+                  idx: i + 1,
+                  text: l.text,
+                  product: l.product?.name ?? "—",
+                  qty: l.quantity,
+                  unit: l.product?.unit ?? "",
+                  unitPrice: l.finalPrice ?? "",
+                  total: l.finalPrice === null ? "" : l.finalPrice * l.quantity,
+                })),
+              });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100 transition-colors"
+          >
+            <FileSpreadsheet className="size-4" />
+            <span>خروجی اکسل</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const prev = document.title;
+              document.title = sanitizeExportFilename(`پیش-فاکتور-سفید-${blank.data.number}`);
+              try {
+                window.print();
+              } finally {
+                window.setTimeout(() => {
+                  document.title = prev;
+                }, 300);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-700 transition-colors"
+          >
+            <Printer className="size-4" />
+            <span>چاپ / ذخیره PDF</span>
+          </button>
+        </div>
       </div>
 
       <BlankQuotationSheet

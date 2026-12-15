@@ -211,6 +211,25 @@ class LoginViewModelTest {
         assertFalse(vm.state.value.loggedIn)
     }
 
+    @Test
+    fun `server address without scheme or with Persian digits normalizes with http prefix`() {
+        vm.onServerUrlChange("۱۹۲.۱۶۸.۱.۵۰:۳۰۰۰")
+
+        assertEquals("http://192.168.1.50:3000", settings.baseUrl())
+        assertNull(vm.state.value.serverUrlError)
+    }
+
+    @Test
+    fun `invalid server address surfaces validation error and blocks login`() {
+        fill()
+        vm.onServerUrlChange("http://")
+
+        assertEquals("آدرس سرور نامعتبر است (مثلاً 192.168.1.50:3000)", vm.state.value.serverUrlError)
+        vm.login()
+        assertEquals(0, server.requestCount)
+        assertEquals("آدرس سرور نامعتبر است (مثلاً 192.168.1.50:3000)", vm.state.value.error)
+    }
+
     private fun apiFor(): ApiService =
         Retrofit.Builder()
             .baseUrl(server.url("/"))

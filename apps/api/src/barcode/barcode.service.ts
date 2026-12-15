@@ -2,15 +2,21 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 
 @Injectable()
 export class BarcodeService {
   constructor(
     private prisma: PrismaService,
     private inventoryOperation: InventoryOperationService,
+    @Optional() private warehouseAccess?: WarehouseAccessService,
   ) {}
 
   /**
@@ -117,18 +123,31 @@ export class BarcodeService {
     return { success: true };
   }
 
-  async scan(dto: any, userId?: string) {
-    // بارکد (چه INTERNAL چه FACTORY) خودش توی ProductBarcode یکتاست،
-    // پس کافیه دنبال یک رکورد با همین مقدار بگردیم.
-    const product = await this.prisma.product.findFirst({
-      where: {
-        barcodes: {
-          some: {
-            barcode: dto.barcode,
+  async scan(dto: any, userId?: string, user?: WarehouseAccessActor) {
+    await this.warehouseAccess?.assertLocationBarcodeAccess(
+      user,
+      dto.locationBarcode,
+    );
+    if (dto.action === 'TRANSFER' && dto.toLocationBarcode) {
+      await this.warehouseAccess?.assertLocationBarcodeAccess(
+        user,
+        dto.toLocationBarcode,
+      );
+    }
+
+    const code = (dto.barcode || '').trim();
+    const product = code
+      ? await this.prisma.product.findFirst({
+          where: {
+            deletedAt: null,
+            OR: [
+              { barcodes: { some: { barcode: code } } },
+              { internalBarcode: code },
+              { sku: code },
+            ],
           },
-        },
-      },
-    });
+        })
+      : null;
 
     if (!product) {
       throw new NotFoundException({
@@ -195,44 +214,53 @@ export class BarcodeService {
     });
   }
 
-  async operation(dto: any, userId?: string) {
-    return this.scan(dto, userId);
+  async operation(dto: any, userId?: string, user?: WarehouseAccessActor) {
+    return this.scan(dto, userId, user);
   }
 
-  async lookup(barcode: string) {
-    const product = await this.prisma.product.findFirst({
-      where: {
-        barcodes: {
-          some: {
-            barcode,
-          },
-        },
-      },
+  async lookup(barcode: string, user?: WarehouseAccessActor) {
+    const code = (barcode || '').trim();
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
 
-      include: {
-        brand: true,
-
-        vehicleModel: true,
-
-        category: true,
-
-        barcodes: true,
-
-        assets: true,
-
-        inventories: {
+    const product = code
+      ? await this.prisma.product.findFirst({
           where: {
-            quantity: {
-              gt: 0,
-            },
+            deletedAt: null,
+            OR: [
+              { barcodes: { some: { barcode: code } } },
+              { internalBarcode: code },
+              { sku: code },
+            ],
           },
 
           include: {
-            location: true,
+            brand: true,
+
+            vehicleModel: true,
+
+            category: true,
+
+            barcodes: true,
+
+            assets: true,
+
+            inventories: {
+              where: {
+                quantity: {
+                  gt: 0,
+                },
+                ...(allowed != null
+                  ? { location: { warehouseId: { in: allowed } } }
+                  : {}),
+              },
+
+              include: {
+                location: true,
+              },
+            },
           },
-        },
-      },
-    });
+        })
+      : null;
 
     if (!product) {
       throw new NotFoundException({
@@ -255,7 +283,9 @@ export class BarcodeService {
         sku: product.sku,
 
         internalBarcode:
-          product.barcodes.find((b) => b.type === 'INTERNAL')?.barcode ?? null,
+          product.internalBarcode ??
+          product.barcodes.find((b) => b.type === 'INTERNAL')?.barcode ??
+          null,
 
         factoryBarcode:
           product.barcodes.find((b) => b.type === 'FACTORY')?.barcode ?? null,

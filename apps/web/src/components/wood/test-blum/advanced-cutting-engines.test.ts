@@ -93,7 +93,7 @@ describe("1. Multi-Strategy 2D Guillotine, Saw Controls & Sheet Comparison", () 
 
   it("compares standard sheet sizes (Which sheet?) and recommends the best fit", () => {
     const largeDoors = [
-      { id: "d1", name: "درب کمد قدی", width: 2600, height: 600, count: 4, materialId: "white_16", thickness: 16, allowRotation: false },
+      { id: "d1", name: "درب کمد قدی", width: 600, height: 2600, count: 4, materialId: "white_16", thickness: 16, allowRotation: false },
     ];
     const comparison = compareSheetSizes(largeDoors, [
       { id: "small", name: "۲۴۴×۱۲۲", width: 2440, height: 1220 },

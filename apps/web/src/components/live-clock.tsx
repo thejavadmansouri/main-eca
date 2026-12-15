@@ -3,26 +3,24 @@
 import { useEffect, useState } from "react";
 import { Clock } from "lucide-react";
 
+import { cn } from "@/lib/utils";
+
 /**
  * ساعت و تاریخ شمسیِ زنده.
  *
- * روی هر فاکتور و رسیدی که ثبت می‌شود تاریخ می‌خورد؛ فروشنده باید بدون
- * برگشتن به ویندوز بداند الان چه تاریخی است.
- *
- * تا قبل از mount هیچ زمانی رندر نمی‌شود. سرور و مرورگر هیچ‌وقت روی یک ثانیه
- * نیستند، و رندرِ زمان در HTML سرور یعنی خطای hydration در هر بار بارگذاری.
- * جای خالی هم‌عرض نگه داشته می‌شود تا با آمدن ساعت، چیدمان نپرد.
+ * تا قبل از mount هیچ زمانی رندر نمی‌شود تا خطای hydration رخ ندهد و
+ * جای خالی هم‌عرض برای جلوگیری از پرش چیدمان حفظ می‌شود.
  */
 export function LiveClock({
   variant = "full",
+  className,
 }: {
   variant?: "full" | "compact";
+  className?: string;
 }) {
   const [now, setNow] = useState<Date | null>(null);
 
   useEffect(() => {
-    // اولین زمان با تأخیر صفر — setStateِ همزمان در بدنه‌ی effect ممنوع است
-    // (react-hooks/set-state-in-effect)؛ عملاً همان فریم اول است.
     const first = setTimeout(() => setNow(new Date()), 0);
     const tick = setInterval(() => setNow(new Date()), 1000);
     return () => {
@@ -34,33 +32,46 @@ export function LiveClock({
   if (!now) {
     return (
       <div
-        className={`h-10 ${variant === "full" ? "w-44" : "w-32"}`}
+        className={cn(
+          "h-8 shrink-0 rounded-full",
+          variant === "full" ? "w-44" : "w-24",
+          className,
+        )}
         aria-hidden
       />
     );
   }
 
-  const time = new Intl.DateTimeFormat("fa-IR-u-nu-arabext", {
+  const time = new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-arabext", {
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit",
+    second: variant === "full" ? "2-digit" : undefined,
+    hour12: false,
   }).format(now);
 
   const date = new Intl.DateTimeFormat(
-    "fa-IR-u-nu-arabext",
+    "fa-IR-u-ca-persian-nu-arabext",
     variant === "full"
-      ? { weekday: "long", day: "numeric", month: "long", year: "numeric" }
-      : { year: "2-digit", month: "2-digit", day: "2-digit" }
+      ? { weekday: "short", day: "numeric", month: "long", year: "numeric" }
+      : { month: "2-digit", day: "2-digit" },
   ).format(now);
 
   return (
-    <div className="flex h-10 items-center gap-2 rounded-full bg-muted/60 px-3 leading-none">
-      <Clock className="size-4 shrink-0 text-primary" />
-      <div className="flex flex-col items-start gap-0.5 leading-none">
-        {/* tabular-nums لازم است، وگرنه با هر تیکِ ثانیه عرضِ ساعت می‌لرزد. */}
-        <span className="text-base font-bold tabular-nums">{time}</span>
-        <span className="text-[11px] text-muted-foreground">{date}</span>
-      </div>
+    <div
+      dir="rtl"
+      className={cn(
+        "flex h-8 shrink-0 items-center gap-2 rounded-full border border-[var(--separator)]/60 bg-[rgba(118,118,128,0.08)] px-2.5 leading-none select-none dark:bg-[rgba(118,118,128,0.16)]",
+        className,
+      )}
+    >
+      <Clock className="size-3.5 shrink-0 text-primary" />
+      <span className="text-[12.5px] font-semibold tabular-nums text-foreground">
+        {time}
+      </span>
+      <span className="hidden h-3 w-px bg-[var(--separator)] sm:inline-block" aria-hidden />
+      <span className="hidden text-[11px] font-medium tabular-nums text-muted-foreground sm:inline-block">
+        {date}
+      </span>
     </div>
   );
 }

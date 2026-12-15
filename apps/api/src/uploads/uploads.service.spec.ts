@@ -1,6 +1,12 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { Express } from 'express';
+import * as fs from 'fs';
+import * as path from 'path';
 import sharp from 'sharp';
 import { PrismaService } from '../prisma/prisma.service';
 import { ImagePipeline } from '../common/image-pipeline';
@@ -26,9 +32,21 @@ function makeFile(
 
 describe('UploadsService', () => {
   let service: UploadsService;
-  const prisma = {
+  const createdPaths: string[] = [];
+  const prisma: any = {
     pendingOperation: { findUnique: jest.fn() },
-    asset: { findFirst: jest.fn(), create: jest.fn() },
+    product: { findUnique: jest.fn() },
+    inventoryLog: { findUnique: jest.fn() },
+    user: { findUnique: jest.fn(), update: jest.fn(), count: jest.fn() },
+    employee: { findUnique: jest.fn(), update: jest.fn(), count: jest.fn() },
+    employeeLeave: { findFirst: jest.fn() },
+    asset: {
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      create: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    $transaction: jest.fn(async (fn: (tx: any) => Promise<any>) => fn(prisma)),
   };
 
   beforeEach(async () => {
@@ -111,6 +129,312 @@ describe('UploadsService', () => {
         service.uploadPendingOperationPhoto(id, makeFile()),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(prisma.asset.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('DB existence check & path traversal protection (#80)', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('uploadProductImage پیش از پردازش تصویر و نوشتن روی دیسک، وجود کالا در DB را بررسی می‌کند (#80)', async () => {
+      const processSpy = jest.spyOn(ImagePipeline.prototype, 'process');
+      prisma.product.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.uploadProductImage('11111111-1111-4111-8111-111111111111', makeFile()),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(processSpy).not.toHaveBeenCalled();
+      expect(prisma.asset.create).not.toHaveBeenCalled();
+    });
+
+    it('uploadInventoryLogImage پیش از پردازش تصویر و نوشتن روی دیسک، وجود رکورد کاردکس را بررسی می‌کند (#80)', async () => {
+      const processSpy = jest.spyOn(ImagePipeline.prototype, 'process');
+      prisma.inventoryLog.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.uploadInventoryLogImage('11111111-1111-4111-8111-111111111111', makeFile()),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(processSpy).not.toHaveBeenCalled();
+      expect(prisma.asset.create).not.toHaveBeenCalled();
+    });
+
+    it('getAssetFile مسیرهای خروج از پوشه storage (path traversal) را با BadRequestException رد می‌کند (#80)', async () => {
+      prisma.asset.findUnique.mockResolvedValue({
+        path: '/storage/../../etc/passwd',
+        thumbnailPath: null,
+        mimeType: 'image/jpeg',
+      });
+
+      await expect(
+        service.getAssetFile('11111111-1111-4111-8111-111111111111', 'full'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('Profile avatar upload & delete', () => {
+    let realPng: Buffer;
+
+    beforeAll(async () => {
+      realPng = await sharp({
+        create: {
+          width: 16,
+          height: 16,
+          channels: 4,
+          background: { r: 10, g: 120, b: 220, alpha: 0.5 },
+        },
+      })
+        .png()
+        .toBuffer();
+    });
+
+    afterEach(() => {
+      for (const p of createdPaths.splice(0)) {
+        try {
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {}
+      }
+    });
+
+    it('uploadUserAvatar تصویر PNG را پردازش کرده و هر دو رکورد User و Employee را همگام می‌کند', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u-1',
+        avatarAssetId: null,
+        employee: { id: 'e-1', avatarAssetId: null },
+      });
+      prisma.asset.create.mockImplementation(async ({ data }: any) => {
+        createdPaths.push(
+          path.join(process.cwd(), data.path.replace(/^\//, '')),
+          path.join(process.cwd(), data.thumbnailPath.replace(/^\//, '')),
+        );
+        return { id: 'asset-avatar-1', ...data };
+      });
+
+      const res = await service.uploadUserAvatar(
+        'u-1',
+        makeFile({ buffer: realPng, size: realPng.length, mimetype: 'image/png' }),
+      );
+
+      expect(res).toEqual({ avatarAssetId: 'asset-avatar-1' });
+      expect(prisma.asset.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            mimeType: 'image/jpeg',
+            path: expect.stringMatching(/^\/storage\/avatars\/user-u-1-/),
+          }),
+        }),
+      );
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'u-1' },
+        data: { avatarAssetId: 'asset-avatar-1' },
+      });
+      expect(prisma.employee.update).toHaveBeenCalledWith({
+        where: { id: 'e-1' },
+        data: { avatarAssetId: 'asset-avatar-1' },
+      });
+    });
+
+    it('uploadUserAvatar فایل نامعتبر (SVG/متن) و فایل حجیم را رد می‌کند', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u-1',
+        avatarAssetId: null,
+        employee: null,
+      });
+
+      const svgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+      await expect(
+        service.uploadUserAvatar(
+          'u-1',
+          makeFile({ buffer: svgBuf, size: svgBuf.length, mimetype: 'image/svg+xml' }),
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      await expect(
+        service.uploadUserAvatar(
+          'u-1',
+          makeFile({ buffer: realPng, size: 6 * 1024 * 1024, mimetype: 'image/png' }),
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('uploadEmployeeAvatar و deleteEmployeeAvatar هر دو رکورد Employee و User را به‌روز کرده و Asset قدیمی بی‌استفاده را پاک می‌کنند', async () => {
+      prisma.employee.findUnique
+        .mockResolvedValueOnce({
+          id: 'e-1',
+          userId: 'u-1',
+          avatarAssetId: 'old-asset',
+          user: { avatarAssetId: 'old-asset' },
+        })
+        .mockResolvedValueOnce({
+          id: 'e-1',
+          userId: 'u-1',
+          avatarAssetId: 'new-asset',
+          user: { avatarAssetId: 'new-asset' },
+        });
+      prisma.asset.create.mockImplementation(async ({ data }: any) => {
+        createdPaths.push(
+          path.join(process.cwd(), data.path.replace(/^\//, '')),
+          path.join(process.cwd(), data.thumbnailPath.replace(/^\//, '')),
+        );
+        return { id: 'new-asset', ...data };
+      });
+      prisma.user.count.mockResolvedValue(0);
+      prisma.employee.count.mockResolvedValue(0);
+      prisma.asset.findUnique.mockResolvedValue({
+        id: 'old-asset',
+        path: '/storage/avatars/nonexistent-old.jpg',
+        thumbnailPath: '/storage/avatars/nonexistent-old.thumb.jpg',
+      });
+
+      const uploaded = await service.uploadEmployeeAvatar('e-1', makeFile());
+      expect(uploaded).toEqual({ id: 'e-1', avatarAssetId: 'new-asset' });
+      expect(prisma.asset.deleteMany).toHaveBeenCalledWith({ where: { id: 'old-asset' } });
+
+      const deleted = await service.deleteEmployeeAvatar('e-1');
+      expect(deleted).toEqual({ id: 'e-1', avatarAssetId: null });
+      expect(prisma.employee.update).toHaveBeenCalledWith({
+        where: { id: 'e-1' },
+        data: { avatarAssetId: null },
+      });
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'u-1' },
+        data: { avatarAssetId: null },
+      });
+      expect(prisma.asset.deleteMany).toHaveBeenCalledWith({ where: { id: 'new-asset' } });
+    });
+  });
+
+  describe('Phase 1 Horizontal ACL on getAssetFile (medical certs & workshop QC)', () => {
+    const assetId = '22222222-2222-4222-8222-222222222222';
+    const leaveCertFile = path.join(
+      process.cwd(),
+      'storage',
+      'hr-leave-certs',
+      'test-acl-leave.jpg',
+    );
+    const qcFile = path.join(
+      process.cwd(),
+      'storage',
+      'workshop-qc',
+      'test-acl-qc.jpg',
+    );
+
+    beforeEach(() => {
+      fs.writeFileSync(leaveCertFile, Buffer.from('jpeg-stub'));
+      fs.writeFileSync(qcFile, Buffer.from('jpeg-stub'));
+    });
+
+    afterEach(() => {
+      for (const f of [leaveCertFile, qcFile]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {}
+      }
+    });
+
+    it('blocks unrelated STAFF and SALES from reading another employee leave medical cert (403)', async () => {
+      prisma.asset.findUnique.mockResolvedValue({
+        id: assetId,
+        path: '/storage/hr-leave-certs/test-acl-leave.jpg',
+        thumbnailPath: null,
+        mimeType: 'image/jpeg',
+        type: 'OTHER',
+        uploadedByUserId: 'u-owner',
+      });
+      prisma.employeeLeave.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.getAssetFile(assetId, 'full', {
+          userId: 'u-other-staff',
+          role: 'STAFF',
+          permissions: [],
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      await expect(
+        service.getAssetFile(assetId, 'full', {
+          userId: 'u-sales',
+          role: 'SALES',
+          permissions: [],
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('allows uploader, leave owner, hr:view, and ADMIN to read leave medical cert with isSensitive=true', async () => {
+      prisma.asset.findUnique.mockResolvedValue({
+        id: assetId,
+        path: '/storage/hr-leave-certs/test-acl-leave.jpg',
+        thumbnailPath: null,
+        mimeType: 'image/jpeg',
+        type: 'OTHER',
+        uploadedByUserId: 'u-owner',
+      });
+
+      const byOwner = await service.getAssetFile(assetId, 'full', {
+        userId: 'u-owner',
+        role: 'STAFF',
+        permissions: [],
+      });
+      expect(byOwner.isSensitive).toBe(true);
+
+      const byHr = await service.getAssetFile(assetId, 'full', {
+        userId: 'u-hr',
+        role: 'STAFF',
+        permissions: ['hr:view'],
+      });
+      expect(byHr.isSensitive).toBe(true);
+
+      const byAdmin = await service.getAssetFile(assetId, 'full', {
+        userId: 'u-admin',
+        role: 'ADMIN',
+        permissions: [],
+      });
+      expect(byAdmin.isSensitive).toBe(true);
+
+      // مالک قدیمی بدون uploadedByUserId از طریق EmployeeLeave مجاز است
+      prisma.asset.findUnique.mockResolvedValueOnce({
+        id: assetId,
+        path: '/storage/hr-leave-certs/test-acl-leave.jpg',
+        thumbnailPath: null,
+        mimeType: 'image/jpeg',
+        type: 'OTHER',
+        uploadedByUserId: null,
+      });
+      prisma.employeeLeave.findFirst.mockResolvedValueOnce({ id: 'leave-1' });
+      const byLegacyOwner = await service.getAssetFile(assetId, 'full', {
+        userId: 'u-legacy',
+        role: 'STAFF',
+        permissions: [],
+      });
+      expect(byLegacyOwner.isSensitive).toBe(true);
+    });
+
+    it('blocks SALES without workshop permission from workshop QC images, but allows STAFF/MANAGER', async () => {
+      prisma.asset.findUnique.mockResolvedValue({
+        id: assetId,
+        path: '/storage/workshop-qc/test-acl-qc.jpg',
+        thumbnailPath: null,
+        mimeType: 'image/jpeg',
+        type: 'DAMAGE_IMAGE',
+        uploadedByUserId: 'u-worker',
+      });
+
+      await expect(
+        service.getAssetFile(assetId, 'full', {
+          userId: 'u-sales',
+          role: 'SALES',
+          permissions: [],
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      const byStaff = await service.getAssetFile(assetId, 'full', {
+        userId: 'u-worker-2',
+        role: 'STAFF',
+        permissions: [],
+      });
+      expect(byStaff.isSensitive).toBe(false);
     });
   });
 });

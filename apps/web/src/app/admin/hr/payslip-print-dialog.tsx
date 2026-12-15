@@ -1,7 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { Printer, Receipt, Building2, CheckCircle2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Printer, Receipt, FileSpreadsheet, FileText } from "lucide-react";
+import { toast } from "sonner";
+import { getPayrollSetting, getShopSettings } from "@/lib/api";
+import { FALLBACK_PAYROLL_RATES } from "@/lib/payroll";
+import { exportStructuredExcel, printElementAsPdf } from "@/lib/document-export";
 import type { PayrollSlipRow } from "@/lib/types";
 import { money, toFa, faDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -19,34 +24,138 @@ interface PayslipPrintDialogProps {
 }
 
 export function PayslipPrintDialog({ slip, open, onOpenChange }: PayslipPrintDialogProps) {
+  const printRef = React.useRef<HTMLDivElement>(null);
+  const { data: shopSettings } = useQuery({
+    queryKey: ["shop-settings"],
+    queryFn: getShopSettings,
+    enabled: open,
+  });
+  const slipYear = slip?.period?.year ?? 1405;
+  const { data: payrollRates } = useQuery({
+    queryKey: ["payroll-setting", slipYear],
+    queryFn: () => getPayrollSetting(slipYear),
+    enabled: open,
+  });
+  const rates = payrollRates ?? FALLBACK_PAYROLL_RATES;
+  const workerInsPct = Math.round((rates.workerInsuranceRate ?? 0.07) * 1000) / 10;
+  const employerInsPct =
+    Math.round((rates.employerInsuranceRate ?? 0.23) * 1000) / 10;
+
   if (!slip) return null;
 
   const emp = slip.employee;
+  const shopName = shopSettings?.name?.trim() || "کاردو سیستم (Warehouse OS)";
+
+  const handlePrintPdf = async () => {
+    await printElementAsPdf(printRef.current, {
+      title: `فیش-حقوقی-${emp.personnelCode}-${emp.lastName}`,
+      pageSize: "A4",
+      orientation: "portrait",
+      marginMm: 10,
+    });
+  };
+
+  const handleExportExcel = async () => {
+    try {
+      await exportStructuredExcel({
+        filename: `فیش-حقوقی-${emp.personnelCode}-${emp.lastName}`,
+        sheetName: "فیش حقوقی",
+        title: `فیش حقوق و دستمزد — ${shopName}`,
+        subtitle: `نام کارمند: ${emp.firstName} ${emp.lastName} | کد پرسنلی: ${emp.personnelCode}`,
+        meta: [
+          ["تاریخ صدور", faDate(slip.createdAt)],
+          ["کد ملی", emp.nationalId],
+          ["واحد سازمانی", emp.department?.name || "عمومی"],
+          ["سمت شغلی", emp.jobTitle],
+          ["روزهای کارکرد", slip.workingDays],
+          ["ساعات اضافه‌کار", slip.overtimeHours],
+          ["شماره بیمه", emp.insuranceNumber || "—"],
+          ["شماره شبا", emp.iban || "—"],
+        ],
+        columns: [
+          { header: "گروه", key: "group", width: 16 },
+          { header: "عنوان قلم", key: "title", width: 34 },
+          { header: "مبلغ (ریال)", key: "amount", width: 20 },
+        ],
+        rows: [
+          { group: "پرداخت‌ها", title: "دستمزد پایه کارکرد", amount: slip.baseSalaryEarned },
+          { group: "پرداخت‌ها", title: "کمک‌هزینه مسکن", amount: slip.housingAllowance },
+          { group: "پرداخت‌ها", title: "بن خواربار و اقلام مصرفی", amount: slip.groceryAllowance },
+          { group: "پرداخت‌ها", title: "حق اولاد و عائله‌مندی", amount: slip.childAllowance + slip.maritalAllowance },
+          { group: "پرداخت‌ها", title: "اضافه‌کاری", amount: slip.overtimePay },
+          ...(slip.holidayPay && slip.holidayPay > 0
+            ? [{ group: "پرداخت‌ها", title: "تعطیل‌کاری و جمعه‌کاری", amount: slip.holidayPay }]
+            : []),
+          ...(slip.nightShiftPay && slip.nightShiftPay > 0
+            ? [{ group: "پرداخت‌ها", title: "شب‌کاری و نوبت‌کاری", amount: slip.nightShiftPay }]
+            : []),
+          ...(slip.missionAllowance && slip.missionAllowance > 0
+            ? [{ group: "پرداخت‌ها", title: "حق مأموریت و ایاب‌وذهاب", amount: slip.missionAllowance }]
+            : []),
+          { group: "پرداخت‌ها", title: "پاداش، سنوات و مزایای ویژه", amount: slip.bonusAndPerks },
+          { group: "کسورات", title: `بیمه تأمین اجتماعی سهم کارمند (${workerInsPct}٪)`, amount: slip.workerInsurance },
+          { group: "کسورات", title: "مالیات بر درآمد حقوق", amount: slip.incomeTax },
+          { group: "کسورات", title: "کسر وام و مساعده", amount: slip.loanDeductions },
+          ...(slip.delayDeduction && slip.delayDeduction > 0
+            ? [{ group: "کسورات", title: "کسر کار و جریمه تأخیر", amount: slip.delayDeduction }]
+            : []),
+          { group: "کسورات", title: "سایر کسورات", amount: slip.otherDeductions },
+        ],
+        summaryRows: [
+          ["جمع کل ناخالص (ریال)", slip.totalGrossSalary],
+          ["جمع کل کسورات (ریال)", slip.totalDeductions],
+          ["خالص قابل پرداخت (ریال)", slip.netPayable],
+          [`حق بیمه سهم کارفرما ${employerInsPct}٪ (ریال)`, slip.employerInsurance],
+        ],
+      });
+      toast.success("فایل اکسل فیش حقوقی دانلود شد");
+    } catch {
+      toast.error("خطا در ساخت فایل اکسل فیش حقوقی");
+    }
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto p-6 font-sans">
-        <DialogHeader className="flex flex-row items-center justify-between border-b pb-3 no-print">
+      <DialogContent className="w-[96vw] max-w-3xl max-h-[92dvh] flex flex-col p-0 overflow-hidden font-sans">
+        <DialogHeader className="shrink-0 flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-card px-6 py-4 pe-12 no-print">
           <DialogTitle className="flex items-center gap-2 text-base">
             <Receipt className="size-5 text-primary" />
             فیش حقوق و دستمزد رسمی پرسنل
           </DialogTitle>
-          <Button
-            size="sm"
-            onClick={() => window.print()}
-            className="gap-1.5 bg-primary text-primary-foreground h-8 text-xs font-bold"
-          >
-            <Printer className="size-3.5" />
-            چاپ فیش حقوقی
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void handleExportExcel()}
+              className="gap-1.5 h-8 text-xs font-bold border-emerald-600/30 text-emerald-700 hover:bg-emerald-500/10"
+            >
+              <FileSpreadsheet className="size-3.5" />
+              خروجی اکسل (.xlsx)
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void handlePrintPdf()}
+              className="gap-1.5 bg-primary text-primary-foreground h-8 text-xs font-bold"
+            >
+              <FileText className="size-3.5" />
+              <Printer className="size-3.5" />
+              چاپ / ذخیره PDF (A4)
+            </Button>
+          </div>
         </DialogHeader>
 
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 bg-muted/20">
         {/* برگه فیش حقوقی رسمی */}
-        <div className="border border-border rounded-xl p-6 bg-card text-foreground flex flex-col gap-4 text-xs print:border-black print:p-0 print:m-0">
+        <div
+          ref={printRef}
+          className="printable-doc border border-border rounded-xl p-6 bg-card text-foreground flex flex-col gap-4 text-xs print:border-black print:p-0 print:m-0"
+        >
           {/* هدر فیش */}
           <div className="flex items-center justify-between border-b-2 border-border pb-3">
             <div>
-              <div className="text-lg font-black text-primary">شرکت کاردو سیستم (Warehouse OS)</div>
+              <div className="text-lg font-black text-primary">{shopName}</div>
               <div className="text-[11px] text-muted-foreground font-semibold mt-0.5">فیش حقوق و دستمزد ماهانه کارگاهی و اداری</div>
             </div>
             <div className="text-left font-mono">
@@ -119,6 +228,24 @@ export function PayslipPrintDialog({ slip, open, onOpenChange }: PayslipPrintDia
                   <span className="font-sans">اضافه‌کاری:</span>
                   <span>{money(slip.overtimePay)}</span>
                 </div>
+                {slip.holidayPay != null && slip.holidayPay > 0 && (
+                  <div className="flex justify-between py-1.5 px-2">
+                    <span className="font-sans">تعطیل‌کاری ({toFa(slip.holidayHours ?? 0)} ساعت):</span>
+                    <span>{money(slip.holidayPay)}</span>
+                  </div>
+                )}
+                {slip.nightShiftPay != null && slip.nightShiftPay > 0 && (
+                  <div className="flex justify-between py-1.5 px-2">
+                    <span className="font-sans">شب‌کاری ({toFa(slip.nightShiftHours ?? 0)} ساعت):</span>
+                    <span>{money(slip.nightShiftPay)}</span>
+                  </div>
+                )}
+                {slip.missionAllowance != null && slip.missionAllowance > 0 && (
+                  <div className="flex justify-between py-1.5 px-2">
+                    <span className="font-sans">حق مأموریت و ایاب‌وذهاب:</span>
+                    <span>{money(slip.missionAllowance)}</span>
+                  </div>
+                )}
                 {slip.bonusAndPerks > 0 && (
                   <div className="flex justify-between py-1.5 px-2">
                     <span className="font-sans">پاداش، سنوات و مزایای ویژه:</span>
@@ -139,7 +266,7 @@ export function PayslipPrintDialog({ slip, open, onOpenChange }: PayslipPrintDia
               </div>
               <div className="divide-y divide-border/60 text-xs p-1 font-mono">
                 <div className="flex justify-between py-1.5 px-2">
-                  <span className="font-sans">بیمه تأمین اجتماعی سهم کارمند (۷٪):</span>
+                  <span className="font-sans">بیمه تأمین اجتماعی سهم کارمند ({toFa(workerInsPct)}٪):</span>
                   <span className="text-rose-600 font-bold">{money(slip.workerInsurance)}</span>
                 </div>
                 <div className="flex justify-between py-1.5 px-2">
@@ -152,9 +279,15 @@ export function PayslipPrintDialog({ slip, open, onOpenChange }: PayslipPrintDia
                     <span>{money(slip.loanDeductions)}</span>
                   </div>
                 )}
+                {slip.delayDeduction != null && slip.delayDeduction > 0 && (
+                  <div className="flex justify-between py-1.5 px-2">
+                    <span className="font-sans">کسر کار و تأخیر ({toFa(slip.delayHours ?? 0)} ساعت):</span>
+                    <span>{money(slip.delayDeduction)}</span>
+                  </div>
+                )}
                 {slip.otherDeductions > 0 && (
                   <div className="flex justify-between py-1.5 px-2">
-                    <span className="font-sans">سایر کسورات و جریمه تأخیر:</span>
+                    <span className="font-sans">سایر کسورات:</span>
                     <span>{money(slip.otherDeductions)}</span>
                   </div>
                 )}
@@ -180,7 +313,7 @@ export function PayslipPrintDialog({ slip, open, onOpenChange }: PayslipPrintDia
           {/* هزینه کارفرما */}
           <div className="p-2.5 rounded-lg bg-blue-500/5 border border-blue-500/20 text-xs flex items-center justify-between font-mono">
             <span className="font-sans text-muted-foreground text-[11px]">
-              حق بیمه سهم کارفرما (۲۳٪ معادل ۲۰٪ عادی + ۳٪ بیمه بیکاری):
+              حق بیمه سهم کارفرما ({toFa(employerInsPct)}٪):
             </span>
             <strong className="text-blue-700 dark:text-blue-300">{money(slip.employerInsurance)} ریال</strong>
           </div>
@@ -196,6 +329,7 @@ export function PayslipPrintDialog({ slip, open, onOpenChange }: PayslipPrintDia
               <div className="text-[10px] text-muted-foreground">رویت و تایید شد</div>
             </div>
           </div>
+        </div>
         </div>
       </DialogContent>
     </Dialog>

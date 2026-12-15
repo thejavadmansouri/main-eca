@@ -1,8 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ParsingEngineService } from '../engine/parsing-engine.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { ProductMatcherService } from './product-matcher.service';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 
 @Injectable()
 export class VoiceInventoryService {
@@ -11,6 +15,7 @@ export class VoiceInventoryService {
     private inventoryOperation: InventoryOperationService,
     private parsingEngine: ParsingEngineService,
     private productMatcher: ProductMatcherService,
+    @Optional() private warehouseAccess?: WarehouseAccessService,
   ) {}
 
   async process(
@@ -18,7 +23,12 @@ export class VoiceInventoryService {
     text: string,
     sessionId: string,
     userId?: string,
+    user?: WarehouseAccessActor,
   ) {
+    await this.warehouseAccess?.assertLocationBarcodeAccess(
+      user,
+      locationBarcode,
+    );
     const location = await this.prisma.location.findUnique({
       where: { barcode: locationBarcode },
     });
@@ -123,7 +133,16 @@ export class VoiceInventoryService {
   // پیش‌نمایش صوتی: همان parse + match، اما بدون ثبت موجودی.
   // طبق قانون «voice هرگز auto-commit نمی‌کند» — روی match مطمئن به‌جای commit،
   // proposal برمی‌گرداند تا کارگر در اپ تأیید کند، سپس از طریق confirm ثبت شود.
-  async preview(locationBarcode: string, text: string, sessionId: string) {
+  async preview(
+    locationBarcode: string,
+    text: string,
+    sessionId: string,
+    user?: WarehouseAccessActor,
+  ) {
+    await this.warehouseAccess?.assertLocationBarcodeAccess(
+      user,
+      locationBarcode,
+    );
     const location = await this.prisma.location.findUnique({
       where: { barcode: locationBarcode },
     });
@@ -212,9 +231,14 @@ export class VoiceInventoryService {
   }
 
   // تایید دستی زمانی که کاربر از بین پیشنهادها انتخاب می‌کند
-  async confirm(dto: any) {
+  async confirm(dto: any, user?: WarehouseAccessActor) {
     const { productId, locationBarcode, quantity, sessionId, note, userId } =
       dto;
+
+    await this.warehouseAccess?.assertLocationBarcodeAccess(
+      user,
+      locationBarcode,
+    );
 
     const location = await this.prisma.location.findUnique({
       where: {

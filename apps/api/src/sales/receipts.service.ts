@@ -18,6 +18,7 @@ import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
 import {
   ledgerAccountForTreasuryType,
   recordTreasuryInflow,
+  recordTreasuryOutflow,
   resolveTreasuryAccount,
 } from '../treasury/treasury-payments.util';
 import { LedgerService } from './ledger.service';
@@ -53,11 +54,42 @@ export class ReceiptsService {
    * موجودی و لجر انبار اصلاً درگیر نمی‌شوند؛ این یک حرکت مالی است نه انبار.
    */
   async create(input: CreateReceiptInput, userId?: string) {
-    /*
-     * سطرهای پرداخت — تسویه‌ی ترکیبی (نقد + کارت + چک) در یک رسید.
-     * شکلِ قدیمی (amount/method/cheque) همچنان پذیرفته می‌شود و به یک سطر
-     * تبدیل می‌گردد تا کلاینت‌های قدیمی نشکنند.
-     */
+    const receiptKind = input.receiptKind ?? 'CUSTOMER';
+    const direction = input.direction ?? 'IN';
+
+    if (receiptKind === 'CUSTOMER') {
+      if (!input.customerId?.trim()) {
+        throw new BadRequestException({
+          error: 'CUSTOMER_REQUIRED',
+          message: 'انتخاب مشتری الزامی است',
+        });
+      }
+      if (direction !== 'IN') {
+        throw new BadRequestException({
+          error: 'INVALID_DIRECTION',
+          message: 'برای پرداخت به مشتری از مسیر تسویه بستانکاری (Payout) استفاده کنید',
+        });
+      }
+    } else if (receiptKind === 'EMPLOYEE') {
+      if (!input.employeeId?.trim()) {
+        throw new BadRequestException({
+          error: 'EMPLOYEE_REQUIRED',
+          message: 'انتخاب پرسنل الزامی است',
+        });
+      }
+      if (direction === 'OUT' && !input.reason?.trim()) {
+        throw new BadRequestException({
+          error: 'REASON_REQUIRED',
+          message: 'برای پرداخت وجه به پرسنل، علت پرداخت الزامی است',
+        });
+      }
+    } else {
+      throw new BadRequestException({
+        error: 'INVALID_RECEIPT_KIND',
+        message: 'نوع رسید نامعتبر است',
+      });
+    }
+
     const rows =
       input.payments && input.payments.length > 0
         ? input.payments
@@ -89,6 +121,14 @@ export class ReceiptsService {
         });
       }
 
+      if (receiptKind === 'EMPLOYEE' && direction === 'OUT' && p.method === PaymentMethod.CHEQUE) {
+        throw new BadRequestException({
+          error: 'INVALID_METHOD',
+          paymentIndex: i,
+          message: 'پرداخت چکی به پرسنل از این فرم پشتیبانی نمی‌شود؛ از نقد یا کارت استفاده کنید',
+        });
+      }
+
       if (!p.amount || p.amount <= 0) {
         throw new BadRequestException({
           error: 'INVALID_AMOUNT',
@@ -113,25 +153,38 @@ export class ReceiptsService {
       if (existing) return this.findOne(existing.id);
     }
 
-    const customer = await this.prisma.customer.findUnique({
-      where: { id: input.customerId },
-    });
-
-    if (!customer) {
-      throw new NotFoundException({
-        error: 'CUSTOMER_NOT_FOUND',
-        message: 'مشتری پیدا نشد',
+    if (receiptKind === 'CUSTOMER') {
+      const customer = await this.prisma.customer.findUnique({
+        where: { id: input.customerId! },
       });
+
+      if (!customer) {
+        throw new NotFoundException({
+          error: 'CUSTOMER_NOT_FOUND',
+          message: 'مشتری پیدا نشد',
+        });
+      }
+    } else {
+      const employee = await this.prisma.employee.findUnique({
+        where: { id: input.employeeId! },
+      });
+
+      if (!employee) {
+        throw new NotFoundException({
+          error: 'EMPLOYEE_NOT_FOUND',
+          message: 'پرسنل پیدا نشد',
+        });
+      }
     }
 
     const { receiptId } = await this.prisma.$transaction(async (tx) =>
       this.createReceiptInTx(tx, input, userId),
     );
 
-    // رسید ثبت شد → مانده‌ی حساب مشتری عوض شد؛ همان لحظه اعلان کن.
+    // رسید ثبت شد → مانده/تراکنش جدید؛ همان لحظه اعلان کن.
     this.realtime.broadcast({
       type: 'receipt.created',
-      customerId: input.customerId,
+      ...(input.customerId ? { customerId: input.customerId } : {}),
     });
 
     return this.findOne(receiptId);
@@ -151,6 +204,21 @@ export class ReceiptsService {
     input: CreateReceiptInput,
     userId?: string,
   ): Promise<{ receiptId: string; amount: number; number: number }> {
+    const receiptKind = input.receiptKind ?? 'CUSTOMER';
+    const direction = input.direction ?? 'IN';
+
+    if (receiptKind === 'EMPLOYEE') {
+      return this.createEmployeeReceiptInTx(tx, input, direction, userId);
+    }
+
+    const customerId = input.customerId;
+    if (!customerId?.trim()) {
+      throw new BadRequestException({
+        error: 'CUSTOMER_REQUIRED',
+        message: 'انتخاب مشتری الزامی است',
+      });
+    }
+
     /*
      * سطرهای پرداخت — همان الگوی `create`: شکلِ قدیمی (amount/method/cheque)
      * به یک سطر تبدیل می‌شود تا کلاینت‌های قدیمی نشکنند.
@@ -236,7 +304,7 @@ export class ReceiptsService {
     // قدیمی‌ترین اول — همان چیزی که در مغازه اتفاق می‌افتد.
     const debts = await tx.saleInvoice.findMany({
       where: {
-        customerId: input.customerId,
+        customerId,
         ...(input.targetInvoiceId && { id: input.targetInvoiceId }),
         /*
          * فاکتورِ جاریِ حساب باز هم باید پول بگیرد. وگرنه مشتری‌ای که فقط تب
@@ -250,28 +318,9 @@ export class ReceiptsService {
       select: { id: true, dueAmount: true, paidAmount: true },
     });
 
-    /*
-     * بدهیِ واقعی از **دفتر** می‌آید، نه از جمعِ فاکتورهای باز.
-     *
-     * قبلاً اینجا `dueAmount` فاکتورها جمع می‌شد. یعنی مشتری‌ای که بدهی‌اش
-     * مانده‌ی اول دوره بود و هیچ فاکتور بازی نداشت، اصلاً نمی‌توانست پول
-     * بدهد — «این مشتری بدهی ثبت‌شده‌ای ندارد» می‌گرفت، در حالی که صفحه‌ی
-     * خودش بالای همان فرم می‌نوشت چند میلیون بدهکار است.
-     *
-     * تخصیص به فاکتورها سرِ جایش می‌ماند (تا بدانیم پول بابت کدام فاکتور
-     * بوده)، ولی «چقدر بدهکار است» فقط یک منبع دارد.
-     */
-    /*
-     * سود **قبل** از خواندنِ بدهی در دفتر می‌نشیند — ترتیبش اجباری است.
-     *
-     * مشتری ۱۰۰ میلیون بدهکار است و چکِ ۱۰۶ میلیونی می‌دهد. اگر اول رسید ثبت
-     * شود، مبلغ از بدهی بیشتر است و یا `AMOUNT_EXCEEDS_DEBT` می‌خورد یا با
-     * `allowOverpayment` مشتری را ۶ میلیون بستانکار می‌کند. با ثبتِ سود، بدهی
-     * اول ۱۰۶ می‌شود و بعد رسیدِ ۱۰۶ آن را صاف می‌کند.
-     */
     if (financeCharge > 0) {
       await this.ledger.record(tx, {
-        customerId: input.customerId,
+        customerId,
         type: LedgerEntryType.FINANCE_CHARGE,
         amount: financeCharge,
         userId: userId ?? null,
@@ -279,7 +328,7 @@ export class ReceiptsService {
       });
     }
 
-    const totalDebt = await this.ledger.balance(input.customerId, tx);
+    const totalDebt = await this.ledger.balance(customerId, tx);
 
     if (totalDebt <= 0) {
       throw new BadRequestException({
@@ -291,14 +340,6 @@ export class ReceiptsService {
       });
     }
 
-    /*
-     * پیش‌دریافت: مازاد رد نمی‌شود، ولی بی‌صدا هم ثبت نمی‌شود.
-     *
-     * مشتری واقعاً علی‌الحساب می‌دهد («این را بگیر، بقیه‌اش بماند»). قبلاً کل
-     * رسید رد می‌شد و فروشنده مجبور بود عدد را دستکاری کند. حالا کلاینت باید
-     * صراحتاً `allowOverpayment` بفرستد؛ بدون آن همان خطای قبلی می‌آید تا
-     * مبلغِ اشتباهِ تایپی بی‌سروصدا به بستانکاری تبدیل نشود.
-     */
     const overpayment = Math.max(0, amount - totalDebt);
 
     if (overpayment > 0 && !input.allowOverpayment) {
@@ -313,7 +354,9 @@ export class ReceiptsService {
 
     const receipt = await tx.receipt.create({
       data: {
-        customerId: input.customerId,
+        customerId,
+        receiptKind: 'CUSTOMER',
+        direction: 'IN',
         userId: userId ?? null,
         amount,
         // روشِ نخستین سطر — برای سازگاریِ گزارش‌های قدیمی؛ تفکیک در ReceiptPayment.
@@ -468,7 +511,7 @@ export class ReceiptsService {
      * نچسبیده باشد.
      */
     await this.ledger.record(tx, {
-      customerId: input.customerId,
+      customerId,
       type: LedgerEntryType.RECEIPT,
       amount: -amount,
       receiptId: receipt.id,
@@ -536,7 +579,7 @@ export class ReceiptsService {
       voucherLines.push({
         account: FixedAccount.CUSTOMERS,
         amount: -base,
-        customerId: input.customerId,
+        customerId,
         note: 'کاهش بدهی مشتری',
       });
     }
@@ -553,11 +596,279 @@ export class ReceiptsService {
     return { receiptId: receipt.id, amount, number: receipt.number };
   }
 
+  private async createEmployeeReceiptInTx(
+    tx: Prisma.TransactionClient,
+    input: CreateReceiptInput,
+    direction: 'IN' | 'OUT',
+    userId?: string,
+  ): Promise<{ receiptId: string; amount: number; number: number }> {
+    const employeeId = input.employeeId?.trim();
+    if (!employeeId) {
+      throw new BadRequestException({
+        error: 'EMPLOYEE_REQUIRED',
+        message: 'انتخاب پرسنل الزامی است',
+      });
+    }
+
+    const reason = input.reason?.trim() || null;
+    if (direction === 'OUT' && !reason) {
+      throw new BadRequestException({
+        error: 'REASON_REQUIRED',
+        message: 'برای پرداخت وجه به پرسنل، علت پرداخت الزامی است',
+      });
+    }
+
+    const employee = await tx.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        personnelCode: true,
+      },
+    });
+    if (!employee) {
+      throw new NotFoundException({
+        error: 'EMPLOYEE_NOT_FOUND',
+        message: 'پرسنل پیدا نشد',
+      });
+    }
+
+    const rows =
+      input.payments && input.payments.length > 0
+        ? input.payments
+        : input.method && input.amount
+          ? [
+              {
+                method: input.method,
+                amount: input.amount,
+                cheque: input.cheque,
+                note: undefined as string | undefined,
+              },
+            ]
+          : [];
+
+    if (rows.length === 0) {
+      throw new BadRequestException({
+        error: 'INVALID_AMOUNT',
+        message: 'مبلغ باید بزرگ‌تر از صفر باشد',
+      });
+    }
+
+    rows.forEach((p, i) => {
+      if (p.method === PaymentMethod.CREDIT) {
+        throw new BadRequestException({
+          error: 'INVALID_METHOD',
+          paymentIndex: i,
+          message: 'نسیه روش دریافت یا پرداخت وجه نیست',
+        });
+      }
+      if (direction === 'OUT' && p.method === PaymentMethod.CHEQUE) {
+        throw new BadRequestException({
+          error: 'INVALID_METHOD',
+          paymentIndex: i,
+          message: 'پرداخت چکی به پرسنل از این فرم پشتیبانی نمی‌شود',
+        });
+      }
+      if (!p.amount || p.amount <= 0) {
+        throw new BadRequestException({
+          error: 'INVALID_AMOUNT',
+          paymentIndex: i,
+          message: 'مبلغ باید بزرگ‌تر از صفر باشد',
+        });
+      }
+      if (p.method === PaymentMethod.CHEQUE && !p.cheque) {
+        throw new BadRequestException({
+          error: 'CHEQUE_DETAILS_REQUIRED',
+          paymentIndex: i,
+          message: 'برای دریافت چکی، مشخصات چک الزامی است',
+        });
+      }
+    });
+
+    const amount = rows.reduce((sum, p) => sum + p.amount, 0);
+    const empName =
+      [employee.firstName, employee.lastName].filter(Boolean).join(' ') ||
+      employee.personnelCode;
+
+    const receipt = await tx.receipt.create({
+      data: {
+        customerId: null,
+        employeeId: employee.id,
+        receiptKind: 'EMPLOYEE',
+        direction,
+        reason,
+        userId: userId ?? null,
+        amount,
+        method: rows[0].method,
+        note: input.note ?? null,
+        idempotencyKey: input.idempotencyKey ?? null,
+      },
+    });
+
+    const cashByAccount = new Map<
+      string,
+      { account: { id: string; name: string; type: string }; amount: number }
+    >();
+    let unattributedCash = 0;
+    let chequeAmt = 0;
+
+    for (const p of rows) {
+      const treasuryAccount =
+        p.method === PaymentMethod.CHEQUE
+          ? null
+          : await resolveTreasuryAccount(
+              tx,
+              p.method,
+              p.treasuryAccountId ?? null,
+            );
+
+      const payment = await tx.receiptPayment.create({
+        data: {
+          receiptId: receipt.id,
+          method: p.method,
+          amount: p.amount,
+          note: p.note ?? null,
+          treasuryAccountId: treasuryAccount?.id ?? null,
+        },
+      });
+
+      if (treasuryAccount) {
+        const current = cashByAccount.get(treasuryAccount.id);
+        cashByAccount.set(treasuryAccount.id, {
+          account: treasuryAccount,
+          amount: (current?.amount ?? 0) + p.amount,
+        });
+        if (direction === 'IN') {
+          await recordTreasuryInflow(
+            tx,
+            treasuryAccount,
+            p.amount,
+            `دریافت پرسنلی (${empName}) — رسید ${receipt.number}`,
+          );
+        } else {
+          await recordTreasuryOutflow(
+            tx,
+            treasuryAccount,
+            p.amount,
+            `پرداخت پرسنلی (${empName}: ${reason}) — رسید ${receipt.number}`,
+          );
+        }
+      } else if (p.method === PaymentMethod.CHEQUE) {
+        chequeAmt += p.amount;
+      } else {
+        unattributedCash += p.amount;
+      }
+
+      if (p.method === PaymentMethod.CHEQUE && p.cheque) {
+        await tx.cheque.create({
+          data: {
+            receiptPaymentId: payment.id,
+            amount: p.amount,
+            number: p.cheque.number,
+            bankName: p.cheque.bankName ?? null,
+            branch: p.cheque.branch ?? null,
+            holderName: p.cheque.holderName ?? empName,
+            dueDate: new Date(p.cheque.dueDate),
+            charge: 0,
+            rateBp: 0,
+            months: 0,
+          },
+        });
+      }
+    }
+
+    const voucherLines: VoucherLineInput[] = [];
+    if (direction === 'IN') {
+      for (const { account, amount: cashAmount } of cashByAccount.values()) {
+        voucherLines.push({
+          account: ledgerAccountForTreasuryType(account.type),
+          amount: cashAmount,
+          treasuryAccountId: account.id,
+          note: `بازگشت وجه از ${empName}`,
+        });
+      }
+      if (unattributedCash > 0) {
+        voucherLines.push({
+          account: FixedAccount.CASH,
+          amount: unattributedCash,
+          note: `بازگشت وجه از ${empName}`,
+        });
+      }
+      if (chequeAmt > 0) {
+        voucherLines.push({
+          account: FixedAccount.CHEQUES,
+          amount: chequeAmt,
+          note: `چک دریافتی از ${empName}`,
+        });
+      }
+      voucherLines.push({
+        account: FixedAccount.STAFF_ADVANCE,
+        amount: -amount,
+        note: reason
+          ? `تسویه مساعده/تنخواه ${empName} — ${reason}`
+          : `بازگشت تنخواه/مساعده ${empName}`,
+      });
+    } else {
+      const isAdvanceReason = /مساعده|تنخواه|پیش‌پرداخت|وام/.test(reason ?? '');
+      const isExpenseReason =
+        !isAdvanceReason &&
+        /هزینه|پاداش|حقوق|دستمزد|کارمزد|تسویه|ایاب|غذا|کارگاه/.test(
+          reason ?? '',
+        );
+      const targetAccount = isExpenseReason
+        ? FixedAccount.OPERATING_EXPENSE
+        : FixedAccount.STAFF_ADVANCE;
+
+      voucherLines.push({
+        account: targetAccount,
+        amount,
+        note: `${reason} — ${empName}`,
+      });
+
+      for (const { account, amount: cashAmount } of cashByAccount.values()) {
+        voucherLines.push({
+          account: ledgerAccountForTreasuryType(account.type),
+          amount: -cashAmount,
+          treasuryAccountId: account.id,
+          note: `پرداخت به ${empName}`,
+        });
+      }
+      if (unattributedCash > 0) {
+        voucherLines.push({
+          account: FixedAccount.CASH,
+          amount: -unattributedCash,
+          note: `پرداخت به ${empName}`,
+        });
+      }
+    }
+
+    await this.posting.post(tx, {
+      sourceType: VoucherSourceType.EMPLOYEE_RECEIPT,
+      sourceId: receipt.id,
+      idempotencyKey: `employee-receipt:${receipt.id}`,
+      lines: voucherLines,
+      note: `${direction === 'OUT' ? 'پرداخت به پرسنل' : 'دریافت از پرسنل'} ${receipt.number} — ${empName}${reason ? ` (${reason})` : ''}`,
+      userId: userId ?? null,
+    });
+
+    return { receiptId: receipt.id, amount, number: receipt.number };
+  }
+
   async findOne(id: string) {
     const receipt = await this.prisma.receipt.findUnique({
       where: { id },
       include: {
         customer: { select: { id: true, firstName: true, lastName: true } },
+        employee: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            personnelCode: true,
+            jobTitle: true,
+          },
+        },
         user: { select: { id: true, fullName: true } },
         payments: {
           include: { cheque: true },
@@ -577,25 +888,52 @@ export class ReceiptsService {
       });
     }
 
+    const customerName = receipt.customer
+      ? [receipt.customer.firstName, receipt.customer.lastName]
+          .filter(Boolean)
+          .join(' ')
+      : receipt.employee
+        ? [receipt.employee.firstName, receipt.employee.lastName]
+            .filter(Boolean)
+            .join(' ')
+        : '—';
+
     return {
       ...receipt,
-      customerName: [receipt.customer.firstName, receipt.customer.lastName]
-        .filter(Boolean)
-        .join(' '),
+      customerName,
     };
   }
 
-  async findAll(q: { customerId?: string; page?: number; limit?: number }) {
+  async findAll(q: {
+    customerId?: string;
+    employeeId?: string;
+    receiptKind?: string;
+    page?: number;
+    limit?: number;
+  }) {
     const page = Math.max(1, Number(q.page) || 1);
     const limit = Math.min(200, Math.max(1, Number(q.limit) || 20));
 
-    const where = q.customerId ? { customerId: q.customerId } : {};
+    const where: Prisma.ReceiptWhereInput = {
+      ...(q.customerId ? { customerId: q.customerId } : {}),
+      ...(q.employeeId ? { employeeId: q.employeeId } : {}),
+      ...(q.receiptKind ? { receiptKind: q.receiptKind } : {}),
+    };
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.receipt.findMany({
         where,
         include: {
           customer: { select: { firstName: true, lastName: true } },
+          employee: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              personnelCode: true,
+              jobTitle: true,
+            },
+          },
           user: { select: { fullName: true } },
           payments: {
             include: {
@@ -613,9 +951,13 @@ export class ReceiptsService {
     return {
       data: data.map((r) => ({
         ...r,
-        customerName: [r.customer.firstName, r.customer.lastName]
-          .filter(Boolean)
-          .join(' '),
+        customerName: r.customer
+          ? [r.customer.firstName, r.customer.lastName].filter(Boolean).join(' ')
+          : r.employee
+            ? [r.employee.firstName, r.employee.lastName]
+                .filter(Boolean)
+                .join(' ')
+            : '—',
       })),
       meta: {
         total,

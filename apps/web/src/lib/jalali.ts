@@ -193,3 +193,23 @@ export function formatJalali(date: Date): string {
     `${year}/${String(jm).padStart(2, "0")}/${String(jd).padStart(2, "0")}`,
   );
 }
+
+/** پارس رشته‌ی تاریخ شمسی («۱۴۰۵/۰۲/۱۵» یا «1405-2-15») به JalaliDate معتبر، یا null. */
+export function parseJalali(input: string): JalaliDate | null {
+  const normalized = faToEn(input).trim();
+  const match = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(normalized);
+  if (!match) return null;
+  const jy = Number(match[1]);
+  const jm = Number(match[2]);
+  const jd = Number(match[3]);
+  if (!isValidJalali(jy, jm, jd)) return null;
+  return { jy, jm, jd };
+}
+
+/** تبدیل Date به رشته‌ی ISO محلی YYYY-MM-DD. */
+export function toIsoLocalDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
