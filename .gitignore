@@ -130,3 +130,6 @@ previews/
 !/test blum/ssr-module-test.mjs
 !/test blum/.oxlintrc.json
 test muse/
+
+# ── بسته فشرده محلی (نسخه بازشده آن در docs/claude-studio-backend-pack/ قرار دارد) ──
+docs/kardo-studio-backend-for-claude.zip
