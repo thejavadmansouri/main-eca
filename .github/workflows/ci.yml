@@ -45,10 +45,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -65,15 +65,25 @@ jobs:
       - name: Prisma validate
         run: npx prisma validate
 
-      # api و web با هم — اسکریپت `typecheck` در package.json ریشه.
-      - name: Typecheck (api + web)
+      # api و web و پکیج‌ها با هم — اسکریپت `typecheck` در package.json ریشه.
+      - name: Typecheck (all workspaces)
         run: npm run typecheck
 
-      # ۳۶۰+ تستِ واحدِ api با mock، بدون دیتابیس.
-      - name: Test API
-        run: npm run test:api
+      # تست‌های پکیج‌های مستقل (بدون دیتابیس).
+      - name: Test wood-engine
+        run: npm run test:wood-engine
 
-      # ۲۶۰+ تستِ وب در jsdom.
+      - name: Test studio-agent-core
+        run: npm run test:studio-agent-core
+
+      - name: Test kardo-studio-mcp
+        run: npm test --workspace=@warehouse-os/kardo-studio-mcp
+
+      # تست‌های واحدِ api با mock، بدون دیتابیس (تست‌های *-realdb.spec.ts به PostgreSQL واقعی نیاز دارند).
+      - name: Test API
+        run: npm run test:api -- --testPathIgnorePatterns=realdb
+
+      # تست‌های وب در jsdom.
       - name: Test web
         run: npm run test:web
 
@@ -90,16 +100,20 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
 
       - name: Install
         run: npm ci --no-audit --fund=false
+
+      # apps/web's build runs sync:designer, which builds "test blum" (separate lockfile).
+      - name: Install designer (test blum)
+        run: npm --prefix "test blum" ci --no-audit --fund=false
 
       - name: Prisma generate
         run: npm run db:generate
@@ -127,10 +141,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

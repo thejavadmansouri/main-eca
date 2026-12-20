@@ -50,7 +50,7 @@ npm run db:migrate       # Create/apply migration (dev)
 npm run typecheck        # Builds wood-engine + studio-agent-core, then typechecks all TS workspaces
 npm run test:wood-engine
 npm run test:studio-agent-core
-npm run test:api         # Jest unit tests (mocked, no DB required)
+npm run test:api -- --testPathIgnorePatterns=realdb   # Jest unit tests (no DB required)
 npm run test:web         # Vitest unit tests (jsdom)
 npm run build            # Full workspace build
 ```

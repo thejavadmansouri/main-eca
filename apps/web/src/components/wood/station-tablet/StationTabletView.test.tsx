@@ -168,7 +168,7 @@ describe("StationTabletView BUG-01 & BUG-21", () => {
     }) as HTMLButtonElement;
     expect(problemBtn.disabled).toBe(true);
 
-    const moreBtn = screen.getByRole("button", { name: /بیشتر/ });
+    const moreBtn = screen.getByRole("button", { name: /^بیشتر$/ });
     fireEvent.click(moreBtn);
     const manualHandoverBtn = screen.getByRole("button", {
       name: /تحویل و انتخاب ایستگاه دستی/,

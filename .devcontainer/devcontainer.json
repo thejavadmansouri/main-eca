@@ -9,7 +9,7 @@
     "3000": { "label": "Kardo API (NestJS)" },
     "3001": { "label": "Kardo Web (Next.js)" }
   },
-  "postCreateCommand": "git config core.hooksPath .githooks && npm ci --no-audit --fund=false && npm run db:generate && ([ -f .env ] || cp .env.example .env) && ([ -f apps/api/.env ] || cp apps/api/.env.example apps/api/.env)",
+  "postCreateCommand": "git config core.hooksPath .githooks && npm ci --no-audit --fund=false && npm --prefix \"test blum\" ci --no-audit --fund=false && npm run db:generate && ([ -f .env ] || cp .env.example .env) && ([ -f apps/api/.env ] || cp apps/api/.env.example apps/api/.env)",
   "customizations": {
     "vscode": {
       "extensions": [
