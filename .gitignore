@@ -88,7 +88,7 @@ net-token.txt
 extract-err.txt
 schema-err.txt
 backup-list.txt
-options/
+/options/
 
 # ── بستهٔ مستقل CLI پرایسما که کیت آپدیت حمل میکند (خروجی npm، tools/build-prisma-cli-kit.ps1 آن را میسازد) ──
 tools/prisma-cli-kit/node_modules/
@@ -97,7 +97,7 @@ tools/prisma-cli-kit/node_modules/
 apps/api/logs/
 
 # ── رسانهٔ تبلیغاتی (ویدیو/بنر رندر‌شده) — ۲۵۰ مگابایت، نه سورس ──
-promo/
+/promo/
 
 # ── خروجی اکسپورت‌های پارسیان (داده مالی واقعی) ──
 tools/parsian-exporter/Export_Parsian_*/
@@ -114,8 +114,8 @@ storage-private/
 apps/api/.playwright-cli/
 
 # ── خروجی‌های تولیدشدهٔ ابزارها (نه سورس) ──
-output/
-previews/
+/output/
+/previews/
 
 # ── کپی‌های محلی حجیم برای آزمون دستی ──
 /test blum/*
