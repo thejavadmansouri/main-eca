@@ -134,6 +134,7 @@ private fun ScanPhase(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(280.dp),
+                resetKey = Pair(isStarting, error),
                 onBarcodeDetected = onStart,
             )
         } else {
@@ -186,6 +187,7 @@ private fun ScanPhase(
     }
 }
 
+@OptIn(ExperimentalPermissionsApi::class)
 @Composable
 private fun ColumnScope.CountingPhase(
     state: CountUiState,
@@ -195,6 +197,7 @@ private fun ColumnScope.CountingPhase(
     onChangeShelf: () -> Unit,
 ) {
     var manual by remember { mutableStateOf("") }
+    val micPermission = rememberPermissionState(Manifest.permission.RECORD_AUDIO)
 
     Text(
         text = "قفسه: ${state.locationName}",
@@ -223,7 +226,13 @@ private fun ColumnScope.CountingPhase(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FilledIconButton(
-            onClick = { if (state.isListening) onStop() else onStart() },
+            onClick = {
+                when {
+                    state.isListening -> onStop()
+                    micPermission.status.isGranted -> onStart()
+                    else -> micPermission.launchPermissionRequest()
+                }
+            },
             modifier = Modifier.size(112.dp),
             shape = CircleShape,
             colors = if (state.isListening) {
@@ -241,6 +250,18 @@ private fun ColumnScope.CountingPhase(
         if (state.isSubmitting) {
             CircularProgressIndicator(modifier = Modifier.padding(start = 16.dp))
         }
+    }
+
+    if (!micPermission.status.isGranted) {
+        Text(
+            text = "برای شمارش صوتی، دسترسی میکروفون لازم است — دکمه میکروفون را بزنید.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+        )
     }
 
     if (state.partialText.isNotBlank()) {

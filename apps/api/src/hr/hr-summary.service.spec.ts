@@ -994,6 +994,38 @@ describe('HrSummaryService (Phase 6)', () => {
       );
     });
 
+    it('listAllAttendance رکوردهای روزانه یا بازه‌ای را با فیلتر واحد برمی‌گرداند', async () => {
+      const { prisma, service } = buildMocks();
+      prisma.employeeAttendance.findMany.mockResolvedValue([
+        {
+          id: 'att-1',
+          employeeId: 'emp-1',
+          status: 'PRESENT',
+          workDate: new Date('2026-05-10T00:00:00.000Z'),
+        },
+      ]);
+
+      const res = await service.listAllAttendance({
+        date: '2026-05-10',
+        departmentId: 'dept-1',
+      });
+
+      expect(res.total).toBe(1);
+      expect(res.items).toHaveLength(1);
+      expect(prisma.employeeAttendance.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            employee: { departmentId: 'dept-1' },
+            workDate: expect.objectContaining({
+              gte: expect.any(Date),
+              lte: expect.any(Date),
+            }),
+          }),
+          orderBy: { workDate: 'desc' },
+        }),
+      );
+    });
+
     it('createProfileRecord و deleteProfileRecord رکوردهای محرمانه را به hr:manage/ADMIN محدود می‌کنند', async () => {
       const { prisma, service } = buildMocks();
       const approverOnly: HrSummaryActor = {
@@ -1096,6 +1128,168 @@ describe('HrSummaryService (Phase 6)', () => {
       });
       const recErrors = await validate(goodRec);
       expect(recErrors).toHaveLength(0);
+    });
+  });
+
+  describe('Concurrency P2002 idempotency deduplication', () => {
+    it('returns deduplicated winning leave/advance cleanly instead of 500 when concurrent call hits P2002 on adminRequestId', async () => {
+      const { prisma, officeAutomation, service } = buildMocks();
+      prisma.employee.findUnique.mockResolvedValue(baseEmployee);
+      prisma.employee.findFirst.mockResolvedValue(baseEmployee);
+      const actor: HrSummaryActor = { userId: 'user-emp-1', role: 'STAFF', permissions: [] };
+
+      // Leave P2002 race
+      prisma.employeeLeave.create.mockResolvedValueOnce({ id: 'leave-loser', status: 'PENDING' });
+      officeAutomation.createRequest.mockResolvedValueOnce({
+        id: 'req-winner',
+        requesterUserId: 'user-emp-1',
+        sourceId: 'leave-loser',
+      });
+      prisma.employeeLeave.update.mockRejectedValueOnce({ code: 'P2002', message: 'Unique constraint failed' });
+      prisma.adminRequest.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'req-winner',
+          requesterUserId: 'user-emp-1',
+          sourceId: 'leave-winner',
+        });
+      prisma.employeeLeave.findUnique.mockResolvedValueOnce({ id: 'leave-winner', status: 'PENDING' });
+
+      const leaveRes = await service.submitLeaveWithWorkflow(actor, {
+        leaveType: 'HOURLY',
+        startDate: '2026-06-01',
+        endDate: '2026-06-01',
+        hours: 2,
+        idempotencyKey: 'idem-race-leave-1',
+      });
+      expect(leaveRes.deduplicated).toBe(true);
+      expect(leaveRes.leave?.id).toBe('leave-winner');
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.employeeLeave.delete).not.toHaveBeenCalled();
+
+      // Advance deduplicated via officeAutomation returning winning sourceId
+      prisma.salaryAdvance.create.mockResolvedValueOnce({ id: 'adv-loser', status: 'PENDING' });
+      prisma.adminRequest.findUnique.mockResolvedValueOnce(null);
+      officeAutomation.createRequest.mockResolvedValueOnce({
+        id: 'req-adv-win',
+        requesterUserId: 'user-emp-1',
+        sourceId: 'adv-winner',
+      });
+      prisma.salaryAdvance.findUnique.mockResolvedValueOnce({ id: 'adv-winner', status: 'PENDING' });
+
+      const advRes = await service.submitAdvanceWithWorkflow(actor, {
+        amount: 2_000_000,
+        periodYear: 1405,
+        periodMonth: 3,
+        idempotencyKey: 'idem-race-adv-1',
+      });
+      expect(advRes.deduplicated).toBe(true);
+      expect(advRes.advance?.id).toBe('adv-winner');
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.salaryAdvance.delete).not.toHaveBeenCalled();
+    });
+
+    it('retries update cleanly on P2002 race inside upsertAttendance', async () => {
+      const { prisma, service } = buildMocks();
+      prisma.employee.findUnique.mockResolvedValue(baseEmployee);
+      const hrMgr: HrSummaryActor = { userId: 'mgr-1', role: 'MANAGER', permissions: ['hr:manage'] };
+      prisma.employeeAttendance.upsert.mockRejectedValueOnce({ code: 'P2002' });
+      (prisma.employeeAttendance as any).update = jest
+        .fn()
+        .mockResolvedValue({ id: 'att-1', status: 'PRESENT' });
+
+      const res = await service.upsertAttendance(hrMgr, {
+        employeeId: 'emp-1',
+        workDate: '2026-06-01',
+        status: 'PRESENT',
+      });
+      expect(res.id).toBe('att-1');
+      expect((prisma.employeeAttendance as any).update).toHaveBeenCalledTimes(1);
+    });
+
+    it('06.05-F08 & F11 unit: blocks locked payroll period/slip in submitAdvanceWithWorkflow & markAdvancePaid, rejects fractional Rial, and replays matching idempotencyKey on pay', async () => {
+      const { prisma, service } = buildMocks();
+      prisma.payrollPeriod = { findUnique: jest.fn().mockResolvedValue(null) };
+      prisma.payrollSlip = { findFirst: jest.fn().mockResolvedValue(null) };
+      prisma.auditLog.findFirst = jest.fn().mockResolvedValue(null);
+      prisma.employee.findFirst.mockResolvedValue(baseEmployee);
+
+      const workerActor: HrSummaryActor = {
+        userId: 'user-emp-1',
+        role: 'STAFF',
+      };
+      const treasuryActor: HrSummaryActor = {
+        userId: 'user-treasury-1',
+        role: 'MANAGER',
+        permissions: ['treasury:payroll_pay'],
+      };
+
+      // 1. Fractional Rial rejected
+      await expect(
+        service.submitAdvanceWithWorkflow(workerActor, {
+          amount: 1_000_000.25,
+          periodYear: 1405,
+          periodMonth: 8,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      // 2. Locked PayrollPeriod blocks submitAdvanceWithWorkflow
+      prisma.payrollPeriod.findUnique.mockResolvedValueOnce({
+        id: 'per-8',
+        status: 'FINALIZED',
+      });
+      await expect(
+        service.submitAdvanceWithWorkflow(workerActor, {
+          amount: 5_000_000,
+          periodYear: 1405,
+          periodMonth: 8,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      // 3. PAID PayrollSlip blocks markAdvancePaid
+      prisma.salaryAdvance.findUnique.mockResolvedValueOnce({
+        id: 'adv-lock-1',
+        employeeId: 'emp-1',
+        periodYear: 1405,
+        periodMonth: 8,
+        status: 'APPROVED',
+        employee: { userId: 'user-emp-1' },
+      });
+      prisma.payrollPeriod.findUnique.mockResolvedValueOnce({
+        id: 'per-8',
+        status: 'CALCULATED',
+      });
+      prisma.payrollSlip.findFirst.mockResolvedValueOnce({
+        id: 'slip-8',
+        status: 'PAID',
+      });
+      await expect(
+        service.markAdvancePaid(treasuryActor, 'adv-lock-1', {
+          trackingCode: 'T-LOCK',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      // 4. Replay on already PAID advance with matching idempotencyKey returns deduplicated=true
+      prisma.salaryAdvance.findUnique.mockResolvedValueOnce({
+        id: 'adv-paid-1',
+        employeeId: 'emp-1',
+        periodYear: 1405,
+        periodMonth: 9,
+        status: 'PAID',
+        paidById: 'user-treasury-1',
+        employee: { userId: 'user-emp-1' },
+      });
+      prisma.auditLog.findFirst.mockResolvedValueOnce({
+        userId: 'user-treasury-1',
+        newData: { idempotencyKey: 'pay-key-1' },
+      });
+      const replayed = await service.markAdvancePaid(
+        treasuryActor,
+        'adv-paid-1',
+        { idempotencyKey: 'pay-key-1' },
+      );
+      expect(replayed.deduplicated).toBe(true);
+      expect(replayed.status).toBe('PAID');
     });
   });
 });

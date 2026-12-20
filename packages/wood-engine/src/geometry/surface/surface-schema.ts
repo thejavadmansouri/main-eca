@@ -5,6 +5,8 @@ import {
   positiveMm,
 } from '../../validation/geometry-validation.js';
 import { faceCanvasSchema } from '../face-canvas.js';
+import { faceFeatureOpSchema } from './face-features.js';
+import { positiveVolumeOpSchema } from './positive-volumes.js';
 
 export const surfaceMarginsSchema = z.strictObject({
   top: nonNegativeMm,
@@ -40,7 +42,23 @@ export const surfaceTemplateSnapshotSchema = z.strictObject({
     'COLUMN_PRESET',
     'CURVE_PRESET',
     'OPTION_BUNDLE',
+    'COMPOSITE_PROJECT',
+    'PARAMETRIC_ASSEMBLY',
+    'TRIM_STYLE',
   ]).optional(),
+  templateType: z.enum([
+    'FACE_CANVAS',
+    'DOOR_STYLE',
+    'COLUMN_PRESET',
+    'CURVE_PRESET',
+    'OPTION_BUNDLE',
+    'COMPOSITE_PROJECT',
+    'PARAMETRIC_ASSEMBLY',
+    'TRIM_STYLE',
+  ]).optional(),
+  displayCategory: z.string().trim().min(1).optional(),
+  folderName: z.string().trim().min(1).optional(),
+  tags: z.array(z.string().trim().min(1)).optional(),
   nameFa: z.string().trim().min(1).optional(),
   level: z.enum(['KARDO_DEFAULT', 'WORKSHOP_SHARED', 'USER_PERSONAL']).optional(),
   schemaVersion: z.int().positive().optional(),
@@ -61,6 +79,8 @@ export const doorFrameOpSchema = z.strictObject({
   profile: z.enum(['SHAKER', 'DOUBLE_FRAME', 'ARCH']).optional(),
   modelCode: z.string().trim().min(1).optional(),
   label: z.string().trim().min(1).optional(),
+  hidden: z.boolean().optional(),
+  locked: z.boolean().optional(),
 });
 export type DoorFrameMachiningOp = z.infer<typeof doorFrameOpSchema>;
 
@@ -70,11 +90,14 @@ export const flutedOpSchema = z.strictObject({
   orientation: surfaceOrientationSchema.default('VERTICAL'),
   lineCount: z.int().positive().optional(),
   pitchMm: positiveMm.optional(),
+  firstCenterMm: nonNegativeMm.optional(),
   grooveWidthMm: positiveMm.optional(),
   depthMm: nonNegativeMm.default(5),
   withFrame: z.boolean().default(false),
   margins: surfaceMarginsSchema.default({ top: 0, bottom: 0, left: 0, right: 0 }),
   label: z.string().trim().min(1).optional(),
+  hidden: z.boolean().optional(),
+  locked: z.boolean().optional(),
 });
 export type FlutedMachiningOp = z.infer<typeof flutedOpSchema>;
 
@@ -87,6 +110,8 @@ export const kafTarashOpSchema = z.strictObject({
   depthMm: nonNegativeMm.default(6),
   margins: surfaceMarginsSchema.default({ top: 60, bottom: 60, left: 60, right: 60 }),
   label: z.string().trim().min(1).optional(),
+  hidden: z.boolean().optional(),
+  locked: z.boolean().optional(),
 });
 export type KafTarashMachiningOp = z.infer<typeof kafTarashOpSchema>;
 
@@ -102,6 +127,8 @@ export const cncGrooveOpSchema = z.strictObject({
   startMarginMm: z.number().default(0),
   endMarginMm: z.number().default(0),
   label: z.string().trim().min(1).optional(),
+  hidden: z.boolean().optional(),
+  locked: z.boolean().optional(),
 });
 export type CncGrooveMachiningOp = z.infer<typeof cncGrooveOpSchema>;
 
@@ -126,6 +153,8 @@ export const surfaceElementBaseFields = {
   startMarginMm: z.number().default(0),
   endMarginMm: z.number().default(0),
   label: z.string().trim().min(1).optional(),
+  hidden: z.boolean().optional(),
+  locked: z.boolean().optional(),
 };
 
 export const lightLinerElementSchema = z.strictObject({
@@ -139,6 +168,7 @@ export const steelStripElementSchema = z.strictObject({
   ...surfaceElementBaseFields,
   kind: z.literal('STEEL_STRIP'),
   variant: z.enum(['gold', 'silver', 'black']).default('gold'),
+  mountMode: z.enum(['recessed', 'surface']).optional(),
 });
 export type SteelStripElement = z.infer<typeof steelStripElementSchema>;
 
@@ -166,11 +196,18 @@ export const independentAccessorySchema = z.strictObject({
   mode: accessoryModeSchema,
   label: z.string().trim().min(1).optional(),
   position: z.enum(['TOP', 'BOTTOM', 'CUSTOM']).optional(),
+  face: z.enum(['FRONT', 'BACK', 'BOTTOM']).optional(),
+  xMm: nonNegativeMm.optional(),
+  yMm: nonNegativeMm.optional(),
   offsetYMm: nonNegativeMm.optional(),
   widthMm: positiveMm.optional(),
   depthMm: positiveMm.optional(),
   heightMm: positiveMm.optional(),
   thicknessMm: positiveMm.optional(),
+  railCount: z.int().positive().optional(),
+  pitchMm: positiveMm.optional(),
+  slotWidthMm: positiveMm.optional(),
+  margins: surfaceMarginsSchema.optional(),
   clearanceTopMm: nonNegativeMm.optional(),
   clearanceBottomMm: nonNegativeMm.optional(),
   quantity: z.int().positive().default(1),
@@ -189,6 +226,8 @@ export const staveSurfaceSpecSchema = z.strictObject({
   surfaceElements: z.array(surfaceElementSchema).optional(),
   independentAccessories: z.array(independentAccessorySchema).optional(),
   faceCanvas: faceCanvasSchema.optional(),
+  faceFeatures: z.array(faceFeatureOpSchema).optional(),
+  positiveVolumes: z.array(positiveVolumeOpSchema).optional(),
 });
 export type StaveSurfaceSpec = z.infer<typeof staveSurfaceSpecSchema>;
 export type StaveSurfaceSpecInput = z.input<typeof staveSurfaceSpecSchema>;

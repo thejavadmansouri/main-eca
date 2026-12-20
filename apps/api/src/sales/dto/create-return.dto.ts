@@ -58,6 +58,10 @@ export class CreateReturnDto {
   @IsEnum(PaymentMethod)
   refundMethod: PaymentMethod;
 
+  @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
+
   @IsString()
   reason: string;
 

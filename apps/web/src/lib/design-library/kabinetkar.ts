@@ -7,6 +7,7 @@
  * استخراج شده‌اند؛ هیچ عددی بدون مشاهده نسبت داده نشده است.
  */
 
+import type { CabinetCalcSettings } from "@warehouse-os/wood-engine";
 import { faToEn } from "@/lib/format";
 
 /** علامت‌های لبه در فایل `C:\AMP\Kabinetkar\BandsSetting` و `Files/setting4.bjl` */
@@ -83,6 +84,35 @@ export const KABINETKAR_DEFAULT_OPTIONS_CM = {
   APFO: 45, // عرض (عمق) پیش‌فرض اپن
   ZV: 1.6, // ضخامت ورق
 };
+
+export function cabinetCalcToKabinetkarCm(calc: CabinetCalcSettings): typeof KABINETKAR_DEFAULT_OPTIONS_CM {
+  const cm = (mm: number) => Math.round(mm) / 10;
+  return {
+    PT: cm(calc.carcass.topRailWidthMm),
+    PTDV: cm(calc.carcass.doubleRailAndMullionWidthMm),
+    KTZ: cm(calc.carcass.baseShelfDepthDeductionMm),
+    KTD: cm(calc.carcass.wallShelfDepthDeductionMm),
+    BARZD: cm(calc.doors.widthGapMm),
+    BEDZ: cm(calc.doors.baseHeightGapMm),
+    BEDD: cm(calc.doors.wallHeightGapMm),
+    PZ: cm(calc.accessoriesAndLighting.underLightValanceWidthMm),
+    EPA: cm(calc.units.plinthHeightMm),
+    ZNZ: cm(calc.edgeAndCutting.carcassEdgeBandMm),
+    ZND: cm(calc.edgeAndCutting.doorEdgeBandMm),
+    PGHDGH: cm(calc.doors.frameRailWidthMm),
+    EZTGHDGH: cm(calc.doors.frameRailLengthAdditionMm),
+    EKHTBF: cm(calc.carcass.backWidthDeductionMm),
+    EKHEBFZ: cm(calc.carcass.backHeightDeductionBaseMm),
+    EKHEBFD: cm(calc.carcass.backHeightDeductionWallMm),
+    EKHPKTZ: cm(calc.drawersAndHardware.drawerBackLengthDeductionMm),
+    EPFZ: cm(calc.units.baseHeightMm),
+    EPFD: cm(calc.units.wallHeightMm),
+    APFZ: cm(calc.units.baseDepthMm),
+    APFD: cm(calc.units.wallDepthMm),
+    APFO: cm(calc.units.openDepthMm),
+    ZV: cm(calc.units.boardThicknessMm),
+  };
+}
 
 export interface KabinetkarTwoDoorBaseSummary {
   unitWidthCm: number;

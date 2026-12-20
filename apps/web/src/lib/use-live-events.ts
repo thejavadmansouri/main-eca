@@ -119,6 +119,15 @@ export const MONEY_KEYS = k(
   "vouchers",
   "alerts",
   "sidebar-notifications",
+  // داشبورد و BI
+  "admin-dashboard",
+  "dashboard-sales",
+  "dashboard-profit",
+  "dashboard-cheques",
+  "bi-metrics",
+  "bi-sales",
+  "bi-profit",
+  "bi-by-category",
 );
 
 export const STOCK_KEYS = k(
@@ -133,6 +142,10 @@ export const STOCK_KEYS = k(
   "pricing-products",
   "site-ready-products",
   "sidebar-notifications",
+  "admin-dashboard",
+  "inventory-shortages-dashboard",
+  "bi-inventory",
+  "bi-metrics",
 );
 
 const CATALOG_KEYS = k(
@@ -183,6 +196,7 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "production-orders", "all-wood-orders", "wood-order-detail", "handover-order",
     "cutting-list", "wood-cutting-list", "workshop-pending-orders", "inventory",
     "wood-station-history", "active-work-sessions", "sidebar-notifications",
+    "workshop-control-center", "station-batch-review", "wood-orders-dashboard", "admin-dashboard",
   ),
   "stock.changed": STOCK_KEYS,
   /*
@@ -199,8 +213,8 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
   "open-account.settled": MONEY_KEYS,
   "return.created": merge(MONEY_KEYS, STOCK_KEYS),
   "correction.created": merge(MONEY_KEYS, STOCK_KEYS),
-  "shortage.created": k("shortages", "sidebar-notifications"),
-  "shortage.updated": k("shortages", "sidebar-notifications"),
+  "shortage.created": k("shortages", "inventory-shortages-dashboard", "admin-dashboard", "sidebar-notifications"),
+  "shortage.updated": k("shortages", "inventory-shortages-dashboard", "admin-dashboard", "sidebar-notifications"),
   // تیکِ کارگر → پنل «کارهای انبار»، چیپِ پیشرفت روی فاکتورها و سند خرید.
   "work-task.progress": k(
     "work-tasks",
@@ -226,7 +240,7 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     PURCHASE_KEYS,
     STOCK_KEYS,
     CATALOG_KEYS,
-    k("rep", "statement", "vouchers", "work-tasks", "sidebar-notifications"),
+    k("rep", "statement", "vouchers", "work-tasks", "dashboard-profit", "bi-profit", "sidebar-notifications"),
   ),
   "supplier.changed": PURCHASE_KEYS,
   "customer.changed": k(
@@ -242,9 +256,9 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
   ),
   "product.changed": CATALOG_KEYS,
   // ابزارآلات/دارایی‌ها — پرونده، لیست و گزارش‌ها همان لحظه تازه می‌شوند.
-  "tool.changed": k("workshop-tools", "workshop-tool", "sidebar-notifications"),
+  "tool.changed": k("workshop-tools", "workshop-tool", "admin-dashboard", "sidebar-notifications"),
   // دستگاه‌ها — پرونده، لیست و سرویس‌های دوره‌ای همان لحظه تازه می‌شوند.
-  "machine.changed": k("machines", "machine", "sidebar-notifications"),
+  "machine.changed": k("machines", "machine", "admin-dashboard", "sidebar-notifications"),
   // اعلان‌های پرسنل و پیام‌رسان داخلی — فقط کوئری‌های مرتبط تازه می‌شوند (بدون invalidateAll).
   "notification.created": k(
     "notifications",
@@ -255,11 +269,13 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "sidebar-notifications",
     "notification-bulletins",
     "notification-bulletin",
+    "notification-bulletins-bell",
     "global-hidden-alerts",
   ),
   "chat.message": k(
     "chat-messages",
     "chat-unread",
+    "chat-default-channels",
     "chat-groups",
     "channel-messages",
     "direct-messages",
@@ -273,6 +289,7 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "appointment",
     "appointment-reminders",
     "crm-leads",
+    "crm-leads-dashboard",
     "sidebar-notifications",
   ),
   "hr.leave.changed": k(
@@ -281,6 +298,8 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "leave-balance",
     "profile-leaves",
     "my-profile",
+    "workshop-control-center",
+    "bi-metrics",
     "sidebar-notifications",
   ),
   "hr.advance.changed": k(
@@ -288,6 +307,8 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "my-advances",
     "profile-advances",
     "my-profile",
+    "workshop-control-center",
+    "bi-metrics",
     "sidebar-notifications",
   ),
   "office.changed": k(

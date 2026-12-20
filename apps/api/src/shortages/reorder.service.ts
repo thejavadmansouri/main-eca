@@ -25,7 +25,7 @@ export class ReorderService {
   /** موتور محاسبه — از کرون و اجرای دستی هر دو صدا می‌شود */
   async runReorderCycle() {
     const products = await this.prisma.product.findMany({
-      where: { isActive: true, minStock: { gt: 0 } },
+      where: { isActive: true, deletedAt: null, minStock: { gt: 0 } },
       select: { id: true, name: true, minStock: true },
     });
 
@@ -77,9 +77,14 @@ export class ReorderService {
         where: { id: `reorder:${product.id}` },
       });
 
-      if (existing && existing.status === 'OPEN') {
-        // در انتظار خرید است — فقط کمبود را به‌روزرسانی کن
-        if (existing.quantity !== deficit) {
+      if (
+        existing &&
+        (existing.status === 'OPEN' ||
+          existing.status === 'ORDERED' ||
+          existing.status === 'DISMISSED')
+      ) {
+        // در انتظار خرید است — فقط کمبود را در حالت OPEN به‌روزرسانی کن؛ وضعیت سفارش‌شده/ردشده را بازنشانی نکن
+        if (existing.status === 'OPEN' && existing.quantity !== deficit) {
           await this.prisma.productShortage.update({
             where: { id: existing.id },
             data: { quantity: deficit },

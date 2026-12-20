@@ -4,7 +4,7 @@ import * as React from "react";
 import { AlertTriangle } from "lucide-react";
 
 import type { BackupFile } from "@/lib/types";
-import { money } from "@/lib/format";
+import { toFa } from "@/lib/format";
 import { formatJalali } from "@/lib/jalali";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,7 +69,7 @@ export function RestoreDialog({
                   <div className="mt-1 text-xs text-muted-foreground">
                     تاریخ ایجاد: {formatJalali(new Date(file.modifiedAt))}
                     {" — "}
-                    حجم: {money(Math.round(file.sizeBytes / 1048576))} مگابایت
+                    حجم: {toFa(Math.round(file.sizeBytes / 1048576).toLocaleString("en-US"))} مگابایت
                   </div>
                   <div className="mt-1 text-[11px] text-muted-foreground">
                     {file.hasStorageArchive
@@ -150,7 +150,8 @@ export function RestoreResultCard({
       <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
         <li>از فایل: {result.sourceFile}</li>
         <li>
-          کالاها: {money(result.counts.products)} — کاربران: {money(result.counts.users)}
+          کالاها: {toFa(result.counts.products.toLocaleString("en-US"))} — کاربران:{" "}
+          {toFa(result.counts.users.toLocaleString("en-US"))}
         </li>
         <li>
           فایل‌ها و مدارک:{" "}

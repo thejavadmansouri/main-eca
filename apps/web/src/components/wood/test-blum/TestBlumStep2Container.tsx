@@ -614,6 +614,7 @@ interface TestBlumStep2ContainerProps {
   orderName?: string;
   orderCode?: string;
   projectTitle?: string;
+  onProjectTitleChange?: (nextTitle: string) => void;
   customerName?: string;
   mode?: Step2Mode;
   onModeChange?: (mode: Step2Mode) => void;
@@ -715,6 +716,7 @@ export function TestBlumStep2Container({
   orderName = "سفارش کارگاه",
   orderCode = "",
   projectTitle,
+  onProjectTitleChange,
   customerName,
   mode: controlledMode,
   onModeChange,
@@ -2972,6 +2974,7 @@ export function TestBlumStep2Container({
           <DoorFacadeStudio
             orderId={orderId}
             projectTitle={displayProjectTitle || undefined}
+            onProjectTitleChange={onProjectTitleChange}
             customerName={displayCustomerName || undefined}
             autosaveStatus={studioAutosaveStatus}
             onEnterNesting={() => setMode("nesting")}

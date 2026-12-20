@@ -69,7 +69,7 @@ export default function ServiceRatePage() {
             تعریف و ویرایش تعرفه خدمت
           </CardTitle>
           <CardDescription className="text-xs">
-            برای هر خدمت، عنوان، واحد محاسبه و نرخ یک واحد (به تومان) را تعیین کنید.
+            برای هر خدمت، عنوان، واحد محاسبه و نرخ یک واحد (به {unitLabel()}) را تعیین کنید.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-4">

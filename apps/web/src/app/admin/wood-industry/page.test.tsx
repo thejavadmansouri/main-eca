@@ -248,6 +248,7 @@ describe("WoodIndustryPage dispatch tab BUG-12", () => {
 
     // Close wizard and test bulk delete + Undo on Orders -> Drafts section
     fireEvent.click(screen.getByRole("button", { name: "بازگشت" }));
+    fireEvent.click(await screen.findByTestId("wizard-confirm-cancel-exit-btn"));
     fireEvent.click(await screen.findByLabelText("انتخاب پیش‌نویس کمد دیواری آقای باقری"));
     fireEvent.click(await screen.findByTestId("drafts-bulk-delete-btn"));
     await waitFor(() => {
@@ -364,6 +365,8 @@ describe("WoodIndustryPage dispatch tab BUG-12", () => {
 
     // Closing wizard explicitly clears active session so next refresh stays on main page
     fireEvent.click(screen.getByRole("button", { name: "بازگشت" }));
+    expect(await screen.findByTestId("wizard-cancel-exit-dialog")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("wizard-confirm-cancel-exit-btn"));
     await waitFor(() => {
       expect(screen.queryByDisplayValue("52.5")).toBeNull();
     });

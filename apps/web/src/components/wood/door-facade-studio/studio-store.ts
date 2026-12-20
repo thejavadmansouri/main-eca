@@ -1,31 +1,59 @@
 import { create } from 'zustand';
 import {
   type AppliedTemplateSnapshot,
+  type BackPanelConfig,
   type CanonicalOrderPlan,
   canonicalJsonStringify,
+  columnChainSpecSchema,
+  columnSpecSchema,
   type CompiledStudioRow,
   compileStudioDraftIncremental,
   compileStudioDraftToOrderPlan,
+  type CompositeProjectSubItem,
+  type CompositeSnapMode,
+  computeCompositeSnapTransform,
+  computeCompositeSubItemBoxes,
+  createDefaultDesignLayers,
   createIncrementalCompileCache,
+  curveArchSpecSchema,
+  type DesignLayer,
   type DfmIssue,
   duplicateStudioRow,
+  type EdgeCode,
   type FaceCanvas,
+  faceCanvasSchema,
+  type FaceFeatureOp,
   type FaceZone,
   type IncrementalCompileCache,
   type IndependentAccessory,
   initialWorkshopStandards,
   type MachiningOperation,
   type OptionValue,
+  type ParametricAssemblySpec,
+  parametricAssemblySpecSchema,
+  type ParametricConstraint,
+  type ParametricPart,
+  type PartJointRelation,
+  type PartVisibilityFlags,
+  type PositiveVolumeOp,
+  type ProjectSettingsV2,
+  rectFilletedSpecSchema,
+  resetToInherited,
+  resolvePartOverrideConflict,
+  solveParametricAssembly,
   type StaveSpec,
   type StaveSurfaceSpec,
+  staveSurfaceSpecSchema,
   type StudioColumnFaceOverride,
   type StudioColumnRowSpec,
   type StudioCompositeProjectSpec,
+  studioCompositeProjectSpecSchema,
   type StudioCurveArchRowSpec,
   type StudioDraft,
   type StudioFlatPanelSpec,
   type StudioProjectDefaults,
   type StudioRow,
+  studioRowSchema,
   type StudioSubmissionRecoveryState,
   type SurfaceElement,
   type Transform3D,
@@ -38,26 +66,152 @@ import {
   buildFaceCanvasForPlusChoobModel,
 } from './catalog-model-canvas';
 import { createKardoWorkshopStandards } from './studio-presets';
+import {
+  countHiddenSceneItems,
+  findParametricPartForKey,
+  resolveRowLayerId,
+} from './scene-visibility';
 
 export type StudioDisplayUnit = 'mm' | 'cm';
 export type StudioLayoutMode = 'fast_80_20' | 'standard_60_40' | 'pro_30_70';
+
+export interface ParametricPartEditPatch {
+  label?: string;
+  dimsMm?: Partial<{ widthMm: number; heightMm: number; thicknessMm: number }>;
+  materialId?: string | null;
+  materialType?: string | null;
+  finish?: string | null;
+  grainDirection?: 'NONE' | 'LENGTHWISE' | 'WIDTHWISE' | null;
+  visibilityFlags?: Partial<PartVisibilityFlags>;
+}
 export type StudioActiveTool =
   | 'select'
+  | 'pair_connect'
   | 'door'
   | 'drawer'
   | 'curve_arch'
   | 'column'
+  | 'linear_trim'
   | 'face_canvas'
   | 'measure';
-export type StudioViewportMode = '2D' | '3D';
+
+export type StudioPartRefKind =
+  | 'PARAMETRIC_PART'
+  | 'COLUMN_STAVE'
+  | 'COMPOSITE_SUBITEM'
+  | 'STANDALONE_ROW';
+
+export interface StudioPartRef {
+  rowId: string;
+  partKey: string;
+  partId: string | null;
+  faceId: string | null;
+  labelFa: string;
+  kind: StudioPartRefKind;
+}
+
+export function isSameStudioPartRef(
+  a: StudioPartRef | null | undefined,
+  b: StudioPartRef | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  if (a.rowId !== b.rowId || a.kind !== b.kind) return false;
+  const keyA = a.partId ?? a.faceId ?? a.partKey;
+  const keyB = b.partId ?? b.faceId ?? b.partKey;
+  return keyA === keyB;
+}
+
+export function resolveAnchorPartRefFromState(state: {
+  draft: StudioDraft;
+  activeRowId: string | null;
+  activeFaceId: string | null;
+  activeStaveId: string | null;
+}): StudioPartRef | null {
+  const row =
+    (state.activeRowId
+      ? state.draft.rows.find(r => r.studioRowId === state.activeRowId)
+      : undefined) ?? state.draft.rows[0];
+  if (!row) return null;
+
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = row.spec as unknown as ParametricAssemblySpec;
+    const parts = Array.isArray(asm?.parts) ? asm.parts : [];
+    if (parts.length === 0) return null;
+    const addr = parseSubPartFaceAddress(state.activeFaceId);
+    const matched =
+      (addr.partId ? parts.find(p => p.partId === addr.partId) : undefined) ?? parts[0]!;
+    return {
+      rowId: row.studioRowId,
+      partKey: matched.partKey,
+      partId: matched.partId,
+      faceId: `part:${matched.partId}:FRONT`,
+      labelFa: matched.label || matched.partId,
+      kind: 'PARAMETRIC_PART',
+    };
+  }
+
+  if (row.kind === 'COLUMN') {
+    const sp = row.spec as StudioColumnRowSpec;
+    const staves = ((sp.columnSpec as { staves?: StaveSpec[] } | undefined)?.staves ?? []);
+    if (staves.length > 0) {
+      const targetId = state.activeStaveId ?? state.activeFaceId;
+      const matched = (targetId ? staves.find(s => s.id === targetId) : undefined) ?? staves[0]!;
+      return {
+        rowId: row.studioRowId,
+        partKey: `stave-${matched.id}`,
+        partId: matched.id,
+        faceId: matched.id,
+        labelFa: matched.label || matched.id,
+        kind: 'COLUMN_STAVE',
+      };
+    }
+  }
+
+  if (row.kind === 'COMPOSITE_PROJECT') {
+    const proj = row.spec as unknown as StudioCompositeProjectSpec;
+    const subs = Array.isArray(proj?.subItems) ? proj.subItems : [];
+    if (subs.length > 0) {
+      const addr = parseSubPartFaceAddress(state.activeFaceId);
+      const targetSubId = addr.subItemId ?? state.activeFaceId;
+      const matched =
+        (targetSubId ? subs.find(s => s.subItemId === targetSubId) : undefined) ?? subs[0]!;
+      return {
+        rowId: row.studioRowId,
+        partKey: matched.subItemId,
+        partId: matched.subItemId,
+        faceId: matched.subItemId,
+        labelFa: matched.label || matched.subItemId,
+        kind: 'COMPOSITE_SUBITEM',
+      };
+    }
+  }
+
+  return {
+    rowId: row.studioRowId,
+    partKey: row.studioRowId,
+    partId: row.studioRowId,
+    faceId: null,
+    labelFa: row.label || row.studioRowId,
+    kind: 'STANDALONE_ROW',
+  };
+}
+export type StudioViewportMode = '2D' | '3D' | 'SPLIT';
 export type StudioStage2DViewMode =
   | 'combined_3view'
   | 'blueprint'
   | 'unrolled'
   | 'seam_plan'
   | 'cnc_section';
-export type StudioInspectorTabId = 'options' | 'face_canvas' | 'column_curve' | 'dfm_revisions';
-export type StudioBottomTabId = 'staves_tree' | 'bom_table';
+export type StudioInspectorTabId =
+  | 'volumes'
+  | 'options'
+  | 'face_canvas'
+  | 'column_curve'
+  | 'joints_constraints'
+  | 'parametric_builder'
+  | 'linear_trim'
+  | 'dfm_revisions';
+export type StudioBottomTabId = 'staves_tree' | 'bom_table' | 'layers_tree';
 export type SelectiveCopyScope =
   | 'FRAME_ONLY'
   | 'FINISH_AND_COLOR'
@@ -97,9 +251,14 @@ export interface StudioStoreState {
   recovery: StudioSubmissionRecoveryState;
   activeRowId: string | null;
   selectedRowIds: string[];
+  activeSubItemId: string | null;
   activeFaceId: string | null;
   activeStaveId: string | null;
   activeZoneId: string | null;
+  activeEdgeCode: EdgeCode | null;
+  lastValidParametricDraft: StudioDraft | null;
+  lockBlockedMessage: string | null;
+  compileSeq: number;
   displayUnit: StudioDisplayUnit;
   layoutMode: StudioLayoutMode;
   isFullscreen: boolean;
@@ -113,6 +272,12 @@ export interface StudioStoreState {
   isBottomDrawerOpen: boolean;
   showGrid: boolean;
   snapToMm: number;
+  selectedPartPair: [StudioPartRef, StudioPartRef] | null;
+  selectedParts: StudioPartRef[];
+  pairAnchorPart: StudioPartRef | null;
+  showLiveCollisions: boolean;
+  /** Ephemeral (not saved) 3D/2D isolation: show only this part of this row. */
+  sceneIsolation: { rowId: string; partKey: string } | null;
   compiledPlan: CanonicalOrderPlan;
   recomputedRowIds: string[];
   reusedRowIds: string[];
@@ -124,9 +289,12 @@ export interface StudioStoreState {
   setRecoveryState: (patch: Partial<StudioSubmissionRecoveryState>) => void;
   setActiveRow: (rowId: string | null) => void;
   setSelectedRows: (rowIds: string[]) => void;
+  setActiveSubItem: (subItemId: string | null) => void;
   setActiveFace: (faceId: string | null) => void;
   setActiveStave: (staveId: string | null) => void;
   setActiveZone: (zoneId: string | null) => void;
+  setActiveEdge: (edge: EdgeCode | null) => void;
+  setProjectTitle: (title: string) => void;
   setDisplayUnit: (unit: StudioDisplayUnit) => void;
   setLayoutMode: (mode: StudioLayoutMode) => void;
   toggleFullscreen: (next?: boolean) => void;
@@ -151,6 +319,17 @@ export interface StudioStoreState {
   setBottomDrawerOpen: (open: boolean) => void;
   toggleGrid: (next?: boolean) => void;
   setSnapToMm: (snapMm: number) => void;
+  selectPartForPairing: (ref: StudioPartRef, anchorFallback?: StudioPartRef | null) => void;
+  startPairConnectFromPart: (ref: StudioPartRef) => void;
+  setSelectedPartPair: (pair: [StudioPartRef, StudioPartRef] | null) => void;
+  setSelectedParts: (parts: StudioPartRef[]) => void;
+  removePartFromSelection: (ref: StudioPartRef) => void;
+  makePartSelectionAnchor: (ref: StudioPartRef) => void;
+  swapSelectedPartPair: () => void;
+  clearSelectedPartPair: () => void;
+  setShowLiveCollisions: (show: boolean) => void;
+  upsertParametricPairJoint: (rowId: string, joint: PartJointRelation) => boolean;
+  upsertParametricPairConstraint: (rowId: string, constraint: ParametricConstraint) => void;
 
   addRow: (row: StudioRow, index?: number) => void;
   updateRow: (studioRowId: string, updater: Partial<StudioRow> | ((row: StudioRow) => StudioRow)) => void;
@@ -168,9 +347,11 @@ export interface StudioStoreState {
   ) => void;
 
   updateProjectDefaults: (patch: Partial<StudioProjectDefaults>) => void;
+  updateProjectSettings: (patch: Partial<ProjectSettingsV2>) => void;
   updateWorkshopStandards: (
     patch: Partial<WorkshopStandards> | ((prev: WorkshopStandards) => WorkshopStandards),
   ) => void;
+  upgradeWorkshopStandards: (nextStandards: WorkshopStandards) => void;
   updateFaceCanvas: (studioRowId: string, canvas: FaceCanvas, faceId?: string) => void;
   updateZone: (
     studioRowId: string,
@@ -272,6 +453,117 @@ export interface StudioStoreState {
     subItemId: string,
     patch: Partial<Transform3D>,
   ) => void;
+  addCompositeSubItem: (rowId: string, subItem: CompositeProjectSubItem) => void;
+  removeCompositeSubItem: (rowId: string, subItemId: string) => void;
+  duplicateCompositeSubItem: (rowId: string, subItemId: string) => void;
+  updateCompositeSubItemSpec: (
+    rowId: string,
+    subItemId: string,
+    updater: (sub: CompositeProjectSubItem) => CompositeProjectSubItem,
+  ) => void;
+  snapCompositeSubItem: (
+    rowId: string,
+    targetSubItemId: string,
+    anchorSubItemId: string,
+    mode: CompositeSnapMode,
+  ) => void;
+  mergeRowsIntoCompositeProject: (rowIds: string[], titleFa?: string) => string | null;
+  upsertFaceFeature: (
+    rowId: string,
+    faceId: string | null | undefined,
+    feature: FaceFeatureOp,
+  ) => void;
+  removeFaceFeature: (
+    rowId: string,
+    faceId: string | null | undefined,
+    featureId: string,
+  ) => void;
+  upsertPositiveVolume: (
+    rowId: string,
+    faceId: string | null | undefined,
+    volume: PositiveVolumeOp,
+  ) => void;
+  removePositiveVolume: (
+    rowId: string,
+    faceId: string | null | undefined,
+    volumeId: string,
+  ) => void;
+  toggleVolumeItemHidden: (
+    rowId: string,
+    faceId: string | null | undefined,
+    source: 'POSITIVE' | 'FEATURE' | 'MACHINING' | 'ELEMENT',
+    itemId: string,
+  ) => void;
+  toggleVolumeItemLocked: (
+    rowId: string,
+    faceId: string | null | undefined,
+    source: 'POSITIVE' | 'FEATURE' | 'MACHINING' | 'ELEMENT',
+    itemId: string,
+  ) => void;
+  removeVolumeItem: (
+    rowId: string,
+    faceId: string | null | undefined,
+    source: 'POSITIVE' | 'FEATURE' | 'MACHINING' | 'ELEMENT',
+    itemId: string,
+  ) => void;
+  addDesignLayer: (layer: DesignLayer, rowId?: string | null) => void;
+  renameDesignLayer: (layerId: string, labelFa: string, rowId?: string | null) => void;
+  reorderDesignLayer: (layerId: string, direction: 'up' | 'down', rowId?: string | null) => void;
+  deleteDesignLayer: (
+    layerId: string,
+    reassignToLayerId: string,
+    rowId?: string | null,
+  ) => { ok: boolean; errorFa?: string };
+  updateDesignLayerFlags: (
+    layerId: string,
+    patch: Partial<Omit<DesignLayer, 'layerId'>>,
+    rowId?: string | null,
+  ) => void;
+  toggleDesignLayerVisible: (
+    layerId: string,
+    visible: boolean,
+    rowId?: string | null,
+  ) => void;
+  updateParametricAssembly: (
+    rowId: string,
+    updater: (spec: ParametricAssemblySpec) => ParametricAssemblySpec,
+  ) => void;
+  updateParametricPartJoint: (
+    rowId: string,
+    jointId: string,
+    patch: Partial<PartJointRelation>,
+  ) => void;
+  addParametricPartJoint: (rowId: string, joint: PartJointRelation) => boolean;
+  removeParametricPartJoint: (rowId: string, jointId: string) => boolean;
+  updateParametricBackPanel: (rowId: string, backPanel: BackPanelConfig) => void;
+  addParametricConstraint: (rowId: string, constraint: ParametricConstraint) => void;
+  removeParametricConstraint: (rowId: string, constraintId: string) => void;
+  recoverLastValidParametricState: () => boolean;
+  resetParametricPartOverride: (
+    rowId: string,
+    partId: string,
+    fieldKey?: string,
+    action?: 'keep' | 'reset',
+  ) => void;
+  resetAllParametricPartOverrides: (rowId: string, partId: string) => void;
+  updateParametricPart: (
+    rowId: string,
+    partId: string,
+    patch: ParametricPartEditPatch,
+  ) => boolean;
+  togglePartLock: (rowId: string, partId: string, locked: boolean) => void;
+  assignPartToLayer: (rowId: string, partId: string, layerId: string) => boolean;
+  /** Eye for a whole row (display only, saved in the draft, never affects BOM). */
+  setRowHiddenInScene: (rowId: string, hidden: boolean) => void;
+  /** Lock for a whole row: blocks edits from grid, panel and 2D drag. */
+  setRowLocked: (rowId: string, locked: boolean) => void;
+  /** Eye for a single compiled part (parametric part flag, or `row.hiddenPartKeys`). */
+  toggleScenePartHidden: (rowId: string, partKey: string, partId?: string | null) => void;
+  /** Clears every eye (rows, parts, layers) in one undoable step. */
+  showAllInScene: () => void;
+  setSceneIsolation: (target: { rowId: string; partKey: string } | null) => void;
+  notifyLockBlocked: (messageFa?: string) => void;
+  clearLockBlockedMessage: () => void;
   runBatchCommand: (label: string, mutator: (draft: StudioDraft) => StudioDraft) => void;
 
   undo: () => boolean;
@@ -350,6 +642,216 @@ function updateZonesRecursive(
   return { zones: next, found };
 }
 
+export interface ParsedSubPartAddress {
+  subItemId: string | null;
+  partId: string | null;
+  faceKey: string | null;
+}
+
+export function parseSubPartFaceAddress(faceId?: string | null): ParsedSubPartAddress {
+  if (!faceId) return { subItemId: null, partId: null, faceKey: null };
+  if (faceId.startsWith('sub:')) {
+    const rest = faceId.slice(4);
+    const sep = rest.indexOf(':');
+    if (sep >= 0) {
+      return {
+        subItemId: rest.slice(0, sep),
+        partId: null,
+        faceKey: rest.slice(sep + 1) || null,
+      };
+    }
+    return { subItemId: rest, partId: null, faceKey: null };
+  }
+  if (faceId.startsWith('part:')) {
+    const rest = faceId.slice(5);
+    const sep = rest.indexOf(':');
+    if (sep >= 0) {
+      return {
+        subItemId: null,
+        partId: rest.slice(0, sep),
+        faceKey: rest.slice(sep + 1) || 'FRONT',
+      };
+    }
+    return { subItemId: null, partId: rest, faceKey: 'FRONT' };
+  }
+  return { subItemId: faceId, partId: faceId, faceKey: null };
+}
+
+const DEFAULT_LOCK_BLOCKED_FA =
+  'ویرایش این قطعه یا لایه به دلیل فعال‌بودن قفل مسدود است. ابتدا قفل را از درخت ساختار پروژه باز کنید.';
+
+function isExplicitRowLocked(draft: StudioDraft, rowId: string): boolean {
+  const row = draft.rows.find(r => r.studioRowId === rowId);
+  if (!row) return false;
+  const rowLocked = Boolean(row.locked);
+  const specObj = (row.spec ?? {}) as Record<string, unknown>;
+  const specLocked = Boolean(specObj.locked);
+  if (rowLocked || specLocked) return true;
+  if (row.kind !== 'PARAMETRIC_ASSEMBLY') {
+    const rowLayerId = resolveRowLayerId(row);
+    if (rowLayerId && Array.isArray(draft.layers)) {
+      const matchedLayer = draft.layers.find(l => l.layerId === rowLayerId);
+      if (matchedLayer?.locked) return true;
+    }
+  }
+  return false;
+}
+
+export function isPartOrLayerLocked(
+  draft: StudioDraft,
+  rowId: string,
+  partId?: string | null,
+): boolean {
+  const row = draft.rows.find(r => r.studioRowId === rowId);
+  if (!row) return false;
+  const rowLocked = Boolean(row.locked);
+  const specObj = (row.spec ?? {}) as Record<string, unknown>;
+  const specLocked = Boolean(specObj.locked);
+
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    // A locked row locks every part inside it.
+    if (rowLocked || specLocked) return true;
+    const asm = row.spec as unknown as ParametricAssemblySpec;
+    const layers =
+      Array.isArray(asm?.layers) && asm.layers.length > 0
+        ? asm.layers
+        : Array.isArray(draft.layers) && draft.layers.length > 0
+          ? draft.layers
+          : [];
+    const lockedLayerIds = new Set(layers.filter(l => l.locked).map(l => l.layerId));
+    const parts = Array.isArray(asm?.parts) ? asm.parts : [];
+
+    if (partId) {
+      const addr = parseSubPartFaceAddress(partId);
+      const lookupId = addr.partId ?? partId;
+      const part = parts.find(
+        p =>
+          p.partId === lookupId ||
+          p.partKey === lookupId ||
+          Object.values(p.faces ?? {}).some(
+            f => f?.faceId === partId || f?.canvas?.faceId === partId,
+          ),
+      );
+      if (!part) return false;
+      return Boolean(part.locked) || (part.layerId ? lockedLayerIds.has(part.layerId) : false);
+    }
+
+    if (parts.length > 0 && parts.some(p => Boolean(p.locked) || (p.layerId ? lockedLayerIds.has(p.layerId) : false))) {
+      return true;
+    }
+    return false;
+  }
+
+  if (rowLocked || specLocked) return true;
+  const rowLayerId = resolveRowLayerId(row);
+  if (rowLayerId && Array.isArray(draft.layers)) {
+    const matchedLayer = draft.layers.find(l => l.layerId === rowLayerId);
+    if (matchedLayer?.locked) return true;
+  }
+  return false;
+}
+
+function getPartStructuralSignature(part: ParametricPart): string {
+  return canonicalJsonStringify({
+    layerId: part.layerId,
+    dimsMm: part.dimsMm,
+    localTransformMm: part.localTransformMm,
+    materialId: part.materialId,
+    materialType: part.materialType,
+    finish: part.finish,
+    grainDirection: part.grainDirection,
+    edgeBandsMm: part.edgeBandsMm,
+    faces: part.faces,
+    overrides: part.overrides,
+  });
+}
+
+function findMutatedLockedPartLabel(
+  draft: StudioDraft,
+  rowId: string,
+  prevAsm: ParametricAssemblySpec,
+  nextAsm: ParametricAssemblySpec,
+): string | null {
+  const prevParts = Array.isArray(prevAsm.parts) ? prevAsm.parts : [];
+  const nextPartById = new Map((Array.isArray(nextAsm.parts) ? nextAsm.parts : []).map(p => [p.partId, p]));
+  for (const prevPart of prevParts) {
+    if (!isPartOrLayerLocked(draft, rowId, prevPart.partId)) continue;
+    const nextPart = nextPartById.get(prevPart.partId);
+    if (!nextPart) {
+      return prevPart.label || prevPart.partId;
+    }
+    if (getPartStructuralSignature(prevPart) !== getPartStructuralSignature(nextPart)) {
+      return prevPart.label || prevPart.partId;
+    }
+  }
+  return null;
+}
+
+function findCompositeSubItem(
+  proj: StudioCompositeProjectSpec,
+  faceId?: string | null,
+): { subIndex: number; innerFaceId: string | null } | null {
+  const subs = Array.isArray(proj.subItems) ? proj.subItems : [];
+  if (subs.length === 0) return null;
+  if (!faceId) {
+    const firstFaceIdx = subs.findIndex(s => s.kind !== 'ACCESSORY');
+    return firstFaceIdx >= 0 ? { subIndex: firstFaceIdx, innerFaceId: null } : null;
+  }
+  const addr = parseSubPartFaceAddress(faceId);
+  if (addr.subItemId) {
+    const exactIdx = subs.findIndex(s => s.subItemId === addr.subItemId);
+    if (exactIdx >= 0) {
+      return { subIndex: exactIdx, innerFaceId: addr.faceKey };
+    }
+  }
+  for (let i = 0; i < subs.length; i++) {
+    const s = subs[i]!;
+    if (s.kind === 'ACCESSORY') continue;
+    const childRow = {
+      studioRowId: s.subItemId,
+      quantity: 1,
+      kind: s.kind,
+      spec: s.spec,
+    } as StudioRow;
+    const inner = resolveRowFaceCanvas(childRow, faceId);
+    if (inner) return { subIndex: i, innerFaceId: faceId };
+    if (s.kind === 'COLUMN') {
+      const staves = ((s.spec as StudioColumnRowSpec)?.columnSpec as { staves?: StaveSpec[] } | undefined)?.staves;
+      if (staves?.some(st => st.id === faceId)) {
+        return { subIndex: i, innerFaceId: faceId };
+      }
+    }
+  }
+  return null;
+}
+
+function findParametricPartAndFace(
+  asm: ParametricAssemblySpec,
+  faceId?: string | null,
+): { partIndex: number; faceKey: string } | null {
+  const parts = Array.isArray(asm.parts) ? asm.parts : [];
+  if (parts.length === 0) return null;
+  if (!faceId) {
+    return { partIndex: 0, faceKey: 'FRONT' };
+  }
+  const addr = parseSubPartFaceAddress(faceId);
+  if (addr.partId) {
+    const idx = parts.findIndex(p => p.partId === addr.partId || p.partKey === addr.partId);
+    if (idx >= 0) {
+      return { partIndex: idx, faceKey: addr.faceKey ?? 'FRONT' };
+    }
+  }
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    for (const [k, faceSpec] of Object.entries(part.faces ?? {})) {
+      if (faceSpec?.faceId === faceId || faceSpec?.canvas?.faceId === faceId || `${part.partId}__${k}` === faceId) {
+        return { partIndex: i, faceKey: k };
+      }
+    }
+  }
+  return null;
+}
+
 export function resolveRowFaceCanvas(row: StudioRow, faceId?: string | null): FaceCanvas | null {
   if (row.kind === 'FLAT_PANEL') {
     return ((row.spec as StudioFlatPanelSpec).canvas ?? null) as FaceCanvas | null;
@@ -359,6 +861,37 @@ export function resolveRowFaceCanvas(row: StudioRow, faceId?: string | null): Fa
       | { canvas?: FaceCanvas }
       | undefined;
     return curveSpec?.canvas ?? null;
+  }
+  if (row.kind === 'COMPOSITE_PROJECT') {
+    const proj = row.spec as unknown as StudioCompositeProjectSpec;
+    const match = findCompositeSubItem(proj, faceId);
+    if (!match) return null;
+    const sub = proj.subItems[match.subIndex]!;
+    if (sub.kind === 'ACCESSORY') return null;
+    const childRow = {
+      studioRowId: sub.subItemId,
+      quantity: 1,
+      kind: sub.kind,
+      spec: sub.spec,
+    } as StudioRow;
+    const resolved = resolveRowFaceCanvas(childRow, match.innerFaceId);
+    if (resolved) return resolved;
+    const sp = sub.spec as Record<string, unknown>;
+    const surf = sp.surface as StaveSurfaceSpec | undefined;
+    if (surf?.faceCanvas) return surf.faceCanvas as FaceCanvas;
+    return null;
+  }
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = row.spec as unknown as ParametricAssemblySpec;
+    const match = findParametricPartAndFace(asm, faceId);
+    if (!match) return null;
+    const part = asm.parts[match.partIndex]!;
+    const faceSpec = part.faces?.[match.faceKey];
+    if (faceSpec?.canvas) return faceSpec.canvas as FaceCanvas;
+    if (faceSpec?.surface && (faceSpec.surface as StaveSurfaceSpec).faceCanvas) {
+      return (faceSpec.surface as StaveSurfaceSpec).faceCanvas as FaceCanvas;
+    }
+    return null;
   }
   if (row.kind === 'COLUMN') {
     const sp = row.spec as StudioColumnRowSpec;
@@ -459,6 +992,63 @@ function writeRowFaceCanvas(row: StudioRow, canvas: FaceCanvas, faceId?: string)
       },
     };
   }
+  if (row.kind === 'COMPOSITE_PROJECT') {
+    const proj = deepClone(row.spec as unknown as StudioCompositeProjectSpec);
+    const match = findCompositeSubItem(proj, faceId ?? clonedCanvas.faceId);
+    if (!match) return row;
+    const sub = proj.subItems[match.subIndex]!;
+    if (sub.kind === 'ACCESSORY') return row;
+    const childRow: StudioRow = {
+      studioRowId: sub.subItemId,
+      quantity: 1,
+      kind: sub.kind,
+      spec: sub.spec,
+    } as StudioRow;
+    const nextFaceForChild = match.innerFaceId ?? (sub.kind === 'FLAT_PANEL' ? sub.subItemId : undefined);
+    const nextCanvasForChild: FaceCanvas = {
+      ...clonedCanvas,
+      faceId: nextFaceForChild ?? clonedCanvas.faceId ?? sub.subItemId,
+    };
+    const updatedChild = writeRowFaceCanvas(childRow, nextCanvasForChild, nextFaceForChild);
+    proj.subItems[match.subIndex] = {
+      ...sub,
+      spec: updatedChild.spec,
+    };
+    return {
+      ...row,
+      spec: proj as unknown as Record<string, unknown>,
+    };
+  }
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = deepClone(row.spec as unknown as ParametricAssemblySpec);
+    const match = findParametricPartAndFace(asm, faceId ?? clonedCanvas.faceId);
+    if (!match) return row;
+    const part = asm.parts[match.partIndex]!;
+    const existingFace = part.faces?.[match.faceKey];
+    const resolvedFaceId = existingFace?.faceId ?? match.faceKey;
+    const nextCanvas: FaceCanvas = {
+      ...clonedCanvas,
+      faceId: resolvedFaceId,
+    };
+    asm.parts[match.partIndex] = {
+      ...part,
+      faces: {
+        ...(part.faces ?? {}),
+        [match.faceKey]: {
+          ...(existingFace ?? {}),
+          faceId: resolvedFaceId,
+          canvas: nextCanvas as unknown as FaceCanvas,
+        },
+      },
+    };
+    return {
+      ...row,
+      spec: asm as unknown as Record<string, unknown>,
+    };
+  }
+  if (row.kind === 'LINEAR_TRIM') {
+    return row;
+  }
   const sp = deepClone(row.spec as StudioColumnRowSpec);
   const targetKey = faceId ?? clonedCanvas.faceId ?? 'face-0';
   const colSpec = (sp.columnSpec ?? {}) as { staves?: StaveSpec[]; [k: string]: unknown };
@@ -509,6 +1099,29 @@ export function resolveRowOrStaveSurface(
     const sp = row.spec as StudioFlatPanelSpec;
     return sp.surface ? deepClone(sp.surface) : null;
   }
+  if (row.kind === 'COMPOSITE_PROJECT') {
+    const proj = row.spec as unknown as StudioCompositeProjectSpec;
+    const match = findCompositeSubItem(proj, faceId);
+    if (!match) return null;
+    const sub = proj.subItems[match.subIndex]!;
+    if (sub.kind === 'ACCESSORY') return null;
+    const childRow = {
+      studioRowId: sub.subItemId,
+      quantity: 1,
+      kind: sub.kind,
+      spec: sub.spec,
+    } as StudioRow;
+    return resolveRowOrStaveSurface(childRow, match.innerFaceId);
+  }
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = row.spec as unknown as ParametricAssemblySpec;
+    const match = findParametricPartAndFace(asm, faceId);
+    if (!match) return null;
+    const part = asm.parts[match.partIndex]!;
+    const faceSpec = part.faces?.[match.faceKey];
+    if (faceSpec?.surface) return deepClone(faceSpec.surface as StaveSurfaceSpec);
+    return null;
+  }
   if (row.kind === 'COLUMN') {
     const sp = row.spec as StudioColumnRowSpec;
     const colSpec = sp.columnSpec as
@@ -552,6 +1165,52 @@ export function writeRowOrStaveSurface(
         ...sp,
         surface: nextSurface,
       } as unknown as Record<string, unknown>,
+    };
+  }
+  if (row.kind === 'COMPOSITE_PROJECT') {
+    const proj = deepClone(row.spec as unknown as StudioCompositeProjectSpec);
+    const match = findCompositeSubItem(proj, faceId);
+    if (!match) return row;
+    const sub = proj.subItems[match.subIndex]!;
+    if (sub.kind === 'ACCESSORY') return row;
+    const childRow = {
+      studioRowId: sub.subItemId,
+      quantity: 1,
+      kind: sub.kind,
+      spec: sub.spec,
+    } as StudioRow;
+    const updatedChild = writeRowOrStaveSurface(childRow, match.innerFaceId, updater);
+    proj.subItems[match.subIndex] = {
+      ...sub,
+      spec: updatedChild.spec,
+    };
+    return {
+      ...row,
+      spec: proj as unknown as Record<string, unknown>,
+    };
+  }
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = deepClone(row.spec as unknown as ParametricAssemblySpec);
+    const match = findParametricPartAndFace(asm, faceId);
+    if (!match) return row;
+    const part = asm.parts[match.partIndex]!;
+    const existingFace = part.faces?.[match.faceKey];
+    const prevSurf = (existingFace?.surface ?? {}) as StaveSurfaceSpec;
+    const nextSurf = deepClone(updater(deepClone(prevSurf)));
+    asm.parts[match.partIndex] = {
+      ...part,
+      faces: {
+        ...(part.faces ?? {}),
+        [match.faceKey]: {
+          ...(existingFace ?? { faceId: match.faceKey }),
+          faceId: existingFace?.faceId ?? match.faceKey,
+          surface: nextSurf as unknown as Record<string, unknown>,
+        },
+      },
+    };
+    return {
+      ...row,
+      spec: asm as unknown as Record<string, unknown>,
     };
   }
   if (row.kind === 'COLUMN') {
@@ -637,6 +1296,95 @@ export function writeRowOrStaveSurface(
     };
   }
   return row;
+}
+
+export function resolveRowFaceFeatures(
+  row: StudioRow,
+  faceId?: string | null,
+): FaceFeatureOp[] {
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = row.spec as unknown as ParametricAssemblySpec;
+    const match = findParametricPartAndFace(asm, faceId);
+    if (!match) return [];
+    const part = asm.parts[match.partIndex]!;
+    const faceSpec = part.faces?.[match.faceKey];
+    const direct = Array.isArray(faceSpec?.features)
+      ? (faceSpec.features as unknown as FaceFeatureOp[])
+      : [];
+    if (direct.length > 0) return deepClone(direct);
+    const surfFeatures = (faceSpec?.surface as { faceFeatures?: FaceFeatureOp[] } | undefined)?.faceFeatures;
+    return Array.isArray(surfFeatures) ? deepClone(surfFeatures) : [];
+  }
+  const surf = resolveRowOrStaveSurface(row, faceId) as
+    | (StaveSurfaceSpec & { faceFeatures?: FaceFeatureOp[] })
+    | null;
+  return Array.isArray(surf?.faceFeatures) ? deepClone(surf.faceFeatures) : [];
+}
+
+export function writeRowFaceFeatures(
+  row: StudioRow,
+  faceId: string | null | undefined,
+  updater: (prev: FaceFeatureOp[]) => FaceFeatureOp[],
+): StudioRow {
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = deepClone(row.spec as unknown as ParametricAssemblySpec);
+    const match = findParametricPartAndFace(asm, faceId);
+    if (!match) return row;
+    const part = asm.parts[match.partIndex]!;
+    const existingFace = part.faces?.[match.faceKey];
+    const prevFeatures = Array.isArray(existingFace?.features)
+      ? (existingFace.features as unknown as FaceFeatureOp[])
+      : [];
+    const nextFeatures = deepClone(updater(deepClone(prevFeatures)));
+    const prevSurf = (existingFace?.surface ?? {}) as Record<string, unknown>;
+    asm.parts[match.partIndex] = {
+      ...part,
+      faces: {
+        ...(part.faces ?? {}),
+        [match.faceKey]: {
+          ...(existingFace ?? { faceId: match.faceKey }),
+          faceId: existingFace?.faceId ?? match.faceKey,
+          features: nextFeatures as unknown as Array<Record<string, unknown>>,
+          surface: { ...prevSurf, faceFeatures: nextFeatures },
+        },
+      },
+    };
+    return { ...row, spec: asm as unknown as Record<string, unknown> };
+  }
+  return writeRowOrStaveSurface(row, faceId, surf => {
+    const surfWithFeatures = surf as StaveSurfaceSpec & { faceFeatures?: FaceFeatureOp[] };
+    const prevFeatures = Array.isArray(surfWithFeatures.faceFeatures)
+      ? surfWithFeatures.faceFeatures
+      : [];
+    const nextFeatures = deepClone(updater(deepClone(prevFeatures)));
+    return {
+      ...surf,
+      faceFeatures: nextFeatures,
+    } as StaveSurfaceSpec;
+  });
+}
+
+export function resolveRowPositiveVolumes(
+  row: StudioRow,
+  faceId?: string | null,
+): PositiveVolumeOp[] {
+  const surf = resolveRowOrStaveSurface(row, faceId);
+  return Array.isArray(surf?.positiveVolumes) ? deepClone(surf.positiveVolumes) : [];
+}
+
+export function writeRowPositiveVolumes(
+  row: StudioRow,
+  faceId: string | null | undefined,
+  updater: (prev: PositiveVolumeOp[]) => PositiveVolumeOp[],
+): StudioRow {
+  return writeRowOrStaveSurface(row, faceId, surf => {
+    const prevList = Array.isArray(surf.positiveVolumes) ? surf.positiveVolumes : [];
+    const nextList = deepClone(updater(deepClone(prevList)));
+    return {
+      ...surf,
+      positiveVolumes: nextList,
+    };
+  });
 }
 
 function pickOptionsByPrefixes(
@@ -752,6 +1500,45 @@ function applySelectiveCopyToRow(
     ...(source.options ? { options: deepClone(source.options) } : {}),
     ...(source.partEdges ? { partEdges: deepClone(source.partEdges) } : {}),
   });
+}
+
+const STRAY_FLAT_KEYS_ON_PARAMETRIC = [
+  'thicknessMm',
+  'frontGrooveDepthMm',
+  'widthMm',
+  'heightMm',
+  'hingeSide',
+  'hingeCount',
+  'hasHingeCup',
+] as const;
+
+export function sanitizeParametricAssemblySpec(row: StudioRow): StudioRow {
+  if (row.kind !== 'PARAMETRIC_ASSEMBLY') return row;
+  const sp = row.spec as Record<string, unknown> | undefined;
+  if (!sp || typeof sp !== 'object') return row;
+  let dirty = false;
+  for (const key of STRAY_FLAT_KEYS_ON_PARAMETRIC) {
+    if (key in sp) {
+      dirty = true;
+      break;
+    }
+  }
+  if (!dirty) return row;
+  const cleanSpec: Record<string, unknown> = { ...sp };
+  for (const key of STRAY_FLAT_KEYS_ON_PARAMETRIC) {
+    delete cleanSpec[key];
+  }
+  return { ...row, spec: cleanSpec };
+}
+
+function sanitizeDraftRows(draft: StudioDraft): StudioDraft {
+  let changed = false;
+  const nextRows = draft.rows.map((r) => {
+    const cleaned = sanitizeParametricAssemblySpec(r);
+    if (cleaned !== r) changed = true;
+    return cleaned;
+  });
+  return changed ? { ...draft, rows: nextRows } : draft;
 }
 
 function findRowIndexForIssue(draft: StudioDraft, issue: DfmIssue): number {
@@ -920,6 +1707,40 @@ function applyQuickFixToDraft(
     return draft;
   }
 
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    if (issue.code === 'PARAMETRIC_INVALID_SPEC') {
+      draft.rows[rowIdx] = sanitizeParametricAssemblySpec(row);
+      return draft;
+    }
+    const anchorPartId = issue.anchor.partId;
+    const parts = Array.isArray(sp.parts)
+      ? (sp.parts as Array<Record<string, unknown>>)
+      : [];
+    const targetPart = anchorPartId
+      ? parts.find((p) => {
+          const pid = typeof p.partId === 'string' ? p.partId : '';
+          return pid.length > 0 && (anchorPartId === pid || anchorPartId.endsWith(`/${pid}`));
+        })
+      : undefined;
+    if (targetPart) {
+      if (field === 'thicknessMm' && typeof fix.value === 'number' && fix.value > 0) {
+        const dims = (targetPart.dimsMm ?? {}) as Record<string, unknown>;
+        targetPart.dimsMm = { ...dims, thicknessMm: fix.value };
+        const pKey = typeof targetPart.partKey === 'string' ? targetPart.partKey : '';
+        if (pKey.startsWith('stemware-') && sp.furnitureConfig && typeof sp.furnitureConfig === 'object') {
+          const fc = sp.furnitureConfig as { stemwareRacks?: Array<Record<string, unknown>> };
+          const rackId = pKey.slice('stemware-'.length);
+          const rack = fc.stemwareRacks?.find((r) => r.id === rackId);
+          if (rack) rack.heightMm = fix.value;
+        }
+      } else if (field === 'materialId' && typeof fix.value === 'string') {
+        targetPart.materialId = fix.value;
+      }
+    }
+    draft.rows[rowIdx] = sanitizeParametricAssemblySpec(row);
+    return draft;
+  }
+
   if (fix.value !== undefined) {
     sp[field] = fix.value;
     draft.rows[rowIdx] = sanitizeFlatPanelDerivedFields(row);
@@ -931,7 +1752,7 @@ export function createStudioStore(
   initialDraft?: StudioDraft,
   initialOrderId = 'draft-order',
 ) {
-  const startDraft = deepClone(initialDraft ?? createDefaultStudioDraft(initialOrderId));
+  const startDraft = sanitizeDraftRows(deepClone(initialDraft ?? createDefaultStudioDraft(initialOrderId)));
   const orderId = startDraft.orderId ?? initialOrderId;
   const cache: IncrementalCompileCache = createIncrementalCompileCache(orderId);
   const initialCompiled = compileStudioDraftIncremental(startDraft, { orderId }, cache);
@@ -944,7 +1765,11 @@ export function createStudioStore(
       nextActiveRowId?: string | null,
     ) => {
       const prev = get();
-      const nextDraft = deepClone(nextDraftRaw);
+      // Structural sharing: store actions clone only the modified row/branch, avoiding 100-row deepClone overhead (E09).
+      const nextDraft: StudioDraft = {
+        ...nextDraftRaw,
+        rows: [...nextDraftRaw.rows],
+      };
       const effectiveOrderId = nextDraft.orderId ?? orderId;
       const compiled = compileStudioDraftIncremental(
         nextDraft,
@@ -980,6 +1805,18 @@ export function createStudioStore(
         nextRedoStack = [];
       }
 
+      const hasConstraintBlock = (compiled.plan.dfm.issues ?? []).some(
+        iss =>
+          iss.severity === 'BLOCKED' &&
+          (iss.code === 'CONSTRAINT_CONFLICT' ||
+            iss.code === 'CONSTRAINT_CYCLE' ||
+            iss.code === 'LOCK_CONFLICT' ||
+            iss.code === 'PART_COLLISION' ||
+            iss.code === 'NEGATIVE_OR_ZERO_DIMENSION' ||
+            iss.code === 'MISSING_REFERENCE_PART' ||
+            iss.code === 'JOINT_CONFLICT'),
+      );
+
       set({
         draft: nextDraft,
         activeRowId: resolvedActiveRowId,
@@ -987,6 +1824,9 @@ export function createStudioStore(
         compiledPlan: compiled.plan,
         recomputedRowIds: compiled.recomputedRowIds,
         reusedRowIds: compiled.reusedRowIds,
+        compileSeq: prev.compileSeq + 1,
+        lockBlockedMessage: null,
+        ...(hasConstraintBlock ? {} : { lastValidParametricDraft: nextDraft }),
         undoStack: nextUndoStack,
         redoStack: nextRedoStack,
       });
@@ -1001,9 +1841,14 @@ export function createStudioStore(
       },
       activeRowId: startDraft.rows[0]?.studioRowId ?? null,
       selectedRowIds: [],
+      activeSubItemId: null,
       activeFaceId: null,
       activeStaveId: null,
       activeZoneId: null,
+      activeEdgeCode: null,
+      lastValidParametricDraft: startDraft,
+      lockBlockedMessage: null,
+      compileSeq: 1,
       displayUnit: 'mm',
       layoutMode: 'standard_60_40',
       isFullscreen: false,
@@ -1022,6 +1867,11 @@ export function createStudioStore(
       isBottomDrawerOpen: true,
       showGrid: true,
       snapToMm: 1,
+      selectedPartPair: null,
+      selectedParts: [],
+      pairAnchorPart: null,
+      showLiveCollisions: true,
+      sceneIsolation: null,
       compiledPlan: initialCompiled.plan,
       recomputedRowIds: initialCompiled.recomputedRowIds,
       reusedRowIds: initialCompiled.reusedRowIds,
@@ -1029,7 +1879,7 @@ export function createStudioStore(
       redoStack: [],
 
       loadDraft: (nextDraftInput, recoveryPatch) => {
-        const nextDraft = deepClone(nextDraftInput);
+        const nextDraft = sanitizeDraftRows(deepClone(nextDraftInput));
         const effOrderId = nextDraft.orderId ?? orderId;
         cache.entries.clear();
         const compiled = compileStudioDraftIncremental(nextDraft, { orderId: effOrderId }, cache);
@@ -1039,9 +1889,18 @@ export function createStudioStore(
           recovery: recoveryPatch ? { ...prev.recovery, ...recoveryPatch } : prev.recovery,
           activeRowId: nextDraft.rows[0]?.studioRowId ?? null,
           selectedRowIds: [],
+          activeSubItemId: null,
           activeFaceId: null,
           activeStaveId: null,
           activeZoneId: null,
+          activeEdgeCode: null,
+          lastValidParametricDraft: nextDraft,
+          lockBlockedMessage: null,
+          selectedPartPair: null,
+          selectedParts: [],
+          pairAnchorPart: null,
+          sceneIsolation: null,
+          compileSeq: prev.compileSeq + 1,
           activeViewport: '2D',
           stage2DViewMode:
             firstKind === 'CURVE_ARCH'
@@ -1080,11 +1939,33 @@ export function createStudioStore(
       setRecoveryState: patch =>
         set(prev => ({ recovery: { ...prev.recovery, ...patch } })),
 
-      setActiveRow: rowId => set({ activeRowId: rowId }),
+      setActiveRow: rowId =>
+        set(prev => ({
+          activeRowId: rowId,
+          activeSubItemId: null,
+          ...(rowId !== prev.activeRowId
+            ? { activeFaceId: null, activeStaveId: null, activeEdgeCode: null }
+            : {}),
+        })),
       setSelectedRows: rowIds => set({ selectedRowIds: Array.from(new Set(rowIds)) }),
-      setActiveFace: faceId => set({ activeFaceId: faceId, activeStaveId: faceId }),
+      setActiveSubItem: subItemId => set({ activeSubItemId: subItemId }),
+      setActiveFace: faceId => {
+        const addr = parseSubPartFaceAddress(faceId);
+        set({
+          activeFaceId: faceId,
+          activeStaveId: faceId,
+          ...(addr.subItemId || addr.partId ? { activeSubItemId: addr.subItemId ?? addr.partId } : {}),
+        });
+      },
       setActiveStave: staveId => set({ activeStaveId: staveId, activeFaceId: staveId }),
       setActiveZone: zoneId => set({ activeZoneId: zoneId }),
+      setActiveEdge: edge => set({ activeEdgeCode: edge }),
+      setProjectTitle: title => {
+        const trimmed = title.trim();
+        if (!trimmed) return;
+        const prev = get().draft;
+        commitDraft('setProjectTitle', { ...prev, projectTitle: trimmed }, false);
+      },
       setDisplayUnit: unit => set({ displayUnit: unit }),
       setLayoutMode: mode => set({ layoutMode: mode }),
       toggleFullscreen: next =>
@@ -1124,6 +2005,154 @@ export function createStudioStore(
       setBottomDrawerOpen: open => set({ isBottomDrawerOpen: open }),
       toggleGrid: next => set(prev => ({ showGrid: next !== undefined ? next : !prev.showGrid })),
       setSnapToMm: snapMm => set({ snapToMm: snapMm > 0 ? snapMm : 1 }),
+      selectPartForPairing: (ref, anchorFallback) =>
+        set(prev => {
+          const currentList: StudioPartRef[] =
+            prev.selectedParts.length >= 2
+              ? prev.selectedParts
+              : prev.selectedPartPair
+                ? [prev.selectedPartPair[0], prev.selectedPartPair[1]]
+                : [];
+          if (currentList.length >= 2) {
+            const existingIdx = currentList.findIndex(item => isSameStudioPartRef(item, ref));
+            if (existingIdx >= 0) {
+              const remaining = currentList.filter((_, idx) => idx !== existingIdx);
+              if (remaining.length >= 2) {
+                return {
+                  selectedParts: remaining,
+                  selectedPartPair: [remaining[0]!, remaining[1]!],
+                  pairAnchorPart: null,
+                };
+              }
+              return {
+                selectedParts: [],
+                selectedPartPair: null,
+                pairAnchorPart: remaining[0] ?? null,
+              };
+            }
+            const next = [...currentList, ref];
+            return {
+              selectedParts: next,
+              selectedPartPair: [next[0]!, next[1]!],
+              pairAnchorPart: null,
+              ...(prev.activeTool === 'pair_connect' ? { activeTool: 'select' as const } : {}),
+            };
+          }
+          const anchor =
+            prev.pairAnchorPart ?? anchorFallback ?? resolveAnchorPartRefFromState(prev);
+          if (anchor && !isSameStudioPartRef(anchor, ref)) {
+            const next = [anchor, ref];
+            return {
+              selectedParts: next,
+              selectedPartPair: [anchor, ref],
+              pairAnchorPart: null,
+              ...(prev.activeTool === 'pair_connect' ? { activeTool: 'select' as const } : {}),
+            };
+          }
+          return { pairAnchorPart: ref, selectedPartPair: null, selectedParts: [] };
+        }),
+      startPairConnectFromPart: ref =>
+        set({
+          pairAnchorPart: ref,
+          selectedPartPair: null,
+          selectedParts: [],
+          activeTool: 'pair_connect',
+        }),
+      setSelectedPartPair: pair =>
+        set({
+          selectedPartPair: pair,
+          selectedParts: pair ? [pair[0], pair[1]] : [],
+          pairAnchorPart: null,
+        }),
+      setSelectedParts: parts =>
+        set(() => {
+          const deduped: StudioPartRef[] = [];
+          for (const p of parts) {
+            if (!deduped.some(existing => isSameStudioPartRef(existing, p))) {
+              deduped.push(p);
+            }
+          }
+          if (deduped.length >= 2) {
+            return {
+              selectedParts: deduped,
+              selectedPartPair: [deduped[0]!, deduped[1]!],
+              pairAnchorPart: null,
+            };
+          }
+          return {
+            selectedParts: [],
+            selectedPartPair: null,
+            pairAnchorPart: deduped[0] ?? null,
+          };
+        }),
+      removePartFromSelection: ref =>
+        set(prev => {
+          const currentList: StudioPartRef[] =
+            prev.selectedParts.length >= 2
+              ? prev.selectedParts
+              : prev.selectedPartPair
+                ? [prev.selectedPartPair[0], prev.selectedPartPair[1]]
+                : [];
+          if (currentList.length >= 2) {
+            const remaining = currentList.filter(item => !isSameStudioPartRef(item, ref));
+            if (remaining.length >= 2) {
+              return {
+                selectedParts: remaining,
+                selectedPartPair: [remaining[0]!, remaining[1]!],
+                pairAnchorPart: null,
+              };
+            }
+            return {
+              selectedParts: [],
+              selectedPartPair: null,
+              pairAnchorPart: remaining[0] ?? null,
+            };
+          }
+          if (prev.pairAnchorPart && isSameStudioPartRef(prev.pairAnchorPart, ref)) {
+            return { pairAnchorPart: null, selectedPartPair: null, selectedParts: [] };
+          }
+          return {};
+        }),
+      makePartSelectionAnchor: ref =>
+        set(prev => {
+          const currentList: StudioPartRef[] =
+            prev.selectedParts.length >= 2
+              ? prev.selectedParts
+              : prev.selectedPartPair
+                ? [prev.selectedPartPair[0], prev.selectedPartPair[1]]
+                : [];
+          const idx = currentList.findIndex(item => isSameStudioPartRef(item, ref));
+          if (idx <= 0) return {};
+          const next = [currentList[idx]!, ...currentList.filter((_, i) => i !== idx)];
+          return {
+            selectedParts: next,
+            selectedPartPair: next.length >= 2 ? [next[0]!, next[1]!] : null,
+          };
+        }),
+      swapSelectedPartPair: () =>
+        set(prev => {
+          if (prev.selectedParts.length >= 2) {
+            const next = [...prev.selectedParts];
+            const first = next[0]!;
+            next[0] = next[1]!;
+            next[1] = first;
+            return {
+              selectedParts: next,
+              selectedPartPair: [next[0]!, next[1]!],
+            };
+          }
+          return prev.selectedPartPair
+            ? { selectedPartPair: [prev.selectedPartPair[1], prev.selectedPartPair[0]] }
+            : {};
+        }),
+      clearSelectedPartPair: () =>
+        set(prev => ({
+          selectedPartPair: null,
+          selectedParts: [],
+          pairAnchorPart: null,
+          ...(prev.activeTool === 'pair_connect' ? { activeTool: 'select' as const } : {}),
+        })),
+      setShowLiveCollisions: show => set({ showLiveCollisions: show }),
 
       addRow: (row, index) => {
         const prev = get().draft;
@@ -1142,8 +2171,13 @@ export function createStudioStore(
         const prev = get().draft;
         const idx = prev.rows.findIndex(r => r.studioRowId === studioRowId);
         if (idx < 0) return;
+        if (isExplicitRowLocked(prev, studioRowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = [...prev.rows];
-        const current = deepClone(rows[idx]!);
+        const prevRow = rows[idx]!;
+        const current = deepClone(prevRow);
         const updated =
           typeof updater === 'function'
             ? updater(current)
@@ -1155,6 +2189,20 @@ export function createStudioStore(
                   ? { options: { ...(current.options ?? {}), ...deepClone(updater.options) } }
                   : {}),
               };
+        if (prevRow.kind === 'PARAMETRIC_ASSEMBLY' && updated.kind === 'PARAMETRIC_ASSEMBLY') {
+          const lockedLabel = findMutatedLockedPartLabel(
+            prev,
+            studioRowId,
+            prevRow.spec as unknown as ParametricAssemblySpec,
+            updated.spec as unknown as ParametricAssemblySpec,
+          );
+          if (lockedLabel) {
+            set({
+              lockBlockedMessage: `قطعه یا لایه «${lockedLabel}» قفل است و قابل ویرایش نیست. ابتدا قفل را باز کنید.`,
+            });
+            return;
+          }
+        }
         rows[idx] = sanitizeFlatPanelDerivedFields(updated);
         commitDraft('updateRow', { ...prev, rows }, true);
       },
@@ -1163,6 +2211,13 @@ export function createStudioStore(
         const prev = get().draft;
         const targetSet = new Set(rowIds);
         if (targetSet.size === 0) return;
+        for (const rid of targetSet) {
+          if (isExplicitRowLocked(prev, rid)) {
+            set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+            return;
+          }
+        }
+        let blockedLabel: string | null = null;
         const rows = prev.rows.map(r => {
           if (!targetSet.has(r.studioRowId)) return r;
           const current = deepClone(r);
@@ -1177,17 +2232,66 @@ export function createStudioStore(
                     ? { options: { ...(current.options ?? {}), ...deepClone(updater.options) } }
                     : {}),
                 };
+          if (r.kind === 'PARAMETRIC_ASSEMBLY' && updated.kind === 'PARAMETRIC_ASSEMBLY') {
+            const lockedLabel = findMutatedLockedPartLabel(
+              prev,
+              r.studioRowId,
+              r.spec as unknown as ParametricAssemblySpec,
+              updated.spec as unknown as ParametricAssemblySpec,
+            );
+            if (lockedLabel) {
+              blockedLabel = lockedLabel;
+              return r;
+            }
+          }
           return sanitizeFlatPanelDerivedFields(updated);
         });
+        if (blockedLabel) {
+          set({
+            lockBlockedMessage: `قطعه یا لایه «${blockedLabel}» قفل است و قابل ویرایش گروهی نیست.`,
+          });
+          return;
+        }
         commitDraft('updateRowsBulk', { ...prev, rows }, true);
       },
 
       deleteRows: rowIds => {
         const prev = get().draft;
         const delSet = new Set(rowIds);
+        const lockedRow = prev.rows.find(
+          r => delSet.has(r.studioRowId) && isPartOrLayerLocked(prev, r.studioRowId),
+        );
+        if (lockedRow) {
+          set({
+            lockBlockedMessage: `قطعه یا لایه «${lockedRow.label || lockedRow.studioRowId}» قفل است و قابل حذف نیست.`,
+          });
+          return;
+        }
         const remaining = prev.rows
           .filter(r => !delSet.has(r.studioRowId))
           .map((r, idx) => ({ ...r, rowOrder: idx }));
+        const curParts = get().selectedParts;
+        const curPair = get().selectedPartPair;
+        const curAnchor = get().pairAnchorPart;
+        if (curParts.some(p => delSet.has(p.rowId))) {
+          const remainingParts = curParts.filter(p => !delSet.has(p.rowId));
+          set({
+            selectedParts: remainingParts.length >= 2 ? remainingParts : [],
+            selectedPartPair:
+              remainingParts.length >= 2 ? [remainingParts[0]!, remainingParts[1]!] : null,
+            pairAnchorPart:
+              remainingParts.length === 1
+                ? remainingParts[0]!
+                : curAnchor && !delSet.has(curAnchor.rowId)
+                  ? curAnchor
+                  : null,
+          });
+        } else if (
+          (curPair && (delSet.has(curPair[0].rowId) || delSet.has(curPair[1].rowId))) ||
+          (curAnchor && delSet.has(curAnchor.rowId))
+        ) {
+          set({ selectedParts: [], selectedPartPair: null, pairAnchorPart: null });
+        }
         commitDraft('deleteRows', { ...prev, rows: remaining }, true);
       },
 
@@ -1221,6 +2325,18 @@ export function createStudioStore(
         const source = prev.rows.find(r => r.studioRowId === sourceId);
         if (!source) return;
         const targetSet = new Set(targetIds);
+        const lockedTarget = prev.rows.find(
+          r =>
+            targetSet.has(r.studioRowId) &&
+            r.studioRowId !== sourceId &&
+            isPartOrLayerLocked(prev, r.studioRowId),
+        );
+        if (lockedTarget) {
+          set({
+            lockBlockedMessage: `ردیف یا لایه «${lockedTarget.label || lockedTarget.studioRowId}» قفل است و کپی روی آن مجاز نیست.`,
+          });
+          return;
+        }
         const rows = prev.rows.map(r =>
           targetSet.has(r.studioRowId) && r.studioRowId !== sourceId
             ? applySelectiveCopyToRow(source, r, scope)
@@ -1252,6 +2368,10 @@ export function createStudioStore(
 
       updateFaceCanvas: (studioRowId, canvas, faceId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, studioRowId, faceId ?? canvas.faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === studioRowId ? writeRowFaceCanvas(r, canvas, faceId) : r,
         );
@@ -1260,6 +2380,10 @@ export function createStudioStore(
 
       updateZone: (studioRowId, zoneId, patch, faceId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, studioRowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== studioRowId) return r;
           const canvas = resolveRowFaceCanvas(r, faceId);
@@ -1273,6 +2397,10 @@ export function createStudioStore(
 
       updatePolygonVertices: (studioRowId, vertices) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, studioRowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== studioRowId || r.kind !== 'COLUMN') return r;
           const sp = r.spec as StudioColumnRowSpec;
@@ -1292,6 +2420,10 @@ export function createStudioStore(
 
       updateCurveGeometry: (studioRowId, arcPatch, arcIndex = 0) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, studioRowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== studioRowId || r.kind !== 'CURVE_ARCH') return r;
           const sp = r.spec as StudioCurveArchRowSpec;
@@ -1335,16 +2467,58 @@ export function createStudioStore(
 
       applyQuickFix: (issue, fix) => {
         const prev = get().draft;
+        const rowIdx = findRowIndexForIssue(prev, issue);
+        const targetRowId = rowIdx >= 0 ? prev.rows[rowIdx]!.studioRowId : null;
+        if (
+          targetRowId &&
+          isPartOrLayerLocked(prev, targetRowId, issue.anchor?.faceId)
+        ) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const nextDraft = applyQuickFixToDraft(prev, issue, fix);
         commitDraft(`quickFix:${issue.code}`, nextDraft, true);
       },
 
       applyTemplateSnapshot: (target, template, applyDimensions) => {
         const prev = get().draft;
+        const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+          Boolean(v && typeof v === 'object' && !Array.isArray(v));
+        const isOptionValueLiteral = (v: unknown): boolean =>
+          isPlainObject(v) &&
+          typeof v.state === 'string' &&
+          ['INHERITED', 'EXPLICIT_ZERO', 'DISABLED', 'VALUE'].includes(v.state);
+        const mergePartEdges = (
+          baseEdges: StudioRow['partEdges'] | undefined,
+          patchEdges: StudioRow['partEdges'] | undefined,
+        ): StudioRow['partEdges'] | undefined => {
+          if (!patchEdges) return baseEdges;
+          const nextEdges: NonNullable<StudioRow['partEdges']> = { ...(baseEdges ?? {}) };
+          for (const edgeKey of ['L1', 'L2', 'W1', 'W2'] as const satisfies readonly EdgeCode[]) {
+            const patchMap = patchEdges[edgeKey];
+            if (patchMap) {
+              nextEdges[edgeKey] = {
+                ...(nextEdges[edgeKey] ?? {}),
+                ...deepClone(patchMap),
+              };
+            }
+          }
+          return nextEdges;
+        };
+
+        if (!isPlainObject(template.payloadSnapshot)) return;
         const frozenSnap: AppliedTemplateSnapshot = deepClone(template);
         const rowIdList = 'rowIds' in target ? target.rowIds : [target.rowId];
+        const targetFaceId = 'faceId' in target ? target.faceId : undefined;
+        if (rowIdList.some(id => isPartOrLayerLocked(prev, id, targetFaceId))) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const targetSet = new Set(rowIdList);
         const payload = deepClone(template.payloadSnapshot);
+
+        let failed = false;
+        let appliedCount = 0;
 
         const rows = prev.rows.map(r => {
           if (!targetSet.has(r.studioRowId)) return r;
@@ -1352,60 +2526,304 @@ export function createStudioStore(
             ...deepClone(r),
             appliedTemplateSnapshot: deepClone(frozenSnap),
           };
+
           if (template.category === 'FACE_CANVAS') {
-            const canvasPayload = {
-              ...(payload as unknown as FaceCanvas),
+            if (updatedRow.kind === 'COMPOSITE_PROJECT' || updatedRow.kind === 'PARAMETRIC_ASSEMBLY') {
+              failed = true;
+              return r;
+            }
+            const parsedCanvas = faceCanvasSchema.safeParse(payload);
+            if (!parsedCanvas.success) {
+              failed = true;
+              return r;
+            }
+            const canvasPayload: FaceCanvas = {
+              ...parsedCanvas.data,
               appliedTemplateSnapshot: deepClone(frozenSnap),
             };
             updatedRow = writeRowFaceCanvas(updatedRow, canvasPayload, target.faceId);
           } else if (template.category === 'OPTION_BUNDLE') {
-            updatedRow = {
-              ...updatedRow,
-              options: {
-                ...(updatedRow.options ?? {}),
-                ...(payload as Record<string, OptionValue<unknown>>),
-              },
-            };
+            const isBundleWrapper =
+              ('options' in payload && !isOptionValueLiteral(payload.options)) ||
+              'partEdges' in payload;
+            if (isBundleWrapper) {
+              const unknownKeys = Object.keys(payload).filter(
+                k => k !== 'options' && k !== 'partEdges',
+              );
+              if (unknownKeys.length > 0) {
+                failed = true;
+                return r;
+              }
+              const optObj = payload.options;
+              const edgeObj = payload.partEdges;
+              const optCount = isPlainObject(optObj) ? Object.keys(optObj).length : 0;
+              const edgeCount = isPlainObject(edgeObj) ? Object.keys(edgeObj).length : 0;
+              if (optCount === 0 && edgeCount === 0) {
+                failed = true;
+                return r;
+              }
+              if (optObj !== undefined) {
+                const parsedOpts = studioRowSchema.shape.options.safeParse(optObj);
+                if (!parsedOpts.success) {
+                  failed = true;
+                  return r;
+                }
+                updatedRow = {
+                  ...updatedRow,
+                  options: {
+                    ...(updatedRow.options ?? {}),
+                    ...(parsedOpts.data ?? {}),
+                  },
+                };
+              }
+              if (edgeObj !== undefined) {
+                const parsedEdges = studioRowSchema.shape.partEdges.safeParse(edgeObj);
+                if (!parsedEdges.success) {
+                  failed = true;
+                  return r;
+                }
+                updatedRow = {
+                  ...updatedRow,
+                  partEdges: mergePartEdges(updatedRow.partEdges, parsedEdges.data),
+                };
+              }
+            } else {
+              const keys = Object.keys(payload);
+              if (keys.length === 0 || keys.some(k => !k.trim())) {
+                failed = true;
+                return r;
+              }
+              const parsedFlat = studioRowSchema.shape.options.safeParse(payload);
+              if (!parsedFlat.success) {
+                failed = true;
+                return r;
+              }
+              updatedRow = {
+                ...updatedRow,
+                options: {
+                  ...(updatedRow.options ?? {}),
+                  ...(parsedFlat.data ?? {}),
+                },
+              };
+            }
           } else if (template.category === 'DOOR_STYLE') {
-            if (updatedRow.kind === 'COLUMN' && target.faceId && (payload as { canvas?: FaceCanvas }).canvas) {
-              const canvasPayload = {
-                ...((payload as { canvas: FaceCanvas }).canvas),
+            const hasSpecWrapper = 'spec' in payload && isPlainObject(payload.spec);
+            if (!hasSpecWrapper && ('spec' in payload || 'options' in payload)) {
+              failed = true;
+              return r;
+            }
+            const styleKind = typeof payload.kind === 'string' ? payload.kind : undefined;
+            const styleSpec = (hasSpecWrapper ? payload.spec : payload) as Record<string, unknown>;
+            const styleOptionsRaw = hasSpecWrapper ? payload.options : undefined;
+            const stylePartEdgesRaw = hasSpecWrapper ? payload.partEdges : undefined;
+
+            let parsedStyleOptions: StudioRow['options'] | undefined;
+            if (styleOptionsRaw !== undefined) {
+              const parsedOpts = studioRowSchema.shape.options.safeParse(styleOptionsRaw);
+              if (!parsedOpts.success) {
+                failed = true;
+                return r;
+              }
+              parsedStyleOptions = parsedOpts.data;
+            }
+            let parsedStyleEdges: StudioRow['partEdges'] | undefined;
+            if (stylePartEdgesRaw !== undefined) {
+              const parsedEdges = studioRowSchema.shape.partEdges.safeParse(stylePartEdgesRaw);
+              if (!parsedEdges.success) {
+                failed = true;
+                return r;
+              }
+              parsedStyleEdges = parsedEdges.data;
+            }
+
+            if (updatedRow.kind === 'COLUMN') {
+              if (!target.faceId || !isPlainObject(styleSpec.canvas)) {
+                failed = true;
+                return r;
+              }
+              const parsedCanvas = faceCanvasSchema.safeParse(styleSpec.canvas);
+              if (!parsedCanvas.success) {
+                failed = true;
+                return r;
+              }
+              const canvasPayload: FaceCanvas = {
+                ...parsedCanvas.data,
                 appliedTemplateSnapshot: deepClone(frozenSnap),
               };
               updatedRow = writeRowFaceCanvas(updatedRow, canvasPayload, target.faceId);
-            } else {
+              if (parsedStyleOptions) {
+                updatedRow = {
+                  ...updatedRow,
+                  options: { ...(updatedRow.options ?? {}), ...parsedStyleOptions },
+                };
+              }
+            } else if (updatedRow.kind === 'FLAT_PANEL') {
+              if (styleKind && styleKind !== 'FLAT_PANEL') {
+                failed = true;
+                return r;
+              }
+              let validatedCanvas: FaceCanvas | undefined;
+              if (styleSpec.canvas !== undefined) {
+                const parsedCanvas = faceCanvasSchema.safeParse(styleSpec.canvas);
+                if (!parsedCanvas.success) {
+                  failed = true;
+                  return r;
+                }
+                validatedCanvas = {
+                  ...parsedCanvas.data,
+                  appliedTemplateSnapshot: deepClone(frozenSnap),
+                };
+              }
+              if (styleSpec.surface !== undefined) {
+                const parsedSurface = staveSurfaceSpecSchema.safeParse(styleSpec.surface);
+                if (!parsedSurface.success) {
+                  failed = true;
+                  return r;
+                }
+              }
+              const nextSpec: Record<string, unknown> = {
+                ...updatedRow.spec,
+                ...styleSpec,
+                ...(validatedCanvas ? { canvas: validatedCanvas } : {}),
+              };
               updatedRow = sanitizeFlatPanelDerivedFields({
                 ...updatedRow,
-                spec: {
-                  ...updatedRow.spec,
-                  ...payload,
-                },
+                spec: nextSpec,
+                ...(parsedStyleOptions
+                  ? { options: { ...(updatedRow.options ?? {}), ...parsedStyleOptions } }
+                  : {}),
+                ...(parsedStyleEdges
+                  ? { partEdges: mergePartEdges(updatedRow.partEdges, parsedStyleEdges) }
+                  : {}),
               });
+            } else {
+              failed = true;
+              return r;
             }
-          } else if (template.category === 'COLUMN_PRESET' && updatedRow.kind === 'COLUMN') {
+          } else if (template.category === 'COLUMN_PRESET') {
+            if (updatedRow.kind !== 'COLUMN') {
+              failed = true;
+              return r;
+            }
+            const colPayload =
+              payload.templateFormat === 'PARAMETRIC_COLUMN_V1' ? payload.columnSpec : payload;
+            if (!isPlainObject(colPayload)) {
+              failed = true;
+              return r;
+            }
+            const colParsed =
+              colPayload.kind === 'RECT_FILLETED'
+                ? rectFilletedSpecSchema.safeParse(colPayload)
+                : colPayload.kind === 'STAVE_CHAIN' || Array.isArray(colPayload.staves)
+                  ? columnChainSpecSchema.safeParse(colPayload)
+                  : columnSpecSchema.safeParse(colPayload);
+            if (!colParsed.success) {
+              failed = true;
+              return r;
+            }
             updatedRow = applyParametricColumnTemplatePayload(
               updatedRow,
               payload,
               applyDimensions,
             );
             updatedRow.appliedTemplateSnapshot = deepClone(frozenSnap);
-          } else if (template.category === 'CURVE_PRESET' && updatedRow.kind === 'CURVE_ARCH') {
+          } else if (template.category === 'CURVE_PRESET') {
+            if (updatedRow.kind !== 'CURVE_ARCH') {
+              failed = true;
+              return r;
+            }
+            const rawCurve =
+              isPlainObject(payload.studioRow) && isPlainObject((payload.studioRow as Record<string, unknown>).spec)
+                ? ((payload.studioRow as Record<string, unknown>).spec as Record<string, unknown>).curveArchSpec
+                : isPlainObject(payload.spec) && isPlainObject((payload.spec as Record<string, unknown>).curveArchSpec)
+                  ? (payload.spec as Record<string, unknown>).curveArchSpec
+                  : isPlainObject(payload.curveArchSpec)
+                    ? payload.curveArchSpec
+                    : payload;
+            const parsedCurve = curveArchSpecSchema.safeParse(rawCurve);
+            if (!parsedCurve.success) {
+              failed = true;
+              return r;
+            }
             updatedRow = {
               ...updatedRow,
               spec: {
                 ...updatedRow.spec,
-                curveArchSpec: payload,
+                curveArchSpec: parsedCurve.data,
               },
             };
+          } else if (template.category === 'PARAMETRIC_ASSEMBLY') {
+            if (updatedRow.kind !== 'PARAMETRIC_ASSEMBLY') {
+              failed = true;
+              return r;
+            }
+            const rawAsm =
+              isPlainObject(payload.studioRow) && isPlainObject((payload.studioRow as Record<string, unknown>).spec)
+                ? (payload.studioRow as Record<string, unknown>).spec
+                : payload.kind === 'PARAMETRIC_ASSEMBLY' && isPlainObject(payload.spec)
+                  ? payload.spec
+                  : payload;
+            const parsedAsm = parametricAssemblySpecSchema.safeParse(rawAsm);
+            if (!parsedAsm.success) {
+              failed = true;
+              return r;
+            }
+            updatedRow = {
+              ...updatedRow,
+              spec: parsedAsm.data as unknown as Record<string, unknown>,
+            };
+          } else if (template.category === 'COMPOSITE_PROJECT') {
+            if (updatedRow.kind !== 'COMPOSITE_PROJECT') {
+              failed = true;
+              return r;
+            }
+            const hasWrapper = payload.kind === 'COMPOSITE_PROJECT' && isPlainObject(payload.spec);
+            const candidateSpec = hasWrapper ? payload.spec : payload;
+            const parsedComp = studioCompositeProjectSpecSchema.safeParse(candidateSpec);
+            if (!parsedComp.success) {
+              failed = true;
+              return r;
+            }
+            let nextOptions = updatedRow.options;
+            if (hasWrapper && payload.options !== undefined) {
+              const parsedOpts = studioRowSchema.shape.options.safeParse(payload.options);
+              if (!parsedOpts.success) {
+                failed = true;
+                return r;
+              }
+              nextOptions = { ...(updatedRow.options ?? {}), ...(parsedOpts.data ?? {}) };
+            }
+            updatedRow = {
+              ...updatedRow,
+              spec: parsedComp.data as unknown as Record<string, unknown>,
+              ...(nextOptions ? { options: nextOptions } : {}),
+            };
+          } else {
+            failed = true;
+            return r;
           }
+
+          const rowValidated = studioRowSchema.safeParse(updatedRow);
+          if (!rowValidated.success) {
+            failed = true;
+            return r;
+          }
+          appliedCount += 1;
           return updatedRow;
         });
 
+        if (failed || appliedCount === 0) {
+          return;
+        }
         commitDraft(`applyTemplate:${template.code}`, { ...prev, rows }, true);
       },
 
       updateColumnStave: (rowId, staveId, updater) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, staveId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COLUMN') return r;
           const sp = deepClone(r.spec as StudioColumnRowSpec);
@@ -1423,6 +2841,10 @@ export function createStudioStore(
       setColumnStaveCount: (rowId, count) => {
         const targetCount = Math.max(2, Math.min(12, Math.round(count)));
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         let nextStaveIds: string[] = [];
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COLUMN') return r;
@@ -1556,6 +2978,10 @@ export function createStudioStore(
 
       addColumnStave: rowId => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const row = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'COLUMN');
         const staves = (
           (row?.spec as StudioColumnRowSpec | undefined)?.columnSpec as
@@ -1568,6 +2994,10 @@ export function createStudioStore(
 
       removeColumnStave: (rowId, staveId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, staveId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         let fallbackActiveId: string | null = null;
         let removedActive = false;
         const rows = prev.rows.map(r => {
@@ -1611,6 +3041,10 @@ export function createStudioStore(
 
       applyColumnChainForm: (rowId, form) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         let firstStaveId: string | null = null;
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COLUMN') return r;
@@ -1761,6 +3195,10 @@ export function createStudioStore(
 
       reorderColumnStave: (rowId, staveId, direction) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, staveId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COLUMN') return r;
           const sp = deepClone(r.spec as StudioColumnRowSpec);
@@ -1783,6 +3221,10 @@ export function createStudioStore(
 
       duplicateColumnStave: (rowId, staveId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, staveId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COLUMN') return r;
           const sp = deepClone(r.spec as StudioColumnRowSpec);
@@ -1814,6 +3256,10 @@ export function createStudioStore(
 
       mirrorColumnStave: (rowId, staveId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, staveId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COLUMN') return r;
           const sp = deepClone(r.spec as StudioColumnRowSpec);
@@ -1854,6 +3300,10 @@ export function createStudioStore(
         const prev = get().draft;
         const targetSet = new Set(staveIds);
         if (targetSet.size === 0) return;
+        if (staveIds.some(sid => isPartOrLayerLocked(prev, rowId, sid))) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COLUMN') return r;
           const sp = deepClone(r.spec as StudioColumnRowSpec);
@@ -1886,6 +3336,10 @@ export function createStudioStore(
 
       updateDirectMargins: (rowId, marginsPatch, faceId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId) return r;
           const existingCanvas = resolveRowFaceCanvas(r, faceId);
@@ -1969,6 +3423,10 @@ export function createStudioStore(
         const door = getPlusChoobDoorByCode(doorModelCode);
         if (!door) return;
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId) return r;
           if (r.kind === 'FLAT_PANEL') {
@@ -2043,6 +3501,24 @@ export function createStudioStore(
             };
             return { ...r, spec: sp as unknown as Record<string, unknown> };
           }
+          if (r.kind === 'COMPOSITE_PROJECT' || r.kind === 'PARAMETRIC_ASSEMBLY') {
+            const existingCanvas = resolveRowFaceCanvas(r, faceId);
+            const canvas = buildFaceCanvasForPlusChoobModel(door, {
+              faceId: existingCanvas?.faceId ?? faceId ?? 'face-main',
+              thicknessMm: prev.projectDefaults.thicknessMm ?? 18,
+              panelWidthMm: 500,
+              panelHeightMm: 720,
+            });
+            const snap = buildAppliedTemplateSnapshotForPlusChoob(door, canvas);
+            const nextCanvas: FaceCanvas = { ...canvas, appliedTemplateSnapshot: snap };
+            let updated = writeRowFaceCanvas(r, nextCanvas, faceId ?? undefined);
+            updated = writeRowOrStaveSurface(updated, faceId, surf => ({
+              ...surf,
+              faceCanvas: nextCanvas,
+              appliedTemplateSnapshot: snap,
+            }));
+            return updated;
+          }
           return r;
         });
         commitDraft(`applyPlusChoob:${doorModelCode}`, { ...prev, rows }, true);
@@ -2050,6 +3526,10 @@ export function createStudioStore(
 
       updateSurfaceSpec: (rowId, faceId, updater) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId ? writeRowOrStaveSurface(r, faceId, updater) : r,
         );
@@ -2058,6 +3538,10 @@ export function createStudioStore(
 
       addSurfaceElement: (rowId, faceId, element) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId
             ? writeRowOrStaveSurface(r, faceId, surf => ({
@@ -2071,6 +3555,10 @@ export function createStudioStore(
 
       updateSurfaceElement: (rowId, faceId, elementId, patch) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId
             ? writeRowOrStaveSurface(r, faceId, surf => ({
@@ -2086,6 +3574,10 @@ export function createStudioStore(
 
       removeSurfaceElement: (rowId, faceId, elementId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId
             ? writeRowOrStaveSurface(r, faceId, surf => ({
@@ -2099,6 +3591,10 @@ export function createStudioStore(
 
       upsertMachiningOperation: (rowId, faceId, op) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId
             ? writeRowOrStaveSurface(r, faceId, surf => {
@@ -2117,6 +3613,10 @@ export function createStudioStore(
 
       removeMachiningOperation: (rowId, faceId, opId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId
             ? writeRowOrStaveSurface(r, faceId, surf => ({
@@ -2130,6 +3630,10 @@ export function createStudioStore(
 
       upsertIndependentAccessory: (rowId, faceId, acc) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId
             ? writeRowOrStaveSurface(r, faceId, surf => {
@@ -2148,6 +3652,10 @@ export function createStudioStore(
 
       removeIndependentAccessory: (rowId, faceId, accId) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r =>
           r.studioRowId === rowId
             ? writeRowOrStaveSurface(r, faceId, surf => ({
@@ -2159,8 +3667,38 @@ export function createStudioStore(
         commitDraft(`removeAccessory:${accId}`, { ...prev, rows }, true);
       },
 
+      updateProjectSettings: patch => {
+        const prev = get().draft;
+        const nextSettings: ProjectSettingsV2 = {
+          ...(prev.projectSettings ?? {}),
+          ...deepClone(patch),
+        };
+        const nextDefaults = { ...prev.projectDefaults };
+        if (typeof nextSettings.leftWallThicknessMm === 'number' && nextSettings.leftWallThicknessMm > 0) {
+          nextDefaults.thicknessMm = nextSettings.leftWallThicknessMm;
+        }
+        commitDraft(
+          'updateProjectSettings',
+          { ...prev, projectDefaults: nextDefaults, projectSettings: nextSettings },
+          true,
+        );
+      },
+
+      upgradeWorkshopStandards: nextStandards => {
+        const prev = get().draft;
+        commitDraft(
+          'upgradeWorkshopStandards',
+          { ...prev, workshopStandards: deepClone(nextStandards) },
+          true,
+        );
+      },
+
       updateCompositeSubItemTransform3D: (rowId, subItemId, patch) => {
         const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, subItemId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
           if (r.studioRowId !== rowId || r.kind !== 'COMPOSITE_PROJECT') return r;
           const sp = deepClone(r.spec as unknown as StudioCompositeProjectSpec);
@@ -2179,6 +3717,1255 @@ export function createStudioStore(
           return { ...r, spec: sp as unknown as Record<string, unknown> };
         });
         commitDraft(`updateCompositeTransform3D:${subItemId}`, { ...prev, rows }, true);
+      },
+
+      addCompositeSubItem: (rowId, subItem) => {
+        const prev = get().draft;
+        if (isExplicitRowLocked(prev, rowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'COMPOSITE_PROJECT') return r;
+          const sp = deepClone(r.spec as unknown as StudioCompositeProjectSpec);
+          const list = Array.isArray(sp.subItems) ? sp.subItems : [];
+          sp.subItems = [...list, deepClone(subItem)];
+          return { ...r, spec: sp as unknown as Record<string, unknown> };
+        });
+        commitDraft(`افزودن زیربخش ${subItem.label ?? subItem.subItemId}`, { ...prev, rows }, true);
+        set({ activeSubItemId: subItem.subItemId });
+      },
+
+      removeCompositeSubItem: (rowId, subItemId) => {
+        const prev = get().draft;
+        if (isExplicitRowLocked(prev, rowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        let changed = false;
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'COMPOSITE_PROJECT') return r;
+          const sp = deepClone(r.spec as unknown as StudioCompositeProjectSpec);
+          if (!Array.isArray(sp.subItems) || sp.subItems.length <= 1) return r;
+          const next = sp.subItems.filter(s => s.subItemId !== subItemId);
+          if (next.length === sp.subItems.length) return r;
+          sp.subItems = next;
+          changed = true;
+          return { ...r, spec: sp as unknown as Record<string, unknown> };
+        });
+        if (!changed) return;
+        commitDraft(`حذف زیربخش ${subItemId}`, { ...prev, rows }, true);
+        if (get().activeSubItemId === subItemId) {
+          set({ activeSubItemId: null });
+        }
+      },
+
+      duplicateCompositeSubItem: (rowId, subItemId) => {
+        const prev = get().draft;
+        if (isExplicitRowLocked(prev, rowId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        let newSubId: string | null = null;
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'COMPOSITE_PROJECT') return r;
+          const sp = deepClone(r.spec as unknown as StudioCompositeProjectSpec);
+          const idx = Array.isArray(sp.subItems) ? sp.subItems.findIndex(s => s.subItemId === subItemId) : -1;
+          if (idx < 0) return r;
+          const orig = sp.subItems[idx]!;
+          const existingIds = new Set(sp.subItems.map(s => s.subItemId));
+          let candidate = `${orig.subItemId}-copy`;
+          let n = 2;
+          while (existingIds.has(candidate)) {
+            candidate = `${orig.subItemId}-copy-${n++}`;
+          }
+          newSubId = candidate;
+          const cloned: CompositeProjectSubItem = {
+            ...deepClone(orig),
+            subItemId: candidate,
+            label: orig.label ? `${orig.label} (کپی)` : candidate,
+            transform3D: {
+              ...(orig.transform3D ?? { xMm: 0, yMm: 0, zMm: 0, rotYDeg: 0 }),
+              xMm: (orig.transform3D?.xMm ?? 0) + 400,
+            },
+          };
+          const next = [...sp.subItems];
+          next.splice(idx + 1, 0, cloned);
+          sp.subItems = next;
+          return { ...r, spec: sp as unknown as Record<string, unknown> };
+        });
+        if (!newSubId) return;
+        commitDraft(`کپی زیربخش ${subItemId}`, { ...prev, rows }, true);
+        set({ activeSubItemId: newSubId });
+      },
+
+      updateCompositeSubItemSpec: (rowId, subItemId, updater) => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, subItemId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'COMPOSITE_PROJECT') return r;
+          const sp = deepClone(r.spec as unknown as StudioCompositeProjectSpec);
+          if (!Array.isArray(sp.subItems)) return r;
+          sp.subItems = sp.subItems.map(sub =>
+            sub.subItemId === subItemId ? updater(deepClone(sub)) : sub,
+          );
+          return { ...r, spec: sp as unknown as Record<string, unknown> };
+        });
+        commitDraft(`ویرایش زیربخش ${subItemId}`, { ...prev, rows }, true);
+      },
+
+      snapCompositeSubItem: (rowId, targetSubItemId, anchorSubItemId, mode) => {
+        if (targetSubItemId === anchorSubItemId) return;
+        const state = get();
+        const prev = state.draft;
+        if (isPartOrLayerLocked(prev, rowId, targetSubItemId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const row = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'COMPOSITE_PROJECT');
+        if (!row) return;
+        const sp = deepClone(row.spec as unknown as StudioCompositeProjectSpec);
+        const compiledRow = state.compiledPlan.rows.find(r => r.studioRowId === rowId);
+        if (!compiledRow || !Array.isArray(sp.subItems)) return;
+        const boxes = computeCompositeSubItemBoxes({
+          studioRowId: rowId,
+          subItems: sp.subItems,
+          placements3D: compiledRow.placements3D,
+        });
+        const targetBox = boxes.get(targetSubItemId);
+        const anchorBox = boxes.get(anchorSubItemId);
+        const targetSub = sp.subItems.find(s => s.subItemId === targetSubItemId);
+        if (!targetBox || !anchorBox || !targetSub) return;
+
+        const nextTransform = computeCompositeSnapTransform({
+          targetBox,
+          anchorBox,
+          targetTransform: targetSub.transform3D ?? { xMm: 0, yMm: 0, zMm: 0, rotYDeg: 0 },
+          mode,
+        });
+
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId) return r;
+          const updatedSpec = deepClone(r.spec as unknown as StudioCompositeProjectSpec);
+          updatedSpec.subItems = updatedSpec.subItems.map(s =>
+            s.subItemId === targetSubItemId ? { ...s, transform3D: nextTransform } : s,
+          );
+          return { ...r, spec: updatedSpec as unknown as Record<string, unknown> };
+        });
+        commitDraft(`اسنپ ${targetSubItemId} (${mode})`, { ...prev, rows }, true);
+      },
+
+      mergeRowsIntoCompositeProject: (rowIds, titleFa) => {
+        const state = get();
+        const prev = state.draft;
+        const idSet = new Set(rowIds);
+        const mergeableKinds = new Set([
+          'FLAT_PANEL',
+          'COLUMN',
+          'CURVE_ARCH',
+          'PARAMETRIC_ASSEMBLY',
+          'LINEAR_TRIM',
+        ]);
+        const targetRows = prev.rows.filter(r => idSet.has(r.studioRowId) && mergeableKinds.has(r.kind));
+        if (targetRows.length < 2) return null;
+        if (targetRows.some(r => isExplicitRowLocked(prev, r.studioRowId))) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return null;
+        }
+
+        const compiledById = new Map(state.compiledPlan.rows.map(r => [r.studioRowId, r]));
+        let cursorX = 0;
+        const subItems: CompositeProjectSubItem[] = [];
+
+        for (let idx = 0; idx < targetRows.length; idx++) {
+          const r = targetRows[idx]!;
+          const comp = compiledById.get(r.studioRowId);
+          const comps = (comp?.placements3D ?? []).filter(p => p.partKind === 'COMPONENT');
+          let minX = Infinity;
+          let maxX = -Infinity;
+          for (const p of comps) {
+            minX = Math.min(minX, p.positionMm.x - p.dimsMm.widthMm / 2);
+            maxX = Math.max(maxX, p.positionMm.x + p.dimsMm.widthMm / 2);
+          }
+          const spanW = Number.isFinite(minX) && Number.isFinite(maxX) ? Math.max(100, maxX - minX) : 600;
+          const localCenterShift = Number.isFinite(minX) && Number.isFinite(maxX) ? -(minX + maxX) / 2 : 0;
+          const xCenter = Math.round((cursorX + spanW / 2 + localCenterShift) * 100) / 100;
+          cursorX += spanW;
+
+          subItems.push({
+            subItemId: `sub-${idx + 1}-${r.studioRowId.slice(0, 18)}`,
+            label: r.label ?? `بخش ${idx + 1}`,
+            kind: r.kind as CompositeProjectSubItem['kind'],
+            spec: deepClone(r.spec),
+            transform3D: { xMm: xCenter, yMm: 0, zMm: 0, rotYDeg: 0 },
+          });
+        }
+
+        // Center the merged group around X = 0
+        const totalSpan = cursorX;
+        for (const sub of subItems) {
+          sub.transform3D.xMm = Math.round((sub.transform3D.xMm - totalSpan / 2) * 100) / 100;
+        }
+
+        const newRowId = `comp-${Date.now().toString(36)}`;
+        const compositeLabel = titleFa?.trim() || 'پروژه ترکیبی ادغام‌شده';
+        const compositeRow: StudioRow = {
+          studioRowId: newRowId,
+          label: compositeLabel,
+          quantity: 1,
+          kind: 'COMPOSITE_PROJECT',
+          spec: {
+            partName: compositeLabel,
+            ...(prev.projectDefaults?.materialId ? { materialId: prev.projectDefaults.materialId } : {}),
+            ...(prev.projectDefaults?.materialType ? { materialType: prev.projectDefaults.materialType } : {}),
+            subItems,
+          },
+        };
+
+        const mergedIds = new Set(targetRows.map(r => r.studioRowId));
+        const firstIdx = prev.rows.findIndex(r => mergedIds.has(r.studioRowId));
+        const remaining = prev.rows.filter(r => !mergedIds.has(r.studioRowId));
+        const insertAt = Math.max(0, Math.min(firstIdx, remaining.length));
+        remaining.splice(insertAt, 0, compositeRow);
+
+        commitDraft('ادغام ردیف‌ها در پروژه ترکیبی', { ...prev, rows: remaining }, true, newRowId);
+        set({ selectedRowIds: [newRowId], activeSubItemId: subItems[0]?.subItemId ?? null });
+        return newRowId;
+      },
+
+      upsertFaceFeature: (rowId, faceId, feature) => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r =>
+          r.studioRowId === rowId
+            ? writeRowFaceFeatures(r, faceId, existing => {
+                const idx = existing.findIndex(f => f.id === feature.id);
+                return idx >= 0
+                  ? existing.map((f, i) => (i === idx ? deepClone(feature) : f))
+                  : [...existing, deepClone(feature)];
+              })
+            : r,
+        );
+        commitDraft(`upsertFaceFeature:${feature.kind}`, { ...prev, rows }, true);
+      },
+
+      removeFaceFeature: (rowId, faceId, featureId) => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r =>
+          r.studioRowId === rowId
+            ? writeRowFaceFeatures(r, faceId, existing => existing.filter(f => f.id !== featureId))
+            : r,
+        );
+        commitDraft(`removeFaceFeature:${featureId}`, { ...prev, rows }, true);
+      },
+
+      upsertPositiveVolume: (rowId, faceId, volume) => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r =>
+          r.studioRowId === rowId
+            ? writeRowPositiveVolumes(r, faceId, existing => {
+                const idx = existing.findIndex(v => v.id === volume.id);
+                return idx >= 0
+                  ? existing.map((v, i) => (i === idx ? deepClone(volume) : v))
+                  : [...existing, deepClone(volume)];
+              })
+            : r,
+        );
+        commitDraft(`upsertPositiveVolume:${volume.kind}`, { ...prev, rows }, true);
+      },
+
+      removePositiveVolume: (rowId, faceId, volumeId) => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r =>
+          r.studioRowId === rowId
+            ? writeRowPositiveVolumes(r, faceId, existing => existing.filter(v => v.id !== volumeId))
+            : r,
+        );
+        commitDraft(`removePositiveVolume:${volumeId}`, { ...prev, rows }, true);
+      },
+
+      toggleVolumeItemHidden: (rowId, faceId, source, itemId) => {
+        const prev = get().draft;
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId) return r;
+          if (source === 'POSITIVE') {
+            return writeRowPositiveVolumes(r, faceId, list =>
+              list.map(v => (v.id === itemId ? { ...v, hidden: !v.hidden } : v)),
+            );
+          }
+          if (source === 'FEATURE') {
+            return writeRowFaceFeatures(r, faceId, list =>
+              list.map(f => (f.id === itemId ? { ...f, hidden: !f.hidden } : f)),
+            );
+          }
+          return writeRowOrStaveSurface(r, faceId, surf => {
+            if (source === 'MACHINING') {
+              const ops = (surf.machiningOperations ?? []).map(op =>
+                op.id === itemId ? { ...op, hidden: !op.hidden } : op,
+              );
+              return { ...surf, machiningOperations: ops };
+            }
+            const els = (surf.surfaceElements ?? []).map(el =>
+              el.id === itemId ? { ...el, hidden: !el.hidden } : el,
+            );
+            return { ...surf, surfaceElements: els };
+          });
+        });
+        commitDraft(`toggleVolumeHidden:${itemId}`, { ...prev, rows }, true);
+      },
+
+      toggleVolumeItemLocked: (rowId, faceId, source, itemId) => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId) return r;
+          if (source === 'POSITIVE') {
+            return writeRowPositiveVolumes(r, faceId, list =>
+              list.map(v => (v.id === itemId ? { ...v, locked: !v.locked } : v)),
+            );
+          }
+          if (source === 'FEATURE') {
+            return writeRowFaceFeatures(r, faceId, list =>
+              list.map(f => (f.id === itemId ? { ...f, locked: !f.locked } : f)),
+            );
+          }
+          return writeRowOrStaveSurface(r, faceId, surf => {
+            if (source === 'MACHINING') {
+              const ops = (surf.machiningOperations ?? []).map(op =>
+                op.id === itemId ? { ...op, locked: !op.locked } : op,
+              );
+              return { ...surf, machiningOperations: ops };
+            }
+            const els = (surf.surfaceElements ?? []).map(el =>
+              el.id === itemId ? { ...el, locked: !el.locked } : el,
+            );
+            return { ...surf, surfaceElements: els };
+          });
+        });
+        commitDraft(`toggleVolumeLocked:${itemId}`, { ...prev, rows }, true);
+      },
+
+      removeVolumeItem: (rowId, faceId, source, itemId) => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, faceId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId) return r;
+          if (source === 'POSITIVE') {
+            return writeRowPositiveVolumes(r, faceId, list => list.filter(v => v.id !== itemId));
+          }
+          if (source === 'FEATURE') {
+            return writeRowFaceFeatures(r, faceId, list => list.filter(f => f.id !== itemId));
+          }
+          return writeRowOrStaveSurface(r, faceId, surf => {
+            if (source === 'MACHINING') {
+              return {
+                ...surf,
+                machiningOperations: (surf.machiningOperations ?? []).filter(op => op.id !== itemId),
+              };
+            }
+            return {
+              ...surf,
+              surfaceElements: (surf.surfaceElements ?? []).filter(el => el.id !== itemId),
+            };
+          });
+        });
+        commitDraft(`removeVolumeItem:${itemId}`, { ...prev, rows }, true);
+      },
+
+      addDesignLayer: (layer, rowId) => {
+        const prev = get().draft;
+        if (rowId) {
+          const rows = prev.rows.map(r => {
+            if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+            const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+            const layers = Array.isArray(asm.layers) && asm.layers.length > 0 ? asm.layers : createDefaultDesignLayers();
+            asm.layers = [...layers, deepClone(layer)];
+            return { ...r, spec: asm as unknown as Record<string, unknown> };
+          });
+          commitDraft(`addDesignLayer:${layer.layerId}`, { ...prev, rows }, true);
+          return;
+        }
+        const layers = Array.isArray(prev.layers) && prev.layers.length > 0 ? prev.layers : createDefaultDesignLayers();
+        commitDraft(`addDesignLayer:${layer.layerId}`, { ...prev, layers: [...layers, deepClone(layer)] }, true);
+      },
+
+      renameDesignLayer: (layerId, labelFa, rowId) => {
+        const trimmed = labelFa.trim();
+        if (!trimmed) return;
+        const prev = get().draft;
+        if (rowId) {
+          const rows = prev.rows.map(r => {
+            if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+            const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+            const layers = Array.isArray(asm.layers) && asm.layers.length > 0 ? asm.layers : createDefaultDesignLayers();
+            asm.layers = layers.map(l => (l.layerId === layerId ? { ...l, nameFa: trimmed } : l));
+            return { ...r, spec: asm as unknown as Record<string, unknown> };
+          });
+          commitDraft(`renameDesignLayer:${layerId}`, { ...prev, rows }, true);
+          return;
+        }
+        const layers = Array.isArray(prev.layers) && prev.layers.length > 0 ? prev.layers : createDefaultDesignLayers();
+        commitDraft(
+          `renameDesignLayer:${layerId}`,
+          { ...prev, layers: layers.map(l => (l.layerId === layerId ? { ...l, nameFa: trimmed } : l)) },
+          true,
+        );
+      },
+
+      reorderDesignLayer: (layerId, direction, rowId) => {
+        const prev = get().draft;
+        const move = (list: DesignLayer[]) => {
+          const sorted = [...list].sort((a, b) => a.sortOrder - b.sortOrder);
+          const idx = sorted.findIndex(l => l.layerId === layerId);
+          if (idx < 0) return sorted;
+          const target = direction === 'up' ? idx - 1 : idx + 1;
+          if (target < 0 || target >= sorted.length) return sorted;
+          const next = [...sorted];
+          const [item] = next.splice(idx, 1);
+          next.splice(target, 0, item!);
+          return next.map((l, i) => ({ ...l, sortOrder: i }));
+        };
+        if (rowId) {
+          const rows = prev.rows.map(r => {
+            if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+            const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+            const layers = Array.isArray(asm.layers) && asm.layers.length > 0 ? asm.layers : createDefaultDesignLayers();
+            asm.layers = move(layers);
+            return { ...r, spec: asm as unknown as Record<string, unknown> };
+          });
+          commitDraft(`reorderDesignLayer:${layerId}`, { ...prev, rows }, true);
+          return;
+        }
+        const layers = Array.isArray(prev.layers) && prev.layers.length > 0 ? prev.layers : createDefaultDesignLayers();
+        commitDraft(`reorderDesignLayer:${layerId}`, { ...prev, layers: move(layers) }, true);
+      },
+
+      deleteDesignLayer: (layerId, reassignToLayerId, rowId) => {
+        const prev = get().draft;
+        if (!reassignToLayerId || reassignToLayerId === layerId) {
+          return { ok: false, errorFa: 'برای حذف لایه، یک لایه جایگزین معتبر انتخاب کنید.' };
+        }
+        if (rowId) {
+          const targetRow = prev.rows.find(r => r.studioRowId === rowId);
+          if (targetRow?.kind === 'PARAMETRIC_ASSEMBLY') {
+            const asm = targetRow.spec as unknown as ParametricAssemblySpec;
+            const layers = Array.isArray(asm.layers) && asm.layers.length > 0 ? asm.layers : createDefaultDesignLayers();
+            if (layers.length <= 1) {
+              return { ok: false, errorFa: 'حداقل یک لایه باید در پروژه باقی بماند.' };
+            }
+          }
+          const rows = prev.rows.map(r => {
+            if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+            const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+            const layers = Array.isArray(asm.layers) && asm.layers.length > 0 ? asm.layers : createDefaultDesignLayers();
+            asm.layers = layers.filter(l => l.layerId !== layerId);
+            asm.parts = (asm.parts ?? []).map(p =>
+              p.layerId === layerId ? { ...p, layerId: reassignToLayerId } : p,
+            );
+            return { ...r, spec: asm as unknown as Record<string, unknown> };
+          });
+          commitDraft(`deleteDesignLayer:${layerId}`, { ...prev, rows }, true);
+          return { ok: true };
+        }
+        const layers = Array.isArray(prev.layers) && prev.layers.length > 0 ? prev.layers : createDefaultDesignLayers();
+        if (layers.length <= 1) {
+          return { ok: false, errorFa: 'حداقل یک لایه باید در پروژه باقی بماند.' };
+        }
+        const rows = prev.rows.map(r => {
+          if (r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.parts = (asm.parts ?? []).map(p =>
+            p.layerId === layerId ? { ...p, layerId: reassignToLayerId } : p,
+          );
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(
+          `deleteDesignLayer:${layerId}`,
+          { ...prev, layers: layers.filter(l => l.layerId !== layerId), rows },
+          true,
+        );
+        return { ok: true };
+      },
+
+      updateDesignLayerFlags: (layerId, patch, rowId) => {
+        const prev = get().draft;
+        if (rowId) {
+          const rows = prev.rows.map(r => {
+            if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+            const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+            const layers = Array.isArray(asm.layers) && asm.layers.length > 0 ? asm.layers : createDefaultDesignLayers();
+            asm.layers = layers.map(l => (l.layerId === layerId ? { ...l, ...deepClone(patch), layerId } : l));
+            return { ...r, spec: asm as unknown as Record<string, unknown> };
+          });
+          commitDraft(`updateDesignLayerFlags:${layerId}`, { ...prev, rows }, true);
+          return;
+        }
+        const layers = Array.isArray(prev.layers) && prev.layers.length > 0 ? prev.layers : createDefaultDesignLayers();
+        commitDraft(
+          `updateDesignLayerFlags:${layerId}`,
+          {
+            ...prev,
+            layers: layers.map(l => (l.layerId === layerId ? { ...l, ...deepClone(patch), layerId } : l)),
+          },
+          true,
+        );
+      },
+
+      updateParametricAssembly: (rowId, updater) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY');
+        if (!targetRow) return;
+        const prevAsm = targetRow.spec as unknown as ParametricAssemblySpec;
+        const nextSpec = deepClone(updater(deepClone(prevAsm)));
+        const lockedLabel = findMutatedLockedPartLabel(prev, rowId, prevAsm, nextSpec);
+        if (lockedLabel) {
+          set({
+            lockBlockedMessage: `قطعه یا لایه «${lockedLabel}» قفل است و قابل ویرایش نیست. ابتدا قفل را باز کنید.`,
+          });
+          return;
+        }
+        const rows = prev.rows.map(r =>
+          r.studioRowId === rowId ? { ...r, spec: nextSpec as unknown as Record<string, unknown> } : r,
+        );
+        commitDraft('updateParametricAssembly', { ...prev, rows }, true);
+      },
+
+      updateParametricPartJoint: (rowId, jointId, patch) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY');
+        if (!targetRow) return;
+        const prevAsm = targetRow.spec as unknown as ParametricAssemblySpec;
+        const targetJoint = (prevAsm.joints ?? []).find(j => j.jointId === jointId);
+        if (
+          targetJoint &&
+          (isPartOrLayerLocked(prev, rowId, targetJoint.partAId) ||
+            isPartOrLayerLocked(prev, rowId, targetJoint.partBId))
+        ) {
+          set({
+            lockBlockedMessage:
+              'یکی از قطعات متصل‌شده یا لایه آن قفل است؛ امکان تغییر اتصال بدون بازکردن قفل وجود ندارد.',
+          });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.joints = (asm.joints ?? []).map(j =>
+            j.jointId === jointId ? { ...j, ...deepClone(patch), jointId } : j,
+          );
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`updateParametricPartJoint:${jointId}`, { ...prev, rows }, true);
+      },
+
+      addParametricPartJoint: (rowId, joint) => {
+        if (!joint.partAId || !joint.partBId || joint.partAId === joint.partBId) {
+          return false;
+        }
+        const prev = get().draft;
+        const targetRow = prev.rows.find(
+          r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY',
+        );
+        if (!targetRow) return false;
+        if (
+          isExplicitRowLocked(prev, rowId) ||
+          isPartOrLayerLocked(prev, rowId, joint.partAId) ||
+          isPartOrLayerLocked(prev, rowId, joint.partBId)
+        ) {
+          set({
+            lockBlockedMessage:
+              'یکی از قطعات متصل‌شده یا لایه آن قفل است؛ امکان افزودن اتصال بدون بازکردن قفل وجود ندارد.',
+          });
+          return false;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.joints = [...(asm.joints ?? []), deepClone(joint)];
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`addParametricPartJoint:${joint.jointId}`, { ...prev, rows }, true);
+        return true;
+      },
+
+      removeParametricPartJoint: (rowId, jointId) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(
+          r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY',
+        );
+        if (!targetRow) return false;
+        const prevAsm = targetRow.spec as unknown as ParametricAssemblySpec;
+        const targetJoint = (prevAsm.joints ?? []).find(j => j.jointId === jointId);
+        if (!targetJoint) return false;
+        if (
+          isExplicitRowLocked(prev, rowId) ||
+          isPartOrLayerLocked(prev, rowId, targetJoint.partAId) ||
+          isPartOrLayerLocked(prev, rowId, targetJoint.partBId)
+        ) {
+          set({
+            lockBlockedMessage:
+              'یکی از قطعات متصل‌شده یا لایه آن قفل است؛ امکان حذف اتصال بدون بازکردن قفل وجود ندارد.',
+          });
+          return false;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.joints = (asm.joints ?? []).filter(j => j.jointId !== jointId);
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`removeParametricPartJoint:${jointId}`, { ...prev, rows }, true);
+        return true;
+      },
+
+      updateParametricBackPanel: (rowId, backPanel) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(
+          r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY',
+        );
+        const asmSpec = targetRow?.spec as unknown as ParametricAssemblySpec | undefined;
+        const backPartLocked = (asmSpec?.parts ?? []).some(
+          p =>
+            (p.partKey === 'BACK_PANEL' || p.partId.toLowerCase().includes('back')) &&
+            isPartOrLayerLocked(prev, rowId, p.partId),
+        );
+        if (
+          isExplicitRowLocked(prev, rowId) ||
+          isPartOrLayerLocked(prev, rowId, 'back_panel') ||
+          backPartLocked
+        ) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.backPanel = deepClone(backPanel);
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft('updateParametricBackPanel', { ...prev, rows }, true);
+      },
+
+      upsertParametricPairJoint: (rowId, joint) => {
+        if (!joint.partAId || !joint.partBId || joint.partAId === joint.partBId) {
+          return false;
+        }
+        const prev = get().draft;
+        const targetRow = prev.rows.find(
+          r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY',
+        );
+        if (!targetRow) return false;
+        if (
+          isExplicitRowLocked(prev, rowId) ||
+          isPartOrLayerLocked(prev, rowId, joint.partAId) ||
+          isPartOrLayerLocked(prev, rowId, joint.partBId)
+        ) {
+          set({
+            lockBlockedMessage:
+              'یکی از قطعات متصل‌شده یا لایه آن قفل است؛ امکان تنظیم اتصال بدون بازکردن قفل وجود ندارد.',
+          });
+          return false;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          const curJoints = asm.joints ?? [];
+          const existingIdx = curJoints.findIndex(
+            j =>
+              (j.partAId === joint.partAId && j.partBId === joint.partBId) ||
+              (j.partAId === joint.partBId && j.partBId === joint.partAId),
+          );
+          if (existingIdx >= 0) {
+            const existingId = curJoints[existingIdx]!.jointId;
+            asm.joints = curJoints.map((j, i) =>
+              i === existingIdx ? { ...deepClone(joint), jointId: existingId } : j,
+            );
+          } else {
+            asm.joints = [...curJoints, deepClone(joint)];
+          }
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`upsertParametricPairJoint:${joint.partAId}-${joint.partBId}`, { ...prev, rows }, true);
+        return true;
+      },
+
+      upsertParametricPairConstraint: (rowId, constraint) => {
+        const prev = get().draft;
+        const touchedParts = [
+          constraint.targetPartId,
+          constraint.referencePartId,
+          ...(constraint.referencePartIds ?? []),
+          ...(constraint.targetPartIds ?? []),
+        ].filter((id): id is string => Boolean(id));
+        if (
+          isExplicitRowLocked(prev, rowId) ||
+          touchedParts.some(pid => isPartOrLayerLocked(prev, rowId, pid))
+        ) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          const curConstraints = asm.constraints ?? [];
+          const existingIdx = curConstraints.findIndex(
+            c =>
+              c.kind === constraint.kind &&
+              c.axis === constraint.axis &&
+              ((c.targetPartId === constraint.targetPartId &&
+                c.referencePartId === constraint.referencePartId) ||
+                (c.targetPartId === constraint.referencePartId &&
+                  c.referencePartId === constraint.targetPartId)),
+          );
+          if (existingIdx >= 0) {
+            const existingId = curConstraints[existingIdx]!.constraintId;
+            asm.constraints = curConstraints.map((c, i) =>
+              i === existingIdx ? { ...deepClone(constraint), constraintId: existingId } : c,
+            );
+          } else {
+            asm.constraints = [...curConstraints, deepClone(constraint)];
+          }
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`upsertParametricPairConstraint:${constraint.kind}`, { ...prev, rows }, true);
+      },
+
+      addParametricConstraint: (rowId, constraint) => {
+        const prev = get().draft;
+        const touchedParts = [
+          constraint.targetPartId,
+          constraint.referencePartId,
+          ...(constraint.referencePartIds ?? []),
+          ...(constraint.targetPartIds ?? []),
+        ].filter((id): id is string => Boolean(id));
+        if (
+          isExplicitRowLocked(prev, rowId) ||
+          touchedParts.some(pid => isPartOrLayerLocked(prev, rowId, pid))
+        ) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.constraints = [...(asm.constraints ?? []), deepClone(constraint)];
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`addParametricConstraint:${constraint.kind}`, { ...prev, rows }, true);
+      },
+
+      removeParametricConstraint: (rowId, constraintId) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(
+          r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY',
+        );
+        const existingConstraint = (
+          (targetRow?.spec as unknown as ParametricAssemblySpec | undefined)?.constraints ?? []
+        ).find(c => c.constraintId === constraintId);
+        const touchedParts = existingConstraint
+          ? [
+              existingConstraint.targetPartId,
+              existingConstraint.referencePartId,
+              ...(existingConstraint.referencePartIds ?? []),
+              ...(existingConstraint.targetPartIds ?? []),
+            ].filter((id): id is string => Boolean(id))
+          : [];
+        if (
+          isExplicitRowLocked(prev, rowId) ||
+          touchedParts.some(pid => isPartOrLayerLocked(prev, rowId, pid))
+        ) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.constraints = (asm.constraints ?? []).filter(c => c.constraintId !== constraintId);
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`removeParametricConstraint:${constraintId}`, { ...prev, rows }, true);
+      },
+
+      recoverLastValidParametricState: () => {
+        const snap = get().lastValidParametricDraft;
+        if (!snap) return false;
+        commitDraft('recoverLastValidParametricState', snap, true);
+        return true;
+      },
+
+      resetParametricPartOverride: (rowId, partId, fieldKey = 'widthMm', action = 'reset') => {
+        const prev = get().draft;
+        if (isPartOrLayerLocked(prev, rowId, partId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          const conflictMatch = (asm.overrideConflicts ?? []).find(
+            c => c.partId === partId && c.field === fieldKey,
+          );
+          if (conflictMatch) {
+            const nextAsm = resolvePartOverrideConflict(
+              asm,
+              conflictMatch.conflictId,
+              action === 'keep' ? 'keep_detached' : 'revert_to_default',
+            );
+            return { ...r, spec: nextAsm as unknown as Record<string, unknown> };
+          }
+          asm.parts = (asm.parts ?? []).map(p =>
+            p.partId === partId && action === 'reset' ? resetToInherited(p, fieldKey) : p,
+          );
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`resetParametricPartOverride:${partId}`, { ...prev, rows }, true);
+      },
+
+      resetAllParametricPartOverrides: (rowId, partId) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(
+          r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY',
+        );
+        if (!targetRow) return;
+        if (isPartOrLayerLocked(prev, rowId, partId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.parts = (asm.parts ?? []).map(p => {
+            if (p.partId !== partId) return p;
+            let cur: ParametricPart = p;
+            for (const key of Object.keys(p.overrides ?? {})) {
+              cur = resetToInherited(cur, key);
+            }
+            return cur;
+          });
+          if (Array.isArray(asm.overrideConflicts)) {
+            const remaining = asm.overrideConflicts.filter(c => c.partId !== partId);
+            if (remaining.length > 0) asm.overrideConflicts = remaining;
+            else delete asm.overrideConflicts;
+          }
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`resetAllParametricPartOverrides:${partId}`, { ...prev, rows }, true);
+      },
+
+      updateParametricPart: (rowId, partId, patch) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(
+          r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY',
+        );
+        if (!targetRow) return false;
+        const prevAsm = targetRow.spec as unknown as ParametricAssemblySpec;
+        const prevPart = (prevAsm.parts ?? []).find(p => p.partId === partId);
+        if (!prevPart) return false;
+
+        const hasStructuralOrPropPatch = Boolean(
+          patch.label !== undefined ||
+            patch.dimsMm !== undefined ||
+            patch.materialId !== undefined ||
+            patch.materialType !== undefined ||
+            patch.finish !== undefined ||
+            patch.grainDirection !== undefined ||
+            (patch.visibilityFlags &&
+              (patch.visibilityFlags.exteriorVisible !== undefined ||
+                patch.visibilityFlags.concealedStructure !== undefined ||
+                patch.visibilityFlags.excludeFromBuild !== undefined)),
+        );
+        if (hasStructuralOrPropPatch && isPartOrLayerLocked(prev, rowId, partId)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return false;
+        }
+
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.parts = (asm.parts ?? []).map(p => {
+            if (p.partId !== partId) return p;
+            let nextPart: ParametricPart = {
+              ...p,
+              dimsMm: { ...p.dimsMm },
+              visibilityFlags: {
+                hiddenInScene: p.visibilityFlags?.hiddenInScene ?? false,
+                exteriorVisible: p.visibilityFlags?.exteriorVisible ?? true,
+                concealedStructure: p.visibilityFlags?.concealedStructure ?? false,
+                excludeFromBuild: p.visibilityFlags?.excludeFromBuild ?? false,
+              },
+              ...(p.overrides ? { overrides: deepClone(p.overrides) } : {}),
+            };
+
+            const setOverride = (key: string, value: unknown, fallbackBase?: unknown) => {
+              const curOv = nextPart.overrides ?? {};
+              const existingBase = curOv[key]?.baseValue;
+              const baseValue = existingBase !== undefined ? existingBase : fallbackBase;
+              nextPart.overrides = {
+                ...curOv,
+                [key]: {
+                  value,
+                  provenance: 'override',
+                  isOverridden: true,
+                  ...(baseValue !== undefined ? { baseValue } : {}),
+                },
+              };
+            };
+
+            if (patch.label !== undefined) {
+              const trimmed = patch.label.trim();
+              if (trimmed) {
+                const oldLabel = p.label;
+                nextPart.label = trimmed;
+                setOverride('label', trimmed, oldLabel);
+              }
+            }
+
+            if (patch.dimsMm) {
+              for (const k of ['widthMm', 'heightMm', 'thicknessMm'] as const) {
+                const val = patch.dimsMm[k];
+                if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+                  const oldDim = p.dimsMm[k];
+                  nextPart.dimsMm[k] = val;
+                  setOverride(k, val, oldDim);
+                }
+              }
+            }
+
+            if (patch.materialId !== undefined) {
+              if (patch.materialId === null) {
+                nextPart = resetToInherited(nextPart, 'materialId');
+              } else {
+                const matId = patch.materialId.trim();
+                if (matId) {
+                  const oldMatId = p.materialId;
+                  nextPart.materialId = matId;
+                  if (patch.materialType !== undefined) {
+                    const matType = patch.materialType?.trim();
+                    if (matType) nextPart.materialType = matType;
+                    else delete nextPart.materialType;
+                  }
+                  setOverride('materialId', matId, oldMatId);
+                }
+              }
+            }
+
+            if (patch.finish !== undefined) {
+              if (patch.finish === null || !patch.finish.trim()) {
+                if (nextPart.overrides?.finish) {
+                  nextPart = resetToInherited(nextPart, 'finish');
+                } else {
+                  delete nextPart.finish;
+                }
+              } else {
+                const fin = patch.finish.trim();
+                const oldFin = p.finish;
+                nextPart.finish = fin;
+                setOverride('finish', fin, oldFin);
+              }
+            }
+
+            if (patch.grainDirection !== undefined) {
+              if (patch.grainDirection === null) {
+                nextPart = resetToInherited(nextPart, 'grainDirection');
+              } else {
+                const oldGrain = p.grainDirection;
+                nextPart.grainDirection = patch.grainDirection;
+                setOverride('grainDirection', patch.grainDirection, oldGrain);
+              }
+            }
+
+            if (patch.visibilityFlags) {
+              nextPart.visibilityFlags = {
+                ...nextPart.visibilityFlags,
+                ...patch.visibilityFlags,
+              };
+              if (
+                patch.visibilityFlags.concealedStructure !== undefined &&
+                nextPart.materialRole !== 'LAMINATION_CORE'
+              ) {
+                nextPart.materialRole = patch.visibilityFlags.concealedStructure
+                  ? 'HIDDEN_SUBSTRUCTURE'
+                  : 'VISIBLE_FACADE';
+              }
+            }
+
+            return nextPart;
+          });
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+
+        commitDraft(`updateParametricPart:${partId}`, { ...prev, rows }, true);
+        return true;
+      },
+
+      togglePartLock: (rowId, partId, locked) => {
+        const prev = get().draft;
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+          const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+          asm.parts = (asm.parts ?? []).map(p =>
+            p.partId === partId ? { ...p, locked } : p,
+          );
+          return { ...r, spec: asm as unknown as Record<string, unknown> };
+        });
+        commitDraft(`togglePartLock:${partId}`, { ...prev, rows }, true);
+      },
+
+      assignPartToLayer: (rowId, partId, layerId) => {
+        const prev = get().draft;
+        const targetRow = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY');
+        if (!targetRow) return false;
+        if (isPartOrLayerLocked(prev, rowId, partId)) {
+          set({
+            lockBlockedMessage:
+              'این قطعه یا لایه فعلی آن قفل است؛ برای انتقال بین لایه‌ها ابتدا قفل را باز کنید.',
+          });
+          return false;
+        }
+        const asm = deepClone(targetRow.spec as unknown as ParametricAssemblySpec);
+        const layers = Array.isArray(asm.layers) && asm.layers.length > 0 ? asm.layers : createDefaultDesignLayers();
+        const destLayer = layers.find(l => l.layerId === layerId);
+        if (destLayer?.locked) {
+          set({
+            lockBlockedMessage: `لایه مقصد «${destLayer.nameFa}» قفل است؛ ابتدا قفل آن را باز کنید.`,
+          });
+          return false;
+        }
+        let found = false;
+        asm.parts = (asm.parts ?? []).map(p => {
+          if (p.partId !== partId) return p;
+          found = true;
+          return { ...p, layerId };
+        });
+        if (!found) return false;
+        const rows = prev.rows.map(r =>
+          r.studioRowId === rowId ? { ...r, spec: asm as unknown as Record<string, unknown> } : r,
+        );
+        commitDraft(`assignPartToLayer:${partId}`, { ...prev, rows }, true);
+        return true;
+      },
+
+      setRowHiddenInScene: (rowId, hidden) => {
+        const prev = get().draft;
+        const target = prev.rows.find(r => r.studioRowId === rowId);
+        if (!target) return;
+        const rowLayerId = target.kind !== 'PARAMETRIC_ASSEMBLY' ? resolveRowLayerId(target) : null;
+        const isDraftLayerHidden = Boolean(
+          rowLayerId &&
+            Array.isArray(prev.layers) &&
+            prev.layers.some(l => l.layerId === rowLayerId && l.visible === false),
+        );
+        if (hidden && Boolean(target.hiddenInScene)) return;
+        if (!hidden && !target.hiddenInScene && !isDraftLayerHidden) return;
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId) return r;
+          if (hidden) return { ...r, hiddenInScene: true };
+          const { hiddenInScene: _drop, ...rest } = r;
+          void _drop;
+          return rest as StudioRow;
+        });
+        const layers =
+          !hidden && isDraftLayerHidden && rowLayerId && Array.isArray(prev.layers)
+            ? prev.layers.map(l => (l.layerId === rowLayerId ? { ...l, visible: true } : l))
+            : prev.layers;
+        commitDraft(
+          `setRowHiddenInScene:${rowId}`,
+          { ...prev, rows, ...(layers ? { layers } : {}) },
+          true,
+        );
+        const iso = get().sceneIsolation;
+        if (hidden && iso?.rowId === rowId) set({ sceneIsolation: null });
+      },
+
+      setRowLocked: (rowId, locked) => {
+        const prev = get().draft;
+        const target = prev.rows.find(r => r.studioRowId === rowId);
+        if (!target || Boolean(target.locked) === locked) return;
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId) return r;
+          if (locked) return { ...r, locked: true };
+          const { locked: _drop, ...rest } = r;
+          void _drop;
+          return rest as StudioRow;
+        });
+        commitDraft(`setRowLocked:${rowId}`, { ...prev, rows }, true);
+      },
+
+      toggleDesignLayerVisible: (layerId, visible, rowId) => {
+        const prev = get().draft;
+        if (rowId) {
+          const target = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'PARAMETRIC_ASSEMBLY');
+          if (!target) return;
+          const rows = prev.rows.map(r => {
+            if (r.studioRowId !== rowId || r.kind !== 'PARAMETRIC_ASSEMBLY') return r;
+            const asm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+            const layers =
+              Array.isArray(asm.layers) && asm.layers.length > 0
+                ? asm.layers
+                : createDefaultDesignLayers();
+            asm.layers = layers.map(l => (l.layerId === layerId ? { ...l, visible } : l));
+            asm.parts = (asm.parts ?? []).map(p =>
+              (p.layerId ?? 'layer-structure') === layerId
+                ? {
+                    ...p,
+                    visibilityFlags: {
+                      hiddenInScene: !visible,
+                      exteriorVisible: p.visibilityFlags?.exteriorVisible ?? true,
+                      concealedStructure: p.visibilityFlags?.concealedStructure ?? false,
+                      excludeFromBuild: p.visibilityFlags?.excludeFromBuild ?? false,
+                    },
+                  }
+                : p,
+            );
+            return { ...r, spec: asm as unknown as Record<string, unknown> };
+          });
+          commitDraft(`toggleDesignLayerVisible:${layerId}`, { ...prev, rows }, true);
+          return;
+        }
+        const layers =
+          Array.isArray(prev.layers) && prev.layers.length > 0
+            ? prev.layers
+            : createDefaultDesignLayers();
+        commitDraft(
+          `toggleDesignLayerVisible:${layerId}`,
+          {
+            ...prev,
+            layers: layers.map(l => (l.layerId === layerId ? { ...l, visible } : l)),
+          },
+          true,
+        );
+      },
+
+      toggleScenePartHidden: (rowId, partKey, partId) => {
+        const prev = get().draft;
+        const target = prev.rows.find(r => r.studioRowId === rowId);
+        if (!target || !partKey) return;
+        if (target.kind === 'FLAT_PANEL') {
+          // A flat panel is a single part: its eye is the row eye.
+          get().setRowHiddenInScene(rowId, !target.hiddenInScene);
+          return;
+        }
+        if (target.kind === 'PARAMETRIC_ASSEMBLY') {
+          const asm = target.spec as unknown as ParametricAssemblySpec;
+          const part = findParametricPartForKey(asm, partKey, partId);
+          if (!part) return;
+          const partLayerId = part.layerId ?? 'layer-structure';
+          const layersList = Array.isArray(asm.layers) ? asm.layers : [];
+          const partLayer = layersList.find(l => l.layerId === partLayerId);
+          const isLayerHidden = Boolean(partLayer && partLayer.visible === false);
+          const nextHidden = !part.visibilityFlags?.hiddenInScene;
+          const rows = prev.rows.map(r => {
+            if (r.studioRowId !== rowId) return r;
+            const nextAsm = deepClone(r.spec as unknown as ParametricAssemblySpec);
+            if (isLayerHidden && Array.isArray(nextAsm.layers)) {
+              nextAsm.layers = nextAsm.layers.map(l =>
+                l.layerId === partLayerId ? { ...l, visible: true } : l,
+              );
+            }
+            nextAsm.parts = (nextAsm.parts ?? []).map(p => {
+              if (isLayerHidden && (p.layerId ?? 'layer-structure') === partLayerId) {
+                return {
+                  ...p,
+                  visibilityFlags: {
+                    hiddenInScene: p.partId !== part.partId,
+                    exteriorVisible: p.visibilityFlags?.exteriorVisible ?? true,
+                    concealedStructure: p.visibilityFlags?.concealedStructure ?? false,
+                    excludeFromBuild: p.visibilityFlags?.excludeFromBuild ?? false,
+                  },
+                };
+              }
+              return p.partId === part.partId
+                ? {
+                    ...p,
+                    visibilityFlags: {
+                      hiddenInScene: nextHidden,
+                      exteriorVisible: p.visibilityFlags?.exteriorVisible ?? true,
+                      concealedStructure: p.visibilityFlags?.concealedStructure ?? false,
+                      excludeFromBuild: p.visibilityFlags?.excludeFromBuild ?? false,
+                    },
+                  }
+                : p;
+            });
+            return { ...r, spec: nextAsm as unknown as Record<string, unknown> };
+          });
+          commitDraft(`toggleScenePartHidden:${part.partId}`, { ...prev, rows }, true);
+          return;
+        }
+        const current = Array.isArray(target.hiddenPartKeys) ? target.hiddenPartKeys : [];
+        const nextKeys = current.includes(partKey)
+          ? current.filter(k => k !== partKey)
+          : [...current, partKey];
+        const rows = prev.rows.map(r => {
+          if (r.studioRowId !== rowId) return r;
+          if (nextKeys.length > 0) return { ...r, hiddenPartKeys: nextKeys };
+          const { hiddenPartKeys: _drop, ...rest } = r;
+          void _drop;
+          return rest as StudioRow;
+        });
+        commitDraft(`toggleScenePartHidden:${rowId}:${partKey}`, { ...prev, rows }, true);
+      },
+
+      showAllInScene: () => {
+        const prev = get().draft;
+        if (countHiddenSceneItems(prev) === 0) {
+          if (get().sceneIsolation) set({ sceneIsolation: null });
+          return;
+        }
+        const rows = prev.rows.map(r => {
+          const { hiddenInScene: _h, hiddenPartKeys: _k, ...rest } = r;
+          void _h;
+          void _k;
+          if (rest.kind !== 'PARAMETRIC_ASSEMBLY') return rest as StudioRow;
+          const asm = deepClone(rest.spec as unknown as ParametricAssemblySpec);
+          if (Array.isArray(asm.layers)) {
+            asm.layers = asm.layers.map(l => (l.visible === false ? { ...l, visible: true } : l));
+          }
+          asm.parts = (asm.parts ?? []).map(p =>
+            p.visibilityFlags?.hiddenInScene
+              ? { ...p, visibilityFlags: { ...p.visibilityFlags, hiddenInScene: false } }
+              : p,
+          );
+          return { ...rest, spec: asm as unknown as Record<string, unknown> } as StudioRow;
+        });
+        const layers = Array.isArray(prev.layers)
+          ? prev.layers.map(l => (l.visible === false ? { ...l, visible: true } : l))
+          : prev.layers;
+        commitDraft('showAllInScene', { ...prev, rows, ...(layers ? { layers } : {}) }, true);
+        set({ sceneIsolation: null });
+      },
+
+      setSceneIsolation: target => set({ sceneIsolation: target }),
+
+      notifyLockBlocked: (messageFa = DEFAULT_LOCK_BLOCKED_FA) => {
+        set({ lockBlockedMessage: messageFa });
+      },
+
+      clearLockBlockedMessage: () => {
+        set({ lockBlockedMessage: null });
       },
 
       runBatchCommand: (label, mutator) => {

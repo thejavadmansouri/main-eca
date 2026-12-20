@@ -37,21 +37,35 @@ export class LotsService {
     });
   }
 
-  /** بچ‌هایی که تا N روز آینده منقضی می‌شوند (پیش‌فرض ۳۰ روز) */
-  async expiring(days = 30) {
-    const limit = new Date(Date.now() + Math.min(365, Math.max(1, days)) * 86_400_000);
+  /** بچ‌هایی که تا N روز آینده منقضی می‌شوند (پیش‌فرض ۳۰ روز، یا با includeNoExpiry همه بچ‌ها) */
+  async expiring(days = 30, includeNoExpiry = false) {
+    const clampedDays = Math.min(3650, Math.max(1, Number.isFinite(days) ? days : 30));
+    const limit = new Date(Date.now() + clampedDays * 86_400_000);
     return this.prisma.inventoryLot.findMany({
-      where: { expiryDate: { not: null, lte: limit } },
-      orderBy: { expiryDate: 'asc' },
-      take: 50,
+      where: includeNoExpiry
+        ? { OR: [{ expiryDate: null }, { expiryDate: { lte: limit } }] }
+        : { expiryDate: { not: null, lte: limit } },
+      orderBy: [{ expiryDate: 'asc' }, { createdAt: 'desc' }],
+      take: includeNoExpiry ? 200 : 50,
       include: { product: { select: { id: true, name: true, unit: true } } },
     });
   }
 
-  /** بچ‌های یک کالا */
-  async byProduct(productId: string) {
+  /** بچ‌های یک کالا (یا آخرین بچ‌ها وقتی productId مشخص نشود) */
+  async byProduct(productId?: string) {
+    const trimmed = productId?.trim();
+    if (!trimmed) {
+      return this.prisma.inventoryLot.findMany({
+        orderBy: [{ expiryDate: 'asc' }, { createdAt: 'desc' }],
+        take: 200,
+        include: {
+          product: { select: { id: true, name: true, unit: true } },
+          location: { select: { name: true } },
+        },
+      });
+    }
     return this.prisma.inventoryLot.findMany({
-      where: { productId },
+      where: { productId: trimmed },
       orderBy: { expiryDate: 'asc' },
       include: { location: { select: { name: true } } },
     });

@@ -2,6 +2,7 @@
 
 import { createContext, useContext, type ReactNode } from "react";
 
+import { useAuthStore } from "@/lib/auth-store";
 import { useCarts } from "./carts";
 
 /**
@@ -11,15 +12,24 @@ import { useCarts } from "./carts";
  * به هر صفحه‌ی دیگری می‌رود، `PosPage` از درخت unmount می‌شود و هر state محلی‌اش
  * — یعنی همه‌ی تب‌ها — پاک می‌شود. layoutِ ادمین هنگام جابه‌جایی بین صفحات
  * unmount نمی‌شود، پس این Provider همان‌جا می‌نشیند و تب‌ها بین رفت‌وآمدها زنده
- * می‌مانند. (با رفرشِ کاملِ صفحه هنوز پاک می‌شوند؛ آن یک تصمیمِ جداست.)
+ * می‌مانند. با تغییر کاربر یا خروج، کل Provider بر اساس `userId` بازنشانی می‌شود (02.05-F06).
  */
 type CartsApi = ReturnType<typeof useCarts>;
 
 const CartsContext = createContext<CartsApi | null>(null);
 
-export function CartsProvider({ children }: { children: ReactNode }) {
+function CartsProviderInner({ children }: { children: ReactNode }) {
   const value = useCarts();
   return <CartsContext.Provider value={value}>{children}</CartsContext.Provider>;
+}
+
+export function CartsProvider({ children }: { children: ReactNode }) {
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+  return (
+    <CartsProviderInner key={userId ?? "__anon__"}>
+      {children}
+    </CartsProviderInner>
+  );
 }
 
 export function useCartsContext(): CartsApi {

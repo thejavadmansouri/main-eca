@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
 
 export class VoiceInventoryDto {
   @IsString()
@@ -12,4 +12,8 @@ export class VoiceInventoryDto {
   @IsString()
   @IsNotEmpty({ message: 'شناسه جلسه الزامی است' })
   sessionId: string;
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
 }

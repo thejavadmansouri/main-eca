@@ -28,6 +28,7 @@ import {
 import { toFa, formatPrice } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ErrorState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/page-header";
 import { useToast } from "@/hooks/use-toast";
@@ -62,7 +63,7 @@ export default function MachinesPage() {
   const { toast } = useToast();
   const [filter, setFilter] = React.useState<PmFilter>("ALL");
 
-  const { data: machines = [], isLoading } = useQuery({
+  const { data: machines = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ["machines"],
     queryFn: () => getMachines(),
   });
@@ -171,31 +172,31 @@ export default function MachinesPage() {
         <Card className="p-3.5 border-border bg-blue-500/5 border-blue-500/20">
           <div className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">کل دستگاه‌ها</div>
           <div className="text-2xl font-black text-blue-700 dark:text-blue-400 mt-1">
-            {toFa(machines.length)}
+            {isLoading || isError ? "—" : toFa(machines.length)}
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">
-            {toFa(dedicatedWsMachines.length)} دستگاه با ایستگاه کاری مستقل
+            {isLoading || isError ? "در انتظار داده معتبر" : `${toFa(dedicatedWsMachines.length)} دستگاه با ایستگاه کاری مستقل`}
           </div>
         </Card>
 
-        <Card className={`p-3.5 border transition-all ${overdueMachines.length > 0 ? "bg-rose-500/10 border-rose-500/30" : "bg-emerald-500/5 border-emerald-500/20"}`}>
-          <div className={`text-[11px] font-semibold ${overdueMachines.length > 0 ? "text-rose-700 dark:text-rose-400" : "text-emerald-700 dark:text-emerald-400"}`}>
+        <Card className={`p-3.5 border transition-all ${isLoading || isError ? "border-border bg-muted/20" : overdueMachines.length > 0 ? "bg-rose-500/10 border-rose-500/30" : "bg-emerald-500/5 border-emerald-500/20"}`}>
+          <div className={`text-[11px] font-semibold ${isLoading || isError ? "text-muted-foreground" : overdueMachines.length > 0 ? "text-rose-700 dark:text-rose-400" : "text-emerald-700 dark:text-emerald-400"}`}>
             سررسید / معوق PM
           </div>
-          <div className={`text-2xl font-black mt-1 ${overdueMachines.length > 0 ? "text-rose-700 dark:text-rose-400" : "text-emerald-700 dark:text-emerald-400"}`}>
-            {toFa(overdueMachines.length)}
+          <div className={`text-2xl font-black mt-1 ${isLoading || isError ? "text-muted-foreground" : overdueMachines.length > 0 ? "text-rose-700 dark:text-rose-400" : "text-emerald-700 dark:text-emerald-400"}`}>
+            {isLoading || isError ? "—" : toFa(overdueMachines.length)}
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">
-            {overdueMachines.length > 0 ? "نیازمند تعویض روغن یا قطعه" : "هیچ سرویس معوقی وجود ندارد"}
+            {isLoading || isError ? "وضعیت نامشخص" : overdueMachines.length > 0 ? "نیازمند تعویض روغن یا قطعه" : "هیچ سرویس معوقی وجود ندارد"}
           </div>
         </Card>
 
-        <Card className={`p-3.5 border transition-all ${dueSoonMachines.length > 0 ? "bg-amber-500/10 border-amber-500/30" : "border-border"}`}>
-          <div className={`text-[11px] font-semibold ${dueSoonMachines.length > 0 ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}>
+        <Card className={`p-3.5 border transition-all ${!isLoading && !isError && dueSoonMachines.length > 0 ? "bg-amber-500/10 border-amber-500/30" : "border-border"}`}>
+          <div className={`text-[11px] font-semibold ${!isLoading && !isError && dueSoonMachines.length > 0 ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}>
             نزدیک سررسید (≥۸۰٪)
           </div>
-          <div className={`text-2xl font-black mt-1 ${dueSoonMachines.length > 0 ? "text-amber-700 dark:text-amber-400" : "text-foreground"}`}>
-            {toFa(dueSoonMachines.length)}
+          <div className={`text-2xl font-black mt-1 ${!isLoading && !isError && dueSoonMachines.length > 0 ? "text-amber-700 dark:text-amber-400" : "text-foreground"}`}>
+            {isLoading || isError ? "—" : toFa(dueSoonMachines.length)}
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">
             در آستانهٔ زمان تعویض روغن / بازبینی
@@ -205,7 +206,7 @@ export default function MachinesPage() {
         <Card className="p-3.5 border-border bg-muted/20">
           <div className="text-[11px] font-semibold text-muted-foreground">ایستگاه‌های فعال متصل</div>
           <div className="text-2xl font-black text-foreground mt-1">
-            {toFa(dedicatedWsMachines.length)}
+            {isLoading || isError ? "—" : toFa(dedicatedWsMachines.length)}
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">
             متصل به صف تولید و تبلت کارگاه
@@ -241,6 +242,12 @@ export default function MachinesPage() {
         <div className="py-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
           <Loader2 className="size-4 animate-spin" /> در حال خواندن دستگاه‌ها…
         </div>
+      ) : isError ? (
+        <ErrorState
+          message="خطا در دریافت لیست دستگاه‌ها و سرویس‌های دوره‌ای"
+          error={error}
+          onRetry={() => refetch()}
+        />
       ) : filteredMachines.length === 0 ? (
         <Card className="p-10 text-center border-dashed">
           <Wrench className="size-8 mx-auto text-muted-foreground/40" />

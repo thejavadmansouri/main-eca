@@ -61,7 +61,7 @@ export function ProductStock({ productId }: { productId: string }) {
         {q.isLoading ? (
           <LoadingState />
         ) : q.isError ? (
-          <ErrorState onRetry={() => q.refetch()} />
+          <ErrorState error={q.error} onRetry={() => q.refetch()} />
         ) : rows.length === 0 ? (
           <EmptyState
             title="موجودی ندارد"

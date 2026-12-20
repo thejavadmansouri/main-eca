@@ -9,6 +9,7 @@ import {
   UploadedFile,
   Patch,
   Param,
+  Put,
   Req,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -16,12 +17,14 @@ import type { Express } from 'express';
 import { UsersService } from './users.service';
 import { UploadsService } from '../uploads/uploads.service';
 import {
+  ChangeOwnPasswordDto,
   ChangePasswordDto,
   ChangeRoleDto,
   ChangeSiteAccessDto,
   CreateUserDto,
   UpdatePermissionsDto,
   ToggleActiveDto,
+  UpdateSidebarConfigDto,
 } from './dto/user.dto';
 
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -45,6 +48,26 @@ export class UsersController {
   @Get('me/capabilities')
   getMyCapabilities(@Req() req: any) {
     return this.service.getMyCapabilities(req.user.userId);
+  }
+
+  /** خواندن تنظیمات شخصی‌سازی‌شده منوی سمت راست کاربر جاری */
+  @UseGuards(JwtAuthGuard)
+  @Get('me/sidebar-config')
+  getMySidebarConfig(@Req() req: any) {
+    return this.service.getMySidebarConfig(req.user.userId);
+  }
+
+  /** ذخیره تنظیمات شخصی‌سازی‌شده منوی سمت راست کاربر جاری */
+  @UseGuards(JwtAuthGuard)
+  @Put('me/sidebar-config')
+  saveMySidebarConfig(
+    @Req() req: any,
+    @Body() body: UpdateSidebarConfigDto,
+  ) {
+    return this.service.saveMySidebarConfig(
+      req.user.userId,
+      body?.config ?? null,
+    );
   }
 
   @UseGuards(JwtAuthGuard)
@@ -110,6 +133,16 @@ export class UsersController {
     @Req() req: any,
   ) {
     return this.service.changeRole(id, body.role, req.user?.userId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('me/password')
+  changeOwnPassword(@Req() req: any, @Body() body: ChangeOwnPasswordDto) {
+    return this.service.changeOwnPassword(
+      req.user.userId,
+      body.currentPassword,
+      body.newPassword,
+    );
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

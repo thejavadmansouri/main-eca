@@ -171,8 +171,24 @@ export class SmsSender {
     return this.dispatchProvider(cfg, phone, text, code);
   }
 
-  async sendText(phone: string, text: string): Promise<SmsResult> {
+  async sendText(
+    phone: string,
+    text: string,
+    requireLive = true,
+  ): Promise<SmsResult> {
     const cfg = await this.resolveConfig();
+
+    if (
+      requireLive &&
+      (!cfg.isActive || cfg.provider === 'console' || !this.hasCredentials(cfg))
+    ) {
+      this.log.warn(`[SMS-UNCONFIGURED] پیامک به ${phone} ارسال نشد (درگاه فعال نیست).`);
+      return {
+        ok: false,
+        provider: cfg.provider || 'console',
+        detail: 'درگاه پیامک فعال یا پیکربندی نشده است',
+      };
+    }
 
     if (!cfg.isActive || cfg.provider === 'console') {
       this.log.warn(`[SMS-CONSOLE] ${phone} → ${text}`);

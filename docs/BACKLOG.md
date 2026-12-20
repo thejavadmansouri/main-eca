@@ -83,6 +83,41 @@
 - [x] **D12** xlsx 0.18.5 (CVE-2023-30533، CVE-2024-22363) → **0.20.3** از CDN رسمی + تست دود خواندن/نوشتن
 - [x] **D13** helmet اضافه شد + تست هدرها (nosniff، X-Frame-Options، HSTS، CSP، حذف X-Powered-By)
 
+## E) استودیو طراحی — باگ‌های ثبت‌شده
+
+- [ ] **E1 — خطای ثبت کالیبراسیون کارگاه روی سرور (400 / version: 0):**
+  - **علت اصلی:** وقتی جدول `WorkshopEngineeringSettings` خالی است، `GET /wood-industry/engineering-settings` در `apps/api/src/wood-industry/wood-industry.service.ts` (`buildDefaultWorkshopSettingsPayload`) مقدار `version: 0` برمی‌گرداند. فرانت‌اند در `apps/web/src/components/wood/door-facade-studio/WorkshopSettingsDrawer.tsx` (`handleSubmitCalibration`) با شرط `serverSettings?.version !== undefined` همان `version: 0` را از طریق `apps/web/src/lib/studio-free-entry-api.ts` به `POST /wood-industry/engineering-settings/calibrate` می‌فرستد، اما `CalibrateWorkshopEngineeringSettingsDto` در `apps/api/src/wood-industry/dto/wood-industry.dto.ts` روی `version` دکوریتور `@Min(1)` دارد و درخواست با `400 Bad Request` رد می‌شود.
+  - **موارد مرتبط برای اصلاح هم‌زمان:**
+    1. فقط وقتی `serverSettings?.id` موجود و `version >= 1` است فیلد `version` ارسال شود (همچنین حالت fallback آفلاین با `version: 1` نباید باعث خطای `404` شود).
+    2. بلوک `catch` در `WorkshopSettingsDrawer.tsx` به‌جای پیام ثابت عمومی، پیام واقعی خطای سرور (`err.message`) را نمایش دهد.
+    3. در `calibrateWorkshopEngineeringSettings` (`wood-industry.service.ts`)، علاوه بر ست کردن `calibrationStatus` و `isExperimental: false`، مقادیر `settingsJson.calibration.standards[...].status` هم به‌روز شوند تا `deriveWorkshopVerificationStatus` در `ProjectDefaultsBar.tsx` وضعیت کالیبره‌شده را درست نشان دهد، و در صورت وارد شدن اندازه کولیس (`caliperMm`) وضعیت `MATERIAL_VERIFIED` ارسال و ثبت شود.
+  - **راه‌حل موقت تا زمان اصلاح:** پیش از ثبت کالیبراسیون، یک بار دکمه «ذخیره تنظیمات کارگاه» زده شود تا نسخه `1` در دیتابیس ایجاد گردد.
+- [ ] **E2 — بن‌بست آزادسازی سفارش دارای هشدار DFM (`DFM_WARNING_ACKNOWLEDGMENT_REQUIRED`) و مسیر تأمین کسری:**
+  - **علت اصلی:** در `apps/api/src/wood-industry/wood-industry.service.ts` (`authorizeProductionRelease`) وقتی `engineSnapshot.manufacturingSnapshot.dfm.status === 'WARNING'` است، آزادسازی بدون `acknowledgeDfmWarnings: true` رد می‌شود (مثلاً برای سفارش‌هایی که با استاندارد کارگاهی کالیبره‌نشده `UNVERIFIED_WORKSHOP_STANDARDS` ثبت شده‌اند). اما در UI آزادسازی (`apps/web/src/app/admin/wood-industry/_components/order-stage-release-dialog.tsx`) و سایر صفحات `admin/wood-industry` هیچ نمایش فهرست هشدارها، لینک برگشت به ویرایش استودیو یا چک‌باکس تأیید صریح DFM (`acknowledgeDfmWarnings`) وجود ندارد. علاوه بر این، هر `releaseError` در باکس قرمز بالای دکمه «باز کردن صفحه تأمین کسری و ورود به انبار» نشان داده می‌شود.
+  - **علت شکست در دیالوگ تأمین کسری:** `procureOrderShortages` در `apps/api/src/wood-industry/wood-industry.service.ts` پس از ورود کالا به انبار، `authorizeProductionRelease` را بدون `acknowledgeDfmWarnings` صدا می‌زند و با خطای ۴۰۰ متوقف می‌شود؛ در نتیجه سفارش در وضعیت `DRAFT` قفل می‌ماند و پس از صفر شدن کسری، دکمه دیالوگ کسری (`order-shortage-procurement-dialog.tsx`) نیز غیرفعال می‌شود.
+  - **موارد لازم برای اصلاح:**
+    1. نمایش جزئیات هشدارهای DFM (ترجمه‌شده به فارسی با راهنمای اصلاح/لینک ویرایش در استودیو) و چک‌باکس تأیید صریح مدیر در `OrderStageReleaseDialog` + ارسال `acknowledgeDfmWarnings: true` هنگام تأیید.
+    2. جدا کردن باکس خطای غیرمرتبط با کسری از دکمه «تأمین کسری مواد» در `OrderStageReleaseDialog`.
+    3. پشتیبانی از `acknowledgeDfmWarnings` در `procureOrderShortages` (و `ProcureOrderShortagesDto`) یا هدایت تمیز به تأیید DFM وقتی `autoRelease: true` است.
+- [ ] **E3 — نمایش اشتباه ایستگاه‌ها و پیشرفت مراحل در صفحه رهگیری عمومی (`/track/[token]`):**
+  - **علت اصلی:**
+    1. متد `getPublicTracking` در `apps/api/src/wood-industry/wood-industry.service.ts` (`GET /wood-industry/public/track/:token`) فیلدهای `customRoute`، نام ایستگاه‌های واقعی (`Workstation`)، خلاصه پیشرفت قطعات در هر ایستگاه، و فیلدهای `customerSignatureData` / `customerSignedAt` را برنمی‌گرداند.
+    2. صفحه `apps/web/src/app/track/[token]/page.tsx` از یک آرایه ثابت و قدیمی (`STAGES` با کدهای `CUTTING`, `EDGE_BANDING`, `CNC`, `ASSEMBLY`, `FINISHING`, `QC_PACKING`, `READY_TO_INSTALL`, `INSTALLED`) استفاده می‌کند که با کدهای واقعی کارگاه (`SAW`, `VENEER_PRESS`, `MITER`, `SANDING`, `TRIM`, `QC_PACK`, `LOAD`, `ASSM`) هم‌خوان نیست.
+    3. وقتی `currentStage` روی کدهای جدید مثل `SANDING` است، `STAGES.findIndex(...)` مقدار `-1` می‌دهد و `activeIndex` به `0` برمی‌گردد؛ همچنین فیلتر `u.stationCode === st.key` گزارش‌های `stageUpdates` با کدهای جدید (مثل `SAW`) را مخفی می‌کند.
+  - **موارد لازم برای اصلاح:**
+    1. بازگرداندن `customRoute`، لیست نام/اطلاعات ایستگاه‌های مسیر سفارش، آمار قطعات تکمیل‌شده/جاری هر ایستگاه و `customerSignatureData` / `customerSignedAt` در `getPublicTracking`.
+    2. ساخت داینامیک مراحل صفحه `/track/[token]` بر اساس `customRoute` واقعی سفارش و رجیستری ایستگاه‌ها (`apps/web/src/lib/workshop-stations.ts`) با نرمال‌سازی کدهای قدیمی و تطبیق صحیح `stageUpdates` و پیشرفت هر ایستگاه.
+  - **نکته جانبی برای بررسی (مسیر `59D003`):** بررسی علت قرار گرفتن ایستگاه `ASSM` (مونتاژ) بعد از `QC_PACK` و `LOAD` در `customRoute` سفارش `59D003` (`... → QC_PACK → LOAD → ASSM`).
+- [ ] **E4 — اصلاح و بازنگری کلی رابط کاربری استودیو طراحی (UI/UX):**
+  - **دامنه:** کل رابط کاربری استودیو طراحی در `apps/web/src/components/wood/door-facade-studio/` (شامل `DoorFacadeStudio.tsx`، نوار پیش‌فرض‌های پروژه، پنل ابزارها، outliner، بازرس/inspector، نمای ۲بعدی/۳بعدی، جدول BOM/فرمان و دراور تنظیمات کارگاه)، صفحه `apps/web/src/app/admin/wood-industry/studio-preview/page.tsx` و حالت جاسازی‌شده در ویزارد سفارش صنایع چوب.
+  - **هدف:** بازنگری کل‌نگر و اصلاح کامل تجربه کاربری و رابط کاربری استودیو (چیدمان و تراکم صفحه، سلسله‌مراتب بصری، ساده‌سازی جریان کار، هم‌ترازی با دیزاین سیستم کاردو در `docs/KARDO_DESIGN_SYSTEM_V2.md`، یکدستی RTL فارسی و پاسخ‌گویی در ابعاد مختلف صفحه) پیش از نهایی‌سازی یا همراه با رفع باگ‌های `E1`–`E3`.
+- [ ] **E5 — قابلیت طراحی کامل آشپزخانه در استودیو:**
+  - **دامنه:** موتور پارامتریک (`packages/wood-engine/src/geometry/`)، رابط کاربری استودیو (`apps/web/src/components/wood/door-facade-studio/`) و کتابخانه الگوها.
+  - **نیازمندی‌ها:** پشتیبانی از چیدمان چندیونیتی آشپزخانه (یونیت‌های زمینی، هوایی، قدی/فر و یخچال، یونیت کنج، سینک/گاز/هود، جزیره و اپن) به‌صورت خطی/L/U در یک پروژه واحد با اتصال به صفحه کابینت پیوسته، هم‌ترازی ارتفاعی استاندارد، نمای ۲D/۳D یکپارچه و تجمیع خودکار قطعات همه یونیت‌ها در BOM و چیدمان ورق.
+- [ ] **E6 — افزودن تاج، قطعات دوبل و اجزای تکمیلی کابینت و دکور در استودیو:**
+  - **تاج و ابزارهای پیرامونی:** افزودن قطعات تولیدی و قابل برش برای تاج بالا (ساده، پله‌ای، کلاسیک/نئوکلاسیک با محاسبه فارسی‌بر کنج‌ها)، زیرچراغی، پاخور سراسری و پنل‌های نما/فیلر (Filler) با نمایش در ۲D/۳D و ثبت دقیق متراژ و قطعات در BOM.
+  - **قطعات دوبل و چندلایه:** پشتیبانی عمومی از قطعات دوبل‌شده (مانند دیواره، صفحه، کلاف، قید یا پنل دوبل ۱۶+۱۶=۳۲mm یا ترکیبی با زیرساز)، تولید خودکار هر دو لایه قطعه در BOM و چیدمان ورق، اعمال نوار لبه متناسب با ضخامت دوبل و نمایش صحیح ضخامت تمام‌شده در مدل ۳D و محاسبات اتصال.
+
 ## ادعاهای FALSE گزارش قبلی
 
 - **(a) «backup_before_seed.sql فقط در working tree است»** — ❌ ادعا **غلط بود**: فایل در تاریخچه‌ی گیت بود و روی گیتهاب لو رفته بود. وضعیت فعلی: **کاملاً پاک‌سازی شد** ✅ — هر دو شاخه بازنویسی و force-push شدند، فایل لوکال حذف شد، `*.dump`/`storage/` به `.gitignore` اضافه شد. باقی‌مانده: تأیید privacy ریپو (کار مالک).

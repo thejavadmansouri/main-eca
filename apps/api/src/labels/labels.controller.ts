@@ -1,10 +1,11 @@
 import {
+  Body,
   Controller,
+  ForbiddenException,
   Get,
   Post,
   Put,
   Param,
-  Body,
   Query,
   Req,
   Res,
@@ -316,6 +317,16 @@ export class LabelsController {
     return this.service.listPrinters();
   }
 
+  private assertPrinterHostAccess(req: any, printerHost?: string | null) {
+    if (!printerHost?.trim()) return;
+    const role = String(req?.user?.role ?? '').toUpperCase();
+    if (role !== Role.ADMIN && role !== Role.MANAGER) {
+      throw new ForbiddenException(
+        'تعیین مستقیم آدرس IP پرینتر شبکه نیازمند دسترسی مدیر است.',
+      );
+    }
+  }
+
   /** چاپ مستقیم لیبل کالا روی پرینتر حرارتیِ وصل به سرور / شبکه. */
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post('product/print-direct')
@@ -328,7 +339,9 @@ export class LabelsController {
       printerHost?: string | null;
       printerPort?: number | null;
     },
+    @Req() req: any,
   ) {
+    this.assertPrinterHostAccess(req, dto?.printerHost);
     return this.service.printProductLabelsDirect(
       dto?.productIds ?? [],
       dto?.copies ?? 1,
@@ -351,7 +364,9 @@ export class LabelsController {
       printerHost?: string | null;
       printerPort?: number | null;
     },
+    @Req() req: any,
   ) {
+    this.assertPrinterHostAccess(req, dto?.printerHost);
     return this.service.printLocationLabelsDirect(dto?.ids ?? [], {
       printerName: dto?.printerName,
       printerHost: dto?.printerHost,
@@ -388,6 +403,7 @@ export class LabelsController {
     },
     @Req() req: any,
   ) {
+    this.assertPrinterHostAccess(req, dto?.printerHost);
     return this.service.printWorkshopLabelDirect(dto, req?.user);
   }
 

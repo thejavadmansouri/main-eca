@@ -147,14 +147,19 @@ describe('ClientPortalService.replyClientTicket', () => {
 describe('ClientPortalService — Auth & Data Isolation (#14, #16)', () => {
   let prisma: ReturnType<typeof makePrismaMock>;
   let jwt: { signAsync: jest.Mock };
+  let smsSender: { sendOtp: jest.Mock };
   let service: ClientPortalService;
 
   beforeEach(() => {
     prisma = makePrismaMock();
     jwt = { signAsync: jest.fn().mockResolvedValue('portal-jwt-token') };
+    smsSender = {
+      sendOtp: jest.fn().mockResolvedValue({ ok: true, provider: 'kavenegar' }),
+    };
     service = new ClientPortalService(
       prisma as unknown as PrismaService,
       jwt as never,
+      smsSender as never,
     );
   });
 
@@ -183,6 +188,28 @@ describe('ClientPortalService — Auth & Data Isolation (#14, #16)', () => {
     expect(res.success).toBe(true);
     expect('devOtpCode' in res).toBe(false);
     expect(JSON.stringify(res)).not.toContain('devOtpCode');
+    expect(smsSender.sendOtp).toHaveBeenCalledWith(
+      '09121112233',
+      expect.stringMatching(/^\d{5}$/),
+      true,
+    );
+
+    // Fails closed if SMS gateway is unconfigured / inactive instead of fake console success
+    prisma.customer.findFirst.mockResolvedValueOnce({
+      id: 'cust-ok',
+      firstName: 'علی',
+      lastName: 'محمدی',
+      portalCanLogin: true,
+    });
+    prisma.customer.update.mockResolvedValueOnce({ id: 'cust-ok' });
+    smsSender.sendOtp.mockResolvedValueOnce({
+      ok: false,
+      provider: 'console',
+      detail: 'NO_LIVE_PROVIDER',
+    });
+    await expect(service.sendOtp({ phone: '09121112233' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 
   it('loginOtp کد مستر 123456 و حساب غیرفعال را رد و فقط کد واقعی منقضی‌نشده را می‌پذیرد (#14)', async () => {

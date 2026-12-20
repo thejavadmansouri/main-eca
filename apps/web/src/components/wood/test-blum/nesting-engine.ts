@@ -503,6 +503,10 @@ export interface NestingOptions {
   availableOffcuts?: StockOffcutInput[];
   /** فعال‌سازی استفاده خودکار از پرتی‌های انبار پیش از ورق نو */
   useOffcutsFirst?: boolean;
+  /** برش بدون فاصله تیغه (فقط در صورت درخواست صریح true) */
+  zeroGap?: boolean;
+  /** محدودیت میز پرس وکیوم (فقط برای قطعاتی که نیاز به وکیوم دارند بررسی می‌شود) */
+  vacuumBed?: { usefulWidthMm: number; usefulHeightMm: number; allowRotation?: boolean } | null;
 }
 
 export interface WinningStrategySummary {
@@ -958,6 +962,8 @@ export function optimizeMultiMaterial(
     exclusionZones = [],
     availableOffcuts = [],
     useOffcutsFirst = true,
+    zeroGap = false,
+    vacuumBed = null,
   } = options;
 
   // Keep invalid rows in their material group so the operator can correct them.
@@ -1016,8 +1022,10 @@ export function optimizeMultiMaterial(
 
     const sWidth = sheetWidth || matConfig.sheetWidth || 2440;
     const sHeight = sheetHeight || matConfig.sheetHeight || 1220;
-    const kerf = customKerf ?? matConfig.kerf ?? 4;
+    const kerf = zeroGap ? 0 : (customKerf ?? matConfig.kerf ?? 4);
     const trim = customTrim ?? matConfig.trim ?? 10;
+    const usableW = Math.max(0, sWidth - 2 * trim);
+    const usableH = Math.max(0, sHeight - 2 * trim);
 
     // باز کردن تعداد به ردیف‌های منفرد با شناسه فیزیکی یکتا و جهت‌دهی رگه چوب
     const expandedParts: any[] = [];
@@ -1033,6 +1041,30 @@ export function optimizeMultiMaterial(
         return;
       }
       const p = prepared.part;
+      const wf = p.customWorkflowSteps?.length
+        ? p.customWorkflowSteps
+        : generateDefaultWorkflow(p);
+      const requiresVacuum =
+        Boolean((raw as { requiresVacuum?: boolean }).requiresVacuum) ||
+        String((raw as { finish?: string }).finish ?? '').toUpperCase().includes('MEMBRANE') ||
+        wf.some(step => /VACUUM|MEMBRANE/i.test(String(step.stationCode ?? '')));
+      if (requiresVacuum && vacuumBed) {
+        const fitsVacNormal =
+          p.width <= vacuumBed.usefulWidthMm && p.height <= vacuumBed.usefulHeightMm;
+        const fitsVacRot =
+          Boolean(vacuumBed.allowRotation) &&
+          p.height <= vacuumBed.usefulWidthMm &&
+          p.width <= vacuumBed.usefulHeightMm;
+        if (!fitsVacNormal && !fitsVacRot) {
+          for (let i = 0; i < count; i++) {
+            blocked.push({
+              part: { ...raw, count: 1 },
+              reason: `EXCEEDS_VACUUM_BED_LIMIT: ابعاد قطعه از محدودیت میز پرس وکیوم (${vacuumBed.usefulWidthMm}×${vacuumBed.usefulHeightMm}mm) بیشتر است`,
+            });
+          }
+          return;
+        }
+      }
       const rawGrain =
         p.grain ??
         (p as { grainDirection?: string | null }).grainDirection ??
@@ -1050,11 +1082,15 @@ export function optimizeMultiMaterial(
           ? false
           : matConfig.defaultAllowRotation;
 
-      // محور X ورق (۲۴۴۰ / ۳۶۶۰) جهت رگه است؛ در رگه عمودی/طولی یا قفل چرخش بدون رگه افقی،
-      // طول قطعه (height/length) در امتداد محور X ورق قرار می‌گیرد.
+      const explicitNoGrain =
+        typeof rawGrain === 'string' &&
+        ['NONE', 'NO_GRAIN', 'بدون رگه', '-'].includes(rawGrain.trim().toUpperCase());
+
+      // محور X ورق (۲۴۴۰ / ۳۶۶۰) جهت رگه است؛ در صورتی که صریحاً بدون رگه نباشد و چرخش قفل باشد طول روی X قرار می‌گیرد.
       const hasLockedGrain =
         grain === 'VERTICAL' ||
         (grain !== 'HORIZONTAL' &&
+          !explicitNoGrain &&
           (p.allowRotation === false ||
             (p.allowRotation === undefined && !matConfig.defaultAllowRotation)));
 

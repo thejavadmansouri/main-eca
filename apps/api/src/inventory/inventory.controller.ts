@@ -1,15 +1,16 @@
 import {
   Controller,
   Get,
+  Headers,
   Post,
   Body,
   Param,
   Req,
   Query,
   Res,
+  StreamableFile,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import * as XLSX from 'xlsx';
 
 import { Role } from '@prisma/client';
 import { Roles } from '../auth/roles.decorator';
@@ -26,82 +27,7 @@ import { OutInventoryDto } from './dto/out-inventory.dto';
 import { InventoryService } from './inventory.service';
 import { VoiceInventoryService } from './voice-inventory.service';
 import { ReservationService } from './reservation.service';
-
-/** برچسب فارسیِ نوع حرکت برای ستونِ کاردکس. */
-const KARDEX_ACTION_LABELS: Record<string, string> = {
-  IN: 'ورود',
-  OUT: 'خروج',
-  SALE: 'فروش',
-  RETURN: 'برگشت',
-  TRANSFER: 'انتقال',
-  ADJUST: 'اصلاح',
-  COUNT: 'شمارش',
-};
-
-/** پیشوندِ سندِ منبعِ حرکت. */
-const KARDEX_DOC_LABELS: Record<string, string> = {
-  SALE: 'فاکتور فروش',
-  PURCHASE: 'فاکتور خرید',
-  RETURN: 'مرجوعی',
-  MANUAL: 'دستی',
-};
-
-interface KardexOutRow {
-  createdAt: Date;
-  action: string;
-  docType: string;
-  docNumber: number | null;
-  locationName: string | null;
-  inQty: number;
-  outQty: number;
-  balance: number;
-  unitPrice: number | null;
-}
-
-/** خروجی اکسلِ کاردکس — سرستون فارسی و RTL، تاریخِ شمسی. */
-function kardexToExcel(res: Response, rows: KardexOutRow[], sku: string) {
-  const faDate = (d: Date) =>
-    new Intl.DateTimeFormat('fa-IR-u-nu-latn', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date(d));
-
-  const sheetRows = rows.map((r) => ({
-    تاریخ: faDate(r.createdAt),
-    'نوع حرکت': KARDEX_ACTION_LABELS[r.action] ?? r.action,
-    سند:
-      r.docNumber != null
-        ? `${KARDEX_DOC_LABELS[r.docType] ?? r.docType} ${r.docNumber}`
-        : (KARDEX_DOC_LABELS[r.docType] ?? '—'),
-    مکان: r.locationName ?? '—',
-    وارد: r.inQty || '',
-    خارج: r.outQty || '',
-    مانده: r.balance,
-    'قیمت واحد (ریال)': r.unitPrice ?? '',
-    // ارزش = تعدادِ جهت‌دار × قیمت واحد — همان ستونِ «ارزش» جدول
-    'ارزش (ریال)':
-      r.unitPrice != null
-        ? (r.inQty > 0 ? r.inQty : r.outQty) * r.unitPrice
-        : '',
-  }));
-
-  const ws = XLSX.utils.json_to_sheet(sheetRows);
-  ws['!views'] = [{ RTL: true }];
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'kardex');
-  const buf: Buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-
-  res.setHeader(
-    'Content-Type',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  );
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="kardex-${sku}.xlsx"`,
-  );
-  return res.send(buf);
-}
+import { applyXlsxResponseHeaders } from './kardex-excel.helper';
 
 @Controller('inventory')
 export class InventoryController {
@@ -127,17 +53,21 @@ export class InventoryController {
     @Query('limit') limit?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('search') search?: string,
+    @Query('stockFilter') stockFilter?: string,
   ) {
     const p = Math.max(1, parseInt(page ?? '1', 10) || 1);
     const l = Math.min(200, Math.max(1, parseInt(limit ?? '50', 10) || 50));
-    return this.service.getStock(p, l, warehouseId, search, req.user);
+    return this.service.getStock(p, l, warehouseId, search, req.user, stockFilter);
   }
 
   // خلاصه ارزش و تجمیع انبار
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Get('valuation-summary')
-  getValuationSummary(@Req() req: any) {
-    return this.service.getValuationSummary(req.user);
+  getValuationSummary(
+    @Req() req: any,
+    @Query('warehouseId') warehouseId?: string,
+  ) {
+    return this.service.getValuationSummary(req.user, warehouseId);
   }
 
   // لیست موجودی
@@ -149,17 +79,23 @@ export class InventoryController {
     @Query('limit') limit?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('search') search?: string,
+    @Query('stockFilter') stockFilter?: string,
   ) {
     const p = Math.max(1, parseInt(page ?? '1', 10) || 1);
     const l = Math.min(200, Math.max(1, parseInt(limit ?? '50', 10) || 50));
-    return this.service.getStock(p, l, warehouseId, search, req.user);
+    return this.service.getStock(p, l, warehouseId, search, req.user, stockFilter);
   }
 
-  // موجودی یک موقعیت
+  // لاگ‌های یک موقعیت (مطابق قرارداد api.ts آرایه خام InventoryLogRow[] برمی‌گرداند)
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Get('location/:locationId')
-  findByLocation(@Param('locationId') locationId: string, @Req() req: any) {
-    return this.service.findByLocation(locationId, req.user);
+  findByLocation(
+    @Param('locationId') locationId: string,
+    @Req() req: any,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.findByLocation(locationId, req.user, { page, limit });
   }
 
   // لاگ‌ها
@@ -189,22 +125,20 @@ export class InventoryController {
       page?: number;
       limit?: number;
       action?: string;
+      warehouseId?: string;
+      locationId?: string;
       format?: string;
     },
     @Res({ passthrough: true }) res: Response,
     @Req() req: any,
   ) {
-    const r = await this.service.kardex(
-      productId,
-      {
-        ...q,
-        limit: q.format === 'excel' ? 10_000 : q.limit,
-      },
-      req.user,
-    );
-    if (q.format === 'excel')
-      return kardexToExcel(res, r.rows.data, r.product.sku);
-    return r;
+    if (q.format === 'excel') {
+      const { buffer, truncated, limit, sku } =
+        await this.service.kardexExcelWithMeta(productId, q, req.user);
+      applyXlsxResponseHeaders(res, `kardex-${sku}.xlsx`, truncated, limit);
+      return new StreamableFile(buffer);
+    }
+    return this.service.kardex(productId, q, req.user);
   }
 
   // موجودی یک کالا در یک مکان
@@ -221,11 +155,16 @@ export class InventoryController {
   // ورود کالا
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post()
-  create(@Body() dto: CreateInventoryLogDto, @Req() req: any) {
+  create(
+    @Body() dto: CreateInventoryLogDto,
+    @Req() req: any,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+  ) {
     return this.service.create(
       {
         ...dto,
         userId: req.user.userId,
+        idempotencyKeyHeader,
       },
       req.user,
     );
@@ -234,7 +173,11 @@ export class InventoryController {
   // ثبت صوتی
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post('voice')
-  voice(@Body() dto: VoiceInventoryDto, @Req() req: any) {
+  voice(
+    @Body() dto: VoiceInventoryDto,
+    @Req() req: any,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+  ) {
     const userId = req.user?.userId;
     return this.voiceService.process(
       dto.locationBarcode,
@@ -242,6 +185,10 @@ export class InventoryController {
       dto.sessionId,
       userId,
       req.user,
+      {
+        idempotencyKey: dto.idempotencyKey,
+        idempotencyKeyHeader,
+      },
     );
   }
 
@@ -260,11 +207,16 @@ export class InventoryController {
   // تعدیل دستی موجودی (ADJUST)
   @Roles(Role.ADMIN, Role.MANAGER)
   @Post('adjust')
-  adjust(@Body() dto: AdjustInventoryDto, @Req() req: any) {
+  adjust(
+    @Body() dto: AdjustInventoryDto,
+    @Req() req: any,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+  ) {
     return this.service.adjust(
       {
         ...dto,
         userId: req.user.userId,
+        idempotencyKeyHeader,
       },
       req.user,
     );
@@ -273,11 +225,16 @@ export class InventoryController {
   // تایید انتخاب دستی محصول بعد از needSelection
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post('voice/confirm')
-  voiceConfirm(@Body() dto: VoiceConfirmDto, @Req() req: any) {
+  voiceConfirm(
+    @Body() dto: VoiceConfirmDto,
+    @Req() req: any,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+  ) {
     return this.voiceService.confirm(
       {
         ...dto,
         userId: req.user.userId,
+        idempotencyKeyHeader,
       },
       req.user,
     );
@@ -312,11 +269,16 @@ export class InventoryController {
   // خروج/فروش کالا — مدیر/ادمین/فروشنده (کاهش موجودی = حرکت پولی)
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
   @Post('out')
-  out(@Body() dto: OutInventoryDto, @Req() req: any) {
+  out(
+    @Body() dto: OutInventoryDto,
+    @Req() req: any,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+  ) {
     return this.service.out(
       {
         ...dto,
         userId: req.user.userId,
+        idempotencyKeyHeader,
       },
       req.user,
     );
@@ -325,11 +287,16 @@ export class InventoryController {
   // خروج با اسکن
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Post('scan-out')
-  scanOut(@Body() dto: ScanOutDto, @Req() req: any) {
+  scanOut(
+    @Body() dto: ScanOutDto,
+    @Req() req: any,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+  ) {
     return this.service.scanOut(
       {
         ...dto,
         userId: req.user.userId,
+        idempotencyKeyHeader,
       },
       req.user,
     );

@@ -437,4 +437,126 @@ describe('UploadsService', () => {
       expect(byStaff.isSensitive).toBe(false);
     });
   });
+
+  describe('STAB-05: setProductImageFromAsset blocks confidential HR_LEAVE_CERT and WORKSHOP_QC assets', () => {
+    const productId = '33333333-3333-4333-8333-333333333333';
+    const assetId = '44444444-4444-4444-8444-444444444444';
+    const leaveCertFile = path.join(
+      process.cwd(),
+      'storage',
+      'hr-leave-certs',
+      'stab05-leave.jpg',
+    );
+    const qcFile = path.join(
+      process.cwd(),
+      'storage',
+      'workshop-qc',
+      'stab05-qc.jpg',
+    );
+    const invPhotoFile = path.join(
+      process.cwd(),
+      'storage',
+      'inventory-photos',
+      'stab05-inv.jpg',
+    );
+
+    beforeEach(() => {
+      fs.writeFileSync(leaveCertFile, Buffer.from('hr-secret'));
+      fs.writeFileSync(qcFile, Buffer.from('qc-secret'));
+      fs.writeFileSync(invPhotoFile, realJpeg ?? jpegMagic);
+    });
+
+    afterEach(() => {
+      for (const f of [leaveCertFile, qcFile, invPhotoFile, ...createdPaths.splice(0)]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {}
+      }
+    });
+
+    it('rejects HR_LEAVE_CERT, WORKSHOP_QC, OTHER, DAMAGE_IMAGE, and path-traversal attempts without writing to storage/products/', async () => {
+      const productsDir = path.join(process.cwd(), 'storage', 'products');
+      const beforeFiles = new Set(fs.readdirSync(productsDir));
+
+      prisma.product.findUnique.mockResolvedValue({ id: productId });
+
+      const blockedAssets = [
+        {
+          id: assetId,
+          type: 'HR_LEAVE_CERT',
+          path: '/storage/hr-leave-certs/stab05-leave.jpg',
+          thumbnailPath: null,
+        },
+        {
+          id: assetId,
+          type: 'WORKSHOP_QC',
+          path: '/storage/workshop-qc/stab05-qc.jpg',
+          thumbnailPath: null,
+        },
+        {
+          id: assetId,
+          type: 'OTHER',
+          path: '/storage/hr-leave-certs/stab05-leave.jpg',
+          thumbnailPath: null,
+        },
+        {
+          id: assetId,
+          type: 'DAMAGE_IMAGE',
+          path: '/storage/workshop-qc/stab05-qc.jpg',
+          thumbnailPath: null,
+        },
+        // Path traversal disguised under /storage/inventory-photos/
+        {
+          id: assetId,
+          type: 'INVENTORY_IMAGE',
+          path: '/storage/inventory-photos/../hr-leave-certs/stab05-leave.jpg',
+          thumbnailPath: null,
+        },
+        // Thumbnail pointing outside allowed public-source directories
+        {
+          id: assetId,
+          type: 'INVENTORY_IMAGE',
+          path: '/storage/inventory-photos/stab05-inv.jpg',
+          thumbnailPath: '/storage/hr-leave-certs/stab05-leave.jpg',
+        },
+      ];
+
+      for (const asset of blockedAssets) {
+        prisma.asset.findUnique.mockResolvedValueOnce(asset);
+        await expect(
+          service.setProductImageFromAsset(productId, assetId),
+        ).rejects.toThrow(/Forbidden|BadRequest|غیرمجاز|نامعتبر|فقط تصاویر مجاز/);
+      }
+
+      const afterFiles = fs.readdirSync(productsDir);
+      expect(afterFiles.filter((f) => !beforeFiles.has(f))).toEqual([]);
+      expect(prisma.asset.create).not.toHaveBeenCalled();
+    });
+
+    it('still allows legitimate INVENTORY_IMAGE promotion into storage/products/', async () => {
+      prisma.product.findUnique.mockResolvedValueOnce({ id: productId });
+      prisma.asset.findUnique.mockResolvedValueOnce({
+        id: assetId,
+        type: 'INVENTORY_IMAGE',
+        path: '/storage/inventory-photos/stab05-inv.jpg',
+        thumbnailPath: null,
+        mimeType: 'image/jpeg',
+        width: 4,
+        height: 4,
+      });
+      prisma.asset.updateMany = jest.fn().mockResolvedValueOnce({ count: 0 });
+      prisma.asset.create.mockImplementationOnce(async ({ data }: any) => {
+        createdPaths.push(
+          path.join(process.cwd(), data.path.replace(/^\//, '')),
+          path.join(process.cwd(), data.thumbnailPath.replace(/^\//, '')),
+        );
+        return { id: 'promoted-1', ...data };
+      });
+
+      const created = await service.setProductImageFromAsset(productId, assetId);
+      expect(created.id).toBe('promoted-1');
+      expect(created.type).toBe('PRODUCT_IMAGE');
+      expect(created.path).toMatch(/^\/storage\/products\//);
+    });
+  });
 });

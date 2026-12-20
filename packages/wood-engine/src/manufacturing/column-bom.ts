@@ -49,6 +49,9 @@ export interface ColumnBomItem {
   cncOpsCanonicalHash?: string;
   faceId?: string;
   finish?: string;
+  doubleSidedFinish?: string;
+  ralColor?: string;
+  backRalColor?: string;
   bookmatchGroup?: string;
   grainSequence?: number;
   assemblyGroupId?: string | null;
@@ -58,7 +61,7 @@ export interface ColumnBomItem {
   parentBlankId?: string;
   splitStage?: BlankSplitStage;
   consumableMeta?: {
-    kind: 'LIGHT_LINER' | 'STEEL_STRIP';
+    kind: 'LIGHT_LINER' | 'STEEL_STRIP' | 'WATERPROOF_SEAL';
     variant: string;
     lengthMm: number;
     linearMeters: number;

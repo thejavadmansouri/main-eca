@@ -295,6 +295,89 @@ export class UpdateChatGroupDto {
   memberIds?: string[];
 }
 
+/** ویرایش نام، شرح و آیکون گروه‌های عمومی پیش‌فرض (فقط مدیران). */
+export class UpdateDefaultChatChannelDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty({ message: 'نام گروه نمی‌تواند خالی باشد.' })
+  @MaxLength(80, { message: 'نام گروه حداکثر ۸۰ کاراکتر است.' })
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300, { message: 'شرح گروه حداکثر ۳۰۰ کاراکتر است.' })
+  description?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8, { message: 'آیکون گروه معتبر نیست.' })
+  icon?: string;
+}
+
+export const PROJECT_GROUP_ASSET_KINDS = ['PHOTO', 'MEASUREMENT'] as const;
+export type ProjectGroupAssetKind = (typeof PROJECT_GROUP_ASSET_KINDS)[number];
+
+/** تنظیمات نمایش و دسترسی در گروه پروژه (فقط توسط مدیریت قابل تغییر است). */
+export class UpdateProjectGroupSettingsDto {
+  @IsOptional()
+  @IsBoolean()
+  showProductionProgress?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  showMeasurements?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  showProjectPhotos?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  showOrderNotes?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  showCustomerName?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  showCustomerPhoneToManagers?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  showDeliveryInfo?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  allowMemberUploads?: boolean;
+}
+
+/** افزودن عکس پروژه یا ردیف/فایل لیست اندازه در گروه پروژه. */
+export class CreateProjectGroupAssetDto {
+  @IsIn(PROJECT_GROUP_ASSET_KINDS, { message: 'نوع آیتم پروژه معتبر نیست.' })
+  kind: ProjectGroupAssetKind;
+
+  @IsString()
+  @IsNotEmpty({ message: 'عنوان الزامی است.' })
+  @MaxLength(160, { message: 'عنوان حداکثر ۱۶۰ کاراکتر است.' })
+  title: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200, { message: 'ابعاد یا اندازه حداکثر ۲۰۰ کاراکتر است.' })
+  dimensions?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000, { message: 'توضیحات حداکثر ۱۰۰۰ کاراکتر است.' })
+  notes?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048, { message: 'آدرس فایل پیوست بیش از حد طولانی است.' })
+  attachmentUrl?: string;
+}
+
 /**
  * پارامترهای صفحه‌بندی پیام‌های چت.
  *

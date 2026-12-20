@@ -11,6 +11,7 @@ import { AppointmentsGoogleService } from './appointments-google.service';
 import { AppointmentsTokenCipher } from './appointments-token-cipher';
 import { AppointmentsPermissionGuard } from './appointments-permission.guard';
 import { VoiceAppointmentsService } from './voice-appointments.service';
+import { isPreviewReadOnly } from '../common/preview-read-only';
 
 @Module({
   imports: [PrismaModule, SmsModule, VoiceModule],
@@ -34,6 +35,7 @@ export class AppointmentsModule implements OnModuleInit {
 
   /** کاشت انواعِ پیش‌فرض و تنظیمات + پاکسازی یادآوری‌های معوق قدیمی — یک بار در بالا آمدن. */
   async onModuleInit() {
+    if (isPreviewReadOnly()) return;
     await this.service.ensureDefaults().catch(() => {
       // دیتابیس هنوز مهاجرت نشده — بالا آمدن سرور نباید به این بند باشد.
     });

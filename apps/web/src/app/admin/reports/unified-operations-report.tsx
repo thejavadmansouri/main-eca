@@ -232,7 +232,9 @@ function QualityKpiCard({ metric }: { metric: KpiMetricDto }) {
 
   const ratioDisplay =
     metric.unit === "RIAL"
-      ? `${formatRialExplicit(metric.numerator)} / ${formatGroupedFa(metric.denominator)} پرونده`
+      ? metric.denominator === 0
+        ? "بدون پرونده خرابی"
+        : `${formatRialExplicit(metric.numerator)} / ${formatGroupedFa(metric.denominator)} پرونده`
       : `${formatGroupedFa(metric.numerator)} / ${formatGroupedFa(metric.denominator)}`;
 
   const toneBadgeVariant = (() => {

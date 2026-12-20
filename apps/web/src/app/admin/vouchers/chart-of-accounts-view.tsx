@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { LoadingState, ErrorState } from "@/components/states";
+import { LoadingState, ErrorState, EmptyState } from "@/components/states";
 
 interface ChartOfAccountsViewProps {
   onSelectAccountForLedger?: (account: string) => void;
@@ -119,10 +119,16 @@ export function ChartOfAccountsView({ onSelectAccountForLedger }: ChartOfAccount
         </div>
       </div>
 
+      <p className="text-2xs text-muted-foreground rounded-md border bg-muted/20 px-3 py-2">
+        ساختار کدینگ ۳ سطحی ثابت (گروه، کل، معین) منطبق بر ۱۶ حساب ثابت سیستم است و تفصیلی مشتری یا حساب خزانه روی سطرهای سند ثبت می‌شود.
+      </p>
+
       {query.isLoading ? (
         <LoadingState label="در حال دریافت ساختار کدینگ حسابداری..." />
       ) : query.isError ? (
-        <ErrorState onRetry={() => query.refetch()} />
+        <ErrorState error={query.error} onRetry={() => query.refetch()} />
+      ) : !filteredGroups.length ? (
+        <EmptyState title="سرفصلی با این جست‌وجو یافت نشد" />
       ) : (
         <div className="space-y-3">
           {filteredGroups.map((group) => {

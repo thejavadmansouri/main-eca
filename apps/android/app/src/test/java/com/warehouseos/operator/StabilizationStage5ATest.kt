@@ -68,6 +68,8 @@ class StabilizationStage5ATest {
     fun tearDown() {
         runCatching { client.dispatcher.cancelAll() }
         runCatching { server.shutdown() }
+        runCatching { client.dispatcher.executorService.shutdown() }
+        runCatching { client.dispatcher.executorService.awaitTermination(2, TimeUnit.SECONDS) }
         runCatching { client.connectionPool.evictAll() }
         Dispatchers.resetMain()
         tempDir.deleteRecursively()

@@ -3,14 +3,18 @@ package com.warehouseos.operator.ui.screens.workshop
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.warehouseos.operator.data.notifications.EventsSocket
+import com.warehouseos.operator.data.notifications.LiveEventDto
 import com.warehouseos.operator.data.photo.PhotoStore
 import com.warehouseos.operator.data.printer.WorkshopLabelPrinter
 import com.warehouseos.operator.data.remote.ApiResult
+import com.warehouseos.operator.data.remote.dto.ActiveKioskOperatorDto
 import com.warehouseos.operator.data.remote.dto.CollaboratorShareItem
 import com.warehouseos.operator.data.remote.dto.ConsumeOffcutRequestDto
 import com.warehouseos.operator.data.remote.dto.CreateOffcutRequestDto
 import com.warehouseos.operator.data.remote.dto.CreateShiftHandoverRequestDto
 import com.warehouseos.operator.data.remote.dto.DefectDossierDto
+import com.warehouseos.operator.data.remote.dto.KioskOperatorOptionDto
 import com.warehouseos.operator.data.remote.dto.OffcutItemDto
 import com.warehouseos.operator.data.remote.dto.OrderOffcutSuggestionsResponseDto
 import com.warehouseos.operator.data.remote.dto.ReportDefectDossierRequestDto
@@ -20,10 +24,13 @@ import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
 import com.warehouseos.operator.data.remote.dto.StationMemoryFeedItemDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
 import com.warehouseos.operator.data.remote.dto.StationPartDto
+import com.warehouseos.operator.data.remote.dto.VerifyKioskPinResponse
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
 import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import com.warehouseos.operator.data.repository.AuthRepository
 import com.warehouseos.operator.data.repository.ChatRepository
+import com.warehouseos.operator.data.repository.KioskOperatorRepository
+import com.warehouseos.operator.data.repository.KioskOperatorSessionState
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
 import com.warehouseos.operator.data.repository.WorkshopOperationsRepository
 import com.warehouseos.operator.ui.components.JalaliCalendar
@@ -32,6 +39,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -133,6 +141,14 @@ data class WorkshopStationUiState(
     val defectDossiers: List<DefectDossierDto> = emptyList(),
     val stationMemory: List<StationMemoryFeedItemDto> = emptyList(),
     val isSubmittingHandover: Boolean = false,
+    val activeKioskOperator: ActiveKioskOperatorDto? = null,
+    val kioskSessionState: KioskOperatorSessionState = KioskOperatorSessionState(),
+    val kioskOperators: List<KioskOperatorOptionDto> = emptyList(),
+    val isKioskDialogOpen: Boolean = false,
+    val isLoadingKioskOperators: Boolean = false,
+    val isVerifyingKioskPin: Boolean = false,
+    val kioskError: String? = null,
+    val isQueueStale: Boolean = false,
     val error: String? = null,
     val successMessage: String? = null,
 ) {
@@ -156,6 +172,8 @@ class WorkshopStationViewModel private constructor(
     authRepository: AuthRepository,
     private val labelPrinter: WorkshopLabelPrinter,
     private val photoStore: PhotoStore?,
+    private val kioskOperatorRepository: KioskOperatorRepository?,
+    private val workshopEvents: Flow<LiveEventDto>?,
     @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
 
@@ -167,7 +185,19 @@ class WorkshopStationViewModel private constructor(
         authRepository: AuthRepository,
         labelPrinter: WorkshopLabelPrinter,
         photoStore: PhotoStore,
-    ) : this(repository, operationsRepository, chatRepository, authRepository, labelPrinter, photoStore, false)
+        kioskOperatorRepository: KioskOperatorRepository,
+        eventsSocket: EventsSocket,
+    ) : this(
+        repository,
+        operationsRepository,
+        chatRepository,
+        authRepository,
+        labelPrinter,
+        photoStore,
+        kioskOperatorRepository,
+        eventsSocket.events,
+        false,
+    )
 
     internal constructor(
         repository: WorkshopCollaborationRepository,
@@ -175,9 +205,61 @@ class WorkshopStationViewModel private constructor(
         chatRepository: ChatRepository,
         authRepository: AuthRepository,
         labelPrinter: WorkshopLabelPrinter,
-    ) : this(repository, operationsRepository, chatRepository, authRepository, labelPrinter, null, true)
+    ) : this(
+        repository,
+        operationsRepository,
+        chatRepository,
+        authRepository,
+        labelPrinter,
+        null,
+        null,
+        null,
+        true,
+    )
+
+    internal constructor(
+        repository: WorkshopCollaborationRepository,
+        operationsRepository: WorkshopOperationsRepository,
+        chatRepository: ChatRepository,
+        authRepository: AuthRepository,
+        labelPrinter: WorkshopLabelPrinter,
+        kioskOperatorRepository: KioskOperatorRepository?,
+    ) : this(
+        repository,
+        operationsRepository,
+        chatRepository,
+        authRepository,
+        labelPrinter,
+        null,
+        kioskOperatorRepository,
+        null,
+        true,
+    )
+
+    internal constructor(
+        repository: WorkshopCollaborationRepository,
+        operationsRepository: WorkshopOperationsRepository,
+        chatRepository: ChatRepository,
+        authRepository: AuthRepository,
+        labelPrinter: WorkshopLabelPrinter,
+        workshopEvents: Flow<LiveEventDto>?,
+    ) : this(
+        repository,
+        operationsRepository,
+        chatRepository,
+        authRepository,
+        labelPrinter,
+        null,
+        null,
+        workshopEvents,
+        true,
+    )
 
     private val currentUser = authRepository.cachedUser()
+    private val stationUserId: String = currentUser?.id.orEmpty()
+    private val stationUserName: String =
+        currentUser?.fullName?.takeIf { it.isNotBlank() } ?: currentUser?.username.orEmpty()
+    private val stationUserRole: String = currentUser?.role ?: "STAFF"
     private var stationEpoch: Long = 0L
     private var queueLoadJob: Job? = null
     private var historyLoadJob: Job? = null
@@ -200,16 +282,106 @@ class WorkshopStationViewModel private constructor(
     }
 
     private val _uiState = MutableStateFlow(
-        WorkshopStationUiState(
-            currentUserId = currentUser?.id.orEmpty(),
-            currentUserName = currentUser?.fullName?.takeIf { it.isNotBlank() } ?: currentUser?.username.orEmpty(),
-            currentUserRole = currentUser?.role ?: "STAFF",
+        applyKioskSession(
+            state = WorkshopStationUiState(
+                currentUserId = stationUserId,
+                currentUserName = stationUserName,
+                currentUserRole = stationUserRole,
+            ),
+            session = kioskOperatorRepository?.sessionState?.value ?: KioskOperatorSessionState(),
+            stationUserId = stationUserId,
+            stationUserName = stationUserName,
+            stationUserRole = stationUserRole,
         ),
     )
     val uiState: StateFlow<WorkshopStationUiState> = _uiState.asStateFlow()
 
     init {
+        if (kioskOperatorRepository != null) {
+            viewModelScope.launch {
+                var previousOpId = kioskOperatorRepository.sessionState.value.activeOperator?.employeeId
+                kioskOperatorRepository.sessionState.collect { session ->
+                    _uiState.update { state ->
+                        applyKioskSession(
+                            state = state,
+                            session = session,
+                            stationUserId = stationUserId,
+                            stationUserName = stationUserName,
+                            stationUserRole = stationUserRole,
+                        )
+                    }
+                    val nextOpId = session.activeOperator?.employeeId
+                    if (nextOpId != previousOpId) {
+                        previousOpId = nextOpId
+                        if (_uiState.value.workstations.isNotEmpty()) {
+                            refresh()
+                        }
+                    }
+                }
+            }
+        }
+        if (workshopEvents != null) {
+            viewModelScope.launch {
+                workshopEvents.collect { event ->
+                    if (event.type == "workshop.changed") {
+                        if (_uiState.value.workstations.isNotEmpty()) {
+                            refresh()
+                        } else {
+                            loadInitial()
+                        }
+                    }
+                }
+            }
+        }
         loadInitial()
+    }
+
+    fun openKioskDialog() {
+        _uiState.update { it.copy(isKioskDialogOpen = true, kioskError = null) }
+        loadKioskOperators()
+    }
+
+    fun dismissKioskDialog() {
+        if (_uiState.value.isVerifyingKioskPin) return
+        _uiState.update { it.copy(isKioskDialogOpen = false, kioskError = null) }
+    }
+
+    fun loadKioskOperators() {
+        val kioskRepo = kioskOperatorRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingKioskOperators = true, kioskError = null) }
+            when (val res = kioskRepo.listOperators()) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskOperators = res.data)
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskError = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskError = "اتصال به سرور برقرار نشد.")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isLoadingKioskOperators = false, kioskError = "نشست منقضی شده است.")
+                }
+            }
+        }
+    }
+
+    fun verifyKioskPin(employeeId: String, pin: String) {
+        val kioskRepo = kioskOperatorRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isVerifyingKioskPin = true, kioskError = null) }
+            val res = kioskRepo.verifyPin(employeeId, pin)
+            _uiState.update { reduceKioskPinResult(it, res) }
+        }
+    }
+
+    fun clearKioskOperator() {
+        kioskOperatorRepository?.clearActiveOperator()
+    }
+
+    fun clearKioskError() {
+        _uiState.update { it.copy(kioskError = null) }
     }
 
     private fun loadInitial() {
@@ -262,11 +434,15 @@ class WorkshopStationViewModel private constructor(
         }
         val epoch = ++stationEpoch
         cancelStationBackgroundLoads()
+        _uiState.value.qcGate?.localPhotoFile?.let { runCatching { it.delete() } }
         _uiState.update {
             it.copy(
                 isLoading = true,
                 selectedStationCode = stationCode,
                 orders = emptyList(),
+                qcGate = null,
+                incomingReview = null,
+                isQueueStale = false,
                 stationHistory = null,
                 historyError = null,
                 defectDossiers = emptyList(),
@@ -381,6 +557,7 @@ class WorkshopStationViewModel private constructor(
                         isLoading = false,
                         stationInfo = q.data.station ?: fallbackInfo,
                         orders = q.data.orders,
+                        isQueueStale = false,
                         error = null,
                     )
                 }
@@ -390,13 +567,25 @@ class WorkshopStationViewModel private constructor(
                 }
             }
             is ApiResult.NetworkError -> _uiState.update {
-                it.copy(isLoading = false, error = "ارتباط با شبکه کارگاه قطع است")
+                it.copy(
+                    isLoading = false,
+                    isQueueStale = it.orders.isNotEmpty(),
+                    error = "ارتباط با شبکه کارگاه قطع است",
+                )
             }
             ApiResult.Unauthorized -> _uiState.update {
-                it.copy(isLoading = false, error = "نشست کاربری منقضی شده است")
+                it.copy(
+                    isLoading = false,
+                    isQueueStale = it.orders.isNotEmpty(),
+                    error = "نشست کاربری منقضی شده است",
+                )
             }
             is ApiResult.ServerError -> _uiState.update {
-                it.copy(isLoading = false, error = q.message)
+                it.copy(
+                    isLoading = false,
+                    isQueueStale = it.orders.isNotEmpty(),
+                    error = q.message,
+                )
             }
         }
     }
@@ -1026,16 +1215,46 @@ class WorkshopStationViewModel private constructor(
     /**
      * پاسخ «بله، تمام قطعات مورد تایید هستند» → تایید سلامت کیفی و انتقال قطعات به مرحله بعدی.
      */
+    internal fun attachQcPhotoForTest(file: File) {
+        _uiState.update { s ->
+            s.copy(qcGate = s.qcGate?.copy(localPhotoFile = file))
+        }
+    }
+
     fun confirmAllPiecesQcApproved() {
         val gate = _uiState.value.qcGate ?: return
+        if (gate.isSubmitting) return
+        val sessionSnapshot = _uiState.value.kioskSessionState
+        if (sessionSnapshot.isExpired) {
+            _uiState.update { it.copy(error = "اعتبار پین اپراتور پایان یافته است؛ لطفاً دوباره پین وارد کنید.") }
+            return
+        }
+        val expectedKioskEmployeeId = _uiState.value.activeKioskOperator?.employeeId
         val fromStation = _uiState.value.selectedStationCode
-        val toStation = WorkshopCollaborationRepository.nextStationFor(gate.order, fromStation)
+        val expectedEpoch = stationEpoch
+        val defaultNextStation = WorkshopCollaborationRepository.nextStationFor(gate.order, fromStation)
         _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = true), error = null) }
 
         viewModelScope.launch {
             var okCount = 0
             var firstErr: String? = null
+            var lastToStation = defaultNextStation
             for (piece in gate.targetApprovePieces) {
+                val liveState = _uiState.value
+                if (!isStationCurrent(expectedEpoch, fromStation)) return@launch
+                if (liveState.kioskSessionState.isExpired ||
+                    liveState.activeKioskOperator?.employeeId != expectedKioskEmployeeId
+                ) {
+                    firstErr = "هویت اپراتور در حین ثبت تغییر کرد یا منقضی شد؛ ادامه تحویل متوقف گردید."
+                    break
+                }
+                val part = gate.order.cuttingListItems.firstOrNull { it.id == piece.partId }
+                val toStation = if (part != null) {
+                    WorkshopCollaborationRepository.nextStationFor(gate.order, part, fromStation)
+                } else {
+                    defaultNextStation
+                }
+                lastToStation = toStation
                 when (val res = repository.handoverPiece(
                     orderId = gate.order.id,
                     partId = piece.partId,
@@ -1044,6 +1263,7 @@ class WorkshopStationViewModel private constructor(
                     toStationCode = toStation,
                     status = "ACCEPTED",
                     disposition = "ACCEPTED",
+                    autoRoute = true,
                 )) {
                     is ApiResult.Success -> okCount++
                     is ApiResult.ServerError -> if (firstErr == null) firstErr = res.message
@@ -1051,16 +1271,17 @@ class WorkshopStationViewModel private constructor(
                     ApiResult.Unauthorized -> if (firstErr == null) firstErr = "نشست کاربری منقضی شده است"
                 }
             }
+            if (!isStationCurrent(expectedEpoch, fromStation)) return@launch
             _uiState.update {
                 it.copy(
                     qcGate = null,
                     successMessage = if (okCount > 0) {
-                        "تایید کیفی ثبت شد و ${faNum(okCount)} قطعه به ${stationLabel(toStation)} منتقل گردید"
+                        "تایید کیفی ثبت شد و ${faNum(okCount)} قطعه به ${stationLabel(lastToStation)} منتقل گردید"
                     } else null,
                     error = firstErr,
                 )
             }
-            loadQueue(fromStation)
+            loadQueue(fromStation, expectedEpoch)
         }
     }
 
@@ -1069,6 +1290,7 @@ class WorkshopStationViewModel private constructor(
      */
     fun submitQcDefectOrEscalation() {
         val gate = _uiState.value.qcGate ?: return
+        if (gate.isSubmitting) return
         val defective = gate.availablePieces.firstOrNull { it.key == gate.selectedDefectiveKey }
             ?: gate.availablePieces.firstOrNull()
         if (defective == null) {
@@ -1086,8 +1308,9 @@ class WorkshopStationViewModel private constructor(
         }
 
         val fromStation = _uiState.value.selectedStationCode
+        val expectedEpoch = stationEpoch
         val prevStation = WorkshopCollaborationRepository.previousStationFor(gate.order, fromStation)
-        val nextStation = WorkshopCollaborationRepository.nextStationFor(gate.order, fromStation)
+        val defaultNextStation = WorkshopCollaborationRepository.nextStationFor(gate.order, fromStation)
 
         _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = true), error = null) }
 
@@ -1095,18 +1318,25 @@ class WorkshopStationViewModel private constructor(
             val uploadedPhotoUrl = when (val up = repository.uploadQcPhoto(photoFile)) {
                 is ApiResult.Success -> up.data.effectiveUrl
                 is ApiResult.ServerError -> {
-                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = up.message) }
+                    if (isStationCurrent(expectedEpoch, fromStation)) {
+                        _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = up.message) }
+                    }
                     return@launch
                 }
                 is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "آپلود عکس قطعه معیوب ناموفق بود") }
+                    if (isStationCurrent(expectedEpoch, fromStation)) {
+                        _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "آپلود عکس قطعه معیوب ناموفق بود") }
+                    }
                     return@launch
                 }
                 ApiResult.Unauthorized -> {
-                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "نشست منقضی شده است") }
+                    if (isStationCurrent(expectedEpoch, fromStation)) {
+                        _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "نشست منقضی شده است") }
+                    }
                     return@launch
                 }
             }
+            if (!isStationCurrent(expectedEpoch, fromStation)) return@launch
 
             val isEscalation = gate.action == QcDefectAction.ESCALATE_TO_MANAGER
             val targetStation = if (isEscalation) fromStation else prevStation
@@ -1128,21 +1358,39 @@ class WorkshopStationViewModel private constructor(
                 is ApiResult.Success -> {
                     runCatching { photoFile.delete() }
                     var healthyMoved = 0
+                    var lastHpStation = defaultNextStation
                     if (gate.alsoApproveHealthyPieces) {
+                        val expectedOpId = _uiState.value.activeKioskOperator?.employeeId
                         val healthyPieces = gate.targetApprovePieces.filter { it.key != defective.key }
                         for (hp in healthyPieces) {
+                            if (!isStationCurrent(expectedEpoch, fromStation)) return@launch
+                            val live = _uiState.value
+                            if (live.kioskSessionState.isExpired ||
+                                live.activeKioskOperator?.employeeId != expectedOpId
+                            ) {
+                                break
+                            }
+                            val hpPart = gate.order.cuttingListItems.firstOrNull { it.id == hp.partId }
+                            val hpNext = if (hpPart != null) {
+                                WorkshopCollaborationRepository.nextStationFor(gate.order, hpPart, fromStation)
+                            } else {
+                                defaultNextStation
+                            }
+                            lastHpStation = hpNext
                             val hRes = repository.handoverPiece(
                                 orderId = gate.order.id,
                                 partId = hp.partId,
                                 pieceIndex = hp.pieceIndex,
                                 fromStationCode = fromStation,
-                                toStationCode = nextStation,
+                                toStationCode = hpNext,
                                 status = "ACCEPTED",
                                 disposition = "ACCEPTED",
+                                autoRoute = true,
                             )
                             if (hRes is ApiResult.Success) healthyMoved++
                         }
                     }
+                    if (!isStationCurrent(expectedEpoch, fromStation)) return@launch
 
                     val msg = buildString {
                         if (isEscalation) {
@@ -1151,20 +1399,20 @@ class WorkshopStationViewModel private constructor(
                             append("قطعه «${defective.partName} (#${faNum(defective.pieceIndex)})» با عکس و دلیل به مرحله قبلی (${stationLabel(prevStation)}) برگشت خورد")
                         }
                         if (healthyMoved > 0) {
-                            append(" و ${faNum(healthyMoved)} قطعه سالم به ${stationLabel(nextStation)} منتقل گردید")
+                            append(" و ${faNum(healthyMoved)} قطعه سالم به ${stationLabel(lastHpStation)} منتقل گردید")
                         }
                     }
                     _uiState.update { it.copy(qcGate = null, successMessage = msg) }
-                    loadQueue(fromStation)
+                    loadQueue(fromStation, expectedEpoch)
                 }
-                is ApiResult.ServerError -> _uiState.update {
-                    it.copy(qcGate = gate.copy(isSubmitting = false), error = res.message)
+                is ApiResult.ServerError -> if (isStationCurrent(expectedEpoch, fromStation)) {
+                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = res.message) }
                 }
-                is ApiResult.NetworkError -> _uiState.update {
-                    it.copy(qcGate = gate.copy(isSubmitting = false), error = "اتصال برقرار نشد")
+                is ApiResult.NetworkError -> if (isStationCurrent(expectedEpoch, fromStation)) {
+                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "اتصال برقرار نشد") }
                 }
-                ApiResult.Unauthorized -> _uiState.update {
-                    it.copy(qcGate = gate.copy(isSubmitting = false), error = "نشست منقضی شده است")
+                ApiResult.Unauthorized -> if (isStationCurrent(expectedEpoch, fromStation)) {
+                    _uiState.update { it.copy(qcGate = gate.copy(isSubmitting = false), error = "نشست منقضی شده است") }
                 }
             }
         }
@@ -1480,6 +1728,65 @@ class WorkshopStationViewModel private constructor(
                 result.add(CollaboratorShareItem(h.userId, pct))
             }
             return result
+        }
+
+        internal fun applyKioskSession(
+            state: WorkshopStationUiState,
+            session: KioskOperatorSessionState,
+            stationUserId: String,
+            stationUserName: String,
+            stationUserRole: String,
+        ): WorkshopStationUiState {
+            val activeOp = session.activeOperator
+            return when {
+                activeOp != null -> state.copy(
+                    activeKioskOperator = activeOp,
+                    kioskSessionState = session,
+                    currentUserId = activeOp.linkedUserId.orEmpty(),
+                    currentUserName = activeOp.fullName.takeIf { it.isNotBlank() } ?: activeOp.personnelCode,
+                    currentUserRole = "STAFF",
+                )
+                session.isExpired -> state.copy(
+                    activeKioskOperator = null,
+                    kioskSessionState = session,
+                    currentUserId = "",
+                    currentUserName = "",
+                    currentUserRole = "STAFF",
+                )
+                else -> state.copy(
+                    activeKioskOperator = null,
+                    kioskSessionState = session,
+                    currentUserId = stationUserId,
+                    currentUserName = stationUserName,
+                    currentUserRole = stationUserRole,
+                )
+            }
+        }
+
+        internal fun reduceKioskPinResult(
+            current: WorkshopStationUiState,
+            result: ApiResult<VerifyKioskPinResponse>,
+        ): WorkshopStationUiState = when (result) {
+            is ApiResult.Success -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = null,
+                isKioskDialogOpen = false,
+            )
+            is ApiResult.ServerError -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = result.message,
+                isKioskDialogOpen = true,
+            )
+            is ApiResult.NetworkError -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = "ارتباط با سرور برای بررسی PIN برقرار نشد.",
+                isKioskDialogOpen = true,
+            )
+            ApiResult.Unauthorized -> current.copy(
+                isVerifyingKioskPin = false,
+                kioskError = "نشست ایستگاه منقضی شده است.",
+                isKioskDialogOpen = true,
+            )
         }
 
         private fun defaultFallbackStations() = listOf(

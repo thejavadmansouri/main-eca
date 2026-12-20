@@ -193,9 +193,12 @@ export class AppointmentsEmailService {
 
     if (!cfg.isActive || !cfg.host) {
       this.log.warn(
-        `[EMAIL-CONSOLE] ${msg.toAddress} → ${msg.subject}`,
+        `[EMAIL-UNCONFIGURED] ${msg.toAddress} → ${msg.subject}`,
       );
-      result = { ok: true, messageId: 'console' };
+      result = {
+        ok: false,
+        detail: 'سرور ایمیل (SMTP) پیکربندی یا فعال نشده است',
+      };
     } else {
       result = await smtpSend(cfg, msg);
     }

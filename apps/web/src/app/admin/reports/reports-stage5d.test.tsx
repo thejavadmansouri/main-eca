@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuthStore } from "@/lib/auth-store";
+import { licensedPage } from "@/lib/installation-modules";
 
 const mockGetUnifiedOperationalReport = vi.fn().mockResolvedValue({
   range: { from: "2026-04-01T00:00:00.000Z", to: "2026-04-30T23:59:59.999Z" },
@@ -90,7 +91,7 @@ vi.mock("@/lib/api", () => ({
   getPeriodicSales: (...args: unknown[]) => mockGetPeriodicSales(...args),
   getProductPerformance: vi.fn().mockResolvedValue({ products: { data: [], total: 0 } }),
   getSalesByCategory: vi.fn().mockResolvedValue({ categories: [] }),
-  getSellerPerformance: vi.fn().mockResolvedValue({ sellers: { data: [], total: 0 } }),
+  getSellerPerformance: vi.fn().mockResolvedValue({ sellers: { data: [], meta: { total: 0, lastPage: 1 } } }),
   getTreasuryAccounts: vi.fn().mockResolvedValue([]),
 }));
 
@@ -221,6 +222,84 @@ describe("STAB-67 (Stage 6 alignment): ReportsPage roles, reports:view permissio
 
     await waitFor(() => {
       expect(mockGetUnifiedOperationalReport).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("STAB-67: enforces module licensing on /admin/reports and renders API error + retry cleanly on unified_ops", async () => {
+    expect(licensedPage("/admin/reports", ["production"])).toBe(true);
+    expect(licensedPage("/admin/reports", ["accounting"])).toBe(true);
+    expect(licensedPage("/admin/reports", ["shop"])).toBe(false);
+    expect(licensedPage("/admin/reports", [])).toBe(false);
+    expect(licensedPage("/admin/reports", null)).toBe(true);
+
+    mockGetUnifiedOperationalReport.mockRejectedValueOnce(new Error("خطای سرور آزمایشی"));
+    useAuthStore.setState({
+      token: "tok-staff",
+      user: {
+        id: "staff-1",
+        username: "reporter",
+        fullName: "کارشناس گزارش",
+        role: "STAFF",
+        permissions: ["reports:view"],
+      },
+    });
+
+    renderReportsPage();
+
+    await waitFor(() => {
+      expect(mockGetUnifiedOperationalReport).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId("unified-operations-report")).toBeTruthy();
+  });
+
+  it("STAB-67: supports real pagination on manager report tabs", async () => {
+    mockGetPeriodicSales.mockResolvedValue({
+      summary: {
+        totalAmount: 100000,
+        netAmount: 100000,
+        invoiceCount: 20,
+        averageInvoiceAmount: 5000,
+        returnsAmount: 0,
+        returnCount: 0,
+        financeCharge: 0,
+      },
+      chartData: [],
+      invoices: {
+        data: [
+          {
+            id: "inv-1",
+            number: "INV-1",
+            createdAt: "2026-04-01T10:00:00.000Z",
+            customerName: "مشتری ۱",
+            sellerName: "فروشنده ۱",
+            amount: 100000,
+          },
+        ],
+        meta: { lastPage: 2 },
+      },
+    });
+
+    useAuthStore.setState({
+      token: "tok-mgr",
+      user: {
+        id: "mgr-1",
+        username: "manager",
+        fullName: "مدیر",
+        role: "MANAGER",
+      },
+    });
+
+    renderReportsPage();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "فروش" }), { button: 0 });
+    fireEvent.click(screen.getByRole("tab", { name: "فروش" }));
+
+    const nextBtn = await screen.findByRole("button", { name: "بعدی" });
+    fireEvent.click(nextBtn);
+
+    await waitFor(() => {
+      expect(mockGetPeriodicSales).toHaveBeenCalledWith(
+        expect.objectContaining({ page: 2, limit: 15 }),
+      );
     });
   });
 });

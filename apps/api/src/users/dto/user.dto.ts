@@ -2,6 +2,7 @@ import {
   IsArray,
   IsBoolean,
   IsEnum,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
@@ -68,6 +69,17 @@ export class ChangePasswordDto {
   password: string;
 }
 
+/** تغییر رمز عبور توسط خود کاربر با تأیید رمز فعلی. */
+export class ChangeOwnPasswordDto {
+  @IsString()
+  @MinLength(1)
+  currentPassword: string;
+
+  @IsString()
+  @MinLength(6)
+  newPassword: string;
+}
+
 export class UpdatePermissionsDto {
   @IsArray()
   @IsString({ each: true })
@@ -77,4 +89,11 @@ export class UpdatePermissionsDto {
 export class ToggleActiveDto {
   @IsBoolean()
   isActive: boolean;
+}
+
+/** ذخیره تنظیمات شخصی‌سازی منوی سمت راست (سایدبار) برای کاربر جاری. */
+export class UpdateSidebarConfigDto {
+  @IsOptional()
+  @IsObject()
+  config: Record<string, unknown> | null;
 }

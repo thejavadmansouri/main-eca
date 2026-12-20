@@ -410,7 +410,7 @@ export function KardoAiStudioModal({
                         setWarehouseOffcuts((prev) => [saved, ...prev]);
                         toast.success(`پرتی ${toFa(lengthMm)}×${toFa(widthMm)} mm با بارکد ${saved.barcode} در انبار ثبت شد.`);
                       } catch {
-                        toast.success(`پرتی ${toFa(lengthMm)}×${toFa(widthMm)} mm آماده ثبت است.`);
+                        toast.error("ثبت پرتی در انبار ناموفق بود؛ لطفاً دوباره تلاش کنید.");
                       }
                     }}
                   />

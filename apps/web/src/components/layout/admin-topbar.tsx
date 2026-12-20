@@ -55,19 +55,35 @@ import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
 import { ProfileAvatar } from "@/components/profile-avatar";
 import { clearClientMediaCaches, logoutServer } from "@/lib/api";
 import { ROLE_LABELS } from "@/lib/format";
-import { resolveNavContext } from "@/lib/nav";
+import { NAV_SECTIONS, resolveNavContext } from "@/lib/nav";
+import {
+  applySidebarCustomization,
+  useSidebarCustomization,
+} from "@/lib/sidebar-config";
 
 function TopbarActiveSectionTrail({ pathname }: { pathname: string }) {
   const searchParams = useSearchParams();
   const tab = searchParams?.get("tab");
-  const ctx = React.useMemo(() => resolveNavContext(pathname, tab), [pathname, tab]);
+  const userId = useAuthStore((s) => s.user?.id ?? "guest");
+  const { config: sidebarConfig } = useSidebarCustomization(userId);
+  const effectiveSections = React.useMemo(
+    () =>
+      applySidebarCustomization(NAV_SECTIONS, sidebarConfig, {
+        includeHidden: true,
+      }),
+    [sidebarConfig],
+  );
+  const ctx = React.useMemo(
+    () => resolveNavContext(pathname, tab, effectiveSections),
+    [pathname, tab, effectiveSections],
+  );
   if (!ctx) return null;
   const SectionIcon = ctx.icon;
   return (
     <div
       dir="rtl"
       data-testid="topbar-section-trail"
-      className="hidden xl:inline-flex max-w-xs items-center gap-1.5 rounded-full border border-[var(--separator)] bg-[var(--fill-quaternary)]/60 px-2.5 py-1 text-[11.5px] text-muted-foreground"
+      className="hidden 2xl:inline-flex max-w-xs items-center gap-1.5 rounded-full border border-[var(--separator)] bg-[var(--fill-quaternary)]/60 px-2.5 py-1 text-[11.5px] text-muted-foreground"
       title={`${ctx.sectionTitle} › ${ctx.itemTitle}`}
     >
       <SectionIcon className="size-3.5 shrink-0 text-primary" />
@@ -155,7 +171,7 @@ export function AdminTopbar({
       فرمان شدند. آن ۲۴ پیکسل مستقیماً به ارتفاعِ جدولِ فروش اضافه می‌شود —
       یعنی یک ردیف کالای بیشتر در هر صفحه.
     */
-    <header className="sticky top-0 z-30 flex min-h-11 flex-wrap items-center gap-1 border-b border-[var(--separator)] bg-[color-mix(in_oklab,var(--background)_78%,transparent)] px-3 py-1 backdrop-blur-2xl backdrop-saturate-150 transition-all sm:h-14 sm:flex-nowrap sm:gap-2 sm:py-0 sm:px-4">
+    <header className="sticky top-0 z-30 flex min-h-11 w-full min-w-0 max-w-full flex-wrap items-center gap-1 overflow-x-hidden border-b border-[var(--separator)] bg-[color-mix(in_oklab,var(--background)_78%,transparent)] px-3 py-1 backdrop-blur-2xl backdrop-saturate-150 transition-all sm:h-14 sm:flex-nowrap sm:gap-2 sm:py-0 sm:px-4">
       {/* دکمه منوی موبایل */}
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetTrigger asChild>
@@ -202,12 +218,12 @@ export function AdminTopbar({
       <button
         type="button"
         onClick={() => setCommandPaletteOpen(true)}
-        className="flex h-8 items-center gap-2 rounded-full bg-[rgba(118,118,128,0.12)] px-3 text-[12px] text-muted-foreground transition-colors hover:bg-[rgba(118,118,128,0.18)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer dark:bg-[rgba(118,118,128,0.2)]"
+        className="flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[rgba(118,118,128,0.12)] px-3 text-[12px] text-muted-foreground transition-colors hover:bg-[rgba(118,118,128,0.18)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer dark:bg-[rgba(118,118,128,0.2)]"
         title="جستجوی سریع در کاردو (Ctrl+K)"
       >
         <Search className="size-3.5 shrink-0" />
-        <span className="hidden font-medium lg:inline-block">جستجو در کاردو...</span>
-        <kbd className="apple-kbd hidden lg:inline-flex">Ctrl K</kbd>
+        <span className="hidden font-medium whitespace-nowrap xl:inline-block">جستجو در کاردو...</span>
+        <kbd className="apple-kbd hidden whitespace-nowrap shrink-0 xl:inline-flex">Ctrl K</kbd>
       </button>
 
       {/* منوی اقدام سریع (+) */}
@@ -269,7 +285,7 @@ export function AdminTopbar({
 
       <div className="flex-1" />
 
-      <LiveClock className="hidden sm:flex" />
+      <LiveClock className="hidden xl:flex" />
 
       {/* پیام‌رسان سازمانی شرکت با نمایش پیام‌های کانال‌ها */}
       {!isPos && <CompanyMessengerBell />}
@@ -295,7 +311,7 @@ export function AdminTopbar({
               className="size-6 rounded-full bg-[var(--fill-quaternary)] text-foreground"
               fallbackClassName="text-[11px] font-semibold"
             />
-            <span className="hidden max-w-28 truncate text-xs font-medium md:inline-block">
+            <span className="hidden max-w-20 truncate text-xs font-medium xl:inline-block xl:max-w-28">
               {user?.fullName || user?.username}
             </span>
           </Button>

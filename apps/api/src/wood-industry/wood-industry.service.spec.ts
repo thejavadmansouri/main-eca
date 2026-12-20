@@ -88,6 +88,31 @@ describe('WoodIndustryService', () => {
       count: jest.fn().mockResolvedValue(0),
       create: jest.fn().mockImplementation((args) => Promise.resolve({ id: 'inst-1', ...args.data })),
     },
+    workshopServiceRate: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    productPrice: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    defectDossier: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    product: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    crmLead: {
+      create: jest.fn().mockImplementation((args) => Promise.resolve({ id: 'lead-1', ...args.data })),
+    },
+    woodOffcut: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn().mockImplementation((args) => Promise.resolve({ id: 'offcut-1', ...args.data })),
+    },
+    user: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
 
   beforeEach(async () => {
@@ -109,7 +134,12 @@ describe('WoodIndustryService', () => {
     { contract: null, revenue: null, grossProfit: null, profitMarginPercent: null },
     { contract: { totalAmount: 0 }, revenue: 0, grossProfit: -3940000, profitMarginPercent: null },
     { contract: { totalAmount: 4000000 }, revenue: 4000000, grossProfit: 60000, profitMarginPercent: 1.5 },
-  ])('costs two square panels with contract $contract', async ({ contract, ...expected }) => {
+  ])('costs two square panels with contract $contract using DB service rates', async ({ contract, ...expected }) => {
+    mockPrisma.workshopServiceRate.findMany.mockResolvedValueOnce([
+      { name: 'RAW_SHEET_SQM', unit: 'مترمربع', amount: 1400000 },
+      { name: 'LABOR_SQM', unit: 'مترمربع', amount: 450000 },
+      { name: 'OVERHEAD_SQM', unit: 'مترمربع', amount: 120000 },
+    ]);
     mockPrisma.productionOrder.findUnique.mockResolvedValueOnce({
       ...mockProdOrder,
       cuttingListItems: [{ lengthMm: 1000, widthMm: 1000, quantity: 2 }],
@@ -120,10 +150,54 @@ describe('WoodIndustryService', () => {
 
     await expect(service.getOrderCosting(mockProdOrder.id)).resolves.toMatchObject({
       ...expected,
+      costStatus: 'COMPLETE',
+      isComplete: true,
       partsCount: 2,
       totalAreaSqM: 2,
       breakdown: { totalCost: 3940000 },
     });
+  });
+
+  it('does NOT fabricate rates, profit, stock=35, offcut value 1.8M, or 09120000000 when DB data is missing', async () => {
+    mockPrisma.workshopServiceRate.findMany.mockResolvedValueOnce([]);
+    mockPrisma.productionOrder.findUnique.mockResolvedValueOnce({
+      ...mockProdOrder,
+      cuttingListItems: [{ lengthMm: 1000, widthMm: 1000, quantity: 2, edgeL1: 'PVC' }],
+      consumedOffcuts: [],
+      paintBatches: [],
+      contract: { totalAmount: 10000000 },
+    });
+    const unpricedCosting = await service.getOrderCosting(mockProdOrder.id);
+    expect(unpricedCosting.breakdown.totalCost).toBe(0);
+    expect(unpricedCosting.costStatus).toBe('NO_RATES');
+    expect(unpricedCosting.isComplete).toBe(false);
+    expect(unpricedCosting.grossProfit).toBeNull();
+    expect(unpricedCosting.profitMarginPercent).toBeNull();
+    expect(unpricedCosting.missingCostItems.length).toBeGreaterThan(0);
+
+    const est = await service.calculateSmartMaterialOptimization({
+      sheetPriceRials: 1000000,
+      cutPricePerSheet: 50000,
+      pvcPricePerMeter: 10000,
+      parts: [{ id: 'p1', name: 'درب', materialType: 'MDF ناموجود', lengthMm: 500, widthMm: 500, thicknessMm: 18, quantity: 1 }],
+    });
+    expect(est.warehouseStatus.statusLevel).toBe('UNMATCHED_PRODUCT');
+    expect(est.warehouseStatus.currentStockQty).toBeNull();
+    expect(est.warehouseStatus.productSku).toBeNull();
+    expect(est.summary.wasteReductionScore).toBe(0);
+
+    (mockPrisma as any).shopSettings = { findUnique: jest.fn().mockResolvedValue({ storedUnit: 'RIAL' }) };
+    const leadRes = await service.createDesignerOrder({
+      projectTitle: 'پروژه تست',
+      clientName: 'خریدار',
+      parts: [],
+    } as any);
+    expect(mockPrisma.crmLead.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ contactPhone: '' }),
+      }),
+    );
+    expect(leadRes.code).toMatch(/^DSGN-\d{4}-\d{4}$/);
   });
 
   it('باید آیتم جدید لیست برش را با ابعاد، نوار لبه و بارکد یکتا ثبت کند', async () => {
@@ -917,7 +991,7 @@ describe('WoodIndustryService', () => {
       // 1. Initial compile with pressOversizePerSideMm = 10 -> 50 items with widthMm = 920
       const res10: any = await p1Service.compileAndSyncStudioOrder(
         'ord-p1-50',
-        { studioDraft: make50Draft(10, 400) as any },
+        { studioDraft: make50Draft(10, 400) as any, expectedRevision: 0, allowExperimentalMaterials: true },
         { userId: 'u-mgr', role: 'MANAGER' },
       );
       expect(res10.createdItemsCount).toBe(50);
@@ -928,7 +1002,7 @@ describe('WoodIndustryService', () => {
       // 2. Unrelated standard edit (ribSpacingMm 400 -> 250) -> 0 recreated items, all 50 barcodes preserved
       const resUnrelated: any = await p1Service.compileAndSyncStudioOrder(
         'ord-p1-50',
-        { studioDraft: make50Draft(10, 250) as any, expectedRevision: 1 },
+        { studioDraft: make50Draft(10, 250) as any, expectedRevision: 1, allowExperimentalMaterials: true },
         { userId: 'u-mgr', role: 'MANAGER' },
       );
       expect(resUnrelated.createdItemsCount).toBe(0);
@@ -938,7 +1012,7 @@ describe('WoodIndustryService', () => {
       // 3. Project default pressOversizePerSideMm 10 -> 15mm -> all 50 doors update to widthMm = 930
       const res15: any = await p1Service.compileAndSyncStudioOrder(
         'ord-p1-50',
-        { studioDraft: make50Draft(15, 250) as any, expectedRevision: 2 },
+        { studioDraft: make50Draft(15, 250) as any, expectedRevision: 2, allowExperimentalMaterials: true },
         { userId: 'u-mgr', role: 'MANAGER' },
       );
       expect(res15.createdItemsCount).toBe(50);

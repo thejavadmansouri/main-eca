@@ -4,12 +4,14 @@ import * as React from 'react';
 import {
   type CncGrooveMachiningOp,
   type LightLinerElement,
+  type ParametricAssemblySpec,
   type SolvedSurfacePlan,
   solveSurfaceSpec,
   type StaveSpec,
   type StaveSurfaceSpec,
   type SteelStripElement,
   type StudioColumnRowSpec,
+  type StudioCompositeProjectSpec,
   type StudioFlatPanelSpec,
   type StudioRow,
   type SurfaceElement,
@@ -20,7 +22,13 @@ import {
 import { Lightbulb, Minus, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatDfmIssueFa } from './dfm-messages-fa';
-import { resolveRowOrStaveSurface, type StudioDisplayUnit, useStudioStore } from './studio-store';
+import {
+  isPartOrLayerLocked,
+  parseSubPartFaceAddress,
+  resolveRowOrStaveSurface,
+  type StudioDisplayUnit,
+  useStudioStore,
+} from './studio-store';
 import { StudioNumberInput } from './StudioNumberInput';
 
 export interface SurfaceOverlayItem {
@@ -43,6 +51,7 @@ export function extractSurfaceOverlayItems(surface: StaveSurfaceSpec | null): Su
   if (!surface) return [];
   const items: SurfaceOverlayItem[] = [];
   for (const el of surface.surfaceElements ?? []) {
+    if ((el as { hidden?: boolean }).hidden) continue;
     items.push({
       id: el.id,
       source: 'ELEMENT',
@@ -61,6 +70,7 @@ export function extractSurfaceOverlayItems(surface: StaveSurfaceSpec | null): Su
     });
   }
   for (const op of surface.machiningOperations ?? []) {
+    if ((op as { hidden?: boolean }).hidden) continue;
     if (op.kind === 'CNC_GROOVE') {
       items.push({
         id: op.id,
@@ -95,6 +105,20 @@ export function resolvePanelThicknessForRow(row: StudioRow, faceId: string | nul
     }
     if (typeof cs?.thicknessMm === 'number') return cs.thicknessMm;
   }
+  if (row.kind === 'COMPOSITE_PROJECT') {
+    const proj = row.spec as unknown as StudioCompositeProjectSpec;
+    const addr = parseSubPartFaceAddress(faceId);
+    const sub = proj.subItems?.find(s => s.subItemId === (addr.subItemId ?? faceId)) ?? proj.subItems?.[0];
+    if (sub?.kind === 'FLAT_PANEL') {
+      return (sub.spec as unknown as StudioFlatPanelSpec).thicknessMm ?? defaultThickness;
+    }
+  }
+  if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = row.spec as unknown as ParametricAssemblySpec;
+    const addr = parseSubPartFaceAddress(faceId);
+    const part = asm.parts?.find(p => p.partId === (addr.partId ?? faceId)) ?? asm.parts?.[0];
+    if (part?.dimsMm?.thicknessMm) return part.dimsMm.thicknessMm;
+  }
   return defaultThickness;
 }
 
@@ -117,6 +141,20 @@ export function computeLiveSurfacePlan(params: {
     minRemainingWebMm: minRemainingWebMm ?? 4,
     surface: surface ?? undefined,
   });
+}
+
+/**
+ * Snaps a dragged offset to the studio snap grid (`snapToMm`) and clamps it to
+ * the allowed span `[0, maxOffsetMm]`. A snap step of `<= 0` falls back to 0.1mm.
+ * Result is rounded to 0.1mm to avoid floating point noise (e.g. 0.30000000004).
+ */
+export function snapDragOffsetMm(rawOffsetMm: number, snapStepMm: number, maxOffsetMm: number): number {
+  const step = Number.isFinite(snapStepMm) && snapStepMm > 0 ? snapStepMm : 0.1;
+  const max = Math.max(0, Number.isFinite(maxOffsetMm) ? maxOffsetMm : 0);
+  const raw = Number.isFinite(rawOffsetMm) ? rawOffsetMm : 0;
+  const snapped = Math.round(raw / step) * step;
+  const clamped = Math.max(0, Math.min(max, snapped));
+  return Math.round(clamped * 10) / 10;
 }
 
 export interface Stage2DSurfaceObjectsSvgLayerProps {
@@ -150,8 +188,15 @@ export function Stage2DSurfaceObjectsSvgLayer({
 }: Stage2DSurfaceObjectsSvgLayerProps): React.JSX.Element {
   const updateSurfaceElement = useStudioStore(s => s.updateSurfaceElement);
   const upsertMachiningOperation = useStudioStore(s => s.upsertMachiningOperation);
+  const snapToMm = useStudioStore(s => s.snapToMm);
+  const draft = useStudioStore(s => s.draft);
+  const notifyLockBlocked = useStudioStore(s => s.notifyLockBlocked);
   const defaultThicknessMm = useStudioStore(s => s.draft.projectDefaults.thicknessMm ?? 18);
   const minRemainingWebMm = useStudioStore(s => s.draft.workshopStandards?.minRemainingWebMm ?? 4);
+  const isLocked = React.useMemo(
+    () => isPartOrLayerLocked(draft, row.studioRowId, faceId),
+    [draft, row.studioRowId, faceId],
+  );
 
   const surface = React.useMemo(() => resolveRowOrStaveSurface(row, faceId), [row, faceId]);
   const items = React.useMemo(() => extractSurfaceOverlayItems(surface), [surface]);
@@ -204,7 +249,7 @@ export function Stage2DSurfaceObjectsSvgLayer({
       }
       const crossSpan = it.orientation === 'VERTICAL' ? panelWidthMm : panelHeightMm;
       const maxOff = Math.max(0, crossSpan - it.widthMm);
-      const nextOffset = Math.max(0, Math.min(maxOff, Math.round((cur.initialOffsetMm + deltaOffset) * 10) / 10));
+      const nextOffset = snapDragOffsetMm(cur.initialOffsetMm + deltaOffset, snapToMm, maxOff);
       setDragState(prev => (prev ? { ...prev, previewOffsetMm: nextOffset } : null));
     };
 
@@ -248,6 +293,7 @@ export function Stage2DSurfaceObjectsSvgLayer({
     surface,
     updateSurfaceElement,
     upsertMachiningOperation,
+    snapToMm,
   ]);
 
   // Render FLUTED / KAF_TARASH parametric machining regions if present
@@ -389,6 +435,10 @@ export function Stage2DSurfaceObjectsSvgLayer({
             onPointerDown={e => {
               e.stopPropagation();
               onSelectObject(item.id);
+              if (isLocked) {
+                notifyLockBlocked();
+                return;
+              }
               setDragState({
                 item,
                 startClientX: e.clientX,
@@ -466,8 +516,15 @@ export function Stage2DSurfaceObjectsBar({
   const removeSurfaceElement = useStudioStore(s => s.removeSurfaceElement);
   const upsertMachiningOperation = useStudioStore(s => s.upsertMachiningOperation);
   const removeMachiningOperation = useStudioStore(s => s.removeMachiningOperation);
+  const draft = useStudioStore(s => s.draft);
+  const lockBlockedMessage = useStudioStore(s => s.lockBlockedMessage);
+  const notifyLockBlocked = useStudioStore(s => s.notifyLockBlocked);
   const defaultThicknessMm = useStudioStore(s => s.draft.projectDefaults.thicknessMm ?? 18);
   const minRemainingWebMm = useStudioStore(s => s.draft.workshopStandards?.minRemainingWebMm ?? 4);
+  const isLocked = React.useMemo(
+    () => isPartOrLayerLocked(draft, row.studioRowId, faceId),
+    [draft, row.studioRowId, faceId],
+  );
 
   const surface = React.useMemo(() => resolveRowOrStaveSurface(row, faceId), [row, faceId]);
   const items = React.useMemo(() => extractSurfaceOverlayItems(surface), [surface]);
@@ -496,6 +553,10 @@ export function Stage2DSurfaceObjectsBar({
   };
 
   const handleAddLiner = () => {
+    if (isLocked) {
+      notifyLockBlocked();
+      return;
+    }
     const id = makeUniqueId('liner');
     const el: LightLinerElement = {
       id,
@@ -515,11 +576,16 @@ export function Stage2DSurfaceObjectsBar({
   };
 
   const handleAddSteelStrip = () => {
+    if (isLocked) {
+      notifyLockBlocked();
+      return;
+    }
     const id = makeUniqueId('steel');
     const el: SteelStripElement = {
       id,
       kind: 'STEEL_STRIP',
       variant: 'gold',
+      mountMode: 'recessed',
       orientation: 'VERTICAL',
       refEdge: 'RIGHT',
       offsetMm: 20,
@@ -534,6 +600,10 @@ export function Stage2DSurfaceObjectsBar({
   };
 
   const handleAddCncGroove = () => {
+    if (isLocked) {
+      notifyLockBlocked();
+      return;
+    }
     const id = makeUniqueId('groove');
     const op: CncGrooveMachiningOp = {
       id,
@@ -553,6 +623,10 @@ export function Stage2DSurfaceObjectsBar({
 
   const updateActiveItem = (patch: Partial<SurfaceOverlayItem>) => {
     if (!selectedItem) return;
+    if (isLocked) {
+      notifyLockBlocked();
+      return;
+    }
     if (selectedItem.source === 'ELEMENT') {
       const nextOrientation = patch.orientation ?? selectedItem.orientation;
       let nextRefEdge = patch.refEdge ?? selectedItem.refEdge;
@@ -598,6 +672,10 @@ export function Stage2DSurfaceObjectsBar({
 
   const deleteActiveItem = () => {
     if (!selectedItem) return;
+    if (isLocked) {
+      notifyLockBlocked();
+      return;
+    }
     if (selectedItem.source === 'ELEMENT') {
       removeSurfaceElement(row.studioRowId, faceId, selectedItem.id);
     } else {
@@ -617,7 +695,7 @@ export function Stage2DSurfaceObjectsBar({
       {/* Palette Buttons + Live Remaining Web Status */}
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1">
-          <span className="text-[#9ca3af]">عناصر سطحی (Drag & Drop):</span>
+          <span className="text-[#9ca3af]">عناصر سطحی (کشیدن و رهاکردن):</span>
           <button
             type="button"
             data-testid="palette-add-light-liner"
@@ -660,10 +738,24 @@ export function Stage2DSurfaceObjectsBar({
         >
           {blockedIssues.length > 0 && <ShieldAlert className="h-3 w-3" />}
           <span>
-            گوشت باقی‌مانده: {surfacePlan.remainingWebMm}mm (حداقل {minRemainingWebMm}mm) · {surfacePlan.status}
+            گوشت باقی‌مانده: {surfacePlan.remainingWebMm}mm (حداقل {minRemainingWebMm}mm) ·{' '}
+            {surfacePlan.status === 'BLOCKED'
+              ? 'خطای ساخت'
+              : surfacePlan.status === 'WARNING'
+                ? 'هشدار'
+                : 'تأیید مهندسی'}
           </span>
         </span>
       </div>
+
+      {lockBlockedMessage && (
+        <div
+          data-testid="surface-lock-blocked-banner"
+          className="rounded border border-amber-500/45 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200"
+        >
+          {lockBlockedMessage}
+        </div>
+      )}
 
       {blockedIssues.length > 0 && (
         <div
@@ -671,8 +763,8 @@ export function Stage2DSurfaceObjectsBar({
           className="rounded border border-rose-500/45 bg-rose-950/40 px-2 py-1 text-[10px] text-rose-200"
         >
           {blockedIssues.map((iss, idx) => (
-            <div key={idx}>
-              [{iss.code}] {formatDfmIssueFa(iss).detailFa}
+            <div key={idx} data-issue-code={iss.code}>
+              {formatDfmIssueFa(iss).detailFa}
             </div>
           ))}
         </div>
@@ -714,7 +806,7 @@ export function Stage2DSurfaceObjectsBar({
           <div className="space-y-0.5">
             <label className="text-[9.5px] text-[#9ca3af]">جهت</label>
             <select
-              aria-label="orientation"
+              aria-label="جهت عنصر سطحی"
               data-testid="surface-obj-orientation-select"
               value={selectedItem.orientation}
               onChange={e =>
@@ -730,7 +822,7 @@ export function Stage2DSurfaceObjectsBar({
           <div className="space-y-0.5">
             <label className="text-[9.5px] text-[#9ca3af]">لبه مرجع</label>
             <select
-              aria-label="refEdge"
+              aria-label="لبه مرجع عنصر سطحی"
               data-testid="surface-obj-refedge-select"
               value={selectedItem.refEdge}
               onChange={e => updateActiveItem({ refEdge: e.target.value as SurfaceRefEdge })}
@@ -738,13 +830,13 @@ export function Stage2DSurfaceObjectsBar({
             >
               {selectedItem.orientation === 'VERTICAL' ? (
                 <>
-                  <option value="LEFT">چپ (LEFT)</option>
-                  <option value="RIGHT">راست (RIGHT)</option>
+                  <option value="LEFT">چپ</option>
+                  <option value="RIGHT">راست</option>
                 </>
               ) : (
                 <>
-                  <option value="TOP">بالا (TOP)</option>
-                  <option value="BOTTOM">پایین (BOTTOM)</option>
+                  <option value="TOP">بالا</option>
+                  <option value="BOTTOM">پایین</option>
                 </>
               )}
             </select>
@@ -755,7 +847,7 @@ export function Stage2DSurfaceObjectsBar({
             <StudioNumberInput
               variant="raw"
               min={0}
-              aria-label="offsetMm"
+              aria-label="فاصله از لبه"
               data-testid="surface-obj-offset-input"
               value={selectedItem.offsetMm}
               onCommit={n => updateActiveItem({ offsetMm: n })}
@@ -768,7 +860,7 @@ export function Stage2DSurfaceObjectsBar({
             <StudioNumberInput
               variant="raw"
               minExclusive={0}
-              aria-label="widthMm"
+              aria-label="پهنای عنصر"
               data-testid="surface-obj-width-input"
               value={selectedItem.widthMm}
               onCommit={n => updateActiveItem({ widthMm: n })}
@@ -781,7 +873,7 @@ export function Stage2DSurfaceObjectsBar({
             <StudioNumberInput
               variant="raw"
               min={0}
-              aria-label="depthMm"
+              aria-label="عمق عنصر"
               data-testid="surface-obj-depth-input"
               value={selectedItem.depthMm}
               onCommit={n => updateActiveItem({ depthMm: n })}
@@ -791,7 +883,7 @@ export function Stage2DSurfaceObjectsBar({
 
           <div className="flex items-end gap-1">
             <select
-              aria-label="spanMode"
+              aria-label="حالت طولی عنصر"
               data-testid="surface-obj-spanmode-select"
               value={selectedItem.spanMode}
               onChange={e =>
@@ -817,7 +909,7 @@ export function Stage2DSurfaceObjectsBar({
             <div className="space-y-0.5">
               <label className="text-[9.5px] text-[#9ca3af]">نوع / رنگ</label>
               <select
-                aria-label="variant"
+                aria-label="نوع یا رنگ عنصر"
                 data-testid="surface-obj-variant-select"
                 value={selectedItem.variant ?? (selectedItem.kind === 'LIGHT_LINER' ? 'recessed' : 'gold')}
                 onChange={e => updateActiveItem({ variant: e.target.value })}
@@ -825,14 +917,14 @@ export function Stage2DSurfaceObjectsBar({
               >
                 {selectedItem.kind === 'LIGHT_LINER' ? (
                   <>
-                    <option value="recessed">توکار (recessed)</option>
-                    <option value="surface">روکار (surface)</option>
+                    <option value="recessed">توکار</option>
+                    <option value="surface">روکار</option>
                   </>
                 ) : (
                   <>
-                    <option value="gold">طلایی (gold)</option>
-                    <option value="silver">نقره‌ای (silver)</option>
-                    <option value="black">مشکی (black)</option>
+                    <option value="gold">طلایی</option>
+                    <option value="silver">نقره‌ای</option>
+                    <option value="black">مشکی</option>
                   </>
                 )}
               </select>
@@ -846,7 +938,7 @@ export function Stage2DSurfaceObjectsBar({
                 <StudioNumberInput
                   variant="raw"
                   min={0}
-                  aria-label="startMarginMm"
+                  aria-label="حاشیه شروع"
                   data-testid="surface-obj-startmargin-input"
                   value={selectedItem.startMarginMm}
                   onCommit={n => updateActiveItem({ startMarginMm: n })}
@@ -858,7 +950,7 @@ export function Stage2DSurfaceObjectsBar({
                 <StudioNumberInput
                   variant="raw"
                   min={0}
-                  aria-label="endMarginMm"
+                  aria-label="حاشیه پایان"
                   data-testid="surface-obj-endmargin-input"
                   value={selectedItem.endMarginMm}
                   onCommit={n => updateActiveItem({ endMarginMm: n })}

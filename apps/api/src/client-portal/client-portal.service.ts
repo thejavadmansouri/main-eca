@@ -3,11 +3,15 @@ import {
   NotFoundException,
   UnauthorizedException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { SmsSender } from '../sms/sms-sender';
+import { AfterSalesService } from '../crm/after-sales.service';
+import { SubmitSatisfactionDto } from '../crm/dto/after-sales.dto';
 import {
   jalaliYearOf,
   nextTicketNumber,
@@ -28,6 +32,8 @@ export class ClientPortalService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    @Optional() private readonly smsSender?: SmsSender,
+    @Optional() private readonly afterSales?: AfterSalesService,
   ) {}
 
   /** نرمال‌سازی شماره موبایل (تبدیل به 09xxxxxxxx) */
@@ -79,7 +85,17 @@ export class ClientPortalService {
       },
     });
 
-    console.log(`[SMS-GATEWAY] کد ورود به پرتال برای ${customer.firstName} ${customer.lastName} (${rawPhone})`);
+    if (!this.smsSender) {
+      throw new BadRequestException('سرویس پیامک برای ارسال کد تایید در دسترس نیست.');
+    }
+    const sent = await this.smsSender.sendOtp(rawPhone, code, true);
+    if (!sent.ok) {
+      throw new BadRequestException(
+        sent.detail === 'NO_LIVE_PROVIDER'
+          ? 'درگاه پیامک فعال یا پیکربندی نشده است؛ لطفاً از ورود با رمز عبور استفاده کنید.'
+          : `ارسال پیامک کد تایید ناموفق بود (${sent.detail || 'خطای درگاه'}).`,
+      );
+    }
 
     return {
       success: true,
@@ -233,6 +249,33 @@ export class ClientPortalService {
       where: { customerId, status: { not: 'CLOSED' } },
     });
 
+    const orderIds = orders.map((o) => o.id);
+    const satisfactionRows =
+      orderIds.length > 0 &&
+      typeof (this.prisma as any).afterSalesFollowUp?.findMany === 'function'
+        ? await this.prisma.afterSalesFollowUp.findMany({
+            where: {
+              customerId,
+              productionOrderId: { in: orderIds },
+              type: 'POST_INSTALL_SATISFACTION',
+            },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              productionOrderId: true,
+              status: true,
+              satisfactionScore: true,
+              feedbackComment: true,
+              completedAt: true,
+            },
+          })
+        : [];
+    const satisfactionByOrderId: Record<string, any> = {};
+    for (const row of satisfactionRows) {
+      if (row.productionOrderId && !satisfactionByOrderId[row.productionOrderId]) {
+        satisfactionByOrderId[row.productionOrderId] = row;
+      }
+    }
+
     return {
       customer: {
         id: customer.id,
@@ -241,11 +284,15 @@ export class ClientPortalService {
         creditDays: customer.creditDays,
         loyaltyTier: customer.loyaltyTier,
         loyaltyPoints: customer.loyaltyPoints,
+        clubStatus: customer.clubStatus,
+        clubJoinedAt: customer.clubJoinedAt,
+        lastSatisfactionScore: customer.lastSatisfactionScore,
         walletBalanceRials,
         currentBalance,
       },
       activeOrdersCount,
       openTicketsCount,
+      satisfactionByOrderId,
       recentOrders: orders.map((o) => ({
         id: o.id,
         code: o.code,
@@ -255,6 +302,7 @@ export class ClientPortalService {
         status: o.status,
         trackingToken: o.trackingToken,
         createdAt: o.createdAt,
+        satisfaction: satisfactionByOrderId[o.id] ?? null,
       })),
       walletTransactions: customer.walletTransactions,
     };
@@ -480,8 +528,12 @@ export class ClientPortalService {
           partsAllocationDetails.push({
             partName: item.partName || (item as any).name || `قطعه ${len}×${wid}`,
             source: 'OFFCUT',
-            offcutBarcode: matched.barcode,
-            shelfLocation: matched.shelfLocation,
+            ...(customerId
+              ? {
+                  offcutBarcode: matched.barcode,
+                  shelfLocation: matched.shelfLocation,
+                }
+              : {}),
             savingRials: saving,
           });
         } else {
@@ -661,5 +713,16 @@ export class ClientPortalService {
     });
 
     return msg;
+  }
+
+  async submitOrderSatisfaction(
+    customerId: string,
+    orderId: string,
+    dto: SubmitSatisfactionDto,
+  ) {
+    if (!this.afterSales) {
+      throw new BadRequestException('سرویس ثبت رضایت در حال حاضر فعال نیست.');
+    }
+    return this.afterSales.submitPortalSatisfaction(customerId, orderId, dto);
   }
 }

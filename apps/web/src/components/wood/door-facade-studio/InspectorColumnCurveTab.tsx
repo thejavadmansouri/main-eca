@@ -28,6 +28,9 @@ import {
   solveColumnSpec,
   solveCurveArch,
   solveRedesignedColumn,
+  type StaveJointKind,
+  type StaveJointToPrev,
+  type StaveSpec,
   type StudioColumnFaceOverride,
   type StudioColumnRowSpec,
   type StudioCurveArchRowSpec,
@@ -356,6 +359,7 @@ export function InspectorColumnCurveTab() {
   const compiledPlan = useStudioStore((s) => s.compiledPlan);
 
   const updateRow = useStudioStore((s) => s.updateRow);
+  const updateColumnStave = useStudioStore((s) => s.updateColumnStave);
   const setActiveFace = useStudioStore((s) => s.setActiveFace);
   const focusPartForEditing = useStudioStore((s) => s.focusPartForEditing);
   const updatePolygonVertices = useStudioStore((s) => s.updatePolygonVertices);
@@ -411,6 +415,9 @@ export function InspectorColumnCurveTab() {
           }
           onUpdateSpec={(nextSpec) =>
             updateRow(activeRow.studioRowId, { spec: nextSpec as unknown as Record<string, unknown> })
+          }
+          onUpdateStave={(staveId, updater) =>
+            updateColumnStave(activeRow.studioRowId, staveId, updater)
           }
           onUpdateVertices={(verts) => updatePolygonVertices(activeRow.studioRowId, verts)}
           onOpenPresets={() => setPresetDialogOpen(true)}
@@ -555,6 +562,7 @@ interface ColumnSpecEditorProps {
   onSelectFace: (faceId: string | null) => void;
   onEditFace: (faceId: string) => void;
   onUpdateSpec: (nextSpec: StudioColumnRowSpec) => void;
+  onUpdateStave: (staveId: string, updater: (stave: StaveSpec) => StaveSpec) => void;
   onUpdateVertices: (vertices: Array<{ xMm: number; yMm: number }>) => void;
   onOpenPresets: () => void;
 }
@@ -569,6 +577,7 @@ function ColumnSpecEditor({
   onSelectFace,
   onEditFace,
   onUpdateSpec,
+  onUpdateStave,
   onUpdateVertices,
   onOpenPresets,
 }: ColumnSpecEditorProps) {
@@ -790,21 +799,67 @@ function ColumnSpecEditor({
         {/* Non-filleted column BLOCKED alert (RECT_FILLETED has its own rich DFM + alternatives UI below) */}
         {!isStaveChain && solved && solved.kind !== "RECT_FILLETED" && solved.status === "BLOCKED" && (
           <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-[11px] text-destructive">
-            {solved.issues.map((iss, i) => (
-              <div key={i}>• {iss.message}</div>
-            ))}
+            {solved.issues.map((iss, i) => {
+              const fa = formatDfmIssueFa(iss);
+              return (
+                <div key={i} data-issue-code={iss.code}>
+                  • {fa.titleFa}: {fa.detailFa}
+                </div>
+              );
+            })}
           </div>
         )}
         {isStaveChain && solvedChain && solvedChain.status === "BLOCKED" && (
           <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-[11px] text-destructive">
-            {solvedChain.issues.map((iss, i) => (
-              <div key={i}>• {iss.message}</div>
-            ))}
+            {solvedChain.issues.map((iss, i) => {
+              const fa = formatDfmIssueFa(iss);
+              return (
+                <div key={i} data-issue-code={iss.code}>
+                  • {fa.titleFa}: {fa.detailFa}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* STAVE_CHAIN Dimension Basis & Width Distribution Controls */}
+      {/* STAVE_CHAIN Axis Orientation (Column Y / Horizontal Beam X) & Dimension Basis */}
+      {isStaveChain && (
+        <div
+          data-testid="inspector-column-beam-orientation"
+          className="space-y-2 rounded-xl border border-[var(--separator)] bg-card/70 p-3"
+        >
+          <div className="flex items-center gap-1.5 text-xs font-semibold">
+            <Columns3 className="size-3.5 text-violet-300" />
+            <span>جهت محوری ستون / تیر افقی</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                ["VERTICAL", "ستون عمودی (محور Y)", "column-orientation-vertical"],
+                ["HORIZONTAL", "تیر / آرشیت افقی (محور X)", "column-orientation-horizontal"],
+              ] as const
+            ).map(([axisVal, axisLabel, tid]) => {
+              const activeAxis = rawCol.axisOrientation === "HORIZONTAL" ? "HORIZONTAL" : "VERTICAL";
+              return (
+                <button
+                  key={axisVal}
+                  type="button"
+                  data-testid={tid}
+                  onClick={() => updateColSpec({ ...rawCol, axisOrientation: axisVal })}
+                  className={cn(
+                    "rounded-lg border px-2 py-1.5 text-[11px] transition-colors",
+                    activeAxis === axisVal ? CAD_THEME.pillActive : CAD_THEME.pillIdle,
+                  )}
+                >
+                  {axisLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {isStaveChain && (
         <div
           data-testid="stave-chain-dimension-controls"
@@ -1485,6 +1540,115 @@ function ColumnSpecEditor({
                   />
                 </div>
               </div>
+
+              {isStaveChain && (() => {
+                const rawStaves = Array.isArray(rawCol.staves) ? (rawCol.staves as StaveSpec[]) : [];
+                const selIdx = rawStaves.findIndex((s) => s.id === selectedFaceKey);
+                const selStave = selIdx >= 0 ? rawStaves[selIdx] : undefined;
+                if (!selStave) return null;
+                const canEditJointToPrev = selIdx > 0 || Boolean(rawCol.closedLoop);
+                if (!canEditJointToPrev) {
+                  return (
+                    <p className="border-t border-[var(--separator)] pt-2 text-[10.5px] text-muted-foreground">
+                      لت اول نقطه شروع زنجیره است و اتصال قبلی ندارد.
+                    </p>
+                  );
+                }
+                const curJoint: StaveJointToPrev = selStave.jointToPrev ?? {
+                  kind: "MITER",
+                  angleDeg: 0,
+                  deductFrom: "NEITHER",
+                };
+                const commitJoint = (next: StaveJointToPrev) =>
+                  onUpdateStave(selStave.id, (st) => ({ ...st, jointToPrev: next }));
+                return (
+                  <div
+                    data-testid="stave-joint-to-prev-editor"
+                    className="space-y-2 border-t border-[var(--separator)] pt-2"
+                  >
+                    <div className="text-[11px] font-semibold">
+                      اتصال به لت قبلی (<span dir="ltr" className="font-mono">jointToPrev</span>)
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[10.5px] text-muted-foreground">نوع اتصال</label>
+                        <select
+                          aria-label="نوع اتصال به لت قبلی"
+                          data-testid="stave-joint-kind-select"
+                          value={curJoint.kind}
+                          onChange={(e) => {
+                            const nextKind = e.target.value as StaveJointKind;
+                            commitJoint({
+                              ...curJoint,
+                              kind: nextKind,
+                              deductFrom: nextKind === "BUTT" ? curJoint.deductFrom : "NEITHER",
+                            });
+                          }}
+                          className="h-7 w-full rounded-lg border border-[var(--separator-strong)] bg-background px-1.5 text-[11px]"
+                        >
+                          <option value="MITER">فارسی‌بر (MITER)</option>
+                          <option value="BUTT">لب‌به‌لب (BUTT)</option>
+                          <option value="NONE">جدا / بدون اتصال (NONE)</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10.5px] text-muted-foreground">کسر ضخامت</label>
+                        <select
+                          aria-label="کسر ضخامت اتصال"
+                          data-testid="stave-joint-deduct-select"
+                          disabled={curJoint.kind !== "BUTT"}
+                          value={curJoint.deductFrom}
+                          onChange={(e) =>
+                            commitJoint({
+                              ...curJoint,
+                              deductFrom: e.target.value as StaveJointToPrev["deductFrom"],
+                            })
+                          }
+                          className="h-7 w-full rounded-lg border border-[var(--separator-strong)] bg-background px-1.5 text-[11px] disabled:opacity-50"
+                        >
+                          <option value="NEITHER">بدون کسر ضخامت</option>
+                          <option value="CURR">کسر ضخامت از این لت</option>
+                          <option value="PREV">کسر ضخامت از لت قبلی</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="w-28 space-y-1">
+                        <label className="text-[10.5px] text-muted-foreground">زاویه چرخش (°)</label>
+                        <StudioNumberInput
+                          aria-label="زاویه اتصال به لت قبلی"
+                          data-testid="stave-joint-angle-input"
+                          allowNegative
+                          min={-179}
+                          max={179}
+                          clampOnBlur
+                          value={curJoint.angleDeg}
+                          onCommit={(v) => commitJoint({ ...curJoint, angleDeg: v })}
+                          className="h-7 font-mono text-xs"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1 pb-0.5">
+                        {([-90, 0, 45, 90] as const).map((deg) => (
+                          <button
+                            key={deg}
+                            type="button"
+                            data-testid={`stave-joint-angle-preset-${deg}`}
+                            onClick={() => commitJoint({ ...curJoint, angleDeg: deg })}
+                            className={cn(
+                              "h-6 rounded border px-1.5 font-mono text-[10px] transition-colors",
+                              Math.abs(curJoint.angleDeg - deg) < 0.01
+                                ? CAD_THEME.pillActive
+                                : CAD_THEME.pillIdle,
+                            )}
+                          >
+                            {deg > 0 ? `+${deg}°` : `${deg}°`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </>
         )}
@@ -2511,7 +2675,7 @@ function CompositeColumnEditor({
 interface CurveArchSpecEditorProps {
   row: { studioRowId: string; spec: Record<string, unknown> };
   displayUnit: StudioDisplayUnit;
-  standards: unknown;
+  standards?: WorkshopStandards;
   onUpdateSpec: (nextSpec: StudioCurveArchRowSpec) => void;
   onUpdateCurveGeometry: (arcPatch: Record<string, unknown>, arcIndex?: number) => void;
   onOpenPresets: () => void;
@@ -2520,6 +2684,7 @@ interface CurveArchSpecEditorProps {
 function CurveArchSpecEditor({
   row,
   displayUnit,
+  standards,
   onUpdateSpec,
   onUpdateCurveGeometry,
   onOpenPresets,
@@ -2731,7 +2896,15 @@ function CurveArchSpecEditor({
     validateAndCommitModeInputs(nextMode, currentDirection, nextDraft);
   };
 
-  const solvedCurve = React.useMemo(() => solveCurveArch(curveSpec), [curveSpec]);
+  const solvedCurve = React.useMemo(
+    () =>
+      solveCurveArch(curveSpec, {
+        ribSpacingMm: standards?.ribSpacingMm,
+        studSpacingMm: standards?.studSpacingMm,
+        standardStudWidthMm: standards?.standardStudWidthMm,
+      }),
+    [curveSpec, standards?.ribSpacingMm, standards?.studSpacingMm, standards?.standardStudWidthMm],
+  );
   const curvePresets = React.useMemo(
     () => STUDIO_PRESETS.filter((p) => p.category === "curve_arch"),
     [],
@@ -3296,6 +3469,84 @@ function CurveArchSpecEditor({
               className={cn("h-7 font-mono text-xs", CAD_THEME.inputBg)}
             />
           </div>
+        </div>
+
+        {/* Substructure (Ribs & Studs) Settings */}
+        <div
+          data-testid="curve-substructure-settings"
+          className="space-y-2 rounded border border-[#3d414a] bg-[#1c1e22] p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-[#f3f4f6]">
+              <input
+                type="checkbox"
+                data-testid="curve-generate-substructure-toggle"
+                checked={curveSpec.generateSubstructure ?? true}
+                onChange={(e) =>
+                  onUpdateSpec({
+                    ...sp,
+                    curveArchSpec: {
+                      ...curveSpec,
+                      generateSubstructure: e.target.checked,
+                    },
+                  })
+                }
+              />
+              <span>تولید زیرسازی داخلی (دنده‌ها و ستونک‌ها)</span>
+            </label>
+            {(curveSpec.ribSpacingMm !== undefined || curveSpec.studSpacingMm !== undefined) && (
+              <button
+                type="button"
+                data-testid="curve-substructure-reset-btn"
+                onClick={() => {
+                  const nextCurve = { ...curveSpec };
+                  delete nextCurve.ribSpacingMm;
+                  delete nextCurve.studSpacingMm;
+                  onUpdateSpec({ ...sp, curveArchSpec: nextCurve });
+                }}
+                className="inline-flex items-center gap-1 text-[10px] text-[#7dd3fc] hover:underline"
+              >
+                <RotateCcw className="size-3" />
+                <span>بازنشانی به پیش‌فرض کارگاه</span>
+              </button>
+            )}
+          </div>
+          {curveSpec.generateSubstructure !== false && (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[10.5px] text-[#c4c9d4]">فاصله دنده‌های افقی (mm)</label>
+                <StudioNumberInput
+                  aria-label="فاصله دنده قوس"
+                  data-testid="curve-rib-spacing-input"
+                  minExclusive={0}
+                  value={curveSpec.ribSpacingMm ?? standards?.ribSpacingMm ?? 400}
+                  onCommit={(v) =>
+                    onUpdateSpec({
+                      ...sp,
+                      curveArchSpec: { ...curveSpec, ribSpacingMm: v },
+                    })
+                  }
+                  className={cn("h-7 font-mono text-xs", CAD_THEME.inputBg)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10.5px] text-[#c4c9d4]">فاصله ستونک‌های عمودی (mm)</label>
+                <StudioNumberInput
+                  aria-label="فاصله ستونک قوس"
+                  data-testid="curve-stud-spacing-input"
+                  minExclusive={0}
+                  value={curveSpec.studSpacingMm ?? standards?.studSpacingMm ?? 220}
+                  onCommit={(v) =>
+                    onUpdateSpec({
+                      ...sp,
+                      curveArchSpec: { ...curveSpec, studSpacingMm: v },
+                    })
+                  }
+                  className={cn("h-7 font-mono text-xs", CAD_THEME.inputBg)}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {solvedCurve.status === "BLOCKED" && (

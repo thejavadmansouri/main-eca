@@ -1,8 +1,9 @@
 import * as React from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryProvider } from "./query-provider";
+import { unitLabel } from "@/lib/currency";
 import { useAuthStore } from "@/lib/auth-store";
 import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
 
@@ -78,5 +79,79 @@ describe("QueryProvider — SessionIsolationBridge (Phase 1)", () => {
     expect(capturedClient!.getQueryData(["chat-unread-summary", "user-A"])).toBeUndefined();
     expect(apiMocks.clearClientMediaCaches).toHaveBeenCalledTimes(1);
     expect(useKioskOperatorStore.getState().operatorToken).toBeNull();
+  });
+
+  it("02.05-F06: clears POS saved carts for previous user and legacy un-scoped key on user switch or logout", async () => {
+    window.localStorage.setItem("warehouse-os.pos-carts:user-A", JSON.stringify({ version: 3, carts: [] }));
+    window.localStorage.setItem("warehouse-os.pos-carts", JSON.stringify({ version: 3, carts: [] }));
+
+    useAuthStore.getState().setAuth("tok-1", {
+      id: "user-A",
+      username: "ali",
+      fullName: "علی",
+      role: "SALES",
+    } as any);
+
+    render(
+      <QueryProvider>
+        <div />
+      </QueryProvider>,
+    );
+
+    await act(async () => {
+      useAuthStore.getState().setAuth("tok-2", {
+        id: "user-B",
+        username: "reza",
+        fullName: "رضا",
+        role: "SALES",
+      } as any);
+    });
+
+    expect(window.localStorage.getItem("warehouse-os.pos-carts:user-A")).toBeNull();
+    expect(window.localStorage.getItem("warehouse-os.pos-carts")).toBeNull();
+  });
+});
+
+describe("QueryProvider — CurrencyBridge (02.05-F02)", () => {
+  it("با دریافت stored=TOMAN و panel=TOMAN نسبت به پیش‌فرض RIAL/RIAL دوباره رندر می‌شود و برچسب تومان نشان می‌دهد", async () => {
+    vi.resetModules();
+    const { setCurrencyConfig, unitLabel: freshUnitLabel } = await import("@/lib/currency");
+    const { QueryProvider: FreshProvider } = await import("./query-provider");
+    expect(freshUnitLabel()).toBe("ریال");
+    apiMocks.getShopSettings.mockResolvedValueOnce({ storedUnit: "TOMAN", panelUnit: "TOMAN" });
+
+    function LabelProbe() {
+      return <span data-testid="unit-label">{freshUnitLabel()}</span>;
+    }
+
+    render(
+      <FreshProvider>
+        <LabelProbe />
+      </FreshProvider>,
+    );
+
+    expect(await screen.findByText("تومان")).toBeTruthy();
+    setCurrencyConfig({ stored: "RIAL", panel: "RIAL" });
+  });
+
+  it("با دریافت stored=RIAL و panel=TOMAN درخت را دوباره رندر می‌کند", async () => {
+    vi.resetModules();
+    const { setCurrencyConfig, unitLabel: freshUnitLabel } = await import("@/lib/currency");
+    const { QueryProvider: FreshProvider } = await import("./query-provider");
+    apiMocks.getShopSettings.mockResolvedValueOnce({ storedUnit: "RIAL", panelUnit: "TOMAN" });
+
+    function LabelProbe() {
+      return <span data-testid="unit-label">{freshUnitLabel()}</span>;
+    }
+
+    render(
+      <FreshProvider>
+        <LabelProbe />
+      </FreshProvider>,
+    );
+
+    expect(await screen.findByText("تومان")).toBeTruthy();
+    expect(unitLabel()).toBeDefined();
+    setCurrencyConfig({ stored: "RIAL", panel: "RIAL" });
   });
 });

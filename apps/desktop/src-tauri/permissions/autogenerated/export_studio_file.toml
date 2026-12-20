@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-studio-file"
+description = "Enables the export_studio_file command without any pre-configured scope."
+commands.allow = ["export_studio_file"]
+
+[[permission]]
+identifier = "deny-export-studio-file"
+description = "Denies the export_studio_file command without any pre-configured scope."
+commands.deny = ["export_studio_file"]

@@ -493,12 +493,19 @@ describe('Stabilization Stage 2 — Real AppModule + Real JWT + Real PostgreSQL 
       .send({ status: 'PAID' });
     expect(jumpToPaid.status).toBe(400);
 
-    // ۳. تأیید از مسیر قدیمی PATCH /hr/advances/:id/status باید AdminRequest متصل را هم APPROVED کند
-    const approveLegacy = await request(app.getHttpServer())
+    // ۳. مسیر قدیمی PATCH /hr/advances/:id/status برای مساعده متصل به کارتابل مسدود است (06.05-F07)
+    // و تأیید باید از مسیر گردش کار POST /hr/advances/:id/decide انجام شود
+    const blockedLegacyOnLinked = await request(app.getHttpServer())
       .patch(`/hr/advances/${advId}/status`)
       .set('Authorization', `Bearer ${mgr1Token}`)
       .send({ status: 'APPROVED' });
-    expect(approveLegacy.status).toBe(200);
+    expect(blockedLegacyOnLinked.status).toBe(400);
+
+    const approveWorkflow = await request(app.getHttpServer())
+      .post(`/hr/advances/${advId}/decide`)
+      .set('Authorization', `Bearer ${mgr1Token}`)
+      .send({ action: 'APPROVE' });
+    expect([200, 201]).toContain(approveWorkflow.status);
 
     const linkedReqAfter = await prisma.adminRequest.findUnique({ where: { id: advReqId } });
     expect(linkedReqAfter?.status).toBe('APPROVED');
@@ -510,8 +517,20 @@ describe('Stabilization Stage 2 — Real AppModule + Real JWT + Real PostgreSQL 
       .send({ trackingCode: 'NO-TREASURY' });
     expect(hrOnlyPayNew.status).toBe(403);
 
+    const unlinkedApprovedAdv = await prisma.salaryAdvance.create({
+      data: {
+        employeeId: workerEmp.id,
+        amount: 4_000_000,
+        periodYear: 1405,
+        periodMonth: 11,
+        paymentMethod: 'TRANSFER',
+        status: 'APPROVED',
+        approvedById: mgr1User.id,
+        approvedAt: new Date(),
+      },
+    });
     const hrOnlyPayLegacy = await request(app.getHttpServer())
-      .patch(`/hr/advances/${advId}/status`)
+      .patch(`/hr/advances/${unlinkedApprovedAdv.id}/status`)
       .set('Authorization', `Bearer ${hrOnlyToken}`)
       .send({ status: 'PAID' });
     expect(hrOnlyPayLegacy.status).toBe(403);

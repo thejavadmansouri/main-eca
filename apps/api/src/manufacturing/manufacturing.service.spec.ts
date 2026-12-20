@@ -511,4 +511,27 @@ describe('ManufacturingService', () => {
       service.updateOperation('mo-1', 'op-1', { status: 'PENDING' } as any),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('scales estimatedLaborCost and estimatedOverheadCost by BOM batch quantity (bom.quantity > 1)', async () => {
+    orderState.status = ProductionOrderStatus.QUALITY_CHECK;
+    orderState.bom = {
+      ...mockBom,
+      quantity: 10,
+      estimatedLaborCost: 500_000, // ۵۰۰ هزار برای دسته ۱۰ عددی → ۵۰ هزار به ازای هر واحد
+      estimatedOverheadCost: 200_000, // ۲۰۰ هزار برای دسته ۱۰ عددی → ۲۰ هزار به ازای هر واحد
+    };
+    orderState.totalMaterialCost = 1_000_000;
+    mockPrisma.qualityCheck.findFirst.mockResolvedValueOnce({ id: 'qc-pass', passed: true });
+
+    const done = await service.completeOrder('mo-1', {
+      completedQuantity: 4,
+      scrapQuantity: 0,
+      targetLocationId: 'loc-1',
+    });
+
+    expect(done.totalLaborCost).toBe(200_000);
+    expect(done.totalOverheadCost).toBe(80_000);
+    expect(done.totalCost).toBe(1_280_000);
+    expect(done.unitCost).toBe(320_000);
+  });
 });

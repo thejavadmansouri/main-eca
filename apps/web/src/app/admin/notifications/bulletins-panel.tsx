@@ -217,6 +217,8 @@ export function BulletinsPanel({ initialBulletinId }: BulletinsPanelProps) {
   const invalidateBulletins = () => {
     queryClient.invalidateQueries({ queryKey: ["notification-bulletins"] });
     queryClient.invalidateQueries({ queryKey: ["notification-bulletin"] });
+    queryClient.invalidateQueries({ queryKey: ["notification-bulletins-bell"] });
+    queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
     queryClient.invalidateQueries({ queryKey: ["sidebar-notifications"] });
   };
 
@@ -233,6 +235,9 @@ export function BulletinsPanel({ initialBulletinId }: BulletinsPanelProps) {
     markNotificationBulletinRead(d.id)
       .then(() => {
         queryClient.invalidateQueries({ queryKey: ["notification-bulletins"] });
+        queryClient.invalidateQueries({ queryKey: ["notification-bulletins-bell"] });
+        queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
+        queryClient.invalidateQueries({ queryKey: ["sidebar-notifications"] });
       })
       .catch(() => {});
   }, [detailQ.data, queryClient]);

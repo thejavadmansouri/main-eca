@@ -75,6 +75,8 @@ import {
   getTreasuryAccounts,
 } from "@/lib/api";
 import { faDate, faToEn, money, qty, toFa } from "@/lib/format";
+import { fromDisplay } from "@/lib/currency";
+import { hasPermission } from "@/lib/permissions";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 
@@ -153,6 +155,16 @@ function isoRangeFromJalali(range: JalaliDateRange): { startDate: string; endDat
 
 export default function ReportsPage() {
   const canManage = useAuthStore((st) => st.hasRole("ADMIN", "MANAGER"));
+  const canViewTreasury = useAuthStore(
+    (st) =>
+      st.hasRole("ADMIN") ||
+      (st.user ? hasPermission(st.user, "treasury:view") : st.hasRole("MANAGER")),
+  );
+  const canManageTreasury = useAuthStore(
+    (st) =>
+      st.hasRole("ADMIN") ||
+      (st.user ? hasPermission(st.user, "treasury:manage") : st.hasRole("MANAGER")),
+  );
   const canViewUnifiedOps = useAuthStore(
     (st) =>
       st.hasRole("ADMIN", "MANAGER") ||
@@ -185,8 +197,14 @@ export default function ReportsPage() {
 
   const profitFilters = React.useMemo(
     () => ({
-      minProfit: parseOptionalInputNum(minProfitInput),
-      maxProfit: parseOptionalInputNum(maxProfitInput),
+      minProfit: (() => {
+        const n = parseOptionalInputNum(minProfitInput);
+        return n !== undefined ? fromDisplay(n) : undefined;
+      })(),
+      maxProfit: (() => {
+        const n = parseOptionalInputNum(maxProfitInput);
+        return n !== undefined ? fromDisplay(n) : undefined;
+      })(),
       minMargin: parseOptionalInputNum(minMarginInput),
       maxMargin: parseOptionalInputNum(maxMarginInput),
     }),
@@ -194,7 +212,10 @@ export default function ReportsPage() {
   );
   const debtorFilters = React.useMemo(
     () => ({
-      minDebt: parseOptionalInputNum(minDebtInput),
+      minDebt: (() => {
+        const n = parseOptionalInputNum(minDebtInput);
+        return n !== undefined ? fromDisplay(n) : undefined;
+      })(),
       overdueOnly: overdueOnly || undefined,
     }),
     [minDebtInput, overdueOnly],
@@ -267,7 +288,7 @@ export default function ReportsPage() {
   const treasuryAccounts = useQuery({
     queryKey: ["treasury-accounts"],
     queryFn: getTreasuryAccounts,
-    enabled: tab === "cheques" && canManage,
+    enabled: tab === "cheques" && canViewTreasury,
   });
 
   const [chequeAccountModal, setChequeAccountModal] = React.useState<{
@@ -326,6 +347,12 @@ export default function ReportsPage() {
   });
 
   const chequeBusy = deposit.isPending || cash.isPending || bounce.isPending;
+  const overviewTopProduct = useQuery({
+    queryKey: ["rep", "products", "TOP_SELLING", dates, 1, "overview"],
+    queryFn: () =>
+      getProductPerformance({ ...dates, type: "TOP_SELLING", page: 1, limit: 1 }),
+    enabled: canManage && tab === "overview",
+  });
   const products = useQuery({
     queryKey: ["rep", "products", perfType, dates, page],
     queryFn: () =>
@@ -345,7 +372,7 @@ export default function ReportsPage() {
   const sellers = useQuery({
     queryKey: ["rep", "sellers", dates, page],
     queryFn: () => getSellerPerformance({ ...dates, page, limit }),
-    enabled: canManage && tab === "sellers",
+    enabled: canManage && (tab === "sellers" || tab === "overview"),
   });
   const byCategory = useQuery({
     queryKey: ["rep", "by-category", dates],
@@ -576,8 +603,9 @@ export default function ReportsPage() {
             <DrillCard
               label="پرفروش‌ترین"
               value={
-                products.data?.products.data[0]?.productName ??
-                (products.isLoading ? "…" : "—")
+                overviewTopProduct.isLoading
+                  ? "…"
+                  : overviewTopProduct.data?.products.data[0]?.productName ?? "—"
               }
               small
               onClick={() => {
@@ -587,16 +615,22 @@ export default function ReportsPage() {
             />
             <DrillCard
               label="بدهکارترین مشتری"
-              value={debtors.data?.debtors.data[0]?.customerName ?? "—"}
+              value={
+                debtors.isLoading
+                  ? "…"
+                  : debtors.data?.debtors.data[0]?.customerName ?? "—"
+              }
               small
               onClick={() => setTab("debtors")}
             />
             <DrillCard
               label="فروشندگان"
               value={
-                sellers.data
-                  ? `${toFa(sellers.data.sellers.data.length)} نفر`
-                  : "—"
+                sellers.isLoading
+                  ? "…"
+                  : sellers.data
+                    ? `${toFa(sellers.data.sellers.meta.total)} نفر`
+                    : "—"
               }
               small
               onClick={() => setTab("sellers")}
@@ -1424,7 +1458,7 @@ export default function ReportsPage() {
                           {money(c.amount)}
                         </TableCell>
 
-                        {canManage && (
+                        {canManageTreasury && (
                           <TableCell>
                             {/*
                               فقط عملیاتی که از این وضعیت ممکن است نشان داده
@@ -1517,8 +1551,11 @@ export default function ReportsPage() {
                                   className="h-7 px-2 text-xs text-destructive hover:text-destructive"
                                   disabled={chequeBusy}
                                   onClick={() => {
+                                    const debtMsg = isPayable
+                                      ? " این چک پرداختی است."
+                                      : ` بدهی ${money(c.amount)} به حساب مشتری برمی‌گردد.`;
                                     const reason = window.prompt(
-                                      `چک ${toFa(c.number)} برگشت خورد. بدهی ${money(c.amount)} به حساب مشتری برمی‌گردد.\n\nدلیل (اختیاری):`,
+                                      `چک ${toFa(c.number)} برگشت خورد.${debtMsg}\n\nدلیل (اختیاری):`,
                                       "کسر موجودی",
                                     );
                                     // لغوِ پنجره یعنی «نه» — رشته‌ی خالی یعنی «کسر موجودی».
@@ -1912,7 +1949,8 @@ export default function ReportsPage() {
           ) : !sellers.data?.sellers.data.length ? (
             <NoData onWiden={widen} />
           ) : (
-            <ScrollTable
+            <>
+              <ScrollTable
               total={{
                 label: "جمع فروش",
                 value: t(
@@ -1969,6 +2007,13 @@ export default function ReportsPage() {
                 </TableBody>
               </Table>
             </ScrollTable>
+
+              <Pagination
+                page={page}
+                lastPage={sellers.data.sellers.meta.lastPage}
+                onChange={setPage}
+              />
+            </>
           )}
         </TabsContent>
           </>

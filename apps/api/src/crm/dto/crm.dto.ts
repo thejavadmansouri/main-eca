@@ -28,6 +28,7 @@ export const CRM_SOURCES = [
   'PHONE',
   'VOICE',
   'REFERRAL',
+  'REACTIVATION',
   'SOCIAL',
   'CAMPAIGN',
   'WALK_IN',

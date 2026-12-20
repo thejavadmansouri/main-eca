@@ -87,15 +87,15 @@ export default function SupplierDetailPage() {
     mutationFn: () =>
       updateSupplier(supplierId, {
         name: name.trim(),
-        contactName: contactName.trim() || undefined,
-        phone: phone.trim() || undefined,
-        address: address.trim() || undefined,
-        note: note.trim() || undefined,
+        contactName: (contactName.trim() || null) as any,
+        phone: (phone.trim() || null) as any,
+        address: (address.trim() || null) as any,
+        note: (note.trim() || null) as any,
         creditDays: Number(creditDays) || 0,
         preferredPayMethod: preferredPayMethod || null,
-        bankName: bankName.trim() || undefined,
-        bankAccount: bankAccount.trim() || undefined,
-        iban: iban.trim() || undefined,
+        bankName: (bankName.trim() || null) as any,
+        bankAccount: (bankAccount.trim() || null) as any,
+        iban: (iban.trim() || null) as any,
       }),
     onSuccess: (s) => {
       toast.success("مشخصات تأمین‌کننده ذخیره شد");
@@ -126,7 +126,11 @@ export default function SupplierDetailPage() {
 
   const rows = purchasesQ.data?.data ?? [];
   const confirmed = rows.filter((p) => p.status !== "CANCELLED");
-  const sumTotal = confirmed.reduce((s, p) => s + (p.total ?? 0), 0);
+  const invoiceCount =
+    supplierQ.data.purchaseCount ?? purchasesQ.data?.meta?.total ?? confirmed.length;
+  const sumTotal =
+    supplierQ.data.purchaseTotal ??
+    confirmed.reduce((s, p) => s + (p.total ?? 0), 0);
 
   return (
     <div className="flex flex-col gap-4">
@@ -153,7 +157,7 @@ export default function SupplierDetailPage() {
       />
 
       <Card className="grid gap-3 p-4 sm:grid-cols-3">
-        <Stat label="تعداد فاکتور" value={toFa(confirmed.length)} />
+        <Stat label="تعداد فاکتور" value={toFa(invoiceCount)} />
         <Stat label="جمع خرید" value={money(sumTotal)} />
         <Stat
           label="تسویه پیش‌فرض"

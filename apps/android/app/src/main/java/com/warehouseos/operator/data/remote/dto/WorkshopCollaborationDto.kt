@@ -72,6 +72,9 @@ data class StationPartDto(
     val pieceBarcodes: List<String>? = null,
     val designSnapshot: JsonObject? = null,
     val pieceStatuses: List<PieceStatusDto>? = null,
+    val customWorkflowSteps: List<String> = emptyList(),
+    val requiresCnc: Boolean? = null,
+    val hasEdgeBanding: Boolean? = null,
 )
 
 @Serializable
@@ -179,6 +182,8 @@ data class StationHandoverRequest(
     val defectReason: String? = null,
     val defectNotes: String? = null,
     val photoUrl: String? = null,
+    val autoRoute: Boolean? = null,
+    val requestId: String? = null,
 )
 
 @Serializable

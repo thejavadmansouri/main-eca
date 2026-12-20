@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -171,17 +172,26 @@ fun ControlCenterScreen(
             }
 
             when {
-                state.isLoading && state.qcItems.isEmpty() && state.pendingLeaves.isEmpty() && state.pendingAdvances.isEmpty() ->
+                !state.hasLoadedOnce && state.isLoading ->
                     LoadingState("در حال بارگذاری مرکز کنترل…")
 
-                state.error != null && state.qcItems.isEmpty() && state.pendingLeaves.isEmpty() && state.pendingAdvances.isEmpty() ->
-                    ErrorState(state.error!!, onRetry = viewModel::refresh)
+                !state.hasLoadedOnce && state.refreshError != null ->
+                    ErrorState(state.refreshError!!, onRetry = viewModel::refresh)
 
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    state.refreshError?.let { staleErr ->
+                        item {
+                            StaleRefreshBanner(
+                                message = staleErr,
+                                onRetry = viewModel::refresh,
+                            )
+                        }
+                    }
+
                     item {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -229,7 +239,11 @@ fun ControlCenterScreen(
                         }
 
                         1 -> {
-                            if (state.pendingLeaves.isEmpty()) {
+                            if (state.capabilities.hrAccessDenied) {
+                                item {
+                                    AccessDeniedControlCenterCard("برای مشاهده یا بررسی درخواست‌های مرخصی پرسنل، مجوز کارگزینی لازم است.")
+                                }
+                            } else if (state.pendingLeaves.isEmpty()) {
                                 item {
                                     EmptyControlCenterCard("هیچ درخواست مرخصی در انتظار تایید وجود ندارد.")
                                 }
@@ -237,6 +251,7 @@ fun ControlCenterScreen(
                                 items(state.pendingLeaves, key = { it.id }) { leave ->
                                     ManagerLeaveApprovalCard(
                                         leave = leave,
+                                        canApproveHr = state.capabilities.canApproveHr,
                                         busy = state.busyKey == "leave:${leave.id}",
                                         loadPhotoBytes = viewModel::loadEvidenceBytes,
                                         onDecide = { approve, note ->
@@ -248,7 +263,11 @@ fun ControlCenterScreen(
                         }
 
                         else -> {
-                            if (state.pendingAdvances.isEmpty()) {
+                            if (state.capabilities.hrAccessDenied) {
+                                item {
+                                    AccessDeniedControlCenterCard("برای مشاهده یا پرداخت درخواست‌های مساعده، مجوز کارگزینی یا پرداخت خزانه لازم است.")
+                                }
+                            } else if (state.pendingAdvances.isEmpty()) {
                                 item {
                                     EmptyControlCenterCard("هیچ درخواست مساعده‌ای در انتظار بررسی نیست.")
                                 }
@@ -256,12 +275,18 @@ fun ControlCenterScreen(
                                 items(state.pendingAdvances, key = { it.id }) { adv ->
                                     ManagerAdvanceApprovalCard(
                                         advance = adv,
+                                        canApproveHr = state.capabilities.canApproveHr,
+                                        canPayTreasury = state.capabilities.canPayTreasury,
                                         busy = state.busyKey == "adv:${adv.id}",
                                         onDecide = { action, note ->
                                             viewModel.decideAdvance(adv.id, action, note)
                                         },
-                                        onMarkPaid = { note ->
-                                            viewModel.markAdvancePaid(adv.id, managerNotes = note)
+                                        onMarkPaid = { trackingCode, note ->
+                                            viewModel.markAdvancePaid(
+                                                adv.id,
+                                                trackingCode = trackingCode,
+                                                managerNotes = note,
+                                            )
                                         },
                                     )
                                 }
@@ -307,6 +332,74 @@ private fun KpiCard(
 }
 
 @Composable
+private fun StaleRefreshBanner(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                Icons.Filled.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "به‌روزرسانی ناموفق بود — نمایش آخرین داده‌های دریافت‌شده",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    message,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                )
+            }
+            OutlinedButton(
+                onClick = onRetry,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text("تلاش مجدد", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccessDeniedControlCenterCard(text: String) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = Color(0xFFF59E0B).copy(alpha = 0.12f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                Icons.Filled.AdminPanelSettings,
+                contentDescription = null,
+                tint = Color(0xFFD97706),
+                modifier = Modifier.size(36.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(text, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFB45309))
+        }
+    }
+}
+
+@Composable
 private fun EmptyControlCenterCard(text: String) {
     Card(
         colors = CardDefaults.cardColors(
@@ -339,7 +432,8 @@ private fun QcEscalationControlCard(
 ) {
     var managerNotes by remember(item.handoverLogId) { mutableStateOf("") }
     val curLabel = WorkshopStationViewModel.stationLabel(item.currentStationCode)
-    val prevLabel = WorkshopStationViewModel.stationLabel(item.previousStationCode)
+    val canReturnPrev = item.effectiveCanReturnToPrevious()
+    val prevLabel = if (canReturnPrev) WorkshopStationViewModel.stationLabel(item.previousStationCode) else "—"
     val nextLabel = WorkshopStationViewModel.stationLabel(item.nextStationCode)
     val badgeColor = if (item.isEscalatedToManager) Color(0xFFDC2626) else Color(0xFFD97706)
 
@@ -426,16 +520,18 @@ private fun QcEscalationControlCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Button(
-                    onClick = { onResolve("RETURN_TO_PREVIOUS", managerNotes) },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.Undo, null, Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("برگشت به $prevLabel", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                if (canReturnPrev) {
+                    Button(
+                        onClick = { onResolve("RETURN_TO_PREVIOUS", managerNotes) },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Undo, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("برگشت به $prevLabel", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 Button(
@@ -472,6 +568,7 @@ private fun QcEscalationControlCard(
 @Composable
 private fun ManagerLeaveApprovalCard(
     leave: EmployeeLeaveDto,
+    canApproveHr: Boolean,
     busy: Boolean,
     loadPhotoBytes: suspend (String, String) -> ByteArray?,
     onDecide: (Boolean, String) -> Unit,
@@ -534,26 +631,34 @@ private fun ManagerLeaveApprovalCard(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { onDecide(true, note) },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.CheckCircle, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("تایید مرخصی", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (canApproveHr) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onDecide(true, note) },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("تایید مرخصی", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { onDecide(false, note) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Close, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(4.dp))
+                        Text("رد درخواست", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    }
                 }
-                OutlinedButton(
-                    onClick = { onDecide(false, note) },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.Close, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.width(4.dp))
-                    Text("رد درخواست", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                }
+            } else {
+                Text(
+                    "فقط قابل مشاهده (نیازمند مجوز تایید کارگزینی)",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -562,9 +667,11 @@ private fun ManagerLeaveApprovalCard(
 @Composable
 private fun ManagerAdvanceApprovalCard(
     advance: SalaryAdvanceDto,
+    canApproveHr: Boolean,
+    canPayTreasury: Boolean,
     busy: Boolean,
     onDecide: (String, String) -> Unit,
-    onMarkPaid: (String) -> Unit,
+    onMarkPaid: (String, String) -> Unit,
 ) {
     var note by remember(advance.id) { mutableStateOf("") }
     val empName = advance.employee?.fullName?.takeIf { it.isNotBlank() } ?: "پرسنل"
@@ -612,16 +719,32 @@ private fun ManagerAdvanceApprovalCard(
 
             // تفکیک کامل تأیید HR از پرداخت خزانه (STAB-37): پرش مستقیم PENDING -> PAID ممنوع است
             if (advance.status == "APPROVED") {
-                Button(
-                    onClick = { onMarkPaid(note) },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("ثبت واریز خزانه", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (canPayTreasury) {
+                    var trackingCode by remember(advance.id) { mutableStateOf("") }
+                    OutlinedTextField(
+                        value = trackingCode,
+                        onValueChange = { trackingCode = it },
+                        label = { Text("کد رهگیری واریز (اختیاری)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = { onMarkPaid(trackingCode, note) },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("ثبت واریز خزانه", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Text(
+                        "تأییدشده — نیازمند مجوز پرداخت خزانه",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            } else {
+            } else if (canApproveHr) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = { onDecide("APPROVE", note) },
@@ -641,6 +764,12 @@ private fun ManagerAdvanceApprovalCard(
                         Text("رد درخواست", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                     }
                 }
+            } else {
+                Text(
+                    "فقط قابل مشاهده (نیازمند مجوز تایید کارگزینی)",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

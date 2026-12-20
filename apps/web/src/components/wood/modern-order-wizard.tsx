@@ -854,10 +854,13 @@ export function ModernOrderWizard({
   const [draftHandoverNote, setDraftHandoverNote] = React.useState<string>("");
   const [activeDraftId, setActiveDraftId] = React.useState<string | null>(null);
   const [activeDraftTitle, setActiveDraftTitle] = React.useState<string | null>(null);
+  const [activeDraftRevision, setActiveDraftRevision] = React.useState<number>(1);
   const activeDraftIdRef = React.useRef<string | null>(null);
   activeDraftIdRef.current = activeDraftId;
   const activeDraftTitleRef = React.useRef<string | null>(null);
   activeDraftTitleRef.current = activeDraftTitle;
+  const activeDraftRevisionRef = React.useRef<number>(1);
+  activeDraftRevisionRef.current = activeDraftRevision;
   const onActiveDraftChangeRef = React.useRef(onActiveDraftChange);
   onActiveDraftChangeRef.current = onActiveDraftChange;
   const [lastSavedAtIso, setLastSavedAtIso] = React.useState<string | null>(null);
@@ -1485,7 +1488,13 @@ export function ModernOrderWizard({
   const applyDraftPayload = React.useCallback(
     (
       draftData: Record<string, any>,
-      meta?: { id?: string | null; title?: string | null; silent?: boolean; fromEmergencyAutosave?: boolean },
+      meta?: {
+        id?: string | null;
+        title?: string | null;
+        revision?: number | null;
+        silent?: boolean;
+        fromEmergencyAutosave?: boolean;
+      },
     ) => {
       if (!draftData || typeof draftData !== "object") return;
       isRestoringRef.current = true;
@@ -1884,10 +1893,19 @@ export function ModernOrderWizard({
               ? draftData.activeDraftTitle.trim()
               : null;
 
+        const resolvedRevision =
+          typeof meta?.revision === "number" && meta.revision >= 1
+            ? meta.revision
+            : typeof draftData.activeDraftRevision === "number" && draftData.activeDraftRevision >= 1
+              ? draftData.activeDraftRevision
+              : 1;
+
         activeDraftIdRef.current = resolvedActiveDraftId;
         activeDraftTitleRef.current = resolvedActiveDraftTitle;
+        activeDraftRevisionRef.current = resolvedRevision;
         setActiveDraftId(resolvedActiveDraftId);
         setActiveDraftTitle(resolvedActiveDraftTitle);
+        setActiveDraftRevision(resolvedRevision);
         onActiveDraftChangeRef.current?.({
           id: resolvedActiveDraftId,
           title: resolvedActiveDraftTitle,
@@ -2013,7 +2031,6 @@ export function ModernOrderWizard({
   React.useEffect(() => {
     if (!open || typeof window === "undefined") return;
     if (isRestoringRef.current) {
-      isRestoringRef.current = false;
       didAutoSaveMountRef.current = true;
       return;
     }
@@ -2026,10 +2043,25 @@ export function ModernOrderWizard({
     setIsDirtySinceSave(true);
     setStudioAutosaveStatus("saving");
 
-    const draftPayload = buildDraftPayload();
     const localTimer = setTimeout(() => {
       if (!hasEditedInSessionRef.current) return;
-      writeLocalEmergencyDraft(draftScopeKey, draftPayload, currentUser?.id);
+      const latestPayload = latestBuildDraftPayloadRef.current();
+      const storeRecovery = useStudioStore.getState().recovery;
+      const mergedPayload =
+        !latestPayload.studioRecovery?.pendingOrderId && storeRecovery.pendingOrderId
+          ? {
+              ...latestPayload,
+              studioRecovery: {
+                ...latestPayload.studioRecovery,
+                clientRequestId:
+                  latestPayload.studioRecovery?.clientRequestId ?? storeRecovery.clientRequestId,
+                pendingOrderId: storeRecovery.pendingOrderId,
+                expectedRevision:
+                  latestPayload.studioRecovery?.expectedRevision ?? storeRecovery.expectedRevision,
+              },
+            }
+          : latestPayload;
+      writeLocalEmergencyDraft(draftScopeKey, mergedPayload, currentUser?.id);
       setLocalEmergencyDraft(readLocalEmergencyDraft(draftScopeKey, currentUser?.id));
       if (!isOnline || !draftApi.upsertAutoSave) {
         setStudioAutosaveStatus("saved");
@@ -2071,7 +2103,7 @@ export function ModernOrderWizard({
                 productType: productType || undefined,
                 partsCount,
                 scopeKey: draftScopeKey,
-                payload: draftPayload,
+                payload: latestBuildDraftPayloadRef.current(),
               })
               .then(() => {
                 setStudioAutosaveStatus("saved");
@@ -2098,6 +2130,8 @@ export function ModernOrderWizard({
     hasMeaningfulFormInput,
     buildDraftPayload,
     currentStep,
+    step2Mode,
+    step2SawState,
     customerName,
     customerPhone,
     projectTitle,
@@ -2106,11 +2140,13 @@ export function ModernOrderWizard({
     testBlumParts.length,
   ]);
 
-  // پاک‌سازی هم‌زمان پرچم بازیابی پس از اجرای افکت ذخیره خودکار در همان چرخه
+  // پاک‌سازی هم‌زمان پرچم بازیابی پس از اجرای افکت ذخیره خودکار و هیدراسیون ابزارها
   React.useEffect(() => {
-    if (isRestoringRef.current) {
+    if (!isRestoringRef.current) return;
+    const timer = setTimeout(() => {
       isRestoringRef.current = false;
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [draftRestoreToken, selectedWarehouseId]);
 
   // ذخیره هم‌زمان در حافظه محلی هنگام رفرش (F5) یا بستن تب برای جلوگیری از ازدست‌رفتن آخرین تغییرات
@@ -2143,7 +2179,13 @@ export function ModernOrderWizard({
           );
         }
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        if (!cancelled && err?.status === 409) {
+          toast.warning(
+            err?.message || "این پیش‌نویس هم‌اکنون در قفل ویرایش کاربر دیگری است.",
+          );
+        }
+      });
 
     const heartbeat = setInterval(() => {
       if (!cancelled && draftApi.lock) {
@@ -2261,11 +2303,20 @@ export function ModernOrderWizard({
         const savedStamp = new Date().toISOString();
 
         if (shouldUpdateExisting && activeDraftId && draftApi.update) {
-          const updated = await draftApi.update(activeDraftId, dto);
+          const updated = await draftApi.update(activeDraftId, {
+            ...dto,
+            expectedRevision: activeDraftRevisionRef.current ?? 1,
+          });
+          const nextRev =
+            typeof updated.revision === "number" && updated.revision >= 1
+              ? updated.revision
+              : (activeDraftRevisionRef.current ?? 1) + 1;
           activeDraftIdRef.current = updated.id;
           activeDraftTitleRef.current = updated.title;
+          activeDraftRevisionRef.current = nextRev;
           setActiveDraftId(updated.id);
           setActiveDraftTitle(updated.title);
+          setActiveDraftRevision(nextRev);
           onActiveDraftChangeRef.current?.({ id: updated.id, title: updated.title });
           setIsDirtySinceSave(false);
           setLastSavedAtIso(updated.updatedAt || savedStamp);
@@ -2279,10 +2330,14 @@ export function ModernOrderWizard({
           toast.success(`پیش‌نویس «${updated.title}» بروزرسانی شد.`);
         } else if (draftApi.create) {
           const created = await draftApi.create(dto);
+          const createdRev =
+            typeof created.revision === "number" && created.revision >= 1 ? created.revision : 1;
           activeDraftIdRef.current = created.id;
           activeDraftTitleRef.current = created.title;
+          activeDraftRevisionRef.current = createdRev;
           setActiveDraftId(created.id);
           setActiveDraftTitle(created.title);
+          setActiveDraftRevision(createdRev);
           onActiveDraftChangeRef.current?.({ id: created.id, title: created.title });
           setIsDirtySinceSave(false);
           setLastSavedAtIso(created.updatedAt || savedStamp);
@@ -2365,6 +2420,7 @@ export function ModernOrderWizard({
       applyDraftPayload(detail.payload, {
         id: detail.isAutoSave ? null : detail.id,
         title: detail.isAutoSave ? null : detail.title,
+        revision: detail.isAutoSave ? 1 : (detail.revision ?? draft.revision ?? 1),
       });
       if (detail.handoverNote) {
         setDraftHandoverNote(detail.handoverNote);
@@ -2429,9 +2485,16 @@ export function ModernOrderWizard({
     if (!draftApi.updateMeta) return;
     setPendingMetaDraftId(draft.id);
     try {
-      const updated = await draftApi.updateMeta(draft.id, patch);
+      const updated = await draftApi.updateMeta(draft.id, {
+        ...patch,
+        ...(typeof draft.revision === "number" ? { expectedRevision: draft.revision } : {}),
+      });
       if (activeDraftId === draft.id) {
         setActiveDraftTitle(updated.title);
+        if (typeof updated.revision === "number" && updated.revision >= 1) {
+          activeDraftRevisionRef.current = updated.revision;
+          setActiveDraftRevision(updated.revision);
+        }
         if (patch.handoverNote !== undefined) {
           setDraftHandoverNote(patch.handoverNote);
         }
@@ -5311,6 +5374,7 @@ export function ModernOrderWizard({
                 orderName={projectTitle || "سفارش جدید"}
                 orderCode={createdOrderSummary?.code || ""}
                 projectTitle={projectTitle || undefined}
+                onProjectTitleChange={(nextTitle) => setProjectTitle(nextTitle)}
                 customerName={customerName || undefined}
                 mode={step2Mode}
                 onModeChange={setStep2Mode}

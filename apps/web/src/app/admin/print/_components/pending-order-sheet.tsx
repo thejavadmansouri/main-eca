@@ -1,5 +1,6 @@
 "use client";
 
+import { toDisplay } from "@/lib/currency";
 import {
   amount,
   faDate,
@@ -355,7 +356,7 @@ export function PendingOrderSheet({
             <div style={{ flex: 1, fontSize: "0.9em" }} className="muted">
               <div>
                 <b>مبلغ به حروف: </b>
-                {numberToWordsFa(finalTotal)} {amount(0).replace("۰ ", "")}
+                {numberToWordsFa(toDisplay(finalTotal))} {amount(0).replace("۰ ", "")}
               </div>
               {pricing?.validityDays ? (
                 <div>اعتبار برآورد: {toFa(pricing.validityDays)} روز کاری</div>

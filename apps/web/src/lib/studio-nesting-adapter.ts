@@ -87,7 +87,7 @@ export interface StudioConsumableSummaryEntry {
   partId: string;
   studioRowId: string;
   partName: string;
-  kind: "LIGHT_LINER" | "STEEL_STRIP";
+  kind: "LIGHT_LINER" | "STEEL_STRIP" | "WATERPROOF_SEAL";
   variant: string;
   quantity: number;
   lengthMm: number;

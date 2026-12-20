@@ -247,4 +247,53 @@ describe('WorkshopPackingService (SUB_ASSEMBLY, CONSUMED_IN_ASSEMBLY & supersede
     ]);
     expect(stock.execute).not.toHaveBeenCalled();
   });
+
+  it('blocks finish() when a piece status is MANAGER_REVIEW (QC escalation lock)', async () => {
+    const prisma = makePackingPrisma({
+      id: 'ord-pack-3',
+      code: '59C502',
+      status: 'IN_PROGRESS',
+      currentStage: 'QC_PACK',
+      targetQuantity: 1,
+      productId: 'prod-1',
+      targetWarehouseId: 'wh-1',
+      customRoute: ['SAW', 'QC_PACK'],
+      cuttingListItems: [
+        {
+          id: 'row-mgr-1',
+          partName: 'درب نیازمند نظر مدیر',
+          quantity: 1,
+          partKind: 'COMPONENT',
+          currentStationCode: 'QC_PACK',
+          status: 'MANAGER_REVIEW',
+          completedStations: ['SAW'],
+          pieceStatuses: [
+            {
+              index: 1,
+              pieceBarcode: '59C502-001',
+              currentStationCode: 'QC_PACK',
+              status: 'MANAGER_REVIEW',
+              completedStations: ['SAW'],
+            },
+          ],
+        },
+      ],
+    });
+    const stock: any = { execute: jest.fn() };
+    const packing = new WorkshopPackingService(prisma, stock);
+
+    const res = await packing.finish(
+      'ord-pack-3',
+      { stationCode: 'QC_PACK', packedPieces: ['row-mgr-1-1'] },
+      user,
+    );
+    expect(res.completed).toBe(false);
+    expect(res.pending).toEqual([
+      expect.objectContaining({
+        name: 'درب نیازمند نظر مدیر',
+        reason: 'نیازمند رفع نقص',
+      }),
+    ]);
+    expect(stock.execute).not.toHaveBeenCalled();
+  });
 });

@@ -16,7 +16,8 @@ export interface Stage2DTopPlanSvgProps {
   row: StudioRow | null;
   compiledRow: CompiledStudioRow | null;
   activeFaceId: string | null;
-  onSelectFace: (faceId: string) => void;
+  onSelectFace: (faceId: string, opts?: { ctrlKey?: boolean }) => void;
+  pairedFaceIds?: { a: string | null; b: string | null; others?: ReadonlyArray<string> };
   displayUnit: StudioDisplayUnit;
   className?: string;
 }
@@ -34,6 +35,7 @@ export function Stage2DTopPlanSvg({
   compiledRow,
   activeFaceId,
   onSelectFace,
+  pairedFaceIds,
   displayUnit,
   className,
 }: Stage2DTopPlanSvgProps): React.JSX.Element {
@@ -171,6 +173,15 @@ export function Stage2DTopPlanSvg({
               activeFaceId === st.id ||
               activeFaceId === `face-${idx}` ||
               activeFaceId === faceLabel;
+            const otherPairIdx = pairedFaceIds?.others ? pairedFaceIds.others.indexOf(st.id) : -1;
+            const pairRole: string | null =
+              pairedFaceIds?.a === st.id
+                ? 'A'
+                : pairedFaceIds?.b === st.id
+                  ? 'B'
+                  : otherPairIdx >= 0
+                    ? String.fromCharCode(67 + otherPairIdx)
+                    : null;
 
             const sOut = st.startPoint2D;
             const eOut = st.endPoint2D;
@@ -198,14 +209,38 @@ export function Stage2DTopPlanSvg({
                 data-testid={`top-plan-stave-${faceLabel}`}
                 data-face-id={st.id}
                 data-active={isActive ? 'true' : 'false'}
-                onClick={() => onSelectFace(st.id)}
+                onClick={e =>
+                  e.ctrlKey || e.metaKey
+                    ? onSelectFace(st.id, { ctrlKey: true })
+                    : onSelectFace(st.id)
+                }
                 className="cursor-pointer"
               >
                 <polygon
                   points={`${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y} ${p4.x},${p4.y}`}
-                  fill={isActive ? 'rgba(56, 189, 248, 0.38)' : 'rgba(214, 184, 141, 0.28)'}
-                  stroke={isActive ? '#38bdf8' : '#cbd5e1'}
-                  strokeWidth={isActive ? 2.2 : 1.1}
+                  fill={
+                    pairRole === 'A'
+                      ? 'rgba(47, 127, 224, 0.45)'
+                      : pairRole === 'B'
+                        ? 'rgba(45, 212, 191, 0.42)'
+                        : pairRole
+                          ? 'rgba(99, 102, 241, 0.42)'
+                          : isActive
+                            ? 'rgba(56, 189, 248, 0.38)'
+                            : 'rgba(214, 184, 141, 0.28)'
+                  }
+                  stroke={
+                    pairRole === 'A'
+                      ? '#5ca7f8'
+                      : pairRole === 'B'
+                        ? '#2dd4bf'
+                        : pairRole
+                          ? '#818cf8'
+                          : isActive
+                            ? '#38bdf8'
+                            : '#cbd5e1'
+                  }
+                  strokeWidth={pairRole || isActive ? 2.2 : 1.1}
                 />
                 {st.leftBevelDeg > 0.1 && (
                   <line
@@ -233,10 +268,18 @@ export function Stage2DTopPlanSvg({
                   textAnchor="middle"
                   dominantBaseline="middle"
                   fontSize={9.5}
-                  fontWeight={isActive ? 800 : 600}
-                  fill={isActive ? '#7dd3fc' : '#e5e7eb'}
+                  fontWeight={isActive || pairRole ? 800 : 600}
+                  fill={
+                    pairRole === 'B'
+                      ? '#2dd4bf'
+                      : pairRole === 'A' || isActive
+                        ? '#7dd3fc'
+                        : pairRole
+                          ? '#a5b4fc'
+                          : '#e5e7eb'
+                  }
                 >
-                  {faceLabel}
+                  {pairRole ? `${faceLabel} (${pairRole})` : faceLabel}
                 </text>
               </g>
             );

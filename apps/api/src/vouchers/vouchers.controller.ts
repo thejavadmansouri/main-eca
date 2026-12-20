@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   NotFoundException,
@@ -15,14 +16,70 @@ import { FixedAccount, Prisma, Role, VoucherSourceType } from '@prisma/client';
 import { Roles } from '../auth/roles.decorator';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  ledgerAccountForTreasuryType,
   recordTreasuryInflow,
   recordTreasuryOutflow,
 } from '../treasury/treasury-payments.util';
-import { CreateManualVoucherDto } from './dto/create-manual-voucher.dto';
+import {
+  CreateManualVoucherDto,
+  ReverseManualVoucherDto,
+} from './dto/create-manual-voucher.dto';
 import { PostingService, VoucherLineInput } from './posting.service';
 import { ACCOUNT_LABELS, SOURCE_LABELS } from './labels';
 import { ReconciliationService } from './reconciliation.service';
 import { TrialBalanceService } from './trial-balance.service';
+import {
+  parsePaginationParams,
+  parseVoucherDateRange,
+  parseVoucherSourceType,
+} from './voucher-query.util';
+
+const MANUAL_BLOCKED_CONTROL_ACCOUNTS = new Set<FixedAccount>([
+  FixedAccount.CUSTOMERS,
+  FixedAccount.SUPPLIERS,
+  FixedAccount.CHEQUES,
+  FixedAccount.CHEQUES_PAYABLE,
+  FixedAccount.SALES,
+  FixedAccount.SALES_RETURN,
+  FixedAccount.DISCOUNT,
+  FixedAccount.FINANCE_CHARGE,
+]);
+
+function assertMatchingManualVoucher(
+  existing: {
+    sourceType: VoucherSourceType;
+    lines: {
+      account: FixedAccount;
+      amount: number;
+      customerId: string | null;
+      treasuryAccountId?: string | null;
+    }[];
+  },
+  postingLines: VoucherLineInput[],
+) {
+  if (
+    existing.sourceType !== VoucherSourceType.MANUAL ||
+    existing.lines.length !== postingLines.length
+  ) {
+    throw new ConflictException(
+      'کلید یکتای تکراری با محتوای متفاوت ارسال شده است.',
+    );
+  }
+  for (let i = 0; i < postingLines.length; i++) {
+    const e = existing.lines[i];
+    const p = postingLines[i];
+    if (
+      e.account !== p.account ||
+      e.amount !== p.amount ||
+      (e.customerId ?? null) !== (p.customerId ?? null) ||
+      (e.treasuryAccountId ?? null) !== (p.treasuryAccountId ?? null)
+    ) {
+      throw new ConflictException(
+        'کلید یکتای تکراری با محتوای متفاوت ارسال شده است.',
+      );
+    }
+  }
+}
 
 /** هر سند در پاسخ — سرصفحه + خطوطِ برچسب‌خورده + لینکِ فاکتورِ مبدأ (اگر باشد). */
 type VoucherOut = {
@@ -35,6 +92,8 @@ type VoucherOut = {
   userId: string | null;
   createdAt: Date;
   reversesVoucherId: string | null;
+  reversedById?: string | null;
+  reversedByNumber?: number | null;
   /** فاکتوری که این سند به آن برمی‌گردد — برای مرجوعی/اصلاحیه از سندِ خودشان. */
   invoiceId: string | null;
   /** طرفِ حساب برای نمایش در دفتر روزنامه — فقط خواندنی، در محاسبات نقشی ندارد. */
@@ -50,6 +109,7 @@ type VoucherOut = {
     debit: number;
     credit: number;
     customerId: string | null;
+    treasuryAccountId?: string | null;
     note: string | null;
   }[];
 };
@@ -63,23 +123,15 @@ type RawVoucher = {
   userId: string | null;
   createdAt: Date;
   reversesVoucherId: string | null;
+  reversedBy?: { id: string; number: number }[];
   lines: {
     account: FixedAccount;
     amount: number;
     customerId: string | null;
+    treasuryAccountId?: string | null;
     note: string | null;
   }[];
 };
-
-const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function parseToEndDate(to: string): Date {
-  const trimmed = to.trim();
-  if (DATE_ONLY_RE.test(trimmed)) {
-    return new Date(`${trimmed}T23:59:59.999Z`);
-  }
-  return new Date(trimmed);
-}
 
 /**
  * دفتر روزنامه — ساده، فقط ADMIN/MANAGER.
@@ -107,6 +159,7 @@ export class VouchersController {
     @Query('includeZero') includeZero?: string,
     @Query('includeCustomerDetails') includeCustomerDetails?: string,
   ) {
+    parseVoucherDateRange(from, to);
     return this.trialBalance.getTrialBalance({
       from,
       to,
@@ -132,11 +185,17 @@ export class VouchersController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('customerId') customerId?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
+    parseVoucherDateRange(from, to);
+    parsePaginationParams(page, limit);
     return this.trialBalance.getGeneralLedger(account, {
       from,
       to,
       customerId,
+      page,
+      limit,
     });
   }
 
@@ -166,6 +225,11 @@ export class VouchersController {
 
     for (let i = 0; i < dto.lines.length; i++) {
       const line = dto.lines[i];
+      if (MANUAL_BLOCKED_CONTROL_ACCOUNTS.has(line.account)) {
+        throw new BadRequestException(
+          `حساب کنترلی «${ACCOUNT_LABELS[line.account] ?? line.account}» فقط از مسیر عملیات مبدأ (فاکتور، رسید، خرید یا چک) قابل ثبت است و در سند دستی مجاز نیست.`,
+        );
+      }
       const debit = Math.round(Number(line.debit ?? 0));
       const credit = Math.round(Number(line.credit ?? 0));
 
@@ -208,9 +272,10 @@ export class VouchersController {
     if (customIdem) {
       const existing = await this.prisma.voucher.findUnique({
         where: { idempotencyKey: customIdem },
-        include: { lines: true },
+        include: { lines: true, reversedBy: { select: { id: true, number: true } } },
       });
       if (existing) {
+        assertMatchingManualVoucher(existing, postingLines);
         const [out] = await this.toOut([existing]);
         return out;
       }
@@ -252,6 +317,18 @@ export class VouchersController {
       for (const acc of foundAccounts) {
         treasuryById.set(acc.id, acc);
       }
+      for (let i = 0; i < postingLines.length; i++) {
+        const l = postingLines[i];
+        if (!l.treasuryAccountId) continue;
+        const acc = treasuryById.get(l.treasuryAccountId);
+        if (!acc) continue;
+        const expected = ledgerAccountForTreasuryType(acc.type);
+        if (l.account !== expected) {
+          throw new BadRequestException(
+            `در سطر ${i + 1} حساب خزانهٔ «${acc.name}» با سرفصل «${ACCOUNT_LABELS[l.account] ?? l.account}» هم‌خوانی ندارد.`,
+          );
+        }
+      }
     }
 
     const sourceId = randomUUID();
@@ -260,10 +337,23 @@ export class VouchersController {
     const userId = req?.user?.userId ?? null;
 
     const created = await this.prisma.$transaction(async (tx) => {
+      if (
+        customIdem &&
+        typeof (tx as unknown as { $executeRaw?: unknown }).$executeRaw === 'function'
+      ) {
+        await (tx as unknown as {
+          $executeRaw: (strings: TemplateStringsArray, ...vals: unknown[]) => Promise<unknown>;
+        }).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${customIdem}))`;
+      }
+
       const alreadyPosted = await tx.voucher.findUnique({
         where: { idempotencyKey },
-        select: { id: true },
+        include: { lines: true, reversedBy: { select: { id: true, number: true } } },
       });
+      if (alreadyPosted) {
+        assertMatchingManualVoucher(alreadyPosted, postingLines);
+        return alreadyPosted;
+      }
 
       const posted = await this.posting.post(tx, {
         sourceType: VoucherSourceType.MANUAL,
@@ -274,27 +364,154 @@ export class VouchersController {
         userId,
       });
 
-      if (!alreadyPosted) {
-        for (const line of postingLines) {
-          if (!line.treasuryAccountId) continue;
-          const account = treasuryById.get(line.treasuryAccountId);
-          if (!account) continue;
-          const txNote = line.note || note;
-          if (line.amount > 0) {
-            await recordTreasuryInflow(tx, account, line.amount, txNote);
-          } else if (line.amount < 0) {
-            await recordTreasuryOutflow(tx, account, -line.amount, txNote);
-          }
+      for (const line of postingLines) {
+        if (!line.treasuryAccountId) continue;
+        const account = treasuryById.get(line.treasuryAccountId);
+        if (!account) continue;
+        const txNote = line.note || note;
+        if (line.amount > 0) {
+          await recordTreasuryInflow(tx, account, line.amount, txNote, posted.id);
+        } else if (line.amount < 0) {
+          await recordTreasuryOutflow(tx, account, -line.amount, txNote, posted.id);
         }
       }
 
       return tx.voucher.findUniqueOrThrow({
         where: { id: posted.id },
-        include: { lines: true },
+        include: { lines: true, reversedBy: { select: { id: true, number: true } } },
       });
     });
 
     const [out] = await this.toOut([created]);
+    return out;
+  }
+
+  /**
+   * ابطال ایمن سند حسابداری دستی با صدور سند معکوس (`reversesVoucherId`) و برگشت اتمیک خزانه.
+   */
+  @Post(':id/reverse')
+  async reverseManual(
+    @Param('id') id: string,
+    @Body() dto?: ReverseManualVoucherDto,
+    @Req() req?: { user?: { userId?: string } },
+  ) {
+    const customIdem = dto?.idempotencyKey?.trim() || undefined;
+    const userId = req?.user?.userId ?? null;
+
+    const reversed = await this.prisma.$transaction(async (tx) => {
+      if (
+        typeof (tx as unknown as { $queryRaw?: unknown }).$queryRaw === 'function'
+      ) {
+        await (tx as unknown as {
+          $queryRaw: (strings: TemplateStringsArray, ...vals: unknown[]) => Promise<unknown>;
+        }).$queryRaw`SELECT "id" FROM "Voucher" WHERE "id" = ${id} FOR UPDATE`;
+      }
+
+      const original = await tx.voucher.findUnique({
+        where: { id },
+        include: {
+          lines: true,
+          reversedBy: {
+            select: { id: true, number: true, idempotencyKey: true },
+          },
+        },
+      });
+      if (!original) {
+        throw new NotFoundException('سند مورد نظر یافت نشد.');
+      }
+      if (original.sourceType !== VoucherSourceType.MANUAL) {
+        throw new BadRequestException(
+          'فقط اسناد حسابداری دستی از این مسیر قابل ابطال هستند.',
+        );
+      }
+      if (original.reversesVoucherId) {
+        throw new BadRequestException('سند معکوس قابل ابطال مجدد نیست.');
+      }
+
+      const existingReversal =
+        original.reversedBy?.[0] ??
+        (await tx.voucher.findUnique({
+          where: { reversesVoucherId: original.id },
+          select: { id: true, number: true, idempotencyKey: true },
+        }));
+
+      if (existingReversal) {
+        if (customIdem && existingReversal.idempotencyKey === customIdem) {
+          return tx.voucher.findUniqueOrThrow({
+            where: { id: existingReversal.id },
+            include: { lines: true, reversedBy: { select: { id: true, number: true } } },
+          });
+        }
+        throw new ConflictException('این سند قبلاً معکوس (باطل) شده است.');
+      }
+
+      const treasuryIds = [
+        ...new Set(
+          original.lines
+            .map((l) => l.treasuryAccountId)
+            .filter((tid): tid is string => !!tid),
+        ),
+      ];
+      const treasuryById = new Map<
+        string,
+        { id: string; name: string; type: string; isActive: boolean }
+      >();
+      if (treasuryIds.length > 0) {
+        const accounts = await tx.treasuryAccount.findMany({
+          where: { id: { in: treasuryIds } },
+          select: { id: true, name: true, type: true, isActive: true },
+        });
+        if (accounts.length !== treasuryIds.length) {
+          throw new NotFoundException('حساب خزانهٔ مرتبط با سند یافت نشد.');
+        }
+        for (const acc of accounts) {
+          treasuryById.set(acc.id, acc);
+        }
+      }
+
+      const reversedLines: VoucherLineInput[] = original.lines.map((l) => ({
+        account: l.account,
+        amount: -l.amount,
+        customerId: l.customerId ?? null,
+        treasuryAccountId: l.treasuryAccountId ?? null,
+        note: l.note ? `معکوس: ${l.note}` : 'معکوس سند دستی',
+      }));
+
+      const note = dto?.note?.trim()
+        ? `ابطال سند #${original.number}: ${dto.note.trim()}`
+        : `سند معکوس (ابطال) سند دستی #${original.number}`;
+      const idempotencyKey =
+        customIdem || `manual-reverse:${original.id}:${randomUUID()}`;
+
+      const posted = await this.posting.post(tx, {
+        sourceType: VoucherSourceType.MANUAL,
+        sourceId: original.id,
+        idempotencyKey,
+        lines: reversedLines,
+        note,
+        userId,
+        reversesVoucherId: original.id,
+      });
+
+      for (const rl of reversedLines) {
+        if (!rl.treasuryAccountId) continue;
+        const account = treasuryById.get(rl.treasuryAccountId);
+        if (!account) continue;
+        const txNote = rl.note || note;
+        if (rl.amount > 0) {
+          await recordTreasuryInflow(tx, account, rl.amount, txNote, posted.id);
+        } else if (rl.amount < 0) {
+          await recordTreasuryOutflow(tx, account, -rl.amount, txNote, posted.id);
+        }
+      }
+
+      return tx.voucher.findUniqueOrThrow({
+        where: { id: posted.id },
+        include: { lines: true, reversedBy: { select: { id: true, number: true } } },
+      });
+    });
+
+    const [out] = await this.toOut([reversed]);
     return out;
   }
 
@@ -307,23 +524,33 @@ export class VouchersController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    const take = Math.min(Math.max(Number(limit) || 50, 1), 200);
-    const skip = (Math.max(Number(page) || 1, 1) - 1) * take;
+    const validSourceType = parseVoucherSourceType(sourceType);
+    const { fromDate, toDate } = parseVoucherDateRange(from, to);
+    const pagination = parsePaginationParams(page, limit) ?? {
+      page: 1,
+      limit: 50,
+      skip: 0,
+    };
+    const take = Math.min(pagination.limit, 200);
+    const skip = (pagination.page - 1) * take;
 
     const where: Prisma.VoucherWhereInput = {};
-    if (sourceType) where.sourceType = sourceType as VoucherSourceType;
+    if (validSourceType) where.sourceType = validSourceType;
     if (sourceId) where.sourceId = sourceId;
-    if (from || to) {
+    if (fromDate || toDate) {
       where.createdAt = {};
-      if (from) where.createdAt.gte = new Date(from.trim());
-      if (to) where.createdAt.lte = parseToEndDate(to);
+      if (fromDate) where.createdAt.gte = fromDate;
+      if (toDate) where.createdAt.lte = toDate;
     }
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.voucher.findMany({
         where,
-        include: { lines: true },
-        orderBy: { createdAt: 'desc' },
+        include: {
+          lines: true,
+          reversedBy: { select: { id: true, number: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { number: 'desc' }],
         skip,
         take,
       }),
@@ -332,19 +559,29 @@ export class VouchersController {
 
     return {
       data: await this.toOut(data),
-      meta: { total, page: Math.max(Number(page) || 1, 1), limit: take },
+      meta: { total, page: pagination.page, limit: take },
     };
   }
 
-  /** سندِ یک منبع — «چی به چی»: از هر عدد تا فاکتور/رسیدِ مبدأ و برعکس. */
+  /**
+   * سند(های) یک منبع — «چی به چی»: از هر عدد تا فاکتور/رسیدِ مبدأ و برعکس.
+   *
+   * برای سازگاری با کلاینتِ فعلی آخرین سند را در ریشه برمی‌گرداند و برای
+   * منابع چندسندی (مانند چک دستی، قرارداد پروژه یا اصلاح پرداخت) کل آرایه را در
+   * `vouchers` (به ترتیب زمانی صعودی) و `voucherCount` هم می‌آورد.
+   */
   @Get('source/:sourceType/:sourceId')
   async bySource(
     @Param('sourceType') sourceType: string,
     @Param('sourceId') sourceId: string,
   ) {
-    const v = await this.prisma.voucher.findFirst({
+    const validSourceType = parseVoucherSourceType(sourceType);
+    if (!validSourceType || !sourceId?.trim()) {
+      throw new BadRequestException('نوع و شناسهٔ سند مبدأ الزامی است.');
+    }
+    const rows = await this.prisma.voucher.findMany({
       where: {
-        sourceType: sourceType as VoucherSourceType,
+        sourceType: validSourceType,
         sourceId,
       },
       include: {
@@ -352,22 +589,55 @@ export class VouchersController {
         reversesVoucher: { include: { lines: true } },
         reversedBy: { include: { lines: true } },
       },
+      orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
     });
-    if (!v) return null;
-    const [out] = await this.toOut([v]);
-    return out;
+    if (!rows.length) return null;
+    const outs = await this.toOut(rows);
+    return {
+      ...outs[outs.length - 1],
+      vouchers: outs,
+      voucherCount: outs.length,
+    };
+  }
+
+  /** فهرست کامل سندهای یک منبع به ترتیب زمانی (آرایهٔ تخت). */
+  @Get('source/:sourceType/:sourceId/all')
+  async allBySource(
+    @Param('sourceType') sourceType: string,
+    @Param('sourceId') sourceId: string,
+  ) {
+    const validSourceType = parseVoucherSourceType(sourceType);
+    if (!validSourceType || !sourceId?.trim()) {
+      throw new BadRequestException('نوع و شناسهٔ سند مبدأ الزامی است.');
+    }
+    const rows = await this.prisma.voucher.findMany({
+      where: {
+        sourceType: validSourceType,
+        sourceId,
+      },
+      include: {
+        lines: true,
+        reversesVoucher: { include: { lines: true } },
+        reversedBy: { include: { lines: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
+    });
+    return this.toOut(rows);
   }
 
   /**
    * همه‌ی سندهایی که به یک فاکتور برمی‌گردند — «از فاکتور به سندهایش».
    *
-   * فروش و ابطالش (sourceId = خودِ فاکتور)، مرجوعی‌ها و اصلاحیه‌هایش (از سندِ
-   * خودشان)، و رسیدهایی که به این فاکتور تخصیص خورده‌اند. ترتیبِ زمانی صعودی —
-   * همان ترتیبی که ردِ مالی اتفاق افتاده.
+   * فروش، ابطال و اصلاح نحوه پرداخت (`sourceId = خودِ فاکتور`)، مرجوعی‌ها،
+   * اصلاحیه‌ها، برگشت پرداخت، رسیدهای تخصیص‌یافته و سندهای چرخهٔ چک‌های فاکتور.
    */
   @Get('by-invoice/:invoiceId')
   async byInvoice(@Param('invoiceId') invoiceId: string) {
-    const [saleRows, returns, corrections, allocations, reversals] =
+    const hasChequeModel =
+      typeof (this.prisma as unknown as { cheque?: { findMany?: unknown } }).cheque
+        ?.findMany === 'function';
+
+    const [saleRows, returns, corrections, allocations, reversals, cheques] =
       await Promise.all([
         this.prisma.voucher.findMany({
           where: {
@@ -375,12 +645,13 @@ export class VouchersController {
               in: [
                 VoucherSourceType.SALE_INVOICE,
                 VoucherSourceType.SALE_CANCEL,
+                VoucherSourceType.PAYMENT_RECOMPOSE,
               ],
             },
             sourceId: invoiceId,
           },
           include: { lines: true },
-          orderBy: { createdAt: 'asc' },
+          orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
         }),
         this.prisma.saleReturn.findMany({
           where: { invoiceId },
@@ -398,14 +669,30 @@ export class VouchersController {
           where: { invoiceId },
           select: { id: true },
         }),
+        hasChequeModel
+          ? this.prisma.cheque.findMany({
+              where: {
+                OR: [
+                  { payment: { invoiceId } },
+                  {
+                    receiptPayment: {
+                      receipt: { allocations: { some: { invoiceId } } },
+                    },
+                  },
+                ],
+              },
+              select: { id: true },
+            })
+          : Promise.resolve([]),
       ]);
 
     const returnIds = returns.map((r) => r.id);
     const correctionIds = corrections.map((c) => c.id);
     const receiptIds = [...new Set(allocations.map((a) => a.receiptId))];
     const reversalIds = reversals.map((r) => r.id);
+    const chequeIds = [...new Set(cheques.map((c) => c.id))];
 
-    const [returnRows, correctionRows, receiptRows, reversalRows] =
+    const [returnRows, correctionRows, receiptRows, reversalRows, chequeRows] =
       await Promise.all([
         returnIds.length
           ? this.prisma.voucher.findMany({
@@ -414,7 +701,7 @@ export class VouchersController {
                 sourceId: { in: returnIds },
               },
               include: { lines: true },
-              orderBy: { createdAt: 'asc' },
+              orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
             })
           : Promise.resolve([]),
         correctionIds.length
@@ -424,7 +711,7 @@ export class VouchersController {
                 sourceId: { in: correctionIds },
               },
               include: { lines: true },
-              orderBy: { createdAt: 'asc' },
+              orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
             })
           : Promise.resolve([]),
         receiptIds.length
@@ -434,7 +721,7 @@ export class VouchersController {
                 sourceId: { in: receiptIds },
               },
               include: { lines: true },
-              orderBy: { createdAt: 'asc' },
+              orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
             })
           : Promise.resolve([]),
         reversalIds.length
@@ -444,7 +731,23 @@ export class VouchersController {
                 sourceId: { in: reversalIds },
               },
               include: { lines: true },
-              orderBy: { createdAt: 'asc' },
+              orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
+            })
+          : Promise.resolve([]),
+        chequeIds.length
+          ? this.prisma.voucher.findMany({
+              where: {
+                sourceType: {
+                  in: [
+                    VoucherSourceType.CHEQUE_DEPOSIT,
+                    VoucherSourceType.CHEQUE_BOUNCED,
+                    VoucherSourceType.CHEQUE_CASHED,
+                  ],
+                },
+                sourceId: { in: chequeIds },
+              },
+              include: { lines: true },
+              orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
             })
           : Promise.resolve([]),
       ]);
@@ -455,7 +758,11 @@ export class VouchersController {
       ...correctionRows,
       ...receiptRows,
       ...reversalRows,
-    ].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      ...chequeRows,
+    ].sort(
+      (a, b) =>
+        a.createdAt.getTime() - b.createdAt.getTime() || a.number - b.number,
+    );
 
     return this.toOut(rows);
   }
@@ -470,7 +777,9 @@ export class VouchersController {
         reversedBy: { include: { lines: true } },
       },
     });
-    if (!v) return null;
+    if (!v) {
+      throw new NotFoundException('سند مورد نظر یافت نشد.');
+    }
     const [out] = await this.toOut([v]);
     return out;
   }
@@ -479,7 +788,7 @@ export class VouchersController {
    * تبدیلِ سندهای خام به خروجیِ برچسب‌خورده + پیوندِ فاکتورِ مبدأ.
    *
    * پیوندِ فاکتور برای مرجوعی/اصلاحیه از خودِ سندِ مرجوعی/اصلاحیه می‌آید —
-   * `sourceId`ِ سندِ مالی، شناسه‌ی مرجوعی است نه شناسه‌ی فاکتور. با دو کوئریِ
+   * `sourceId`ِ سندِ مالی، شناسه‌ی مرجوعی است نه شناسه‌ی فاکتور. با کوئری‌های
    * دسته‌ای (نه N+1) برای کل صفحه حل می‌شود.
    */
   private async toOut(rows: RawVoucher[]): Promise<VoucherOut[]> {
@@ -493,6 +802,22 @@ export class VouchersController {
       .map((r) => r.sourceId);
     const reversalIds = rows
       .filter((r) => r.sourceType === VoucherSourceType.PAYMENT_REVERSAL)
+      .map((r) => r.sourceId);
+    const directInvoiceIds = rows
+      .filter(
+        (r) =>
+          r.sourceType === VoucherSourceType.SALE_INVOICE ||
+          r.sourceType === VoucherSourceType.SALE_CANCEL ||
+          r.sourceType === VoucherSourceType.PAYMENT_RECOMPOSE,
+      )
+      .map((r) => r.sourceId);
+    const chequeIds = rows
+      .filter(
+        (r) =>
+          r.sourceType === VoucherSourceType.CHEQUE_DEPOSIT ||
+          r.sourceType === VoucherSourceType.CHEQUE_BOUNCED ||
+          r.sourceType === VoucherSourceType.CHEQUE_CASHED,
+      )
       .map((r) => r.sourceId);
 
     const purchaseIds = rows
@@ -510,7 +835,26 @@ export class VouchersController {
       ),
     ];
 
-    const [returns, corrections, reversals, customers, purchases] = await Promise.all([
+    const prismaOpt = this.prisma as unknown as {
+      saleInvoice?: { findMany?: (args: unknown) => Promise<Array<{ id: string }>> };
+      cheque?: {
+        findMany?: (
+          args: unknown,
+        ) => Promise<Array<{ id: string; payment: { invoiceId: string } | null }>>;
+      };
+    };
+    const hasSaleInvoice = typeof prismaOpt.saleInvoice?.findMany === 'function';
+    const hasCheque = typeof prismaOpt.cheque?.findMany === 'function';
+
+    const [
+      returns,
+      corrections,
+      reversals,
+      customers,
+      purchases,
+      saleInvoices,
+      cheques,
+    ] = await Promise.all([
       returnIds.length
         ? this.prisma.saleReturn.findMany({
             where: { id: { in: returnIds } },
@@ -541,12 +885,28 @@ export class VouchersController {
             select: { id: true, supplier: { select: { id: true, name: true } } },
           })
         : Promise.resolve([]),
+      directInvoiceIds.length && hasSaleInvoice
+        ? prismaOpt.saleInvoice!.findMany!({
+            where: { id: { in: directInvoiceIds } },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+      chequeIds.length && hasCheque
+        ? prismaOpt.cheque!.findMany!({
+            where: { id: { in: chequeIds } },
+            select: { id: true, payment: { select: { invoiceId: true } } },
+          })
+        : Promise.resolve([]),
     ]);
 
     const customerName = new Map(
       customers.map((c) => [c.id, [c.firstName, c.lastName].filter(Boolean).join(' ')]),
     );
     const supplierByPurchase = new Map(purchases.map((p) => [p.id, p.supplier]));
+    const existingInvoices = new Set(saleInvoices.map((i) => i.id));
+    const invoiceByCheque = new Map(
+      cheques.map((c) => [c.id, c.payment?.invoiceId ?? null]),
+    );
 
     const invoiceByReturn = new Map(returns.map((r) => [r.id, r.invoiceId]));
     const invoiceByCorrection = new Map(
@@ -565,9 +925,18 @@ export class VouchersController {
             : v.sourceType === VoucherSourceType.PAYMENT_REVERSAL
               ? (invoiceByReversal.get(v.sourceId) ?? null)
               : v.sourceType === VoucherSourceType.SALE_INVOICE ||
-                  v.sourceType === VoucherSourceType.SALE_CANCEL
-                ? v.sourceId
-                : null;
+                  v.sourceType === VoucherSourceType.SALE_CANCEL ||
+                  v.sourceType === VoucherSourceType.PAYMENT_RECOMPOSE
+                ? hasSaleInvoice
+                  ? existingInvoices.has(v.sourceId)
+                    ? v.sourceId
+                    : null
+                  : v.sourceId
+                : v.sourceType === VoucherSourceType.CHEQUE_DEPOSIT ||
+                    v.sourceType === VoucherSourceType.CHEQUE_BOUNCED ||
+                    v.sourceType === VoucherSourceType.CHEQUE_CASHED
+                  ? (invoiceByCheque.get(v.sourceId) ?? null)
+                  : null;
 
       const supplier = supplierByPurchase.get(v.sourceId);
       const lineCustomerId = v.lines.find((l) => l.customerId)?.customerId;
@@ -580,6 +949,8 @@ export class VouchersController {
 
       return {
         ...v,
+        reversedById: v.reversedBy?.[0]?.id ?? null,
+        reversedByNumber: v.reversedBy?.[0]?.number ?? null,
         sourceLabel: SOURCE_LABELS[v.sourceType] ?? v.sourceType,
         invoiceId,
         counterparty,

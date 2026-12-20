@@ -23,6 +23,38 @@ interface AggregatedCutlistEntry {
   routeText: string;
 }
 
+const MATERIAL_ROLE_LABELS_FA: Record<string, string> = {
+  VISIBLE_FACADE: 'نمای ظاهری',
+  HIDDEN_SUBSTRUCTURE: 'زیرسازی پنهان',
+  BACK_PANEL: 'پشتی',
+};
+
+const BOM_KIND_LABELS_FA: Record<string, string> = {
+  SHEET_PART: 'قطعه ورق',
+  ACCESSORY: 'یراق / اکسسوری',
+  CONSUMABLE_LINEAR: 'مصرفی متری',
+  HARDWARE: 'یراق‌آلات',
+  MONOLITHIC_BLANK: 'بلانک یکپارچه',
+};
+
+const SPLIT_STAGE_LABELS_FA: Record<string, string> = {
+  NONE: 'تک‌مرحله‌ای',
+  AFTER_COATING: 'برش پس از روکش',
+  AFTER_PRESS: 'برش پس از پرس',
+  BEFORE_COATING: 'برش پیش از روکش',
+  CNC: 'جداسازی CNC',
+};
+
+const INTEGRITY_MODE_LABELS_FA: Record<string, string> = {
+  CONNECTED_TO_END: 'یکپارچه تا پایان',
+  SEPARATE: 'منفک',
+};
+
+const MITER_TIMING_LABELS_FA: Record<string, string> = {
+  AFTER_COATING: 'فارسی‌بر پس از روکش',
+  BEFORE_COATING: 'فارسی‌بر پیش از روکش',
+};
+
 export function StudioBomTableTab(): React.JSX.Element {
   const compiledPlan = useStudioStore(s => s.compiledPlan);
   const activeRowId = useStudioStore(s => s.activeRowId);
@@ -112,24 +144,24 @@ export function StudioBomTableTab(): React.JSX.Element {
   return (
     <div
       data-testid="studio-bom-table-tab"
-      className="flex min-h-0 flex-1 flex-col overflow-auto bg-[#1b1d22] p-2.5 text-[11px]"
+      className="flex min-h-0 flex-1 flex-col overflow-auto bg-[#212226] p-2 text-[10.5px]"
     >
       {/* Header & Scope Filter */}
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Layers className="h-3.5 w-3.5 text-[#38bdf8]" />
-          <span className="font-semibold text-[#f3f4f6]">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Layers className="h-3.5 w-3.5 text-[#9fa5b0]" />
+          <span className="font-semibold text-[#e1e3e8]">
             جدول BOM تولیدی و مسیر ایستگاه‌ها ({items.length} قلم)
           </span>
         </div>
 
-        <div className="inline-flex rounded border border-[#3a3d45] bg-[#14161b] p-0.5 text-[10.5px]">
+        <div className="inline-flex rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] p-0.5 text-[10px]">
           <button
             type="button"
             data-testid="bom-scope-all"
             onClick={() => setScope('all')}
-            className={`rounded px-2 py-0.5 transition ${
-              scope === 'all' ? 'bg-[#0284c7] text-white' : 'text-[#9ca3af] hover:text-white'
+            className={`rounded-[2px] px-2 py-0.5 transition ${
+              scope === 'all' ? 'bg-[#114c86] text-white' : 'text-[#9fa5b0] hover:text-[#e1e3e8]'
             }`}
           >
             کل سفارش
@@ -138,10 +170,10 @@ export function StudioBomTableTab(): React.JSX.Element {
             type="button"
             data-testid="bom-scope-active"
             onClick={() => setScope('active_row')}
-            className={`rounded px-2 py-0.5 transition ${
+            className={`rounded-[2px] px-2 py-0.5 transition ${
               scope === 'active_row'
-                ? 'bg-[#0284c7] text-white'
-                : 'text-[#9ca3af] hover:text-white'
+                ? 'bg-[#114c86] text-white'
+                : 'text-[#9fa5b0] hover:text-[#e1e3e8]'
             }`}
           >
             ردیف فعال
@@ -150,69 +182,65 @@ export function StudioBomTableTab(): React.JSX.Element {
       </div>
 
       {/* Detailed BOM Table */}
-      <div className="overflow-x-auto rounded border border-[#323640] bg-[#21242b]">
-        <table className="w-full border-collapse text-right text-[11px]">
+      <div className="overflow-x-auto rounded-[2px] border border-[#141517] bg-[#28292d]">
+        <table className="w-full border-collapse text-right text-[10.5px]">
           <thead>
-            <tr className="border-b border-[#323640] bg-[#282b33] text-[10px] text-[#c4c9d4]">
-              <th className="p-2">نام قطعه / کد</th>
-              <th className="p-2">نوع / نقش</th>
-              <th className="p-2">ابعاد نهایی ({displayUnit})</th>
-              <th className="p-2">ابعاد برش ({displayUnit})</th>
-              <th className="p-2 text-center">تعداد</th>
-              <th className="p-2">متریال / روکش</th>
-              <th className="p-2">مسیر ایستگاه‌ها</th>
-              <th className="p-2 text-center">عملیات</th>
+            <tr className="border-b border-[#141517] bg-[#303237] text-[10px] text-[#9fa5b0]">
+              <th className="px-2 py-1.5">نام قطعه / کد</th>
+              <th className="px-2 py-1.5">نوع / نقش</th>
+              <th className="px-2 py-1.5">ابعاد نهایی ({displayUnit})</th>
+              <th className="px-2 py-1.5">ابعاد برش ({displayUnit})</th>
+              <th className="px-2 py-1.5 text-center">تعداد</th>
+              <th className="px-2 py-1.5">متریال / روکش</th>
+              <th className="px-2 py-1.5">مسیر ایستگاه‌ها</th>
+              <th className="px-2 py-1.5 text-center">عملیات</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#2e323b]">
+          <tbody className="divide-y divide-[#141517]">
             {items.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-6 text-center text-[#9ca3af]">
+                <td colSpan={8} className="py-6 text-center text-[#8d939e]">
                   هنوز قطعه‌ای برای تولید کامپایل نشده است.
                 </td>
               </tr>
             ) : (
               items.map(item => (
-                <tr key={item.partId} data-testid={`bom-tab-row-${item.partKey}`} className="hover:bg-[#272a32]">
-                  <td className="p-2">
-                    <div className="font-medium text-[#f3f4f6]">{item.partName}</div>
-                    <div className="font-mono text-[9.5px] text-[#9ca3af]">{item.partKey}</div>
+                <tr key={item.partId} data-testid={`bom-tab-row-${item.partKey}`} className="hover:bg-[#303237]">
+                  <td className="px-2 py-1.5">
+                    <div className="font-medium text-[#e1e3e8]">{item.partName}</div>
+                    <div className="font-mono text-[9.5px] text-[#8d939e]">{item.partKey}</div>
                   </td>
-                  <td className="p-2">
+                  <td className="px-2 py-1.5">
                     <div className="flex flex-wrap gap-1">
                       <span
-                        className={`rounded border px-1.5 py-0.5 text-[9.5px] ${
-                          item.partKind === 'SUB_ASSEMBLY'
-                            ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
-                            : item.materialRole === 'HIDDEN_SUBSTRUCTURE'
-                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                              : 'border-sky-500/40 bg-sky-500/10 text-sky-300'
-                        }`}
+                        className="rounded-[2px] border border-[#3c3e45] bg-[#212226] px-1.5 py-0.5 text-[9.5px] text-[#d9dde4]"
                       >
-                        {item.partKind === 'SUB_ASSEMBLY' ? 'SUB_ASSEMBLY' : item.materialRole}
+                        {item.partKind === 'SUB_ASSEMBLY'
+                          ? 'مونتاژ فرعی'
+                          : (MATERIAL_ROLE_LABELS_FA[item.materialRole] ?? item.materialRole)}
                       </span>
                       {item.bomKind && item.bomKind !== 'SHEET_PART' && (
-                        <span className="rounded border border-violet-500/40 bg-violet-500/15 px-1 py-0.5 text-[9.5px] text-violet-300">
-                          {item.bomKind}
+                        <span className="rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-1 py-0.5 text-[9.5px] text-[#9fa5b0]">
+                          {BOM_KIND_LABELS_FA[item.bomKind] ?? item.bomKind}
                         </span>
                       )}
                       {item.splitStage && item.splitStage !== 'NONE' && (
-                        <span className="rounded border border-teal-500/40 bg-teal-500/15 px-1 py-0.5 text-[9.5px] text-teal-300">
-                          {item.splitStage}
+                        <span className="rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-1 py-0.5 text-[9.5px] text-[#9fa5b0]">
+                          {SPLIT_STAGE_LABELS_FA[item.splitStage] ?? item.splitStage}
                         </span>
                       )}
                       {item.hasMiter45 && (
-                        <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1 py-0.5 text-[9.5px] text-amber-300">
+                        <span className="rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-1 py-0.5 text-[9.5px] text-[#d9dde4]">
                           فارسی
                         </span>
                       )}
                     </div>
                   </td>
-                  <td className="p-2 font-mono text-[#d1d5db]">
+                  <td className="px-2 py-1.5 font-mono text-[#d9dde4]">
                     {formatMmForUnit(item.finishedDims.widthMm, displayUnit)} ×{' '}
                     {formatMmForUnit(item.finishedDims.heightMm, displayUnit)}
                   </td>
-                  <td className="p-2 font-mono font-semibold text-emerald-300">
+                  <td className="px-2 py-1.5 font-mono font-semibold text-[#e1e3e8]">
                     {formatMmForUnit(item.cutDims.widthMm, displayUnit)} ×{' '}
                     {formatMmForUnit(item.cutDims.heightMm, displayUnit)}
                   </td>
@@ -311,7 +339,8 @@ export function StudioBomTableTab(): React.JSX.Element {
                     className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200"
                   >
                     <span className="font-mono font-semibold">{g.assemblyGroupId}</span> ·{' '}
-                    <span>{g.integrityMode}</span> · <span>{g.miterTiming}</span> ·{' '}
+                    <span>{INTEGRITY_MODE_LABELS_FA[g.integrityMode] ?? g.integrityMode}</span> ·{' '}
+                    <span>{MITER_TIMING_LABELS_FA[g.miterTiming] ?? g.miterTiming}</span> ·{' '}
                     <span className="font-mono">{g.staveIds.length} لت</span>
                   </div>
                 ))}
@@ -334,12 +363,15 @@ export function StudioBomTableTab(): React.JSX.Element {
                       <span className="font-mono font-semibold text-[#e5e7eb]">{b.blankId}</span>
                       {b.isMonolithic && (
                         <span className="rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-300">
-                          MONOLITHIC
+                          یکپارچه
                         </span>
                       )}
                     </div>
                     <div className="text-[#9ca3af]">
-                      {b.splitStage !== 'NONE' ? `جداسازی: ${b.splitStage}` : 'تک‌مرحله‌ای'} ·{' '}
+                      {b.splitStage !== 'NONE'
+                        ? `جداسازی: ${SPLIT_STAGE_LABELS_FA[b.splitStage] ?? b.splitStage}`
+                        : 'تک‌مرحله‌ای'}{' '}
+                      ·{' '}
                       <span dir="ltr" className="font-mono">
                         {formatMmForUnit(b.cutDims.widthMm, displayUnit)}×
                         {formatMmForUnit(b.cutDims.heightMm, displayUnit)} {displayUnit}
@@ -365,7 +397,7 @@ export function StudioBomTableTab(): React.JSX.Element {
                     <div className="font-mono font-medium text-[#e5e7eb]">{p.staveId}</div>
                     <div className="text-[#9ca3af]">
                       والد: <span className="font-mono text-sky-300">{p.parentBlankId}</span> ·{' '}
-                      <span>{p.splitStage}</span>
+                      <span>{SPLIT_STAGE_LABELS_FA[p.splitStage] ?? p.splitStage}</span>
                     </div>
                   </div>
                 ))}

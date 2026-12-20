@@ -36,7 +36,6 @@ import {
   createInvoice,
   createQuotation,
   createWorkTask,
-  ensureOpenAccount,
   createReceipt,
   createReturn,
   updateInvoiceLineNotes,
@@ -139,6 +138,8 @@ import { PaymentRecomposeDialog } from "./_components/payment-recompose-dialog";
 import { CustomerBalanceStrip } from "./_components/customer-balance-strip";
 import { useCartsContext } from "./_lib/carts-context";
 import { usePosUiStore } from "./_lib/pos-ui-store";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import { KardoReservationDrawer } from "@/components/kardo-ds";
 
 /** ابتدای امروز به‌صورت ISO — برای شمارش «فاکتورهای امروز» مشتریِ جاری. */
 function startOfToday(): string {
@@ -180,6 +181,7 @@ function Key({ children }: { children: string }) {
 }
 
 export default function PosPage() {
+  const isProposed = useKardoDesignMode() === "proposed";
   /*
    * چند فاکتور هم‌زمان.
    *
@@ -279,6 +281,14 @@ export default function PosPage() {
   const canManagePrice = role === "ADMIN" || role === "MANAGER";
   /** تعویض وجه نقد/کارت دارد و باید با مجوز مسیرِ POST /sales/net هم‌خوان باشد. */
   const canUseNetSwap = role === "ADMIN" || role === "MANAGER";
+  const canViewReservation = role === "ADMIN" || role === "MANAGER" || role === "SALES";
+  const [reserveTarget, setReserveTarget] = useState<{
+    productId: string;
+    productName: string;
+    productSku?: string | null;
+    reservedHint?: number | null;
+    triggerEl: HTMLElement | null;
+  } | null>(null);
 
   /** کالایی که منتظر انتخاب مکان است — خود کالا هم نگه داشته می‌شود، نه فقط نامش. */
   const [pickerStock, setPickerStock] = useState<{
@@ -861,7 +871,24 @@ export default function PosPage() {
       if (res.reserved && res.reserved > 0) {
         toast.warning(
           `${toFa(res.reserved)} عدد از «${res.product.name}» رزرو شده`,
-          { description: `قابل فروش: ${toFa(res.available ?? 0)} عدد` },
+          {
+            description: `قابل فروش: ${toFa(res.available ?? 0)} عدد`,
+            ...(isProposed && canViewReservation
+              ? {
+                  action: {
+                    label: "جزئیات رزرو",
+                    onClick: () =>
+                      setReserveTarget({
+                        productId: res.product.id,
+                        productName: res.product.name,
+                        productSku: res.product.sku ?? null,
+                        reservedHint: res.reserved ?? null,
+                        triggerEl: null,
+                      }),
+                  },
+                }
+              : {}),
+          },
         );
       } else if (res.belowMinStock) {
         // حد سفارش فقط وقتی گفته می‌شود که رزرویی در کار نباشد؛ دو هشدار
@@ -1261,6 +1288,21 @@ export default function PosPage() {
     seededQuotation.current = true;
     void loadQuotation(id);
   }, [searchParams, loadQuotation]);
+
+  const seededQuoteMode = useRef(false);
+  useEffect(() => {
+    const qParam = searchParams.get("quote");
+    if (
+      (qParam === "1" || qParam === "true") &&
+      !seededQuoteMode.current &&
+      !searchParams.get("quotation") &&
+      !searchParams.get("blankQuotation") &&
+      !searchParams.get("edit")
+    ) {
+      seededQuoteMode.current = true;
+      patchCart({ doc: QUOTE_DOC });
+    }
+  }, [searchParams, patchCart]);
 
   useEffect(() => {
     const id = searchParams.get("blankQuotation");
@@ -1775,7 +1817,6 @@ export default function PosPage() {
     const invoiceId = searchParams.get("edit");
     if (!invoiceId || seededEdit.current) return;
     seededEdit.current = true;
-    getInvoice(invoiceId);
     /*
      * مشتری را خودِ loadInvoice پیدا می‌کند؛ اینجا فقط وجودِ فاکتور بررسی
      * می‌شود تا لینکِ خراب پیامِ روشن بدهد نه یک صفحه‌ی خالی.
@@ -1901,12 +1942,12 @@ export default function PosPage() {
       const allOnAccount =
         !!payments?.length && paidNow === 0 && total > 0 && !!customer;
 
-      let accountId = cart.openAccountId ?? undefined;
-      if (!accountId && allOnAccount) {
-        accountId = (await ensureOpenAccount(customer!.id)).id;
-      }
+      const accountId = cart.openAccountId ?? undefined;
+      const openOnAccount = !accountId && allOnAccount;
 
-      return createInvoice({
+      const payload: Parameters<typeof createInvoice>[0] & {
+        openOnAccount?: boolean;
+      } = {
         idempotencyKey: ensureIdem(),
         warehouseId,
         customerId: customer?.id ?? null,
@@ -1926,11 +1967,14 @@ export default function PosPage() {
           discount: lineDiscount(l) || undefined,
           lineNote: l.note?.trim() || undefined,
         })),
-        // روی حساب باز هیچ پرداختی ثبت نمی‌شود — مشتری جنس را می‌برد و پول در
-        // تسویه می‌آید. فاکتور OPEN می‌شود و به همان حساب وصل می‌شود.
+        // روی حساب باز هیچ پرداختی ثبت نمی‌شود — ساخت/اتصال حساب باز داخل
+        // تراکنش اتمیک سرور انجام می‌شود تا در صورت رد فاکتور حساب یتیم نماند (02.05-F03).
         accountId,
-        payments: accountId ? undefined : payments,
-      });
+        openOnAccount: openOnAccount ? true : undefined,
+        payments: accountId || openOnAccount ? undefined : payments,
+      };
+
+      return createInvoice(payload);
     },
     onSuccess: (inv) => {
       setBlankQuotationId(null);
@@ -1983,6 +2027,7 @@ export default function PosPage() {
       // هیچ‌وقت اجرا نمی‌شود و ردیف خطادار قرمز نمی‌شود.
       const err = e instanceof ApiException ? e : null;
       const code = err?.code;
+      const status = err?.status;
 
       if (code === "INSUFFICIENT_STOCK") {
         const d = err!.raw as unknown as InsufficientStockError;
@@ -2003,16 +2048,31 @@ export default function PosPage() {
         return;
       }
 
-      if (code) {
-        toast.error(err?.message ?? "ثبت فاکتور ناموفق بود");
+      // فقط خطای قطعی 4xx بیزینسی کلید یکتا را باطل می‌کند؛ در خطاهای 5xx
+      // (که toErrorBody برای آن‌ها code = "HTTP_5xx" می‌سازد)، 408/429 یا
+      // قطع شبکه، تراکنش ممکن است روی سرور commit شده باشد و کلید باید بماند.
+      const isDeterministic4xx =
+        err !== null &&
+        status !== undefined &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 408 &&
+        status !== 429;
+
+      if (isDeterministic4xx) {
+        toast.error(err.message ?? "ثبت فاکتور ناموفق بود");
         invalidateIdem();
         setShowPayment(false);
         setShowCheckout(false);
         return;
       }
 
-      // خطای شبکه/سرور — کلید نگه داشته می‌شود تا تلاش دوباره تکراری نسازد.
-      toast.error("ارتباط با سرور برقرار نشد. دوباره تلاش کنید.");
+      // خطای شبکه/۵xx — کلید نگه داشته می‌شود تا تلاش دوباره تکراری نسازد.
+      toast.error(
+        err && status !== undefined && status >= 500
+          ? `${err.message || "خطای سمت سرور"} — دوباره تلاش کنید.`
+          : "ارتباط با سرور برقرار نشد. دوباره تلاش کنید.",
+      );
     },
   });
 
@@ -2865,7 +2925,13 @@ export default function PosPage() {
 
   return (
     /* ۲.۵rem = ارتفاعِ نوار بالا (h-10). با ۴rem قبلی، صفحه از پایین سرریز می‌کرد. */
-    <div className="relative flex h-[calc(100vh-2.5rem)] flex-col">
+    <div
+      className={
+        isProposed
+          ? "relative flex h-[calc(100dvh-3rem)] flex-col overflow-hidden"
+          : "relative flex h-[calc(100vh-2.5rem)] flex-col"
+      }
+    >
       {/*
         نوار فرمانِ مشترک بالای سر هر سند. صندوق اولین مصرف‌کننده‌اش است؛
         پیش‌فاکتور، برگشتی و خرید بعداً همین را می‌گیرند و کلیدهایشان
@@ -3236,6 +3302,18 @@ export default function PosPage() {
               onActivate={(vi) => setActiveRow(realIndexOf(vi))}
               onPatch={(vi, p) => patchLine(realIndexOf(vi), p)}
               onRemove={(vi) => removeLine(realIndexOf(vi))}
+              onInspectReservation={
+                isProposed && canViewReservation
+                  ? (line, triggerEl) =>
+                      setReserveTarget({
+                        productId: line.productId,
+                        productName: line.productName,
+                        productSku: null,
+                        reservedHint: null,
+                        triggerEl,
+                      })
+                  : undefined
+              }
               onQtyOverflow={(vi, overflow) =>
                 handleQtyOverflow(realIndexOf(vi), overflow)
               }
@@ -3577,6 +3655,7 @@ export default function PosPage() {
         customerChequeRateMode={
           customerDetail.data?.chequeRateMode ?? undefined
         }
+        pending={takeSettlement.isPending}
         onConfirm={(payments) => takeSettlement.mutate(payments)}
         onClose={() => {
           setSettle(null);
@@ -3600,7 +3679,7 @@ export default function PosPage() {
             {settle.amount < 0 ? (
               <>
                 <span className="text-success">{money(-settle.amount)}</span>{" "}
-                ریال به نفع مشتری.
+                {unitLabel()} به نفع مشتری.
                 {settle.customerId
                   ? " در حسابش بستانکار شد."
                   : " روی خودِ فاکتور برگشت خورد — پول را از صندوق به مشتری بدهید."}
@@ -3608,7 +3687,7 @@ export default function PosPage() {
             ) : (
               <>
                 <span className="text-warning">{money(settle.amount)}</span>{" "}
-                ریال بیشتر شد و روی خودِ فاکتور به‌عنوان دریافت ثبت شد.
+                {unitLabel()} بیشتر شد و روی خودِ فاکتور به‌عنوان دریافت ثبت شد.
               </>
             )}
           </span>
@@ -3795,7 +3874,7 @@ export default function PosPage() {
       <CheckoutFlow
         open={showCheckout}
         total={total}
-        lineCount={lines.length}
+        lineCount={activeLines.length}
         customer={customer}
         pending={submit.isPending}
         onCustomerChange={(c) => {
@@ -3816,6 +3895,22 @@ export default function PosPage() {
           focusScan();
         }}
         requireCustomer={!!blankQuotationId}
+      />
+
+      <KardoReservationDrawer
+        open={reserveTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            const hadTrigger = Boolean(reserveTarget?.triggerEl);
+            setReserveTarget(null);
+            if (!hadTrigger) focusScan();
+          }
+        }}
+        productId={reserveTarget?.productId ?? null}
+        productName={reserveTarget?.productName ?? null}
+        productSku={reserveTarget?.productSku ?? null}
+        reservedHint={reserveTarget?.reservedHint ?? null}
+        returnFocusTo={reserveTarget?.triggerEl ?? null}
       />
 
       <OpenAccounts
@@ -3934,9 +4029,11 @@ export default function PosPage() {
         open={showPayment}
         total={total}
         hasCustomer={!!customer}
-        customerCreditDays={customer?.creditDays}
+        customerId={customer?.id}
+        customerCreditDays={customerDetail.data?.creditDays ?? customer?.creditDays}
         customerChequeRateBp={customerDetail.data?.chequeRateBp}
         customerChequeRateMode={customerDetail.data?.chequeRateMode}
+        pending={submit.isPending}
         onConfirm={(payments, dueDate) => submit.mutate({ payments, dueDate })}
         onClose={() => {
           setShowPayment(false);

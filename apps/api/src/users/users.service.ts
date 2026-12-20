@@ -438,4 +438,91 @@ export class UsersService {
       },
     });
   }
+
+  async changeOwnPassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        password: true,
+        isActive: true,
+      },
+    });
+    if (!user) {
+      throw new NotFoundException('کاربر یافت نشد');
+    }
+    const matches = await argon2.verify(user.password, currentPassword);
+    if (!matches) {
+      throw new BadRequestException('رمز عبور فعلی نادرست است.');
+    }
+
+    const hash = await argon2.hash(newPassword);
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { password: hash },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+      },
+    });
+
+    if (this.prisma.auditLog?.create) {
+      await this.prisma.auditLog
+        .create({
+          data: {
+            userId,
+            action: 'USER_OWN_PASSWORD_CHANGED',
+            entity: 'User',
+            entityId: userId,
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    return updated;
+  }
+
+  /** دریافت پیکربندی شخصی‌سازی‌شده منوی سمت راست کاربر جاری */
+  async getMySidebarConfig(userId: string): Promise<{
+    config: Record<string, unknown> | null;
+  }> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ sidebarConfig: Record<string, unknown> | null }>
+    >`SELECT "sidebarConfig" FROM "User" WHERE "id" = ${userId} LIMIT 1`;
+    if (!rows.length) {
+      throw new NotFoundException('کاربر یافت نشد');
+    }
+    const raw = rows[0]?.sidebarConfig;
+    return {
+      config: raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null,
+    };
+  }
+
+  /** ذخیره یا بازنشانی پیکربندی شخصی‌سازی‌شده منوی سمت راست کاربر جاری */
+  async saveMySidebarConfig(
+    userId: string,
+    config: Record<string, unknown> | null,
+  ): Promise<{ config: Record<string, unknown> | null }> {
+    const serialized = config === null ? null : JSON.stringify(config);
+    if (serialized && serialized.length > 100_000) {
+      throw new BadRequestException('حجم پیکربندی منو بیش از حد مجاز است.');
+    }
+
+    const updatedCount =
+      serialized === null
+        ? await this.prisma.$executeRaw`UPDATE "User" SET "sidebarConfig" = NULL, "updatedAt" = NOW() WHERE "id" = ${userId}`
+        : await this.prisma.$executeRaw`UPDATE "User" SET "sidebarConfig" = ${serialized}::jsonb, "updatedAt" = NOW() WHERE "id" = ${userId}`;
+
+    if (updatedCount === 0) {
+      throw new NotFoundException('کاربر یافت نشد');
+    }
+    return { config };
+  }
 }

@@ -39,4 +39,8 @@ export class CreateInventoryLogDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
 }

@@ -98,6 +98,15 @@ class LeaveRequestViewModel private constructor(
                     }
                     val balanceRes = hrRepository.leaveBalance(emp.id)
                     val leavesRes = hrRepository.leaves(employeeId = emp.id)
+                    val loadError = listOf(leavesRes, balanceRes).firstNotNullOfOrNull { res ->
+                        when (res) {
+                            is ApiResult.Unauthorized -> "نشست کاربری منقضی شده است"
+                            is ApiResult.ServerError ->
+                                if (res.code == 403) "شما مجوز مشاهده مرخصی را ندارید" else res.message
+                            is ApiResult.NetworkError -> "اتصال به سرور برقرار نشد"
+                            is ApiResult.Success -> null
+                        }
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -105,7 +114,7 @@ class LeaveRequestViewModel private constructor(
                             noEmployeeDossier = false,
                             balance = (balanceRes as? ApiResult.Success)?.data ?: it.balance,
                             leaves = (leavesRes as? ApiResult.Success)?.data ?: it.leaves,
-                            error = (leavesRes as? ApiResult.ServerError)?.message,
+                            error = loadError,
                         )
                     }
                 }

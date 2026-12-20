@@ -184,6 +184,46 @@ it("اعلان‌ها و پیام‌رسان نگاشت هدفمند دارند 
   );
 });
 
+describe("07.09-F05 — همگام‌سازی مرکز کنترل، داشبورد و BI در WebSocket", () => {
+  it("workshop.changed، hr.leave.changed و hr.advance.changed کلید workshop-control-center را invalidate می‌کنند", () => {
+    for (const ev of ["workshop.changed", "hr.leave.changed", "hr.advance.changed"] as const) {
+      expect(
+        KEYS_BY_EVENT[ev].some((k) => k[0] === "workshop-control-center"),
+        `${ev} باید workshop-control-center را invalidate کند`,
+      ).toBe(true);
+    }
+    expect(
+      KEYS_BY_EVENT["workshop.changed"].some((k) => k[0] === "station-batch-review"),
+      "workshop.changed باید station-batch-review را invalidate کند",
+    ).toBe(true);
+  });
+
+  it("sale.created و رویدادهای مالی/موجودی کلیدهای داشبورد و BI را invalidate می‌کنند", () => {
+    for (const prefix of [
+      "admin-dashboard",
+      "dashboard-sales",
+      "dashboard-profit",
+      "dashboard-cheques",
+      "bi-metrics",
+      "bi-sales",
+      "bi-profit",
+      "bi-by-category",
+      "bi-inventory",
+    ]) {
+      expect(
+        KEYS_BY_EVENT["sale.created"].some((k) => k[0] === prefix),
+        `sale.created باید ${prefix} را invalidate کند`,
+      ).toBe(true);
+    }
+    expect(
+      KEYS_BY_EVENT["shortage.created"].some((k) => k[0] === "inventory-shortages-dashboard"),
+    ).toBe(true);
+    expect(
+      KEYS_BY_EVENT["workshop.changed"].some((k) => k[0] === "wood-orders-dashboard"),
+    ).toBe(true);
+  });
+});
+
 describe("eventsSocketUrl — پشتیبانی از پروکسی غیر-LAN (/__kardo_api)", () => {
   it("روی localhost و LAN مستقیم به پورت API وصل می‌شود", () => {
     expect(

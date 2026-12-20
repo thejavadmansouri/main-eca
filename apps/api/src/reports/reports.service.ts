@@ -239,8 +239,8 @@ export class ReportsService {
       minMargin !== undefined ||
       maxMargin !== undefined;
 
-    const profitExpr = Prisma.sql`(SUM(l."quantity" * COALESCE(l."unitPrice",0)) - SUM(l."quantity" * COALESCE(pp."purchasePrice",0)))`;
-    const revenueExpr = Prisma.sql`SUM(l."quantity" * COALESCE(l."unitPrice",0))`;
+    const profitExpr = Prisma.sql`(SUM(l."quantity" * COALESCE(l."unitPrice",0) - COALESCE(l."lineDiscount",0)) - SUM(l."quantity" * COALESCE(pp."purchasePrice",0)))`;
+    const revenueExpr = Prisma.sql`SUM(l."quantity" * COALESCE(l."unitPrice",0) - COALESCE(l."lineDiscount",0))`;
     const marginExpr = Prisma.sql`(CASE WHEN ${revenueExpr} > 0 THEN ((${profitExpr})::numeric / ${revenueExpr}) * 100 ELSE 0 END)`;
 
     const havingParts: Prisma.Sql[] = [];
@@ -253,14 +253,40 @@ export class ReportsService {
       ? Prisma.sql`HAVING ${Prisma.join(havingParts, ' AND ')}`
       : Prisma.empty;
 
-    const agg = await this.prisma.saleInvoice.aggregate({
-      // همان قاعده‌ی periodicSales: باطل‌نشده = فروش.
-      where: {
-        status: { not: 'CANCELLED' },
-        createdAt: { gte: start, lte: end },
-      },
-      _sum: { total: true, profit: true, financeCharge: true },
-    });
+    const baseWhere: Prisma.SaleInvoiceWhereInput = {
+      status: { not: 'CANCELLED' },
+      createdAt: { gte: start, lte: end },
+    };
+
+    const [agg, costedAgg, retAgg] = await Promise.all([
+      this.prisma.saleInvoice.aggregate({
+        where: baseWhere,
+        _sum: {
+          subtotal: true,
+          discount: true,
+          total: true,
+          profit: true,
+          financeCharge: true,
+        },
+        _count: true,
+      }),
+      this.prisma.saleInvoice.aggregate({
+        where: { ...baseWhere, profit: { not: null } },
+        _sum: {
+          subtotal: true,
+          discount: true,
+          total: true,
+          profit: true,
+          financeCharge: true,
+        },
+        _count: true,
+      }),
+      this.prisma.saleReturn.aggregate({
+        where: { createdAt: { gte: start, lte: end } },
+        _sum: { refundAmount: true },
+        _count: true,
+      }),
+    ]);
 
     const rows = await this.prisma.$queryRaw<
       {
@@ -276,7 +302,7 @@ export class ReportsService {
              p."name"                                      AS "productName",
              p."sku"                                       AS "sku",
              SUM(l."quantity")::bigint                     AS "quantitySold",
-             SUM(l."quantity" * COALESCE(l."unitPrice",0))::bigint AS "revenue",
+             SUM(l."quantity" * COALESCE(l."unitPrice",0) - COALESCE(l."lineDiscount",0))::bigint AS "revenue",
              SUM(l."quantity" * COALESCE(pp."purchasePrice",0))::bigint AS "cost"
       FROM "InventoryLog" l
       JOIN "SaleInvoice" si ON si."id" = l."invoiceId" AND si."status" <> 'CANCELLED'
@@ -290,7 +316,7 @@ export class ReportsService {
         AND l."createdAt" BETWEEN ${start} AND ${end}
       GROUP BY p."id", p."name", p."sku"
       ${havingClause}
-      ORDER BY (SUM(l."quantity" * COALESCE(l."unitPrice",0))
+      ORDER BY (SUM(l."quantity" * COALESCE(l."unitPrice",0) - COALESCE(l."lineDiscount",0))
                 - SUM(l."quantity" * COALESCE(pp."purchasePrice",0))) DESC
       OFFSET ${skip} LIMIT ${limit}
     `;
@@ -320,35 +346,55 @@ export class ReportsService {
           WHERE l."action" = 'SALE' AND l."createdAt" BETWEEN ${start} AND ${end}
         `;
 
-    const totalRevenue = agg._sum.total ?? 0;
+    const hasGross =
+      (agg._sum as { subtotal?: number | null })?.subtotal !== undefined &&
+      (agg._sum as { discount?: number | null })?.discount !== undefined;
     const financeCharge = agg._sum.financeCharge ?? 0;
-    const grossProfit = agg._sum.profit ?? 0;
+    const returnsAmount = retAgg._sum.refundAmount ?? 0;
+    const grossGoodsRevenue = hasGross
+      ? ((agg._sum as { subtotal?: number | null }).subtotal ?? 0) -
+        ((agg._sum as { discount?: number | null }).discount ?? 0)
+      : Math.max(0, (agg._sum.total ?? 0) - financeCharge);
+    const totalRevenue = grossGoodsRevenue + financeCharge - returnsAmount;
+    const goodsRevenue = Math.max(0, grossGoodsRevenue - returnsAmount);
 
-    /*
-     * بهای تمام‌شده از فروشِ **کالا** مشتق می‌شود، نه از کلِ فاکتور.
-     *
-     * `invoice.profit` فقط حاشیه‌ی کالاست (از قیمت خرید ردیف‌ها). اگر بهای
-     * تمام‌شده را از کلِ فاکتور کم کنیم، تفاوتِ فروشِ مدت‌دار به‌عنوان هزینه
-     * ظاهر می‌شود و هم بهای تمام‌شده متورم می‌شود هم درصدِ حاشیه غلط درمی‌آید.
-     */
-    const goodsRevenue = totalRevenue - financeCharge;
+    const hasCostedGross =
+      (costedAgg._sum as { subtotal?: number | null })?.subtotal !== undefined &&
+      (costedAgg._sum as { discount?: number | null })?.discount !== undefined;
+    const costedGoodsRevenue = hasCostedGross
+      ? ((costedAgg._sum as { subtotal?: number | null }).subtotal ?? 0) -
+        ((costedAgg._sum as { discount?: number | null }).discount ?? 0)
+      : Math.max(
+          0,
+          (costedAgg._sum.total ?? 0) - (costedAgg._sum.financeCharge ?? 0),
+        );
+    const grossProfit = costedAgg._sum.profit ?? agg._sum.profit ?? 0;
+    const totalCost = Math.max(0, costedGoodsRevenue - grossProfit);
+    const uncostedInvoiceCount = Math.max(
+      0,
+      (agg._count ?? 0) - (costedAgg._count ?? 0),
+    );
 
     return {
       summary: {
         totalRevenue,
-        /** فروشِ خودِ کالا — پایه‌ی حاشیه. */
+        /** فروشِ خالص کالا (با کسر مرجوعی). */
         goodsRevenue,
+        /** فروشِ کالا در فاکتورهای دارای قیمت خرید معتبر (مخرج بهای تمام‌شده و حاشیه). */
+        costedGoodsRevenue,
+        returnsAmount,
         /** تفاوتِ فروشِ مدت‌دار؛ هزینه‌ی خرید ندارد، پس تماماً سود است. */
         financeCharge,
-        totalCost: goodsRevenue - grossProfit,
-        /** حاشیه‌ی کالا — همان چیزی که می‌گوید خرید و فروشِ قطعه می‌ارزد یا نه. */
+        totalCost,
+        /** حاشیه‌ی کالا — محاسبه‌شده فقط روی فاکتورهای دارای قیمت خرید معتبر. */
         grossProfit,
         profitMarginPercent:
-          goodsRevenue > 0
-            ? Number(((grossProfit / goodsRevenue) * 100).toFixed(2))
+          costedGoodsRevenue > 0
+            ? Number(((grossProfit / costedGoodsRevenue) * 100).toFixed(2))
             : 0,
         /** سودِ کل = حاشیه‌ی کالا + سودِ مدت. */
         totalProfit: grossProfit + financeCharge,
+        uncostedInvoiceCount,
       },
       costIsApproximate: true,
       items: {
@@ -446,6 +492,7 @@ export class ReportsService {
       summary: {
         totalDebtors: summary.customerCount,
         totalCreditBalance: summary.totalDue,
+        accountCredit: (summary as { accountCredit?: number }).accountCredit ?? 0,
         current: summary.current,
         dueToday: summary.dueToday,
         overdue: summary.overdue,
@@ -467,16 +514,35 @@ export class ReportsService {
     };
   }
 
-  /** چک‌ها. فیلتر UI به وضعیت‌های واقعی مدل نگاشت می‌شود. */
-  async cheques(q: RangeQuery & { status?: string }, isExport = false) {
+  /** چک‌ها. فیلتر وضعیت و نوع چک (دریافتنی/پرداختنی) را اعمال و مبالغ را تفکیک می‌کند. */
+  async cheques(
+    q: RangeQuery & { status?: string; chequeType?: string },
+    isExport = false,
+  ) {
     const { page, limit, skip } = paging(q, isExport);
 
-    const where: Prisma.ChequeWhereInput =
+    const statusWhere: Prisma.ChequeWhereInput =
       q.status === 'CASHED'
         ? { status: 'CASHED' }
         : q.status === 'BOUNCED'
           ? { status: 'BOUNCED' }
           : { status: { in: ['IN_HAND', 'DEPOSITED'] } }; // سررسید پیش‌رو
+
+    const where: Prisma.ChequeWhereInput = {
+      ...statusWhere,
+      ...(q.chequeType === 'RECEIVABLE' || q.chequeType === 'PAYABLE'
+        ? { chequeType: q.chequeType }
+        : {}),
+    };
+
+    const receivableWhere: Prisma.ChequeWhereInput = {
+      ...statusWhere,
+      chequeType: 'RECEIVABLE',
+    };
+    const payableWhere: Prisma.ChequeWhereInput = {
+      ...statusWhere,
+      chequeType: 'PAYABLE',
+    };
 
     const [
       rows,
@@ -484,6 +550,12 @@ export class ReportsService {
       fromPayments,
       fromReceiptPayments,
       fromManualCheques,
+      recPayments,
+      recReceiptPayments,
+      recManual,
+      payPayments,
+      payReceiptPayments,
+      payManual,
     ] = await Promise.all([
       this.prisma.cheque.findMany({
         where,
@@ -534,11 +606,52 @@ export class ReportsService {
         },
         _sum: { amount: true },
       }),
+      this.prisma.payment.aggregate({
+        where: { cheque: { is: receivableWhere } },
+        _sum: { amount: true },
+      }),
+      this.prisma.receiptPayment.aggregate({
+        where: { cheque: { is: receivableWhere } },
+        _sum: { amount: true },
+      }),
+      this.prisma.cheque.aggregate({
+        where: {
+          AND: [receivableWhere, { paymentId: null, receiptPaymentId: null }],
+        },
+        _sum: { amount: true },
+      }),
+      this.prisma.payment.aggregate({
+        where: { cheque: { is: payableWhere } },
+        _sum: { amount: true },
+      }),
+      this.prisma.receiptPayment.aggregate({
+        where: { cheque: { is: payableWhere } },
+        _sum: { amount: true },
+      }),
+      this.prisma.cheque.aggregate({
+        where: {
+          AND: [payableWhere, { paymentId: null, receiptPaymentId: null }],
+        },
+        _sum: { amount: true },
+      }),
     ]);
 
     const fullName = (
       c?: { firstName: string; lastName: string | null } | null,
     ) => (c ? [c.firstName, c.lastName].filter(Boolean).join(' ') : null);
+
+    const receivableAmount =
+      q.chequeType === 'PAYABLE'
+        ? 0
+        : (recPayments?._sum?.amount ?? 0) +
+          (recReceiptPayments?._sum?.amount ?? 0) +
+          (recManual?._sum?.amount ?? 0);
+    const payableAmount =
+      q.chequeType === 'RECEIVABLE'
+        ? 0
+        : (payPayments?._sum?.amount ?? 0) +
+          (payReceiptPayments?._sum?.amount ?? 0) +
+          (payManual?._sum?.amount ?? 0);
 
     return {
       summary: {
@@ -547,6 +660,8 @@ export class ReportsService {
           (fromPayments._sum.amount ?? 0) +
           (fromReceiptPayments._sum.amount ?? 0) +
           (fromManualCheques._sum.amount ?? 0),
+        receivableAmount,
+        payableAmount,
       },
       cheques: {
         data: rows.map((c) => ({
@@ -676,7 +791,7 @@ export class ReportsService {
     >`
       SELECT p."id" AS "productId", p."name" AS "productName", p."sku",
              SUM(l."quantity")::bigint AS "sold",
-             SUM(l."quantity" * COALESCE(l."unitPrice",0))::bigint AS "amount",
+             SUM(l."quantity" * COALESCE(l."unitPrice",0) - COALESCE(l."lineDiscount",0))::bigint AS "amount",
              COALESCE((SELECT SUM(i."quantity") FROM "Inventory" i
                         WHERE i."productId" = p."id"),0)::bigint AS "stock",
              MAX(l."createdAt") AS "lastSoldAt"
@@ -743,7 +858,7 @@ export class ReportsService {
              p."minStock"
       FROM "Product" p
       LEFT JOIN "Inventory" i ON i."productId" = p."id"
-      WHERE p."deletedAt" IS NULL AND p."minStock" > 0
+      WHERE p."deletedAt" IS NULL AND p."isActive" = true AND p."minStock" > 0
         ${searchFilter}
       GROUP BY p."id", p."name", p."sku", p."minStock"
       HAVING COALESCE(SUM(i."quantity"),0) < p."minStock"
@@ -756,7 +871,7 @@ export class ReportsService {
       SELECT COUNT(*)::bigint AS count FROM (
         SELECT p."id" FROM "Product" p
         LEFT JOIN "Inventory" i ON i."productId" = p."id"
-        WHERE p."deletedAt" IS NULL AND p."minStock" > 0
+        WHERE p."deletedAt" IS NULL AND p."isActive" = true AND p."minStock" > 0
           ${searchFilter}
         GROUP BY p."id", p."minStock"
         HAVING COALESCE(SUM(i."quantity"),0) < p."minStock"

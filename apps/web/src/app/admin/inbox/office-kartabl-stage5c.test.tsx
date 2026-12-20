@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { OfficeKartablPanel, SecretariatPanel } from "./office-kartabl-panel";
+import { setCurrencyConfig } from "@/lib/currency";
 
 const api = vi.hoisted(() => ({
   getOfficeKartabl: vi.fn(),
@@ -31,12 +32,14 @@ const authState = vi.hoisted(() => ({
   },
 }));
 
+const toastSpy = vi.hoisted(() => vi.fn());
+
 vi.mock("@/lib/api", () => api);
 vi.mock("@/lib/auth-store", () => ({
   useAuthStore: (selector: (s: typeof authState) => unknown) => selector(authState),
 }));
 vi.mock("@/hooks/use-toast", () => ({
-  useToast: () => ({ toast: vi.fn() }),
+  useToast: () => ({ toast: toastSpy }),
 }));
 
 afterEach(() => {
@@ -285,6 +288,130 @@ describe("Stage 5C — OfficeKartablPanel & SecretariatPanel Fixes", () => {
         expect.objectContaining({
           confidentiality: "CONFIDENTIAL",
           parentId: "corr-conf",
+        }),
+      );
+    });
+  });
+
+  it("06.05-F01 & STAB-37: displays RIAL salary_advance formData as Toman under stored=TOMAN/RIAL and warns when hrSynced is false on finalized HR request", async () => {
+    setCurrencyConfig({ stored: "TOMAN", panel: "TOMAN" });
+    api.getOfficeKartabl.mockResolvedValue({
+      counts: { pendingApprovals: 1, myRequests: 0, pendingReferrals: 0 },
+      pendingApprovals: [
+        {
+          stepId: "st-adv-1",
+          stepOrder: 1,
+          stepTitle: "تأیید مدیر مالی",
+          request: {
+            id: "req-adv-1",
+            requestNumber: "REQ-1405-0101",
+            title: "درخواست مساعده — علی رضایی",
+            category: "HR_ADVANCE",
+            priority: "NORMAL",
+            confidentiality: "NORMAL",
+            status: "PENDING",
+            version: 1,
+            sourceType: "salary_advance",
+            sourceId: "adv-1",
+            requesterUserId: "u-worker",
+            requester: { id: "u-worker", fullName: "علی رضایی", username: "ali" },
+            createdAt: "2026-12-15T08:00:00.000Z",
+          },
+        },
+      ],
+      myRequests: [],
+      pendingReferrals: [],
+    });
+    api.listWorkflowTemplates.mockResolvedValue([]);
+    api.listAdminRequests.mockResolvedValue({
+      items: [
+        {
+          id: "req-adv-1",
+          requestNumber: "REQ-1405-0101",
+          title: "درخواست مساعده — علی رضایی",
+          category: "HR_ADVANCE",
+          priority: "NORMAL",
+          confidentiality: "NORMAL",
+          status: "PENDING",
+          currentStepOrder: 1,
+          version: 1,
+          sourceType: "salary_advance",
+          sourceId: "adv-1",
+          requesterUserId: "u-worker",
+          requester: { id: "u-worker", fullName: "علی رضایی", username: "ali" },
+          steps: [{ id: "st-adv-1", stepOrder: 1, title: "تأیید مدیر مالی", status: "PENDING" }],
+          createdAt: "2026-12-15T08:00:00.000Z",
+        },
+      ],
+      total: 1,
+    });
+    api.getAdminRequestDetail.mockResolvedValue({
+      id: "req-adv-1",
+      requestNumber: "REQ-1405-0101",
+      title: "درخواست مساعده — علی رضایی",
+      category: "HR_ADVANCE",
+      priority: "NORMAL",
+      confidentiality: "NORMAL",
+      status: "PENDING",
+      currentStepOrder: 1,
+      version: 1,
+      sourceType: "salary_advance",
+      sourceId: "adv-1",
+      requesterUserId: "u-worker",
+      canDecideCurrentStep: true,
+      canCancel: false,
+      formData: {
+        advanceId: "adv-1",
+        amount: 50_000_000,
+        currency: "RIAL",
+        periodYear: 1405,
+        periodMonth: 9,
+        paymentMethod: "CARD",
+      },
+      steps: [
+        {
+          id: "st-adv-1",
+          stepOrder: 1,
+          title: "تأیید مدیر مالی",
+          approverUserId: "mgr-1",
+          status: "PENDING",
+        },
+      ],
+      history: [],
+    });
+    api.decideAdminRequest.mockResolvedValue({
+      id: "req-adv-1",
+      status: "APPROVED",
+      version: 2,
+      hrSynced: false,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <OfficeKartablPanel />
+      </QueryClientProvider>,
+    );
+
+    const detailBtn = await screen.findByRole("button", { name: "جزئیات و مسیر تأیید" });
+    fireEvent.click(detailBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/۵٬۰۰۰٬۰۰۰\s*تومان/)).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /تأیید/ }));
+    const confirmBtn = await screen.findByRole("button", { name: /ثبت قطعی تصمیم/ });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(api.decideAdminRequest).toHaveBeenCalledWith(
+        "req-adv-1",
+        expect.objectContaining({ action: "APPROVE" }),
+      );
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: "destructive",
+          title: expect.stringMatching(/همگام/),
         }),
       );
     });

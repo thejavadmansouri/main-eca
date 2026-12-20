@@ -3,6 +3,7 @@ package com.warehouseos.operator.ui.screens.controlcenter
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.warehouseos.operator.data.remote.ApiResult
+import com.warehouseos.operator.data.remote.dto.ControlCenterCapabilitiesDto
 import com.warehouseos.operator.data.remote.dto.ControlCenterQcItemDto
 import com.warehouseos.operator.data.remote.dto.ControlCenterSummaryDto
 import com.warehouseos.operator.data.remote.dto.EmployeeLeaveDto
@@ -21,13 +22,16 @@ import javax.inject.Inject
 
 data class ControlCenterUiState(
     val isLoading: Boolean = true,
+    val hasLoadedOnce: Boolean = false,
     val selectedTab: Int = 0, // 0 = QC, 1 = Leaves, 2 = Advances
     val summary: ControlCenterSummaryDto = ControlCenterSummaryDto(),
+    val capabilities: ControlCenterCapabilitiesDto = ControlCenterCapabilitiesDto(),
     val qcItems: List<ControlCenterQcItemDto> = emptyList(),
     val pendingLeaves: List<EmployeeLeaveDto> = emptyList(),
     val pendingAdvances: List<SalaryAdvanceDto> = emptyList(),
     val busyKey: String? = null,
     val error: String? = null,
+    val refreshError: String? = null,
     val successMessage: String? = null,
 )
 
@@ -61,21 +65,26 @@ class ControlCenterViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            hasLoadedOnce = true,
                             summary = d.summary,
+                            capabilities = d.capabilities,
                             qcItems = d.qcItems,
                             pendingLeaves = d.pendingLeaves,
                             pendingAdvances = d.pendingAdvances,
+                            refreshError = null,
                         )
                     }
                 }
                 is ApiResult.ServerError -> _uiState.update {
-                    it.copy(isLoading = false, error = res.message)
+                    it.copy(isLoading = false, error = res.message, refreshError = res.message)
                 }
-                is ApiResult.NetworkError -> _uiState.update {
-                    it.copy(isLoading = false, error = "اتصال به سرور کاردو برقرار نشد")
+                is ApiResult.NetworkError -> {
+                    val msg = "اتصال به سرور کاردو برقرار نشد"
+                    _uiState.update { it.copy(isLoading = false, error = msg, refreshError = msg) }
                 }
-                ApiResult.Unauthorized -> _uiState.update {
-                    it.copy(isLoading = false, error = "نشست کاربری منقضی شده است")
+                ApiResult.Unauthorized -> {
+                    val msg = "نشست کاربری منقضی شده است"
+                    _uiState.update { it.copy(isLoading = false, error = msg, refreshError = msg) }
                 }
             }
         }

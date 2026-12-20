@@ -24,9 +24,16 @@ import {
 } from "lucide-react";
 
 import { useAuthStore } from "@/lib/auth-store";
-import { getSalaryAdvances, createSalaryAdvance, getMyProfile } from "@/lib/api";
-import { unitLabel } from "@/lib/currency";
-import { faDate, money, toFa } from "@/lib/format";
+import { getSalaryAdvances, submitAdvanceWithWorkflow, getMyProfile } from "@/lib/api";
+import {
+  buildAdvanceFingerprint,
+  clearAdvanceIdempotencyKey,
+  getOrCreateAdvanceIdempotencyKey,
+  isDeterministicAdvanceError,
+} from "@/app/admin/hr/advance-idempotency";
+import { convert, currencyConfig, unitLabel } from "@/lib/currency";
+import { faDate, formatNumberFa, toFa } from "@/lib/format";
+import { toJalali } from "@/lib/jalali";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -70,11 +77,15 @@ export default function WorkerAdvancesPage() {
   const { user } = useAuthStore();
   const { toast } = useToast();
   const qc = useQueryClient();
+  const panelUnit = currencyConfig().panel;
+  const formatAdvanceMoney = (rialValue: number) =>
+    formatNumberFa(Math.round(convert(rialValue, "RIAL", panelUnit)));
 
+  const currentJalali = React.useMemo(() => toJalali(new Date()), []);
   const [isOpenNewModal, setIsOpenNewModal] = React.useState(false);
   const [amountValue, setAmountValue] = React.useState<number>(0);
-  const [periodYear, setPeriodYear] = React.useState<number>(1405);
-  const [periodMonth, setPeriodMonth] = React.useState<number>(8);
+  const [periodYear, setPeriodYear] = React.useState<number>(currentJalali.jy);
+  const [periodMonth, setPeriodMonth] = React.useState<number>(currentJalali.jm);
   const [reason, setReason] = React.useState("");
   const [paymentMethod, setPaymentMethod] = React.useState("CARD");
   const [submitError, setSubmitError] = React.useState<string | null>(null);
@@ -87,7 +98,9 @@ export default function WorkerAdvancesPage() {
 
   const employee = profileQ.data?.employee;
   const employeeId = employee?.id;
-  const missingEmployeeProfile = !profileQ.isLoading && !employeeId;
+  const missingEmployeeProfile =
+    !profileQ.isLoading && !profileQ.isError && !employeeId;
+  const idempotencyScope = `worker:${user?.id ?? employeeId ?? "self"}`;
 
   // دریافت سوابق مساعده‌های پرسنل
   const advancesQ = useQuery({
@@ -96,19 +109,38 @@ export default function WorkerAdvancesPage() {
     enabled: !!employeeId,
   });
 
-  // ارسال درخواست مساعده
+  const activeError = profileQ.isError
+    ? profileQ.error
+    : advancesQ.isError
+      ? advancesQ.error
+      : null;
+  const activeErrorStatus =
+    activeError && typeof activeError === "object"
+      ? (activeError as { status?: unknown }).status
+      : undefined;
+  const isLoadingState =
+    profileQ.isLoading || (Boolean(employeeId) && advancesQ.isLoading);
+  const isErrorState = profileQ.isError || advancesQ.isError;
+  const isForbiddenState = isErrorState && activeErrorStatus === 403;
+
+  // ارسال درخواست مساعده از مسیر کارتابل اداری با کلید یکتای ماندگار (06.05-F03)
   const createMutation = useMutation({
-    mutationFn: createSalaryAdvance,
+    mutationFn: submitAdvanceWithWorkflow,
     onSuccess: () => {
+      clearAdvanceIdempotencyKey(idempotencyScope);
       toast({
         title: "درخواست مساعده ثبت شد",
-        description: "درخواست شما جهت تایید به واحد حسابداری و مدیرعامل ارجاع داده شد.",
+        description: "درخواست شما در کارتابل اداری ثبت و جهت بررسی و تایید ارجاع شد.",
       });
       setIsOpenNewModal(false);
       resetForm();
       qc.invalidateQueries({ queryKey: ["my-advances"] });
+      qc.invalidateQueries({ queryKey: ["office-kartabl"] });
     },
     onError: (err: unknown) => {
+      if (isDeterministicAdvanceError(err)) {
+        clearAdvanceIdempotencyKey(idempotencyScope);
+      }
       const msg =
         err instanceof Error && err.message
           ? err.message
@@ -148,7 +180,7 @@ export default function WorkerAdvancesPage() {
     }
 
     if (!amountValue || amountValue <= 0) {
-      const msg = `لطفاً مبلغ مساعده درخواستی را به ${unitLabel()} مشخص فرمایید.`;
+      const msg = `لطفاً مبلغ مساعده درخواستی را به ${unitLabel(panelUnit)} مشخص فرمایید.`;
       setSubmitError(msg);
       toast({
         variant: "destructive",
@@ -158,21 +190,32 @@ export default function WorkerAdvancesPage() {
       return;
     }
 
+    const fingerprint = buildAdvanceFingerprint({
+      employeeId,
+      amountRial: amountValue,
+      periodYear,
+      periodMonth,
+      paymentMethod,
+      reason,
+    });
+    const idempotencyKey = getOrCreateAdvanceIdempotencyKey(idempotencyScope, fingerprint);
+
     createMutation.mutate({
       employeeId,
       amount: amountValue,
       periodYear,
       periodMonth,
-      reason,
+      reason: reason.trim() || undefined,
       paymentMethod,
+      idempotencyKey,
     });
   }
 
   const advances = advancesQ.data || [];
 
-  // محاسبه مجموع مساعده‌های تاییدشده دوره جاری
-  const totalApprovedThisMonth = advances
-    .filter((a) => a.periodYear === periodYear && a.periodMonth === periodMonth && ["APPROVED", "PAID", "DEDUCTED"].includes(a.status))
+  // محاسبه مجموع مساعده‌های واقعاً دریافت‌شده دوره جاری (فقط PAID و DEDUCTED، نه APPROVED پرداخت‌نشده)
+  const totalReceivedThisMonth = advances
+    .filter((a) => a.periodYear === periodYear && a.periodMonth === periodMonth && ["PAID", "DEDUCTED"].includes(a.status))
     .reduce((sum, a) => sum + a.amount, 0);
 
   return (
@@ -224,14 +267,23 @@ export default function WorkerAdvancesPage() {
               <div className="p-3 rounded-xl bg-background border border-border/60">
                 <p className="text-[11px] text-muted-foreground font-medium">کل مساعده دریافتی این ماه</p>
                 <p className="text-base font-black text-emerald-700 mt-1 font-mono">
-                  {money(totalApprovedThisMonth)} <span className="text-[10px] font-normal">{unitLabel()}</span>
+                  {isLoadingState ? (
+                    "..."
+                  ) : isErrorState ? (
+                    "—"
+                  ) : (
+                    <>
+                      {formatAdvanceMoney(totalReceivedThisMonth)}{" "}
+                      <span className="text-[10px] font-normal">{unitLabel(panelUnit)}</span>
+                    </>
+                  )}
                 </p>
               </div>
 
               <div className="p-3 rounded-xl bg-background border border-border/60">
                 <p className="text-[11px] text-muted-foreground font-medium">وضعیت حساب بانکی</p>
                 <p className="text-xs font-bold text-foreground mt-1.5 truncate">
-                  {employee?.bankAccount ? `بانک / ${employee.bankAccount}` : "حساب بانکی تاییدشده"}
+                  {employee?.bankAccount ? `بانک / ${employee.bankAccount}` : "ثبت نشده"}
                 </p>
               </div>
             </div>
@@ -255,11 +307,53 @@ export default function WorkerAdvancesPage() {
             </Button>
           </div>
 
-          {advancesQ.isLoading ? (
+          {isLoadingState ? (
             <div className="py-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-2">
               <Loader2 className="size-8 text-primary animate-spin" />
               <p className="text-xs">در حال دریافت سوابق مالی پرسنل...</p>
             </div>
+          ) : isForbiddenState ? (
+            <Card
+              data-testid="worker-advances-forbidden-state"
+              className="p-6 text-center border-amber-500/40 bg-amber-500/10 rounded-2xl"
+            >
+              <AlertCircle className="size-8 text-amber-700 mx-auto mb-2" />
+              <p className="text-sm font-bold text-amber-800">عدم دسترسی به سوابق مساعده</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                {activeError instanceof Error
+                  ? activeError.message
+                  : "شما مجوز مشاهده سوابق مساعده را ندارید."}
+              </p>
+            </Card>
+          ) : isErrorState ? (
+            <Card
+              data-testid="worker-advances-error-state"
+              className="p-6 text-center border-destructive/40 bg-destructive/5 rounded-2xl"
+            >
+              <AlertCircle className="size-8 text-destructive mx-auto mb-2" />
+              <p className="text-sm font-bold text-destructive">خطا در دریافت سوابق مساعده</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                {activeError instanceof Error ? activeError.message : "دریافت اطلاعات با خطا مواجه شد."}
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => (profileQ.isError ? profileQ.refetch() : advancesQ.refetch())}
+                className="mt-3 rounded-xl text-xs font-bold"
+              >
+                تلاش مجدد
+              </Button>
+            </Card>
+          ) : missingEmployeeProfile ? (
+            <Card className="p-6 text-center border-amber-500/40 bg-amber-500/10 rounded-2xl">
+              <AlertCircle className="size-8 text-amber-700 mx-auto mb-2" />
+              <p className="text-sm font-bold text-amber-800">
+                حساب کاربری شما هنوز به پرونده پرسنلی متصل نشده است
+              </p>
+              <p className="text-xs text-muted-foreground mt-1">
+                برای ثبت درخواست مساعده، ابتدا باید پرونده پرسنلی شما توسط مدیریت ایجاد و متصل شود.
+              </p>
+            </Card>
           ) : advances.length === 0 ? (
             <Card className="p-8 text-center border-dashed rounded-2xl bg-card">
               <Coins className="size-10 text-muted-foreground/30 mx-auto mb-2" />
@@ -290,7 +384,7 @@ export default function WorkerAdvancesPage() {
                         <div className="space-y-0.5">
                           <span className="text-[11px] text-muted-foreground">مبلغ درخواستی:</span>
                           <p className="text-lg font-black text-foreground font-mono">
-                            {money(adv.amount)} <span className="text-xs font-normal">{unitLabel()}</span>
+                            {formatAdvanceMoney(adv.amount)} <span className="text-xs font-normal">{unitLabel(panelUnit)}</span>
                           </p>
                         </div>
 
@@ -324,7 +418,7 @@ export default function WorkerAdvancesPage() {
                         <div className="text-[11px] p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-900 dark:text-emerald-300 space-y-1">
                           <div className="flex items-center justify-between">
                             <span className="font-bold">شماره پیگیری واریز:</span>
-                            <span className="font-mono font-bold">{adv.trackingCode || "ثبت شده"}</span>
+                            <span className="font-mono font-bold">{adv.trackingCode || "ثبت نشده"}</span>
                           </div>
                           {adv.paidDate && (
                             <div className="flex items-center justify-between text-[10px] text-emerald-800 dark:text-emerald-400">
@@ -374,8 +468,9 @@ export default function WorkerAdvancesPage() {
             ) : null}
 
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold">مبلغ مساعده درخواستی ({unitLabel()}):</Label>
+              <Label className="text-xs font-bold">مبلغ مساعده درخواستی ({unitLabel(panelUnit)}):</Label>
               <MoneyInput
+                rialDisplayUnit={panelUnit}
                 placeholder="۰"
                 value={amountValue}
                 onChange={(n) => setAmountValue(Math.max(0, n))}

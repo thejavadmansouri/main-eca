@@ -302,4 +302,45 @@ describe('PayoutsService', () => {
       response: { error: 'CUSTOMER_NOT_FOUND' },
     });
   });
+
+  it('پرداخت کارتی با حساب خزانه، حساب بانکی (BANK) و treasuryAccountId را روی سند می‌نشاند', async () => {
+    prisma.treasuryAccount = {
+      findUnique: jest.fn(async () => ({
+        id: 'bank-pos-1',
+        name: 'حساب بانک',
+        type: 'BANK',
+        balance: 20_000_000,
+        isActive: true,
+      })),
+      findFirst: jest.fn(async () => ({
+        id: 'bank-pos-1',
+        name: 'حساب بانک',
+        type: 'BANK',
+        balance: 20_000_000,
+      })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      update: jest.fn(async () => ({})),
+    };
+    prisma.treasuryTransaction = { create: jest.fn(async () => ({})) };
+
+    await service.create(
+      dto({
+        method: PaymentMethod.CARD,
+        treasuryAccountId: 'bank-pos-1',
+      }),
+    );
+
+    expect(posting.post).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        lines: expect.arrayContaining([
+          expect.objectContaining({
+            account: 'BANK',
+            amount: -13_000_000,
+            treasuryAccountId: 'bank-pos-1',
+          }),
+        ]),
+      }),
+    );
+  });
 });

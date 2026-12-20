@@ -42,7 +42,8 @@ import {
   type WorkflowFieldSchemaItem,
 } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
-import { faDateTime, ROLE_LABELS, toFa } from "@/lib/format";
+import { convert, currencyConfig, unitLabel } from "@/lib/currency";
+import { faDateTime, formatNumberFa, ROLE_LABELS, toFa } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -130,6 +131,7 @@ export function OfficeKartablPanel({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.user?.id);
+  const panelUnit = currencyConfig().panel;
 
   const [selectedRequestId, setSelectedRequestId] = React.useState<string | null>(
     initialRequestId ?? null,
@@ -152,6 +154,7 @@ export function OfficeKartablPanel({
     title: string;
     version: number;
     action: "APPROVE" | "REJECT" | "RETURN";
+    sourceType?: string | null;
   } | null>(null);
   const [decisionComment, setDecisionComment] = React.useState("");
 
@@ -250,17 +253,42 @@ export function OfficeKartablPanel({
   });
 
   const decideMut = useMutation({
-    mutationFn: () =>
-      decideAdminRequest(decisionTarget!.id, {
-        action: decisionTarget!.action,
+    mutationFn: async () => {
+      const target = decisionTarget!;
+      const res = await decideAdminRequest(target.id, {
+        action: target.action,
         comment: decisionComment.trim() || undefined,
-        expectedVersion: decisionTarget!.version,
-      }),
-    onSuccess: () => {
+        expectedVersion: target.version,
+      });
+      return { res, sourceType: target.sourceType };
+    },
+    onSuccess: ({ res, sourceType }) => {
       invalidateOffice();
+      queryClient.invalidateQueries({ queryKey: ["admin-leaves"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-advances"] });
+      queryClient.invalidateQueries({ queryKey: ["employee-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["workshop-control-center"] });
       setDecisionTarget(null);
       setDecisionComment("");
-      toast({ title: "تصمیم مرحله با موفقیت ثبت شد" });
+      const isHrSource =
+        sourceType === "employee_leave" || sourceType === "salary_advance";
+      const isFinalized =
+        res?.status === "APPROVED" || res?.status === "REJECTED";
+      if (isHrSource && isFinalized) {
+        const hrSynced = Boolean((res as { hrSynced?: boolean } | undefined)?.hrSynced);
+        if (hrSynced) {
+          toast({ title: "تصمیم ثبت و با پرونده پرسنلی همگام شد" });
+        } else {
+          toast({
+            variant: "destructive",
+            title: "عدم همگام‌سازی خودکار با پرونده پرسنلی",
+            description:
+              "تصمیم در کارتابل ثبت شد، اما همگام‌سازی خودکار HR انجام نشد — لطفاً وضعیت مرخصی/مساعده را بررسی کنید.",
+          });
+        }
+      } else {
+        toast({ title: "تصمیم مرحله با موفقیت ثبت شد" });
+      }
     },
     onError: (e: any) =>
       toast({
@@ -461,6 +489,7 @@ export function OfficeKartablPanel({
                         title: item.request.title,
                         version: item.request.version,
                         action: "APPROVE",
+                        sourceType: item.request.sourceType,
                       });
                       setDecisionComment("");
                     }}
@@ -478,6 +507,7 @@ export function OfficeKartablPanel({
                         title: item.request.title,
                         version: item.request.version,
                         action: "RETURN",
+                        sourceType: item.request.sourceType,
                       });
                       setDecisionComment("");
                     }}
@@ -495,6 +525,7 @@ export function OfficeKartablPanel({
                         title: item.request.title,
                         version: item.request.version,
                         action: "REJECT",
+                        sourceType: item.request.sourceType,
                       });
                       setDecisionComment("");
                     }}
@@ -921,8 +952,15 @@ export function OfficeKartablPanel({
                         (f) => f.key === key,
                       );
                       const label = schemaMatch?.label || key;
-                      const displayVal =
-                        rawVal === null || rawVal === undefined || rawVal === ""
+                      const isRialAdvanceAmount =
+                        key === "amount" &&
+                        typeof rawVal === "number" &&
+                        Number.isFinite(rawVal) &&
+                        ((detail.formData as Record<string, unknown>)?.currency === "RIAL" ||
+                          detail.sourceType === "salary_advance");
+                      const displayVal = isRialAdvanceAmount
+                        ? `${formatNumberFa(Math.round(convert(rawVal, "RIAL", panelUnit)))} ${unitLabel(panelUnit)}`
+                        : rawVal === null || rawVal === undefined || rawVal === ""
                           ? "—"
                           : typeof rawVal === "boolean"
                             ? rawVal
@@ -1015,6 +1053,7 @@ export function OfficeKartablPanel({
                               title: detail.title,
                               version: detail.version,
                               action: "APPROVE",
+                              sourceType: detail.sourceType,
                             });
                             setDecisionComment("");
                           }}
@@ -1033,6 +1072,7 @@ export function OfficeKartablPanel({
                               title: detail.title,
                               version: detail.version,
                               action: "RETURN",
+                              sourceType: detail.sourceType,
                             });
                             setDecisionComment("");
                           }}
@@ -1051,6 +1091,7 @@ export function OfficeKartablPanel({
                               title: detail.title,
                               version: detail.version,
                               action: "REJECT",
+                              sourceType: detail.sourceType,
                             });
                             setDecisionComment("");
                           }}
@@ -1220,6 +1261,7 @@ export function SecretariatPanel({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.user?.id);
+  const panelUnit = currencyConfig().panel;
 
   const [direction, setDirection] = React.useState("all");
   const [includeArchived, setIncludeArchived] = React.useState(false);

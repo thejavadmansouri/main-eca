@@ -281,12 +281,48 @@ function solveFlutedOp(
   }
 
   const totalPatternSpan = (lineCount - 1) * pitchMm;
-  const originOffset = (op.orientation === 'VERTICAL' ? op.margins.left : op.margins.top) +
-    Math.max(0, (span - totalPatternSpan) / 2);
+  const minAllowed = op.orientation === 'VERTICAL' ? op.margins.left : op.margins.top;
+  const maxAllowed =
+    (op.orientation === 'VERTICAL' ? panelWidthMm - op.margins.right : panelHeightMm - op.margins.bottom);
+
+  const originOffset =
+    op.firstCenterMm !== undefined
+      ? op.firstCenterMm
+      : minAllowed + Math.max(0, (span - totalPatternSpan) / 2);
+
   const grooveOffsetsMm: number[] = [];
   for (let i = 0; i < lineCount; i++) {
     grooveOffsetsMm.push(round3(originOffset + i * pitchMm));
   }
+
+  const firstCenter = grooveOffsetsMm[0]!;
+  const lastCenter = grooveOffsetsMm[grooveOffsetsMm.length - 1]!;
+  const halfGroove = grooveWidthMm / 2;
+  const shouldCheckBounds =
+    op.firstCenterMm !== undefined || (op.lineCount !== undefined && op.pitchMm !== undefined);
+
+  if (
+    shouldCheckBounds &&
+    (firstCenter - halfGroove < minAllowed - 1e-6 || lastCenter + halfGroove > maxAllowed + 1e-6)
+  ) {
+    return {
+      issues: [{
+        code: 'FLUTED_OUT_OF_BOUNDS',
+        severity: 'BLOCKED',
+        message: `FLUTED "${op.id}" grooves (first=${firstCenter}mm, last=${lastCenter}mm, width=${grooveWidthMm}mm) exceed panel bounds [${minAllowed}..${maxAllowed}]mm.`,
+        anchor: { ...anchor, field: op.pitchMm !== undefined ? 'pitchMm' : 'lineCount' },
+      }],
+      innerFrame: null,
+      zones: [],
+      regions: [],
+      cncOps: [],
+    };
+  }
+
+  const runLengthMm = round3(op.orientation === 'VERTICAL' ? innerH : innerW);
+  const totalGrooveLengthMm = round3(lineCount * runLengthMm);
+  const netStartMarginMm = round3(firstCenter - halfGroove);
+  const netEndMarginMm = round3((op.orientation === 'VERTICAL' ? panelWidthMm : panelHeightMm) - (lastCenter + halfGroove));
 
   const depthMm = round3(op.depthMm);
   const innerFrame: CanvasRect = {
@@ -302,11 +338,16 @@ function solveFlutedOp(
     orientation: op.orientation,
     lineCount,
     pitchMm,
+    ...(op.firstCenterMm !== undefined ? { firstCenterMm: op.firstCenterMm } : {}),
     grooveWidthMm,
     depthMm,
     withFrame: op.withFrame,
     ...innerFrame,
     grooveOffsetsMm,
+    grooveLengthMm: runLengthMm,
+    totalGrooveLengthMm,
+    netStartMarginMm,
+    netEndMarginMm,
   }];
 
   if (op.withFrame) {

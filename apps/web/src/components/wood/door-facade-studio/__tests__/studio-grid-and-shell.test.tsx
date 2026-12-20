@@ -409,19 +409,19 @@ describe('Milestone 2.2: Shorthand Parser, Macros, Smart Paste, Grid & Split Stu
     fireEvent.click(screen.getByLabelText('رنگ دورو'));
     expect(screen.getByLabelText('رنگ پشت درب')).toBeTruthy();
 
-    // Workshop verification badge cycle
+    // Workshop verification badge NEVER flips verification silently; opens Workshop Settings / Calibration drawer
     const badge = screen.getByTestId('workshop-verification-badge');
     expect(badge.textContent).toContain('WORKSHOP_VERIFIED');
     fireEvent.click(badge);
     expect(screen.getByTestId('workshop-verification-badge').textContent).toContain(
-      'MATERIAL_VERIFIED',
-    );
-
-    // Undo restores previous state
-    fireEvent.click(screen.getByRole('button', { name: /بازگشت/ }));
-    expect(screen.getByTestId('workshop-verification-badge').textContent).toContain(
       'WORKSHOP_VERIFIED',
     );
+    expect(screen.getByTestId('workshop-settings-drawer')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'بستن' }));
+
+    // Undo restores previous state (e.g. double-sided RAL toggle)
+    fireEvent.click(screen.getByRole('button', { name: /بازگشت/ }));
+    expect(screen.queryByLabelText('رنگ پشت درب')).toBeNull();
   });
 
   it('renders StudioCommandGrid with unified rows, BOM offcut roles + SUB_ASSEMBLY, DFM dots, Mixed multi-select, and safe shortcuts', () => {

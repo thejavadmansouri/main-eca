@@ -162,31 +162,97 @@ export class OfficeAutomationService {
     return false;
   }
 
+  private async acquireSequenceLock(db: any, lockKey: string): Promise<void> {
+    if (typeof db?.$executeRaw === 'function') {
+      await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+    }
+  }
+
   private async nextRequestNumber(db: any = this.prisma, offset = 0): Promise<string> {
     const year = currentJalaliYear();
     const prefix = `REQ-${year}-`;
-    const latest = await db.adminRequest.findFirst({
-      where: { requestNumber: { startsWith: prefix } },
-      orderBy: { requestNumber: 'desc' },
-      select: { requestNumber: true },
-    });
-    const lastSeq = latest?.requestNumber
-      ? Number.parseInt(latest.requestNumber.slice(prefix.length), 10) || 0
-      : 0;
+    let lastSeq = 0;
+    if (typeof db.$queryRaw === 'function') {
+      const pattern = `^REQ-${year}-[0-9]+$`;
+      const rows = await db.$queryRaw<Array<{ max_seq: bigint | number | null }>>`
+        SELECT MAX(CAST(SPLIT_PART("requestNumber", '-', 3) AS BIGINT)) AS max_seq
+        FROM "AdminRequest"
+        WHERE "requestNumber" ~ ${pattern}
+      `;
+      lastSeq = Number(rows?.[0]?.max_seq ?? 0) || 0;
+    } else if (typeof db.adminRequest?.findMany === 'function') {
+      const rows = await db.adminRequest.findMany({
+        where: { requestNumber: { startsWith: prefix } },
+        select: { requestNumber: true },
+      });
+      for (const r of rows ?? []) {
+        const n = Number.parseInt(String(r?.requestNumber ?? '').slice(prefix.length), 10);
+        if (Number.isFinite(n) && n > lastSeq) lastSeq = n;
+      }
+      if (lastSeq === 0 && typeof db.adminRequest?.findFirst === 'function') {
+        const latest = await db.adminRequest.findFirst({
+          where: { requestNumber: { startsWith: prefix } },
+          orderBy: { requestNumber: 'desc' },
+          select: { requestNumber: true },
+        });
+        lastSeq = latest?.requestNumber
+          ? Number.parseInt(latest.requestNumber.slice(prefix.length), 10) || 0
+          : 0;
+      }
+    } else {
+      const latest = await db.adminRequest.findFirst({
+        where: { requestNumber: { startsWith: prefix } },
+        orderBy: { requestNumber: 'desc' },
+        select: { requestNumber: true },
+      });
+      lastSeq = latest?.requestNumber
+        ? Number.parseInt(latest.requestNumber.slice(prefix.length), 10) || 0
+        : 0;
+    }
     return `${prefix}${String(lastSeq + 1 + offset).padStart(4, '0')}`;
   }
 
   private async nextRegistryNumber(db: any = this.prisma, offset = 0): Promise<string> {
     const year = currentJalaliYear();
     const prefix = `SEC-${year}-`;
-    const latest = await db.correspondence.findFirst({
-      where: { registryNumber: { startsWith: prefix } },
-      orderBy: { registryNumber: 'desc' },
-      select: { registryNumber: true },
-    });
-    const lastSeq = latest?.registryNumber
-      ? Number.parseInt(latest.registryNumber.slice(prefix.length), 10) || 0
-      : 0;
+    let lastSeq = 0;
+    if (typeof db.$queryRaw === 'function') {
+      const pattern = `^SEC-${year}-[0-9]+$`;
+      const rows = await db.$queryRaw<Array<{ max_seq: bigint | number | null }>>`
+        SELECT MAX(CAST(SPLIT_PART("registryNumber", '-', 3) AS BIGINT)) AS max_seq
+        FROM "Correspondence"
+        WHERE "registryNumber" ~ ${pattern}
+      `;
+      lastSeq = Number(rows?.[0]?.max_seq ?? 0) || 0;
+    } else if (typeof db.correspondence?.findMany === 'function') {
+      const rows = await db.correspondence.findMany({
+        where: { registryNumber: { startsWith: prefix } },
+        select: { registryNumber: true },
+      });
+      for (const r of rows ?? []) {
+        const n = Number.parseInt(String(r?.registryNumber ?? '').slice(prefix.length), 10);
+        if (Number.isFinite(n) && n > lastSeq) lastSeq = n;
+      }
+      if (lastSeq === 0 && typeof db.correspondence?.findFirst === 'function') {
+        const latest = await db.correspondence.findFirst({
+          where: { registryNumber: { startsWith: prefix } },
+          orderBy: { registryNumber: 'desc' },
+          select: { registryNumber: true },
+        });
+        lastSeq = latest?.registryNumber
+          ? Number.parseInt(latest.registryNumber.slice(prefix.length), 10) || 0
+          : 0;
+      }
+    } else {
+      const latest = await db.correspondence.findFirst({
+        where: { registryNumber: { startsWith: prefix } },
+        orderBy: { registryNumber: 'desc' },
+        select: { registryNumber: true },
+      });
+      lastSeq = latest?.registryNumber
+        ? Number.parseInt(latest.registryNumber.slice(prefix.length), 10) || 0
+        : 0;
+    }
     return `${prefix}${String(lastSeq + 1 + offset).padStart(4, '0')}`;
   }
 
@@ -557,23 +623,26 @@ export class OfficeAutomationService {
     }
   }
 
-  private async resolveConcreteSteps(params: {
-    templateSteps: Array<{
-      stepOrder: number;
-      title: string;
-      approverKind: string;
-      approverRole: string | null;
-      approverPermission: string | null;
-      approverUserId: string | null;
-      slaHours: number | null;
-    }>;
-    requesterUserId: string;
-    subjectEmployeeId: string | null;
-    departmentId: string | null;
-  }) {
+  private async resolveConcreteSteps(
+    params: {
+      templateSteps: Array<{
+        stepOrder: number;
+        title: string;
+        approverKind: string;
+        approverRole: string | null;
+        approverPermission: string | null;
+        approverUserId: string | null;
+        slaHours: number | null;
+      }>;
+      requesterUserId: string;
+      subjectEmployeeId: string | null;
+      departmentId: string | null;
+    },
+    db: any = this.prisma,
+  ) {
     const employee =
       params.subjectEmployeeId
-        ? await this.prisma.employee.findUnique({
+        ? await db.employee.findUnique({
             where: { id: params.subjectEmployeeId },
             select: {
               id: true,
@@ -582,7 +651,7 @@ export class OfficeAutomationService {
               department: { select: { id: true, managerUserId: true } },
             },
           })
-        : await this.prisma.employee.findFirst({
+        : await db.employee.findFirst({
             where: { userId: params.requesterUserId },
             select: {
               id: true,
@@ -594,8 +663,8 @@ export class OfficeAutomationService {
 
     const effectiveDeptId = params.departmentId ?? employee?.departmentId ?? null;
     let deptManagerUserId = employee?.department?.managerUserId ?? null;
-    if (!deptManagerUserId && effectiveDeptId && typeof this.prisma.department?.findUnique === 'function') {
-      const dept = await this.prisma.department.findUnique({
+    if (!deptManagerUserId && effectiveDeptId && typeof db.department?.findUnique === 'function') {
+      const dept = await db.department.findUnique({
         where: { id: effectiveDeptId },
         select: { managerUserId: true },
       });
@@ -658,6 +727,138 @@ export class OfficeAutomationService {
     };
   }
 
+  private getRequestInclude() {
+    return {
+      template: { select: { id: true, code: true, name: true } },
+      requester: { select: USER_BRIEF_SELECT },
+      department: { select: { id: true, name: true, code: true } },
+      steps: {
+        orderBy: { stepOrder: 'asc' as const },
+        include: {
+          approverUser: { select: USER_BRIEF_SELECT },
+          delegatedToUser: { select: USER_BRIEF_SELECT },
+        },
+      },
+    };
+  }
+
+  async emitCreateRequestEffects(actor: OfficeActor, created: any) {
+    if (!created || created.deduplicated) return;
+    await this.safeWriteAuditLog({
+      userId: actor.userId,
+      action: 'ADMIN_REQUEST_SUBMITTED',
+      entity: 'AdminRequest',
+      entityId: created.id,
+      newData: {
+        requestNumber: created.requestNumber,
+        category: created.category,
+        confidentiality: created.confidentiality,
+        sourceType: created.sourceType,
+        sourceId: created.sourceId,
+      },
+    });
+
+    const firstStep = created.steps?.[0];
+    this.emitOfficeStepChange({
+      requestId: created.id,
+      explicitUserIds: [actor.userId, firstStep?.approverUserId, firstStep?.delegatedToUserId],
+      step: firstStep,
+      alsoNotifyCreated: Boolean(firstStep),
+    });
+  }
+
+  /**
+   * ساخت درخواست اداری درون تراکنش caller (بدون emit ممیزی/رویداد پیش از commit).
+   * برای پیوند اتمیک با HR (`06.05-F02` و `S6-HR`) استفاده می‌شود.
+   */
+  async createRequestInTx(
+    tx: any,
+    actor: OfficeActor,
+    dto: CreateAdminRequestDto,
+    attemptOffset = 0,
+  ) {
+    const idempotencyKey = dto.idempotencyKey?.trim() || null;
+    const createInclude = this.getRequestInclude();
+    const year = currentJalaliYear();
+    await this.acquireSequenceLock(tx, `office:req:${year}`);
+
+    if (idempotencyKey) {
+      const existing = await tx.adminRequest.findUnique({
+        where: { idempotencyKey },
+        include: {
+          template: { select: { id: true, code: true, name: true } },
+          requester: { select: USER_BRIEF_SELECT },
+          steps: { orderBy: { stepOrder: 'asc' } },
+        },
+      });
+      if (existing) {
+        if (existing.requesterUserId !== actor.userId) {
+          throw new ConflictException('کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.');
+        }
+        return { ...existing, deduplicated: true };
+      }
+    }
+
+    let template: any = null;
+    if (dto.templateId) {
+      template = await tx.workflowTemplate.findUnique({
+        where: { id: dto.templateId },
+        include: { steps: { orderBy: { stepOrder: 'asc' } } },
+      });
+      if (!template || !template.isActive) {
+        throw new NotFoundException('قالب فرم انتخاب‌شده یافت نشد یا غیرفعال است.');
+      }
+      this.validateRequiredFormFields(template.fieldSchema, dto.formData);
+    }
+
+    const { concreteSteps, resolvedEmployeeId, resolvedDepartmentId } =
+      await this.resolveConcreteSteps(
+        {
+          templateSteps: template?.steps ?? [],
+          requesterUserId: actor.userId,
+          subjectEmployeeId: dto.subjectEmployeeId ?? null,
+          departmentId: dto.departmentId ?? null,
+        },
+        tx,
+      );
+
+    const requestNumber = await this.nextRequestNumber(tx, attemptOffset);
+    const created = await tx.adminRequest.create({
+      data: {
+        requestNumber,
+        templateId: template?.id ?? null,
+        category: dto.category ?? template?.category ?? 'GENERAL',
+        title: dto.title.trim(),
+        description: dto.description?.trim() || null,
+        formData: (dto.formData ?? undefined) as Prisma.InputJsonValue | undefined,
+        confidentiality: dto.confidentiality ?? template?.confidentiality ?? 'NORMAL',
+        priority: dto.priority ?? 'NORMAL',
+        status: 'PENDING',
+        currentStepOrder: 1,
+        version: 1,
+        requesterUserId: actor.userId,
+        subjectEmployeeId: resolvedEmployeeId,
+        departmentId: resolvedDepartmentId,
+        sourceType: dto.sourceType?.trim() || null,
+        sourceId: dto.sourceId?.trim() || null,
+        idempotencyKey,
+        steps: { create: concreteSteps },
+        history: {
+          create: {
+            actorUserId: actor.userId,
+            action: 'SUBMITTED',
+            stepOrder: 1,
+            fromStatus: null,
+            toStatus: 'PENDING',
+            reason: dto.description?.trim() || null,
+          },
+        },
+      },
+      include: createInclude,
+    });
+    return { ...created, deduplicated: false };
+  }
+
   /**
    * ثبت درخواست اداری جدید (مستقل از انبار، با پشتیبانی idempotency و زنجیرهٔ تأیید قابل تنظیم).
    */
@@ -680,76 +881,14 @@ export class OfficeAutomationService {
       }
     }
 
-    let template: any = null;
-    if (dto.templateId) {
-      template = await this.prisma.workflowTemplate.findUnique({
-        where: { id: dto.templateId },
-        include: { steps: { orderBy: { stepOrder: 'asc' } } },
-      });
-      if (!template || !template.isActive) {
-        throw new NotFoundException('قالب فرم انتخاب‌شده یافت نشد یا غیرفعال است.');
-      }
-      this.validateRequiredFormFields(template.fieldSchema, dto.formData);
-    }
-
-    const { concreteSteps, resolvedEmployeeId, resolvedDepartmentId } =
-      await this.resolveConcreteSteps({
-        templateSteps: template?.steps ?? [],
-        requesterUserId: actor.userId,
-        subjectEmployeeId: dto.subjectEmployeeId ?? null,
-        departmentId: dto.departmentId ?? null,
-      });
-
-    const createInclude = {
-      template: { select: { id: true, code: true, name: true } },
-      requester: { select: USER_BRIEF_SELECT },
-      department: { select: { id: true, name: true, code: true } },
-      steps: {
-        orderBy: { stepOrder: 'asc' as const },
-        include: {
-          approverUser: { select: USER_BRIEF_SELECT },
-          delegatedToUser: { select: USER_BRIEF_SELECT },
-        },
-      },
-    };
-
+    const createInclude = this.getRequestInclude();
     let created: any = null;
     for (let attempt = 0; attempt < 12; attempt++) {
-      const requestNumber = await this.nextRequestNumber(this.prisma, attempt);
       try {
-        created = await this.prisma.adminRequest.create({
-          data: {
-            requestNumber,
-            templateId: template?.id ?? null,
-            category: dto.category ?? template?.category ?? 'GENERAL',
-            title: dto.title.trim(),
-            description: dto.description?.trim() || null,
-            formData: (dto.formData ?? undefined) as Prisma.InputJsonValue | undefined,
-            confidentiality: dto.confidentiality ?? template?.confidentiality ?? 'NORMAL',
-            priority: dto.priority ?? 'NORMAL',
-            status: 'PENDING',
-            currentStepOrder: 1,
-            version: 1,
-            requesterUserId: actor.userId,
-            subjectEmployeeId: resolvedEmployeeId,
-            departmentId: resolvedDepartmentId,
-            sourceType: dto.sourceType?.trim() || null,
-            sourceId: dto.sourceId?.trim() || null,
-            idempotencyKey,
-            steps: { create: concreteSteps },
-            history: {
-              create: {
-                actorUserId: actor.userId,
-                action: 'SUBMITTED',
-                stepOrder: 1,
-                fromStatus: null,
-                toStatus: 'PENDING',
-                reason: dto.description?.trim() || null,
-              },
-            },
-          },
-          include: createInclude,
-        });
+        created = await this.runTx((tx) => this.createRequestInTx(tx, actor, dto, attempt));
+        if (created?.deduplicated) {
+          return created;
+        }
         break;
       } catch (err: any) {
         if (idempotencyKey && this.isPrismaUniqueViolation(err, 'idempotencyKey')) {
@@ -776,27 +915,7 @@ export class OfficeAutomationService {
       throw new ConflictException('تولید شماره درخواست اداری به دلیل هم‌زمانی ممکن نشد؛ لطفاً دوباره تلاش کنید.');
     }
 
-    await this.safeWriteAuditLog({
-      userId: actor.userId,
-      action: 'ADMIN_REQUEST_SUBMITTED',
-      entity: 'AdminRequest',
-      entityId: created.id,
-      newData: {
-        requestNumber: created.requestNumber,
-        category: created.category,
-        confidentiality: created.confidentiality,
-        sourceType: created.sourceType,
-        sourceId: created.sourceId,
-      },
-    });
-
-    const firstStep = created.steps[0];
-    this.emitOfficeStepChange({
-      requestId: created.id,
-      explicitUserIds: [actor.userId, firstStep?.approverUserId, firstStep?.delegatedToUserId],
-      step: firstStep,
-      alsoNotifyCreated: Boolean(firstStep),
-    });
+    await this.emitCreateRequestEffects(actor, created);
 
     return { ...created, deduplicated: false };
   }
@@ -1285,6 +1404,89 @@ export class OfficeAutomationService {
     return result;
   }
 
+  private parseAdvanceResubmitFields(
+    existingFormData: unknown,
+    incomingFormData: Record<string, unknown> | undefined,
+    incomingDescription: string | undefined,
+  ) {
+    const base =
+      existingFormData && typeof existingFormData === 'object' && !Array.isArray(existingFormData)
+        ? { ...(existingFormData as Record<string, unknown>) }
+        : {};
+    const merged: Record<string, unknown> = incomingFormData
+      ? { ...base, ...incomingFormData }
+      : base;
+
+    const rawAmount = merged.amount;
+    const amount =
+      typeof rawAmount === 'number'
+        ? rawAmount
+        : typeof rawAmount === 'string' && rawAmount.trim() !== ''
+          ? Number(rawAmount.trim())
+          : Number.NaN;
+    if (!Number.isFinite(amount) || amount < 1 || amount > 1_000_000_000_000) {
+      throw new BadRequestException('مبلغ مساعده باید عددی معتبر و بیشتر از صفر باشد.');
+    }
+
+    const rawYear = merged.periodYear;
+    const periodYear =
+      typeof rawYear === 'number'
+        ? rawYear
+        : typeof rawYear === 'string' && rawYear.trim() !== ''
+          ? Number(rawYear.trim())
+          : Number.NaN;
+    if (!Number.isInteger(periodYear) || periodYear < 1300 || periodYear > 1500) {
+      throw new BadRequestException('سال دوره مساعده باید عدد صحیح بین ۱۳۰۰ تا ۱۵۰۰ باشد.');
+    }
+
+    const rawMonth = merged.periodMonth;
+    const periodMonth =
+      typeof rawMonth === 'number'
+        ? rawMonth
+        : typeof rawMonth === 'string' && rawMonth.trim() !== ''
+          ? Number(rawMonth.trim())
+          : Number.NaN;
+    if (!Number.isInteger(periodMonth) || periodMonth < 1 || periodMonth > 12) {
+      throw new BadRequestException('ماه دوره مساعده باید عدد صحیح بین ۱ تا ۱۲ باشد.');
+    }
+
+    let paymentMethod: string | undefined;
+    if (
+      merged.paymentMethod !== undefined &&
+      merged.paymentMethod !== null &&
+      String(merged.paymentMethod).trim() !== ''
+    ) {
+      const pm = String(merged.paymentMethod).trim();
+      if (!['CASH', 'TRANSFER', 'CARD'].includes(pm)) {
+        throw new BadRequestException('روش پرداخت مساعده معتبر نیست.');
+      }
+      paymentMethod = pm;
+      merged.paymentMethod = pm;
+    }
+
+    merged.amount = amount;
+    merged.periodYear = periodYear;
+    merged.periodMonth = periodMonth;
+
+    let reasonUpdate: string | null | undefined;
+    if (incomingDescription !== undefined) {
+      reasonUpdate = incomingDescription.trim() || null;
+    } else if (incomingFormData && Object.prototype.hasOwnProperty.call(incomingFormData, 'reason')) {
+      reasonUpdate = String(incomingFormData.reason ?? '').trim() || null;
+    }
+
+    return {
+      normalizedFormData: merged,
+      advanceData: {
+        amount,
+        periodYear,
+        periodMonth,
+        ...(paymentMethod ? { paymentMethod } : {}),
+        ...(reasonUpdate !== undefined ? { reason: reasonUpdate } : {}),
+      },
+    };
+  }
+
   /** ارسال مجدد درخواست بازگشت‌داده‌شده توسط متقاضی پس از اصلاح. */
   async resubmitRequest(actor: OfficeActor, id: string, dto: ResubmitAdminRequestDto) {
     const existing: any = await this.prisma.adminRequest.findUnique({
@@ -1302,8 +1504,14 @@ export class OfficeAutomationService {
       throw new BadRequestException('فقط درخواست‌های بازگشت‌داده‌شده قابل ارسال مجدد هستند.');
     }
 
-    const mergedFormData =
-      dto.formData !== undefined
+    const advanceSync =
+      existing.sourceType === 'salary_advance' && existing.sourceId
+        ? this.parseAdvanceResubmitFields(existing.formData, dto.formData, dto.description)
+        : null;
+
+    const mergedFormData = advanceSync
+      ? advanceSync.normalizedFormData
+      : dto.formData !== undefined
         ? dto.formData
         : (existing.formData as Record<string, unknown> | undefined);
     if (existing.template?.fieldSchema) {
@@ -1312,6 +1520,41 @@ export class OfficeAutomationService {
 
     const returnedStep = existing.steps.find((s: any) => s.stepOrder === existing.currentStepOrder);
     const updated = await this.runTx(async (tx) => {
+      if (
+        existing.sourceType === 'salary_advance' &&
+        existing.sourceId &&
+        advanceSync &&
+        typeof tx.salaryAdvance?.findUnique === 'function'
+      ) {
+        const linkedAdvance = await tx.salaryAdvance.findUnique({
+          where: { id: existing.sourceId },
+        });
+        if (!linkedAdvance) {
+          throw new NotFoundException('درخواست مساعده متصل به این گردش کار یافت نشد.');
+        }
+        if (linkedAdvance.status !== 'PENDING') {
+          throw new ConflictException(
+            'فقط مساعده در وضعیت انتظار بررسی قابل اصلاح و ارسال مجدد است.',
+          );
+        }
+        if (typeof tx.salaryAdvance.updateMany === 'function') {
+          const advUpdated = await tx.salaryAdvance.updateMany({
+            where: { id: existing.sourceId, status: 'PENDING' },
+            data: advanceSync.advanceData,
+          });
+          if (advUpdated.count !== 1) {
+            throw new ConflictException(
+              'وضعیت این مساعده هم‌زمان تغییر کرده است؛ ارسال مجدد لغو شد.',
+            );
+          }
+        } else {
+          await tx.salaryAdvance.update({
+            where: { id: existing.sourceId },
+            data: advanceSync.advanceData,
+          });
+        }
+      }
+
       if (returnedStep) {
         await tx.adminRequestStep.update({
           where: { id: returnedStep.id },
@@ -1323,9 +1566,11 @@ export class OfficeAutomationService {
         data: {
           ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
           ...(dto.description !== undefined ? { description: dto.description?.trim() || null } : {}),
-          ...(dto.formData !== undefined
-            ? { formData: dto.formData as Prisma.InputJsonValue }
-            : {}),
+          ...(advanceSync
+            ? { formData: advanceSync.normalizedFormData as Prisma.InputJsonValue }
+            : dto.formData !== undefined
+              ? { formData: dto.formData as Prisma.InputJsonValue }
+              : {}),
           status: 'PENDING',
           version: existing.version + 1,
         },
@@ -1576,40 +1821,51 @@ export class OfficeAutomationService {
 
     let created: any = null;
     for (let attempt = 0; attempt < 12; attempt++) {
-      const registryNumber = await this.nextRegistryNumber(this.prisma, attempt);
       try {
-        created = await this.prisma.correspondence.create({
-          data: {
-            registryNumber,
-            direction,
-            subject: dto.subject.trim(),
-            body: dto.body.trim(),
-            confidentiality: dto.confidentiality ?? parent?.confidentiality ?? 'NORMAL',
-            priority: dto.priority ?? 'NORMAL',
-            status: initialRecipients.length ? 'IN_PROGRESS' : 'REGISTERED',
-            senderName: dto.senderName?.trim() || null,
-            senderUserId: direction === 'INCOMING' ? null : actor.userId,
-            recipientName: dto.recipientName?.trim() || null,
-            departmentId: dto.departmentId ?? parent?.departmentId ?? null,
-            parentId: parent?.id ?? null,
-            linkedRequestId: dto.linkedRequestId ?? null,
-            sourceType: dto.sourceType?.trim() || null,
-            sourceId: dto.sourceId?.trim() || null,
-            createdById: actor.userId,
-            ...(initialRecipients.length
-              ? {
-                  referrals: {
-                    create: initialRecipients.map((toUserId) => ({
-                      fromUserId: actor.userId,
-                      toUserId,
-                      instruction: dto.initialInstruction?.trim() || 'جهت بررسی و اقدام',
-                      status: 'OPEN',
-                    })),
-                  },
-                }
-              : {}),
-          },
-          include: corrInclude,
+        created = await this.runTx(async (tx) => {
+          const year = currentJalaliYear();
+          await this.acquireSequenceLock(tx, `office:sec:${year}`);
+          const registryNumber = await this.nextRegistryNumber(tx, attempt);
+          const corr = await tx.correspondence.create({
+            data: {
+              registryNumber,
+              direction,
+              subject: dto.subject.trim(),
+              body: dto.body.trim(),
+              confidentiality: dto.confidentiality ?? parent?.confidentiality ?? 'NORMAL',
+              priority: dto.priority ?? 'NORMAL',
+              status: initialRecipients.length ? 'IN_PROGRESS' : 'REGISTERED',
+              senderName: dto.senderName?.trim() || null,
+              senderUserId: direction === 'INCOMING' ? null : actor.userId,
+              recipientName: dto.recipientName?.trim() || null,
+              departmentId: dto.departmentId ?? parent?.departmentId ?? null,
+              parentId: parent?.id ?? null,
+              linkedRequestId: dto.linkedRequestId ?? null,
+              sourceType: dto.sourceType?.trim() || null,
+              sourceId: dto.sourceId?.trim() || null,
+              createdById: actor.userId,
+              ...(initialRecipients.length
+                ? {
+                    referrals: {
+                      create: initialRecipients.map((toUserId) => ({
+                        fromUserId: actor.userId,
+                        toUserId,
+                        instruction: dto.initialInstruction?.trim() || 'جهت بررسی و اقدام',
+                        status: 'OPEN',
+                      })),
+                    },
+                  }
+                : {}),
+            },
+            include: corrInclude,
+          });
+          if (parent && parent.status !== 'ARCHIVED') {
+            await tx.correspondence.update({
+              where: { id: parent.id },
+              data: { status: 'ANSWERED' },
+            });
+          }
+          return corr;
         });
         break;
       } catch (err: any) {
@@ -1621,13 +1877,6 @@ export class OfficeAutomationService {
     }
     if (!created) {
       throw new ConflictException('تولید شماره دبیرخانه به دلیل هم‌زمانی ممکن نشد؛ لطفاً دوباره تلاش کنید.');
-    }
-
-    if (parent && parent.status !== 'ARCHIVED') {
-      await this.prisma.correspondence.update({
-        where: { id: parent.id },
-        data: { status: 'ANSWERED' },
-      });
     }
 
     await this.safeWriteAuditLog({

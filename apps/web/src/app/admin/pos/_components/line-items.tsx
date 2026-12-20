@@ -1,10 +1,12 @@
 "use client";
 
-import { Trash2 } from "lucide-react";
+import { Trash2, ShoppingBag, PackageCheck } from "lucide-react";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
 
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { MoneyInput } from "@/components/money-input";
+import { unitLabel } from "@/lib/currency";
 import { money, parseNum, qty, toFa } from "@/lib/format";
 import { discountToRial, type DiscountInput as DiscountValue } from "../_lib/discount";
 import { DiscountField } from "./discount-input";
@@ -176,6 +178,7 @@ export function LineItems({
   onActivate,
   onPatch,
   onRemove,
+  onInspectReservation,
   onQtyOverflow,
 }: {
   lines: PosLine[];
@@ -202,17 +205,40 @@ export function LineItems({
   onActivate: (i: number) => void;
   onPatch: (i: number, patch: Partial<PosLine>) => void;
   onRemove: (i: number) => void;
+  onInspectReservation?: (line: PosLine, triggerEl: HTMLElement) => void;
   /**
    * زیادکردنِ تعدادِ قلمِ موجود فراتر از مانده‌اش — فقط در حالتِ عادی.
    * صفحه والد مابه‌التفاوت را به‌عنوان قلمِ تازه اضافه می‌کند.
    */
   onQtyOverflow?: (i: number, overflow: number) => void;
 }) {
+  const isProposed = useKardoDesignMode() === "proposed";
   const isReturn = mode === "return";
   const isAdjust = mode === "adjust";
   const showMemory = isAdjust && memory;
   const plainView = isAdjust && !memory;
   if (lines.length === 0) {
+    if (isProposed) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 p-4 text-center">
+          <div className="flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <ShoppingBag className="size-5" />
+          </div>
+          <div>
+            <p className="text-base font-bold text-foreground">
+              {isReturn
+                ? "این فاکتور قلم قابل‌برگشتی ندارد"
+                : isAdjust
+                  ? "این فاکتور قلمی برای ویرایش ندارد"
+                  : "سبد فروش آمادهٔ اسکن است"}
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              بارکد را اسکن کنید یا نام / کد کالا را در نوار بالا جست‌وجو کنید. با Enter در نوار خالی به تسویه بروید.
+            </p>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center p-6">
         <div className="rounded-full bg-muted/50 p-4">
@@ -251,14 +277,14 @@ export function LineItems({
       <table className="pos-lines w-full min-w-[740px] table-fixed text-sm">
         <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
           <tr className="text-muted-foreground">
-            <th className="w-8 px-1.5 py-1" />
+            <th className={isProposed && onInspectReservation ? "w-14 px-1.5 py-1" : "w-8 px-1.5 py-1"} />
             <th className="w-9 px-1 py-1 text-center text-xs font-medium">#</th>
             <th className="px-2 py-1 text-start text-xs font-medium">کالا</th>
             <th className="w-20 px-2 py-1 text-start text-xs font-medium">
               {isReturn ? "برگشتی" : plainView ? "تعداد" : isAdjust ? "مقدار" : "تعداد"}
             </th>
             <th className="w-32 px-2 py-1 text-start text-xs font-medium whitespace-nowrap">
-              قیمت واحد <span className="font-normal opacity-70">(ریال)</span>
+              قیمت واحد <span className="font-normal opacity-70">({unitLabel()})</span>
             </th>
             <th className="w-28 px-2 py-1 text-start text-xs font-medium">
               {isReturn || isAdjust ? "وضعیت جنس" : "تخفیف"}
@@ -268,7 +294,7 @@ export function LineItems({
             <th className="w-32 px-2 py-1 text-end text-xs font-medium">
               {isReturn || isAdjust ? "مبلغ" : "جمع"}
             </th>
-            <th className="w-8 px-1.5 py-1" />
+            <th className={isProposed && onInspectReservation ? "w-14 px-1.5 py-1" : "w-8 px-1.5 py-1"} />
           </tr>
         </thead>
         <tbody>
@@ -656,30 +682,46 @@ export function LineItems({
                 </td>
 
                 <td className="col-cream px-1.5 py-0.5">
-                  {isExisting && showMemory ? (
-                    /* قلمِ فاکتور حذف نمی‌شود؛ برای برگشتِ کامل، مقدارِ برگشتی
-                       را برابرِ «مانده» کنید. */
-                    <div
-                      className="size-6"
-                      title="قلمِ موجودِ فاکتور حذف نمی‌شود — برای برگشتِ کامل، مقدارِ برگشتی را برابرِ مانده کنید"
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onRemove(i)}
-                      className="flex size-6 items-center justify-center rounded text-destructive/70
-                                 hover:bg-destructive/10 hover:text-destructive
-                                 focus:outline-none focus:ring-1 focus:ring-destructive"
-                      aria-label="حذف ردیف"
-                      title={
-                        isExisting
-                          ? "برگشتِ کامل این قلم — در حالتِ حافظه دوباره دیده می‌شود"
-                          : undefined
-                      }
-                    >
-                      <Trash2 className="size-3.5" />
-                    </button>
-                  )}
+                  <div className="flex items-center justify-end gap-0.5">
+                    {isProposed && onInspectReservation && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInspectReservation(l, e.currentTarget);
+                        }}
+                        className="flex size-6 items-center justify-center rounded text-amber-700/80 hover:bg-amber-500/15 hover:text-amber-700 dark:text-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer"
+                        aria-label="جزئیات رزرو کالا"
+                        title="مشاهده تفکیک رزرو کالا"
+                      >
+                        <PackageCheck className="size-3.5" />
+                      </button>
+                    )}
+                    {isExisting && showMemory ? (
+                      /* قلمِ فاکتور حذف نمی‌شود؛ برای برگشتِ کامل، مقدارِ برگشتی
+                         را برابرِ «مانده» کنید. */
+                      <div
+                        className="size-6"
+                        title="قلمِ موجودِ فاکتور حذف نمی‌شود — برای برگشتِ کامل، مقدارِ برگشتی را برابرِ مانده کنید"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onRemove(i)}
+                        className="flex size-6 items-center justify-center rounded text-destructive/70
+                                   hover:bg-destructive/10 hover:text-destructive
+                                   focus:outline-none focus:ring-1 focus:ring-destructive"
+                        aria-label="حذف ردیف"
+                        title={
+                          isExisting
+                            ? "برگشتِ کامل این قلم — در حالتِ حافظه دوباره دیده می‌شود"
+                            : undefined
+                        }
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             );

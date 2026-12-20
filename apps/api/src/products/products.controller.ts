@@ -78,6 +78,7 @@ export class ProductsController {
       // موجودی کل — برای رتبه‌بندیِ «موجودها اول» در سرچ POS (فقط رتبه است،
       // فروش همچنان موجودی را لحظه‌ی انتخاب تازه می‌گیرد).
       true,
+      req.user,
     );
   }
 
@@ -119,6 +120,7 @@ export class ProductsController {
     return this.productsService.searchWithStock(q, {
       includePurchase:
         req.user?.role === Role.ADMIN || req.user?.role === Role.MANAGER,
+      user: req.user,
     });
   }
 
@@ -132,6 +134,7 @@ export class ProductsController {
     return this.productsService.productStock(id, {
       includePurchase:
         req.user?.role === Role.ADMIN || req.user?.role === Role.MANAGER,
+      user: req.user,
     });
   }
 
@@ -151,6 +154,7 @@ export class ProductsController {
     return this.productsService.productStockBatch(list, {
       includePurchase:
         req.user?.role === Role.ADMIN || req.user?.role === Role.MANAGER,
+      user: req.user,
     });
   }
 

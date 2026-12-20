@@ -15,6 +15,14 @@ import { ACCOUNT_LABELS, SOURCE_LABELS } from './labels';
 /** تلرانسِ ریال — اعدادِ صحیحِ ریال داخل float8 دقیق‌اند، ولی جمعِ دورِ سنگین ممکن است گرد بخورد. */
 const EPS = 0.5;
 
+/** تاریخ نقطه شروع پاکِ صدور سند برای قرارداد پروژه و اسناد خزانه. */
+export const PROJECT_CONTRACT_VOUCHER_CUTOVER = new Date(
+  process.env.PROJECT_CONTRACT_VOUCHER_CUTOVER || '2026-12-03T21:00:00.000Z',
+);
+export const TREASURY_VOUCHER_CUTOVER = new Date(
+  process.env.TREASURY_VOUCHER_CUTOVER || '2026-12-03T20:00:00.000Z',
+);
+
 /**
  * ردیفِ یک حساب در گزارشِ تطبیق.
  *
@@ -51,6 +59,9 @@ export interface CoverageRow {
   documents: number;
   /** چند سندِ مالی واقعاً ثبت شده. */
   vouchers: number;
+  missing?: number;
+  duplicates?: number;
+  orphans?: number;
   ok: boolean;
 }
 
@@ -113,7 +124,18 @@ export class ReconciliationService {
   constructor(private prisma: PrismaService) {}
 
   async reconcile(): Promise<ReconciliationReport> {
-    // ۱۲ کوئریِ دسته‌ای — همه‌ی جدول‌های مالی در یک گام.
+    const prismaAny = this.prisma as unknown as {
+      treasuryTransaction?: {
+        findMany: (args: unknown) => Promise<Array<{ id: string; amount: number }>>;
+      };
+      projectPayment?: {
+        findMany: (
+          args: unknown,
+        ) => Promise<Array<{ id: string; amount: number; createdAt?: Date }>>;
+      };
+    };
+
+    // کوئری‌های دسته‌ای — همه‌ی جدول‌های مالی در یک گام.
     const [
       vouchers,
       lines,
@@ -128,13 +150,20 @@ export class ReconciliationService {
       receipts,
       reversals,
       projectContracts,
-      projectContractVouchers,
       payableCheques,
       endorsedReceivables,
       treasuryAccounts,
+      allCheques,
+      treasuryTransfers,
+      projectPayments,
     ] = await Promise.all([
       this.prisma.voucher.findMany({
-        select: { sourceType: true },
+        select: {
+          id: true,
+          sourceType: true,
+          sourceId: true,
+          reversesVoucherId: true,
+        },
       }),
       this.prisma.voucherLine.findMany({
         select: {
@@ -150,6 +179,7 @@ export class ReconciliationService {
       }),
       this.prisma.saleInvoice.findMany({
         select: {
+          id: true,
           status: true,
           subtotal: true,
           discount: true,
@@ -161,13 +191,18 @@ export class ReconciliationService {
         },
       }),
       this.prisma.saleCorrection.findMany({
-        select: { amountAdjust: true },
+        select: { id: true, amountAdjust: true },
       }),
       this.prisma.saleReturn.findMany({
-        select: { refundAmount: true },
+        select: {
+          id: true,
+          refundAmount: true,
+          refundMethod: true,
+          invoice: { select: { status: true } },
+        },
       }),
       this.prisma.purchaseInvoice.findMany({
-        select: { status: true, total: true },
+        select: { id: true, status: true, total: true, payMethod: true },
       }),
       this.prisma.cheque.findMany({
         where: { status: 'IN_HAND' },
@@ -179,7 +214,7 @@ export class ReconciliationService {
         },
       }),
       this.prisma.customerPayout.findMany({
-        select: { method: true, amount: true },
+        select: { id: true, method: true, amount: true },
       }),
       this.prisma.receiptPayment.findMany({
         where: { method: PaymentMethod.CHEQUE },
@@ -193,6 +228,8 @@ export class ReconciliationService {
           totalAmount: true,
           discount: true,
           tax: true,
+          ledgerVersion: true,
+          createdAt: true,
           productionOrder: {
             select: {
               customerId: true,
@@ -201,10 +238,6 @@ export class ReconciliationService {
             },
           },
         },
-      }),
-      this.prisma.voucher.findMany({
-        where: { sourceType: VoucherSourceType.PROJECT_CONTRACT },
-        select: { sourceId: true },
       }),
       this.prisma.cheque.findMany({
         where: {
@@ -224,13 +257,48 @@ export class ReconciliationService {
         where: {
           status: 'PASSED',
           chequeType: 'RECEIVABLE',
-          customerId: { not: null },
         },
         select: { amount: true },
       }),
       this.prisma.treasuryAccount.findMany({
         select: { id: true, name: true, type: true, balance: true },
       }),
+      this.prisma.cheque.findMany({
+        select: {
+          id: true,
+          status: true,
+          chequeType: true,
+          amount: true,
+          paymentId: true,
+          receiptPaymentId: true,
+          customerId: true,
+          targetAccountId: true,
+          createdAt: true,
+          payment: { select: { amount: true } },
+          receiptPayment: {
+            select: {
+              amount: true,
+              receipt: {
+                select: {
+                  receiptKind: true,
+                  customerId: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      typeof prismaAny.treasuryTransaction?.findMany === 'function'
+        ? prismaAny.treasuryTransaction.findMany({
+            where: { type: 'TRANSFER' },
+            select: { id: true, amount: true },
+          })
+        : Promise.resolve([]),
+      typeof prismaAny.projectPayment?.findMany === 'function'
+        ? prismaAny.projectPayment.findMany({
+            select: { id: true, amount: true, createdAt: true },
+          })
+        : Promise.resolve([]),
     ]);
 
     // ─── سمتِ اول: مانده از سندها ───────────────────────────────────────────
@@ -285,6 +353,8 @@ export class ReconciliationService {
     let supplierDebt = 0;
     for (const p of purchases) {
       if (p.status === PurchaseStatus.CANCELLED) continue;
+      const pm = (p as { payMethod?: PaymentMethod | null }).payMethod;
+      if (pm === PaymentMethod.CASH || pm === PaymentMethod.CARD) continue;
       supplierDebt += p.total;
     }
     const suppliersFromOps =
@@ -331,30 +401,55 @@ export class ReconciliationService {
     for (const c of corrections) correctionsTotal += c.amountAdjust;
     // قراردادهای پروژه هم بدهیِ مشتری و درآمدِ فروش می‌سازند (سند PROJECT_CONTRACT)؛
     // فقط قراردادهایی که طرفِ بدهکار دارند، چون سندشان هم فقط برای آن‌ها صادر می‌شود.
+    // قراردادهای قدیمیِ پیش از cutover بدون backfill مستثنا می‌شوند؛ قراردادهای جدید
+    // پس از cutover حتی اگر سندشان جا افتاده باشد حتماً در محاسبه و کنترل پوشش می‌آیند.
     let projectContractsTotal = 0;
     const voucheredContracts = new Set(
-      projectContractVouchers.map((v) => v.sourceId),
+      vouchers
+        .filter((v) => v.sourceType === VoucherSourceType.PROJECT_CONTRACT && v.sourceId)
+        .map((v) => v.sourceId!),
     );
+    const requiredProjectContractIds: string[] = [];
     for (const pc of projectContracts) {
-      // قراردادهای قدیمیِ بدون سند، عمداً وارد مقایسه نمی‌شوند تا وضعیتشان
-      // بدتر از قبل دیده نشود؛ سندِ قراردادهای تازه از این پس صادر می‌شود.
-      if (!voucheredContracts.has(pc.id)) continue;
       const order = pc.productionOrder;
       const debtorId =
         order?.projectOrigin === 'COLLABORATOR_REFERRAL' && order.referrerId
           ? order.referrerId
           : order?.customerId;
       if (!debtorId) continue;
-      projectContractsTotal += Math.max(
-        0,
-        pc.totalAmount - pc.discount + pc.tax,
-      );
+      const payable = Math.max(0, pc.totalAmount - pc.discount + pc.tax);
+      if (payable <= 0) continue;
+
+      const pcExtended = pc as typeof pc & {
+        createdAt?: Date;
+        ledgerVersion?: number;
+      };
+      const afterCutover = pcExtended.createdAt
+        ? pcExtended.createdAt >= PROJECT_CONTRACT_VOUCHER_CUTOVER
+        : true;
+      const included =
+        afterCutover ||
+        (pcExtended.ledgerVersion ?? 0) > 0 ||
+        voucheredContracts.has(pc.id);
+      if (!included) continue;
+
+      requiredProjectContractIds.push(pc.id);
+      projectContractsTotal += payable;
     }
-    // اصلاحیه همیشه فروش را جابه‌جا می‌کند (مثبت = فروشِ بیشتر = بستانکارِ بیشتر).
-    const salesFromOps = -salesGross - correctionsTotal - projectContractsTotal;
+    // اصلاحیه قبلاً `saleInvoice.subtotal` را در جا تغییر داده است پس نباید
+    // دوباره با `correctionsTotal` جمع شود.
+    const salesFromOps = -salesGross - projectContractsTotal;
 
     let returnTotal = 0;
-    for (const r of returns) returnTotal += r.refundAmount;
+    for (const r of returns) {
+      const invStatus = (r as { invoice?: { status?: InvoiceStatus } }).invoice?.status;
+      const method = (r as { refundMethod?: PaymentMethod }).refundMethod;
+      // اگر فاکتور پس از مرجوعی اعتباری باطل شده باشد، سند SALE_CANCEL اثر SALES_RETURN آن را برگردانده است.
+      if (invStatus === InvoiceStatus.CANCELLED && method === PaymentMethod.CREDIT) {
+        continue;
+      }
+      returnTotal += r.refundAmount;
+    }
 
     // سودِ تفاوتِ مدت‌دارِ چکِ رسیدها — در سندِ رسید به‌جای کسرِ بدهیِ کامل،
     // جدا بستانکارِ FINANCE_CHARGE می‌شود.
@@ -381,7 +476,9 @@ export class ReconciliationService {
     // حساب‌هایی که مدلِ عملیاتیِ مستقل ندارند — فقط گزارشِ مانده‌ی سند.
     const infoNotes: Partial<Record<FixedAccount, string>> = {
       CASH: 'صندوق فیزیکی است؛ حرکتش از سندِ فروش/رسید/مرجوعی/پرداخت ساخته می‌شود',
-      BANK: 'از رویدادِ سپردن/برگشتِ چک تعریف می‌شود — تاریخچه‌ی مستقل ندارد',
+      BANK: 'از رویدادِ سپردن/برگشتِ چک و تراکنش‌های بانکی تعریف می‌شود — تاریخچه‌ی مستقل ندارد',
+      OPENING_BALANCE:
+        'ماندهٔ افتتاحیهٔ حساب‌های خزانه — از سندهای افتتاحیه و اسناد دستی ثبت می‌شود',
       REFUND_PAYABLE:
         'حسابِ داخلیِ سندها — ابطال بستانکارش کرد، پرداختِ بازپرداخت بدهکارش می‌کند',
       INVENTORY:
@@ -458,54 +555,304 @@ export class ReconciliationService {
       })
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    // ─── پوششِ سند: هر سندِ عملیاتی سندِ مالیِ خودش را داشته باشد ───────────
-    const countByType = new Map<VoucherSourceType, number>();
-    for (const v of vouchers) {
-      countByType.set(v.sourceType, (countByType.get(v.sourceType) ?? 0) + 1);
+    // ─── پوششِ سند: تطبیق یک‌به‌یک (bijection) روی sourceId برای همه ۲۰ نوع سند ───
+    type VoucherBrief = {
+      id?: string;
+      sourceType: VoucherSourceType;
+      sourceId?: string;
+      reversesVoucherId?: string | null;
+    };
+    const vouchersByType = new Map<VoucherSourceType, VoucherBrief[]>();
+    for (const v of vouchers as VoucherBrief[]) {
+      const arr = vouchersByType.get(v.sourceType) ?? [];
+      arr.push(v);
+      vouchersByType.set(v.sourceType, arr);
     }
 
-    const cancelledInvoices = invoices.filter(
-      (i) => i.status === InvoiceStatus.CANCELLED,
-    ).length;
-    const cancelledPurchases = purchases.filter(
-      (p) => p.status === PurchaseStatus.CANCELLED,
-    ).length;
-    // اصلاحیه‌ی بی‌اثر (مبلغ صفر و بی‌تغییرِ تعداد) عمداً سند ندارد.
-    const effectfulCorrections = corrections.filter(
-      (c) => c.amountAdjust !== 0,
-    ).length;
-
-    const customerReceiptsCount = receipts.filter(
-      (r) => (r as { receiptKind?: string }).receiptKind !== 'EMPLOYEE',
-    ).length;
-    const employeeReceiptsCount = receipts.filter(
-      (r) => (r as { receiptKind?: string }).receiptKind === 'EMPLOYEE',
-    ).length;
-
-    const coveragePlan: [VoucherSourceType, number][] = [
-      [VoucherSourceType.SALE_INVOICE, invoices.length],
-      [VoucherSourceType.SALE_CANCEL, cancelledInvoices],
-      [VoucherSourceType.RECEIPT, customerReceiptsCount],
-      [VoucherSourceType.EMPLOYEE_RECEIPT, employeeReceiptsCount],
-      [VoucherSourceType.SALE_RETURN, returns.length],
-      [VoucherSourceType.SALE_CORRECTION, effectfulCorrections],
-      [VoucherSourceType.PURCHASE_INVOICE, purchases.length],
-      [VoucherSourceType.PURCHASE_CANCEL, cancelledPurchases],
-      [VoucherSourceType.CUSTOMER_PAYOUT, payouts.length],
-      [VoucherSourceType.PAYMENT_REVERSAL, reversals.length],
-    ];
-    const coverage: CoverageRow[] = coveragePlan.map(
-      ([sourceType, documents]) => {
-        const vouchersCount = countByType.get(sourceType) ?? 0;
+    const checkBijection = (
+      sourceType: VoucherSourceType,
+      expectedIds: string[],
+    ): CoverageRow => {
+      const expectedSet = new Set(expectedIds);
+      const list = vouchersByType.get(sourceType) ?? [];
+      const hasSourceIds = list.every((v) => typeof v.sourceId === 'string' && v.sourceId.length > 0);
+      if (!hasSourceIds) {
         return {
           sourceType,
           label: SOURCE_LABELS[sourceType] ?? sourceType,
-          documents,
-          vouchers: vouchersCount,
-          ok: documents === vouchersCount,
+          documents: expectedSet.size,
+          vouchers: list.length,
+          ok: expectedSet.size === list.length,
         };
-      },
+      }
+      const counts = new Map<string, number>();
+      let orphans = 0;
+      for (const v of list) {
+        const sid = v.sourceId!;
+        if (!expectedSet.has(sid)) {
+          orphans += 1;
+        }
+        counts.set(sid, (counts.get(sid) ?? 0) + 1);
+      }
+      let missing = 0;
+      for (const id of expectedSet) {
+        if (!counts.has(id)) missing += 1;
+      }
+      let duplicates = 0;
+      for (const n of counts.values()) {
+        if (n > 1) duplicates += n - 1;
+      }
+      return {
+        sourceType,
+        label: SOURCE_LABELS[sourceType] ?? sourceType,
+        documents: expectedSet.size,
+        vouchers: list.length,
+        missing,
+        duplicates,
+        orphans,
+        ok:
+          expectedSet.size === list.length &&
+          missing === 0 &&
+          duplicates === 0 &&
+          orphans === 0,
+      };
+    };
+
+    const checkLifecycle = (
+      sourceType: VoucherSourceType,
+      requiredIds: string[],
+      allowedIds: string[],
+      allowMultiplePerSource: boolean,
+    ): CoverageRow => {
+      const requiredSet = new Set(requiredIds);
+      const allowedSet = new Set([...requiredIds, ...allowedIds]);
+      const list = vouchersByType.get(sourceType) ?? [];
+      const hasSourceIds = list.every((v) => typeof v.sourceId === 'string' && v.sourceId.length > 0);
+      if (!hasSourceIds) {
+        return {
+          sourceType,
+          label: SOURCE_LABELS[sourceType] ?? sourceType,
+          documents: requiredSet.size,
+          vouchers: list.length,
+          ok: allowMultiplePerSource ? list.length >= requiredSet.size : list.length === requiredSet.size,
+        };
+      }
+      const counts = new Map<string, number>();
+      let orphans = 0;
+      const validFound = new Set<string>();
+      for (const v of list) {
+        const sid = v.sourceId!;
+        if (!allowedSet.has(sid)) {
+          orphans += 1;
+        } else {
+          validFound.add(sid);
+        }
+        counts.set(sid, (counts.get(sid) ?? 0) + 1);
+      }
+      let missing = 0;
+      for (const id of requiredSet) {
+        if (!counts.has(id)) missing += 1;
+      }
+      let duplicates = 0;
+      if (!allowMultiplePerSource) {
+        for (const n of counts.values()) {
+          if (n > 1) duplicates += n - 1;
+        }
+      }
+      const docIds = new Set([...requiredSet, ...validFound]);
+      return {
+        sourceType,
+        label: SOURCE_LABELS[sourceType] ?? sourceType,
+        documents: docIds.size,
+        vouchers: list.length,
+        missing,
+        duplicates,
+        orphans,
+        ok: missing === 0 && duplicates === 0 && orphans === 0,
+      };
+    };
+
+    const cancelledInvoices = invoices
+      .filter((i) => i.status === InvoiceStatus.CANCELLED)
+      .map((i) => i.id);
+    const cancelledPurchases = purchases
+      .filter((p) => p.status === PurchaseStatus.CANCELLED)
+      .map((p) => p.id);
+    // اصلاحیه‌ی بی‌اثر (مبلغ صفر و بی‌تغییرِ تعداد) عمداً سند ندارد.
+    const effectfulCorrections = corrections
+      .filter((c) => c.amountAdjust !== 0)
+      .map((c) => c.id);
+
+    const customerReceipts = receipts
+      .filter((r) => (r as { receiptKind?: string }).receiptKind !== 'EMPLOYEE')
+      .map((r) => r.id);
+    const employeeReceipts = receipts
+      .filter((r) => (r as { receiptKind?: string }).receiptKind === 'EMPLOYEE')
+      .map((r) => r.id);
+
+    // تفکیک چک‌های فروش از چک‌های دستی/پرسنلی خزانه
+    const isEmployeeChequeRow = (c: (typeof allCheques)[number]) =>
+      c.receiptPayment?.receipt?.receiptKind === 'EMPLOYEE' ||
+      (!!c.receiptPaymentId &&
+        c.customerId === null &&
+        !c.paymentId &&
+        (!c.receiptPayment?.receipt || c.receiptPayment.receipt.customerId === null));
+    const isSalesChequeRow = (c: (typeof allCheques)[number]) =>
+      !isEmployeeChequeRow(c) && !!(c.paymentId || c.receiptPaymentId);
+
+    const salesCheques = allCheques.filter((c) => c.id && isSalesChequeRow(c));
+    const treasuryCheques = allCheques.filter((c) => c.id && !isSalesChequeRow(c));
+    const voucheredTreasuryCheques = new Set(
+      (vouchersByType.get(VoucherSourceType.TREASURY_CHEQUE) ?? [])
+        .map((v) => v.sourceId)
+        .filter((s): s is string => !!s),
     );
+    const requiredTreasuryChequeIds = treasuryCheques
+      .filter((c) => {
+        const amt = Math.round(
+          Number(c.amount ?? c.payment?.amount ?? c.receiptPayment?.amount ?? 0),
+        );
+        if (!(amt > 0)) return false;
+        const afterCut = c.createdAt ? c.createdAt >= TREASURY_VOUCHER_CUTOVER : true;
+        return afterCut || voucheredTreasuryCheques.has(c.id);
+      })
+      .map((c) => c.id);
+
+    const voucheredProjectPayments = new Set(
+      (vouchersByType.get(VoucherSourceType.PROJECT_PAYMENT) ?? [])
+        .map((v) => v.sourceId)
+        .filter((s): s is string => !!s),
+    );
+    const requiredProjectPaymentIds = projectPayments
+      .filter((p) => {
+        if (!(Math.round(Number(p.amount ?? 0)) > 0)) return false;
+        const afterCut = p.createdAt ? p.createdAt >= TREASURY_VOUCHER_CUTOVER : true;
+        return afterCut || voucheredProjectPayments.has(p.id);
+      })
+      .map((p) => p.id);
+
+    // اسناد دستی: بررسی معتبر بودن sourceId و معکوس‌ها
+    const manualVouchers = vouchersByType.get(VoucherSourceType.MANUAL) ?? [];
+    const manualIds = new Set(
+      manualVouchers.map((v) => v.id).filter((id): id is string => !!id),
+    );
+    let invalidManualCount = 0;
+    for (const mv of manualVouchers) {
+      const hasSid = !mv.sourceId ? false : mv.sourceId.trim().length > 0;
+      const validRev =
+        !mv.reversesVoucherId ||
+        (mv.reversesVoucherId !== mv.id && manualIds.has(mv.reversesVoucherId));
+      if ((mv.sourceId !== undefined && !hasSid) || !validRev) {
+        invalidManualCount += 1;
+      }
+    }
+
+    const validTreasuryOpeningVouchers = (
+      vouchersByType.get(VoucherSourceType.TREASURY_OPENING) ?? []
+    ).filter((v) => v.sourceId && treasuryAccounts.some((a) => a.id === v.sourceId));
+
+    const coverage: CoverageRow[] = [
+      checkBijection(
+        VoucherSourceType.SALE_INVOICE,
+        invoices.map((i) => i.id).filter(Boolean),
+      ),
+      checkBijection(VoucherSourceType.SALE_CANCEL, cancelledInvoices.filter(Boolean)),
+      checkBijection(VoucherSourceType.RECEIPT, customerReceipts.filter(Boolean)),
+      checkBijection(VoucherSourceType.EMPLOYEE_RECEIPT, employeeReceipts.filter(Boolean)),
+      checkBijection(
+        VoucherSourceType.SALE_RETURN,
+        returns.map((r) => r.id).filter(Boolean),
+      ),
+      checkBijection(VoucherSourceType.SALE_CORRECTION, effectfulCorrections.filter(Boolean)),
+      checkBijection(
+        VoucherSourceType.PURCHASE_INVOICE,
+        purchases.map((p) => p.id).filter(Boolean),
+      ),
+      checkBijection(VoucherSourceType.PURCHASE_CANCEL, cancelledPurchases.filter(Boolean)),
+      checkBijection(
+        VoucherSourceType.CUSTOMER_PAYOUT,
+        payouts.map((p) => p.id).filter(Boolean),
+      ),
+      checkBijection(
+        VoucherSourceType.PAYMENT_REVERSAL,
+        reversals.map((r) => r.id).filter(Boolean),
+      ),
+      checkLifecycle(
+        VoucherSourceType.CHEQUE_DEPOSIT,
+        salesCheques
+          .filter((c) => c.status === ChequeStatus.DEPOSITED)
+          .map((c) => c.id),
+        salesCheques
+          .filter(
+            (c) =>
+              c.status === ChequeStatus.DEPOSITED ||
+              c.status === ChequeStatus.CASHED ||
+              c.status === ChequeStatus.BOUNCED,
+          )
+          .map((c) => c.id),
+        false,
+      ),
+      checkLifecycle(
+        VoucherSourceType.CHEQUE_BOUNCED,
+        allCheques
+          .filter((c) => c.id && (isSalesChequeRow(c) || isEmployeeChequeRow(c)) && c.status === ChequeStatus.BOUNCED)
+          .map((c) => c.id),
+        allCheques
+          .filter(
+            (c) =>
+              c.id &&
+              (isSalesChequeRow(c) || isEmployeeChequeRow(c)) &&
+              (c.status === ChequeStatus.BOUNCED || c.status === ChequeStatus.CASHED),
+          )
+          .map((c) => c.id),
+        false,
+      ),
+      checkBijection(
+        VoucherSourceType.CHEQUE_CASHED,
+        allCheques
+          .filter((c) => c.id && (isSalesChequeRow(c) || isEmployeeChequeRow(c)) && c.status === ChequeStatus.CASHED)
+          .map((c) => c.id),
+      ),
+      checkLifecycle(
+        VoucherSourceType.PAYMENT_RECOMPOSE,
+        [],
+        invoices.map((i) => i.id).filter(Boolean),
+        true,
+      ),
+      checkBijection(
+        VoucherSourceType.TREASURY_TRANSFER,
+        treasuryTransfers.filter((t) => Math.round(Number(t.amount ?? 0)) > 0).map((t) => t.id),
+      ),
+      checkLifecycle(
+        VoucherSourceType.TREASURY_CHEQUE,
+        requiredTreasuryChequeIds,
+        treasuryCheques.map((c) => c.id),
+        true,
+      ),
+      checkLifecycle(
+        VoucherSourceType.TREASURY_OPENING,
+        validTreasuryOpeningVouchers
+          .map((v) => v.sourceId!)
+          .filter(Boolean),
+        treasuryAccounts.map((a) => a.id),
+        false,
+      ),
+      checkLifecycle(
+        VoucherSourceType.PROJECT_CONTRACT,
+        requiredProjectContractIds,
+        requiredProjectContractIds,
+        true,
+      ),
+      checkBijection(VoucherSourceType.PROJECT_PAYMENT, requiredProjectPaymentIds),
+      {
+        sourceType: VoucherSourceType.MANUAL,
+        label: SOURCE_LABELS[VoucherSourceType.MANUAL],
+        documents: manualVouchers.length - invalidManualCount,
+        vouchers: manualVouchers.length,
+        orphans: invalidManualCount,
+        ok: invalidManualCount === 0,
+      },
+    ];
 
     const operationalDiffers = accounts.some(
       (r) => r.kind === 'operational' && Math.abs(r.difference ?? 0) > EPS,

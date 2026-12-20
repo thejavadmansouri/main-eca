@@ -12,6 +12,7 @@ import {
   PanelBottomClose,
 } from 'lucide-react';
 import { CAD_THEME } from './cad-theme';
+import { CadTip } from './StudioTooltip';
 import { filterActionableDfmIssues } from './dfm-messages-fa';
 import {
   parseShorthandRowInput,
@@ -98,39 +99,42 @@ export function StudioBottomBar({
     <footer
       dir="rtl"
       data-testid="studio-bottom-bar"
-      className={`flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px] ${CAD_THEME.ribbonBg}`}
+      className={`flex min-h-[26px] flex-wrap items-center justify-between gap-2 border-t px-2 py-0.5 text-[9.5px] ${CAD_THEME.ribbonBg}`}
     >
-      {/* Left-to-Right RTL: Command Line + Toggle Table + Summary Metrics */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        <button
-          type="button"
-          data-testid="toggle-bottom-drawer"
-          onClick={() => setBottomDrawerOpen(!isBottomDrawerOpen)}
-          title={isBottomDrawerOpen ? 'بستن جدول قطعات' : 'باز کردن جدول قطعات'}
-          className="inline-flex h-6 items-center gap-1 rounded border border-[#454a54] bg-[#2e3138] px-2 text-[10.5px] font-medium text-[#e5e7eb] hover:bg-[#383c45]"
-        >
-          {isBottomDrawerOpen ? (
-            <PanelBottomClose className="h-3.5 w-3.5 text-[#7dd3fc]" />
-          ) : (
-            <PanelBottomOpen className="h-3.5 w-3.5 text-[#7dd3fc]" />
-          )}
-          <span>لیست قطعات ({draft.rows.length})</span>
-        </button>
+      {/* Right-to-Left Compact Status & Command Strip */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <CadTip label={isBottomDrawerOpen ? 'جمع‌کردن جدول قطعات' : 'باز کردن جدول قطعات'} side="top">
+          <button
+            type="button"
+            data-testid="toggle-bottom-drawer"
+            onClick={() => setBottomDrawerOpen(!isBottomDrawerOpen)}
+            className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#3c3e45] bg-[#28292d] px-1.5 text-[9.5px] font-medium text-[#d9dde4] hover:border-[#4a4d55] hover:bg-[#36383e]"
+          >
+            {isBottomDrawerOpen ? (
+              <PanelBottomClose className="h-3 w-3 text-[#9fa5b0]" />
+            ) : (
+              <PanelBottomOpen className="h-3 w-3 text-[#9fa5b0]" />
+            )}
+            <span>لیست قطعات ({draft.rows.length})</span>
+          </button>
+        </CadTip>
 
         {/* AutoCAD-style Shorthand Command Prompt + Type Picker */}
         <form onSubmit={handleCommandSubmit} className="flex items-center gap-1">
-          <div className="flex items-center gap-1 rounded border border-[#454a54] bg-[#1a1c20] px-1.5 py-0.5">
-            <Terminal className="h-3 w-3 text-[#38bdf8]" />
-            <span className="font-mono text-[10px] text-[#9ca3af]">CMD:</span>
+          <div className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-1.5">
+            <CadTip label="خط فرمان سریع CAD" side="top">
+              <Terminal className="h-3 w-3 text-[#8d939e]" />
+            </CadTip>
+            <span className="font-mono text-[9px] text-[#8d939e]">CMD:</span>
             <select
               aria-label="نوع قطعه خط فرمان"
               data-testid="cmd-type-select"
               value={cmdType}
               onChange={e => setCmdType(e.target.value as QuickEntryPartType)}
-              className="h-5 rounded bg-[#24262b] px-1 text-[10px] font-medium text-[#7dd3fc] focus:outline-none"
+              className="h-4 rounded-[2px] bg-[#28292d] px-1 text-[9.5px] font-medium text-[#e1e3e8] focus:outline-none"
             >
               {QUICK_ENTRY_TYPE_OPTIONS.map(opt => (
-                <option key={opt.type} value={opt.type} className="bg-[#24262b] text-[#f3f4f6]">
+                <option key={opt.type} value={opt.type} className="bg-[#212226] text-[#e1e3e8]">
                   {opt.labelFa}
                 </option>
               ))}
@@ -151,60 +155,62 @@ export function StudioBottomBar({
                 setCmdInput(e.target.value);
                 if (cmdError) setCmdError(null);
               }}
-              className="h-5 w-28 bg-transparent font-mono text-[11px] text-[#f3f4f6] placeholder:text-[#6b7280] focus:outline-none"
+              className="h-4 w-26 bg-transparent font-mono text-[9.5px] text-[#e1e3e8] placeholder:text-[#6d737f] focus:outline-none"
             />
           </div>
           {cmdError && (
-            <span className="text-[10px] text-rose-400" title={cmdError}>
+            <span className="text-[9.5px] text-[#dc5b5b]" title={cmdError}>
               {cmdError}
             </span>
           )}
         </form>
 
-        <span className="text-[#454a54]">|</span>
+        <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
 
-        <span className="inline-flex items-center gap-1 font-medium text-[#f3f4f6]">
-          <Layers className="h-3.5 w-3.5 text-[#38bdf8]" />
-          تعداد قطعات: <strong className="font-mono text-[#7dd3fc]">{summary.totalPieces}</strong>
+        <span className="inline-flex items-center gap-1 text-[#d9dde4]">
+          <Layers className="h-3 w-3 text-[#8d939e]" />
+          تعداد قطعات: <strong className="font-mono text-[#e1e3e8]">{summary.totalPieces}</strong>
         </span>
-        <span className="text-[#454a54]">·</span>
-        <span className="text-[#d1d5db]">
+        <span className="text-[#3c3e45]">·</span>
+        <span className="text-[#9fa5b0]">
           متراژ:{' '}
-          <strong className="font-mono text-[#f3f4f6]">{summary.totalAreaM2.toFixed(2)} m²</strong>
+          <strong className="font-mono text-[#e1e3e8]">{summary.totalAreaM2.toFixed(2)} m²</strong>
         </span>
-        <span className="text-[#454a54]">·</span>
+        <span className="text-[#3c3e45]">·</span>
         <span
           className={`inline-flex items-center gap-1 ${
-            summary.warningsCount > 0 ? 'text-amber-300' : 'text-[#9ca3af]'
+            summary.warningsCount > 0 ? 'text-[#d89b38]' : 'text-[#8d939e]'
           }`}
         >
-          <AlertTriangle className="h-3.5 w-3.5" />
+          <AlertTriangle className="h-3 w-3" />
           هشدارها: <strong className="font-mono">{summary.warningsCount}</strong>
         </span>
-        <span className="text-[#454a54]">·</span>
+        <span className="text-[#3c3e45]">·</span>
         <span
           className={`inline-flex items-center gap-1 ${
-            summary.blockedCount > 0 ? 'font-semibold text-rose-400' : 'text-emerald-400'
+            summary.blockedCount > 0 ? 'font-semibold text-[#dc5b5b]' : 'text-[#5bb872]'
           }`}
         >
           {summary.blockedCount > 0 ? (
-            <XCircle className="h-3.5 w-3.5" />
+            <XCircle className="h-3 w-3" />
           ) : (
-            <CheckCircle2 className="h-3.5 w-3.5" />
+            <CheckCircle2 className="h-3 w-3" />
           )}
           خطاها: <strong className="font-mono">{summary.blockedCount}</strong>
         </span>
       </div>
 
-      <button
-        type="button"
-        disabled={summary.blockedCount > 0 || summary.nestingPartsCount === 0}
-        onClick={() => onEnterNesting?.()}
-        className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600 px-3 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-[#343841] disabled:text-[#8b929e]"
-      >
-        <span>ورود به چیدمان</span>
-        <ArrowLeft className="h-3.5 w-3.5" />
-      </button>
+      <CadTip label="ارسال قطعات به چیدمان و برش ورق (Nesting)" side="top">
+        <button
+          type="button"
+          disabled={summary.blockedCount > 0 || summary.nestingPartsCount === 0}
+          onClick={() => onEnterNesting?.()}
+          className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f7fe0] bg-[#1f6fd0] px-2 text-[9.5px] font-medium text-white transition hover:bg-[#2f7fe0] disabled:cursor-not-allowed disabled:border-[#3c3e45] disabled:bg-[#28292d] disabled:text-[#6d737f]"
+        >
+          <span>ورود به چیدمان</span>
+          <ArrowLeft className="h-3 w-3" />
+        </button>
+      </CadTip>
     </footer>
   );
 }

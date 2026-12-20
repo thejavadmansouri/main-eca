@@ -6,6 +6,7 @@ import { join } from 'path';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { isPreviewReadOnly, PreviewReadOnlyGuard } from './common/preview-read-only';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { TokenRefreshInterceptor } from './auth/token-refresh.interceptor';
 import { PrismaModule } from './prisma/prisma.module';
@@ -72,6 +73,7 @@ import { ClientPortalModule } from './client-portal/client-portal.module';
 import { DesignLibraryModule } from './design-library/design-library.module';
 import { AppointmentsModule } from './appointments/appointments.module';
 import { OfficeAutomationModule } from './office-automation/office-automation.module';
+import { StudioAgentModule } from './studio-agent/studio-agent.module';
 
 /*
  * ماژول‌هایی که **فقط روی سرور انبار** لود می‌شوند.
@@ -140,6 +142,7 @@ const WAREHOUSE_ONLY = [
   DesignLibraryModule,
   AppointmentsModule,
   OfficeAutomationModule,
+  StudioAgentModule,
 ];
 
 /**
@@ -165,7 +168,7 @@ function rolePart() {
     ...rolePart(),
     // نیمه‌ی مربوط به این ماشین را لود می‌کند؛ بدون SYNC_ROLE هیچ‌کدام.
     SyncModule.forRole(),
-    ScheduleModule.forRoot(),
+    ...(isPreviewReadOnly() ? [] : [ScheduleModule.forRoot()]),
     /*
      * محدودیت نرخ — فقط روی مسیر لاگین اعمال می‌شود (با @UseGuards و @Throttle
      * روی خودِ endpoint). پیش‌فرضِ ماژول یک fallbackِ سخاوتمندانه است و هیچ
@@ -204,6 +207,9 @@ function rolePart() {
   controllers: [AppController],
   providers: [
     AppService,
+    ...(isPreviewReadOnly()
+      ? [{ provide: APP_GUARD, useClass: PreviewReadOnlyGuard }]
+      : []),
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,

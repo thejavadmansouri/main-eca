@@ -28,6 +28,7 @@ vi.mock("sonner", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
+  apiUrl: (path: string) => path,
   createWoodProductionOrder: (...args: any[]) => mockCreateWoodProductionOrder(...args),
   createCustomer: vi.fn(),
   searchCustomers: vi.fn().mockResolvedValue([]),
@@ -276,8 +277,9 @@ describe("Imported CNC door route & edge-band preservation", () => {
     fireEvent.click(screen.getByRole("button", { name: /ادامه/ }));
     fireEvent.click(await screen.findByTestId("wizard-confirm-proceed-btn"));
 
-    // Step 2 -> CAD / ArtCAM / DXF import
-    fireEvent.click(screen.getByRole("button", { name: /CAD \/ ArtCAM \/ DXF/ }));
+    // Step 2 -> file_import -> CAD / ArtCAM / DXF import
+    fireEvent.click(screen.getByTestId("step2-card-file-import"));
+    fireEvent.click(screen.getByRole("button", { name: /فایل نقشه \(DXF \/ ArtCAM \/ GC\)/ }));
 
     const fileInput = document.querySelector('input[type="file"][accept*=".gc"]') as HTMLInputElement;
     expect(fileInput).toBeTruthy();
@@ -301,7 +303,7 @@ describe("Imported CNC door route & edge-band preservation", () => {
     fireEvent.click(confirmImportBtn);
 
     // Wizard Step 2 summary notice for CNC part
-    await screen.findByText(/وضعیت تأیید فنی قطعات CNC/);
+    await screen.findByLabelText(/وضعیت تأیید فنی قطعات CNC/);
 
     // Advance to Step 3 and submit
     fireEvent.click(screen.getByRole("button", { name: /^ادامه$/ }));

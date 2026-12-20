@@ -234,17 +234,21 @@ export default function WorkerScanPage() {
   async function handleConfirmProduct(productId: string, name: string) {
     if (!sessionId || !location?.barcode) return;
     setConfirming(true);
+    const parsedQty = Number((needSelection?.parsed as any)?.quantity);
+    const forwardQty =
+      Number.isInteger(parsedQty) && parsedQty >= 1 ? parsedQty : undefined;
     try {
       const r: VoiceConfirmResponse = await confirmVoice({
         productId,
         locationBarcode: location.barcode,
+        ...(forwardQty ? { quantity: forwardQty } : {}),
         sessionId,
       });
       beep("success");
       setResult({
         productName: name,
         productSku: null,
-        quantity: null,
+        quantity: forwardQty ?? null,
         inventoryQty: r.inventory?.quantity ?? null,
         locationName: r.location?.name ?? location.name,
       });
@@ -704,24 +708,27 @@ function ResultStep({
             </p>
             <ScrollArea className="max-h-72 rounded-md border">
               <ul className="divide-y">
-                {list.map((p) => (
-                  <li key={p.id} className="p-2">
-                    <Button
-                      variant="outline"
-                      className="h-14 w-full justify-start gap-2 text-base"
-                      disabled={confirming}
-                      onClick={() => onConfirm(p.id, p.name)}
-                    >
-                      <Package className="h-5 w-5 shrink-0 text-accent" />
-                      <span className="truncate text-start">{p.name}</span>
-                      {p.sku ? (
-                        <Badge variant="secondary" className="ms-auto">
-                          {p.sku}
-                        </Badge>
-                      ) : null}
-                    </Button>
-                  </li>
-                ))}
+                {list.map((p) => {
+                  const item: VoiceSuggestion = (p as any).product ?? p;
+                  return (
+                    <li key={item.id} className="p-2">
+                      <Button
+                        variant="outline"
+                        className="h-14 w-full justify-start gap-2 text-base"
+                        disabled={confirming}
+                        onClick={() => onConfirm(item.id, item.name)}
+                      >
+                        <Package className="h-5 w-5 shrink-0 text-accent" />
+                        <span className="truncate text-start">{item.name}</span>
+                        {item.sku ? (
+                          <Badge variant="secondary" className="ms-auto">
+                            {item.sku}
+                          </Badge>
+                        ) : null}
+                      </Button>
+                    </li>
+                  );
+                })}
               </ul>
             </ScrollArea>
           </div>

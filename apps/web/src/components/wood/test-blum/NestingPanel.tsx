@@ -30,9 +30,15 @@ import { createOffcut, getOffcuts, issuePartLabel } from "@/lib/api";
 import { toFa } from "@/lib/format";
 
 import { VeneerPressWorkspace } from "./VeneerPressWorkspace";
-import { veneerPiecesFromCutlist } from "./veneer-cutlist";
+import { VacuumMembraneWorkspace } from "./VacuumMembraneWorkspace";
+import { vacuumPiecesFromCutlist, veneerPiecesFromCutlist } from "./veneer-cutlist";
 
-type OptimizerViewMode = "panel_2d" | "freeform_cnc" | "linear_1d" | "veneer_press";
+type OptimizerViewMode =
+  | "panel_2d"
+  | "veneer_press"
+  | "vacuum_membrane"
+  | "freeform_cnc"
+  | "linear_1d";
 
 const DEFAULT_SAW_STATE: SawOptimizerState = {
   kerf: 4,
@@ -169,7 +175,15 @@ export function NestingPanel({
   const linearInitialParts = React.useMemo(() => extractLinearPartsFromCutlist(parts), [parts]);
 
   const veneer = React.useMemo(
-    () => (viewMode === "veneer_press" ? veneerPiecesFromCutlist(nestingResult, parts) : null),
+    () =>
+      viewMode === "veneer_press"
+        ? veneerPiecesFromCutlist(nestingResult, parts, "veneer_press")
+        : null,
+    [viewMode, nestingResult, parts],
+  );
+
+  const vacuum = React.useMemo(
+    () => (viewMode === "vacuum_membrane" ? vacuumPiecesFromCutlist(nestingResult, parts) : null),
     [viewMode, nestingResult, parts],
   );
 
@@ -309,7 +323,31 @@ export function NestingPanel({
             }`}
           >
             <Layers className="size-3.5" />
-            <span>برش ۲بعدی ورق (Panel)</span>
+            <span>برش ورق</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === "veneer_press"}
+            onClick={() => setViewMode("veneer_press")}
+            className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 transition ${
+              viewMode === "veneer_press"
+                ? "bg-background text-emerald-700 dark:text-emerald-400 shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <span>پرس روکش</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === "vacuum_membrane"}
+            onClick={() => setViewMode("vacuum_membrane")}
+            className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 transition ${
+              viewMode === "vacuum_membrane"
+                ? "bg-background text-indigo-600 dark:text-indigo-400 shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <span>وکیوم ممبران</span>
           </button>
           <button
             type="button"
@@ -335,11 +373,11 @@ export function NestingPanel({
             <Ruler className="size-3.5" />
             <span>برش خطی ۱بعدی پروفیل (1D)</span>
           </button>
-          <button type="button" aria-pressed={viewMode === "veneer_press"} className="rounded-xl px-3 py-1.5 font-bold aria-pressed:bg-background aria-pressed:text-primary" onClick={() => setViewMode("veneer_press")}>نقشه پرس روکش</button>
         </div>
       </div>
 
       {veneer && <VeneerPressWorkspace {...veneer} orderName={orderName} />}
+      {vacuum && <VacuumMembraneWorkspace {...vacuum} orderName={orderName} />}
       {viewMode === "freeform_cnc" && (
         <FreeformNestingWorkspace
           orderName={orderName}

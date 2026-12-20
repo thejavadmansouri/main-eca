@@ -1121,6 +1121,7 @@ export interface ColumnChainPlacementInput {
   totalHeightMm?: number;
   staveBottomYMm?: number;
   defaultThicknessMm?: number;
+  axisOrientation?: 'VERTICAL' | 'HORIZONTAL';
 }
 
 export function buildColumnChainPlacements3D(input: ColumnChainPlacementInput): AssemblyPlacement3D[] {
@@ -1287,6 +1288,49 @@ export function buildColumnChainPlacements3D(input: ColumnChainPlacementInput): 
         });
       }
     }
+  }
+
+  const axisOrientation = input.axisOrientation ?? solvedChain.axisOrientation ?? 'VERTICAL';
+  if (axisOrientation === 'HORIZONTAL') {
+    const mapGrainHoriz = (g: GrainAxis3D): GrainAxis3D =>
+      g === 'Y' ? 'X' : g === 'X' ? 'Y' : g;
+
+    return placements.map(p => {
+      const colIdx = Math.max(0, Math.round(p.positionMm.x / (spanX + colGapMm)));
+      const localX = p.positionMm.x - colIdx * (spanX + colGapMm);
+      const colXOffset = colIdx * (totalH + colGapMm);
+      const nextPos = {
+        x: round2(colXOffset + p.positionMm.y),
+        y: round2(spanX / 2 - localX),
+        z: p.positionMm.z,
+      };
+      const nextNormal = {
+        x: round4(p.frontFaceNormal.y),
+        y: round4(-p.frontFaceNormal.x),
+        z: round4(p.frontFaceNormal.z),
+      };
+      const nextDims = p.partKind === 'SUB_ASSEMBLY'
+        ? { widthMm: p.dimsMm.heightMm, heightMm: p.dimsMm.widthMm, depthMm: p.dimsMm.depthMm }
+        : p.dimsMm;
+      const nextRot = {
+        x: p.rotationRad.x,
+        y: p.rotationRad.y,
+        z: round6(p.rotationRad.z - Math.PI / 2),
+      };
+      return {
+        ...p,
+        dimsMm: nextDims,
+        positionMm: nextPos,
+        rotationRad: nextRot,
+        frontFaceNormal: nextNormal,
+        grainAxis: mapGrainHoriz(p.grainAxis),
+        explosionVector: {
+          dx: round2(p.explosionVector.dy),
+          dy: round2(-p.explosionVector.dx),
+          dz: p.explosionVector.dz,
+        },
+      };
+    });
   }
 
   return placements;

@@ -155,6 +155,9 @@ function NotificationPreferencesPanel() {
     onSuccess: (updated) => {
       queryClient.setQueryData(["notification-preferences", userId], updated);
       queryClient.invalidateQueries({ queryKey: ["notification-preferences"] });
+      queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
+      queryClient.invalidateQueries({ queryKey: ["notification-bulletins-bell"] });
+      queryClient.invalidateQueries({ queryKey: ["sidebar-notifications"] });
       toast({ title: "تنظیمات اعلان‌ها ذخیره شد" });
     },
     onError: (e: any) =>
@@ -755,7 +758,8 @@ function NotificationsCenterContent() {
   const userId = useAuthStore((s) => s.user?.id);
   const searchParams = useSearchParams();
   const paramTab = searchParams.get("tab");
-  const paramBulletinId = searchParams.get("bulletinId");
+  const paramBulletinId =
+    searchParams.get("bulletin") ?? searchParams.get("bulletinId");
   const initialTab =
     paramTab === "preferences"
       ? "preferences"

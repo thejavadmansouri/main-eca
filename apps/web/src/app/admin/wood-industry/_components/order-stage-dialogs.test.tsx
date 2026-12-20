@@ -267,10 +267,10 @@ describe("order-stage-*.tsx dialogs", () => {
         technicalReadinessStatus: "COLLABORATOR_DIMENSIONS",
         cuttingRows: [
           expect.objectContaining({
-            partName: "قطعه 1",
+            partName: "درب 1",
             lengthMm: 800,
             widthMm: 450,
-            thicknessMm: 16,
+            thicknessMm: 18,
             quantity: 1,
           }),
         ],

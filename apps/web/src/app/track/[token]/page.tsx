@@ -29,11 +29,10 @@ import {
   QrCode,
   Coins,
   Receipt,
-  Star,
-  ThumbsUp,
-  Heart,
   MessageCircle,
   PenTool,
+  Star,
+  Crown,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -46,7 +45,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { getPublicTracking } from "@/lib/api";
+import { getPublicTracking, submitPublicOrderSatisfaction } from "@/lib/api";
 import { faDate, money, toFa } from "@/lib/format";
 import { Cabinet3DExplodedViewer } from "@/components/wood/cabinet-3d-exploded-viewer";
 import { DigitalSignatureDialog } from "@/components/wood/digital-signature-dialog";
@@ -70,6 +69,11 @@ export default function PublicProjectTrackingPage() {
   const [isSignModalOpen, setIsSignModalOpen] = React.useState(false);
   const [isCopied, setIsCopied] = React.useState(false);
   const [qrDataUrl, setQrDataUrl] = React.useState<string>("");
+  const [surveyScore, setSurveyScore] = React.useState(5);
+  const [surveyWouldRec, setSurveyWouldRec] = React.useState(true);
+  const [surveyComment, setSurveyComment] = React.useState("");
+  const [surveySubmitting, setSurveySubmitting] = React.useState(false);
+  const [surveyDoneMsg, setSurveyDoneMsg] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (typeof window !== "undefined" && isShareModalOpen) {
@@ -78,16 +82,6 @@ export default function PublicProjectTrackingPage() {
         .catch(() => {});
     }
   }, [isShareModalOpen]);
-
-  // نظرسنجی و امتیاز رضایت مشتری
-  const [rating, setRating] = React.useState<number>(5);
-  const [hoverRating, setHoverRating] = React.useState<number | null>(null);
-  const [selectedTags, setSelectedTags] = React.useState<string[]>([
-    "کیفیت عالی متریال",
-    "برخورد حرفه‌ای پرسنل",
-  ]);
-  const [feedbackComment, setFeedbackComment] = React.useState("");
-  const [isFeedbackSubmitted, setIsFeedbackSubmitted] = React.useState(false);
 
   const { data: order, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ["public-tracking", token],
@@ -537,116 +531,121 @@ export default function PublicProjectTrackingPage() {
           </Card>
         )}
 
-        {/* بازخورد و رضایت‌سنجی کارفرما */}
-        <Card className="mt-6 border p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 mb-4">
-            <h3 className="flex items-center gap-2 text-sm font-bold text-foreground">
-              <Heart className="h-4 w-4 text-rose-500" />
-              نظرسنجی و رضایت‌سنجی از کیفیت پروژه
-            </h3>
-            <span className="text-xs text-muted-foreground">صدای شما برای بهبود ما ارزشمند است</span>
-          </div>
+        {/* کارت باشگاه مشتریان و ثبت رضایت پس از نصب */}
+        {(order.currentStage === "INSTALLED" || order.status === "COMPLETED") && (
+          <Card className="mt-6 border bg-card p-6 shadow-sm space-y-4">
+            {order.afterSalesSummary?.club && order.afterSalesSummary.club.clubStatus !== "NOT_ENROLLED" && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20 text-amber-600">
+                    <Crown className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold text-foreground">
+                      عضو باشگاه مشتریان کاردو ({order.afterSalesSummary.club.loyaltyTier?.name || "عضو فعال"})
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      امتیاز فعلی شما: <strong>{toFa(order.afterSalesSummary.club.loyaltyPoints || 0)}</strong> امتیاز قابل تبدیل به تخفیف در سفارش‌های بعدی
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
 
-          {isFeedbackSubmitted ? (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-center">
-              <ThumbsUp className="mx-auto h-8 w-8 text-emerald-600 mb-2" />
-              <h4 className="text-sm font-bold text-foreground">با تشکر از ثبت نظر ارزشمند شما!</h4>
-              <p className="mt-1 text-xs text-muted-foreground">
-                بازخورد شما با موفقیت برای مدیریت کارخانه و واحد کنترل کیفیت ارسال گردید.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div>
-                <p className="text-xs text-muted-foreground mb-2">امتیاز شما به کیفیت و روند اجرای پروژه:</p>
+            {order.afterSalesSummary?.satisfaction?.status === "COMPLETED" ? (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs space-y-1">
+                <p className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4" />
+                  نظر و امتیاز رضایت شما ثبت شده است ({toFa(order.afterSalesSummary.satisfaction.satisfactionScore || 5)} از ۵)
+                </p>
+                {order.afterSalesSummary.satisfaction.feedbackComment && (
+                  <p className="text-muted-foreground">«{order.afterSalesSummary.satisfaction.feedbackComment}»</p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-extrabold text-foreground flex items-center gap-2">
+                    <Star className="h-4 w-4 text-amber-500 fill-amber-400" />
+                    میزان رضایت شما از کیفیت کار و نصب چقدر است؟
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    ثبت نظر شما مستقیماً توسط مدیریت بررسی می‌شود و در صورت نیاز پیگیری فوری انجام خواهد شد.
+                  </p>
+                </div>
+
                 <div className="flex items-center gap-1.5" dir="ltr">
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
                       key={star}
                       type="button"
-                      onMouseEnter={() => setHoverRating(star)}
-                      onMouseLeave={() => setHoverRating(null)}
-                      onClick={() => setRating(star)}
-                      className="p-1 transition-transform hover:scale-125 focus:outline-none"
+                      onClick={() => setSurveyScore(star)}
+                      className="p-1 transition-transform hover:scale-110 cursor-pointer"
                     >
                       <Star
-                        className={`h-7 w-7 transition-colors ${
-                          (hoverRating !== null ? star <= hoverRating : star <= rating)
-                            ? "fill-amber-400 text-amber-400"
-                            : "text-muted-foreground/30"
+                        className={`h-7 w-7 ${
+                          star <= surveyScore ? "fill-amber-400 text-amber-500" : "text-muted-foreground/30"
                         }`}
                       />
                     </button>
                   ))}
-                  <span className="text-xs font-bold text-foreground mr-2" dir="rtl">
-                    {rating === 5
-                      ? "عالی و کاملاً رضایت‌بخش (۵ از ۵)"
-                      : rating === 4
-                      ? "بسیار خوب (۴ از ۵)"
-                      : rating === 3
-                      ? "متوسط (۳ از ۵)"
-                      : "نیازمند بهبود"}
-                  </span>
                 </div>
-              </div>
 
-              {/* تگ‌های سریع رضایت */}
-              <div className="space-y-1.5">
-                <span className="text-xs text-muted-foreground">نقاط قوت برجسته:</span>
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    "کیفیت عالی متریال",
-                    "دقت در برش و نوارکاری",
-                    "خوش‌قولی و تحویل سروقت",
-                    "برخورد حرفه‌ای پرسنل",
-                    "بسته‌بندی ایمن و تمیز",
-                    "نصب دقیق و بی‌نقص",
-                  ].map((tag) => {
-                    const isSelected = selectedTags.includes(tag);
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTags((prev) =>
-                            isSelected ? prev.filter((t) => t !== tag) : [...prev, tag]
-                          );
-                        }}
-                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
-                          isSelected
-                            ? "border-primary bg-primary/10 text-primary shadow-sm"
-                            : "border-border text-muted-foreground hover:border-foreground/30"
-                        }`}
-                      >
-                        {tag}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* یادداشت اختیاری */}
-              <div className="space-y-1.5">
-                <span className="text-xs text-muted-foreground">پیشنهاد یا نوت تکمیلی برای مدیریت:</span>
                 <textarea
                   rows={2}
-                  value={feedbackComment}
-                  onChange={(e) => setFeedbackComment(e.target.value)}
-                  placeholder="در صورت تمایل، هرگونه نکته یا بازخورد خود را بنویسید..."
-                  className="w-full rounded-xl border bg-background p-3 text-xs focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  value={surveyComment}
+                  onChange={(e) => setSurveyComment(e.target.value)}
+                  placeholder="نظر یا پیشنهاد خود درباره نصب و کیفیت کار را بنویسید (اختیاری)..."
+                  className="w-full rounded-xl border bg-muted/30 p-2.5 text-xs focus:outline-none focus:border-primary"
                 />
-              </div>
 
-              <Button
-                size="sm"
-                className="w-full sm:w-auto text-xs"
-                onClick={() => setIsFeedbackSubmitted(true)}
-              >
-                ثبت و ارسال بازخورد به مدیریت
-              </Button>
-            </div>
-          )}
-        </Card>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={surveyWouldRec}
+                      onChange={(e) => setSurveyWouldRec(e.target.checked)}
+                    />
+                    ما را به دوستان و همکاران خود معرفی می‌کنم
+                  </label>
+
+                  <Button
+                    size="sm"
+                    disabled={surveySubmitting}
+                    onClick={async () => {
+                      try {
+                        setSurveySubmitting(true);
+                        const res = await submitPublicOrderSatisfaction(token, {
+                          satisfactionScore: surveyScore,
+                          wouldRecommend: surveyWouldRec,
+                          feedbackComment: surveyComment.trim() || undefined,
+                          dissatisfactionReason: surveyScore <= 3 ? surveyComment.trim() || "نیاز به بررسی و اصلاح" : undefined,
+                        });
+                        setSurveyDoneMsg(
+                          res.ticketCreated
+                            ? `بازخورد شما ثبت شد و تیکت پیگیری فوری #${res.ticketNumber} برای تیم پشتیبانی باز گردید.`
+                            : `با تشکر از امتیاز شما! ${res.pointsAwarded > 0 ? `${toFa(res.pointsAwarded)} امتیاز به باشگاه مشتریان شما اضافه شد.` : ""}`,
+                        );
+                        refetch();
+                      } catch (err: any) {
+                        setSurveyDoneMsg(err?.message || "خطا در ثبت نظرسنجی");
+                      } finally {
+                        setSurveySubmitting(false);
+                      }
+                    }}
+                    className="text-xs font-bold"
+                  >
+                    {surveySubmitting ? "در حال ثبت..." : "ثبت امتیاز رضایت"}
+                  </Button>
+                </div>
+
+                {surveyDoneMsg && (
+                  <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">{surveyDoneMsg}</p>
+                )}
+              </div>
+            )}
+          </Card>
+        )}
 
         {/* فوتر اطلاعات و پشتیبانی */}
         <footer className="mt-8 text-center text-xs text-muted-foreground">

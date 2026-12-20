@@ -1,4 +1,5 @@
 import {
+  buildParametricFurnitureAssembly,
   type ColumnChainSpecInput,
   type ColumnSpec,
   type CurveArchSpec,
@@ -16,7 +17,13 @@ import {
   buildFaceCanvasForPlusChoobModel,
 } from './catalog-model-canvas';
 
-export type StudioPresetCategory = 'curve_arch' | 'column' | 'flat_panel' | 'composite_project';
+export type StudioPresetCategory =
+  | 'curve_arch'
+  | 'column'
+  | 'flat_panel'
+  | 'composite_project'
+  | 'linear_trim'
+  | 'cabinet_units';
 
 export type StudioPresetId =
   | 'hood_canopy_convex'
@@ -44,7 +51,21 @@ export type StudioPresetId =
   | 'drawer_front'
   | 'facade_cover'
   | 'coffee_bar_project_classic'
-  | 'coffee_bar_project_curved';
+  | 'coffee_bar_project_curved'
+  | 'island_capsule_fluted'
+  | 'island_l_waterfall_dual'
+  | 'coffee_bar_master_arch'
+  | 'trim_crown_three_step'
+  | 'trim_crown_classic_doubled'
+  | 'trim_plinth_liner'
+  | 'trim_underlight_strip'
+  | 'trim_underlight_cover'
+  | 'cab_base_gola'
+  | 'cab_sink_pvc'
+  | 'cab_wall_lift'
+  | 'cab_tall_oven_tower'
+  | 'cab_corner_l'
+  | 'cab_corner_45';
 
 export interface StudioPresetDefinition {
   id: StudioPresetId;
@@ -270,6 +291,122 @@ export const STUDIO_PRESETS: readonly StudioPresetDefinition[] = [
     subtitleFa: 'ستون نیم‌دایره R400 + پنل راه‌راه با لاینر ۱۸mm + سرستون + شلف و جاگیلاسی',
     dimensionsHintFa: 'عرض ۲۰۰۰ · ارتفاع ۲۴۰۰ mm (۵ بخش)',
     rowKind: 'COMPOSITE_PROJECT',
+  },
+  {
+    id: 'island_capsule_fluted',
+    category: 'composite_project',
+    titleFa: 'جزیره کپسولی لوکس (دوطرفه + دو سر گرد R450)',
+    subtitleFa: 'بدنه جزیره دوطرفه ۱۶۰۰×۹۰۰ (کشو جلو + ویترین پشت) + دو سرستون نیم‌دایره R450',
+    dimensionsHintFa: '۲۵۰۰ × ۹۰۰ × ۹۰۰ mm (۳ بخش)',
+    rowKind: 'COMPOSITE_PROJECT',
+  },
+  {
+    id: 'island_l_waterfall_dual',
+    category: 'composite_project',
+    titleFa: 'جزیره L-شکل دوارتفاع آبشاری + برش سینک',
+    subtitleFa: 'شاخه اصلی آبشاری فارسی ۴۵° با برش سینک و طبقه بار + بال L عمودبرهم',
+    dimensionsHintFa: '۲۴۰۰ × ۹۵۰ + ۱۶۰۰ × ۵۰۰ mm',
+    rowKind: 'COMPOSITE_PROJECT',
+  },
+  {
+    id: 'coffee_bar_master_arch',
+    category: 'composite_project',
+    titleFa: 'کافی‌بار شاهکار قوسی ترکیبی (ستون + طاق ۵+۳)',
+    subtitleFa: 'ستون ۶ لته چپ + کافی‌بار طاق قوسی وسط + ستون نیم‌دایره راست + تاج سه‌پله',
+    dimensionsHintFa: 'عرض ۲۸۰۰ · ارتفاع ۲۴۰۰ mm (۴ بخش)',
+    rowKind: 'COMPOSITE_PROJECT',
+  },
+
+  // ── Cabinet Units (کابینت و یونیت‌های تخصصی) ──
+  {
+    id: 'cab_base_gola',
+    category: 'cabinet_units',
+    titleFa: 'یونیت زمینی مدرن گولا (۲ درب)',
+    subtitleFa: 'یونیت ۸۰۰×۵۵۰×۸۶۰ با پاخور ۱۰۰، صفحه رویی و طبقه داخلی',
+    dimensionsHintFa: '۸۰۰ × ۵۵۰ × ۸۶۰ mm',
+    rowKind: 'PARAMETRIC_ASSEMBLY',
+  },
+  {
+    id: 'cab_sink_pvc',
+    category: 'cabinet_units',
+    titleFa: 'یونیت سینک با برش آماده صفحه',
+    subtitleFa: 'یونیت ۹۰۰×۵۵۰×۸۶۰ با برش سینک ۷۶۰×۴۸۰ روی صفحه رویی',
+    dimensionsHintFa: '۹۰۰ × ۵۵۰ × ۸۶۰ mm',
+    rowKind: 'PARAMETRIC_ASSEMBLY',
+  },
+  {
+    id: 'cab_wall_lift',
+    category: 'cabinet_units',
+    titleFa: 'یونیت هوایی دوطبقه با زیرچراغی لاینردار',
+    subtitleFa: 'کابینت هوایی ۹۰۰×۳۲۰×۹۰۰ + کفی‌پوش لاینر LED متصل',
+    dimensionsHintFa: '۹۰۰ × ۳۲۰ × ۹۰۰ mm',
+    rowKind: 'PARAMETRIC_ASSEMBLY',
+  },
+  {
+    id: 'cab_tall_oven_tower',
+    category: 'cabinet_units',
+    titleFa: 'یونیت قدی برج فر و مایکروویو',
+    subtitleFa: '۲ کشو پایین + فضای باز فر و مایکروویو + کمد بالایی و تاج',
+    dimensionsHintFa: '۶۰۰ × ۵۸۰ × ۲۲۰۰ mm',
+    rowKind: 'PARAMETRIC_ASSEMBLY',
+  },
+  {
+    id: 'cab_corner_l',
+    category: 'cabinet_units',
+    titleFa: 'یونیت کنج L (دو یونیت ۹۰ درجه)',
+    subtitleFa: 'پروژه ترکیبی دو یونیت زمینی عمودبرهم برای کنج آشپزخانه',
+    dimensionsHintFa: '۹۰۰×۵۵۰ + ۹۰۰×۵۵۰ mm',
+    rowKind: 'COMPOSITE_PROJECT',
+  },
+  {
+    id: 'cab_corner_45',
+    category: 'cabinet_units',
+    titleFa: 'یونیت کنج مورب ۴۵ درجه',
+    subtitleFa: 'یونیت کنج با پیشانی پخ‌دار و درب تک‌لنگه + طبقه داخلی',
+    dimensionsHintFa: '۹۰۰ × ۹۰۰ × ۸۶۰ mm',
+    rowKind: 'PARAMETRIC_ASSEMBLY',
+  },
+
+  // ── Phase 13: Linear Trim (تاج، پاخور و زیرچراغی) ──
+  {
+    id: 'trim_crown_three_step',
+    category: 'linear_trim',
+    titleFa: 'تاج سه‌پله ۱۰ سانت (۱۵ متر)',
+    subtitleFa: 'تاج ساده سه‌پله قابل تنظیم متراژ با شاخه‌بندی خودکار ۲۴۰۰mm',
+    dimensionsHintFa: '۱۵ متر · ارتفاع ۱۰۰ · ضخامت ۱۸ mm',
+    rowKind: 'LINEAR_TRIM',
+  },
+  {
+    id: 'trim_crown_classic_doubled',
+    category: 'linear_trim',
+    titleFa: 'تاج کلاسیک روتاجی‌دوبل + پشت‌تاجی فارسی',
+    subtitleFa: 'بدنه ۱۰ سانت سه‌پله + روتاجی دوبل ۳۲ میل تیغه کلاسیک + عقب‌نشینی ۲ سانت',
+    dimensionsHintFa: '۶ متر · ارتفاع نما ۱۳۲ · آفست ۲۰- mm',
+    rowKind: 'LINEAR_TRIM',
+  },
+  {
+    id: 'trim_plinth_liner',
+    category: 'linear_trim',
+    titleFa: 'پاخور لاینردار + نوار ژله‌ای آب‌بند',
+    subtitleFa: 'پاخور ۱۰ سانت با شیار لاینر توکار و نوار سیلیکونی کف',
+    dimensionsHintFa: '۴.۸ متر · ارتفاع ۱۰۰ · لاینر ۱۴×۹ mm',
+    rowKind: 'LINEAR_TRIM',
+  },
+  {
+    id: 'trim_underlight_strip',
+    category: 'linear_trim',
+    titleFa: 'زیرچراغی تریشه‌ای ۵ سانت',
+    subtitleFa: 'تریشه آویز زیر کابینت هوایی با طرح دوپله هماهنگ با تاج',
+    dimensionsHintFa: '۳.۶ متر · ارتفاع ۵۰ · ضخامت ۱۶ mm',
+    rowKind: 'LINEAR_TRIM',
+  },
+  {
+    id: 'trim_underlight_cover',
+    category: 'linear_trim',
+    titleFa: 'زیرچراغی کفی‌پوش لاینر فلت (دوپله)',
+    subtitleFa: 'پوشش کامل زیر یونیت هوایی + شیار لاینر فلت دوپله + سوراخ سیم',
+    dimensionsHintFa: '۴.۲ متر · عمق ۳۲۰ · لاینر ۱۷×۱۰ / ۲۴×۲ mm',
+    rowKind: 'LINEAR_TRIM',
   },
 ];
 
@@ -1617,6 +1754,638 @@ export function createPresetRow(
         quantity: 1,
         kind: 'COMPOSITE_PROJECT',
         spec: projSpec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'trim_crown_three_step':
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('trim-crown'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'تاج سه‌پله ۱۰ سانت',
+        quantity: 1,
+        kind: 'LINEAR_TRIM',
+        spec: {
+          schemaVersion: 1,
+          trimCategory: 'CROWN',
+          coatingMode: 'POLYURETHANE',
+          lengthInputMode: 'TOTAL_METERS',
+          totalLengthMm: 15000,
+          preferredStickLengthMm: 2400,
+          stickPolicy: 'MIN_STICKS_EXACT_REMAINDER',
+          mainBody: {
+            heightBasis: 'MAIN_BODY',
+            heightMm: 100,
+            thicknessMm: thickness,
+            profile: 'THREE_STEP',
+            profileDepthMm: 9,
+          },
+          topCap: { mode: 'NONE' },
+          backer: { mode: 'NONE' },
+          underCrown: { mode: 'NONE' },
+        },
+      };
+
+    case 'trim_crown_classic_doubled':
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('trim-crown-classic'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'تاج کلاسیک روتاجی‌دوبل',
+        quantity: 1,
+        kind: 'LINEAR_TRIM',
+        spec: {
+          schemaVersion: 1,
+          trimCategory: 'CROWN',
+          coatingMode: 'POLYURETHANE',
+          lengthInputMode: 'TOTAL_METERS',
+          totalLengthMm: 6000,
+          preferredStickLengthMm: 2400,
+          setbackFromUnitFrontMm: -20,
+          mainBody: {
+            heightBasis: 'MAIN_BODY',
+            heightMm: 100,
+            thicknessMm: thickness,
+            profile: 'THREE_STEP',
+            profileDepthMm: 9,
+          },
+          topCap: {
+            mode: 'DOUBLED_PROCESSED',
+            depthMm: 60,
+            overhangFrontMm: 22,
+            thicknessMm: 16,
+            profile: 'CLASSIC_BIT',
+            doubling: { mode: 'FULL_LAMINATION', layerCount: 2, backLayerThicknessMm: 16, laminationTrimOversizeMm: 5 },
+          },
+          backer: { mode: 'MITER_45', widthMm: 45, thicknessMm: 16, visibleToFinish: false },
+          underCrown: { mode: 'NONE' },
+        },
+      };
+
+    case 'trim_plinth_liner':
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('trim-plinth'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'پاخور لاینردار و آب‌بند',
+        quantity: 1,
+        kind: 'LINEAR_TRIM',
+        spec: {
+          schemaVersion: 1,
+          trimCategory: 'PLINTH',
+          coatingMode: 'POLYURETHANE',
+          lengthInputMode: 'TOTAL_METERS',
+          totalLengthMm: 4800,
+          preferredStickLengthMm: 2400,
+          mainBody: { heightMm: 100, thicknessMm: thickness, profile: 'FLAT' },
+          linerChannel: {
+            enabled: true,
+            mountMode: 'RECESSED',
+            sectionKind: 'STRAIGHT',
+            widthMm: 14,
+            depthMm: 9,
+            anchorRef: 'TOP',
+            offsetMm: 18,
+            endMarginMm: 40,
+            seamContinuous: true,
+          },
+          plinthWaterproofSeal: true,
+        },
+      };
+
+    case 'trim_underlight_strip':
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('trim-ul-strip'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'زیرچراغی تریشه‌ای ۵ سانت',
+        quantity: 1,
+        kind: 'LINEAR_TRIM',
+        spec: {
+          schemaVersion: 1,
+          trimCategory: 'UNDER_LIGHT_STRIP',
+          coatingMode: 'POLYURETHANE',
+          underLightOrientation: 'VERTICAL_APRON',
+          lengthInputMode: 'TOTAL_METERS',
+          totalLengthMm: 3600,
+          preferredStickLengthMm: 2400,
+          mainBody: { heightMm: 50, thicknessMm: 16, profile: 'TWO_STEP', profileDepthMm: 6 },
+          backer: { mode: 'GLUED_BACK', widthMm: 35, thicknessMm: 16, visibleToFinish: false },
+        },
+      };
+
+    case 'trim_underlight_cover':
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('trim-ul-cover'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'زیرچراغی کفی‌پوش لاینر فلت',
+        quantity: 1,
+        kind: 'LINEAR_TRIM',
+        spec: {
+          schemaVersion: 1,
+          trimCategory: 'UNDER_LIGHT_COVER',
+          coatingMode: 'POLYURETHANE',
+          lengthInputMode: 'TOTAL_METERS',
+          totalLengthMm: 4200,
+          preferredStickLengthMm: 2400,
+          coverPanel: {
+            depthMm: 320,
+            thicknessMm: 18,
+            frontFlushMode: 'FLUSH_CARCASS',
+            backClearanceMm: 0,
+            frontReturnLipMm: 0,
+            frontReturnJoin: 'NONE',
+          },
+          linerChannel: {
+            enabled: true,
+            mountMode: 'RECESSED',
+            sectionKind: 'FLANGED_FLUSH',
+            widthMm: 17,
+            depthMm: 10,
+            flangeWidthMm: 24,
+            flangeDepthMm: 2,
+            anchorRef: 'FROM_FRONT',
+            offsetMm: 75,
+            endMarginMm: 40,
+            seamContinuous: true,
+            wireExitHole: { enabled: true, diameterMm: 10, side: 'RIGHT' },
+          },
+        },
+      };
+
+    case 'island_capsule_fluted': {
+      const centerBuilt = buildParametricFurnitureAssembly({
+        subKind: 'ISLAND',
+        partName: 'بدنه جزیره دوطرفه',
+        totalLengthMm: 1600,
+        totalDepthMm: 900,
+        totalHeightMm: 900,
+        plinthHeightMm: 100,
+        lowerHeightMm: 764,
+        countertop: {
+          enabled: true,
+          thicknessMm: 36,
+          overhangLeftMm: 0,
+          overhangRightMm: 0,
+          overhangFrontMm: 30,
+          overhangBackMm: 270,
+          cornerRadiusMm: 20,
+        },
+        leftWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: false, waterfall: false },
+        rightWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: false, waterfall: false },
+        topStyle: { kind: 'RECTANGLE', thicknessMm: 18, fasciaHeightMm: 100 },
+        back: { mode: 'DECORATIVE', thicknessMm: 18, grooveEngagementMm: 6, setbackFromRearMm: 18, exteriorVisible: true, doubleSided: true },
+        lowerForm: 'DRAWER_BASE',
+        zones: [
+          { id: 'front-drawers', side: 'FRONT', kind: 'DRAWER_STACK', widthMode: 'FLEX', front: 'OPEN', drawerCount: 3 },
+          { id: 'back-vitrine', side: 'BACK', depthMm: 260, kind: 'CABINET', widthMode: 'FLEX', front: 'GLASS_DOOR', leafCount: 2 },
+        ],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      const leftCapCol: RectFilletedSpec = {
+        kind: 'RECT_FILLETED',
+        widthMm: 450,
+        depthMm: 900,
+        heightMm: 900,
+        thicknessMm: 18,
+        openBack: false,
+        corners: {
+          tl: { kind: 'FILLET', radiusMm: 440, dxMm: 0, dyMm: 0 },
+          tr: { kind: 'SHARP', radiusMm: 0, dxMm: 0, dyMm: 0 },
+          bl: { kind: 'FILLET', radiusMm: 440, dxMm: 0, dyMm: 0 },
+          br: { kind: 'SHARP', radiusMm: 0, dxMm: 0, dyMm: 0 },
+        },
+        constructionMethod: '5+3',
+        shellMode: 'CONTINUOUS_SHELL',
+        generateBulkheads: true,
+        bulkheadSpacingMm: 450,
+      };
+      const rightCapCol: RectFilletedSpec = {
+        ...leftCapCol,
+        corners: {
+          tl: { kind: 'SHARP', radiusMm: 0, dxMm: 0, dyMm: 0 },
+          tr: { kind: 'FILLET', radiusMm: 440, dxMm: 0, dyMm: 0 },
+          bl: { kind: 'SHARP', radiusMm: 0, dxMm: 0, dyMm: 0 },
+          br: { kind: 'FILLET', radiusMm: 440, dxMm: 0, dyMm: 0 },
+        },
+      };
+      const projSpec: StudioCompositeProjectSpecInput = {
+        partName: 'جزیره کپسولی لوکس',
+        category: 'ISLAND',
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+        finish: 'POLYURETHANE',
+        subItems: [
+          {
+            subItemId: 'capsule-center',
+            label: 'بدنه جزیره دوطرفه',
+            kind: 'PARAMETRIC_ASSEMBLY',
+            spec: centerBuilt.spec as unknown as Record<string, unknown>,
+            transform3D: { xMm: 0, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+          {
+            subItemId: 'capsule-left-cap',
+            label: 'سرستون نیم‌دایره چپ',
+            kind: 'COLUMN',
+            spec: { columnSpec: leftCapCol, materialId: 'mdf_18_standard' },
+            transform3D: { xMm: -1025, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+          {
+            subItemId: 'capsule-right-cap',
+            label: 'سرستون نیم‌دایره راست',
+            kind: 'COLUMN',
+            spec: { columnSpec: rightCapCol, materialId: 'mdf_18_standard' },
+            transform3D: { xMm: 1025, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+        ],
+      };
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('island-capsule'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'جزیره کپسولی لوکس',
+        quantity: 1,
+        kind: 'COMPOSITE_PROJECT',
+        spec: projSpec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'island_l_waterfall_dual': {
+      const mainBuilt = buildParametricFurnitureAssembly({
+        subKind: 'ISLAND',
+        partName: 'شاخه اصلی جزیره آبشاری',
+        totalLengthMm: 2400,
+        totalDepthMm: 950,
+        totalHeightMm: 900,
+        plinthHeightMm: 100,
+        lowerHeightMm: 764,
+        countertop: {
+          enabled: true,
+          thicknessMm: 36,
+          overhangLeftMm: 0,
+          overhangRightMm: 0,
+          overhangFrontMm: 25,
+          overhangBackMm: 250,
+          cutouts: [
+            {
+              id: 'island-sink',
+              label: 'برش سینک',
+              purpose: 'SINK',
+              shape: 'RECT',
+              xMm: 400,
+              yMm: 200,
+              widthMm: 760,
+              heightMm: 480,
+              cornerRadiusMm: 15,
+            },
+          ],
+          barTier: {
+            enabled: true,
+            elevationAboveCounterMm: 160,
+            depthMm: 320,
+            thicknessMm: 36,
+            side: 'BACK',
+          },
+        },
+        leftWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: true, waterfall: true },
+        rightWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: true, waterfall: false },
+        topStyle: { kind: 'RECTANGLE', thicknessMm: 18, fasciaHeightMm: 100 },
+        back: { mode: 'DECORATIVE', thicknessMm: 18, grooveEngagementMm: 6, setbackFromRearMm: 18, exteriorVisible: true, doubleSided: true },
+        lowerForm: 'DOOR_BASE',
+        zones: [
+          { id: 'main-doors', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 2 },
+          { id: 'main-drawers', side: 'FRONT', kind: 'DRAWER_STACK', widthMode: 'FLEX', front: 'OPEN', drawerCount: 3 },
+        ],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      const wingBuilt = buildParametricFurnitureAssembly({
+        subKind: 'ISLAND',
+        partName: 'بال L جزیره',
+        totalLengthMm: 1600,
+        totalDepthMm: 500,
+        totalHeightMm: 900,
+        plinthHeightMm: 100,
+        lowerHeightMm: 764,
+        countertop: {
+          enabled: true,
+          thicknessMm: 36,
+          overhangLeftMm: 0,
+          overhangRightMm: 0,
+          overhangFrontMm: 20,
+          overhangBackMm: 20,
+        },
+        leftWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: true, waterfall: false },
+        rightWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: true, waterfall: true },
+        topStyle: { kind: 'RECTANGLE', thicknessMm: 18, fasciaHeightMm: 100 },
+        back: { mode: 'DECORATIVE', thicknessMm: 18, grooveEngagementMm: 6, setbackFromRearMm: 18, exteriorVisible: true, doubleSided: true },
+        lowerForm: 'DOOR_BASE',
+        zones: [
+          { id: 'wing-doors', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 2 },
+        ],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      const projSpec: StudioCompositeProjectSpecInput = {
+        partName: 'جزیره L-شکل دوارتفاع آبشاری',
+        category: 'ISLAND',
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+        finish: 'POLYURETHANE',
+        subItems: [
+          {
+            subItemId: 'l-main-branch',
+            label: 'شاخه اصلی جزیره',
+            kind: 'PARAMETRIC_ASSEMBLY',
+            spec: mainBuilt.spec as unknown as Record<string, unknown>,
+            transform3D: { xMm: 0, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+          {
+            subItemId: 'l-wing-branch',
+            label: 'بال L عمود',
+            kind: 'PARAMETRIC_ASSEMBLY',
+            spec: wingBuilt.spec as unknown as Record<string, unknown>,
+            transform3D: { xMm: 950, yMm: 0, zMm: 1275, rotYDeg: 90 },
+          },
+        ],
+      };
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('island-l-dual'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'جزیره L-شکل دوارتفاع آبشاری',
+        quantity: 1,
+        kind: 'COMPOSITE_PROJECT',
+        spec: projSpec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'coffee_bar_master_arch': {
+      const centerBar = buildParametricFurnitureAssembly({
+        subKind: 'COFFEE_BAR',
+        partName: 'بدنه مرکزی کافی‌بار قوسی',
+        totalLengthMm: 1600,
+        totalDepthMm: 600,
+        totalHeightMm: 2400,
+        plinthHeightMm: 100,
+        lowerHeightMm: 820,
+        leftWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: true, waterfall: false },
+        rightWall: { kind: 'SINGLE_LAYER', thicknessMm: 18, exteriorVisible: true, waterfall: false },
+        topStyle: { kind: 'ARCH', thicknessMm: 18, fasciaHeightMm: 340, chordMm: 1300, sagittaMm: 220, ribCount: 3 },
+        back: { mode: 'DECORATIVE', thicknessMm: 18, grooveEngagementMm: 6, setbackFromRearMm: 18, exteriorVisible: true, doubleSided: false },
+        lowerForm: 'ARCH',
+        zones: [
+          { id: 'bar-left-cab', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'GLASS_DOOR', leafCount: 2 },
+          { id: 'bar-right-dr', side: 'FRONT', kind: 'DRAWER_STACK', widthMode: 'FLEX', front: 'OPEN', drawerCount: 2 },
+        ],
+        shelves: [
+          { id: 'bar-sh-1', kind: 'FLOATING_SHELF', elevationFromFloorMm: 1450, thicknessMm: 25, frontSetbackMm: 40, lightLiner: true },
+        ],
+        stemwareRacks: [
+          { id: 'bar-rack-1', mode: 'HARDWARE_ACCESSORY', widthMm: 360, depthMm: 240, heightMm: 32, yMm: 1390, railCount: 3, pitchMm: 90, slotWidthMm: 22 },
+        ],
+        linerLocations: ['UNDER_ARCH', 'UNDER_SHELF'],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      const leftStaveRow = createPresetRow('col_customer_6stave', { rowId: 'master-col-l', thicknessMm: 18 });
+      const rightCurveRow = createPresetRow('col_rect_filleted_r400_semi', { rowId: 'master-col-r', thicknessMm: 18 });
+      const projSpec: StudioCompositeProjectSpecInput = {
+        partName: 'کافی‌بار شاهکار قوسی ترکیبی',
+        category: 'COFFEE_BAR',
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+        finish: 'POLYURETHANE',
+        subItems: [
+          {
+            subItemId: 'master-center-bar',
+            label: 'بدنه کافی‌بار قوسی',
+            kind: 'PARAMETRIC_ASSEMBLY',
+            spec: centerBar.spec as unknown as Record<string, unknown>,
+            transform3D: { xMm: 0, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+          {
+            subItemId: 'master-left-6stave',
+            label: 'ستون ۶ لته چپ',
+            kind: 'COLUMN',
+            spec: leftStaveRow.spec,
+            transform3D: { xMm: -960, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+          {
+            subItemId: 'master-right-curved',
+            label: 'ستون نیم‌دایره راست',
+            kind: 'COLUMN',
+            spec: rightCurveRow.spec,
+            transform3D: { xMm: 1000, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+        ],
+      };
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('coffeebar-master'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'کافی‌بار شاهکار قوسی ترکیبی',
+        quantity: 1,
+        kind: 'COMPOSITE_PROJECT',
+        spec: projSpec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'cab_base_gola': {
+      const built = buildParametricFurnitureAssembly({
+        subKind: 'COFFEE_BAR',
+        partName: 'یونیت زمینی مدرن گولا',
+        totalLengthMm: 800,
+        totalDepthMm: 550,
+        totalHeightMm: 860,
+        plinthHeightMm: 100,
+        lowerHeightMm: 724,
+        countertop: { enabled: true, thicknessMm: 36, overhangLeftMm: 0, overhangRightMm: 0, overhangFrontMm: 20, overhangBackMm: 0 },
+        zones: [{ id: 'base-doors', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 2 }],
+        shelves: [{ id: 'base-sh-1', kind: 'SHELF', elevationFromFloorMm: 460, thicknessMm: 18, frontSetbackMm: 40 }],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('cab-base'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'یونیت زمینی مدرن گولا',
+        quantity: 1,
+        kind: 'PARAMETRIC_ASSEMBLY',
+        spec: built.spec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'cab_sink_pvc': {
+      const built = buildParametricFurnitureAssembly({
+        subKind: 'COFFEE_BAR',
+        partName: 'یونیت سینک با برش صفحه',
+        totalLengthMm: 900,
+        totalDepthMm: 550,
+        totalHeightMm: 860,
+        plinthHeightMm: 100,
+        lowerHeightMm: 724,
+        countertop: {
+          enabled: true,
+          thicknessMm: 36,
+          overhangLeftMm: 0,
+          overhangRightMm: 0,
+          overhangFrontMm: 20,
+          overhangBackMm: 0,
+          cutouts: [{ id: 'cab-sink-cut', label: 'برش سینک', purpose: 'SINK', shape: 'RECT', xMm: 70, yMm: 35, widthMm: 760, heightMm: 480, cornerRadiusMm: 15 }],
+        },
+        back: { mode: 'NONE', thicknessMm: 18, grooveEngagementMm: 6, setbackFromRearMm: 18, exteriorVisible: false, doubleSided: false },
+        zones: [{ id: 'sink-doors', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 2 }],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('cab-sink'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'یونیت سینک با برش صفحه',
+        quantity: 1,
+        kind: 'PARAMETRIC_ASSEMBLY',
+        spec: built.spec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'cab_wall_lift': {
+      const built = buildParametricFurnitureAssembly({
+        subKind: 'DECOR',
+        partName: 'یونیت هوایی دوطبقه لاینردار',
+        totalLengthMm: 900,
+        totalDepthMm: 320,
+        totalHeightMm: 900,
+        plinthHeightMm: 0,
+        lowerHeightMm: 900,
+        zones: [{ id: 'wall-doors', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 2 }],
+        shelves: [{ id: 'wall-sh-1', kind: 'SHELF', elevationFromFloorMm: 450, thicknessMm: 18, frontSetbackMm: 20 }],
+        attachedTrims: {
+          underLight: { enabled: true, wrapSides: 'FRONT_ONLY', kind: 'COVER_PANEL', heightOrDepthMm: 320, thicknessMm: 18, linerEnabled: true, flangedFlush: true, coatingMode: 'POLYURETHANE' },
+        },
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('cab-wall'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'یونیت هوایی دوطبقه لاینردار',
+        quantity: 1,
+        kind: 'PARAMETRIC_ASSEMBLY',
+        spec: built.spec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'cab_tall_oven_tower': {
+      const built = buildParametricFurnitureAssembly({
+        subKind: 'DECOR',
+        partName: 'یونیت قدی برج فر و مایکروویو',
+        totalLengthMm: 600,
+        totalDepthMm: 580,
+        totalHeightMm: 2200,
+        plinthHeightMm: 100,
+        lowerHeightMm: 700,
+        zones: [
+          { id: 'tower-drawers', side: 'FRONT', kind: 'DRAWER_STACK', widthMode: 'FIXED_MM', widthMm: 564, startXMm: 0, bottomElevationMm: 100, heightMm: 620, front: 'OPEN', drawerCount: 2 },
+          { id: 'tower-upper-door', side: 'FRONT', kind: 'CABINET', widthMode: 'FIXED_MM', widthMm: 564, startXMm: 0, bottomElevationMm: 1680, heightMm: 500, front: 'DOOR', leafCount: 1 },
+        ],
+        shelves: [
+          { id: 'tower-sh-oven-bot', kind: 'SHELF', elevationFromFloorMm: 720, thicknessMm: 18, frontSetbackMm: 20 },
+          { id: 'tower-sh-micro-bot', kind: 'SHELF', elevationFromFloorMm: 1320, thicknessMm: 18, frontSetbackMm: 20 },
+          { id: 'tower-sh-upper-bot', kind: 'SHELF', elevationFromFloorMm: 1680, thicknessMm: 18, frontSetbackMm: 20 },
+        ],
+        attachedTrims: {
+          crown: { enabled: true, wrapSides: 'FRONT_ONLY', heightMm: 100, thicknessMm: 18, profile: 'THREE_STEP', topCapMode: 'NONE', setbackFromUnitFrontMm: 0, coatingMode: 'POLYURETHANE' },
+        },
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('cab-tower'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'یونیت قدی برج فر و مایکروویو',
+        quantity: 1,
+        kind: 'PARAMETRIC_ASSEMBLY',
+        spec: built.spec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'cab_corner_l': {
+      const armA = buildParametricFurnitureAssembly({
+        subKind: 'COFFEE_BAR',
+        partName: 'شاخه اول کنج L',
+        totalLengthMm: 900,
+        totalDepthMm: 550,
+        totalHeightMm: 860,
+        plinthHeightMm: 100,
+        lowerHeightMm: 724,
+        countertop: { enabled: true, thicknessMm: 36, overhangLeftMm: 0, overhangRightMm: 0, overhangFrontMm: 20, overhangBackMm: 0 },
+        zones: [{ id: 'corner-a-door', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 1 }],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      const armB = buildParametricFurnitureAssembly({
+        subKind: 'COFFEE_BAR',
+        partName: 'شاخه دوم کنج L',
+        totalLengthMm: 900,
+        totalDepthMm: 550,
+        totalHeightMm: 860,
+        plinthHeightMm: 100,
+        lowerHeightMm: 724,
+        countertop: { enabled: true, thicknessMm: 36, overhangLeftMm: 0, overhangRightMm: 0, overhangFrontMm: 20, overhangBackMm: 0 },
+        zones: [{ id: 'corner-b-door', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 2 }],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      const projSpec: StudioCompositeProjectSpecInput = {
+        partName: 'یونیت کنج L آشپزخانه',
+        category: 'CABINET',
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+        subItems: [
+          {
+            subItemId: 'corner-arm-a',
+            label: 'شاخه اصلی کنج',
+            kind: 'PARAMETRIC_ASSEMBLY',
+            spec: armA.spec as unknown as Record<string, unknown>,
+            transform3D: { xMm: 0, yMm: 0, zMm: 0, rotYDeg: 0 },
+          },
+          {
+            subItemId: 'corner-arm-b',
+            label: 'شاخه عمود کنج',
+            kind: 'PARAMETRIC_ASSEMBLY',
+            spec: armB.spec as unknown as Record<string, unknown>,
+            transform3D: { xMm: 175, yMm: 0, zMm: 725, rotYDeg: 90 },
+          },
+        ],
+      };
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('cab-corner-l'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'یونیت کنج L آشپزخانه',
+        quantity: 1,
+        kind: 'COMPOSITE_PROJECT',
+        spec: projSpec as unknown as Record<string, unknown>,
+      };
+    }
+
+    case 'cab_corner_45': {
+      const built = buildParametricFurnitureAssembly({
+        subKind: 'COFFEE_BAR',
+        partName: 'یونیت کنج مورب ۴۵ درجه',
+        totalLengthMm: 900,
+        totalDepthMm: 900,
+        totalHeightMm: 860,
+        plinthHeightMm: 100,
+        lowerHeightMm: 724,
+        countertop: { enabled: true, thicknessMm: 36, overhangLeftMm: 0, overhangRightMm: 0, overhangFrontMm: 20, overhangBackMm: 0 },
+        topStyle: { kind: 'CHAMFERED', thicknessMm: 18, fasciaHeightMm: 90, chamferDxMm: 120, chamferDyMm: 60 },
+        zones: [{ id: 'corner-45-door', side: 'FRONT', kind: 'CABINET', widthMode: 'FLEX', front: 'DOOR', leafCount: 1 }],
+        shelves: [{ id: 'corner-45-sh', kind: 'SHELF', elevationFromFloorMm: 460, thicknessMm: 18, frontSetbackMm: 40 }],
+        materialId: 'mdf_18_standard',
+        materialType: 'ام‌دی‌اف ۱۸ میل استاندارد',
+      });
+      return {
+        studioRowId: opts.rowId ?? createStudioRowId('cab-corner-45'),
+        ...(rowOrder !== undefined ? { rowOrder } : {}),
+        label: 'یونیت کنج مورب ۴۵ درجه',
+        quantity: 1,
+        kind: 'PARAMETRIC_ASSEMBLY',
+        spec: built.spec as unknown as Record<string, unknown>,
       };
     }
 

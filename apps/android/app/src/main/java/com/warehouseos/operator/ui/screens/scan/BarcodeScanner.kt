@@ -57,6 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun BarcodeScanner(
     modifier: Modifier = Modifier,
+    resetKey: Any? = Unit,
     onBarcodeDetected: (String) -> Unit,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -64,6 +65,9 @@ fun BarcodeScanner(
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     val hasReported = remember { AtomicBoolean(false) }
+    LaunchedEffect(resetKey) {
+        hasReported.set(false)
+    }
     val scanner = remember {
         BarcodeScanning.getClient(
             BarcodeScannerOptions.Builder()

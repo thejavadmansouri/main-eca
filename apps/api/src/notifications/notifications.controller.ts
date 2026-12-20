@@ -30,6 +30,7 @@ import {
   CreateBulletinDto,
   CreateChatGroupDto,
   CreateNotificationDto,
+  CreateProjectGroupAssetDto,
   DismissSidebarAlertsDto,
   GlobalAlertHideDto,
   GlobalAlertRestoreDto,
@@ -46,6 +47,8 @@ import {
   UpdateBulletinDto,
   UpdateChatGroupDto,
   UpdateConversationMuteDto,
+  UpdateDefaultChatChannelDto,
+  UpdateProjectGroupSettingsDto,
   UpdateUserNotificationPreferenceDto,
 } from './dto/notification.dto';
 import { CHAT_UPLOAD_MAX_BYTES } from './chat-files';
@@ -462,6 +465,27 @@ export class NotificationsController {
   // گروه‌های کاری سفارشی (دیتابیسی، مشترک بین همهٔ پرسنل)
   // ══════════════════════════════════════════════════════════════════════════
 
+  /** فهرست گروه‌های عمومی پیش‌فرض با نام/شرح/آیکون سفارشی‌شده. */
+  @Get('default-channels')
+  listDefaultChatChannels() {
+    return this.service.listDefaultChatChannels();
+  }
+
+  /** ویرایش نام، شرح و آیکون گروه‌های عمومی پیش‌فرض (مدیران). */
+  @Patch('default-channels/:channelId')
+  updateDefaultChatChannel(
+    @Req() req: any,
+    @Param('channelId') channelId: string,
+    @Body() dto: UpdateDefaultChatChannelDto,
+  ) {
+    return this.service.updateDefaultChatChannel(
+      req.user.userId,
+      channelId,
+      dto,
+      req.user.role,
+    );
+  }
+
   /** گروه‌هایی که کاربر جاری عضو آن‌هاست. */
   @Get('groups')
   listChatGroups(@Req() req: any) {
@@ -485,7 +509,34 @@ export class NotificationsController {
 
   @Get('groups/:id/project-info')
   getProjectGroupInfo(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.getProjectGroupInfo(req.user.userId, id);
+    return this.service.getProjectGroupInfo(req.user.userId, id, req.user.role);
+  }
+
+  @Patch('groups/:id/project-settings')
+  updateProjectGroupSettings(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateProjectGroupSettingsDto,
+  ) {
+    return this.service.updateProjectGroupSettings(req.user.userId, id, dto, req.user.role);
+  }
+
+  @Post('groups/:id/project-assets')
+  createProjectGroupAsset(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateProjectGroupAssetDto,
+  ) {
+    return this.service.createProjectGroupAsset(req.user.userId, id, dto, req.user.role);
+  }
+
+  @Delete('groups/:id/project-assets/:assetId')
+  deleteProjectGroupAsset(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('assetId', ParseUUIDPipe) assetId: string,
+  ) {
+    return this.service.deleteProjectGroupAsset(req.user.userId, id, assetId, req.user.role);
   }
 
   @Post('groups')

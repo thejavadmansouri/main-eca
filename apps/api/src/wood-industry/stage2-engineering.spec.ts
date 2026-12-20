@@ -721,7 +721,7 @@ describe('Stage 2.0 Engineering & Multi-Row Production Parity (API Service)', ()
       ],
     };
     await expect(
-      service.compileAndSyncStudioOrder('ord-multi', { studioDraft: blockedDraft as any }, { userId: 'u-mgr', role: 'MANAGER' }),
+      service.compileAndSyncStudioOrder('ord-multi', { studioDraft: blockedDraft as any, expectedRevision: 0 }, { userId: 'u-mgr', role: 'MANAGER' }),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma._db.items.size).toBe(0);
     expect(prisma._db.revisions.size).toBe(0);
@@ -815,12 +815,21 @@ describe('Stage 2.0 Engineering & Multi-Row Production Parity (API Service)', ()
       workshopStandards: initialWorkshopStandards(), // DEFAULT calibration -> WARNING
     };
     await expect(
-      service.compileAndSyncStudioOrder('ord-multi', { studioDraft: warnDraft as any, expectedRevision: 4 }),
+      service.compileAndSyncStudioOrder('ord-multi', {
+        studioDraft: warnDraft as any,
+        expectedRevision: 4,
+        allowExperimentalMaterials: true,
+      }),
     ).rejects.toBeInstanceOf(BadRequestException);
     await expect(
       service.compileAndSyncStudioOrder(
         'ord-multi',
-        { studioDraft: warnDraft as any, expectedRevision: 4, acknowledgeDfmWarnings: true },
+        {
+          studioDraft: warnDraft as any,
+          expectedRevision: 4,
+          acknowledgeDfmWarnings: true,
+          allowExperimentalMaterials: true,
+        },
         { userId: 'u-staff', role: 'STAFF' },
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
@@ -832,6 +841,7 @@ describe('Stage 2.0 Engineering & Multi-Row Production Parity (API Service)', ()
         expectedRevision: 4,
         acknowledgeDfmWarnings: true,
         warningAcknowledgmentNote: 'Approved for workshop run',
+        allowExperimentalMaterials: true,
       },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
@@ -919,7 +929,7 @@ describe('Stage 2.0 Engineering & Multi-Row Production Parity (API Service)', ()
 
     const rev1: any = await service.compileAndSyncStudioOrder(
       'ord-off',
-      { studioDraft: draft as any, acknowledgeDfmWarnings: true },
+      { studioDraft: draft as any, expectedRevision: 0, acknowledgeDfmWarnings: true },
       { userId: 'u-admin', role: 'ADMIN' },
     );
     expect(rev1.revisionNumber).toBe(1);
@@ -1206,7 +1216,7 @@ describe('Stage 2.0 Engineering & Multi-Row Production Parity (API Service)', ()
 
     const compiled: any = await service.compileAndSyncStudioOrder(
       'ord-fc-del',
-      { studioDraft: draft as any },
+      { studioDraft: draft as any, expectedRevision: 0 },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
     expect(

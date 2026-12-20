@@ -760,7 +760,7 @@ export default function WorkerInstallationsPage() {
               onClick={() => {
                 createMutation.mutate({
                   customerName: newCustomerName.trim(),
-                  contactPhone: newPhone.trim() || "09120000000",
+                  contactPhone: newPhone.trim() || "",
                   projectAddress: newAddress.trim(),
                   driverName: newDriver.trim() || undefined,
                   installerLead: user?.fullName || user?.username || "نصاب کاردو",

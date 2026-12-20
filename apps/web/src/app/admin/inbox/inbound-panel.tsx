@@ -409,18 +409,18 @@ export function InboundPanel({ embedded = false }: { embedded?: boolean }) {
                           <Switch
                             aria-label={`تغییر وضعیت فعال بودن رسید ${r.receiptNumber}`}
                             checked={isVerified}
-                            disabled={isCancelled || adjustMutation.isPending || verifyMutation.isPending}
+                            disabled={isCancelled || adjustMutation.isPending || verifyMutation.isPending || (currentUser?.role === "STAFF" && isVerified)}
                             onCheckedChange={(checked) => {
-                              if (checked) {
+                              if (!checked || currentUser?.role !== "STAFF") {
+                                adjustMutation.mutate({
+                                  id: r.id,
+                                  dto: { active: checked },
+                                });
+                              } else {
                                 verifyMutation.mutate({
                                   id: r.id,
                                   status: "VERIFIED",
-                                  verifiedBy: currentUser?.fullName || currentUser?.username || "مدیر انبار",
-                                });
-                              } else {
-                                adjustMutation.mutate({
-                                  id: r.id,
-                                  dto: { active: false },
+                                  verifiedBy: currentUser?.fullName || currentUser?.username || "اپراتور انبار",
                                 });
                               }
                             }}

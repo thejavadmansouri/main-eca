@@ -3,8 +3,9 @@
 import * as React from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { ApiException } from "@/lib/api-error-messages";
 import {
   Scissors,
   Wrench,
@@ -67,6 +68,16 @@ import {
   openOrderProjectChatGroup,
 } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
+import {
+  SCAN_NETWORK_UNKNOWN_OUTCOME_MESSAGE,
+  SCAN_OFFLINE_UNSENT_MESSAGE,
+  ScanClientPreconditionError,
+  createWorkshopScanSessionBinding,
+  resolveWorkshopOperatorIdentity,
+  useKioskOperatorStore,
+  verifyWorkshopScanSessionBinding,
+  type WorkshopScanSessionBinding,
+} from "@/lib/kiosk-operator-store";
 import { useConnectionStore } from "@/lib/connection-store";
 import { useRealtimeStore } from "@/lib/realtime-store";
 import { KioskOperatorSwitchBar } from "./KioskOperatorSwitchBar";
@@ -227,6 +238,24 @@ export function StationTabletView({
 }: StationTabletViewProps = {}) {
   const queryClient = useQueryClient();
   const currentUser = useAuthStore((s) => s.user);
+  const kioskActiveOperator = useKioskOperatorStore((s) => s.operator);
+  const kioskStationUserId = useKioskOperatorStore((s) => s.stationUserId);
+  const kioskEpoch = useKioskOperatorStore((s) => s.sessionEpoch);
+  const effectiveKioskOperator =
+    currentUser?.id && kioskStationUserId === currentUser.id ? kioskActiveOperator : null;
+  const lastKioskEpochRef = React.useRef(kioskEpoch);
+  React.useEffect(() => {
+    if (lastKioskEpochRef.current === kioskEpoch) return;
+    lastKioskEpochRef.current = kioskEpoch;
+    void Promise.all(
+      [
+        "active-work-sessions",
+        "wood-station-queue",
+        "wood-station-history",
+        "station-batch-review",
+      ].map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
+    );
+  }, [kioskEpoch, queryClient]);
   const isApiOnline = useConnectionStore((s) => s.online);
   const realtimeStatus = useRealtimeStore((s) => s.status);
 
@@ -365,6 +394,113 @@ export function StationTabletView({
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+  const readLiveAuthState = () =>
+    typeof (useAuthStore as any)?.getState === "function"
+      ? useAuthStore.getState()
+      : { user: currentUser, token: null, sessionEpoch: 0 };
+
+  const readLiveKioskState = () =>
+    typeof (useKioskOperatorStore as any)?.getState === "function"
+      ? useKioskOperatorStore.getState()
+      : null;
+
+  const captureWorkshopActionSession = () => {
+    const liveAuth = readLiveAuthState();
+    const liveKiosk = readLiveKioskState();
+    const liveIdentity = resolveWorkshopOperatorIdentity({
+      user: liveAuth?.user ?? currentUser,
+      kioskState: liveKiosk,
+      nowMs: Date.now(),
+    });
+    if (liveIdentity.status !== "valid") {
+      if (
+        liveIdentity.status === "expired" &&
+        typeof liveKiosk?.markExpired === "function"
+      ) {
+        liveKiosk.markExpired(liveAuth?.user?.id ?? currentUser?.id ?? null);
+      }
+      throw new ScanClientPreconditionError(
+        liveIdentity.status === "expired"
+          ? "OPERATOR_TOKEN_EXPIRED"
+          : "MISSING_OPERATOR_IDENTITY",
+        liveIdentity.message,
+        liveIdentity.status === "expired" ? 401 : undefined,
+      );
+    }
+    const sessionBinding = createWorkshopScanSessionBinding({
+      authState: liveAuth,
+      kioskState: liveKiosk,
+      source: liveIdentity.source,
+    });
+    return {
+      operatorName: liveIdentity.name,
+      sessionBinding,
+    };
+  };
+
+  const assertWorkshopSessionOnlineAndBound = (
+    binding: WorkshopScanSessionBinding,
+  ) => {
+    if (
+      !onlineManager.isOnline() ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    ) {
+      throw new ScanClientPreconditionError(
+        "SCAN_OFFLINE_UNSENT",
+        SCAN_OFFLINE_UNSENT_MESSAGE,
+      );
+    }
+    const liveAuth = readLiveAuthState();
+    const liveKiosk = readLiveKioskState();
+    const verification = verifyWorkshopScanSessionBinding({
+      binding,
+      authState: liveAuth,
+      kioskState: liveKiosk,
+      nowMs: Date.now(),
+    });
+    if (!verification.ok) {
+      if (
+        verification.shouldMarkExpired &&
+        typeof liveKiosk?.markExpired === "function"
+      ) {
+        liveKiosk.markExpired(liveAuth?.user?.id ?? currentUser?.id ?? null);
+      }
+      throw new ScanClientPreconditionError(
+        verification.code,
+        verification.message,
+        verification.code === "OPERATOR_TOKEN_EXPIRED" ? 401 : undefined,
+      );
+    }
+  };
+
+  const formatWorkshopMutationError = (err: unknown, fallback: string) => {
+    if (err instanceof ScanClientPreconditionError) return err.message;
+    if (
+      err instanceof TypeError ||
+      !onlineManager.isOnline() ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    ) {
+      if (err instanceof Error && err.message && !(err instanceof TypeError)) {
+        return err.message;
+      }
+      return SCAN_NETWORK_UNKNOWN_OUTCOME_MESSAGE;
+    }
+    if (err instanceof Error && err.message) return err.message;
+    return fallback;
+  };
+
+  const buildScopedSessionRequestKey = (
+    orderId: string,
+    stationCode: string,
+    binding: WorkshopScanSessionBinding,
+  ) => {
+    const actorScope =
+      binding.source === "kiosk"
+        ? `k_${binding.kioskEmployeeId ?? "none"}_${binding.kioskEpoch}`
+        : `u_${binding.stationUserId ?? "none"}_${binding.authEpoch}`;
+    return `kardo_ws_request_${orderId}_${stationCode}_${actorScope}`;
+  };
 
   const [dossierModalOpen, setDossierModalOpen] = React.useState<boolean>(false);
   const [cncApprovalOpen, setCncApprovalOpen] = React.useState<boolean>(false);
@@ -1018,7 +1154,15 @@ export function StationTabletView({
   }, [defectDialogOpen, defectReturnOptions]);
 
   const handoverMutation = useMutation({
-    mutationFn: (body: any) => processStationHandover(body),
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (vars: {
+      body: Parameters<typeof processStationHandover>[0];
+      sessionBinding: WorkshopScanSessionBinding;
+    }) => {
+      assertWorkshopSessionOnlineAndBound(vars.sessionBinding);
+      return processStationHandover(vars.body);
+    },
     onSuccess: () => {
       void Promise.all(
         [
@@ -1035,7 +1179,12 @@ export function StationTabletView({
   });
 
   const activeSessionsQuery = useQuery({
-    queryKey: ["active-work-sessions", currentUser?.id],
+    queryKey: [
+      "active-work-sessions",
+      currentUser?.id,
+      effectiveKioskOperator?.employeeId ?? null,
+      kioskEpoch,
+    ],
     queryFn: () => getActiveWorkSessions(),
     enabled: Boolean(currentUser),
     refetchInterval: 60000,
@@ -1043,98 +1192,192 @@ export function StationTabletView({
 
   const currentWorkSession = React.useMemo(() => {
     if (!currentUser || !currentOrder) return null;
+    const kioskExpectedName = effectiveKioskOperator
+      ? (effectiveKioskOperator.fullName?.trim() || effectiveKioskOperator.personnelCode?.trim() || "")
+      : "";
     return (
-      (activeSessionsQuery.data || []).find(
-        (row) =>
-          row.productionOrderId === currentOrder.id &&
-          normalizeWorkshopStationCode(row.stationCode) === activeStationCode &&
-          (!row.operatorUserId || row.operatorUserId === currentUser.id),
-      ) || null
+      (activeSessionsQuery.data || []).find((row) => {
+        if (
+          row.productionOrderId !== currentOrder.id ||
+          normalizeWorkshopStationCode(row.stationCode) !== activeStationCode
+        ) {
+          return false;
+        }
+        if (effectiveKioskOperator) {
+          if (row.operatorUserId && row.operatorUserId !== currentUser.id) {
+            return Boolean(
+              effectiveKioskOperator.linkedUserId &&
+                row.operatorUserId === effectiveKioskOperator.linkedUserId,
+            );
+          }
+          if (row.operatorName && kioskExpectedName) {
+            return row.operatorName === kioskExpectedName;
+          }
+          return !row.operatorUserId || row.operatorUserId === currentUser.id;
+        }
+        return !row.operatorUserId || row.operatorUserId === currentUser.id;
+      }) || null
     );
-  }, [activeSessionsQuery.data, currentUser, currentOrder, activeStationCode]);
-
-  const sessionRequestKey = currentOrder
-    ? `kardo_ws_request_${currentOrder.id}_${activeStationCode}`
-    : "";
+  }, [activeSessionsQuery.data, currentUser, currentOrder, activeStationCode, effectiveKioskOperator]);
 
   const startSessionMutation = useMutation({
-    mutationFn: async () => {
-      if (!currentOrder || !activeStationCode) throw new Error("سفارش یا ایستگاه مشخص نیست.");
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (vars: {
+      orderId: string;
+      stationCode: string;
+      operatorName: string;
+      sessionBinding: WorkshopScanSessionBinding;
+      requestKey: string;
+    }) => {
+      assertWorkshopSessionOnlineAndBound(vars.sessionBinding);
       let requestId = "";
       try {
-        requestId = sessionStorage.getItem(sessionRequestKey) || "";
+        requestId = sessionStorage.getItem(vars.requestKey) || "";
       } catch {}
       if (!requestId) {
         requestId = nextRequestId();
         try {
-          sessionStorage.setItem(sessionRequestKey, requestId);
+          sessionStorage.setItem(vars.requestKey, requestId);
         } catch {}
       }
       return startWorkSession({
         requestId,
-        productionOrderId: currentOrder.id,
-        stationCode: activeStationCode,
-        notes: `شروع کار ${currentUser?.fullName || ""}`.trim(),
+        productionOrderId: vars.orderId,
+        stationCode: vars.stationCode,
+        notes: `شروع کار ${vars.operatorName}`.trim(),
       });
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       try {
-        sessionStorage.removeItem(sessionRequestKey);
+        sessionStorage.removeItem(vars.requestKey);
       } catch {}
       queryClient.invalidateQueries({ queryKey: ["active-work-sessions"] });
       queryClient.invalidateQueries({ queryKey: ["rep", "workshop"] });
       toast.success("جلسهٔ کار آغاز شد و زمان‌سنج در سرور ثبت شد.");
     },
-    onError: (err: any) => {
-      toast.error(err?.message || "ثبت شروع جلسهٔ کار ناموفق بود.");
+    onError: (err: unknown) => {
+      toast.error(formatWorkshopMutationError(err, "ثبت شروع جلسهٔ کار ناموفق بود."));
     },
   });
 
   const finishSessionMutation = useMutation({
-    mutationFn: (id: string) => finishWorkSession(id),
-    onSuccess: () => {
-      try {
-        sessionStorage.removeItem(sessionRequestKey);
-      } catch {}
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (vars: {
+      id: string;
+      sessionBinding: WorkshopScanSessionBinding;
+      requestKey: string;
+    }) => {
+      assertWorkshopSessionOnlineAndBound(vars.sessionBinding);
+      return finishWorkSession(vars.id);
+    },
+    onSuccess: (_data, vars) => {
+      if (vars.requestKey) {
+        try {
+          sessionStorage.removeItem(vars.requestKey);
+        } catch {}
+      }
       queryClient.invalidateQueries({ queryKey: ["active-work-sessions"] });
       queryClient.invalidateQueries({ queryKey: ["rep", "workshop"] });
       toast.success("جلسهٔ کار بسته شد و دقیقه‌های کار به سفارش افزوده شد.");
     },
-    onError: (err: any) => {
-      toast.error(err?.message || "ثبت پایان جلسهٔ کار ناموفق بود.");
+    onError: (err: unknown) => {
+      toast.error(formatWorkshopMutationError(err, "ثبت پایان جلسهٔ کار ناموفق بود."));
     },
   });
 
   const labelIssueMutation = useMutation({
-    mutationFn: async () => {
-      if (activeLabelContexts.length === 0) throw new Error("قطعهٔ برچسب مشخص نیست.");
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (vars: {
+      contexts: Array<{ partId: string; pieceIndex: number }>;
+      initialRequestId: string;
+      operatorName: string;
+      sessionBinding: WorkshopScanSessionBinding;
+    }) => {
+      if (vars.contexts.length === 0) throw new Error("قطعهٔ برچسب مشخص نیست.");
       let lastResult: Awaited<ReturnType<typeof issuePartLabel>> | null = null;
-      for (let i = 0; i < activeLabelContexts.length; i++) {
-        const ctx = activeLabelContexts[i];
-        const reqId = i === 0 ? labelRequestRef.current : nextRequestId();
+      for (let i = 0; i < vars.contexts.length; i++) {
+        assertWorkshopSessionOnlineAndBound(vars.sessionBinding);
+        const ctx = vars.contexts[i];
+        const reqId = i === 0 ? vars.initialRequestId : nextRequestId();
         lastResult = await issuePartLabel(ctx.partId, {
           requestId: reqId,
           pieceIndex: ctx.pieceIndex,
-          printedBy: currentUser?.fullName || currentUser?.username || "اپراتور کارگاه",
+          printedBy: vars.operatorName,
         });
       }
       return lastResult!;
     },
-    onSuccess: (data) => {
+    onSuccess: (data, vars) => {
       labelRequestRef.current = nextRequestId();
       queryClient.invalidateQueries({ queryKey: ["part-labels"] });
       queryClient.invalidateQueries({ queryKey: ["cutting-list"] });
       queryClient.invalidateQueries({ queryKey: ["rep", "workshop"] });
       toast.success(
-        activeLabelContexts.length > 1
-          ? `صدور ${toFa(activeLabelContexts.length)} برچسب ورق ثبت شد.`
+        vars.contexts.length > 1
+          ? `صدور ${toFa(vars.contexts.length)} برچسب ورق ثبت شد.`
           : `برچسب نسخهٔ ${toFa(data.pieceIndex)} ثبت شد (${toFa(data.piecePrintCount)} بار تاکنون).`,
       );
     },
-    onError: (err: any) => {
-      toast.error(err?.message || "ثبت صدور برچسب ناموفق بود.");
+    onError: (err: unknown) => {
+      toast.error(formatWorkshopMutationError(err, "ثبت صدور برچسب ناموفق بود."));
     },
   });
+
+  const triggerStartSession = () => {
+    if (!currentOrder || !activeStationCode) {
+      toast.error("سفارش یا ایستگاه مشخص نیست.");
+      return;
+    }
+    try {
+      const { operatorName, sessionBinding } = captureWorkshopActionSession();
+      const requestKey = buildScopedSessionRequestKey(
+        currentOrder.id,
+        activeStationCode,
+        sessionBinding,
+      );
+      startSessionMutation.mutate({
+        orderId: currentOrder.id,
+        stationCode: activeStationCode,
+        operatorName,
+        sessionBinding,
+        requestKey,
+      });
+    } catch (err) {
+      toast.error(formatWorkshopMutationError(err, "ثبت شروع جلسهٔ کار ناموفق بود."));
+    }
+  };
+
+  const triggerFinishSession = (id: string) => {
+    try {
+      const { sessionBinding } = captureWorkshopActionSession();
+      const requestKey =
+        currentOrder && activeStationCode
+          ? buildScopedSessionRequestKey(currentOrder.id, activeStationCode, sessionBinding)
+          : "";
+      finishSessionMutation.mutate({ id, sessionBinding, requestKey });
+    } catch (err) {
+      toast.error(formatWorkshopMutationError(err, "ثبت پایان جلسهٔ کار ناموفق بود."));
+    }
+  };
+
+  const triggerLabelIssue = async () => {
+    let session: ReturnType<typeof captureWorkshopActionSession>;
+    try {
+      session = captureWorkshopActionSession();
+    } catch (err) {
+      toast.error(formatWorkshopMutationError(err, "ثبت صدور برچسب ناموفق بود."));
+      throw err;
+    }
+    return labelIssueMutation.mutateAsync({
+      contexts: [...activeLabelContexts],
+      initialRequestId: labelRequestRef.current || nextRequestId(),
+      operatorName: session.operatorName,
+      sessionBinding: session.sessionBinding,
+    });
+  };
 
   const buildOrderLabelForPlacedPart = async (part: PlacedPart) => {
     const sourceItem = cuttingItems.find((item) => item.id === (part.baseId || part.id));
@@ -1320,7 +1563,14 @@ export function StationTabletView({
     const destinationCounts = new Map<string, number>();
 
     try {
+      const { operatorName, sessionBinding } = captureWorkshopActionSession();
+      const batchRequestPrefix = buildScopedSessionRequestKey(
+        currentOrder.id,
+        activeStationCode,
+        sessionBinding,
+      );
       for (const part of cutPlacedParts) {
+        assertWorkshopSessionOnlineAndBound(sessionBinding);
         const sourceItem = cuttingItems.find(
           (item) => item.id === (part.baseId || part.id),
         );
@@ -1361,8 +1611,9 @@ export function StationTabletView({
           toStationCode: destination,
           status: "ACCEPTED",
           disposition: isReworkRelease ? "REWORK_ACCEPTED" : "ACCEPTED",
-          operatorName: currentUser?.fullName || activeStation.name,
-        });
+          operatorName,
+          requestId: `${batchRequestPrefix}_${part.baseId || part.id}_${targetPieceIdx}`,
+        } as Parameters<typeof processStationHandover>[0]);
         setCutPartsStatus((prev) => ({ ...prev, [part.id]: { isCut: false } }));
       }
 
@@ -1371,7 +1622,7 @@ export function StationTabletView({
       );
       toast.success(`${summaryParts.join("، ")} تحویل شد.`);
     } catch (err: any) {
-      toast.error((err as any)?.message || "خطا در ارسال وضعیت برخی قطعات به سرور.");
+      toast.error(formatWorkshopMutationError(err, "خطا در ارسال وضعیت برخی قطعات به سرور."));
     } finally {
       await Promise.all(
         [
@@ -1429,11 +1680,35 @@ export function StationTabletView({
       return;
     }
 
+    const liveUser =
+      typeof (useAuthStore as any)?.getState === "function"
+        ? useAuthStore.getState().user
+        : currentUser;
+    const kioskStoreState =
+      typeof (useKioskOperatorStore as any)?.getState === "function"
+        ? useKioskOperatorStore.getState()
+        : null;
+    const liveIdentity = resolveWorkshopOperatorIdentity({
+      user: liveUser,
+      kioskState: kioskStoreState,
+    });
+    if (liveIdentity.status !== "valid") {
+      if (
+        liveIdentity.status === "expired" &&
+        typeof kioskStoreState?.markExpired === "function"
+      ) {
+        kioskStoreState.markExpired(liveUser?.id ?? null);
+      }
+      setActiveInspectedPiece(null);
+      toast.error(liveIdentity.message);
+      return;
+    }
+
     try {
       const scanRes = await processShopFloorScan({
         barcode: parsedCode,
         stationCode: activeStationCode || "SAW",
-        operatorName: currentUser?.fullName || activeStation.name,
+        operatorName: liveIdentity.name,
       });
 
       if (scanRes?.isSuccess) {
@@ -1540,7 +1815,14 @@ export function StationTabletView({
     const destinationCounts = new Map<string, number>();
 
     try {
+      const { operatorName, sessionBinding } = captureWorkshopActionSession();
+      const batchRequestPrefix = buildScopedSessionRequestKey(
+        currentOrder.id,
+        activeStationCode,
+        sessionBinding,
+      );
       for (const { piece, destination } of validTransfers) {
+        assertWorkshopSessionOnlineAndBound(sessionBinding);
         const isReworkRelease = isPieceStatusDefective({
           status: piece.status,
           disposition: piece.disposition,
@@ -1554,8 +1836,9 @@ export function StationTabletView({
           toStationCode: destination,
           status: "ACCEPTED",
           disposition: isReworkRelease ? "REWORK_ACCEPTED" : "ACCEPTED",
-          operatorName: currentUser?.fullName || activeStation.name,
-        });
+          operatorName,
+          requestId: `${batchRequestPrefix}_${piece.baseId}_${piece.pieceIndex}`,
+        } as Parameters<typeof processStationHandover>[0]);
         destinationCounts.set(destination, (destinationCounts.get(destination) ?? 0) + 1);
       }
       setCutPartsStatus({});
@@ -1564,7 +1847,7 @@ export function StationTabletView({
       );
       toast.success(`${summaryParts.join("، ")} تحویل شد.`);
     } catch (error: any) {
-      toast.error((error as any)?.message || "ثبت انتقال ناموفق بود.");
+      toast.error(formatWorkshopMutationError(error, "ثبت انتقال ناموفق بود."));
     } finally {
       await Promise.all(
         [
@@ -1760,7 +2043,7 @@ export function StationTabletView({
                   : "warning"
             }
           />
-          <KioskOperatorSwitchBar fallbackLabel={activeStation.name} />
+          <KioskOperatorSwitchBar />
         </div>
       }
     >
@@ -1895,6 +2178,53 @@ export function StationTabletView({
             }))}
           />
         </div>
+      ) : (operatorView && workstationsQuery.isError) || ordersQuery.isError ? (
+        (() => {
+          const queueErr = (operatorView && workstationsQuery.isError
+            ? workstationsQuery.error
+            : ordersQuery.error) as unknown;
+          const isForbidden =
+            queueErr instanceof ApiException && queueErr.status === 403;
+          const errMessage = isForbidden
+            ? queueErr.message || "دسترسی به صف این ایستگاه مجاز نیست."
+            : queueErr instanceof ApiException && queueErr.message
+              ? `دریافت صف ایستگاه ناموفق بود: ${queueErr.message}`
+              : operatorView && workstationsQuery.isError
+                ? "دریافت ایستگاه اپراتور ناموفق بود."
+                : "دریافت صف ایستگاه ناموفق بود.";
+          return (
+            <div
+              role="alert"
+              className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-6 text-center space-y-3"
+            >
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <p className="text-sm font-bold text-rose-700 dark:text-rose-300">
+                {isForbidden
+                  ? "عدم دسترسی به ایستگاه"
+                  : "خطا در ارتباط با سرور کارگاه"}
+              </p>
+              <p className="text-xs text-muted-foreground">{errMessage}</p>
+              <div className="flex justify-center pt-1">
+                <BigActionButton
+                  variant="secondary"
+                  size="md"
+                  onClick={() => {
+                    if (operatorView && workstationsQuery.isError) {
+                      void workstationsQuery.refetch();
+                    } else {
+                      void ordersQuery.refetch();
+                    }
+                  }}
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>تلاش مجدد</span>
+                </BigActionButton>
+              </div>
+            </div>
+          );
+        })()
       ) : queueMessage || !currentOrder ? (
         <div role="status">
           <ProdEmptyState
@@ -1964,7 +2294,7 @@ export function StationTabletView({
                     variant="secondary"
                     size="md"
                     disabled={isOrderPaused || finishSessionMutation.isPending}
-                    onClick={() => finishSessionMutation.mutate(currentWorkSession.id)}
+                    onClick={() => triggerFinishSession(currentWorkSession.id)}
                   >
                     <Clock className="h-4 w-4 text-[#248a3d]" />
                     <span>
@@ -1988,7 +2318,7 @@ export function StationTabletView({
                         setIncomingReviewOpen(true);
                         return;
                       }
-                      startSessionMutation.mutate();
+                      triggerStartSession();
                     }}
                   >
                     <Play className="h-4 w-4 text-[#007aff]" />
@@ -2415,6 +2745,7 @@ export function StationTabletView({
                   orderId={currentOrder.id}
                   orderCode={currentOrder.code}
                   partsCount={stationPieces.length}
+                  operatorName={currentUser?.fullName || activeStation.name}
                 />
               )}
 
@@ -3194,7 +3525,7 @@ export function StationTabletView({
         printTargets={activeLabelContexts}
         orderId={currentOrder?.id}
         onConfirm={
-          activeLabelContexts.length > 0 ? () => labelIssueMutation.mutateAsync() : undefined
+          activeLabelContexts.length > 0 ? () => triggerLabelIssue() : undefined
         }
         confirmBusy={labelIssueMutation.isPending}
       />
@@ -3300,7 +3631,7 @@ export function StationTabletView({
                   executeMarkStationPiece(pending.pieceId);
                 }
               } else if (pending.type === "START_SESSION") {
-                startSessionMutation.mutate();
+                triggerStartSession();
               } else if (pending.type === "TRANSFER" && res.action !== "REJECT_SELECTED") {
                 void transferCompletedPieces(true);
               }
@@ -3425,19 +3756,23 @@ export function StationTabletView({
                         return;
                       }
                       try {
+                        const { operatorName, sessionBinding } = captureWorkshopActionSession();
                         await handoverMutation.mutateAsync({
-                          productionOrderId: currentOrder.id,
-                          partId: targetPartId,
-                          pieceIndex: activeInspectedPiece.pieceIndex || 1,
-                          fromStationCode: activeStationCode,
-                          toStationCode: isEscalatingToManager ? activeStationCode : effectiveTarget,
-                          status: isEscalatingToManager ? "MANAGER_REVIEW" : "DEFECT_REPORTED",
-                          defectReason,
-                          defectNotes,
-                          disposition: isEscalatingToManager
-                            ? "ESCALATED_TO_MANAGER"
-                            : "RETURNED_TO_PREVIOUS_STAGE",
-                          operatorName: currentUser?.fullName || activeStation.name,
+                          body: {
+                            productionOrderId: currentOrder.id,
+                            partId: targetPartId,
+                            pieceIndex: activeInspectedPiece.pieceIndex || 1,
+                            fromStationCode: activeStationCode,
+                            toStationCode: isEscalatingToManager ? activeStationCode : effectiveTarget,
+                            status: isEscalatingToManager ? "MANAGER_REVIEW" : "DEFECT_REPORTED",
+                            defectReason,
+                            defectNotes,
+                            disposition: isEscalatingToManager
+                              ? "ESCALATED_TO_MANAGER"
+                              : "RETURNED_TO_PREVIOUS_STAGE",
+                            operatorName,
+                          },
+                          sessionBinding,
                         });
                         setCutPartsStatus((prev) => ({
                           ...prev,
@@ -3461,7 +3796,7 @@ export function StationTabletView({
                             : `قطعه جهت اصلاح به ${targetStationLabel} برگشت داده شد.`,
                         );
                       } catch (err: any) {
-                        toast.error(err?.message || "خطا در ثبت گزارش ایراد.");
+                        toast.error(formatWorkshopMutationError(err, "خطا در ثبت گزارش ایراد."));
                       }
                     }}
                   >

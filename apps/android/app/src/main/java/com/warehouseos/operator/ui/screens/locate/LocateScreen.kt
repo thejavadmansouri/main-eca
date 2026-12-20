@@ -339,8 +339,13 @@ private fun EmptyResults() {
 
 @Composable
 private fun LocateCard(item: LocateResultDto) {
-    val inStock = item.totalStock > 0
-    val accent = if (inStock) Color(0xFF0F766E) else MaterialTheme.colorScheme.outline
+    val stockUnknown = !item.stockKnown
+    val inStock = item.stockKnown && item.totalStock > 0
+    val accent = when {
+        stockUnknown -> MaterialTheme.colorScheme.secondary
+        inStock -> Color(0xFF0F766E)
+        else -> MaterialTheme.colorScheme.outline
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -385,7 +390,20 @@ private fun LocateCard(item: LocateResultDto) {
                         }
                     }
                 }
-                if (inStock) {
+                if (stockUnknown) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ) {
+                        Text(
+                            text = "موجودی نامشخص",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                } else if (inStock) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = accent.copy(alpha = 0.12f),
@@ -401,7 +419,13 @@ private fun LocateCard(item: LocateResultDto) {
                 }
             }
 
-            if (!inStock) {
+            if (stockUnknown) {
+                StatusBanner(
+                    text = item.stockErrorMessage ?: "امکان استعلام موجودی زنده از سرور وجود ندارد",
+                    type = BannerType.Warning,
+                    modifier = Modifier.padding(top = Dimens.gapSmall),
+                )
+            } else if (!inStock) {
                 StatusBanner(
                     text = "موجودی ثبت‌شده ندارد — هنوز در انبار ثبت نشده",
                     type = BannerType.Warning,

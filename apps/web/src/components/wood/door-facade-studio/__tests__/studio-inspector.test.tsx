@@ -357,7 +357,7 @@ describe("2.4 StudioInspector & 4 Engineering Tabs", () => {
 
   it("edits FaceCanvas margins, nested splits, lock modes, copies to other rows, and applies/saves 3-level templates", async () => {
     render(<StudioInspector orderId="ORD-INSP-1" />);
-    fireEvent.click(screen.getByTestId("inspector-tab-face_canvas"));
+    fireEvent.click(screen.getByTestId("inspector-section-toggle-face_canvas"));
 
     // Margins & solver readout
     const topMarginInput = screen.getByLabelText("حاشیه top") as HTMLInputElement;
@@ -411,7 +411,7 @@ describe("2.4 StudioInspector & 4 Engineering Tabs", () => {
     act(() => {
       useStudioStore.getState().setActiveRow("Col-1");
     });
-    fireEvent.click(screen.getByTestId("inspector-tab-column_curve"));
+    expect(screen.getByTestId("inspector-section-body-column_curve")).toBeTruthy();
 
     // Column mode switching: REGULAR -> COMPOSITE_STRIPS (CUSTOMER_CUTLIST)
     fireEvent.click(screen.getByTestId("column-mode-COMPOSITE_STRIPS"));
@@ -491,7 +491,7 @@ describe("2.4 StudioInspector & 4 Engineering Tabs", () => {
 
   it("displays grouped BLOCKED/WARNING DFM issues with Before/After Quick Fix preview, WorkshopStandards status, and Revision history", async () => {
     render(<StudioInspector orderId="ORD-INSP-1" />);
-    fireEvent.click(screen.getByTestId("inspector-tab-dfm_revisions"));
+    fireEvent.click(screen.getByTestId("inspector-dfm-bar-toggle"));
 
     // Door-1 has 18mm thickness, 12.5mm hinge cup, 8mm front groove -> BLOCKED HINGE_GROOVE_INTERFERENCE
     expect(screen.getByTestId("dfm-blocked-group")).toBeTruthy();

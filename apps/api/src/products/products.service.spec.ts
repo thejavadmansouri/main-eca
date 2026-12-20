@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
+import { WarehouseAccessService } from '../warehouses/warehouse-access.service';
 import { ProductsService } from './products.service';
 
 describe('ProductsService (#68 showOnline & wholesalePrice)', () => {
@@ -184,5 +185,54 @@ describe('ProductsService (#68 showOnline & wholesalePrice)', () => {
       thicknessMm: 6,
       totalStock: 14,
     });
+  });
+
+  it('03.05-F02: scopes attachStock in productStock / productStockBatch to allowed warehouses', async () => {
+    const access = {
+      resolveAllowedWarehouseIds: jest.fn().mockResolvedValue(['wh-a']),
+    };
+    const scopedService = new ProductsService(
+      prisma as any,
+      undefined,
+      access as unknown as WarehouseAccessService,
+    );
+
+    prisma.product.findFirst.mockResolvedValueOnce({
+      id: 'p-1',
+      name: 'کالا',
+      sku: 'S-1',
+      unit: 'عدد',
+      partNumber: null,
+      brand: null,
+      vehicleModel: null,
+      prices: [{ salePrice: 1000 }],
+    });
+    prisma.inventory.findMany.mockResolvedValueOnce([
+      {
+        productId: 'p-1',
+        locationId: 'loc-a',
+        quantity: 8,
+        location: { name: 'A1', code: 'A1', path: 'A > 1', isActive: true },
+      },
+    ]);
+
+    const res = await scopedService.productStock('p-1', {
+      user: { userId: 'u-mgr', role: 'MANAGER' },
+    });
+
+    expect(access.resolveAllowedWarehouseIds).toHaveBeenCalledWith({
+      userId: 'u-mgr',
+      role: 'MANAGER',
+    });
+    expect(prisma.inventory.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          productId: { in: ['p-1'] },
+          quantity: { gt: 0 },
+          location: { warehouseId: { in: ['wh-a'] } },
+        },
+      }),
+    );
+    expect(res.totalStock).toBe(8);
   });
 });

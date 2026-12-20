@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { cancelPurchase, downloadPurchaseImportTemplate, getPurchases, getSuppliers, getWarehouses } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
 import { PURCHASE_STATUS_LABELS, SUPPLIER_PAY_METHOD_LABELS } from "@/lib/types";
+import { unitLabel } from "@/lib/currency";
 import { money, qty as faQty, toFa } from "@/lib/format";
 import { formatJalali } from "@/lib/jalali";
 import { useAuthStore } from "@/lib/auth-store";
@@ -194,7 +195,7 @@ export default function PurchasesPage() {
                 <TableHead className="w-28">شماره برگه</TableHead>
                 <TableHead className="w-32">تسویه / سررسید</TableHead>
                 <TableHead className={`${NUM} w-20`}>اقلام</TableHead>
-                <TableHead className={`${NUM} w-36`}>مبلغ (ریال)</TableHead>
+                <TableHead className={`${NUM} w-36`}>مبلغ ({unitLabel()})</TableHead>
                 <TableHead className="w-28">وضعیت</TableHead>
                 <TableHead className="w-28">عملیات</TableHead>
               </TableRow>

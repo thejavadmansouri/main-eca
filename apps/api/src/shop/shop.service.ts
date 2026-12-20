@@ -37,6 +37,15 @@ export class ShopService {
    * اگر ردیف نبود ساخته می‌شود، تا صفحه‌ی چاپ هیچ‌وقت با «تنظیمات پیدا نشد»
    * روبه‌رو نشود — برگه باید حتی روی نصبِ تازه هم چاپ شود.
    */
+  async getPublic() {
+    const settings = await this.get();
+    const {
+      shortageNotificationUserIds: _omitShortageIds,
+      ...publicView
+    } = settings as any;
+    return publicView;
+  }
+
   async get() {
     return this.prisma.shopSettings.upsert({
       where: { id: SINGLETON },

@@ -184,4 +184,23 @@ describe('Multi-Provider SMS Config & Sender', () => {
     await expect(controller.testSend({ phone: '12345' })).rejects.toBeInstanceOf(BadRequestException);
     await expect(controller.testSend({ phone: '0912abc1234' })).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('sendText rejects inactive/console gateway when live delivery is required (default)', async () => {
+    const prisma: any = {
+      smsConfig: {
+        findFirst: jest.fn().mockResolvedValue({
+          provider: 'console',
+          isActive: false,
+        }),
+      },
+    };
+    const sender = new SmsSender(prisma);
+    const liveRes = await sender.sendText('09121112233', 'سلام');
+    expect(liveRes.ok).toBe(false);
+    expect(liveRes.detail).toContain('پیکربندی نشده');
+
+    const consoleRes = await sender.sendText('09121112233', 'تست', false);
+    expect(consoleRes.ok).toBe(true);
+    expect(consoleRes.provider).toBe('console');
+  });
 });

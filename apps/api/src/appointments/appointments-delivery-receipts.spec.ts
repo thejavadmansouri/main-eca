@@ -1,5 +1,6 @@
 import { SmsSender } from '../sms/sms-sender';
 import { AppointmentsRemindersService } from './appointments-reminders.service';
+import { AppointmentsEmailService } from './appointments-email.service';
 
 function makeDb() {
   return {
@@ -274,5 +275,46 @@ describe('SmsSender.getDeliveryReceipt safety', () => {
       if (previousKey === undefined) delete process.env.KAVENEGAR_API_KEY;
       else process.env.KAVENEGAR_API_KEY = previousKey;
     }
+  });
+
+  it('marks queued email as FAILED instead of console SENT when SMTP is inactive or unconfigured', async () => {
+    const prisma: any = {
+      emailConfig: {
+        findFirst: jest.fn().mockResolvedValue({
+          host: '',
+          port: 587,
+          username: '',
+          password: '',
+          fromAddress: '',
+          fromName: '',
+          secure: false,
+          isActive: false,
+        }),
+      },
+      emailMessage: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'em-1',
+          toAddress: 'test@example.com',
+          subject: 'یادآوری',
+          body: 'متن',
+          html: false,
+          attemptCount: 0,
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const emailSvc = new AppointmentsEmailService(prisma);
+    const res = await emailSvc.sendById('em-1');
+    expect(res.ok).toBe(false);
+    expect(res.detail).toContain('پیکربندی');
+    expect(prisma.emailMessage.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'em-1' },
+        data: expect.objectContaining({
+          status: 'FAILED',
+          error: 'سرور ایمیل (SMTP) پیکربندی یا فعال نشده است',
+        }),
+      }),
+    );
   });
 });

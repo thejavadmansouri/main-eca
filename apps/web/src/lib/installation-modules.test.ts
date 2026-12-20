@@ -31,4 +31,17 @@ describe("licensedPage — API/Web license parity (Stage 1 Addendum)", () => {
     expect(licensedPage("/admin/appointments", ["production"])).toBe(false);
     expect(licensedPage("/admin/appointments", ["appointments"])).toBe(true);
   });
+
+  it("07.09-F01 & 07.09-F06: صفحه /admin/bi زیر accounting و /admin/control-center زیر production قرار دارند", () => {
+    expect(licensedPage("/admin/bi", [])).toBe(false);
+    expect(licensedPage("/admin/bi", ["shop"])).toBe(false);
+    expect(licensedPage("/admin/bi", ["accounting"])).toBe(true);
+    expect(licensedPage("/admin/bi", ["accounting", "shop"])).toBe(true);
+    expect(licensedPage("/admin/bi", null)).toBe(true);
+
+    expect(licensedPage("/admin/control-center", [])).toBe(false);
+    expect(licensedPage("/admin/control-center", ["sales"])).toBe(false);
+    expect(licensedPage("/admin/control-center", ["production"])).toBe(true);
+    expect(licensedPage("/admin/control-center", null)).toBe(true);
+  });
 });

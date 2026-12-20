@@ -13,8 +13,8 @@ export class DashboardController {
 
   @Roles(Role.ADMIN, Role.MANAGER)
   @Get('admin')
-  admin() {
-    return this.service.adminDashboard();
+  admin(@Req() req: any) {
+    return this.service.adminDashboard(req?.user);
   }
 
   /** فاز ۹: نمای یکپارچهٔ مدیر با تفکیک مجوزهای هر حوزه */

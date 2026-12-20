@@ -1,6 +1,7 @@
 "use client";
 
 import { MoneyInput } from "@/components/money-input";
+import { ErrorState } from "@/components/states";
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -54,7 +55,9 @@ import {
   Receipt,
   Loader2,
   Ruler,
+  HeartHandshake,
 } from "lucide-react";
+import { AfterSalesTab } from "./_components/after-sales-tab";
 import { ModernOrderWizard } from "@/components/wood/modern-order-wizard";
 import { JalaliDateInput } from "@/components/jalali-date-input";
 import { PageHeader } from "@/components/page-header";
@@ -87,6 +90,7 @@ import {
   updateCrmTicketStatus,
   searchCustomers,
   createCrmTicket,
+  getAfterSalesSummary,
 } from "@/lib/api";
 import { crmAppointmentLaunchUrl } from "@/lib/appointment-launch";
 import { APPOINTMENT_STATUS_COLORS, APPOINTMENT_STATUS_LABELS, type AppointmentStatus } from "@/lib/appointments";
@@ -123,6 +127,7 @@ const SOURCES: Record<string, string> = {
   PHONE: "تماس تلفنی",
   VOICE: "ثبت صوتی",
   REFERRAL: "معرفی مشتری",
+  REACTIVATION: "احیای مشتری راکد",
   SOCIAL: "شبکه اجتماعی",
   CAMPAIGN: "کمپین تبلیغاتی",
   WALK_IN: "مراجعه حضوری",
@@ -190,7 +195,7 @@ export default function CrmPage() {
 
   // Primary Navigation: Kanban vs Table vs Analytics vs Agenda vs Tickets
   const [estimateUnit, setEstimateUnit] = React.useState<"RIAL" | "TOMAN">("RIAL");
-  const [activeTab, setActiveTab] = React.useState<"kanban" | "table" | "analytics" | "agenda" | "tickets">("kanban");
+  const [activeTab, setActiveTab] = React.useState<"kanban" | "table" | "analytics" | "agenda" | "tickets" | "after_sales">("kanban");
 
   // Voice-to-CRM Dialog & Configurable Preferences
   const [voiceModalOpen, setVoiceModalOpen] = React.useState(false);
@@ -306,7 +311,13 @@ export default function CrmPage() {
   });
 
   // Queries
-  const { data: leads = [], isLoading: isLoadingLeads } = useQuery({
+  const {
+    data: leads = [],
+    isLoading: isLoadingLeads,
+    isError: isErrorLeads,
+    error: leadsError,
+    refetch: refetchLeads,
+  } = useQuery({
     queryKey: ["crm-leads", searchQuery, archivedFilter],
     queryFn: () =>
       getCrmLeads({
@@ -315,7 +326,13 @@ export default function CrmPage() {
       }),
   });
 
-  const { data: tickets = [], isLoading: isLoadingTickets } = useQuery({
+  const {
+    data: tickets = [],
+    isLoading: isLoadingTickets,
+    isError: isErrorTickets,
+    error: ticketsError,
+    refetch: refetchTickets,
+  } = useQuery({
     queryKey: ["crm-tickets"],
     queryFn: () => getCrmTickets(),
   });
@@ -329,6 +346,15 @@ export default function CrmPage() {
     queryKey: ["crm-assignees"],
     queryFn: () => getCrmAssignees(),
   });
+
+  const { data: afterSalesSummary } = useQuery({
+    queryKey: ["crm-after-sales-summary"],
+    queryFn: getAfterSalesSummary,
+  });
+  const afterSalesOpenCount =
+    (afterSalesSummary?.pendingInstallScheduling ?? 0) +
+    (afterSalesSummary?.pendingSatisfaction ?? 0) +
+    (afterSalesSummary?.pendingReactivation ?? 0);
 
   const leadDetailQuery = useQuery<CrmLeadRow>({
     queryKey: ["crm-lead-detail", selectedLead?.id],
@@ -1157,9 +1183,21 @@ export default function CrmPage() {
           </button>
 
           <button
+            onClick={() => setActiveTab("after_sales")}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all ${
+              activeTab === "after_sales"
+                ? "bg-card text-foreground shadow-xs border border-border/80"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <HeartHandshake className="w-3.5 h-3.5 text-rose-500" />
+            خدمات پس از فروش و پیگیری ({afterSalesOpenCount})
+          </button>
+
+          <button
             type="button"
             onClick={() => {
-              if (activeTab === "tickets" || activeTab === "analytics") {
+              if (activeTab === "tickets" || activeTab === "analytics" || activeTab === "after_sales") {
                 setActiveTab("kanban");
               }
               setStageFilter((prev) => (prev === "MEASUREMENT" ? "ALL" : "MEASUREMENT"));
@@ -1177,7 +1215,7 @@ export default function CrmPage() {
 
         {/* فیلترها و جستجو */}
         <div className="flex items-center gap-2 flex-wrap">
-          {activeTab !== "tickets" && (
+          {activeTab !== "tickets" && activeTab !== "after_sales" && (
             <>
               {/* فیلتر مرحله */}
               <select
@@ -1476,7 +1514,31 @@ export default function CrmPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
-                {filteredLeads.map((lead) => {
+                {isLoadingLeads ? (
+                  <tr>
+                    <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
+                      در حال دریافت پرونده‌های فروش و CRM…
+                    </td>
+                  </tr>
+                ) : isErrorLeads ? (
+                  <tr>
+                    <td colSpan={9} className="p-4">
+                      <ErrorState
+                        message="خطا در دریافت لیست پرونده‌های CRM"
+                        error={leadsError}
+                        onRetry={() => refetchLeads()}
+                        className="py-6"
+                      />
+                    </td>
+                  </tr>
+                ) : filteredLeads.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="py-10 text-center text-xs text-muted-foreground">
+                      هنوز سرنخ یا پرونده‌ای با این فیلتر ثبت نشده است.
+                    </td>
+                  </tr>
+                ) : (
+                filteredLeads.map((lead) => {
                   const stageObj = STAGES.find((s) => s.key === lead.stage);
                   const prob = lead.probability !== undefined ? lead.probability : 50;
                   const weightedVal = ((lead.estimatedValue || 0) * prob) / 100;
@@ -1569,7 +1631,7 @@ export default function CrmPage() {
                       </td>
                     </tr>
                   );
-                })}
+                }))}
               </tbody>
             </table>
           </div>
@@ -1862,7 +1924,16 @@ export default function CrmPage() {
             </h3>
 
             <div className="space-y-2 max-h-[550px] overflow-y-auto pr-1">
-              {tickets.map((ticket) => {
+              {isLoadingTickets ? (
+                <p className="text-xs text-muted-foreground text-center py-8">در حال دریافت تیکت‌ها…</p>
+              ) : isErrorTickets ? (
+                <ErrorState
+                  message="خطا در دریافت تیکت‌های پشتیبانی"
+                  error={ticketsError}
+                  onRetry={() => refetchTickets()}
+                  className="py-6"
+                />
+              ) : tickets.map((ticket) => {
                 const isSelected = selectedTicket?.id === ticket.id;
                 return (
                   <button
@@ -1904,7 +1975,7 @@ export default function CrmPage() {
                   </button>
                 );
               })}
-              {tickets.length === 0 && (
+              {!isLoadingTickets && !isErrorTickets && tickets.length === 0 && (
                 <p className="text-xs text-muted-foreground text-center py-8">تیکتی ثبت نشده است.</p>
               )}
             </div>
@@ -2081,6 +2152,9 @@ export default function CrmPage() {
           </div>
         </div>
       )}
+
+      {/* ───────────────────────── تب ۵: خدمات پس از فروش، نصب، رضایت‌سنجی و احیای راکدها ───────────────────────── */}
+      {activeTab === "after_sales" && <AfterSalesTab />}
 
       {/* ───────────────────────── مدال ثبت صوتی فرصت فروش (Voice-to-CRM) ───────────────────────── */}
       <Dialog open={voiceModalOpen} onOpenChange={(v) => {

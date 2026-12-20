@@ -47,3 +47,40 @@ describe('InvoiceEffectsService.deltaByInvoice', () => {
     expect(groupBy).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('InvoiceEffectsService.lineEffects', () => {
+  it('فقط تغییرات روی ردیف‌های اصلی (isNewLine: false) را می‌آورد تا ردیف افزوده‌شده دوبرابر شمرده نشود', async () => {
+    const corrFindMany = jest.fn().mockResolvedValue([
+      {
+        saleLogId: 's1',
+        oldQuantity: 5,
+        newQuantity: 7,
+      },
+    ]);
+    const retGroupBy = jest.fn().mockResolvedValue([
+      {
+        saleLogId: 's1',
+        _sum: { quantity: 1 },
+      },
+    ]);
+    const prisma: any = {
+      saleCorrectionLine: { findMany: corrFindMany },
+      saleReturnLine: { groupBy: retGroupBy },
+    };
+    const service = new InvoiceEffectsService(prisma);
+
+    const effects = await service.lineEffects(['s1', 's-added']);
+
+    expect(corrFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          saleLogId: { in: ['s1', 's-added'] },
+          isNewLine: false,
+        }),
+      }),
+    );
+    expect(effects.correctedQty.get('s1')).toBe(2);
+    expect(effects.returnedQty.get('s1')).toBe(1);
+    expect(effects.correctedQty.get('s-added')).toBeUndefined();
+  });
+});

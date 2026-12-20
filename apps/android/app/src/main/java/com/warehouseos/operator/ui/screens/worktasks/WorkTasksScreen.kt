@@ -57,6 +57,7 @@ import com.warehouseos.operator.ui.components.EmptyState
 import com.warehouseos.operator.ui.components.KeepScreenOn
 import com.warehouseos.operator.ui.components.ErrorState
 import com.warehouseos.operator.ui.components.LoadingState
+import com.warehouseos.operator.ui.components.PrimaryButton
 import android.Manifest
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,7 +80,7 @@ import com.warehouseos.operator.ui.screens.worktasks.WorkTasksViewModel.Companio
  * آفلاین هم کار می‌کند و به محض اتصال به وای‌فای مغازه sync می‌شود. POS همان
  * لحظه پیشرفت را می‌بیند. موجودی اینجا دست نمی‌خورد.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalPermissionsApi::class)
 @Composable
 fun WorkTasksScreen(
     onBack: () -> Unit,
@@ -88,6 +89,7 @@ fun WorkTasksScreen(
     val state by viewModel.uiState.collectAsState()
     val tasks by viewModel.tasks.collectAsState()
     val snackbarHost = remember { SnackbarHostState() }
+    val cameraPerm = rememberPermissionState(Manifest.permission.CAMERA)
 
     // Picking runs for a whole shift with the phone in a holster.
     KeepScreenOn()
@@ -101,14 +103,34 @@ fun WorkTasksScreen(
 
     /* دوربین عکسِ چیدن — تمام‌صفحه روی اسکفولد. */
     if (state.capturingPhotos) {
-        StillCameraCapture(
-            photoCount = state.capturePhotoCount,
-            maxPhotos = MAX_PUTAWAY_PHOTOS,
-            onCaptured = viewModel::onPutawayCapture,
-            onDone = viewModel::finishPutawayPhotos,
-            createCaptureFile = viewModel::createCaptureFile,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (cameraPerm.status.isGranted) {
+            StillCameraCapture(
+                photoCount = state.capturePhotoCount,
+                maxPhotos = MAX_PUTAWAY_PHOTOS,
+                onCaptured = viewModel::onPutawayCapture,
+                onDone = viewModel::finishPutawayPhotos,
+                createCaptureFile = viewModel::createCaptureFile,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            LaunchedEffect(Unit) { cameraPerm.launchPermissionRequest() }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(24.dp),
+                ) {
+                    Text("برای ثبت عکس چیدن کالا، دسترسی دوربین لازم است.")
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryButton(
+                        text = "اعطای دسترسی دوربین",
+                        onClick = { cameraPerm.launchPermissionRequest() },
+                    )
+                    TextButton(onClick = viewModel::finishPutawayPhotos) {
+                        Text("بازگشت")
+                    }
+                }
+            }
+        }
         return
     }
 

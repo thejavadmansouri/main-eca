@@ -10,10 +10,16 @@ import { ShopSettingsDto } from './dto/shop-settings.dto';
 export class ShopController {
   constructor(private readonly shop: ShopService) {}
 
-  // خواندن برای همه‌ی نقش‌ها و پرتال: صفحه‌ی چاپ فاکتور یا پرتال مشتریان واحد پول را می‌خواند.
+  // خواندن تنظیمات عمومی برای سایت و صفحات چاپ (بدون افشای شناسه داخلی کارکنان یا نرخ‌های داخلی چک).
   @Public()
   @Get()
   get() {
+    return this.shop.getPublic();
+  }
+
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  @Get('admin')
+  getAdmin() {
     return this.shop.get();
   }
 

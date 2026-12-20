@@ -24,16 +24,14 @@ import { useFallbackPoll } from "@/lib/use-live-events";
 import { faTime, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-const DEFAULT_CHANNELS_FALLBACK = [
-  { id: "general", name: "عمومی و اعلانات کاردو", icon: "📢", desc: "اطلاعیه‌ها و هماهنگی سازمانی" },
-  { id: "workshop", name: "کارگاه، CNC و تولید چوب", icon: "🔨", desc: "برش، نوار لبه، CNC و مونتاژ" },
-  { id: "sales", name: "فروش، بازرگانی و CRM", icon: "💼", desc: "پیگیری سفارشات و مشتریان" },
-  { id: "warehouse", name: "انبار متریال و پرتی‌ها", icon: "📦", desc: "ورود ورق MDF و یراق‌آلات" },
-  { id: "installers", name: "نصاب‌ها و تحویل در محل", icon: "📐", desc: "هماهنگی اعزام نصاب و نصب پروژه" },
-  { id: "design", name: "آتلیه طراحی و رندر ۳D", icon: "🎨", desc: "مدل‌سازی سه‌بعدی و نقشه‌های شاپ" },
-];
-
-const FALLBACK_BY_ID = new Map(DEFAULT_CHANNELS_FALLBACK.map((c) => [c.id, c]));
+const KNOWN_CHANNEL_META = new Map<string, { name: string; icon: string; desc: string }>([
+  ["general", { name: "عمومی و اعلانات کاردو", icon: "📢", desc: "اطلاعیه‌ها و هماهنگی سازمانی" }],
+  ["workshop", { name: "کارگاه، CNC و تولید چوب", icon: "🔨", desc: "برش، نوار لبه، CNC و مونتاژ" }],
+  ["sales", { name: "فروش، بازرگانی و CRM", icon: "💼", desc: "پیگیری سفارشات و مشتریان" }],
+  ["warehouse", { name: "انبار متریال و پرتی‌ها", icon: "📦", desc: "ورود ورق MDF و یراق‌آلات" }],
+  ["installers", { name: "نصاب‌ها و تحویل در محل", icon: "📐", desc: "هماهنگی اعزام نصاب و نصب پروژه" }],
+  ["design", { name: "آتلیه طراحی و رندر ۳D", icon: "🎨", desc: "مدل‌سازی سه‌بعدی و نقشه‌های شاپ" }],
+]);
 
 export function CompanyMessengerBell() {
   const userId = useAuthStore((s) => s.user?.id);
@@ -53,27 +51,8 @@ export function CompanyMessengerBell() {
   const directUnread = direct.reduce((sum, d) => sum + d.unread, 0);
 
   const displayChannels = React.useMemo(() => {
-    if (!channels.length) {
-      return DEFAULT_CHANNELS_FALLBACK.map((c) => ({
-        id: c.id,
-        kind: "default" as const,
-        name: c.name,
-        icon: c.icon,
-        desc: c.desc,
-        unread: 0,
-        isMuted: false,
-        lastMessage: null as null | {
-          id: string;
-          content: string;
-          createdAt: string;
-          senderId: string;
-          senderName: string | null;
-          hasAttachments: boolean;
-        },
-      }));
-    }
     return channels.map((c) => {
-      const fb = FALLBACK_BY_ID.get(c.channelId);
+      const fb = KNOWN_CHANNEL_META.get(c.channelId);
       const kind = c.kind ?? (c.channelId.startsWith("group:") ? "group" : "default");
       return {
         id: c.channelId,
@@ -129,7 +108,15 @@ export function CompanyMessengerBell() {
             </div>
           </div>
 
-          {totalUnread > 0 ? (
+          {summaryQ.isError ? (
+            <Badge variant="destructive" className="text-[10px] h-4.5 px-1.5">
+              خطا
+            </Badge>
+          ) : summaryQ.isLoading ? (
+            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5">
+              در حال دریافت
+            </Badge>
+          ) : totalUnread > 0 ? (
             <Badge variant="destructive" className="text-[10px] h-4.5 px-1.5 font-mono">
               {toFa(totalUnread)} خوانده‌نشده
             </Badge>
@@ -142,7 +129,26 @@ export function CompanyMessengerBell() {
 
         {/* لیست کانال‌های سازمانی و گروه‌ها با آخرین پیام و شمار خوانده‌نشده */}
         <div className="max-h-72 overflow-y-auto p-2 space-y-1">
-          {displayChannels.map((ch) => {
+          {summaryQ.isLoading ? (
+            <div className="p-4 text-center text-xs text-muted-foreground">در حال دریافت گفتگوها…</div>
+          ) : summaryQ.isError ? (
+            <div role="alert" className="p-4 text-center text-xs space-y-2">
+              <p className="text-rose-600 font-bold">
+                {(summaryQ.error as any)?.status === 403
+                  ? "شما مجوز دسترسی به پیام‌رسان را ندارید."
+                  : "خطا در دریافت اطلاعات پیام‌رسان از سرور."}
+              </p>
+              {(summaryQ.error as any)?.status !== 403 && (
+                <Button variant="outline" size="sm" onClick={() => summaryQ.refetch()}>
+                  تلاش مجدد
+                </Button>
+              )}
+            </div>
+          ) : displayChannels.length === 0 ? (
+            <div className="p-4 text-center text-xs text-muted-foreground">
+              هنوز کانال یا گفتگویی ثبت نشده است.
+            </div>
+          ) : displayChannels.map((ch) => {
             const lastMsg = ch.lastMessage;
             const unread = ch.unread;
 

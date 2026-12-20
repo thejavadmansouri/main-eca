@@ -301,6 +301,14 @@ export class ImportsService {
               ).map((b) => b.barcode),
         );
         const seenInBatch = new Set<string>();
+        const defaultLocation =
+          typeof (tx as any).location?.findFirst === 'function'
+            ? await (tx as any).location.findFirst({
+                orderBy: { createdAt: 'asc' },
+                select: { id: true },
+              })
+            : null;
+        const defaultLocationId: string | null = defaultLocation?.id ?? null;
 
         for (const row of job.rows) {
           if (row.status === ImportRowStatus.COMPLETED) {
@@ -396,7 +404,12 @@ export class ImportsService {
             seenInBatch.add(row.factoryBarcode);
           }
 
-          await tx.product.create({
+          const hasPositivePrice =
+            (row.purchasePrice ?? 0) > 0 ||
+            (row.salePrice ?? 0) > 0 ||
+            (row.wholesalePrice ?? 0) > 0;
+
+          const createdProduct = await tx.product.create({
             data: {
               name: row.productName ?? 'بدون نام',
               sku: generatedSku,
@@ -412,15 +425,52 @@ export class ImportsService {
               brandId: brandId,
               vehicleModelId: vehicleId,
               barcodes: { create: barcodesToCreate },
-              prices: {
-                create: {
-                  purchasePrice: row.purchasePrice ?? 0,
-                  salePrice: row.salePrice ?? 0,
-                  wholesalePrice: row.wholesalePrice ?? 0,
-                },
-              },
+              ...(hasPositivePrice
+                ? {
+                    prices: {
+                      create: {
+                        purchasePrice: row.purchasePrice ?? 0,
+                        salePrice: row.salePrice ?? 0,
+                        wholesalePrice: row.wholesalePrice ?? 0,
+                      },
+                    },
+                  }
+                : {}),
             },
           });
+
+          const parsedQty = Number((row.rawData as any)?.quantity);
+          const initialQty =
+            Number.isFinite(parsedQty) && parsedQty > 0
+              ? Math.floor(parsedQty)
+              : 0;
+          if (
+            initialQty > 0 &&
+            defaultLocationId &&
+            typeof (tx as any).inventory?.create === 'function'
+          ) {
+            await (tx as any).inventory.create({
+              data: {
+                productId: createdProduct.id,
+                locationId: defaultLocationId,
+                quantity: initialQty,
+              },
+            });
+            if (typeof (tx as any).inventoryLog?.create === 'function') {
+              await (tx as any).inventoryLog.create({
+                data: {
+                  productId: createdProduct.id,
+                  locationId: defaultLocationId,
+                  quantity: initialQty,
+                  action: 'IN',
+                  note: 'موجودی اولیه از ورود اکسل',
+                  ...(row.purchasePrice && row.purchasePrice > 0
+                    ? { unitPrice: row.purchasePrice }
+                    : {}),
+                },
+              });
+            }
+          }
 
           await tx.importRow.update({
             where: { id: row.id },

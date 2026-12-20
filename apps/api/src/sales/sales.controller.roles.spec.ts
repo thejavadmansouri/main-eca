@@ -39,4 +39,20 @@ describe('sales controller role guards (statement endpoints)', () => {
       expect(rolesOf(m)).not.toContain(Role.STAFF);
     }
   });
+
+  it('02.05-F09: گاردهای نقش مسیرهای کلیدی فاکتور، برگشت پرداخت و اعتبارسنجی رعایت می‌شوند', () => {
+    expect(rolesOf('createInvoice')).toEqual([
+      Role.ADMIN,
+      Role.MANAGER,
+      Role.SALES,
+    ]);
+    expect(rolesOf('creditCheck')).toEqual([
+      Role.ADMIN,
+      Role.MANAGER,
+      Role.SALES,
+    ]);
+    expect(rolesOf('reversePayment')).toEqual([Role.ADMIN, Role.MANAGER]);
+    expect(rolesOf('cancelInvoice')).toEqual([Role.ADMIN, Role.MANAGER]);
+    expect(rolesOf('createNetSale')).toEqual([Role.ADMIN, Role.MANAGER]);
+  });
 });

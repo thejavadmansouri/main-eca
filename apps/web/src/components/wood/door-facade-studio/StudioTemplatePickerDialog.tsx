@@ -27,9 +27,11 @@ import {
   buildAppliedTemplateSnapshot,
   createStudioTemplate,
   deleteStudioTemplate,
+  DISPLAY_CATEGORY_LABELS_FA,
   filterStudioTemplates,
   listStudioTemplates,
   type StudioTemplateCategory,
+  type StudioTemplateDisplayCategory,
   type StudioTemplateLevel,
   type StudioTemplateRecord,
 } from "@/lib/studio-templates-api";
@@ -39,7 +41,8 @@ import { normalizeNumericText } from "./StudioNumberInput";
 export interface StudioTemplatePickerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  category: StudioTemplateCategory;
+  category?: StudioTemplateCategory | "ALL";
+  initialMode?: "pick" | "save";
   allowCategorySwitch?: boolean;
   currentPayload?: Record<string, unknown> | null;
   targetDimensionsMm?: { widthMm?: number; heightMm?: number } | null;
@@ -47,6 +50,10 @@ export interface StudioTemplatePickerDialogProps {
     snapshot: AppliedTemplateSnapshot,
     record: StudioTemplateRecord,
     applyDimensions?: { targetOuterWidthMm?: number; targetHeightMm?: number },
+  ) => void;
+  onNewProjectFromTemplate?: (
+    snapshot: AppliedTemplateSnapshot,
+    record: StudioTemplateRecord,
   ) => void;
 }
 
@@ -72,12 +79,36 @@ const LEVEL_META: Record<
 };
 
 const CATEGORY_LABELS: Record<StudioTemplateCategory, string> = {
-  FACE_CANVAS: "الگوی قاب و بوم (FaceCanvas)",
-  DOOR_STYLE: "سبک درب",
-  COLUMN_PRESET: "پیش‌تنظیم ستون",
+  FACE_CANVAS: "الگوی قاب و بوم",
+  DOOR_STYLE: "سبک درب و نما",
+  COLUMN_PRESET: "پیش‌تنظیم ستون و تیر",
   CURVE_PRESET: "پیش‌تنظیم قوس",
   OPTION_BUNDLE: "بسته گزینه‌ها",
+  COMPOSITE_PROJECT: "پروژه ترکیبی",
+  PARAMETRIC_ASSEMBLY: "سازه پارامتریک (کافی‌بار / جزیره / دکور)",
+  TRIM_STYLE: "سبک تاج، پاخور و زیرچراغی",
 };
+
+function inferTemplateCategoryFromPayload(
+  payload?: Record<string, unknown> | null,
+): StudioTemplateCategory {
+  if (!payload || typeof payload !== "object") return "DOOR_STYLE";
+  const rowObj =
+    payload.studioRow && typeof payload.studioRow === "object"
+      ? (payload.studioRow as Record<string, unknown>)
+      : payload;
+  const kind = typeof rowObj.kind === "string" ? rowObj.kind : undefined;
+  if (kind === "PARAMETRIC_ASSEMBLY") return "PARAMETRIC_ASSEMBLY";
+  if (kind === "LINEAR_TRIM" || "trimCategory" in rowObj) return "TRIM_STYLE";
+  if (kind === "COMPOSITE_PROJECT") return "COMPOSITE_PROJECT";
+  if (kind === "COLUMN" || "columnSpec" in rowObj || payload.templateFormat === "PARAMETRIC_COLUMN_V1") {
+    return "COLUMN_PRESET";
+  }
+  if (kind === "CURVE_ARCH" || "curveArchSpec" in rowObj) return "CURVE_PRESET";
+  if (kind === "FLAT_PANEL") return "DOOR_STYLE";
+  if ("zones" in payload && "margins" in payload) return "FACE_CANVAS";
+  return "DOOR_STYLE";
+}
 
 function generatePresetCode(category: StudioTemplateCategory, nameFa: string): string {
   const prefix =
@@ -89,7 +120,13 @@ function generatePresetCode(category: StudioTemplateCategory, nameFa: string): s
           ? "CL"
           : category === "CURVE_PRESET"
             ? "CV"
-            : "OP";
+            : category === "COMPOSITE_PROJECT"
+              ? "CP"
+              : category === "PARAMETRIC_ASSEMBLY"
+                ? "PA"
+                : category === "TRIM_STYLE"
+                  ? "TRM"
+                  : "OP";
   const slug = nameFa
     .trim()
     .toUpperCase()
@@ -103,14 +140,22 @@ function generatePresetCode(category: StudioTemplateCategory, nameFa: string): s
 export function StudioTemplatePickerDialog({
   open,
   onOpenChange,
-  category: initialCategory,
+  category: initialCategory = "ALL",
+  initialMode = "pick",
   allowCategorySwitch = false,
   currentPayload,
   targetDimensionsMm,
   onApply,
+  onNewProjectFromTemplate,
 }: StudioTemplatePickerDialogProps) {
-  const [mode, setMode] = React.useState<"pick" | "save">("pick");
-  const [activeCategory, setActiveCategory] = React.useState<StudioTemplateCategory>(initialCategory);
+  const [mode, setMode] = React.useState<"pick" | "save">(initialMode);
+  const [activeCategory, setActiveCategory] = React.useState<StudioTemplateCategory | "ALL">(
+    initialCategory,
+  );
+  const [displayCatFilter, setDisplayCatFilter] = React.useState<
+    StudioTemplateDisplayCategory | "ALL"
+  >("ALL");
+  const [folderFilter, setFolderFilter] = React.useState<string>("ALL");
   const [levelFilter, setLevelFilter] = React.useState<StudioTemplateLevel | "ALL">("ALL");
   const [search, setSearch] = React.useState("");
   const [templates, setTemplates] = React.useState<StudioTemplateRecord[]>([]);
@@ -122,6 +167,9 @@ export function StudioTemplatePickerDialog({
   const [saveNameFa, setSaveNameFa] = React.useState("");
   const [saveCode, setSaveCode] = React.useState("");
   const [saveDescFa, setSaveDescFa] = React.useState("");
+  const [saveDisplayCategory, setSaveDisplayCategory] = React.useState<string>("");
+  const [saveFolderName, setSaveFolderName] = React.useState("");
+  const [saveTagsText, setSaveTagsText] = React.useState("");
   const [saveLevel, setSaveLevel] = React.useState<"USER_PERSONAL" | "WORKSHOP_SHARED">(
     "USER_PERSONAL",
   );
@@ -130,6 +178,12 @@ export function StudioTemplatePickerDialog({
   React.useEffect(() => {
     setActiveCategory(initialCategory);
   }, [initialCategory]);
+
+  React.useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+    }
+  }, [open, initialMode]);
 
   React.useEffect(() => {
     if (open) {
@@ -147,7 +201,7 @@ export function StudioTemplatePickerDialog({
     setErrorMsg(null);
     try {
       const list = await listStudioTemplates({
-        category: activeCategory,
+        ...(activeCategory !== "ALL" ? { category: activeCategory } : {}),
         includeBuiltinDefaults: true,
       });
       setTemplates(list);
@@ -164,14 +218,24 @@ export function StudioTemplatePickerDialog({
     }
   }, [open, loadTemplates]);
 
+  const availableFolders = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const t of templates) {
+      if (t.folderName) set.add(t.folderName);
+    }
+    return Array.from(set);
+  }, [templates]);
+
   const filteredTemplates = React.useMemo(
     () =>
       filterStudioTemplates(templates, {
-        category: activeCategory,
+        ...(activeCategory !== "ALL" ? { category: activeCategory } : {}),
+        ...(displayCatFilter !== "ALL" ? { displayCategory: displayCatFilter } : {}),
+        ...(folderFilter !== "ALL" ? { folderName: folderFilter } : {}),
         ...(levelFilter !== "ALL" ? { level: levelFilter } : {}),
         ...(search.trim() ? { search } : {}),
       }),
-    [templates, activeCategory, levelFilter, search],
+    [templates, activeCategory, displayCatFilter, folderFilter, levelFilter, search],
   );
 
   const handleApply = (tpl: StudioTemplateRecord) => {
@@ -211,7 +275,13 @@ export function StudioTemplatePickerDialog({
       setErrorMsg("نام فارسی الگو الزامی است.");
       return;
     }
-    const finalCode = saveCode.trim() || generatePresetCode(activeCategory, trimmedName);
+    const resolvedCat: StudioTemplateCategory =
+      activeCategory === "ALL" ? inferTemplateCategoryFromPayload(currentPayload) : activeCategory;
+    const finalCode = saveCode.trim() || generatePresetCode(resolvedCat, trimmedName);
+    const parsedTags = saveTagsText
+      .split(/[،,]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -219,8 +289,11 @@ export function StudioTemplatePickerDialog({
         code: finalCode,
         nameFa: trimmedName,
         ...(saveDescFa.trim() ? { descriptionFa: saveDescFa.trim() } : {}),
+        ...(saveDisplayCategory ? { displayCategory: saveDisplayCategory } : {}),
+        ...(saveFolderName.trim() ? { folderName: saveFolderName.trim() } : {}),
+        ...(parsedTags.length > 0 ? { tags: parsedTags } : {}),
         level: saveLevel,
-        category: activeCategory,
+        category: resolvedCat,
         schemaVersion: 1,
         payload: currentPayload,
       });
@@ -228,6 +301,9 @@ export function StudioTemplatePickerDialog({
       setSaveNameFa("");
       setSaveCode("");
       setSaveDescFa("");
+      setSaveDisplayCategory("");
+      setSaveFolderName("");
+      setSaveTagsText("");
       setMode("pick");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "خطا در ذخیره الگو");
@@ -242,7 +318,10 @@ export function StudioTemplatePickerDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Layers className="size-4 text-primary" />
-            <span>الگوهای ۳ سطحی استودیو — {CATEGORY_LABELS[activeCategory]}</span>
+            <span>
+              الگوهای استودیو —{" "}
+              {activeCategory === "ALL" ? "همه الگوها و نمونه‌ها" : CATEGORY_LABELS[activeCategory]}
+            </span>
           </DialogTitle>
           <DialogDescription>
             الگوهای کاردو (فقط‌خواندنی)، اشتراکی کارگاه و شخصی شما با ثبت اسنپ‌شات تغییرناپذیر روی ردیف اعمال می‌شوند.
@@ -276,13 +355,14 @@ export function StudioTemplatePickerDialog({
             )}
           </div>
 
-          {allowCategorySwitch && (
+          {(allowCategorySwitch || initialCategory === "ALL") && (
             <select
               aria-label="دسته‌بندی الگو"
               value={activeCategory}
-              onChange={(e) => setActiveCategory(e.target.value as StudioTemplateCategory)}
+              onChange={(e) => setActiveCategory(e.target.value as StudioTemplateCategory | "ALL")}
               className="h-8 rounded-lg border border-[var(--separator-strong)] bg-background px-2 text-xs"
             >
+              <option value="ALL">همه دسته‌ها</option>
               {Object.entries(CATEGORY_LABELS).map(([k, label]) => (
                 <option key={k} value={k}>
                   {label}
@@ -337,7 +417,58 @@ export function StudioTemplatePickerDialog({
                   </button>
                 ))}
               </div>
+              {availableFolders.length > 0 && (
+                <select
+                  aria-label="فیلتر پوشه الگوها"
+                  data-testid="template-folder-filter"
+                  value={folderFilter}
+                  onChange={(e) => setFolderFilter(e.target.value)}
+                  className="h-7 rounded-lg border border-[var(--separator-strong)] bg-background px-2 text-[11px]"
+                >
+                  <option value="ALL">همه پوشه‌ها</option>
+                  {availableFolders.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
+
+            {activeCategory === "ALL" && (
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDisplayCatFilter("ALL")}
+                  className={cn(
+                    "rounded border px-2 py-0.5 text-[10.5px]",
+                    displayCatFilter === "ALL"
+                      ? "border-primary bg-primary/15 text-primary"
+                      : "border-[var(--separator-strong)] text-muted-foreground",
+                  )}
+                >
+                  همه دسته‌های نمایشی
+                </button>
+                {(Object.entries(DISPLAY_CATEGORY_LABELS_FA) as Array<[StudioTemplateDisplayCategory, string]>).map(
+                  ([key, labelFa]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      data-testid={`template-display-cat-${key}`}
+                      onClick={() => setDisplayCatFilter(key)}
+                      className={cn(
+                        "rounded border px-2 py-0.5 text-[10.5px]",
+                        displayCatFilter === key
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-[var(--separator-strong)] text-muted-foreground",
+                      )}
+                    >
+                      {labelFa}
+                    </button>
+                  ),
+                )}
+              </div>
+            )}
 
             <div className="max-h-[340px] space-y-2 overflow-y-auto pe-1">
               {activeCategory === "COLUMN_PRESET" && (
@@ -388,6 +519,13 @@ export function StudioTemplatePickerDialog({
                       data-testid={`studio-template-item-${tpl.code}`}
                       className="flex items-start justify-between gap-3 rounded-xl border border-[var(--separator)] bg-background/60 p-3 transition-colors hover:border-primary/40"
                     >
+                      {tpl.svgPreview && (
+                        <div
+                          data-testid={`template-svg-preview-${tpl.code}`}
+                          className="size-12 shrink-0 rounded border border-[var(--separator)] bg-card p-1 text-primary"
+                          dangerouslySetInnerHTML={{ __html: tpl.svgPreview }}
+                        />
+                      )}
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[13px] font-semibold text-foreground">
@@ -397,6 +535,16 @@ export function StudioTemplatePickerDialog({
                             {meta.icon}
                             <span>{meta.labelFa}</span>
                           </Badge>
+                          {tpl.isExperimental && (
+                            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[9.5px] text-amber-300">
+                              آزمایشی
+                            </span>
+                          )}
+                          {tpl.folderName && (
+                            <span className="rounded border border-[var(--separator-strong)] px-1.5 py-0.2 text-[9.5px] text-muted-foreground">
+                              {tpl.folderName}
+                            </span>
+                          )}
                           {tpl.level === "KARDO_DEFAULT" && (
                             <span
                               title="الگوی سیستمی فقط‌خواندنی"
@@ -407,8 +555,9 @@ export function StudioTemplatePickerDialog({
                             </span>
                           )}
                         </div>
-                        <div className="font-mono text-[11px] text-muted-foreground" dir="ltr">
+                        <div className="font-mono text-[11px] text-muted-foreground" dir="ltr" style={{ unicodeBidi: "isolate" }}>
                           {tpl.code}
+                          {tpl.dimensionsSummaryMm ? ` · ${tpl.dimensionsSummaryMm} mm` : ""}
                         </div>
                         {tpl.descriptionFa && (
                           <p className="text-[11.5px] text-muted-foreground leading-relaxed">
@@ -417,28 +566,46 @@ export function StudioTemplatePickerDialog({
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {tpl.level !== "KARDO_DEFAULT" && (
+                      <div className="flex shrink-0 flex-col items-end gap-1.5">
+                        <div className="flex items-center gap-1.5">
+                          {tpl.level !== "KARDO_DEFAULT" && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`حذف الگو ${tpl.nameFa}`}
+                              onClick={() => void handleDelete(tpl)}
+                              className="size-7 text-muted-foreground hover:text-destructive"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          )}
                           <Button
                             type="button"
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`حذف الگو ${tpl.nameFa}`}
-                            onClick={() => void handleDelete(tpl)}
-                            className="size-7 text-muted-foreground hover:text-destructive"
+                            size="sm"
+                            data-testid={`template-apply-btn-${tpl.code}`}
+                            onClick={() => handleApply(tpl)}
+                            className="h-7 gap-1 px-2.5 text-xs"
                           >
-                            <Trash2 className="size-3.5" />
+                            <Check className="size-3.5" />
+                            <span>{onNewProjectFromTemplate ? "افزودن به پروژه" : "اعمال"}</span>
+                          </Button>
+                        </div>
+                        {onNewProjectFromTemplate && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid={`template-new-project-btn-${tpl.code}`}
+                            onClick={() => {
+                              onNewProjectFromTemplate(buildAppliedTemplateSnapshot(tpl), tpl);
+                              onOpenChange(false);
+                            }}
+                            className="h-6 px-2 text-[10.5px]"
+                          >
+                            پروژه جدید از الگو
                           </Button>
                         )}
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => handleApply(tpl)}
-                          className="h-7 gap-1 px-2.5 text-xs"
-                        >
-                          <Check className="size-3.5" />
-                          <span>اعمال</span>
-                        </Button>
                       </div>
                     </div>
                   );
@@ -478,6 +645,50 @@ export function StudioTemplatePickerDialog({
                 placeholder="توضیح کوتاه برای همکاران کارگاه..."
                 className="h-8 text-xs"
               />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-foreground">گروه نمایشی</label>
+                <select
+                  aria-label="گروه نمایشی الگو"
+                  data-testid="template-save-display-category"
+                  value={saveDisplayCategory}
+                  onChange={(e) => setSaveDisplayCategory(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-[var(--separator-strong)] bg-background px-2 text-xs"
+                >
+                  <option value="">خودکار</option>
+                  {(
+                    Object.entries(DISPLAY_CATEGORY_LABELS_FA) as Array<
+                      [StudioTemplateDisplayCategory, string]
+                    >
+                  ).map(([key, labelFa]) => (
+                    <option key={key} value={key}>
+                      {labelFa}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-foreground">نام پوشه (اختیاری)</label>
+                <Input
+                  data-testid="template-save-folder"
+                  value={saveFolderName}
+                  onChange={(e) => setSaveFolderName(e.target.value)}
+                  placeholder="مثلاً: کافی‌بار سفارشی"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-foreground">برچسب‌ها (با ویرگول)</label>
+                <Input
+                  data-testid="template-save-tags"
+                  value={saveTagsText}
+                  onChange={(e) => setSaveTagsText(e.target.value)}
+                  placeholder="کلاسیک، قوس‌دار، نورمخفی"
+                  className="h-8 text-xs"
+                />
+              </div>
             </div>
 
             <div className="space-y-1.5">

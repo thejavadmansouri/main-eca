@@ -21,4 +21,8 @@ export class VoiceConfirmDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
 }

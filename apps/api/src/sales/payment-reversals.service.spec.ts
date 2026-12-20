@@ -306,4 +306,44 @@ describe('PaymentReversalsService', () => {
       expect.objectContaining({ where: { invoiceId: 'inv1' } }),
     );
   });
+
+  it('حساب خزانه (BANK + treasuryAccountId) در سند برگشت پرداخت ثبت می‌شود', async () => {
+    prisma.treasuryAccount = {
+      findUnique: jest.fn(async () => ({
+        id: 'bank-1',
+        name: 'بانک ملت',
+        type: 'BANK',
+        balance: 50_000_000,
+        isActive: true,
+      })),
+      findFirst: jest.fn(async () => ({
+        id: 'bank-1',
+        name: 'بانک ملت',
+        type: 'BANK',
+        balance: 50_000_000,
+      })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      update: jest.fn(async () => ({})),
+    };
+    prisma.treasuryTransaction = { create: jest.fn(async () => ({})) };
+
+    await service.reverse(
+      'inv1',
+      baseDto({ treasuryAccountId: 'bank-1' }),
+      'u1',
+    );
+
+    expect(posting.post).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        lines: expect.arrayContaining([
+          expect.objectContaining({
+            account: 'BANK',
+            amount: -1_000_000,
+            treasuryAccountId: 'bank-1',
+          }),
+        ]),
+      }),
+    );
+  });
 });

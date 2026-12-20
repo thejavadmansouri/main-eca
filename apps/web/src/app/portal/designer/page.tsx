@@ -43,21 +43,17 @@ export default function DesignerPortalPage() {
   const [designerName, setDesignerName] = React.useState<string>("");
   const [clientName, setClientName] = React.useState<string>("");
   const [clientPhone, setClientPhone] = React.useState<string>("");
-  const [projectTitle, setProjectTitle] = React.useState<string>("پروژه طراحی کابینت و دکوراسیون");
+  const [projectTitle, setProjectTitle] = React.useState<string>("");
   const [productType, setProductType] = React.useState<string>("CABINET");
   const [address, setAddress] = React.useState<string>("");
-  const [estimatedBudget, setEstimatedBudget] = React.useState<number>(1800000000); // ۱۸۰ میلیون تومان
+  const [estimatedBudget, setEstimatedBudget] = React.useState<number>(0);
   const [renderUrl, setRenderUrl] = React.useState<string>("");
   const [notes, setNotes] = React.useState<string>("");
 
   // لیست قطعات و یونیت‌ها
   const [units, setUnits] = React.useState<
     Array<{ id: string; name: string; lengthMm: number; widthMm: number; count: number }>
-  >([
-    { id: "1", name: "یونیت زمینی دو درب سینک", lengthMm: 900, widthMm: 550, count: 1 },
-    { id: "2", name: "یونیت کشویی سه‌طبقه بلوم", lengthMm: 800, widthMm: 550, count: 2 },
-    { id: "3", name: "یونیت دیواری جک اونتوس HF", lengthMm: 1000, widthMm: 320, count: 2 },
-  ]);
+  >([]);
 
   const [newUnitName, setNewUnitName] = React.useState<string>("");
   const [newUnitLength, setNewUnitLength] = React.useState<number>(720);

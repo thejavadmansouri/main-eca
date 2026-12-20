@@ -6,6 +6,7 @@ import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getOpenAccountSheet } from "@/lib/api";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
 import { faDate } from "@/lib/format";
 import {
@@ -77,6 +78,7 @@ export default function OpenAccountPrintPage({
             type="button"
             onClick={() => {
               const sData = sheet.data;
+              const u = unitLabel();
               let idx = 0;
               const rows = sData.visits.flatMap((v) =>
                 v.lines.map((l) => ({
@@ -86,9 +88,9 @@ export default function OpenAccountPrintPage({
                   sku: l.sku ?? "—",
                   qty: Math.max(0, l.effectiveQuantity),
                   unit: l.unit ?? "",
-                  unitPrice: l.unitPrice,
+                  unitPrice: toDisplay(l.unitPrice),
                   returned: l.returnedQuantity,
-                  total: Math.max(0, l.lineTotal),
+                  total: toDisplay(Math.max(0, l.lineTotal)),
                 })),
               );
               void exportStructuredExcel({
@@ -106,15 +108,15 @@ export default function OpenAccountPrintPage({
                   { header: "کد کالا", key: "sku", width: 16 },
                   { header: "تعداد", key: "qty", width: 10 },
                   { header: "واحد", key: "unit", width: 10 },
-                  { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
+                  { header: `قیمت واحد (${u})`, key: "unitPrice", width: 18 },
                   { header: "مرجوعی", key: "returned", width: 10 },
-                  { header: "مبلغ (تومان)", key: "total", width: 18 },
+                  { header: `مبلغ (${u})`, key: "total", width: 18 },
                 ],
                 rows,
                 summaryRows: [
-                  ["مبلغ قابل پرداخت", sData.totals.net],
-                  ["پرداخت‌شده", sData.totals.paid],
-                  ["مانده", sData.totals.remaining],
+                  [`مبلغ قابل پرداخت (${u})`, toDisplay(sData.totals.net)],
+                  [`پرداخت‌شده (${u})`, toDisplay(sData.totals.paid)],
+                  [`مانده (${u})`, toDisplay(sData.totals.remaining)],
                 ],
               });
             }}

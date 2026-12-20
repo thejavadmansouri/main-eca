@@ -3,11 +3,44 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InvoiceStatus, OpenAccountStatus } from '@prisma/client';
+import { InvoiceStatus, OpenAccountStatus, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../realtime/events.gateway';
 import { InvoiceEffectsService } from './invoice-effects.service';
+
+/**
+ * حساب بازِ فعالِ مشتری را داخل کلاینت/تراکنشِ داده‌شده پیدا می‌کند یا می‌سازد.
+ * برای استفادهٔ مشترک بین `OpenAccountsService.ensureOpen` و `SalesService.createInvoice`
+ * تا در صورت رد شدن یا خطای میانهٔ فاکتور، حساب بازِ یتیم باقی نماند (02.05-F03).
+ */
+export async function ensureOpenAccountInTx(
+  db: Prisma.TransactionClient | PrismaService,
+  customerId: string,
+): Promise<{ id: string; created: boolean }> {
+  const existing = await db.openAccount.findFirst({
+    where: { customerId, status: OpenAccountStatus.OPEN },
+    select: { id: true },
+  });
+  if (existing) return { id: existing.id, created: false };
+
+  const customer = await db.customer.findUnique({
+    where: { id: customerId },
+    select: { id: true },
+  });
+  if (!customer) {
+    throw new NotFoundException({
+      error: 'CUSTOMER_NOT_FOUND',
+      message: 'مشتری پیدا نشد',
+    });
+  }
+
+  const created = await db.openAccount.create({
+    data: { customerId, status: OpenAccountStatus.OPEN },
+    select: { id: true },
+  });
+  return { id: created.id, created: true };
+}
 
 /**
  * حساب بازِ مشتری — «فاکتور کلی»ی که تا تسویه نهایی نمی‌شود.
@@ -26,31 +59,19 @@ export class OpenAccountsService {
 
   /** حسابِ بازِ فعالِ مشتری را برمی‌گرداند؛ اگر نبود می‌سازد (idempotent). */
   async ensureOpen(customerId: string) {
-    const existing = await this.prisma.openAccount.findFirst({
-      where: { customerId, status: OpenAccountStatus.OPEN },
-    });
-    if (existing) return this.get(existing.id);
+    const { id, created } = await ensureOpenAccountInTx(
+      this.prisma,
+      customerId,
+    );
 
-    const customer = await this.prisma.customer.findUnique({
-      where: { id: customerId },
-    });
-    if (!customer) {
-      throw new NotFoundException({
-        error: 'CUSTOMER_NOT_FOUND',
-        message: 'مشتری پیدا نشد',
+    if (created) {
+      this.realtime.broadcast({
+        type: 'open-account.created',
+        customerId,
       });
     }
 
-    const created = await this.prisma.openAccount.create({
-      data: { customerId, status: OpenAccountStatus.OPEN },
-    });
-
-    this.realtime.broadcast({
-      type: 'open-account.created',
-      customerId,
-    });
-
-    return this.get(created.id);
+    return this.get(id);
   }
 
   /** همه‌ی حساب‌های بازِ فعال، با جمع و بازه‌ی خرید — برای فهرستِ صندوق. */

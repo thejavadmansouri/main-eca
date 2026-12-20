@@ -261,7 +261,11 @@ export function solveSurfaceElements(
     const g = solved.geometry;
     elementGeometries.push(g);
 
-    if (g.depthMm > 0) {
+    const isSurfaceOnly =
+      (el.kind === 'LIGHT_LINER' && el.variant === 'surface') ||
+      (el.kind === 'STEEL_STRIP' && el.mountMode === 'surface');
+
+    if (!isSurfaceOnly && g.depthMm > 0) {
       newRegions.push({
         opId: el.id,
         kind: el.kind,
@@ -355,30 +359,42 @@ export function solveSurfaceElements(
 
     if (acc.mode === 'MACHINING_ONLY') {
       const slotDepth = acc.slotDepthMm ?? 6;
-      const slotWidth = acc.widthMm ?? panelWidthMm;
+      const slotWidth = acc.slotWidthMm ?? acc.widthMm ?? panelWidthMm;
       const slotHeight = acc.thicknessMm ?? 18;
-      const slotY = acc.offsetYMm ?? (acc.position === 'BOTTOM' ? panelHeightMm - slotHeight : 0);
+      const slotY = acc.yMm ?? acc.offsetYMm ?? (acc.position === 'BOTTOM' ? panelHeightMm - slotHeight : 0);
+      const slotX = acc.xMm ?? 0;
+      const railCount = acc.kind === 'STEMWARE_RACK' ? (acc.railCount ?? 1) : 1;
+      const pitchMm = acc.pitchMm ?? 60;
 
-      if (slotDepth > 0) {
-        newRegions.push({
-          opId: acc.id,
-          kind: 'CNC_GROOVE',
-          xMm: 0,
-          yMm: Math.max(0, Math.min(panelHeightMm - slotHeight, slotY)),
-          widthMm: Math.min(panelWidthMm, slotWidth),
-          heightMm: Math.min(panelHeightMm, slotHeight),
-          depthMm: slotDepth,
-          face: 'FRONT',
-        });
+      for (let r = 0; r < railCount; r++) {
+        const railX = slotX + r * pitchMm;
+        if (slotDepth > 0) {
+          newRegions.push({
+            opId: railCount > 1 ? `${acc.id}-rail-${r + 1}` : acc.id,
+            kind: 'CNC_GROOVE',
+            xMm: Math.max(0, Math.min(panelWidthMm - slotWidth, railX)),
+            yMm: Math.max(0, Math.min(panelHeightMm - slotHeight, slotY)),
+            widthMm: Math.min(panelWidthMm, slotWidth),
+            heightMm: Math.min(panelHeightMm, slotHeight),
+            depthMm: slotDepth,
+            face: acc.face === 'BACK' ? 'BACK' : 'FRONT',
+          });
+        }
       }
 
       cncOps.push({
-        type: 'ACCESSORY_MACHINING',
+        type: acc.kind === 'STEMWARE_RACK' ? 'STEMWARE_RACK_SLOTS' : 'ACCESSORY_MACHINING',
         accessoryId: acc.id,
         kind: acc.kind,
         mode: acc.mode,
+        ...(acc.face ? { face: acc.face } : {}),
         ...(acc.position ? { position: acc.position } : {}),
         ...(acc.offsetYMm !== undefined ? { offsetYMm: acc.offsetYMm } : {}),
+        ...(acc.xMm !== undefined ? { xMm: acc.xMm } : {}),
+        ...(acc.yMm !== undefined ? { yMm: acc.yMm } : {}),
+        ...(acc.railCount !== undefined ? { railCount: acc.railCount } : {}),
+        ...(acc.pitchMm !== undefined ? { pitchMm: acc.pitchMm } : {}),
+        ...(acc.slotWidthMm !== undefined ? { slotWidthMm: acc.slotWidthMm } : {}),
         slotDepthMm: slotDepth,
       });
     } else if (acc.mode === 'INDEPENDENT_PART') {

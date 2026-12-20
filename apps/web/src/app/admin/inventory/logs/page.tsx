@@ -65,21 +65,90 @@ const ACTION_OPTIONS: InventoryAction[] = [
   "ADJUST",
   "SALE",
   "RETURN",
-  "COUNT",
 ];
 
-// تبدیل تاریخ input[type=date] (YYYY-MM-DD) به ISO برای ارسال به بک‌اند
-function toIsoStart(dateStr: string): string | undefined {
+// تبدیل تاریخ YYYY-MM-DD به ISO با مرزهای دقیق روز کاری تهران (+03:30)
+export function toIsoStart(dateStr: string): string | undefined {
   if (!dateStr) return undefined;
-  const d = new Date(`${dateStr}T00:00:00`);
+  const trimmed = dateStr.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (m) {
+    const d = new Date(`${trimmed}T00:00:00.000+03:30`);
+    return isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  const d = new Date(trimmed);
   if (isNaN(d.getTime())) return undefined;
   return d.toISOString();
 }
-function toIsoEnd(dateStr: string): string | undefined {
+export function toIsoEnd(dateStr: string): string | undefined {
   if (!dateStr) return undefined;
-  const d = new Date(`${dateStr}T23:59:59`);
+  const trimmed = dateStr.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (m) {
+    const d = new Date(`${trimmed}T23:59:59.999+03:30`);
+    return isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  const d = new Date(trimmed);
   if (isNaN(d.getTime())) return undefined;
   return d.toISOString();
+}
+
+function getLogQuantityDisplay(log: {
+  action: InventoryAction;
+  quantity: number;
+  note?: string | null;
+}): { text: string; toneClass: string } {
+  const absQty = Math.abs(log.quantity);
+  const formattedAbs = formatNumber(absQty);
+
+  if (log.action === "IN" || log.action === "RETURN") {
+    return {
+      text: `+${formattedAbs}`,
+      toneClass: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    };
+  }
+  if (log.action === "OUT" || log.action === "SALE") {
+    return {
+      text: `-${formattedAbs}`,
+      toneClass: "bg-rose-500/10 text-rose-700 dark:text-rose-400",
+    };
+  }
+  if (log.action === "TRANSFER") {
+    if (log.quantity < 0 || log.note?.startsWith("TRANSFER OUT")) {
+      return {
+        text: `-${formattedAbs}`,
+        toneClass: "bg-rose-500/10 text-rose-700 dark:text-rose-400",
+      };
+    }
+    if (log.note?.startsWith("TRANSFER IN")) {
+      return {
+        text: `+${formattedAbs}`,
+        toneClass: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      };
+    }
+    return {
+      text: formatNumber(log.quantity),
+      toneClass: "bg-muted text-foreground",
+    };
+  }
+  if (log.action === "ADJUST") {
+    if (log.quantity > 0) {
+      return {
+        text: `+${formattedAbs}`,
+        toneClass: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      };
+    }
+    if (log.quantity < 0) {
+      return {
+        text: `-${formattedAbs}`,
+        toneClass: "bg-rose-500/10 text-rose-700 dark:text-rose-400",
+      };
+    }
+  }
+  return {
+    text: formatNumber(log.quantity),
+    toneClass: "bg-muted text-muted-foreground",
+  };
 }
 
 /** داخلِ صفحه‌ی «موجودی» سرتیترِ خودش را نشان نمی‌دهد. */
@@ -107,6 +176,7 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
   const locationsQ = useQuery({
     queryKey: ["locations", "all"],
     queryFn: () => getLocations(),
+    enabled: canView,
   });
 
   // طبق بخش ۶.۷ — GET /inventory/logs (پاسخ کلید items دارد)
@@ -126,14 +196,32 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
     if (locationId !== "ALL") next.locationId = locationId;
     const from = toIsoStart(fromDate);
     const to = toIsoEnd(toDate);
+    if (fromDate && !from) {
+      toast({
+        title: "تاریخ شروع نامعتبر است",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (toDate && !to) {
+      toast({
+        title: "تاریخ پایان نامعتبر است",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (from && to && new Date(from).getTime() > new Date(to).getTime()) {
+      toast({
+        title: "بازه تاریخ نامعتبر است",
+        description: "تاریخ شروع نمی‌تواند بعد از تاریخ پایان باشد.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (from) next.from = from;
     if (to) next.to = to;
     setApplied(next);
     setPage(1);
-    toast({
-      title: "فیلتر اعمال شد",
-      description: "نتیجه با فیلترهای انتخابی به‌روزرسانی شد.",
-    });
   };
 
   const clearFilters = () => {
@@ -229,20 +317,45 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="f-location">موقعیت</Label>
-              <Select value={locationId} onValueChange={setLocationId}>
-                <SelectTrigger id="f-location" className="w-full">
-                  <SelectValue placeholder="همه موقعیت‌ها" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">همه موقعیت‌ها</SelectItem>
-                  {(locationsQ.data ?? []).map((l: Location) => (
-                    <SelectItem key={l.id} value={l.id}>
-                      {l.name}
-                      {l.code ? ` — ${l.code}` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {locationsQ.isError ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                  <span>خطا در دریافت فهرست موقعیت‌ها</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => locationsQ.refetch()}
+                  >
+                    تلاش مجدد
+                  </Button>
+                </div>
+              ) : (
+                <Select
+                  value={locationId}
+                  onValueChange={setLocationId}
+                  disabled={locationsQ.isLoading}
+                >
+                  <SelectTrigger id="f-location" className="w-full">
+                    <SelectValue
+                      placeholder={
+                        locationsQ.isLoading
+                          ? "در حال بارگذاری موقعیت‌ها..."
+                          : "همه موقعیت‌ها"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">همه موقعیت‌ها</SelectItem>
+                    {(locationsQ.data ?? []).map((l: Location) => (
+                      <SelectItem key={l.id} value={l.id}>
+                        {l.name}
+                        {l.code ? ` — ${l.code}` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
 
             <div className="flex flex-col gap-1.5">
@@ -290,11 +403,19 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
             تراکنش‌ها
           </CardTitle>
           <CardDescription>
-            مجموع{" "}
-            <Badge variant="secondary" className="ms-1">
-              {formatNumber(total)}
-            </Badge>{" "}
-            لاگ
+            {logsQ.isLoading ? (
+              "در حال بارگذاری..."
+            ) : logsQ.isError ? (
+              "خطا در دریافت اطلاعات"
+            ) : (
+              <>
+                مجموع{" "}
+                <Badge variant="secondary" className="ms-1">
+                  {formatNumber(total)}
+                </Badge>{" "}
+                لاگ
+              </>
+            )}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -302,6 +423,7 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
             <LoadingState label="در حال بارگذاری لاگ‌ها..." />
           ) : logsQ.isError ? (
             <ErrorState
+              error={logsQ.error}
               message="بارگذاری لاگ‌ها ناموفق بود."
               onRetry={() => logsQ.refetch()}
             />
@@ -310,6 +432,17 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
               title="لاگی یافت نشد"
               description="هیچ تراکنشی با این فیلترها پیدا نشد."
               icon={ClipboardList}
+              action={
+                action !== "ALL" ||
+                productId !== "ALL" ||
+                locationId !== "ALL" ||
+                fromDate !== "" ||
+                toDate !== "" ? (
+                  <Button type="button" variant="outline" onClick={clearFilters}>
+                    پاک‌سازی فیلترها
+                  </Button>
+                ) : undefined
+              }
             />
           ) : (
             <>
@@ -327,7 +460,9 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {items.map((log) => (
+                    {items.map((log) => {
+                      const qtyDisplay = getLogQuantityDisplay(log);
+                      return (
                       <TableRow key={log.id}>
                         <TableCell>
                           <div className="flex flex-col">
@@ -353,7 +488,12 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-end font-medium">
-                          {formatNumber(log.quantity)}
+                          <span
+                            dir="ltr"
+                            className={`inline-flex items-center rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${qtyDisplay.toneClass}`}
+                          >
+                            {qtyDisplay.text}
+                          </span>
                         </TableCell>
                         <TableCell className="max-w-[220px] truncate text-muted-foreground">
                           {log.note ?? "—"}
@@ -367,7 +507,8 @@ export function InventoryLogsPanel({ embedded }: { embedded?: boolean } = {}) {
                           {formatDateTime(log.createdAt)}
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>

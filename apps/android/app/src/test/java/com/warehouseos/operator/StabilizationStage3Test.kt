@@ -97,7 +97,11 @@ class StabilizationStage3Test {
 
     @After
     fun tearDown() {
-        server.shutdown()
+        runCatching { client.dispatcher.cancelAll() }
+        runCatching { server.shutdown() }
+        runCatching { client.dispatcher.executorService.shutdown() }
+        runCatching { client.dispatcher.executorService.awaitTermination(2, TimeUnit.SECONDS) }
+        runCatching { client.connectionPool.evictAll() }
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -346,7 +350,7 @@ class StabilizationStage3Test {
     // STAB-31: تبدیل ارقام فارسی و عربی پین کیوسک به ASCII پیش از ارسال به API
     // ════════════════════════════════════════════════════════════════════════
     @Test
-    fun `STAB-31 KioskOperatorRepository normalizes Persian and Arabic digits to ASCII before verifyPin`() = runTest {
+    fun `STAB-31 KioskOperatorRepository normalizes Persian and Arabic digits to ASCII before verifyPin`() = runBlocking {
         val successBody = """
             {
               "operatorToken": "op-jwt-1",

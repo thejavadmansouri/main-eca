@@ -43,6 +43,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { ErrorState } from "@/components/states";
 import { toFa, faDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -267,7 +268,9 @@ export default function ShortagesPage() {
           <div>
             <p className="text-xs text-muted-foreground font-medium">اقلام زیر نقطه سفارش (Min Stock)</p>
             <p className="text-xl font-black text-rose-600 dark:text-rose-400 mt-0.5 font-mono">
-              {toFa(totalLowStockCount)} قلم کالا
+              {lowStockQ.isLoading || lowStockQ.isError || lowStockGlobalCountQ.isError
+                ? "—"
+                : `${toFa(totalLowStockCount)} قلم کالا`}
             </p>
             <p className="text-[11px] text-muted-foreground/80 mt-0.5">نیازمند تأمین فوری توسط تدارکات</p>
           </div>
@@ -280,7 +283,7 @@ export default function ShortagesPage() {
           <div>
             <p className="text-xs text-muted-foreground font-medium">تقاضاهای باز کسری (OPEN)</p>
             <p className="text-xl font-black text-amber-600 dark:text-amber-400 mt-0.5 font-mono">
-              {toFa(openShortagesCount)} تقاضا
+              {shortagesQ.isLoading || shortagesQ.isError ? "—" : `${toFa(openShortagesCount)} تقاضا`}
             </p>
             <p className="text-[11px] text-muted-foreground/80 mt-0.5">اعلام‌شده توسط صندوق و کارگاه</p>
           </div>
@@ -293,7 +296,7 @@ export default function ShortagesPage() {
           <div>
             <p className="text-xs text-muted-foreground font-medium">سفارش خرید صادرشده (ORDERED)</p>
             <p className="text-xl font-black text-blue-600 dark:text-blue-400 mt-0.5 font-mono">
-              {toFa(orderedShortagesCount)} مورد
+              {shortagesQ.isLoading || shortagesQ.isError ? "—" : `${toFa(orderedShortagesCount)} مورد`}
             </p>
             <p className="text-[11px] text-muted-foreground/80 mt-0.5">در انتظار تحویل تأمین‌کننده</p>
           </div>
@@ -306,7 +309,7 @@ export default function ShortagesPage() {
           <div>
             <p className="text-xs text-muted-foreground font-medium">کل رکوردهای کسری پایش‌شده</p>
             <p className="text-xl font-black text-foreground mt-0.5 font-mono">
-              {toFa(shortages.length)} رکورد
+              {shortagesQ.isLoading || shortagesQ.isError ? "—" : `${toFa(shortages.length)} رکورد`}
             </p>
             <p className="text-[11px] text-muted-foreground/80 mt-0.5">ثبت تاریخچه نیازهای متریال</p>
           </div>
@@ -326,7 +329,7 @@ export default function ShortagesPage() {
             )}
           >
             <TrendingDown className="size-3.5 text-rose-500" />
-            اقلام بحرانی زیر نقطه سفارش ({toFa(totalLowStockCount)})
+            اقلام بحرانی زیر نقطه سفارش ({lowStockQ.isLoading || lowStockQ.isError ? "—" : toFa(totalLowStockCount)})
           </button>
 
           <button
@@ -339,7 +342,7 @@ export default function ShortagesPage() {
             )}
           >
             <AlertTriangle className="size-3.5 text-amber-500" />
-            فهرست تقاضاهای کسری ({shortages.length})
+            فهرست تقاضاهای کسری ({shortagesQ.isLoading || shortagesQ.isError ? "—" : toFa(shortages.length)})
           </button>
         </div>
 
@@ -445,7 +448,24 @@ export default function ShortagesPage() {
                     </td>
                   </tr>
                 ))}
-                {filteredLowStock.length === 0 && (
+                {lowStockQ.isLoading ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-muted-foreground text-xs">
+                      در حال بررسی موجودی و نقطه سفارش انبار…
+                    </td>
+                  </tr>
+                ) : lowStockQ.isError ? (
+                  <tr>
+                    <td colSpan={7} className="p-4">
+                      <ErrorState
+                        message="خطا در دریافت اقلام زیر نقطه سفارش از سرور"
+                        error={lowStockQ.error}
+                        onRetry={() => lowStockQ.refetch()}
+                        className="py-6"
+                      />
+                    </td>
+                  </tr>
+                ) : filteredLowStock.length === 0 && (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-muted-foreground text-xs">
                       هیچ کالایی زیر نقطه سفارش قرار ندارد. موجودی تمام اقلام در سطح ایمن است.
@@ -586,7 +606,24 @@ export default function ShortagesPage() {
                     </td>
                   </tr>
                 ))}
-                {filteredShortages.length === 0 && (
+                {shortagesQ.isLoading ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-muted-foreground text-xs">
+                      در حال دریافت فهرست تقاضاهای کسری…
+                    </td>
+                  </tr>
+                ) : shortagesQ.isError ? (
+                  <tr>
+                    <td colSpan={8} className="p-4">
+                      <ErrorState
+                        message="خطا در دریافت تقاضاهای کسری از سرور"
+                        error={shortagesQ.error}
+                        onRetry={() => shortagesQ.refetch()}
+                        className="py-6"
+                      />
+                    </td>
+                  </tr>
+                ) : filteredShortages.length === 0 && (
                   <tr>
                     <td colSpan={8} className="py-12 text-center text-muted-foreground text-xs">
                       هیچ تقاضای کسری با این شرایط ثبت نشده است.

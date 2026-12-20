@@ -30,6 +30,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { uuid } from "@/lib/uuid";
 import { createReturn, getReturnableLines } from "@/lib/api";
 import { amount, faToEn, money, toFa } from "@/lib/format";
 import { ApiException } from "@/lib/api-error-messages";
@@ -162,7 +163,7 @@ export function ReturnDialog({
         .filter((l) => l.quantity > 0);
 
       return createReturn({
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: uuid(),
         invoiceId: invoiceId!,
         refundMethod: effectiveMethod,
         reason: reason.trim(),

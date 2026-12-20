@@ -3,7 +3,7 @@
 // طبق بخش ۶.۱۱ — ورود اکسل محصولات
 // مراحل: upload → preview → confirm
 import * as React from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FileSpreadsheet, Upload, CheckCircle2, Info } from "lucide-react";
 import { uploadImport, confirmImport } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
@@ -46,19 +46,24 @@ const REQUIRED_COLUMNS: { key: string; label: string }[] = [
 /** داخلِ صفحه‌ی میزبان سرتیترِ خودش را نشان نمی‌دهد. */
 export function ImportsPanel({ embedded }: { embedded?: boolean } = {}) {
   const { toast } = useToast();
+  const qc = useQueryClient();
 
   const [file, setFile] = React.useState<File | null>(null);
   const [uploadResult, setUploadResult] =
     React.useState<ImportUploadResponse | null>(null);
   const [createMissing, setCreateMissing] = React.useState(true);
-  const [done, setDone] = React.useState(false);
+  const [doneResult, setDoneResult] = React.useState<{
+    message: string;
+    createdProducts: number;
+    skippedFailedRows: number;
+  } | null>(null);
 
   // طبق بخش ۶.۱۱ — POST /imports/upload
   const uploadMut = useMutation({
     mutationFn: () => uploadImport(file!),
     onSuccess: (r) => {
       setUploadResult(r);
-      setDone(false);
+      setDoneResult(null);
       toast({
         title: "فایل بارگذاری شد",
         description: `پیش‌نمایش ${r.preview?.length ?? 0} ردیف آماده است.`,
@@ -73,16 +78,39 @@ export function ImportsPanel({ embedded }: { embedded?: boolean } = {}) {
 
   // طبق بخش ۶.۱۱ — POST /imports/:id/confirm
   const confirmMut = useMutation({
-    mutationFn: () => confirmImport(uploadResult!.id, { createMissingEntities: createMissing }),
-    onSuccess: () => {
-      toast({ title: "وارد کردن تکمیل شد" });
-      setDone(true);
+    mutationFn: () => {
+      if (!uploadResult?.id) {
+        throw new Error("شناسه ایمپورت نامعتبر است.");
+      }
+      return confirmImport(uploadResult.id, {
+        createMissingEntities: createMissing,
+      });
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["products"] });
+      toast({
+        title: "وارد کردن تکمیل شد",
+        description: `${res.createdProducts} کالا ثبت شد${
+          res.skippedFailedRows > 0
+            ? ` و ${res.skippedFailedRows} ردیف نامعتبر رد شد`
+            : ""
+        }.`,
+      });
+      setDoneResult({
+        message: res.message,
+        createdProducts: res.createdProducts,
+        skippedFailedRows: res.skippedFailedRows,
+      });
       setUploadResult(null);
       setFile(null);
     },
     onError: (e: unknown) => {
       const msg =
-        e instanceof ApiException ? e.message : "خطا در وارد کردن";
+        e instanceof ApiException
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "خطا در وارد کردن";
       toast({ variant: "destructive", title: "خطا", description: msg });
     },
   });
@@ -91,7 +119,7 @@ export function ImportsPanel({ embedded }: { embedded?: boolean } = {}) {
     const f = e.target.files?.[0];
     setFile(f ?? null);
     setUploadResult(null);
-    setDone(false);
+    setDoneResult(null);
   };
 
   const handleUpload = (e: React.FormEvent) => {
@@ -262,7 +290,11 @@ export function ImportsPanel({ embedded }: { embedded?: boolean } = {}) {
               </div>
               <Button
                 onClick={() => confirmMut.mutate()}
-                disabled={confirmMut.isPending || previewRows.length === 0}
+                disabled={
+                  confirmMut.isPending ||
+                  previewRows.length === 0 ||
+                  !uploadResult.id
+                }
               >
                 {confirmMut.isPending ? (
                   <LoadingState className="py-0" />
@@ -278,12 +310,16 @@ export function ImportsPanel({ embedded }: { embedded?: boolean } = {}) {
         </Card>
       ) : null}
 
-      {done ? (
+      {doneResult ? (
         <Alert>
           <CheckCircle2 className="h-4 w-4 text-emerald-600" />
           <AlertTitle>عملیات موفق</AlertTitle>
           <AlertDescription>
-            داده‌ها با موفقیت وارد سیستم شدند.
+            {doneResult.message} ({doneResult.createdProducts} کالا ثبت شد
+            {doneResult.skippedFailedRows > 0
+              ? `، ${doneResult.skippedFailedRows} ردیف نامعتبر رد شد`
+              : ""}
+            )
           </AlertDescription>
         </Alert>
       ) : null}

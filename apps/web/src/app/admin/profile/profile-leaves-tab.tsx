@@ -22,6 +22,7 @@ import { faDate, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { ErrorState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -246,29 +247,48 @@ export function ProfileLeavesTab({ employee }: { employee?: EmployeeRow | null }
           </Button>
         </CardHeader>
         <CardContent className="p-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
-            <div className="p-3 rounded-xl bg-background border border-border/60">
-              <p className="text-[11px] text-muted-foreground font-medium">سهمیه کل سال</p>
-              <p className="text-lg font-black text-foreground mt-1">
-                {toFa(balance?.totalEntitledDays ?? 30)} <span className="text-[10px] font-normal">روز</span>
-              </p>
+          {balanceQ.isLoading ? (
+            <div className="py-6 text-center text-xs text-muted-foreground">در حال دریافت کاردکس مرخصی...</div>
+          ) : balanceQ.isError ? (
+            <ErrorState
+              message="خطا در دریافت مانده مرخصی"
+              error={balanceQ.error}
+              onRetry={() => balanceQ.refetch()}
+              className="py-6"
+            />
+          ) : !balance ? (
+            <div className="py-4 text-center text-xs text-muted-foreground">
+              هنوز کاردکس مرخصی برای این پرسنل تنظیم نشده است.
             </div>
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800">
-              <p className="text-[11px] font-medium">استفاده شده</p>
-              <p className="text-lg font-black mt-1">
-                {toFa(balance?.usedDays ?? 0)} <span className="text-[10px] font-normal">روز</span>
-              </p>
-              {balance && balance.usedHourlyHours > 0 && (
-                <p className="text-[10px] font-mono mt-0.5">+{toFa(balance.usedHourlyHours)} س ساعتی</p>
-              )}
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+              <div className="p-3 rounded-xl bg-background border border-border/60">
+                <p className="text-[11px] text-muted-foreground font-medium">سهمیه کل سال</p>
+                <p className="text-lg font-black text-foreground mt-1">
+                  {balance.totalEntitledDays != null
+                    ? <>{toFa(balance.totalEntitledDays)} <span className="text-[10px] font-normal">روز</span></>
+                    : <span className="text-xs text-muted-foreground">تنظیم نشده</span>}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800">
+                <p className="text-[11px] font-medium">استفاده شده</p>
+                <p className="text-lg font-black mt-1">
+                  {toFa(balance.usedDays)} <span className="text-[10px] font-normal">روز</span>
+                </p>
+                {balance.usedHourlyHours > 0 && (
+                  <p className="text-[10px] font-mono mt-0.5">+{toFa(balance.usedHourlyHours)} س ساعتی</p>
+                )}
+              </div>
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800">
+                <p className="text-[11px] font-medium">مانده قابل استفاده</p>
+                <p className="text-lg font-black mt-1">
+                  {balance.remainingDays != null
+                    ? <>{toFa(balance.remainingDays)} <span className="text-[10px] font-normal">روز</span></>
+                    : <span className="text-xs text-muted-foreground">تنظیم نشده</span>}
+                </p>
+              </div>
             </div>
-            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800">
-              <p className="text-[11px] font-medium">مانده قابل استفاده</p>
-              <p className="text-lg font-black mt-1">
-                {toFa(balance?.remainingDays ?? 30)} <span className="text-[10px] font-normal">روز</span>
-              </p>
-            </div>
-          </div>
+          )}
         </CardContent>
       </Card>
 

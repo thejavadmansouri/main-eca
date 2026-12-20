@@ -25,12 +25,9 @@ export function ContractSheet({
   });
 
   const shop = shopQuery.data;
-  const companyName = shop?.name?.trim() || "شرکت صنایع چوب و دکوراسیون کاردو";
-  const phone = shop?.phone || "۰۲۱-۸۸۸۸۹۹۹۹";
-  const address = shop?.address || "تهران، شهرک صنعتی چهاردانگه، خیابان ۲۴، پلاک ۱۲";
-  const nationalId = "۱۴۰۰۹۸۲۳۱۲۰";
-  const regNo = "۵۸۲۴۱۹";
-  const ecoCode = "۴۱۱۵۸۲۳۹۱۸۲";
+  const companyName = shop?.name?.trim() || "نام کارگاه ثبت نشده";
+  const phone = shop?.phone?.trim() || "ثبت نشده";
+  const address = shop?.address?.trim() || "ثبت نشده";
 
   const order = contract.productionOrder;
   const customerName = order?.customerName || "کارفرمای محترم";
@@ -66,12 +63,11 @@ export function ContractSheet({
                 {companyName}
               </h1>
               <p className="text-[10px] text-slate-600 font-bold mt-0.5">
-                تولید تخصصی انواع کابینت مدرن و کلاسیک، کمد دیواری و دکوراسیون داخلی
+                {shop?.footer?.trim() || "سفارش ساخت و اجرای مصنوعات چوبی و دکوراسیون"}
               </p>
               <div className="text-[9px] text-slate-500 font-mono mt-0.5 flex gap-3">
-                <span>شناسه ملی: {toFa(nationalId)}</span>
-                <span>شماره ثبت: {toFa(regNo)}</span>
-                <span>کد اقتصادی: {toFa(ecoCode)}</span>
+                <span>تلفن: {toFa(phone)}</span>
+                <span>نشانی: {address}</span>
               </div>
             </div>
           </div>
@@ -162,7 +158,7 @@ export function ContractSheet({
               ماده ۳ — مبلغ قرارداد و برنامه پرداخت اقساط (Milestone Payment)
             </h3>
             <div className="text-left font-mono font-bold text-slate-900">
-              مبلغ کل: <span className="text-primary text-xs">{money(payable)} تومان</span>
+              مبلغ کل: <span className="text-primary text-xs">{money(payable)}</span>
               {discount > 0 && <span className="text-slate-400 text-[10px] me-2 font-normal">(تخفیف: {money(discount)})</span>}
             </div>
           </div>
@@ -173,7 +169,7 @@ export function ContractSheet({
                 <th className="py-1 px-1.5 border border-slate-300 w-8">ردیف</th>
                 <th className="py-1 px-2 border border-slate-300 text-right">عنوان مرحله پرداخت</th>
                 <th className="py-1 px-1.5 border border-slate-300 w-16">درصد</th>
-                <th className="py-1 px-2 border border-slate-300 text-left">مبلغ (تومان)</th>
+                <th className="py-1 px-2 border border-slate-300 text-left">مبلغ</th>
                 <th className="py-1 px-2 border border-slate-300 w-28">شرط آزاد‌سازی در کارخانه</th>
                 <th className="py-1 px-2 border border-slate-300 w-20">وضعیت تسویه</th>
               </tr>
@@ -201,7 +197,7 @@ export function ContractSheet({
               ) : (
                 <tr>
                   <td colSpan={6} className="py-2 text-center text-slate-500">
-                    برنامه اقساط ۳ مرحله‌ای استاندارد کاردو (۴۰٪ پیش‌پرداخت، ۴۰٪ بعد از برش و بدنه، ۲۰٪ پس از نصب نهایی)
+                    برنامه اقساطی در این قرارداد ثبت نشده است.
                   </td>
                 </tr>
               )}
@@ -211,11 +207,11 @@ export function ContractSheet({
           <div className="mt-2 flex items-center justify-between bg-slate-50 p-2 rounded border border-slate-200 text-[10px]">
             <div>
               <span>مجموع پرداختی تا این لحظه: </span>
-              <strong className="font-mono text-emerald-700">{money(paidAmount)} تومان</strong>
+              <strong className="font-mono text-emerald-700">{money(paidAmount)}</strong>
             </div>
             <div>
               <span>مانده بدهی تا تسویه نهایی: </span>
-              <strong className="font-mono text-rose-700">{money(remaining)} تومان</strong>
+              <strong className="font-mono text-rose-700">{money(remaining)}</strong>
             </div>
             {shop?.cardNumber && (
               <div>

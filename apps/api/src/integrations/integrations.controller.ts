@@ -5,6 +5,7 @@ import {
   Param,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import { Role } from '@prisma/client';
 
@@ -61,12 +62,13 @@ export class IntegrationsController {
   // ───────────────────────── داشبورد هوش تجاری (BI) ─────────────────────────
   @Get('bi/metrics')
   async getBiExecutiveMetrics(
+    @Req() req: any,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
-    return this.integrationsService.getBiExecutiveMetrics({
-      startDate,
-      endDate,
-    });
+    return this.integrationsService.getBiExecutiveMetrics(
+      { startDate, endDate },
+      req?.user,
+    );
   }
 }

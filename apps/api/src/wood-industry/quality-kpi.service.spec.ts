@@ -582,4 +582,137 @@ describe('QualityKpiService (Phase 8)', () => {
       BadRequestException,
     );
   });
+
+  it('never hides 100% failure as NO_DATA when acceptedHandovers=0 and separates confirmedDefectCost from REPORTED dossiers', async () => {
+    const defects = [
+      {
+        id: 'c1',
+        dossierNumber: 'DEF-1',
+        productionOrderId: 'ord-x',
+        discoveryStationCode: 'QC_PACK',
+        originStationCode: 'SAW',
+        symptomCode: 'SAW_CHIP',
+        rootCause: 'WORKMANSHIP',
+        severity: 'HIGH',
+        status: 'CONFIRMED',
+        attributionStatus: 'CONFIRMED',
+        responsibleUserId: 'op-1',
+        hasEvidence: true,
+        disposition: 'REWORK',
+        reworkMinutes: 30,
+        materialScrapCost: 0,
+        reworkLaborCost: 400_000,
+        overheadCost: 0,
+        totalDefectCost: 400_000,
+        costCurrency: 'RIAL',
+        evidenceSummary: 'تأیید شده',
+        description: 'نقص قطعی',
+        createdAt: new Date('2026-04-10T10:00:00.000Z'),
+        reviewedAt: new Date('2026-04-10T11:00:00.000Z'),
+        resolvedAt: null,
+        responsible: { id: 'op-1', fullName: 'اپراتور ۱' },
+      },
+      {
+        id: 'u1',
+        dossierNumber: 'DEF-2',
+        productionOrderId: 'ord-x',
+        discoveryStationCode: 'EDGE',
+        originStationCode: null,
+        symptomCode: 'OTHER',
+        rootCause: 'UNKNOWN',
+        severity: 'LOW',
+        status: 'REPORTED',
+        attributionStatus: 'UNCONFIRMED',
+        responsibleUserId: null,
+        hasEvidence: false,
+        disposition: 'UNDER_REVIEW',
+        reworkMinutes: 0,
+        materialScrapCost: 900_000,
+        reworkLaborCost: 0,
+        overheadCost: 0,
+        totalDefectCost: 900_000,
+        costCurrency: 'RIAL',
+        evidenceSummary: null,
+        description: 'در انتظار بررسی',
+        createdAt: new Date('2026-04-11T10:00:00.000Z'),
+        reviewedAt: null,
+        resolvedAt: null,
+        responsible: null,
+      },
+    ];
+    const prisma = makePrismaMock([], defects);
+    const service = new QualityKpiService(prisma as any);
+
+    const res = await service.getWorkshopQualityKpis(managerActor, { from, to });
+
+    expect(res.metrics.firstPassYield).toMatchObject({
+      denominator: 1,
+      numerator: 0,
+      rate: 0,
+      availability: 'OK',
+    });
+    expect(res.metrics.confirmedDefectRate).toMatchObject({
+      denominator: 1,
+      numerator: 1,
+      rate: 100,
+      availability: 'OK',
+    });
+    expect(res.costSummary.totalDefectCost).toBe(1_300_000);
+    expect(res.confirmedDefectCost).toBe(400_000);
+  });
+
+  it('STAB-10: denies plain STAFF without supervisor/reports permission from getOrderDefectCostBreakdown and allows MANAGER', async () => {
+    const defects = [
+      {
+        id: 'def-ord-1',
+        dossierNumber: 'DEF-1405-0010',
+        productionOrderId: 'ord-cost-1',
+        discoveryStationCode: 'EDGE',
+        originStationCode: 'SAW',
+        symptomCode: 'SAW_CHIP',
+        rootCause: 'WORKMANSHIP',
+        severity: 'MEDIUM',
+        status: 'CONFIRMED',
+        attributionStatus: 'CONFIRMED',
+        responsibleUserId: 'op-1',
+        hasEvidence: true,
+        disposition: 'REWORK',
+        reworkMinutes: 20,
+        materialScrapCost: 100_000,
+        reworkLaborCost: 250_000,
+        overheadCost: 50_000,
+        totalDefectCost: 400_000,
+        costCurrency: 'RIAL',
+        evidenceSummary: 'تأیید',
+        description: 'نقص',
+        createdAt: new Date('2026-04-10T10:00:00.000Z'),
+        reviewedAt: new Date('2026-04-10T11:00:00.000Z'),
+        resolvedAt: null,
+        responsible: { id: 'op-1', fullName: 'اپراتور ۱' },
+      },
+    ];
+    const prisma = {
+      ...makePrismaMock([], defects),
+      productionOrder: {
+        findUnique: jest.fn(async () => ({
+          id: 'ord-cost-1',
+          code: '59C01K',
+          projectTitle: 'سفارش تست',
+        })),
+      },
+    };
+    const service = new QualityKpiService(prisma as any);
+
+    await expect(
+      service.getOrderDefectCostBreakdown(
+        { userId: 'staff-1', role: 'STAFF', permissions: [] },
+        'ord-cost-1',
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const allowed = await service.getOrderDefectCostBreakdown(managerActor, 'ord-cost-1');
+    expect(allowed.productionOrderId).toBe('ord-cost-1');
+    expect(allowed.totalDefectCost).toBe(400_000);
+    expect(allowed.dossierCount).toBe(1);
+  });
 });

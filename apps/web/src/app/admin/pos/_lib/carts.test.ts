@@ -1,11 +1,14 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
 
+import { useAuthStore } from "@/lib/auth-store";
 import { useCarts } from "./carts";
+import { cartsStorageKey } from "./carts-persist";
 import type { PosLine } from "../_components/line-items";
 import type { Customer } from "@/lib/types";
 
-const STORAGE_KEY = "warehouse-os.pos-carts";
+const LEGACY_STORAGE_KEY = "warehouse-os.pos-carts";
+const STORAGE_KEY = cartsStorageKey("user-A")!;
 
 function cus(name: string): Customer {
   return { id: name, firstName: name, lastName: null, fullName: name, phones: [] };
@@ -28,9 +31,21 @@ function line(name: string): PosLine {
 }
 
 describe("useCarts", () => {
-  // سبد بین تست‌ها در localStorage می‌ماند — هر تست با ذخیره‌ی خالی شروع شود.
+  // سبد بین تست‌ها در localStorage می‌ماند — هر تست با ذخیره‌ی خالی و کاربر مشخص شروع شود.
   beforeEach(() => {
     window.localStorage.clear();
+    useAuthStore.getState().setAuth("tok-a", {
+      id: "user-A",
+      username: "userA",
+      fullName: "کاربر الف",
+      role: "SALES",
+    } as any);
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    useAuthStore.getState().logout();
   });
 
   /*
@@ -151,8 +166,9 @@ describe("useCarts", () => {
     const savedActive = first.result.current.activeId;
     first.unmount();
 
-    // ذخیره واقعاً نوشته شده.
+    // ذخیره واقعاً نوشته شده — اما نه در کلید عمومیِ بدون کاربر.
     expect(window.localStorage.getItem(STORAGE_KEY)).toBeTruthy();
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY)).toBeNull();
 
     const second = renderHook(() => useCarts());
     expect(second.result.current.carts).toHaveLength(2);
@@ -295,5 +311,112 @@ describe("useCarts", () => {
     expect(result.current.carts).toHaveLength(1);
     expect(result.current.cart.lines).toHaveLength(1);
     expect(result.current.cart.ephemeral).toBe(false);
+  });
+
+  /*
+   * 02.05-F01: اگر فروشنده دکمه ثبت را بزند و در میانه پاسخ صفحه رفرش شود،
+   * کلید یکتای هر تب هم باید کنار سبد در localStorage بماند تا تلاش مجدد
+   * پس از رفرش همان idempotencyKey را بفرستد و فاکتور تکراری نسازد.
+   */
+  it("02.05-F01: کلید یکتا (idempotencyKey) پس از رفرش مرورگر در localStorage حفظ می‌شود", () => {
+    const first = renderHook(() => useCarts());
+    act(() => first.result.current.patch({ lines: [line("لنت")] }));
+
+    let keyBeforeReload = "";
+    act(() => {
+      keyBeforeReload = first.result.current.ensureIdem();
+    });
+    expect(keyBeforeReload).toBeTruthy();
+    first.unmount();
+
+    const second = renderHook(() => useCarts());
+    let keyAfterReload = "";
+    act(() => {
+      keyAfterReload = second.result.current.ensureIdem();
+    });
+    expect(keyAfterReload).toBe(keyBeforeReload);
+
+    // ابطال کلید با تغییر واقعی سبد یا خطای قطعی ۴xx باید در ذخیره هم پاک شود
+    act(() => second.result.current.invalidateIdem());
+    second.unmount();
+
+    const third = renderHook(() => useCarts());
+    let keyAfterInvalidate = "";
+    act(() => {
+      keyAfterInvalidate = third.result.current.ensureIdem();
+    });
+    expect(keyAfterInvalidate).not.toBe(keyBeforeReload);
+  });
+
+  it("02.05-F01: resetCurrent و closeCart کلید یکتا را پاک می‌کنند", () => {
+    const first = renderHook(() => useCarts());
+    act(() => first.result.current.patch({ lines: [line("لنت")] }));
+    let k1 = "";
+    act(() => {
+      k1 = first.result.current.ensureIdem();
+    });
+    act(() => first.result.current.resetCurrent());
+    first.unmount();
+
+    const second = renderHook(() => useCarts());
+    let k2 = "";
+    act(() => {
+      k2 = second.result.current.ensureIdem();
+    });
+    expect(k2).not.toBe(k1);
+  });
+
+  it("02.05-F06: تغییر کاربر یا خروج، سبدهای کاربر A را به کاربر B نشت نمی‌دهد و کلید قدیمی بدون اسکوپ را نادیده و پاک می‌کند", () => {
+    // کاربر A سبدی با مشتری و کالا ذخیره می‌کند
+    const hookA = renderHook(() => useCarts());
+    act(() => {
+      hookA.result.current.patch({
+        customer: cus("مشتری محرمانه الف"),
+        lines: [line("کالای الف")],
+      });
+    });
+    expect(window.localStorage.getItem(cartsStorageKey("user-A")!)).toBeTruthy();
+
+    // همچنین اگر کلید قدیمی بدون اسکوپ روی دستگاه مانده باشد نباید به کاربر B برگردد
+    window.localStorage.setItem(
+      LEGACY_STORAGE_KEY,
+      JSON.stringify({
+        version: 3,
+        activeId: "legacy-1",
+        carts: [{ ...hookA.result.current.cart, id: "legacy-1" }],
+      }),
+    );
+
+    // تغییر کاربر روی همان hook مانت‌شده (شبیه‌سازی تغییر حساب بدون unmount)
+    act(() => {
+      useAuthStore.getState().setAuth("tok-b", {
+        id: "user-B",
+        username: "userB",
+        fullName: "کاربر ب",
+        role: "SALES",
+      } as any);
+    });
+
+    expect(hookA.result.current.carts).toHaveLength(1);
+    expect(hookA.result.current.cart.lines).toHaveLength(0);
+    expect(hookA.result.current.cart.customer).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY)).toBeNull();
+    // سبد کاربر A هرگز در کلید کاربر B ذخیره نمی‌شود
+    const savedForB = window.localStorage.getItem(cartsStorageKey("user-B")!);
+    if (savedForB) {
+      expect(savedForB).not.toContain("کالای الف");
+      expect(savedForB).not.toContain("مشتری محرمانه الف");
+    }
+
+    // همچنین در حالت خروج (user = null) چیزی در localStorage نوشته یا خوانده نمی‌شود
+    window.localStorage.removeItem(cartsStorageKey("user-B")!);
+    act(() => {
+      useAuthStore.getState().logout();
+    });
+    act(() => {
+      hookA.result.current.patch({ lines: [line("کالای پس از خروج")] });
+    });
+    expect(window.localStorage.getItem(cartsStorageKey("user-B")!)).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY)).toBeNull();
   });
 });

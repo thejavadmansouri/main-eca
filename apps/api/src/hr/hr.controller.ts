@@ -526,6 +526,8 @@ export class HrController {
     @Query('periodYear') periodYear: string | undefined,
     @Query('periodMonth') periodMonth: string | undefined,
     @Query('status') status: string | undefined,
+    @Query('page') page: string | undefined,
+    @Query('limit') limit: string | undefined,
     @Req() req: HrRequest,
   ) {
     return this.hrService.getSalaryAdvances(
@@ -534,6 +536,8 @@ export class HrController {
         periodYear: periodYear ? Number(periodYear) : undefined,
         periodMonth: periodMonth ? Number(periodMonth) : undefined,
         status,
+        page: page !== undefined ? Number(page) : undefined,
+        limit: limit !== undefined ? Number(limit) : undefined,
       },
       req.user,
     );
@@ -593,6 +597,17 @@ export class HrController {
     @Req() req: HrRequest,
   ) {
     return this.hrSummary!.listAttendance(this.summaryActor(req), id, from, to);
+  }
+
+  @Get('attendance')
+  @HrPermission('view')
+  async listDailyAttendance(
+    @Query('date') date: string | undefined,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @Query('departmentId') departmentId: string | undefined,
+  ) {
+    return this.hrSummary!.listAllAttendance({ date, from, to, departmentId });
   }
 
   @Put('attendance')

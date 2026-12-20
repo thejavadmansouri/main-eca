@@ -134,21 +134,33 @@ export class UploadsService {
       );
     }
 
-    const storageRoot = join(process.cwd(), 'storage');
-    const srcMain = this.resolveWithinRoot(
-      storageRoot,
-      src.path.replace(/^\/storage\//, '').replace(/^\//, ''),
-    );
+    const resolveAllowedSource = (rawPath: string): string => {
+      const normalized = rawPath.replace(/\\/g, '/');
+      if (normalized.startsWith('/storage/inventory-photos/')) {
+        return this.resolveWithinRoot(
+          this.inventoryPhotoPath,
+          normalized.slice('/storage/inventory-photos/'.length),
+        );
+      }
+      if (normalized.startsWith('/storage/products/')) {
+        return this.resolveWithinRoot(
+          this.productPath,
+          normalized.slice('/storage/products/'.length),
+        );
+      }
+      throw new ForbiddenException(
+        'فقط تصاویر مجاز انبار یا کالا قابل کپی به تصویر عمومی محصول هستند.',
+      );
+    };
+
+    const srcMain = resolveAllowedSource(src.path);
+    const srcThumb = src.thumbnailPath
+      ? resolveAllowedSource(src.thumbnailPath)
+      : null;
     if (!existsSync(srcMain)) throw new NotFoundException('فایل عکس موجود نیست');
     const mainBuffer = readFileSync(srcMain);
-    const thumbBuffer = src.thumbnailPath
-      ? readFileSync(
-          this.resolveWithinRoot(
-            storageRoot,
-            src.thumbnailPath.replace(/^\/storage\//, '').replace(/^\//, ''),
-          ),
-        )
-      : mainBuffer;
+    const thumbBuffer =
+      srcThumb && existsSync(srcThumb) ? readFileSync(srcThumb) : mainBuffer;
 
     const sha = createHash('sha256').update(mainBuffer).digest('hex');
     const base = `${productId}-${Date.now()}-${sha.slice(0, 8)}`;

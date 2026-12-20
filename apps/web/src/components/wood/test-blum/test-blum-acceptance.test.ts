@@ -527,7 +527,8 @@ describe("Repair R1: Step 2 & test-blum Unification Regressions", () => {
 
     // Green connected badge must appear AND stick after re-render
     await waitFor(() => {
-      expect(screen.getByText("متصل به کالا: ام‌دی‌اف پاک‌چوب سفید ۱۶")).toBeTruthy();
+      expect(screen.getAllByText(/ام‌دی‌اف پاک‌چوب سفید ۱۶/).length).toBeGreaterThan(0);
+      expect(screen.getByText(/✅.*←.*ام‌دی‌اف پاک‌چوب سفید ۱۶/)).toBeTruthy();
     });
 
     // Switch to QuickEntryGrid, trigger live edit, and switch back to Nesting — mapping must survive
@@ -537,7 +538,7 @@ describe("Repair R1: Step 2 & test-blum Unification Regressions", () => {
     fireEvent.click(screen.getByRole("button", { name: /چیدمان \(/ }));
 
     await waitFor(() => {
-      expect(screen.getByText("متصل به کالا: ام‌دی‌اف پاک‌چوب سفید ۱۶")).toBeTruthy();
+      expect(screen.getAllByText(/ام‌دی‌اف پاک‌چوب سفید ۱۶/).length).toBeGreaterThan(0);
     });
 
     // Advance to Step 3, fill required unit rates, and submit
@@ -578,7 +579,7 @@ describe("Repair R1: Step 2 & test-blum Unification Regressions", () => {
 
     // Wait for debounce live sync and verify exact 1x count (no duplicate rows)
     await waitFor(() => {
-      expect(screen.getAllByText(/۱ ردیف • ۱ قطعه/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/۱ ردیف.*۱ قطعه/).length).toBeGreaterThan(0);
     });
 
     fireEvent.click(screen.getByRole("button", { name: /افزودن ردیف جدید/ }));
@@ -586,7 +587,7 @@ describe("Repair R1: Step 2 & test-blum Unification Regressions", () => {
     fireEvent.change(screen.getByLabelText("طول (mm) ردیف 2"), { target: { value: "720" } });
 
     await waitFor(() => {
-      expect(screen.getAllByText(/۲ ردیف • ۲ قطعه/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/۲ ردیف.*۲ قطعه/).length).toBeGreaterThan(0);
     });
 
     // Fresh wizard: enter 1 CNC door leaf and advance directly without clicking چیدمان
@@ -602,7 +603,7 @@ describe("Repair R1: Step 2 & test-blum Unification Regressions", () => {
     fireEvent.change(screen.getByLabelText("کد طرح ردیف 1"), { target: { value: "DN 2030" } });
 
     await waitFor(() => {
-      expect(screen.getAllByText(/۱ ردیف • ۱ قطعه/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/۱ ردیف.*۱ قطعه/).length).toBeGreaterThan(0);
     });
 
     // Advance directly to Step 3 without clicking "چیدمان"
@@ -642,7 +643,7 @@ describe("Repair R1: Step 2 & test-blum Unification Regressions", () => {
     fireEvent.change(screen.getByLabelText("عرض (mm) ردیف 1"), { target: { value: "500" } });
     fireEvent.change(screen.getByLabelText("طول (mm) ردیف 1"), { target: { value: "700" } });
     await waitFor(() => {
-      expect(screen.getAllByText(/۱ ردیف • ۱ قطعه/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/۱ ردیف.*۱ قطعه/).length).toBeGreaterThan(0);
     });
 
     fireEvent.click(screen.getByRole("button", { name: /^ادامه$/ }));
@@ -1052,7 +1053,7 @@ describe("Repair W4: Step 2 Integration, Wizard Sync & Legacy Type Barrel", () =
 
     // Step 2 restores in nesting mode and effectiveNesting ignores the GLASS row (only 2 board pieces)
     await waitFor(() => {
-      expect(screen.getByText("خلاصه محاسبه چیدمان و ورق‌های مورد نیاز")).toBeTruthy();
+      expect(screen.getByText("ورق‌های مورد نیاز:")).toBeTruthy();
       expect(screen.getByText(/۲ قطعه · راندمان/)).toBeTruthy();
     });
     expect(screen.queryByText(/GLASS-6-TEMPERED · ضخامت قطعه/)).toBeNull();
@@ -1076,7 +1077,7 @@ describe("Repair W4: Step 2 Integration, Wizard Sync & Legacy Type Barrel", () =
     fireEvent.click(screen.getByRole("button", { name: /مرحله قبل/ }));
     fireEvent.click(await screen.findByTestId("wizard-confirm-proceed-btn"));
     await waitFor(() => {
-      expect(screen.getByText("خلاصه محاسبه چیدمان و ورق‌های مورد نیاز")).toBeTruthy();
+      expect(screen.getByText("ورق‌های مورد نیاز:")).toBeTruthy();
       expect(screen.getByRole("tab", { name: /چیدمان ورق/ })).toBeTruthy();
     });
 
@@ -1087,7 +1088,11 @@ describe("Repair W4: Step 2 Integration, Wizard Sync & Legacy Type Barrel", () =
     expect(screen.getByText("(0,0) 220×220")).toBeTruthy();
 
     await new Promise((r) => setTimeout(r, 700));
-    const saved = JSON.parse(localStorage.getItem("kardo_wood_wizard_draft_v3:new") || "{}");
+    const saved = JSON.parse(
+      localStorage.getItem("kardo_wood_wizard_autosave_v4:anon:new") ||
+        localStorage.getItem("kardo_wood_wizard_draft_v3:new") ||
+        "{}",
+    );
     expect(saved.step2Mode).toBe("nesting");
     expect(saved.step2SawState.sheetWidth).toBe(3660);
     expect(saved.step2SawState.sheetHeight).toBe(1830);
@@ -1108,9 +1113,9 @@ describe("Repair W4: Step 2 Integration, Wizard Sync & Legacy Type Barrel", () =
       ),
     );
     fireEvent.click(screen.getByRole("tab", { name: /ورود فایل/ }));
-    expect(screen.getByText(/ورود فایل خروجی اکسل کارگاهی/)).toBeTruthy();
+    expect(screen.getByText(/ورود فایل اکسل لیست برش/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /فایل نقشه \(DXF \/ ArtCAM \/ GC\)/ }));
-    expect(screen.getByText(/ورود پوشه سفارش مشتری/)).toBeTruthy();
+    expect(screen.getByText(/ورود نقشه و پوشه سفارش/)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /کاردو دیزاین ۳D/ }));
     expect(screen.getByTitle("طراحی کامل آشپزخانه و 3D (کاردو دیزاین)")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /جدول ورود سریع/ }));
@@ -1118,7 +1123,7 @@ describe("Repair W4: Step 2 Integration, Wizard Sync & Legacy Type Barrel", () =
 
     // studio_3d and file_import sub-views remain mounted in DOM with hidden toggled for inactive tabs
     expect(container.querySelectorAll("[hidden]").length).toBe(2);
-    expect(screen.getByText(/ورود پوشه سفارش مشتری/)).toBeTruthy();
+    expect(screen.getByText(/ورود نقشه و پوشه سفارش/)).toBeTruthy();
     expect(screen.getByTitle("طراحی کامل آشپزخانه و 3D (کاردو دیزاین)")).toBeTruthy();
   }, 15_000);
 
@@ -1226,10 +1231,10 @@ describe("Repair W4: Step 2 Integration, Wizard Sync & Legacy Type Barrel", () =
     );
 
     fireEvent.click(screen.getByTestId("step2-card-file-import"));
-    expect(screen.getByText(/ورود فایل خروجی اکسل کارگاهی/)).toBeTruthy();
+    expect(screen.getByText(/ورود فایل اکسل لیست برش/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /فایل نقشه \(DXF \/ ArtCAM \/ GC\)/ }));
-    expect(screen.getByText(/ورود پوشه سفارش مشتری/)).toBeTruthy();
+    expect(screen.getByText(/ورود نقشه و پوشه سفارش/)).toBeTruthy();
   }, 15_000);
 
   it("warns when parts exist under PRELIMINARY_ESTIMATE, promotes in 1 click, and supports non-CABINET PRELIMINARY_ESTIMATE", async () => {

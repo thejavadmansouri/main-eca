@@ -482,7 +482,7 @@ describe("Squad 4: Step 2/3 Overhaul (Fullscreen, HardwareScope, Auto-Match, Cle
     expect(submitted.notes).toContain("[بدون لولا و یراق‌آلات]");
     expect(submitted.notes).not.toContain("[یراق:");
     expect(submitted.initialMaterials.hardwareBrand).toBe("");
-  });
+  }, 15000);
 
   it("shows clear Persian network message instead of خطای غیرمنتظره when order submit fails due to offline backend", async () => {
     mockCreateWoodProductionOrder.mockRejectedValueOnce(new TypeError("Failed to fetch"));

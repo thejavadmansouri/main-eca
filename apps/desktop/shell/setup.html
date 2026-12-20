@@ -90,33 +90,56 @@
   function normalizeUrl(input) {
     let t = String(input || "").trim().replace(/\/+$/, "");
     if (!t) return "";
+    const isHttps = /^https:\/\//i.test(t);
     if (!/^https?:\/\//i.test(t)) t = "http://" + t;
-    // پنل همیشه روی ۳۰۰۱ است — پورتِ نوشته‌نشده به همین پیش‌فرض می‌رود.
+    // پنل محلی بدون پورت روی ۳۰۰۱ است؛ برای https یا پورت صریح پورت دست نمی‌خورد.
     const m = t.match(/^https?:\/\/[^\/]+/);
-    if (m && !/:\d+$/.test(m[0])) t = m[0] + ":3001" + t.slice(m[0].length);
+    if (m && !isHttps && !/:\d+$/.test(m[0])) t = m[0] + ":3001" + t.slice(m[0].length);
     return t;
   }
 
-  /** آدرس API از آدرس پنل: همان میزبان، پورت ۳۰۰۰ (قرارداد ثابتِ محصول). */
+  /** آدرس API از آدرس پنل: در HTTPS یا پورت اختصاصی همان مبدا، در HTTP محلی ۳۰۰۱ -> پورت ۳۰۰۰. */
   function apiUrlOf(panelUrl) {
-    const m = panelUrl.match(/^(https?:\/\/[^\/:]+)/);
-    return m ? m[1] + ":3000" : "";
+    const m = panelUrl.match(/^(https?:)\/\/([^\/:]+)(?::(\d+))?/i);
+    if (!m) return "";
+    const proto = m[1], host = m[2], port = m[3];
+    if (proto.toLowerCase() === "https:" || (port && port !== "3001")) {
+      return proto + "//" + host + (port ? ":" + port : "");
+    }
+    return proto + "//" + host + ":3000";
   }
 
   async function loadConfig() {
     try {
       const cfg = await tauri().invoke("get_config");
-      $("url").value = (cfg.server_url || "").replace(/^https?:\/\//, "");
-      $("printer").value = cfg.printer_name || "";
-      $("label-printer").value = cfg.label_printer_name || "";
+      const rawUrl = cfg.server_url || "";
+      $("url").value = /^https:\/\//i.test(rawUrl)
+        ? rawUrl
+        : rawUrl.replace(/^http:\/\//i, "");
+      return {
+        printerName: cfg.printer_name || "",
+        labelPrinterName: cfg.label_printer_name || "",
+      };
     } catch (e) {
       msg("save-msg", "err", "خواندن تنظیمات ناموفق بود: " + e);
+      return { printerName: "", labelPrinterName: "" };
     }
   }
 
-  async function refreshPrinters() {
+  function appendFallbackPrinterOption(sel, target) {
+    if (!target) return;
+    const exists = Array.from(sel.options).some((o) => o.value === target);
+    if (!exists) {
+      const opt = document.createElement("option");
+      opt.value = target;
+      opt.textContent = target + " (ذخیره‌شده — آفلاین)";
+      sel.appendChild(opt);
+    }
+  }
+
+  async function refreshPrinters(preferredName) {
     const sel = $("printer");
-    const current = sel.value;
+    const current = typeof preferredName === "string" ? preferredName : sel.value;
     sel.innerHTML = '<option value="">پرینتر پیش‌فرض ویندوز</option>';
     try {
       const list = await tauri().invoke("list_printers");
@@ -126,10 +149,13 @@
         opt.textContent = p.name + (p.is_default ? "  (پیش‌فرض)" : "");
         sel.appendChild(opt);
       }
+      appendFallbackPrinterOption(sel, current);
       sel.value = current;
       if (sel.selectedIndex < 0) sel.selectedIndex = 0;
       msg("printer-msg", "ok", list.length ? list.length + " پرینتر پیدا شد" : "");
     } catch (e) {
+      appendFallbackPrinterOption(sel, current);
+      sel.value = current;
       msg("printer-msg", "err", String(e));
     }
   }
@@ -137,7 +163,7 @@
   $("btn-test").addEventListener("click", async () => {
     const url = normalizeUrl($("url").value);
     if (!url) { msg("conn-msg", "err", "آدرس سرور را بنویسید"); return; }
-    $("url").value = url.replace(/^https?:\/\//, "");
+    $("url").value = /^https:\/\//i.test(url) ? url : url.replace(/^http:\/\//i, "");
     const btn = $("btn-test");
     busy(btn, true);
     msg("conn-msg", "busy", "در حال تست اتصال…");
@@ -185,11 +211,11 @@
     busy(btn, false);
   });
 
-  $("btn-refresh").addEventListener("click", refreshPrinters);
+  $("btn-refresh").addEventListener("click", () => refreshPrinters());
 
-  async function refreshLabelPrinters() {
+  async function refreshLabelPrinters(preferredName) {
     const sel = $("label-printer");
-    const current = sel.value;
+    const current = typeof preferredName === "string" ? preferredName : sel.value;
     sel.innerHTML = '<option value="">پرینتر پیش‌فرض ویندوز</option>';
     try {
       const list = await tauri().invoke("list_printers");
@@ -199,14 +225,17 @@
         opt.textContent = p.name + (p.is_default ? "  (پیش‌فرض)" : "");
         sel.appendChild(opt);
       }
+      appendFallbackPrinterOption(sel, current);
       sel.value = current;
       if (sel.selectedIndex < 0) sel.selectedIndex = 0;
       msg("label-printer-msg", "ok", list.length ? list.length + " پرینتر پیدا شد" : "");
     } catch (e) {
+      appendFallbackPrinterOption(sel, current);
+      sel.value = current;
       msg("label-printer-msg", "err", String(e));
     }
   }
-  $("btn-label-refresh").addEventListener("click", refreshLabelPrinters);
+  $("btn-label-refresh").addEventListener("click", () => refreshLabelPrinters());
 
   /** لیبل آزمایشی ۵۰×۳۰ — همان شکل لیبل کالا: بارکد + عدد زیرش. */
   function tsplTestPayload() {
@@ -237,6 +266,7 @@
     busy(btn, true);
     msg("printer-msg", "busy", "در حال چاپ آزمایشی…");
     try {
+      await tauri().invoke("set_printer_name", { name: $("printer").value });
       await tauri().invoke("test_print");
       msg("printer-msg", "ok", "فرمان چاپ رفت — اگر کاغذ نیامد، پرینتر را چک کنید");
     } catch (e) {
@@ -265,9 +295,9 @@
     }
   });
 
-  loadConfig().then(() => {
-    refreshPrinters();
-    refreshLabelPrinters();
+  loadConfig().then((saved) => {
+    refreshPrinters(saved.printerName);
+    refreshLabelPrinters(saved.labelPrinterName);
   });
 })();
 </script>

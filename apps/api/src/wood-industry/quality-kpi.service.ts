@@ -116,6 +116,7 @@ export interface WorkshopQualityKpiResult {
   byStation: StationQualityBreakdownItem[];
   operatorScorecards: OperatorQualityScorecard[];
   costSummary: QualityCostSummary;
+  confirmedDefectCost: number;
 }
 
 export interface OrderDefectCostDossierItem {
@@ -531,8 +532,8 @@ export class QualityKpiService {
       (d) => d.disposition === 'SCRAP_REMAKE' || d.disposition === 'SCRAPPED',
     );
 
-    const denominator = acceptedHandovers.length;
     const confirmedDefectCount = confirmedScopeDefects.length;
+    const denominator = Math.max(acceptedHandovers.length, confirmedDefectCount);
     const fpyNumerator =
       denominator > 0 ? Math.max(0, denominator - confirmedDefectCount) : 0;
 
@@ -621,10 +622,13 @@ export class QualityKpiService {
       currency: 'RIAL',
     };
 
-    const costDenominator =
-      effectiveScopeDefects.length > 0
-        ? effectiveScopeDefects.length
-        : denominator;
+    const costDenominator = effectiveScopeDefects.length;
+    const confirmedDefectCost = round2(
+      confirmedScopeDefects.reduce(
+        (acc, d) => acc + computeDossierCostParts(d).totalDefectCost,
+        0,
+      ),
+    );
 
     const totalDefectCost: KpiMetric = {
       key: 'totalDefectCost',
@@ -817,14 +821,16 @@ export class QualityKpiService {
       operatorMap.entries(),
     )
       .map(([userId, op]) => {
-        const hasDenom = op.acceptedPieces > 0;
+        const opDenom = Math.max(
+          op.acceptedPieces,
+          op.confirmedResponsibleDefects,
+        );
+        const hasDenom = opDenom > 0;
         const qualityScorePercent = hasDenom
           ? round2(
               Math.max(
                 0,
-                ((op.acceptedPieces - op.confirmedResponsibleDefects) /
-                  op.acceptedPieces) *
-                  100,
+                ((opDenom - op.confirmedResponsibleDefects) / opDenom) * 100,
               ),
             )
           : null;
@@ -857,6 +863,7 @@ export class QualityKpiService {
       byStation,
       operatorScorecards,
       costSummary,
+      confirmedDefectCost,
     };
   }
 

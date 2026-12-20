@@ -1,4 +1,11 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 
 import { Public } from '../auth/decorators/public.decorator';
 import { SyncAuthGuard } from './sync-auth';
@@ -32,7 +39,15 @@ export class SyncController {
   }
 
   @Post('catalog')
-  catalog(@Body() dto: SyncCatalogDto) {
+  async catalog(@Body() dto: SyncCatalogDto) {
+    const appRole = (process.env.APP_ROLE ?? 'warehouse').trim().toLowerCase();
+    const syncRole = (process.env.SYNC_ROLE ?? '').trim().toLowerCase();
+    if (appRole !== 'site' || syncRole !== 'site') {
+      throw new ForbiddenException({
+        error: 'SYNC_WAREHOUSE_FORBIDDEN',
+        message: 'مسیر همگام‌سازی کاتالوگ روی سرور انبار مجاز نیست.',
+      });
+    }
     return this.sync.applyCatalog(dto);
   }
 

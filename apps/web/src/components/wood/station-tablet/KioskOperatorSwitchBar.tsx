@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, KeyRound, Loader2, LogOut, RefreshCw, Search, UserCheck } from "lucide-react";
 
 import { useAuthStore } from "@/lib/auth-store";
@@ -25,10 +25,25 @@ import { cn } from "@/lib/utils";
  * بدون قطع نشست حساب ایستگاه، هویت اپراتور فعلی را امضاشده در هدر X-Operator-Token ثبت می‌کند.
  */
 export function KioskOperatorSwitchBar({
-  fallbackLabel,
+  fallbackLabel: _fallbackLabel,
 }: {
   fallbackLabel?: string;
 }) {
+  const queryClient = useQueryClient();
+  const invalidateWorkshopQueries = React.useCallback(() => {
+    void Promise.all(
+      [
+        "active-work-sessions",
+        "wood-station-queue",
+        "wood-station-history",
+        "station-batch-review",
+        "production-matrix",
+        "shopfloor-matrix",
+        "cutting-list",
+      ].map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
+    );
+  }, [queryClient]);
+
   const currentUser = useAuthStore((s) => s.user);
   const stationUserId = currentUser?.id ?? null;
   const [nowMs, setNowMs] = React.useState(() => Date.now());
@@ -39,7 +54,9 @@ export function KioskOperatorSwitchBar({
 
   const kioskState = useKioskOperatorStore();
   const expiresAtMs = kioskState.expiresAt ? Date.parse(kioskState.expiresAt) : NaN;
-  const isSameStation = kioskState.stationUserId === stationUserId;
+  const isSameStation = Boolean(
+    stationUserId && kioskState.stationUserId === stationUserId,
+  );
   const activeOperator =
     isSameStation &&
     kioskState.operatorToken &&
@@ -126,6 +143,7 @@ export function KioskOperatorSwitchBar({
         expiresAt: res.expiresAt,
         operator: res.operator,
       });
+      invalidateWorkshopQueries();
       setOpen(false);
       setSelected(null);
       setPin("");
@@ -141,8 +159,13 @@ export function KioskOperatorSwitchBar({
     }
   };
 
-  const displayName =
-    activeOperator?.fullName || currentUser?.fullName || fallbackLabel || "اپراتور ایستگاه";
+  const displayName = activeOperator
+    ? activeOperator.fullName?.trim() ||
+      activeOperator.personnelCode?.trim() ||
+      "هویت نامشخص"
+    : currentUser?.fullName?.trim() ||
+      currentUser?.username?.trim() ||
+      "هویت نامشخص";
 
   return (
     <>
@@ -173,7 +196,7 @@ export function KioskOperatorSwitchBar({
         )}
         <span className="max-w-[160px] truncate">
           {expiredOperator
-            ? `تمدید پین: ${expiredOperator.fullName}`
+            ? `تمدید پین: ${expiredOperator.fullName?.trim() || expiredOperator.personnelCode?.trim() || "اپراتور"}`
             : displayName}
         </span>
         {activeOperator && isExpiringSoon && remainingMinutes !== null && (
@@ -210,6 +233,7 @@ export function KioskOperatorSwitchBar({
                 className="h-8 shrink-0 gap-1 text-rose-700 hover:text-rose-800"
                 onClick={() => {
                   clearOperator();
+                  invalidateWorkshopQueries();
                   setSelected(null);
                   setPin("");
                 }}
@@ -232,6 +256,7 @@ export function KioskOperatorSwitchBar({
                 className="h-8 gap-1 text-rose-600 hover:text-rose-700"
                 onClick={() => {
                   clearOperator();
+                  invalidateWorkshopQueries();
                   setSelected(null);
                   setPin("");
                 }}

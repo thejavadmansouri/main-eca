@@ -224,4 +224,45 @@ describe('ReturnsService — اثرِ مرجوعی روی مبلغِ فاکتو�
     const total = updates.find((u) => 'total' in (u.data ?? {}));
     expect(total?.data).toEqual({ total: { decrement: 1_000 } });
   });
+
+  it('مرجوعیِ کارتی حساب خزانهٔ بانکی (treasuryAccountId + BANK) را در سند مالی ثبت می‌کند', async () => {
+    invoice.paidAmount = 10_000;
+    tx.treasuryAccount = {
+      findUnique: jest.fn(async () => ({
+        id: 'bank-1',
+        name: 'بانک ملی',
+        type: 'BANK',
+        balance: 50_000,
+        isActive: true,
+      })),
+      findFirst: jest.fn(async () => ({
+        id: 'bank-1',
+        name: 'بانک ملی',
+        type: 'BANK',
+        balance: 50_000,
+      })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      update: jest.fn(async () => ({})),
+    };
+    tx.treasuryTransaction = { create: jest.fn(async () => ({})) };
+
+    await service.createReturnInTx(
+      tx,
+      { ...dto(PaymentMethod.CARD), treasuryAccountId: 'bank-1' },
+      { userId: 'u1' },
+    );
+
+    expect(posting.post).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        lines: expect.arrayContaining([
+          expect.objectContaining({
+            account: 'BANK',
+            amount: -3_000,
+            treasuryAccountId: 'bank-1',
+          }),
+        ]),
+      }),
+    );
+  });
 });

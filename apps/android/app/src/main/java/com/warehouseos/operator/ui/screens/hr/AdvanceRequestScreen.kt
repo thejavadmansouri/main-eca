@@ -279,7 +279,7 @@ fun AdvanceRequestScreen(
                                         Text(
                                             state.employee?.bankAccount?.takeIf { it.isNotBlank() }
                                                 ?: state.employee?.iban?.takeIf { it.isNotBlank() }
-                                                ?: "ثبت‌شده در کارگزینی",
+                                                ?: "ثبت نشده",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
                                             maxLines = 1,

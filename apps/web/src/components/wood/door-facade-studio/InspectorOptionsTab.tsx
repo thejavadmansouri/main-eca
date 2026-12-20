@@ -12,6 +12,7 @@ import {
   type OptionScope,
   type OptionState,
   type OptionValue,
+  type ParametricAssemblySpec,
   type ResolvedOptionEntry,
   resolveOptionTree,
   type StudioColumnRowSpec,
@@ -46,7 +47,13 @@ import {
   type OptionUiCategory,
   type OptionUiMeta,
 } from "./option-ui-registry";
-import { type StudioDisplayUnit, useStudioStore } from "./studio-store";
+import { resolveParametricFaceKey } from "./scene-part-labels";
+import {
+  parseSubPartFaceAddress,
+  resolveRowFaceCanvas,
+  type StudioDisplayUnit,
+  useStudioStore,
+} from "./studio-store";
 import { StudioNumberInput } from "./StudioNumberInput";
 
 const SCOPE_TABS: readonly { id: OptionScope; labelFa: string }[] = [
@@ -116,6 +123,24 @@ function resolveActiveFaceCanvas(
     const sp = row.spec as StudioCurveArchRowSpec;
     const c = (sp.curveArchSpec as { canvas?: FaceCanvas } | undefined)?.canvas;
     return { canvas: c, faceId: c?.faceId ?? "face-main" };
+  }
+  if (row.kind === "COMPOSITE_PROJECT") {
+    const c = resolveRowFaceCanvas(row, activeFaceId) ?? undefined;
+    return { canvas: c, faceId: c?.faceId ?? activeFaceId ?? "face-main" };
+  }
+  if (row.kind === "PARAMETRIC_ASSEMBLY") {
+    const asm = row.spec as unknown as ParametricAssemblySpec;
+    const addr = parseSubPartFaceAddress(activeFaceId);
+    const matchedPart =
+      (addr.partId
+        ? asm?.parts?.find((p) => p.partId === addr.partId || p.partKey === addr.partId)
+        : undefined) ?? asm?.parts?.[0];
+    const key = resolveParametricFaceKey(addr.faceKey);
+    const canonicalFaceId = matchedPart
+      ? `part:${matchedPart.partId}:${key}`
+      : activeFaceId ?? "face-main";
+    const c = resolveRowFaceCanvas(row, canonicalFaceId) ?? undefined;
+    return { canvas: c, faceId: canonicalFaceId };
   }
   const sp = row.spec as StudioColumnRowSpec;
   const targetFaceId = activeFaceId ?? "face-0";
@@ -189,6 +214,8 @@ export function InspectorOptionsTab() {
   const selectedRowIds = useStudioStore((s) => s.selectedRowIds);
   const activeFaceId = useStudioStore((s) => s.activeFaceId);
   const activeZoneId = useStudioStore((s) => s.activeZoneId);
+  const activeEdgeCode = useStudioStore((s) => s.activeEdgeCode);
+  const setActiveEdge = useStudioStore((s) => s.setActiveEdge);
   const displayUnit = useStudioStore((s) => s.displayUnit);
 
   const updateProjectDefaults = useStudioStore((s) => s.updateProjectDefaults);
@@ -199,9 +226,20 @@ export function InspectorOptionsTab() {
   const updateZone = useStudioStore((s) => s.updateZone);
   const getMixedSelectionState = useStudioStore((s) => s.getMixedSelectionState);
 
-  const [scope, setScope] = React.useState<OptionScope>("ROW");
-  const [selectedEdge, setSelectedEdge] = React.useState<EdgeCode>("L1");
+  const [scope, setScope] = React.useState<OptionScope>(() => (activeEdgeCode ? "EDGE" : "ROW"));
+  const [localEdge, setLocalEdge] = React.useState<EdgeCode>(() => activeEdgeCode ?? "L1");
+  const selectedEdge: EdgeCode = activeEdgeCode ?? localEdge;
   const [categoryFilter, setCategoryFilter] = React.useState<OptionUiCategory | "ALL">("ALL");
+
+  const prevActiveEdgeRef = React.useRef<EdgeCode | null>(activeEdgeCode);
+  React.useEffect(() => {
+    if (activeEdgeCode === prevActiveEdgeRef.current) return;
+    prevActiveEdgeRef.current = activeEdgeCode;
+    if (activeEdgeCode) {
+      setLocalEdge(activeEdgeCode);
+      setScope("EDGE");
+    }
+  }, [activeEdgeCode]);
 
   const activeRow = React.useMemo(
     () => draft.rows.find((r) => r.studioRowId === activeRowId) ?? draft.rows[0],
@@ -215,7 +253,10 @@ export function InspectorOptionsTab() {
   }, [selectedRowIds, activeRow]);
 
   const isMultiSelectRow = scope === "ROW" && effectiveSelectedRowIds.length > 1;
-  const rowKind: OptionRowKind = activeRow?.kind ?? "FLAT_PANEL";
+  const rowKind: OptionRowKind =
+    activeRow?.kind === "COLUMN" || activeRow?.kind === "CURVE_ARCH"
+      ? activeRow.kind
+      : "FLAT_PANEL";
 
   const { canvas: activeCanvas, faceId: resolvedFaceId } = React.useMemo(
     () => resolveActiveFaceCanvas(activeRow, activeFaceId),
@@ -618,23 +659,38 @@ export function InspectorOptionsTab() {
         </div>
 
         {scope === "EDGE" && (
-          <div className="flex flex-wrap items-center gap-1 pt-1">
-            <span className="text-[11px] text-muted-foreground">لبه فعال:</span>
-            {EDGE_CODES.map((ed) => (
-              <button
-                key={ed.code}
-                type="button"
-                onClick={() => setSelectedEdge(ed.code)}
-                className={cn(
-                  "rounded-lg border px-2 py-0.5 text-[11px] font-medium",
-                  selectedEdge === ed.code
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-[var(--separator-strong)] text-muted-foreground",
-                )}
+          <div className="space-y-1.5 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-[11px] text-muted-foreground">لبه فعال:</span>
+              <span
+                data-testid="options-edge-target-badge"
+                className="rounded border border-[#38bdf8]/40 bg-[#0284c7]/15 px-1.5 py-px text-[10px] font-medium text-[#7dd3fc]"
               >
-                {ed.labelFa}
-              </button>
-            ))}
+                {selectedEdge} · {activeZone ? "لبه قاب" : activeCanvas ? "لبه وجه" : "لبه قطعه"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {EDGE_CODES.map((ed) => (
+                <button
+                  key={ed.code}
+                  type="button"
+                  data-testid={`options-edge-btn-${ed.code}`}
+                  aria-pressed={selectedEdge === ed.code}
+                  onClick={() => {
+                    setLocalEdge(ed.code);
+                    setActiveEdge(ed.code);
+                  }}
+                  className={cn(
+                    "rounded-lg border px-2 py-0.5 text-[11px] font-medium",
+                    selectedEdge === ed.code
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-[var(--separator-strong)] text-muted-foreground",
+                  )}
+                >
+                  {ed.labelFa}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -730,23 +786,29 @@ export function InspectorOptionsTab() {
                 key={meta.id}
                 data-testid={`option-card-${meta.id}`}
                 className={cn(
-                  "space-y-2 rounded-xl border p-3 transition-colors",
+                  "space-y-1.5 rounded-[2px] border p-2 transition-colors",
                   optionIssues.length > 0
-                    ? "border-destructive/50 bg-destructive/5"
+                    ? "border-[#dc5b5b]/50 bg-[#dc5b5b]/5"
                     : isOverriddenAtCurrentScope
-                      ? "border-primary/40 bg-primary/[0.03]"
-                      : "border-[var(--separator)] bg-card/70",
+                      ? "border-[#2f7fe0]/50 bg-[#114c86]/15"
+                      : "border-[#3c3e45] bg-[#1d1e21]",
                 )}
               >
-                {/* Option Header: Title, Provenance Pill, Reset */}
-                <div className="flex flex-wrap items-start justify-between gap-2">
+                {/* Option Header: Title, Override Dot, Provenance Pill, Reset */}
+                <div className="flex flex-wrap items-start justify-between gap-1.5">
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[12.5px] font-semibold text-foreground">
+                      {isOverriddenAtCurrentScope && (
+                        <span
+                          title="مقدار اختصاصی در این سطح (کلیک روی بازنشانی برای ارث‌بری)"
+                          className="inline-block size-1.5 rounded-full bg-[#2f7fe0]"
+                        />
+                      )}
+                      <span className="text-[11px] font-semibold text-[#e1e3e8]">
                         {meta.labelFa}
                       </span>
                       {meta.shortcut && (
-                        <kbd className="rounded border border-[var(--separator-strong)] bg-muted px-1 text-[10px] text-muted-foreground">
+                        <kbd className="rounded-[2px] border border-[#3c3e45] bg-[#28292d] px-1 text-[9.5px] text-[#8d939e]">
                           {meta.shortcut}
                         </kbd>
                       )}
@@ -754,7 +816,7 @@ export function InspectorOptionsTab() {
                         <Badge
                           variant="warning"
                           data-testid={`mixed-badge-${meta.id}`}
-                          className="text-[10px]"
+                          className="rounded-[2px] text-[9.5px]"
                         >
                           مختلط ({mixedState.distinctCount} مقدار)
                         </Badge>
@@ -770,7 +832,7 @@ export function InspectorOptionsTab() {
                                   : "secondary"
                           }
                           data-testid={`provenance-pill-${meta.id}`}
-                          className="text-[10px]"
+                          className="rounded-[2px] text-[9.5px]"
                         >
                           {resolvedEntry.state === "EXPLICIT_ZERO"
                             ? `صفر صریح · ${PROVENANCE_LABELS[resolvedEntry.inheritedFrom]}`
@@ -781,7 +843,7 @@ export function InspectorOptionsTab() {
                       )}
                     </div>
                     {meta.hintFa && (
-                      <p className="text-[11px] text-muted-foreground">{meta.hintFa}</p>
+                      <p className="text-[10px] text-[#8d939e]">{meta.hintFa}</p>
                     )}
                   </div>
 
@@ -792,9 +854,9 @@ export function InspectorOptionsTab() {
                       size="sm"
                       data-testid={`reset-option-${meta.id}`}
                       onClick={() => writeOptionValue(meta.id, { state: "INHERITED" })}
-                      className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      className="h-5 gap-1 rounded-[2px] px-1.5 text-[10px] text-[#9fa5b0] hover:bg-[#36383e] hover:text-[#e1e3e8]"
                     >
-                      <RotateCcw className="size-3" />
+                      <RotateCcw className="size-2.5" />
                       <span>بازنشانی</span>
                     </Button>
                   )}
@@ -950,14 +1012,13 @@ function OptionValueControl({
   const [catalogQuery, setCatalogQuery] = React.useState("");
 
   if (meta.controlType === "ENUM_CHIPS" && meta.choices) {
-    const currentStr = isMixed ? "" : String(effectiveValue ?? "");
     return (
       <div className="flex flex-wrap gap-1.5">
         {meta.choices.map((ch) => {
-          const active = !isMixed && currentStr === ch.value;
+          const active = !isMixed && effectiveValue === ch.value;
           return (
             <button
-              key={ch.value}
+              key={String(ch.value)}
               type="button"
               data-testid={`chip-${meta.id}-${ch.value}`}
               onClick={() => onChange(ch.value)}
@@ -1037,27 +1098,106 @@ function OptionValueControl({
       !isMixed && effectiveValue && typeof effectiveValue === "object" ? effectiveValue : {}
     ) as EdgeBands;
     const isCm = displayUnit === "cm";
+    const toggleEdge = (code: EdgeCode) => {
+      const cur = Number(bands[code] ?? 0);
+      onChange({ ...bands, [code]: cur > 0 ? 0 : 2 });
+    };
+    const topMm = Number(bands.W1 ?? 0);
+    const botMm = Number(bands.W2 ?? 0);
+    const rightMm = Number(bands.L2 ?? 0);
+    const leftMm = Number(bands.L1 ?? 0);
     return (
-      <div className="grid grid-cols-2 gap-2">
-        {EDGE_CODES.map(({ code, labelFa }) => {
-          const valMm = bands[code] ?? 0;
-          return (
-            <div key={code} className="flex items-center gap-1.5">
-              <span className="w-16 shrink-0 text-[11px] text-muted-foreground">{labelFa}</span>
-              <StudioNumberInput
-                aria-label={`${meta.labelFa} ${code}`}
-                displayUnit={displayUnit}
-                min={0}
-                isMixed={isMixed}
-                value={isMixed ? undefined : valMm}
-                placeholder={isMixed ? "مختلط" : "0"}
-                onCommit={(v) => onChange({ ...bands, [code]: v })}
-                className="h-7 font-mono text-xs"
-              />
-              <span className="text-[10px] text-muted-foreground">{isCm ? "cm" : "mm"}</span>
+      <div className="space-y-2">
+        {/* Interactive 4-Side PVC Door Schematic */}
+        <div
+          data-testid="edge-4side-schematic"
+          className="flex flex-col items-center gap-1 rounded-[2px] border border-[#3c3e45] bg-[#18191c] p-2"
+        >
+          <button
+            type="button"
+            data-testid="edge-schematic-W1"
+            title="نوار لبه بالا W1 (کلیک برای 0 / 2mm)"
+            onClick={() => toggleEdge("W1")}
+            className={cn(
+              "h-4 w-28 rounded-[2px] border font-mono text-[9px] transition-colors",
+              topMm > 0
+                ? "border-[#2f7fe0] bg-[#114c86] text-white"
+                : "border-[#3c3e45] bg-[#28292d] text-[#8d939e] hover:text-[#e1e3e8]",
+            )}
+          >
+            W1 بالا {topMm > 0 ? `${topMm}mm` : "—"}
+          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="edge-schematic-L2"
+              title="نوار لبه راست L2 (کلیک برای 0 / 2mm)"
+              onClick={() => toggleEdge("L2")}
+              className={cn(
+                "flex h-12 w-7 items-center justify-center rounded-[2px] border font-mono text-[9px] transition-colors",
+                rightMm > 0
+                  ? "border-[#2f7fe0] bg-[#114c86] text-white"
+                  : "border-[#3c3e45] bg-[#28292d] text-[#8d939e] hover:text-[#e1e3e8]",
+              )}
+            >
+              {rightMm > 0 ? `${rightMm}` : "L2"}
+            </button>
+            <div className="flex h-12 w-28 flex-col items-center justify-center rounded-[2px] border border-dashed border-[#4a4d55] bg-[#212226] text-[9.5px] text-[#8d939e]">
+              <span>نمای درب</span>
+              <span className="font-mono text-[8.5px] text-[#6d737f]">PVC 4-Side</span>
             </div>
-          );
-        })}
+            <button
+              type="button"
+              data-testid="edge-schematic-L1"
+              title="نوار لبه چپ L1 (کلیک برای 0 / 2mm)"
+              onClick={() => toggleEdge("L1")}
+              className={cn(
+                "flex h-12 w-7 items-center justify-center rounded-[2px] border font-mono text-[9px] transition-colors",
+                leftMm > 0
+                  ? "border-[#2f7fe0] bg-[#114c86] text-white"
+                  : "border-[#3c3e45] bg-[#28292d] text-[#8d939e] hover:text-[#e1e3e8]",
+              )}
+            >
+              {leftMm > 0 ? `${leftMm}` : "L1"}
+            </button>
+          </div>
+          <button
+            type="button"
+            data-testid="edge-schematic-W2"
+            title="نوار لبه پایین W2 (کلیک برای 0 / 2mm)"
+            onClick={() => toggleEdge("W2")}
+            className={cn(
+              "h-4 w-28 rounded-[2px] border font-mono text-[9px] transition-colors",
+              botMm > 0
+                ? "border-[#2f7fe0] bg-[#114c86] text-white"
+                : "border-[#3c3e45] bg-[#28292d] text-[#8d939e] hover:text-[#e1e3e8]",
+            )}
+          >
+            W2 پایین {botMm > 0 ? `${botMm}mm` : "—"}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {EDGE_CODES.map(({ code, labelFa }) => {
+            const valMm = bands[code] ?? 0;
+            return (
+              <div key={code} className="flex items-center gap-1">
+                <span className="w-14 shrink-0 text-[10.5px] text-[#9fa5b0]">{labelFa}</span>
+                <StudioNumberInput
+                  aria-label={`${meta.labelFa} ${code}`}
+                  displayUnit={displayUnit}
+                  min={0}
+                  isMixed={isMixed}
+                  value={isMixed ? undefined : valMm}
+                  placeholder={isMixed ? "مختلط" : "0"}
+                  onCommit={(v) => onChange({ ...bands, [code]: v })}
+                  className="h-6 rounded-[2px] font-mono text-[11px]"
+                />
+                <span className="text-[9.5px] text-[#8d939e]">{isCm ? "cm" : "mm"}</span>
+              </div>
+            );
+          })}
+        </div>
       </div>
     );
   }
@@ -1068,13 +1208,13 @@ function OptionValueControl({
     const suggestions = filterStandardColors({
       family: ralQuery.trim() ? "ALL" : "POPULAR",
       query: ralQuery,
-    }).slice(0, 8);
+    }).slice(0, 12);
     return (
-      <div className="space-y-2">
-        <div className="flex items-center gap-2">
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-1.5">
           {matched && (
             <span
-              className="size-6 shrink-0 rounded-md border border-[var(--separator-strong)]"
+              className="size-6 shrink-0 rounded-[2px] border border-[#4a4d55]"
               style={{ backgroundColor: matched.hex }}
               title={`${matched.ralCode} — ${matched.nameFa}`}
             />
@@ -1085,33 +1225,40 @@ function OptionValueControl({
             value={currentCode}
             placeholder="RAL 9010 / NCS..."
             onChange={(e) => onChange(e.target.value)}
-            className="h-8 flex-1 font-mono text-xs"
+            className="h-7 flex-1 rounded-[2px] font-mono text-[11px]"
           />
         </div>
         <Input
           value={ralQuery}
           onChange={(e) => setRalQuery(e.target.value)}
           placeholder="جستجوی کد یا نام رنگ..."
-          className="h-7 text-[11px]"
+          className="h-6 rounded-[2px] text-[10.5px]"
         />
-        <div className="flex flex-wrap gap-1">
+        {/* Photoshop Swatches Grid */}
+        <div
+          data-testid="ral-swatches-grid"
+          className="grid grid-cols-6 gap-1 rounded-[2px] border border-[#3c3e45] bg-[#18191c] p-1"
+        >
           {suggestions.map((c) => (
             <button
-              key={c.ralCode}
+              key={`swatch-${c.ralCode}`}
               type="button"
+              title={`${c.ralCode} — ${c.nameFa}`}
               onClick={() => onChange(c.ralCode)}
               className={cn(
-                "flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px]",
+                "flex flex-col items-center gap-0.5 rounded-[2px] border p-0.5 transition-colors",
                 currentCode === c.ralCode
-                  ? "border-primary bg-primary/10 text-primary"
-                  : "border-[var(--separator-strong)] text-muted-foreground",
+                  ? "border-[#2f7fe0] bg-[#114c86]/50 text-white"
+                  : "border-transparent text-[#9fa5b0] hover:border-[#4a4d55] hover:bg-[#28292d]",
               )}
             >
               <span
-                className="size-2.5 rounded-full border border-black/10"
+                className="h-3.5 w-full rounded-[1px] border border-black/25"
                 style={{ backgroundColor: c.hex }}
               />
-              <span>{c.ralCode}</span>
+              <span className="w-full truncate text-center font-mono text-[8.5px]">
+                {c.ralCode.replace(/^RAL\s*/i, "")}
+              </span>
             </button>
           ))}
         </div>

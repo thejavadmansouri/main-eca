@@ -33,8 +33,15 @@ import {
   User,
   Wallet,
   ArrowRight,
+  Pencil,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import { ErrorState } from "@/components/states";
+import {
+  TreasuryAccountDetailDrawer,
+  TreasuryAccountEditDialog,
+} from "./_components/treasury-account-drawer";
 
 import {
   bounceSayadCheque,
@@ -143,16 +150,29 @@ export default function TreasuryPage() {
     );
   }
 
-  return <TreasuryScreen />;
+  const canManage = React.useMemo(() => {
+    if (!user) return false;
+    if (user.role === "ADMIN") return true;
+    const perms = user.permissions ?? [];
+    return perms.includes("*") || perms.includes("treasury:manage");
+  }, [user]);
+
+  return <TreasuryScreen canManage={canManage} />;
 }
 
-function TreasuryScreen() {
+function TreasuryScreen({ canManage }: { canManage: boolean }) {
+  const isProposed = useKardoDesignMode() === "proposed";
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = React.useState<"cheques" | "accounts" | "transfers">("cheques");
   const [chequeStatusFilter, setChequeStatusFilter] = React.useState<string>("ALL");
   const [chequeTypeFilter, setChequeTypeFilter] = React.useState<string>("ALL");
   const [sayadStatusFilter, setSayadStatusFilter] = React.useState<string>("ALL");
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [chequeFromDate, setChequeFromDate] = React.useState("");
+  const [chequeToDate, setChequeToDate] = React.useState("");
+  const [detailAccountId, setDetailAccountId] = React.useState<string | null>(null);
+  const [editAccountTarget, setEditAccountTarget] = React.useState<TreasuryAccountRow | null>(null);
+  const [detailSayadIdInput, setDetailSayadIdInput] = React.useState("");
 
   // مدال‌ها
   const [isRegisterChequeOpen, setIsRegisterChequeOpen] = React.useState(false);
@@ -169,7 +189,7 @@ function TreasuryScreen() {
   // استیت‌های فرم‌های عملیاتی
   const [depositBankId, setDepositBankId] = React.useState("");
   const [clearAccountId, setClearAccountId] = React.useState("");
-  const [bounceReason, setBounceReason] = React.useState("کسر موجودی در تاریخ سررسید");
+  const [bounceReason, setBounceReason] = React.useState("");
   const [endorseTargetName, setEndorseTargetName] = React.useState("");
 
   // فرم ثبت چک صیادی جدید
@@ -177,8 +197,8 @@ function TreasuryScreen() {
     number: "",
     sayadId: "",
     chequeType: "RECEIVABLE",
-    amount: 10000000,
-    bankName: "بانک ملت",
+    amount: 0,
+    bankName: "",
     branch: "",
     holderName: "",
     drawerNationalId: "",
@@ -202,7 +222,7 @@ function TreasuryScreen() {
     type: "BANK",
     accountNumber: "",
     iban: "",
-    bankName: "بانک ملت",
+    bankName: "",
     branchName: "",
     balance: 0,
     posTerminalId: "",
@@ -213,30 +233,58 @@ function TreasuryScreen() {
   const [transferData, setTransferData] = React.useState({
     sourceAccountId: "",
     targetAccountId: "",
-    amount: 10000000,
+    amount: 0,
     trackingCode: "",
-    description: "انتقال وجه بین‌حسابی",
+    description: "",
   });
 
   // کوئری‌ها
-  const { data: accounts = [], isLoading: isLoadingAccounts, refetch: refetchAccounts } = useQuery({
+  const {
+    data: accounts = [],
+    isLoading: isLoadingAccounts,
+    isError: isErrorAccounts,
+    error: accountsError,
+    refetch: refetchAccounts,
+  } = useQuery({
     queryKey: ["treasury-accounts"],
     queryFn: getTreasuryAccounts,
   });
 
-  const { data: analytics, refetch: refetchAnalytics } = useQuery({
+  const {
+    data: analytics,
+    isLoading: isLoadingAnalytics,
+    isError: isErrorAnalytics,
+    error: analyticsError,
+    refetch: refetchAnalytics,
+  } = useQuery({
     queryKey: ["cheque-analytics"],
     queryFn: getChequeAnalytics,
   });
 
-  const { data: cheques = [], isLoading: isLoadingCheques, refetch: refetchCheques } = useQuery({
-    queryKey: ["sayad-cheques", chequeStatusFilter, chequeTypeFilter, sayadStatusFilter, searchQuery],
+  const {
+    data: cheques = [],
+    isLoading: isLoadingCheques,
+    isError: isErrorCheques,
+    error: chequesError,
+    refetch: refetchCheques,
+  } = useQuery({
+    queryKey: [
+      "sayad-cheques",
+      chequeStatusFilter,
+      chequeTypeFilter,
+      sayadStatusFilter,
+      searchQuery,
+      isProposed ? chequeFromDate : "",
+      isProposed ? chequeToDate : "",
+    ],
     queryFn: () =>
       getSayadCheques({
         status: chequeStatusFilter !== "ALL" && chequeStatusFilter !== "OVERDUE" ? chequeStatusFilter : undefined,
         chequeType: chequeTypeFilter !== "ALL" ? chequeTypeFilter : undefined,
         isOverdue: chequeStatusFilter === "OVERDUE" ? true : undefined,
         q: searchQuery || undefined,
+        fromDate: isProposed && chequeFromDate ? chequeFromDate : undefined,
+        toDate: isProposed && chequeToDate ? chequeToDate : undefined,
       }).then((rows) =>
         sayadStatusFilter === "ALL"
           ? rows
@@ -423,13 +471,19 @@ function TreasuryScreen() {
       ),
   });
 
+  React.useEffect(() => {
+    setDetailSayadIdInput(selectedDetailCheque?.sayadId ?? "");
+  }, [selectedDetailCheque]);
+
   const sayadStatusMutation = useMutation({
-    mutationFn: ({ id, sayadStatus }: { id: string; sayadStatus: string }) =>
-      updateChequeSayadStatus(id, sayadStatus),
+    mutationFn: ({ id, sayadStatus, sayadId }: { id: string; sayadStatus: string; sayadId?: string }) =>
+      updateChequeSayadStatus(id, sayadStatus, sayadId),
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["sayad-cheques"] });
       setSelectedDetailCheque((prev) =>
-        prev && prev.id === updated.id ? { ...prev, sayadStatus: updated.sayadStatus } : prev,
+        prev && prev.id === updated.id
+          ? { ...prev, sayadStatus: updated.sayadStatus, sayadId: updated.sayadId ?? prev.sayadId }
+          : prev,
       );
       toast.success("وضعیت صیادی چک به‌روزرسانی شد.");
     },
@@ -483,53 +537,55 @@ function TreasuryScreen() {
         title="خزانه‌داری و چک صیاد"
         description="مدیریت نقدینگی، حساب‌های بانکی، پوز و چرخه عمر چک‌های صیادی"
         actions={
-          <div className="flex items-center gap-2">
-            {activeTab === "cheques" && (
-              <Button size="sm" onClick={() => setIsRegisterChequeOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
-                <Plus className="size-3.5" />
-                ثبت چک صیادی جدید
-              </Button>
-            )}
-            {activeTab === "accounts" && (
-              <>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setIsRulesOpen(true)}
-                  className="gap-2 text-xs h-8"
-                >
-                  <SlidersHorizontal className="size-3.5" />
-                  نگاشت روش پرداخت
-                </Button>
-                <Button size="sm" onClick={() => setIsNewAccountOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
+          canManage ? (
+            <div className="flex items-center gap-2">
+              {activeTab === "cheques" && (
+                <Button size="sm" onClick={() => setIsRegisterChequeOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
                   <Plus className="size-3.5" />
-                  افتتاح حساب / صندوق
+                  ثبت چک صیادی جدید
                 </Button>
-              </>
-            )}
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                if (accounts.length >= 2) {
-                  setTransferData({
-                    sourceAccountId: accounts[0].id,
-                    targetAccountId: accounts[1].id,
-                    amount: 50000000,
-                    trackingCode: "",
-                    description: "انتقال وجه بین حساب‌های شرکت",
-                  });
-                  setIsTransferOpen(true);
-                } else {
-                  toast.error("برای انتقال حداقل ۲ حساب یا صندوق نیاز است.");
-                }
-              }}
-              className="gap-2 text-xs h-8"
-            >
-              <ArrowLeftRight className="size-3.5" />
-              انتقال وجه بین‌حسابی
-            </Button>
-          </div>
+              )}
+              {activeTab === "accounts" && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsRulesOpen(true)}
+                    className="gap-2 text-xs h-8"
+                  >
+                    <SlidersHorizontal className="size-3.5" />
+                    نگاشت روش پرداخت
+                  </Button>
+                  <Button size="sm" onClick={() => setIsNewAccountOpen(true)} className="gap-2 text-xs h-8 shadow-xs">
+                    <Plus className="size-3.5" />
+                    افتتاح حساب / صندوق
+                  </Button>
+                </>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  if (accounts.length >= 2) {
+                    setTransferData({
+                      sourceAccountId: accounts[0].id,
+                      targetAccountId: accounts[1].id,
+                      amount: 0,
+                      trackingCode: "",
+                      description: "",
+                    });
+                    setIsTransferOpen(true);
+                  } else {
+                    toast.error("برای انتقال حداقل ۲ حساب یا صندوق نیاز است.");
+                  }
+                }}
+                className="gap-2 text-xs h-8"
+              >
+                <ArrowLeftRight className="size-3.5" />
+                انتقال وجه بین‌حسابی
+              </Button>
+            </div>
+          ) : undefined
         }
       />
 
@@ -544,10 +600,12 @@ function TreasuryScreen() {
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black text-emerald-600 tracking-tight font-mono">
-              {money(totalTreasuryBalance)}
+              {isLoadingAccounts || isErrorAccounts ? "—" : money(totalTreasuryBalance)}
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              در {toFa(accounts.length)} حساب بانکی و صندوق فعال
+              {isLoadingAccounts || isErrorAccounts
+                ? "وضعیت نقدینگی نامشخص"
+                : `در ${toFa(accounts.length)} حساب بانکی و صندوق فعال`}
             </p>
           </div>
         </Card>
@@ -561,10 +619,12 @@ function TreasuryScreen() {
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black text-amber-600 tracking-tight font-mono">
-              {money(analytics?.inHandAmount || 0)}
+              {isLoadingAnalytics || isErrorAnalytics || !analytics ? "—" : money(analytics.inHandAmount)}
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              {toFa(analytics?.inHandCount || 0)} فقره چک آماده واگذاری
+              {isLoadingAnalytics || isErrorAnalytics || !analytics
+                ? "آمار چک‌ها در دسترس نیست"
+                : `${toFa(analytics.inHandCount)} فقره چک آماده واگذاری`}
             </p>
           </div>
         </Card>
@@ -578,10 +638,12 @@ function TreasuryScreen() {
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black text-blue-600 tracking-tight font-mono">
-              {money(analytics?.depositedAmount || 0)}
+              {isLoadingAnalytics || isErrorAnalytics || !analytics ? "—" : money(analytics.depositedAmount)}
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              {toFa(analytics?.depositedCount || 0)} فقره چک سپرده‌شده
+              {isLoadingAnalytics || isErrorAnalytics || !analytics
+                ? "آمار چک‌ها در دسترس نیست"
+                : `${toFa(analytics.depositedCount)} فقره چک سپرده‌شده`}
             </p>
           </div>
         </Card>
@@ -595,10 +657,12 @@ function TreasuryScreen() {
           </div>
           <div className="mt-3">
             <div className="text-2xl font-black text-red-600 tracking-tight font-mono">
-              {money(analytics?.bouncedAmount || 0)}
+              {isLoadingAnalytics || isErrorAnalytics || !analytics ? "—" : money(analytics.bouncedAmount)}
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground flex items-center gap-1">
-              <span className="text-red-600 font-bold">{toFa(analytics?.bouncedCount || 0)} فقره</span>
+              <span className="text-red-600 font-bold">
+                {isLoadingAnalytics || isErrorAnalytics || !analytics ? "—" : `${toFa(analytics.bouncedCount)} فقره`}
+              </span>
               <span>نیازمند پیگیری و واخواست</span>
             </p>
           </div>
@@ -713,6 +777,39 @@ function TreasuryScreen() {
               ))}
             </div>
 
+            {isProposed && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-muted-foreground">سررسید از:</span>
+                <div className="w-36">
+                  <JalaliDateInput
+                    value={chequeFromDate}
+                    onChange={(v) => setChequeFromDate(v || "")}
+                  />
+                </div>
+                <span className="text-muted-foreground">تا:</span>
+                <div className="w-36">
+                  <JalaliDateInput
+                    value={chequeToDate}
+                    onChange={(v) => setChequeToDate(v || "")}
+                  />
+                </div>
+                {(chequeFromDate || chequeToDate) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setChequeFromDate("");
+                      setChequeToDate("");
+                    }}
+                    className="h-7 px-2 text-[11px]"
+                  >
+                    حذف بازه
+                  </Button>
+                )}
+              </div>
+            )}
+
             <TableExportMenu
               filename="گزارش_چکهای_صیادی_کاردو"
               title="کارتابل چک‌های صیادی کاردو ERP"
@@ -756,7 +853,24 @@ function TreasuryScreen() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border font-medium">
-                {cheques.length === 0 ? (
+                {isLoadingCheques ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-muted-foreground">
+                      در حال دریافت کارتابل چک‌های صیادی…
+                    </td>
+                  </tr>
+                ) : isErrorCheques ? (
+                  <tr>
+                    <td colSpan={7} className="p-4">
+                      <ErrorState
+                        message="خطا در دریافت لیست چک‌ها از سرور"
+                        error={chequesError}
+                        onRetry={() => refetchCheques()}
+                        className="py-6"
+                      />
+                    </td>
+                  </tr>
+                ) : cheques.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-muted-foreground">
                       هیچ چکی با این فیلترها در خزانه یافت نشد.
@@ -836,7 +950,7 @@ function TreasuryScreen() {
                           <select
                             aria-label={`وضعیت صیاد چک ${ch.number}`}
                             value={ch.sayadStatus || "UNREGISTERED"}
-                            disabled={sayadStatusMutation.isPending}
+                            disabled={!canManage || sayadStatusMutation.isPending}
                             onChange={(e) =>
                               sayadStatusMutation.mutate({
                                 id: ch.id,
@@ -863,7 +977,7 @@ function TreasuryScreen() {
                         <td className="py-2.5 px-3 text-center">
                           <div className="flex items-center justify-center gap-1">
                             {/* اکشن‌های مخصوص چک نزد صندوق */}
-                            {ch.status === "IN_HAND" && (
+                            {canManage && ch.status === "IN_HAND" && (
                               <>
                                 {ch.chequeType !== "PAYABLE" && (
                                   <>
@@ -920,7 +1034,7 @@ function TreasuryScreen() {
                             )}
 
                             {/* اکشن‌های مخصوص چک واگذار شده به بانک */}
-                            {ch.status === "DEPOSITED" && (
+                            {canManage && ch.status === "DEPOSITED" && (
                               <>
                                 <Button
                                   size="sm"
@@ -950,7 +1064,7 @@ function TreasuryScreen() {
                                 <CheckCircle2 className="size-3" /> تسویه
                               </span>
                             )}
-                            {ch.status === "BOUNCED" && ch.chequeType !== "PAYABLE" && (
+                            {canManage && ch.status === "BOUNCED" && ch.chequeType !== "PAYABLE" && (
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -1029,13 +1143,41 @@ function TreasuryScreen() {
                 </div>
               </div>
 
-              <div className="mt-5 pt-3 border-t border-border flex items-center justify-between">
+              <div className="mt-5 pt-3 border-t border-border flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <span className="text-[10px] text-muted-foreground block">موجودی فعلی:</span>
                   <div className="font-mono font-black text-lg text-emerald-600">{money(acc.balance)}</div>
                 </div>
-                <div className="text-[10px] text-muted-foreground">
-                  {toFa(acc._count?.depositedCheques || 0)} چک در جریان
+                <div className="flex flex-col items-end gap-1.5">
+                  <div className="text-[10px] text-muted-foreground">
+                    {toFa(acc._count?.depositedCheques || 0)} چک در جریان
+                  </div>
+                  {isProposed && (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setDetailAccountId(acc.id)}
+                        className="h-7 gap-1 px-2 text-[11px]"
+                      >
+                        <Eye className="size-3" />
+                        گردش و جزئیات
+                      </Button>
+                      {canManage && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setEditAccountTarget(acc)}
+                          className="h-7 gap-1 px-2 text-[11px]"
+                        >
+                          <Pencil className="size-3" />
+                          ویرایش
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </Card>
@@ -2077,18 +2219,24 @@ function TreasuryScreen() {
                     )}
                   </div>
                 </div>
-                <div className="space-y-1 pt-1">
-                  <span className="text-xs text-muted-foreground">وضعیت سامانه صیاد</span>
+                <div className="space-y-2 pt-1">
+                  <span className="text-xs text-muted-foreground block">وضعیت سامانه صیاد</span>
                   <select
                     aria-label="تغییر وضعیت صیاد در جزئیات"
                     value={selectedDetailCheque.sayadStatus || "UNREGISTERED"}
                     disabled={sayadStatusMutation.isPending}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const trimmedSayad = faToEn(detailSayadIdInput).replace(/\D/g, "");
+                      if (trimmedSayad && !SAYAD_ID_RE.test(trimmedSayad)) {
+                        toast.error("شناسه صیادی باید دقیقاً ۱۶ رقم باشد.");
+                        return;
+                      }
                       sayadStatusMutation.mutate({
                         id: selectedDetailCheque.id,
                         sayadStatus: e.target.value,
-                      })
-                    }
+                        sayadId: trimmedSayad || undefined,
+                      });
+                    }}
                     className="h-8 w-full rounded border border-input bg-background px-2 text-xs font-semibold"
                   >
                     {Object.entries(SAYAD_STATUS_MAP).map(([code, meta]) => (
@@ -2097,6 +2245,39 @@ function TreasuryScreen() {
                       </option>
                     ))}
                   </select>
+                  {isProposed && (
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <Input
+                        value={detailSayadIdInput}
+                        onChange={(e) => setDetailSayadIdInput(e.target.value)}
+                        placeholder="شناسه صیادی ۱۶ رقمی (اختیاری)"
+                        dir="ltr"
+                        maxLength={16}
+                        className="h-8 text-xs font-mono"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={sayadStatusMutation.isPending}
+                        onClick={() => {
+                          const trimmedSayad = faToEn(detailSayadIdInput).replace(/\D/g, "");
+                          if (!SAYAD_ID_RE.test(trimmedSayad)) {
+                            toast.error("شناسه صیادی باید دقیقاً ۱۶ رقم باشد.");
+                            return;
+                          }
+                          sayadStatusMutation.mutate({
+                            id: selectedDetailCheque.id,
+                            sayadStatus: selectedDetailCheque.sayadStatus || "REGISTERED",
+                            sayadId: trimmedSayad,
+                          });
+                        }}
+                        className="h-8 shrink-0 text-xs"
+                      >
+                        ثبت صیاد
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2131,6 +2312,23 @@ function TreasuryScreen() {
           )}
         </SheetContent>
       </Sheet>
+      <TreasuryAccountDetailDrawer
+        accountId={detailAccountId}
+        open={detailAccountId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailAccountId(null);
+        }}
+        canManage={canManage}
+        onRequestEdit={(acc) => setEditAccountTarget(acc)}
+      />
+
+      <TreasuryAccountEditDialog
+        account={editAccountTarget}
+        open={editAccountTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditAccountTarget(null);
+        }}
+      />
     </div>
   );
 }

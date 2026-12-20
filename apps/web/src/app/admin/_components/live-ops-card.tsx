@@ -4,6 +4,7 @@
 // فروش امروز، سفارش روی خط، دستگاه خراب، دستور کار باز، سرویس سررسید، کسری، انقضا نزدیک
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ShoppingBag,
@@ -26,17 +27,22 @@ import {
   runReorderCycle,
   startCycleCount,
 } from "@/lib/api";
-import { toFa, formatPrice, formatDateTime } from "@/lib/format";
+import { unitLabel } from "@/lib/currency";
+import { toFa, money, formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { ErrorState } from "@/components/states";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
 import { useToast } from "@/hooks/use-toast";
 
 export function LiveOpsCard() {
+  const isProposed = useKardoDesignMode() === "proposed";
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  const { data: d, isLoading, refetch, isFetching } = useQuery({
+  const { data: d, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["admin-dashboard"],
     queryFn: () => getAdminDashboard(),
     refetchInterval: 30_000, // هر ۳۰ ثانیه تازه شود
@@ -60,10 +66,16 @@ export function LiveOpsCard() {
     mutationFn: () => startCycleCount({ count: 10 }),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ["inventory-counts"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
       toast({
         title: "انبارگردانی چرخشی آماده شد",
         description: `${toFa(r.pickedCount)} قفسه انتخاب شد — در صفحه انبارگردانی شمارش کنید.`,
       });
+      router.push(
+        r.sessionId
+          ? `/admin/inventory-count?sessionId=${encodeURIComponent(r.sessionId)}`
+          : "/admin/inventory-count",
+      );
     },
     onError: (err: any) => {
       toast({ title: "خطا", description: err?.message ?? "اجرا نشد", variant: "destructive" });
@@ -80,13 +92,27 @@ export function LiveOpsCard() {
     },
   });
 
-  if (isLoading || !d) {
+  if (isLoading) {
     return (
       <Card className="p-4 border-border flex items-center justify-center gap-2 text-xs text-muted-foreground">
         <Loader2 className="size-4 animate-spin" /> در حال خواندن وضعیت عملیاتی…
       </Card>
     );
   }
+
+  if (isError || !d) {
+    return (
+      <ErrorState
+        message="خطا در دریافت وضعیت عملیاتی زنده از سرور"
+        error={error}
+        onRetry={() => refetch()}
+        className="py-6"
+      />
+    );
+  }
+
+  const expiringCount =
+    (d as { expiringLotsCount?: number }).expiringLotsCount ?? d.expiringLots.length;
 
   return (
     <Card className="p-4 border-primary/25 bg-gradient-to-br from-card via-card to-primary/5">
@@ -157,8 +183,8 @@ export function LiveOpsCard() {
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         <KpiTile
           icon={ShoppingBag}
-          label="فروش امروز"
-          value={formatPrice(d.salesToday.total)}
+          label={`فروش امروز (${unitLabel()})`}
+          value={money(d.salesToday.total)}
           sub={`${toFa(d.salesToday.count)} فاکتور`}
           href="/admin/invoices"
           color="text-emerald-600"
@@ -201,11 +227,11 @@ export function LiveOpsCard() {
         <KpiTile
           icon={Box}
           label="انقضای نزدیک (۳۰ روز)"
-          value={toFa(d.expiringLots.length)}
+          value={toFa(expiringCount)}
           sub="بچ/لو"
-          href="/admin/inventory"
-          color={d.expiringLots.length > 0 ? "text-amber-600" : "text-muted-foreground"}
-          alert={d.expiringLots.length > 0}
+          href="/admin/inventory?tab=lots"
+          color={expiringCount > 0 ? "text-amber-600" : "text-muted-foreground"}
+          alert={expiringCount > 0}
         />
       </div>
 

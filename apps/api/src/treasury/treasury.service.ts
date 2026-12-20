@@ -353,6 +353,8 @@ export class TreasuryService {
       orderBy: { dueDate: 'asc' },
       include: {
         targetAccount: { select: { id: true, name: true, bankName: true } },
+        counterpartyCustomer: { select: { firstName: true, lastName: true } },
+        counterpartySupplier: { select: { name: true } },
         payment: {
           select: {
             amount: true,
@@ -386,10 +388,15 @@ export class TreasuryService {
       const cust =
         ch.payment?.invoice?.customer ||
         ch.receiptPayment?.receipt?.customer ||
-        ch.receiptPayment?.receipt?.employee;
+        ch.receiptPayment?.receipt?.employee ||
+        (ch as { counterpartyCustomer?: { firstName: string; lastName: string | null } | null })
+          .counterpartyCustomer;
+      const supplierName = (
+        ch as { counterpartySupplier?: { name: string } | null }
+      ).counterpartySupplier?.name;
       const customerName = cust
         ? `${cust.firstName || ''} ${cust.lastName || ''}`.trim()
-        : ch.holderName || 'نامشخص';
+        : supplierName || ch.holderName || 'نامشخص';
       const effectiveAmount =
         ch.amount ?? ch.payment?.amount ?? ch.receiptPayment?.amount ?? 0;
 
@@ -412,60 +419,61 @@ export class TreasuryService {
     const now = new Date();
     const oneWeekLater = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
 
-    let inHandAmount = 0;
-    let inHandCount = 0;
-    let depositedAmount = 0;
-    let depositedCount = 0;
-    let cashedAmount = 0;
-    let cashedCount = 0;
-    let bouncedAmount = 0;
-    let bouncedCount = 0;
-    let overdueCount = 0;
-    let overdueAmount = 0;
-    let upcomingDueCount = 0;
-    let upcomingDueAmount = 0;
+    const emptyBuckets = () => ({
+      inHandAmount: 0,
+      inHandCount: 0,
+      depositedAmount: 0,
+      depositedCount: 0,
+      cashedAmount: 0,
+      cashedCount: 0,
+      bouncedAmount: 0,
+      bouncedCount: 0,
+      overdueCount: 0,
+      overdueAmount: 0,
+      upcomingDueCount: 0,
+      upcomingDueAmount: 0,
+      totalCount: 0,
+    });
+
+    const receivable = emptyBuckets();
+    const payable = emptyBuckets();
 
     for (const c of allCheques) {
       const amt =
         c.amount ?? c.payment?.amount ?? c.receiptPayment?.amount ?? 0;
+      const bucket = c.chequeType === 'PAYABLE' ? payable : receivable;
+      bucket.totalCount++;
+
       if (c.status === 'IN_HAND') {
-        inHandAmount += amt;
-        inHandCount++;
+        bucket.inHandAmount += amt;
+        bucket.inHandCount++;
       } else if (c.status === 'DEPOSITED') {
-        depositedAmount += amt;
-        depositedCount++;
+        bucket.depositedAmount += amt;
+        bucket.depositedCount++;
       } else if (c.status === 'CASHED') {
-        cashedAmount += amt;
-        cashedCount++;
+        bucket.cashedAmount += amt;
+        bucket.cashedCount++;
       } else if (c.status === 'BOUNCED') {
-        bouncedAmount += amt;
-        bouncedCount++;
+        bucket.bouncedAmount += amt;
+        bucket.bouncedCount++;
       }
 
       if (['IN_HAND', 'DEPOSITED'].includes(c.status)) {
         if (new Date(c.dueDate) < now) {
-          overdueCount++;
-          overdueAmount += amt;
+          bucket.overdueCount++;
+          bucket.overdueAmount += amt;
         } else if (new Date(c.dueDate) <= oneWeekLater) {
-          upcomingDueCount++;
-          upcomingDueAmount += amt;
+          bucket.upcomingDueCount++;
+          bucket.upcomingDueAmount += amt;
         }
       }
     }
 
     return {
-      inHandAmount,
-      inHandCount,
-      depositedAmount,
-      depositedCount,
-      cashedAmount,
-      cashedCount,
-      bouncedAmount,
-      bouncedCount,
-      overdueCount,
-      overdueAmount,
-      upcomingDueCount,
-      upcomingDueAmount,
+      // کارت‌های بالای خزانه به چک‌های دریافتنی تعلق دارند تا چک پرداختی بدهی با دارایی جمع نشود
+      ...receivable,
+      receivable,
+      payable,
       totalTrackedCount: allCheques.length,
     };
   }

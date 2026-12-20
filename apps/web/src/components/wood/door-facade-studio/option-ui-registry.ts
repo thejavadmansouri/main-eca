@@ -28,7 +28,7 @@ export interface OptionUiVisibilityContext {
 }
 
 export interface OptionUiChoice {
-  value: string;
+  value: string | number;
   labelFa: string;
   chipLabelFa?: string;
 }
@@ -323,9 +323,10 @@ const OPTION_UI_LIST: readonly OptionUiMeta[] = [
     order: 105,
     visibleWhen: isFlatPanel,
     choices: [
-      { value: '1', labelFa: '۱ میل' },
-      { value: '2', labelFa: '۲ میل' },
+      { value: 1, labelFa: '۱ میل' },
+      { value: 2, labelFa: '۲ میل' },
     ],
+    badgeFormatter: val => (typeof val === 'number' && val > 0 ? `نوار ${val}mm` : null),
   },
   {
     id: 'edge.backGroove',
@@ -468,6 +469,8 @@ const OPTION_UI_LIST: readonly OptionUiMeta[] = [
     order: 170,
     visibleWhen: isCurve,
     choices: [
+      { value: 'SOLID_MACHINED', labelFa: 'تراش یکپارچه CNC' },
+      { value: 'SOLID_LAMINATED', labelFa: 'لمینت لایه‌ای' },
       { value: '5+3', labelFa: '۵+۳ (دو لایه)' },
       { value: '3+3+3', labelFa: '۳+۳+۳ (سه لایه)' },
       { value: 'Kerf 16+3', labelFa: 'کرف ۱۶+۳' },

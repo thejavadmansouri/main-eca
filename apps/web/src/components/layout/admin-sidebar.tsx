@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Pin,
   PinOff,
+  Settings,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { licensedNavigation, useInstallationModules } from "@/lib/installation-modules";
@@ -20,12 +21,18 @@ import {
   filterNavByRole,
   filterNavByWorkspaceMode,
   getNavItemNotificationTotals,
+  getNavSectionId,
   getNavSectionNotificationTotals,
   resolveActiveNavHref,
   type NavItem,
   type NavSection,
   type WorkspaceMode,
 } from "@/lib/nav";
+import {
+  applySidebarCustomization,
+  getCustomSectionColorTheme,
+  useSidebarCustomization,
+} from "@/lib/sidebar-config";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -33,6 +40,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { toFa } from "@/lib/format";
 import { useSidebarNotifications } from "@/hooks/use-sidebar-notifications";
 import { useRealtimeStore } from "@/lib/realtime-store";
+import { MAX_PINNED_ITEMS, useSidebarPins } from "@/lib/sidebar-pins";
 import type { SidebarRouteNotifications } from "@/lib/api";
 
 /**
@@ -48,7 +56,6 @@ import type { SidebarRouteNotifications } from "@/lib/api";
 
 const SIDEBAR_MODE_KEYS: WorkspaceMode[] = ["ALL", "SHOPFLOOR", "COMMERCIAL", "FINANCE"];
 const SIDEBAR_MODE_OPTIONS = WORKSPACE_MODES.filter((m) => SIDEBAR_MODE_KEYS.includes(m.key));
-const MAX_PINNED_ITEMS = 6;
 
 function getCurrentPersianYear(): string {
   try {
@@ -65,26 +72,30 @@ interface SectionTheme {
   iconColor: string;
 }
 
-function getSectionTheme(title: string): SectionTheme {
-  if (title?.includes("فروش") || title?.includes("بازرگانی") || title?.includes("مشتریان")) {
+function getSectionTheme(section: Pick<NavSection, "id" | "title" | "themeKey">): SectionTheme {
+  const customTheme = getCustomSectionColorTheme(section.themeKey);
+  if (customTheme) return customTheme;
+
+  const { id, title } = section;
+  if (id === "sales" || title?.includes("فروش") || title?.includes("بازرگانی") || title?.includes("مشتریان")) {
     return { iconBg: "bg-[var(--apple-blue-tint)]", iconColor: "text-[#0066d6] dark:text-[#409cff]" };
   }
-  if (title?.includes("کارگاه") || title?.includes("تولید") || title?.includes("ساخت")) {
+  if (id === "workshop" || title?.includes("کارگاه") || title?.includes("تولید") || title?.includes("ساخت")) {
     return { iconBg: "bg-[var(--apple-orange-tint)]", iconColor: "text-[var(--apple-orange)]" };
   }
-  if (title?.includes("انبار") || title?.includes("لجستیک")) {
+  if (id === "inventory" || title?.includes("انبار") || title?.includes("لجستیک")) {
     return { iconBg: "bg-[var(--apple-green-tint)]", iconColor: "text-[var(--apple-green)]" };
   }
-  if (title?.includes("مالی") || title?.includes("حسابداری") || title?.includes("خزانه‌داری")) {
+  if (id === "finance" || title?.includes("مالی") || title?.includes("حسابداری") || title?.includes("خزانه‌داری")) {
     return { iconBg: "bg-[var(--apple-purple-tint)]", iconColor: "text-[var(--apple-purple)]" };
   }
   if (title?.includes("کاتالوگ") || title?.includes("قیمت")) {
     return { iconBg: "bg-[var(--apple-red-tint)]", iconColor: "text-[var(--apple-red)]" };
   }
-  if (title?.includes("منابع انسانی")) {
+  if (id === "hr" || title?.includes("منابع انسانی")) {
     return { iconBg: "bg-[var(--apple-blue-tint)]", iconColor: "text-[var(--apple-teal)]" };
   }
-  if (title?.includes("تنظیمات")) {
+  if (id === "settings" || title?.includes("تنظیمات")) {
     return { iconBg: "bg-[var(--fill-quaternary)]", iconColor: "text-foreground/80" };
   }
   return { iconBg: "bg-[var(--fill-quaternary)]", iconColor: "text-muted-foreground" };
@@ -480,7 +491,8 @@ const SidebarSection = React.memo(function SidebarSection({
   }
 
   const SectionIcon = section.icon;
-  const theme = getSectionTheme(section.title);
+  const sectionKey = getNavSectionId(section);
+  const theme = getSectionTheme(section);
   const sectionTotals = getNavSectionNotificationTotals(section, routes);
   const hasActiveChild = section.items.some(
     (it) =>
@@ -580,7 +592,7 @@ const SidebarSection = React.memo(function SidebarSection({
       <button
         type="button"
         dir="rtl"
-        onClick={(e) => onToggle(section.title, e.currentTarget)}
+        onClick={(e) => onToggle(sectionKey, e.currentTarget)}
         aria-expanded={isOpen}
         className={cn(
           "group mt-1.5 flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-start transition-colors select-none cursor-pointer hover:bg-[var(--fill-quaternary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]",
@@ -688,11 +700,12 @@ export function AdminSidebar({
 
   const userKey = user?.id ?? "guest";
   const modeStorageKey = `kardo:sidebar-mode:${userKey}`;
-  const pinsStorageKey = `kardo:sidebar-pins:${userKey}`;
 
   const [workspaceMode, setWorkspaceMode] = React.useState<WorkspaceMode>("ALL");
   const [onlyAlerts, setOnlyAlerts] = React.useState(false);
-  const [pinnedHrefs, setPinnedHrefs] = React.useState<string[]>([]);
+  const { pinnedHrefs, pinnedSet, togglePin: handleTogglePin } = useSidebarPins(userKey);
+  const { config: sidebarConfig, isCustomized: isSidebarCustomized } =
+    useSidebarCustomization(userKey);
 
   React.useEffect(() => {
     try {
@@ -702,22 +715,10 @@ export function AdminSidebar({
       } else {
         setWorkspaceMode("ALL");
       }
-      const rawPins = window.localStorage.getItem(pinsStorageKey);
-      if (rawPins) {
-        const parsed = JSON.parse(rawPins);
-        if (Array.isArray(parsed)) {
-          setPinnedHrefs(
-            parsed.filter((p): p is string => typeof p === "string").slice(0, MAX_PINNED_ITEMS),
-          );
-          return;
-        }
-      }
-      setPinnedHrefs([]);
     } catch {
       setWorkspaceMode("ALL");
-      setPinnedHrefs([]);
     }
-  }, [modeStorageKey, pinsStorageKey]);
+  }, [modeStorageKey]);
 
   const handleModeChange = React.useCallback(
     (next: WorkspaceMode) => {
@@ -731,26 +732,6 @@ export function AdminSidebar({
     [modeStorageKey],
   );
 
-  const handleTogglePin = React.useCallback(
-    (href: string) => {
-      setPinnedHrefs((prev) => {
-        const exists = prev.includes(href);
-        const next = exists
-          ? prev.filter((p) => p !== href)
-          : [href, ...prev].slice(0, MAX_PINNED_ITEMS);
-        try {
-          window.localStorage.setItem(pinsStorageKey, JSON.stringify(next));
-        } catch {
-          /* نادیده */
-        }
-        return next;
-      });
-    },
-    [pinsStorageKey],
-  );
-
-  const pinnedSet = React.useMemo(() => new Set(pinnedHrefs), [pinnedHrefs]);
-
   const modules = useInstallationModules().data?.modules;
   const roleSections = React.useMemo(
     () =>
@@ -761,9 +742,19 @@ export function AdminSidebar({
     [user?.role, user?.canManageSite, user?.permissions, modules],
   );
 
+  const customizedSections = React.useMemo(
+    () => applySidebarCustomization(roleSections, sidebarConfig),
+    [roleSections, sidebarConfig],
+  );
+
+  const allRenamedSections = React.useMemo(
+    () => applySidebarCustomization(roleSections, sidebarConfig, { includeHidden: true }),
+    [roleSections, sidebarConfig],
+  );
+
   const modeSections = React.useMemo(
-    () => filterNavByWorkspaceMode(roleSections, workspaceMode),
-    [roleSections, workspaceMode],
+    () => filterNavByWorkspaceMode(customizedSections, workspaceMode),
+    [customizedSections, workspaceMode],
   );
 
   const totalSidebarAlerts = React.useMemo(
@@ -786,14 +777,14 @@ export function AdminSidebar({
   }, [modeSections, onlyAlerts, routes]);
 
   const pinnedFavoriteItems = React.useMemo(
-    () => findItemsByHrefs(roleSections, pinnedHrefs),
-    [roleSections, pinnedHrefs],
+    () => findItemsByHrefs(customizedSections, pinnedHrefs),
+    [customizedSections, pinnedHrefs],
   );
 
   const tab = useSearchParams()?.get("tab");
   const activeHref = React.useMemo(
-    () => resolveActiveNavHref(pathname, tab, roleSections),
-    [pathname, tab, roleSections],
+    () => resolveActiveNavHref(pathname, tab, allRenamedSections),
+    [pathname, tab, allRenamedSections],
   );
   const isActive = React.useCallback(
     (href: string) => href === activeHref,
@@ -806,7 +797,7 @@ export function AdminSidebar({
 
   React.useEffect(() => {
     if (!activeHref || lastAutoOpenedHrefRef.current === activeHref) return;
-    const activeSection = roleSections.find(
+    const activeSection = customizedSections.find(
       (s) =>
         !s.pinned &&
         s.items.some(
@@ -816,14 +807,15 @@ export function AdminSidebar({
         ),
     );
     if (activeSection) {
+      const key = getNavSectionId(activeSection);
       lastAutoOpenedHrefRef.current = activeHref;
       setOpenSections((prev) =>
-        prev.includes(activeSection.title)
+        prev.includes(key)
           ? prev
-          : [...prev.slice(-1), activeSection.title],
+          : [...prev.slice(-1), key],
       );
     }
-  }, [activeHref, roleSections, isActive]);
+  }, [activeHref, customizedSections, isActive]);
 
   const handleToggle = React.useCallback(
     (title: string, buttonEl: HTMLButtonElement | null) => {
@@ -971,38 +963,55 @@ export function AdminSidebar({
           )}
 
           {sections.length === 0 ? (
-            <p className="px-3 py-6 text-center text-[11.5px] text-muted-foreground">
-              اعلان فعالی در این بخش‌ها نیست.
-            </p>
+            <div className="px-3 py-6 text-center space-y-2">
+              <p className="text-[11.5px] text-muted-foreground">
+                {onlyAlerts
+                  ? "اعلان فعالی در این بخش‌ها نیست."
+                  : "هیچ بخشی در منوی سمت راست فعال نیست."}
+              </p>
+              {!onlyAlerts && !collapsed && (
+                <Link
+                  href="/admin/settings?tab=sidebar"
+                  onClick={onNavigate}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[11px] font-semibold text-foreground transition-colors hover:bg-[var(--fill-quaternary)]"
+                >
+                  <Settings className="size-3.5 text-primary" />
+                  <span>مدیریت و نصب منوها</span>
+                </Link>
+              )}
+            </div>
           ) : (
-            sections.map((section, index) => (
-              <SidebarSection
-                key={`${section.title || "pinned"}-${index}`}
-                section={section}
-                collapsed={collapsed}
-                isActive={isActive}
-                isOpen={
-                  section.pinned ||
-                  onlyAlerts ||
-                  openSections.includes(section.title)
-                }
-                routes={routes}
-                pinnedSet={pinnedSet}
-                onTogglePin={!collapsed ? handleTogglePin : undefined}
-                onToggle={handleToggle}
-                onNavigate={onNavigate}
-              />
-            ))
+            sections.map((section, index) => {
+              const secKey = getNavSectionId(section);
+              return (
+                <SidebarSection
+                  key={`${secKey}-${index}`}
+                  section={section}
+                  collapsed={collapsed}
+                  isActive={isActive}
+                  isOpen={
+                    section.pinned ||
+                    onlyAlerts ||
+                    openSections.includes(secKey)
+                  }
+                  routes={routes}
+                  pinnedSet={pinnedSet}
+                  onTogglePin={!collapsed ? handleTogglePin : undefined}
+                  onToggle={handleToggle}
+                  onNavigate={onNavigate}
+                />
+              );
+            })
           )}
         </nav>
       </ScrollArea>
 
-      {/* نوار وضعیت زنده و میانبر جمع‌کردن */}
+      {/* نوار وضعیت زنده، دکمه شخصی‌سازی منو و میانبر جمع‌کردن */}
       <div
         dir="rtl"
         className={cn(
           "flex shrink-0 items-center border-t border-[var(--separator)] px-3 py-2",
-          collapsed ? "justify-center px-2" : "justify-between gap-2",
+          collapsed ? "flex-col justify-center gap-1.5 px-2" : "justify-between gap-2",
         )}
       >
         <div
@@ -1013,8 +1022,55 @@ export function AdminSidebar({
           {!collapsed && <span className="font-medium">{statusMeta.label}</span>}
         </div>
 
-        {!collapsed && (
+        {collapsed ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Link
+                href="/admin/settings?tab=sidebar"
+                onClick={onNavigate}
+                data-testid="sidebar-customize-button"
+                aria-label="شخصی‌سازی منوی سمت راست"
+                title="شخصی‌سازی منوی سمت راست"
+                className="relative flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[var(--fill-quaternary)] hover:text-foreground"
+              >
+                <Settings className="size-3.5" />
+                {isSidebarCustomized && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 end-1 size-1.5 rounded-full bg-primary"
+                  />
+                )}
+              </Link>
+            </TooltipTrigger>
+            <TooltipContent side="left" sideOffset={8}>
+              شخصی‌سازی منوی سمت راست
+            </TooltipContent>
+          </Tooltip>
+        ) : (
           <div className="flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Link
+                  href="/admin/settings?tab=sidebar"
+                  onClick={onNavigate}
+                  data-testid="sidebar-customize-button"
+                  aria-label="شخصی‌سازی منوی سمت راست"
+                  title="شخصی‌سازی و مدیریت منوها"
+                  className="relative flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[var(--fill-quaternary)] hover:text-foreground"
+                >
+                  <Settings className="size-3.5" />
+                  {isSidebarCustomized && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 end-1 size-1.5 rounded-full bg-primary"
+                    />
+                  )}
+                </Link>
+              </TooltipTrigger>
+              <TooltipContent side="top" sideOffset={6}>
+                شخصی‌سازی منوی سمت راست
+              </TooltipContent>
+            </Tooltip>
             <kbd className="rounded bg-[var(--fill-quaternary)] px-1.5 py-0.5 font-mono text-[9.5px] text-muted-foreground">
               Ctrl B
             </kbd>

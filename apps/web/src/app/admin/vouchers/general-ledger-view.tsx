@@ -11,12 +11,17 @@ import {
   Layers,
   RefreshCw,
   Search,
+  UserCheck,
+  X,
 } from "lucide-react";
 
-import { getGeneralLedger } from "@/lib/api";
+import { getChartOfAccounts, getGeneralLedger, searchCustomers } from "@/lib/api";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import { Input } from "@/components/ui/input";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { faDate, faTime, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { GeneralLedgerReport } from "@/lib/types";
+import type { GeneralLedgerEntry, GeneralLedgerReport, VoucherRow } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -40,11 +45,54 @@ import {
 import { sourceHrefFor } from "@/components/voucher-card";
 import { LoadingState, ErrorState, EmptyState } from "@/components/states";
 
+type LedgerEntryWithLinks = GeneralLedgerEntry & {
+  invoiceId?: string | null;
+  sourceAvailable?: boolean;
+};
+
+const INVOICE_BACKED_SOURCE_TYPES = new Set<string>([
+  "SALE_INVOICE",
+  "SALE_CANCEL",
+  "SALE_RETURN",
+  "SALE_CORRECTION",
+  "PAYMENT_REVERSAL",
+  "PAYMENT_RECOMPOSE",
+]);
+
+function resolveLedgerSourceHref(entry: LedgerEntryWithLinks): {
+  href: string | null;
+  label: string;
+} {
+  if (entry.sourceAvailable === false) {
+    return { href: null, label: "" };
+  }
+  const resolvedInvoiceId = entry.invoiceId ?? null;
+  if (INVOICE_BACKED_SOURCE_TYPES.has(entry.sourceType) && !resolvedInvoiceId) {
+    return { href: null, label: "" };
+  }
+  const voucherLike: VoucherRow = {
+    id: entry.voucherId,
+    number: entry.voucherNumber,
+    sourceType: entry.sourceType,
+    sourceId: entry.sourceId,
+    sourceLabel: entry.sourceLabel,
+    note: entry.note,
+    userId: null,
+    createdAt: entry.date,
+    reversesVoucherId: null,
+    invoiceId: resolvedInvoiceId,
+    counterparty: entry.counterparty,
+    lines: [],
+  };
+  return sourceHrefFor(voucherLike);
+}
+
 const ACCOUNTS_LIST = [
   { value: "CASH", label: "صندوق (۱۰۱۰۱)" },
   { value: "BANK", label: "حساب‌های بانکی (۱۰۱۰۲)" },
   { value: "CHEQUES", label: "اسناد دریافتنی / چک‌ها (۱۰۲۰۱)" },
   { value: "CUSTOMERS", label: "حساب مشتریان (۱۰۳۰۱)" },
+  { value: "STAFF_ADVANCE", label: "مساعده پرسنل (۱۰۳۰۲)" },
   { value: "INVENTORY", label: "موجودی انبار کالا (۱۰۴۰۱)" },
   { value: "SUPPLIERS", label: "حساب تأمین‌کنندگان (۳۰۱۰۱)" },
   { value: "REFUND_PAYABLE", label: "بستانکاری مشتریان (۳۰۲۰۱)" },
@@ -55,14 +103,24 @@ const ACCOUNTS_LIST = [
   { value: "DISCOUNT", label: "تخفیفات اعطایی (۶۰۲۰۲)" },
   { value: "FINANCE_CHARGE", label: "درآمد سود فروش مدت‌دار (۶۰۳۰۱)" },
   { value: "COGS", label: "بهای تمام‌شده کالای فروش‌رفته (۷۰۱۰۱)" },
+  { value: "OPERATING_EXPENSE", label: "هزینه‌های عملیاتی و عمومی (۸۰۱۰۱)" },
 ];
 
 interface GeneralLedgerViewProps {
   initialAccount?: string;
+  initialCustomerId?: string;
+  selectionKey?: number;
 }
 
-export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedgerViewProps) {
+export function GeneralLedgerView({
+  initialAccount = "CUSTOMERS",
+  initialCustomerId,
+  selectionKey,
+}: GeneralLedgerViewProps) {
+  const isProposed = useKardoDesignMode() === "proposed";
   const [account, setAccount] = React.useState<string>(initialAccount);
+  const [customerId, setCustomerId] = React.useState<string | undefined>(initialCustomerId);
+  const [customerSearch, setCustomerSearch] = React.useState("");
   const [from, setFrom] = React.useState<string | undefined>(undefined);
   const [to, setTo] = React.useState<string | undefined>(undefined);
 
@@ -70,11 +128,65 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
     if (initialAccount) {
       setAccount(initialAccount);
     }
-  }, [initialAccount]);
+  }, [initialAccount, selectionKey]);
+
+  React.useEffect(() => {
+    setCustomerId(initialCustomerId);
+  }, [initialCustomerId, selectionKey]);
+
+  const supportsCustomerFilter =
+    account === "CUSTOMERS" || account === "REFUND_PAYABLE";
+
+  const coaQuery = useQuery({
+    queryKey: ["chart-of-accounts", "gl-selector"],
+    queryFn: getChartOfAccounts,
+    enabled: isProposed,
+    staleTime: 120_000,
+  });
+
+  const customerOptionsQ = useQuery({
+    queryKey: ["gl-customer-search", customerSearch],
+    queryFn: () => searchCustomers(customerSearch.trim(), 25),
+    enabled: supportsCustomerFilter,
+  });
+
+  const dynamicAccounts = React.useMemo(() => {
+    if (!isProposed || !coaQuery.data?.groups?.length) return ACCOUNTS_LIST;
+    const list: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
+    for (const g of coaQuery.data.groups) {
+      for (const k of g.kols) {
+        for (const m of k.moeins) {
+          if (m.fixedAccount && !seen.has(m.fixedAccount)) {
+            seen.add(m.fixedAccount);
+            list.push({
+              value: m.fixedAccount,
+              label: `${m.moeinName} (${toFa(m.moeinCode)})`,
+            });
+          }
+        }
+      }
+    }
+    for (const fallback of ACCOUNTS_LIST) {
+      if (!seen.has(fallback.value)) list.push(fallback);
+    }
+    return list;
+  }, [isProposed, coaQuery.data]);
 
   const query = useQuery({
-    queryKey: ["general-ledger", account, from, to],
-    queryFn: () => getGeneralLedger(account, { from, to }),
+    queryKey: [
+      "general-ledger",
+      account,
+      from,
+      to,
+      supportsCustomerFilter ? customerId : undefined,
+    ],
+    queryFn: () =>
+      getGeneralLedger(account, {
+        from,
+        to,
+        customerId: supportsCustomerFilter ? customerId : undefined,
+      }),
     enabled: !!account,
   });
 
@@ -82,6 +194,11 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
 
   const exportCsv = () => {
     if (!data) return;
+    const u = unitLabel();
+    const displayVal = (val: number) => {
+      const d = toDisplay(val);
+      return d === 0 ? 0 : d;
+    };
     const headers = [
       "ردیف",
       "شماره سند",
@@ -90,9 +207,9 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
       "نوع رویداد",
       "طرف حساب",
       "شرح سند",
-      "بدهکار",
-      "بستانکار",
-      "مانده شناور",
+      `بدهکار (${u})`,
+      `بستانکار (${u})`,
+      `مانده شناور (${u})`,
       "وضعیت",
     ];
 
@@ -104,9 +221,9 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
       `"${e.sourceLabel}"`,
       `"${e.counterparty ? e.counterparty.name.replace(/"/g, '""') : ""}"`,
       `"${(e.note || "").replace(/"/g, '""')}"`,
-      e.debit,
-      e.credit,
-      e.runningBalance,
+      displayVal(e.debit),
+      displayVal(e.credit),
+      displayVal(e.runningBalance),
       e.runningBalance > 0 ? "بد" : e.runningBalance < 0 ? "بس" : "تسویه",
     ]);
 
@@ -128,12 +245,20 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs">
             <span className="text-muted-foreground">حساب معین:</span>
-            <Select value={account} onValueChange={setAccount}>
-              <SelectTrigger className="h-8 w-56 text-xs font-medium">
+            <Select
+              value={account}
+              onValueChange={(nextAcc) => {
+                setAccount(nextAcc);
+                if (nextAcc !== "CUSTOMERS" && nextAcc !== "REFUND_PAYABLE") {
+                  setCustomerId(undefined);
+                }
+              }}
+            >
+              <SelectTrigger className="h-8 w-64 text-xs font-medium">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {ACCOUNTS_LIST.map((a) => (
+                {dynamicAccounts.map((a) => (
                   <SelectItem key={a.value} value={a.value}>
                     {a.label}
                   </SelectItem>
@@ -141,6 +266,56 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
               </SelectContent>
             </Select>
           </div>
+
+          {supportsCustomerFilter && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-muted-foreground flex items-center gap-1">
+                <UserCheck className="size-3.5 text-primary" />
+                تفصیلی مشتری:
+              </span>
+              <Input
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+                placeholder="جستجوی مشتری..."
+                className="h-8 w-36 text-xs"
+              />
+              <Select
+                value={customerId ?? "ALL"}
+                onValueChange={(v) => setCustomerId(v === "ALL" ? undefined : v)}
+              >
+                <SelectTrigger className="h-8 w-52 text-xs">
+                  <SelectValue placeholder="همه مشتریان" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">همه مشتریان (معین کل)</SelectItem>
+                  {customerId &&
+                    !(customerOptionsQ.data ?? []).some((c) => c.id === customerId) && (
+                      <SelectItem value={customerId}>
+                        {data?.entries.find((e) => e.counterparty?.id === customerId)
+                          ?.counterparty?.name ?? `مشتری (${customerId.slice(0, 8)})`}
+                      </SelectItem>
+                    )}
+                  {(customerOptionsQ.data ?? []).map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.firstName} {c.lastName ?? ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {customerId && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setCustomerId(undefined)}
+                  className="h-8 px-2 text-xs text-muted-foreground"
+                  title="پاک کردن فیلتر مشتری"
+                >
+                  <X className="size-3.5" />
+                </Button>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span>از:</span>
@@ -176,7 +351,7 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
       </div>
 
       {/* خلاصه حساب و مانده‌ها */}
-      {data && (
+      {data && !query.isError && !query.isLoading && (
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <Card className="p-3 bg-card border shadow-2xs">
             <div className="text-3xs text-muted-foreground">مشخصات سرفصل</div>
@@ -192,8 +367,8 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
             <div className="text-3xs text-muted-foreground">مانده اول دوره</div>
             <div className="text-xs font-bold tabular-nums font-mono mt-0.5">
               {data.openingBalance.amount === 0
-                ? "۰ تومان"
-                : `${money(Math.abs(data.openingBalance.amount))} ${
+                ? `۰ ${unitLabel()}`
+                : `${money(Math.abs(data.openingBalance.amount))} ${unitLabel()} ${
                     data.openingBalance.amount > 0 ? "بد" : "بس"
                   }`}
             </div>
@@ -222,8 +397,8 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
             <div className="text-3xs text-primary font-medium">مانده نهایی پایان دوره</div>
             <div className="text-sm font-bold tabular-nums font-mono mt-0.5 text-primary">
               {data.closingBalance.amount === 0
-                ? "تسویه (۰ تومان)"
-                : `${money(Math.abs(data.closingBalance.amount))} ${
+                ? `تسویه (۰ ${unitLabel()})`
+                : `${money(Math.abs(data.closingBalance.amount))} ${unitLabel()} ${
                     data.closingBalance.amount > 0 ? "بدهکار" : "بستانکار"
                   }`}
             </div>
@@ -238,7 +413,7 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
       {query.isLoading ? (
         <LoadingState label="در حال دریافت ریز تراکنش‌های دفتر معین..." />
       ) : query.isError ? (
-        <ErrorState onRetry={() => query.refetch()} />
+        <ErrorState error={query.error} onRetry={() => query.refetch()} />
       ) : !data?.entries.length ? (
         <EmptyState title="هیچ ردیفی در این بازه برای این حساب ثبت نشده است" />
       ) : (
@@ -254,24 +429,20 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
                   <TableHead className="w-40 text-start">طرف حساب</TableHead>
                   <TableHead className="text-start">شرح تراکنش</TableHead>
                   <TableHead className="w-28 text-end text-emerald-800 dark:text-emerald-400">
-                    بدهکار (تومان)
+                    بدهکار ({unitLabel()})
                   </TableHead>
                   <TableHead className="w-28 text-end text-amber-800 dark:text-amber-400">
-                    بستانکار (تومان)
+                    بستانکار ({unitLabel()})
                   </TableHead>
                   <TableHead className="w-32 text-end font-semibold text-foreground">
-                    مانده شناور (تومان)
+                    مانده شناور ({unitLabel()})
                   </TableHead>
                   <TableHead className="w-16 text-center">وضعیت</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {data.entries.map((e, idx) => {
-                  const { href } = sourceHrefFor({
-                    sourceType: e.sourceType,
-                    sourceId: e.sourceId,
-                    invoiceId: null,
-                  } as any);
+                  const { href, label } = resolveLedgerSourceHref(e as LedgerEntryWithLinks);
                   const isDeb = e.runningBalance > 0;
                   const isCrd = e.runningBalance < 0;
 
@@ -294,7 +465,7 @@ export function GeneralLedgerView({ initialAccount = "CUSTOMERS" }: GeneralLedge
                             <Link
                               href={href}
                               className="text-muted-foreground hover:text-primary"
-                              title="مشاهده سند مبدأ"
+                              title={label || "مشاهده سند مبدأ"}
                             >
                               <ExternalLink className="h-3 w-3" />
                             </Link>

@@ -141,7 +141,11 @@ fun OfficeKartablScreen(
 
             state.statusBanner?.let { banner ->
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = if (state.isSyncWarning) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -150,6 +154,11 @@ fun OfficeKartablScreen(
                     Text(
                         text = banner,
                         style = MaterialTheme.typography.bodySmall,
+                        color = if (state.isSyncWarning) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }

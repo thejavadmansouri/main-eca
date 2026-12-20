@@ -4,7 +4,7 @@ import {
   NotFoundException,
   ConflictException,
 } from '@nestjs/common';
-import { Prisma, QuotationStatus } from '@prisma/client';
+import { Prisma, QuotationStatus, Role } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesService } from './sales.service';
@@ -132,7 +132,12 @@ export class QuotationsService {
    * پیش‌فاکتور منقضی تبدیل نمی‌شود: کل معنای «اعتبار» همین است که بعد از آن
    * قیمت دیگر تضمین‌شده نیست. مدیر می‌تواند اعتبار را تمدید کند.
    */
-  async convert(id: string, body: ConvertQuotationDto, userId?: string) {
+  async convert(
+    id: string,
+    body: ConvertQuotationDto,
+    userId?: string,
+    role?: Role,
+  ) {
     const q = await this.prisma.quotation.findUnique({
       where: { id },
       include: { lines: true },
@@ -213,6 +218,8 @@ export class QuotationsService {
         payments: body.payments,
       },
       userId,
+      undefined,
+      role,
     );
 
     await this.prisma.quotation.update({

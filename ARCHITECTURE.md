@@ -73,3 +73,9 @@ Rule 6
 Rule 7
 
 هر Feature جدید باید Migration و Changelog داشته باشد.
+
+---
+
+# Studio Agent & MCP
+
+مستندات کامل دستیار طراحی استودیو، چت‌باکس شناور، سرور استاندارد MCP (`/mcp`)، چرخه تأیید کارفرما/مدیر و زیرساخت تلگرام در [docs/studio-agent/README.md](docs/studio-agent/README.md) قرار دارد.

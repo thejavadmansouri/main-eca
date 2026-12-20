@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appliedTemplateSnapshotSchema,
+  columnChainSpecSchema,
   columnSpecSchema,
   curveArchSpecSchema,
   faceCanvasSchema,
@@ -85,7 +86,15 @@ describe("studio-templates-api", () => {
       if (tpl.category === "FACE_CANVAS") {
         expect(faceCanvasSchema.safeParse(tpl.payload).success).toBe(true);
       } else if (tpl.category === "COLUMN_PRESET") {
-        expect(columnSpecSchema.safeParse(tpl.payload).success).toBe(true);
+        if (
+          tpl.payload?.templateFormat === "PARAMETRIC_COLUMN_V1" &&
+          tpl.payload?.columnSpec &&
+          typeof tpl.payload.columnSpec === "object"
+        ) {
+          expect(columnChainSpecSchema.safeParse(tpl.payload.columnSpec).success).toBe(true);
+        } else {
+          expect(columnSpecSchema.safeParse(tpl.payload).success).toBe(true);
+        }
       } else if (tpl.category === "CURVE_PRESET") {
         expect(curveArchSpecSchema.safeParse(tpl.payload).success).toBe(true);
       } else if (tpl.category === "DOOR_STYLE") {

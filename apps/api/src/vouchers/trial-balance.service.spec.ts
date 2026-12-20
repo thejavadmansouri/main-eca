@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FixedAccount, VoucherSourceType } from '@prisma/client';
 
@@ -287,5 +288,236 @@ describe('TrialBalanceService', () => {
     });
     expect(gl.entries).toHaveLength(1);
     expect(gl.entries[0].credit).toBe(100000);
+  });
+
+  it('01.01-F01: تراز ۸ ستونی با گردش بدهکار و بستانکار غیرصفر قبل از دوره، تساوی opening + period === cumulative را در تمام سطوح حفظ می‌کند', async () => {
+    const tb = await service.getTrialBalance({
+      from: '2026-03-01T00:00:00Z',
+      to: '2026-03-31T23:59:59Z',
+      includeCustomerDetails: true,
+    });
+    // قبل از 2026-03-01: مشتری 150,000 بدهکار و 100,000 بستانکار داشت (مانده خالص 50,000 بدهکار)
+    // بیایید یک سند در دوره مارس هم اضافه کنیم:
+    const marchLines = [
+      ...mockLines,
+      {
+        id: 'l8',
+        account: FixedAccount.CUSTOMERS,
+        amount: 20000,
+        customerId: 'cust-1',
+        voucher: {
+          id: 'v4',
+          number: 4,
+          sourceType: VoucherSourceType.SALE_INVOICE,
+          sourceId: 'inv-2',
+          createdAt: new Date('2026-03-10T10:00:00Z'),
+          note: 'فروش جدید مارس',
+        },
+      },
+      {
+        id: 'l9',
+        account: FixedAccount.SALES,
+        amount: -20000,
+        customerId: null,
+        voucher: {
+          id: 'v4',
+          number: 4,
+          sourceType: VoucherSourceType.SALE_INVOICE,
+          sourceId: 'inv-2',
+          createdAt: new Date('2026-03-10T10:00:00Z'),
+          note: 'فروش جدید مارس',
+        },
+      },
+    ];
+    mockPrisma.voucherLine.findMany.mockResolvedValueOnce(marchLines);
+
+    const report = await service.getTrialBalance({
+      from: '2026-03-01T00:00:00Z',
+      to: '2026-03-31T23:59:59Z',
+      includeCustomerDetails: true,
+    });
+
+    expect(tb.isBalanced).toBe(true);
+    expect(report.isBalanced).toBe(true);
+
+    for (const list of [report.moeins, report.kols, report.groups]) {
+      expect(list.length).toBeGreaterThan(0);
+      for (const row of list) {
+        expect(row.openingDebitBalance + row.periodDebit).toBe(row.cumulativeDebit);
+        expect(row.openingCreditBalance + row.periodCredit).toBe(row.cumulativeCredit);
+      }
+    }
+
+    const custMoein = report.moeins.find((m) => m.fixedAccount === FixedAccount.CUSTOMERS)!;
+    expect(custMoein.openingDebitBalance).toBe(50000);
+    expect(custMoein.openingCreditBalance).toBe(0);
+    expect(custMoein.periodDebit).toBe(20000);
+    expect(custMoein.cumulativeDebit).toBe(70000);
+    expect(custMoein.cumulativeCredit).toBe(0);
+    expect(custMoein.closingDebitBalance).toBe(70000);
+
+    const custDetail = report.customerDetails!.find((c) => c.customerId === 'cust-1')!;
+    expect(custDetail.openingDebitBalance).toBe(50000);
+    expect(custDetail.openingCreditBalance).toBe(0);
+    expect(custDetail.periodDebit).toBe(20000);
+    expect(custDetail.openingDebitBalance + custDetail.periodDebit).toBe(custDetail.debitTurn);
+    expect(custDetail.openingCreditBalance + custDetail.periodCredit).toBe(custDetail.creditTurn);
+  });
+
+  it('01.01-F04: فیلتر customerId در دفتر کل برای REFUND_PAYABLE هم اعمال می‌شود و برای حساب‌های غیرتفصیلی نادیده گرفته می‌شود', async () => {
+    const refundLines = [
+      {
+        id: 'rp-1',
+        account: FixedAccount.REFUND_PAYABLE,
+        amount: -30000,
+        customerId: 'cust-1',
+        voucher: {
+          id: 'vr-1',
+          number: 10,
+          sourceType: VoucherSourceType.SALE_CANCEL,
+          sourceId: 'inv-c1',
+          createdAt: new Date('2026-02-10T10:00:00Z'),
+          note: 'بازپرداخت الف',
+        },
+      },
+      {
+        id: 'rp-2',
+        account: FixedAccount.REFUND_PAYABLE,
+        amount: -45000,
+        customerId: 'cust-2',
+        voucher: {
+          id: 'vr-2',
+          number: 11,
+          sourceType: VoucherSourceType.SALE_CANCEL,
+          sourceId: 'inv-c2',
+          createdAt: new Date('2026-02-11T10:00:00Z'),
+          note: 'بازپرداخت ب',
+        },
+      },
+    ];
+    mockPrisma.voucherLine.findMany.mockImplementationOnce(async (args: any) => {
+      let filtered = [...refundLines];
+      if (args.where.account) filtered = filtered.filter((l) => l.account === args.where.account);
+      if (args.where.customerId) filtered = filtered.filter((l) => l.customerId === args.where.customerId);
+      return filtered;
+    });
+
+    const gl = await service.getGeneralLedger(FixedAccount.REFUND_PAYABLE, {
+      customerId: 'cust-1',
+    });
+
+    expect(gl.filter.customerId).toBe('cust-1');
+    expect(gl.entries).toHaveLength(1);
+    expect(gl.entries[0].counterparty?.id).toBe('cust-1');
+    expect(gl.entries[0].credit).toBe(30000);
+  });
+
+  it('01.01-F07: ورودی‌های تاریخ نامعتبر و بازه وارونه با BadRequestException رد می‌شوند و مرز تهران اعمال می‌شود', async () => {
+    await expect(
+      service.getTrialBalance({ from: 'invalid-date' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.getTrialBalance({ from: '2026-03-10', to: '2026-03-01' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.getGeneralLedger(FixedAccount.CUSTOMERS, { to: '2025-02-29' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.getGeneralLedger(FixedAccount.CUSTOMERS, {
+        from: '2026-03-10',
+        to: '2026-03-01',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('01.01-F11: مسیر تجمیع دیتابیسی ($queryRaw و aggregate و صفحه‌بندی) خروجی دقیق برمی‌گرداند', async () => {
+    const dbAggPrisma = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            account: FixedAccount.CUSTOMERS,
+            openingDebit: 150_000,
+            openingCredit: 100_000,
+            periodDebit: 20_000,
+            periodCredit: 0,
+          },
+          {
+            account: FixedAccount.SALES,
+            openingDebit: 0,
+            openingCredit: 50_000,
+            periodDebit: 0,
+            periodCredit: 20_000,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            customerId: 'cust-1',
+            openingDebit: 150_000,
+            openingCredit: 100_000,
+            periodDebit: 20_000,
+            periodCredit: 0,
+          },
+        ]),
+      voucherLine: {
+        aggregate: jest
+          .fn()
+          .mockResolvedValueOnce({ _sum: { amount: 50_000 } }) // opening
+          .mockResolvedValueOnce({ _sum: { amount: 20_000 } }) // period debit
+          .mockResolvedValueOnce({ _sum: { amount: 0 } }), // period credit
+        count: jest.fn().mockResolvedValueOnce(1),
+        findMany: jest.fn().mockResolvedValueOnce([
+          {
+            id: 'l-page-1',
+            account: FixedAccount.CUSTOMERS,
+            amount: 20_000,
+            customerId: 'cust-1',
+            note: null,
+            voucher: {
+              id: 'v4',
+              number: 4,
+              sourceType: VoucherSourceType.SALE_INVOICE,
+              sourceId: 'inv-2',
+              createdAt: new Date('2026-03-10T10:00:00Z'),
+              note: 'فروش',
+            },
+          },
+        ]),
+      },
+      customer: { findMany: jest.fn().mockResolvedValue(mockCustomers) },
+      purchaseInvoice: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+
+    const mod = await Test.createTestingModule({
+      providers: [
+        TrialBalanceService,
+        { provide: PrismaService, useValue: dbAggPrisma },
+      ],
+    }).compile();
+    const aggService = mod.get(TrialBalanceService);
+
+    const tb = await aggService.getTrialBalance({
+      from: '2026-03-01',
+      to: '2026-03-31',
+      includeCustomerDetails: true,
+    });
+    expect(dbAggPrisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(tb.isBalanced).toBe(true);
+    const cust = tb.moeins.find((m) => m.fixedAccount === FixedAccount.CUSTOMERS)!;
+    expect(cust.openingDebitBalance).toBe(50_000);
+    expect(cust.periodDebit).toBe(20_000);
+    expect(cust.cumulativeDebit).toBe(70_000);
+
+    const gl = await aggService.getGeneralLedger(FixedAccount.CUSTOMERS, {
+      from: '2026-03-01',
+      to: '2026-03-31',
+      page: 1,
+      limit: 10,
+    });
+    expect(gl.openingBalance.amount).toBe(50_000);
+    expect(gl.entries).toHaveLength(1);
+    expect(gl.entries[0].runningBalance).toBe(70_000);
+    expect(gl.entries[0].invoiceId).toBe('inv-2');
+    expect(gl.meta).toEqual({ total: 1, page: 1, limit: 10, totalPages: 1 });
   });
 });

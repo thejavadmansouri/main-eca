@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import ChatPage from "./page";
 
@@ -17,8 +17,18 @@ const api = vi.hoisted(() => ({
   getChatAttachmentBlobUrl: vi.fn(),
   downloadChatAttachment: vi.fn(),
   isProtectedChatAttachmentUrl: vi.fn().mockReturnValue(false),
+  listDefaultChatChannels: vi.fn().mockResolvedValue([]),
+  updateDefaultChatChannel: vi.fn().mockResolvedValue({
+    id: "general",
+    name: "اطلاعیه‌های اصلی کارگاه",
+    description: "اخبار روزانه",
+    icon: "🏢",
+  }),
   listChatGroups: vi.fn().mockResolvedValue([]),
   getProjectGroupInfo: vi.fn().mockResolvedValue(null),
+  updateProjectGroupSettings: vi.fn(),
+  createProjectGroupAsset: vi.fn(),
+  deleteProjectGroupAsset: vi.fn(),
   createChatGroup: vi.fn(),
   updateChatGroup: vi.fn(),
   deleteChatGroup: vi.fn(),
@@ -91,6 +101,7 @@ describe("ChatPage Layout & Search Fixes", () => {
     expect(root.className).toContain("h-[calc(100dvh-5.5rem)]");
     expect(root.className).toContain("min-h-0");
 
+    fireEvent.click(screen.getByTestId("chat-category-direct"));
     const userSearchInput = await screen.findByPlaceholderText("جستجوی نام همکار...");
     expect(userSearchInput.className).toContain("ps-8");
 
@@ -124,7 +135,7 @@ describe("ChatPage Layout & Search Fixes", () => {
     expect(aside.getAttribute("data-collapsed")).toBe("false");
     expect(aside.style.getPropertyValue("--chat-sidebar-w")).toBe("320px");
 
-    await screen.findByPlaceholderText("جستجوی نام همکار...");
+    expect(screen.getByTestId("chat-category-tabs")).toBeTruthy();
 
     const headerToggle = screen.getByTestId("chat-sidebar-toggle");
     fireEvent.click(headerToggle);
@@ -134,7 +145,7 @@ describe("ChatPage Layout & Search Fixes", () => {
     expect(aside.className).not.toContain("hidden");
     expect(window.localStorage.getItem("kardo:chat-sidebar-collapsed")).toBe("true");
     expect(screen.queryByPlaceholderText("جستجوی نام همکار...")).toBeNull();
-    expect(screen.queryByRole("button", { name: "همه" })).toBeNull();
+    expect(screen.queryByTestId("chat-category-tabs")).toBeNull();
     expect(screen.queryByTestId("chat-sidebar-resize-handle")).toBeNull();
 
     // Unread badges and conversation switching work inside the collapsed rail
@@ -154,6 +165,8 @@ describe("ChatPage Layout & Search Fixes", () => {
     expect(aside.getAttribute("data-collapsed")).toBe("false");
     expect(aside.style.getPropertyValue("--chat-sidebar-w")).toBe("320px");
     expect(window.localStorage.getItem("kardo:chat-sidebar-collapsed")).toBe("false");
+    expect(await screen.findByTestId("chat-category-tabs")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("chat-category-direct"));
     expect(await screen.findByPlaceholderText("جستجوی نام همکار...")).toBeTruthy();
     expect(screen.getByTestId("chat-sidebar-resize-handle")).toBeTruthy();
   });
@@ -479,6 +492,21 @@ describe("ChatPage Layout & Search Fixes", () => {
           { id: "u2", fullName: "علی کارگر", username: "ali", role: "STAFF", jobTitle: "اپراتور برش" },
         ],
       },
+      viewer: {
+        isManager: true,
+        canManage: true,
+        canUploadAssets: true,
+      },
+      settings: {
+        showProductionProgress: true,
+        showMeasurements: true,
+        showProjectPhotos: true,
+        showOrderNotes: true,
+        showCustomerName: true,
+        showCustomerPhoneToManagers: true,
+        showDeliveryInfo: false,
+        allowMemberUploads: true,
+      },
       order: {
         id: "ord-1",
         code: "WD-1405-0123",
@@ -507,7 +535,6 @@ describe("ChatPage Layout & Search Fixes", () => {
         totalPieces: 4,
         cncCount: 0,
         edgeBandedCount: 1,
-        materialsSummary: ["ام‌دی‌اف سفید ۱۶ میل"],
         items: [
           {
             id: "c1",
@@ -524,7 +551,8 @@ describe("ChatPage Layout & Search Fixes", () => {
         ],
       },
       profiles: [],
-      bomMaterials: [],
+      measurements: [],
+      photos: [],
       collaborators: [],
       recentUpdates: [],
     });
@@ -536,6 +564,12 @@ describe("ChatPage Layout & Search Fixes", () => {
       </QueryClientProvider>,
     );
 
+    await waitFor(() => {
+      expect(api.listChatGroups).toHaveBeenCalled();
+    });
+    expect(screen.queryByText("کابینت نیاوران (WD-1405-0123)")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("chat-category-projects"));
     const groupBtn = await screen.findByText("کابینت نیاوران (WD-1405-0123)");
     expect(screen.getByText("پروژه")).toBeTruthy();
 
@@ -543,15 +577,15 @@ describe("ChatPage Layout & Search Fixes", () => {
     expect(await screen.findByTestId("project-group-info-panel")).toBeTruthy();
     expect(await screen.findByText("WD-1405-0123")).toBeTruthy();
 
+    expect(screen.getByTestId("project-group-manage-btn")).toBeTruthy();
+
     fireEvent.click(screen.getByTestId("project-group-info-toggle"));
     expect(await screen.findByText("آقای رضایی")).toBeTruthy();
-    expect(screen.getByText("نیاوران، کوچه گل")).toBeTruthy();
+    expect(screen.getByText("اپراتور برش")).toBeTruthy();
+    expect(screen.queryByText("نیاوران، کوچه گل")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /قطعات و متریال/ }));
+    fireEvent.click(screen.getByTestId("project-group-tab-measurements"));
     expect(await screen.findByText("دیواره چپ")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /مسیر و تیم/ }));
-    expect(await screen.findByText("اپراتور برش")).toBeTruthy();
   });
 
   it("supports structural replyToId, server reactions/pins/bookmarks/mute, and hides open link on restricted reference cards", async () => {
@@ -685,6 +719,113 @@ describe("ChatPage Layout & Search Fixes", () => {
     expect(api.sendInternalMessage.mock.calls[1][0].clientMessageId).toBe(firstClientId);
     await waitFor(() => {
       expect(screen.queryByText(/در صف ارسال \(در انتظار تأیید سرور\)/)).toBeNull();
+    });
+  });
+
+  it("separates conversations into همکاران, گروه عمومی, and گروه پروژه tabs with per-category unread counts", async () => {
+    window.HTMLElement.prototype.scrollTo = vi.fn();
+    api.listChatGroups.mockResolvedValue([
+      {
+        id: "g-general-1",
+        channelId: "group:g-general-1",
+        name: "هماهنگی شیفت",
+        description: "تیم صبح کارگاه",
+        icon: "🛠️",
+        createdById: "u1",
+        createdBy: { id: "u1", fullName: "مدیر" },
+        productionOrderId: null,
+        createdAt: "2026-12-12T08:00:00.000Z",
+        updatedAt: "2026-12-12T08:00:00.000Z",
+        isCreator: true,
+        memberCount: 2,
+        members: [],
+      },
+      {
+        id: "g-proj-1",
+        channelId: "group:g-proj-1",
+        name: "پروژه فرشته (59D003)",
+        description: null,
+        icon: "🏗️",
+        createdById: "u1",
+        createdBy: { id: "u1", fullName: "مدیر" },
+        productionOrderId: "ord-59d003",
+        productionOrderCode: "59D003",
+        productionOrderStatus: "IN_PROGRESS",
+        createdAt: "2026-12-12T08:00:00.000Z",
+        updatedAt: "2026-12-12T08:00:00.000Z",
+        isCreator: true,
+        memberCount: 2,
+        members: [],
+      },
+    ]);
+    api.getChatUnreadSummary.mockResolvedValue({
+      totalUnread: 10,
+      channels: [
+        { channelId: "general", unread: 2 },
+        { channelId: "group:g-proj-1", unread: 5 },
+      ],
+      direct: [{ userId: "u2", unread: 3 }],
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ChatPage />
+      </QueryClientProvider>,
+    );
+
+    const aside = screen.getByTestId("chat-sidebar-aside");
+    expect(await within(aside).findByText("هماهنگی شیفت")).toBeTruthy();
+    expect(within(aside).getByText("عمومی و اعلانات کاردو")).toBeTruthy();
+    expect(within(aside).queryByText("پروژه فرشته (59D003)")).toBeNull();
+    expect(within(aside).queryByText("علی کارگر")).toBeNull();
+
+    expect((await screen.findByTestId("chat-category-general-unread")).textContent).toBe("۲");
+    expect(screen.getByTestId("chat-category-projects-unread").textContent).toBe("۵");
+    expect(screen.getByTestId("chat-category-direct-unread").textContent).toBe("۳");
+
+    fireEvent.click(screen.getByTestId("chat-category-projects"));
+    expect(await within(aside).findByText("پروژه فرشته (59D003)")).toBeTruthy();
+    expect(within(aside).getByText("کد سفارش: 59D003")).toBeTruthy();
+    expect(within(aside).queryByText("هماهنگی شیفت")).toBeNull();
+    expect(within(aside).queryByText("عمومی و اعلانات کاردو")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("chat-category-direct"));
+    expect(await within(aside).findByText("علی کارگر")).toBeTruthy();
+    expect(within(aside).queryByText("پروژه فرشته (59D003)")).toBeNull();
+    expect(within(aside).queryByText("عمومی و اعلانات کاردو")).toBeNull();
+  });
+
+  it("allows managers to edit built-in general groups from the chat header", async () => {
+    window.HTMLElement.prototype.scrollTo = vi.fn();
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ChatPage />
+      </QueryClientProvider>,
+    );
+
+    const editBtn = await screen.findByTestId("chat-edit-default-channel-btn");
+    fireEvent.click(editBtn);
+
+    expect(await screen.findByText("ویرایش گروه عمومی")).toBeTruthy();
+
+    const nameInput = screen.getByDisplayValue("عمومی و اعلانات کاردو");
+    fireEvent.change(nameInput, { target: { value: "اطلاعیه‌های اصلی کارگاه" } });
+
+    const descInput = screen.getByPlaceholderText("شرح کوتاه موضوع گروه برای اعضا...");
+    fireEvent.change(descInput, { target: { value: "اخبار روزانه" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "🏢" }));
+    fireEvent.click(screen.getByRole("button", { name: "ذخیره تغییرات" }));
+
+    await waitFor(() => {
+      expect(api.updateDefaultChatChannel).toHaveBeenCalledWith("general", {
+        name: "اطلاعیه‌های اصلی کارگاه",
+        description: "اخبار روزانه",
+        icon: "🏢",
+      });
     });
   });
 });

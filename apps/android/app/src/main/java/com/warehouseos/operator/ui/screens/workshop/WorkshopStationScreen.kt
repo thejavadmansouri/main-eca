@@ -107,6 +107,7 @@ import com.warehouseos.operator.data.remote.dto.WorkstationDto
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
 import com.warehouseos.operator.ui.components.ErrorState
 import com.warehouseos.operator.ui.components.JalaliCalendar
+import com.warehouseos.operator.ui.components.KioskOperatorSwitchBar
 import com.warehouseos.operator.ui.components.LoadingState
 import com.warehouseos.operator.ui.components.PrimaryButton
 import com.warehouseos.operator.ui.components.SecondaryButton
@@ -171,6 +172,8 @@ fun WorkshopStationScreen(
         return
     }
 
+    com.warehouseos.operator.ui.components.KioskPinExpiredDialog()
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -234,6 +237,22 @@ fun WorkshopStationScreen(
                     },
                 )
             } else {
+                KioskOperatorSwitchBar(
+                    activeOperator = state.activeKioskOperator,
+                    sessionState = state.kioskSessionState,
+                    operators = state.kioskOperators,
+                    isLoadingOperators = state.isLoadingKioskOperators,
+                    isVerifying = state.isVerifyingKioskPin,
+                    error = state.kioskError,
+                    isDialogOpen = state.isKioskDialogOpen,
+                    onOpenSelector = viewModel::openKioskDialog,
+                    onDismissDialog = viewModel::dismissKioskDialog,
+                    onVerifyPin = viewModel::verifyKioskPin,
+                    onClearOperator = viewModel::clearKioskOperator,
+                    onClearError = viewModel::clearKioskError,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+
                 StationSelectorRow(
                     stations = state.workstations,
                     selectedCode = state.selectedStationCode,
@@ -343,6 +362,46 @@ fun WorkshopStationScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (state.isQueueStale) {
+                            item {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ReportProblem,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "اطلاعات صف ممکن است قدیمی باشد — دریافت آخرین تغییرات از سرور ناموفق بود.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                        }
+                                        androidx.compose.material3.TextButton(
+                                            onClick = viewModel::refresh,
+                                        ) {
+                                            Text("تلاش مجدد")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         item {
                             SecondaryButton(
                                 text = "اسکن بارکد سفارش یا قطعه برای پیوستن همکار",

@@ -713,7 +713,7 @@ describe('Phase 7 Studio Redesign API Integration (M6-API)', () => {
 
     const compiled: any = await service.compileAndSyncStudioOrder(
       'ord-v3',
-      { studioDraft: draft as any },
+      { studioDraft: draft as any, expectedRevision: 0 },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
 
@@ -842,7 +842,7 @@ describe('Phase 7 Studio Redesign API Integration (M6-API)', () => {
 
     const res: any = await service.compileAndSyncStudioOrder(
       'ord-route',
-      { studioDraft: draftAfter as any },
+      { studioDraft: draftAfter as any, expectedRevision: 0 },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
 
@@ -914,7 +914,7 @@ describe('Phase 7 Studio Redesign API Integration (M6-API)', () => {
 
     const resBefore: any = await service.compileAndSyncStudioOrder(
       'ord-before',
-      { studioDraft: draftBefore as any },
+      { studioDraft: draftBefore as any, expectedRevision: 0 },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
     const staveBefore = resBefore.items.find((it: any) =>
@@ -961,7 +961,7 @@ describe('Phase 7 Studio Redesign API Integration (M6-API)', () => {
 
     const baseRes: any = await service.compileAndSyncStudioOrder(
       'ord-hash',
-      { studioDraft: makeDraft(make6StaveChainSpec()) as any },
+      { studioDraft: makeDraft(make6StaveChainSpec()) as any, expectedRevision: 0 },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
     let rev = 1;
@@ -1128,7 +1128,7 @@ describe('Phase 7 Studio Redesign API Integration (M6-API)', () => {
 
     const m1: any = await service.compileAndSyncStudioOrder(
       'ord-method-hash',
-      { studioDraft: makeChamferAndCurveDraft(20, '5+3') as any },
+      { studioDraft: makeChamferAndCurveDraft(20, '5+3') as any, expectedRevision: 0 },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
     expect(m1.createdItemsCount).toBeGreaterThan(0);
@@ -1223,7 +1223,7 @@ describe('Phase 7 Studio Redesign API Integration (M6-API)', () => {
 
     const compiled: any = await service.compileAndSyncStudioOrder(
       'ord-cons',
-      { studioDraft: draft as any },
+      { studioDraft: draft as any, expectedRevision: 0 },
       { userId: 'u-mgr', role: 'MANAGER' },
     );
 
@@ -1256,6 +1256,15 @@ describe('Phase 7 Studio Redesign API Integration (M6-API)', () => {
     expect(capReq!.unit).toBe('عدد');
 
     // Costing separates sheet area (4 panels) from consumablesLinearMeters (4.8m) & accessoriesCount (3)
+    (prisma as any).workshopServiceRate = {
+      findMany: jest.fn(async () => [
+        { name: 'CONSUMABLE_LIGHT_LINER', unit: 'متر', amount: 350000 },
+        { name: 'CONSUMABLE_METER', unit: 'متر', amount: 220000 },
+        { name: 'ACCESSORY_CAPITAL', unit: 'عدد', amount: 850000 },
+        { name: 'ACCESSORY_STEMWARE_RACK', unit: 'عدد', amount: 650000 },
+        { name: 'ACCESSORY_UNIT', unit: 'عدد', amount: 450000 },
+      ]),
+    };
     const costing = await service.getOrderCosting('ord-cons');
     expect(costing.partsCount).toBe(4);
     expect(costing.consumablesLinearMeters).toBeCloseTo(4.8, 3);

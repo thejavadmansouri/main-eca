@@ -122,8 +122,11 @@ export default function IntegrationsPage() {
         const res = await syncWooMutation.mutateAsync(wooConfig.id);
         toast({ title: "اتصال موفق", description: res?.message || "ارتباط با API فروشگاه اینترنتی برقرار و تایید گردید." });
       } else {
-        await new Promise((r) => setTimeout(r, 600));
-        toast({ title: "بررسی معتبر", description: "فرمت آدرس و کلیدهای ارتباطی معتبر است. جهت نهایی‌سازی دکمه «ذخیره» را بزنید." });
+        toast({
+          variant: "destructive",
+          title: "پیکربندی ذخیره نشده",
+          description: "ابتدا تنظیمات اتصال را ذخیره کنید تا تست واقعی ارتباط با سرور انجام شود.",
+        });
       }
     } catch (err: any) {
       toast({ variant: "destructive", title: "خطا در تست اتصال", description: err?.message || "پاسخی از سرور فروشگاه دریافت نشد." });

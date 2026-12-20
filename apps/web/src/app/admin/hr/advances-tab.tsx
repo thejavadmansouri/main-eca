@@ -24,10 +24,18 @@ import {
   FileCheck,
 } from "lucide-react";
 
-import { getSalaryAdvances, createSalaryAdvance, decideAdvanceWorkflow, markAdvancePaid } from "@/lib/api";
+import { getSalaryAdvances, submitAdvanceWithWorkflow, decideAdvanceWorkflow, markAdvancePaid } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
+import {
+  buildAdvanceFingerprint,
+  clearAdvanceIdempotencyKey,
+  getOrCreateAdvanceIdempotencyKey,
+  isDeterministicAdvanceError,
+} from "./advance-idempotency";
 import { EmployeeRow, SalaryAdvanceRow } from "@/lib/types";
-import { unitLabel } from "@/lib/currency";
-import { faDate, money, toFa } from "@/lib/format";
+import { convert, currencyConfig, unitLabel } from "@/lib/currency";
+import { faDate, formatNumberFa, toFa } from "@/lib/format";
+import { toJalali } from "@/lib/jalali";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -81,18 +89,30 @@ function currentJalaliYearMonth(): { year: number; month: number } {
         .replace(/\D/g, ""),
     );
     return {
-      year: Number.isFinite(y) && y > 1300 ? y : 1405,
-      month: Number.isFinite(m) && m >= 1 && m <= 12 ? m : 1,
+      year: Number.isFinite(y) && y > 1300 ? y : toJalali(now).jy,
+      month: Number.isFinite(m) && m >= 1 && m <= 12 ? m : toJalali(now).jm,
     };
   } catch {
-    return { year: 1405, month: 1 };
+    const j = toJalali(new Date());
+    return { year: j.jy, month: j.jm };
   }
 }
 
 export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { user } = useAuthStore();
+  const perms = user?.permissions ?? [];
+  const isAdmin = user?.role === "ADMIN" || perms.includes("*");
+  const canApproveHr =
+    isAdmin || perms.includes("hr:manage") || perms.includes("hr:approve");
+  const canPayTreasury =
+    isAdmin || perms.includes("treasury:payroll_pay") || perms.includes("treasury:manage");
+  const idempotencyScope = `admin-hr:${user?.id ?? "manager"}`;
   const initialJm = React.useMemo(() => currentJalaliYearMonth(), []);
+  const panelUnit = currencyConfig().panel;
+  const formatAdvanceMoney = (rialValue: number) =>
+    formatNumberFa(Math.round(convert(rialValue, "RIAL", panelUnit)));
 
   const [selectedEmpFilter, setSelectedEmpFilter] = React.useState<string>("ALL");
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
@@ -108,11 +128,11 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   const [manualMonth, setManualMonth] = React.useState<number>(initialJm.month);
   const [manualMethod, setManualMethod] = React.useState("CARD");
   const [manualReason, setManualReason] = React.useState("");
-  const [manualTrackingCode, setManualTrackingCode] = React.useState("");
 
   // ثبت واریز وجه یا تایید/رد
   const [targetAdvance, setTargetAdvance] = React.useState<SalaryAdvanceRow | null>(null);
   const [payDateInput, setPayDateInput] = React.useState(new Date().toISOString().slice(0, 10));
+  const [payTrackingCode, setPayTrackingCode] = React.useState("");
 
   const yearOptions = React.useMemo(() => {
     const base = initialJm.year;
@@ -136,11 +156,14 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
         action,
         comment: comment?.trim() || (action === "REJECT" ? "عدم موافقت با مساعده" : undefined),
       }),
-    onSuccess: (_, vars) => {
+    onSuccess: (res, vars) => {
       const nextStatus = vars.action === "APPROVE" ? "APPROVED" : "REJECTED";
+      const isFinalized = res?.finalized !== false;
       toast({
         title: "تصمیم مساعده ثبت شد",
-        description: `وضعیت به ${ADVANCE_STATUS_META[nextStatus]?.label || nextStatus} تغییر یافت و با کارتابل همگام شد.`,
+        description: isFinalized
+          ? `وضعیت به ${ADVANCE_STATUS_META[nextStatus]?.label || nextStatus} تغییر یافت و با کارتابل همگام شد.`
+          : "تصمیم مرحله جاری ثبت شد و درخواست برای مرحله بعد در کارتابل باقی ماند.",
       });
       qc.invalidateQueries({ queryKey: ["admin-advances"] });
       qc.invalidateQueries({ queryKey: ["employee-summary"] });
@@ -156,14 +179,15 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   });
 
   const payAdvanceMut = useMutation({
-    mutationFn: ({ id, paidDate }: { id: string; paidDate?: string }) =>
-      markAdvancePaid(id, { paidDate }),
+    mutationFn: ({ id, paidDate, trackingCode }: { id: string; paidDate?: string; trackingCode?: string }) =>
+      markAdvancePaid(id, { paidDate, ...(trackingCode ? { trackingCode } : {}) }),
     onSuccess: () => {
       toast({
         title: "پرداخت مساعده ثبت شد",
         description: "وضعیت به پرداخت شده تغییر یافت.",
       });
       setTargetAdvance(null);
+      setPayTrackingCode("");
       qc.invalidateQueries({ queryKey: ["admin-advances"] });
       qc.invalidateQueries({ queryKey: ["employee-summary"] });
     },
@@ -177,17 +201,23 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   });
 
   const createMut = useMutation({
-    mutationFn: createSalaryAdvance,
+    mutationFn: submitAdvanceWithWorkflow,
     onSuccess: () => {
+      clearAdvanceIdempotencyKey(idempotencyScope);
       toast({
-        title: "مساعده ثبت شد",
-        description: "مساعده در سوابق مالی پرسنل درج گردید و در محاسبه فیش حقوقی کسر خواهد شد.",
+        title: "درخواست مساعده ثبت شد",
+        description: "درخواست مساعده در کارتابل اداری ثبت و برای بررسی ارجاع شد.",
       });
       setIsNewModalOpen(false);
       resetManualForm();
       qc.invalidateQueries({ queryKey: ["admin-advances"] });
+      qc.invalidateQueries({ queryKey: ["office-kartabl"] });
+      qc.invalidateQueries({ queryKey: ["employee-summary"] });
     },
     onError: (err: any) => {
+      if (isDeterministicAdvanceError(err)) {
+        clearAdvanceIdempotencyKey(idempotencyScope);
+      }
       toast({
         variant: "destructive",
         title: "خطا در ثبت مساعده",
@@ -200,7 +230,6 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
     setManualEmpId("");
     setManualAmount(0);
     setManualReason("");
-    setManualTrackingCode("");
     setManualMethod("CARD");
   }
 
@@ -214,18 +243,33 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
       return;
     }
 
+    const fingerprint = buildAdvanceFingerprint({
+      employeeId: manualEmpId,
+      amountRial: manualAmount,
+      periodYear: manualYear,
+      periodMonth: manualMonth,
+      paymentMethod: manualMethod,
+      reason: manualReason,
+    });
+    const idempotencyKey = getOrCreateAdvanceIdempotencyKey(idempotencyScope, fingerprint);
+
     createMut.mutate({
       employeeId: manualEmpId,
       amount: manualAmount,
       periodYear: manualYear,
       periodMonth: manualMonth,
-      reason: manualReason,
+      reason: manualReason.trim() || undefined,
       paymentMethod: manualMethod,
-      trackingCode: manualTrackingCode || undefined,
+      idempotencyKey,
     });
   }
 
   const allAdvances = advancesQ.data || [];
+  const advancesErrorStatus =
+    advancesQ.error && typeof advancesQ.error === "object"
+      ? (advancesQ.error as { status?: unknown }).status
+      : undefined;
+  const isForbiddenError = advancesQ.isError && advancesErrorStatus === 403;
   const filteredAdvances = allAdvances.filter((a) => {
     if (!searchQuery) return true;
     const name = `${a.employee?.firstName || ""} ${a.employee?.lastName || ""}`.toLowerCase();
@@ -251,9 +295,24 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
             <div className="space-y-1">
               <p className="text-xs text-amber-800 font-bold">مساعده‌های در انتظار بررسی</p>
               <p className="text-lg font-black text-amber-700 font-mono">
-                {money(pendingAmount)} <span className="text-[10px]">{unitLabel()}</span>
+                {advancesQ.isLoading ? (
+                  "..."
+                ) : advancesQ.isError ? (
+                  "—"
+                ) : (
+                  <>
+                    {formatAdvanceMoney(pendingAmount)}{" "}
+                    <span className="text-[10px]">{unitLabel(panelUnit)}</span>
+                  </>
+                )}
               </p>
-              <p className="text-[10px] text-amber-600 font-bold">({toFa(pendingAdvances.length)} فقره درخواست)</p>
+              <p className="text-[10px] text-amber-600 font-bold">
+                {advancesQ.isLoading
+                  ? "در حال بارگذاری..."
+                  : advancesQ.isError
+                    ? "نامشخص"
+                    : `(${toFa(pendingAdvances.length)} فقره درخواست)`}
+              </p>
             </div>
             <div className="size-11 rounded-2xl bg-amber-500/10 text-amber-700 flex items-center justify-center">
               <Clock className="size-6" />
@@ -266,9 +325,24 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
             <div className="space-y-1">
               <p className="text-xs text-emerald-800 font-bold">پرداخت و کسر از فیش</p>
               <p className="text-lg font-black text-emerald-700 font-mono">
-                {money(paidAmount)} <span className="text-[10px]">{unitLabel()}</span>
+                {advancesQ.isLoading ? (
+                  "..."
+                ) : advancesQ.isError ? (
+                  "—"
+                ) : (
+                  <>
+                    {formatAdvanceMoney(paidAmount)}{" "}
+                    <span className="text-[10px]">{unitLabel(panelUnit)}</span>
+                  </>
+                )}
               </p>
-              <p className="text-[10px] text-emerald-600 font-bold">({toFa(paidAdvances.length)} فقره)</p>
+              <p className="text-[10px] text-emerald-600 font-bold">
+                {advancesQ.isLoading
+                  ? "در حال بارگذاری..."
+                  : advancesQ.isError
+                    ? "نامشخص"
+                    : `(${toFa(paidAdvances.length)} فقره)`}
+              </p>
             </div>
             <div className="size-11 rounded-2xl bg-emerald-500/10 text-emerald-700 flex items-center justify-center">
               <CheckCircle2 className="size-6" />
@@ -294,7 +368,13 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
           <CardContent className="p-4 flex items-center justify-between">
             <div className="space-y-1">
               <p className="text-xs text-purple-800 font-bold">کل مساعده‌های ثبت‌شده</p>
-              <p className="text-2xl font-black text-purple-700">{toFa(allAdvances.length)}</p>
+              <p className="text-2xl font-black text-purple-700">
+                {advancesQ.isLoading
+                  ? "..."
+                  : advancesQ.isError
+                    ? "—"
+                    : toFa(allAdvances.length)}
+              </p>
             </div>
             <div className="size-11 rounded-2xl bg-purple-500/10 text-purple-700 flex items-center justify-center">
               <Coins className="size-6" />
@@ -424,6 +504,34 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                     در حال بارگذاری لیست مساعده‌ها...
                   </td>
                 </tr>
+              ) : isForbiddenError ? (
+                <tr data-testid="advances-forbidden-state">
+                  <td colSpan={8} className="py-12 text-center">
+                    <p className="text-amber-700 font-bold">
+                      دسترسی غیرمجاز — شما مجوز مشاهده فهرست مساعده‌ها را ندارید.
+                    </p>
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      {advancesQ.error instanceof Error ? advancesQ.error.message : "خطای ۴۰۳"}
+                    </p>
+                  </td>
+                </tr>
+              ) : advancesQ.isError ? (
+                <tr data-testid="advances-error-state">
+                  <td colSpan={8} className="py-12 text-center space-y-2">
+                    <p className="text-destructive font-bold">
+                      خطا در دریافت فهرست مساعده‌ها: {advancesQ.error instanceof Error ? advancesQ.error.message : "خطای نامشخص"}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => advancesQ.refetch()}
+                      className="h-8 rounded-xl text-xs font-bold gap-1"
+                    >
+                      <RefreshCw className="size-3.5" />
+                      تلاش مجدد
+                    </Button>
+                  </td>
+                </tr>
               ) : filteredAdvances.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-muted-foreground">
@@ -451,7 +559,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                       {/* مبلغ */}
                       <td className="p-3 font-mono">
                         <div className="font-black text-foreground text-sm">
-                          {money(adv.amount)} <span className="text-[10px] font-normal">{unitLabel()}</span>
+                          {formatAdvanceMoney(adv.amount)} <span className="text-[10px] font-normal">{unitLabel(panelUnit)}</span>
                         </div>
                       </td>
 
@@ -499,6 +607,10 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                               </div>
                             )}
                           </div>
+                        ) : ["PAID", "DEDUCTED"].includes(adv.status) ? (
+                          <div className="font-mono text-[11px] text-emerald-800">
+                            {adv.paidDate ? `واریز: ${faDate(adv.paidDate)}` : "پرداخت ثبت‌شده"}
+                          </div>
                         ) : (
                           <span className="text-muted-foreground/40 text-[10px]">در انتظار واریز</span>
                         )}
@@ -508,40 +620,53 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                       <td className="p-3 text-center">
                         <div className="flex items-center justify-center gap-1">
                           {adv.status === "PENDING" && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => decideStatusMut.mutate({ id: adv.id, action: "APPROVE" })}
-                                className="h-7 px-2 text-[11px] font-bold text-sky-700 border-sky-300 hover:bg-sky-50 gap-1"
-                              >
-                                <Check className="size-3" />
-                                تایید
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => decideStatusMut.mutate({ id: adv.id, action: "REJECT" })}
-                                className="h-7 px-2 text-[11px] font-bold text-rose-700 border-rose-300 hover:bg-rose-50 gap-1"
-                              >
-                                <X className="size-3" />
-                                رد
-                              </Button>
-                            </>
+                            canApproveHr ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => decideStatusMut.mutate({ id: adv.id, action: "APPROVE" })}
+                                  className="h-7 px-2 text-[11px] font-bold text-sky-700 border-sky-300 hover:bg-sky-50 gap-1"
+                                >
+                                  <Check className="size-3" />
+                                  تایید
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => decideStatusMut.mutate({ id: adv.id, action: "REJECT" })}
+                                  className="h-7 px-2 text-[11px] font-bold text-rose-700 border-rose-300 hover:bg-rose-50 gap-1"
+                                >
+                                  <X className="size-3" />
+                                  رد
+                                </Button>
+                              </>
+                            ) : (
+                              <span className="text-[10px] text-muted-foreground">
+                                در انتظار تأیید کارگزینی
+                              </span>
+                            )
                           )}
 
                           {adv.status === "APPROVED" && (
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                setTargetAdvance(adv);
-                                setPayDateInput(new Date().toISOString().slice(0, 10));
-                              }}
-                              className="h-7 px-2.5 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
-                            >
-                              <CheckCircle2 className="size-3" />
-                              ثبت واریز
-                            </Button>
+                            canPayTreasury ? (
+                              <Button
+                                size="sm"
+                                onClick={() => {
+                                  setTargetAdvance(adv);
+                                  setPayDateInput(new Date().toISOString().slice(0, 10));
+                                  setPayTrackingCode("");
+                                }}
+                                className="h-7 px-2.5 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                              >
+                                <CheckCircle2 className="size-3" />
+                                ثبت واریز
+                              </Button>
+                            ) : (
+                              <span className="text-[10px] text-muted-foreground">
+                                نیازمند مجوز پرداخت خزانه
+                              </span>
+                            )
                           )}
 
                           {["PAID", "DEDUCTED"].includes(adv.status) && (
@@ -594,8 +719,9 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
 
             {/* مبلغ */}
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold">مبلغ مساعده ({unitLabel()}):</Label>
+              <Label className="text-xs font-bold">مبلغ مساعده ({unitLabel(panelUnit)}):</Label>
               <MoneyInput
+                rialDisplayUnit={panelUnit}
                 placeholder="۰"
                 value={manualAmount}
                 onChange={(n) => setManualAmount(Math.max(0, n))}
@@ -632,32 +758,19 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
               </div>
             </div>
 
-            {/* روش پرداخت و پیگیری */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-bold">روش پرداخت:</Label>
-                <Select value={manualMethod} onValueChange={setManualMethod}>
-                  <SelectTrigger className="h-10 rounded-xl text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent className="rounded-xl">
-                    <SelectItem value="CARD" className="text-xs">کارت به کارت</SelectItem>
-                    <SelectItem value="TRANSFER" className="text-xs">شبا / ساتنا</SelectItem>
-                    <SelectItem value="CASH" className="text-xs">نقدی صندوق</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-bold">شماره پیگیری واریز:</Label>
-                <Input
-                  type="text"
-                  placeholder="کد ارجاع بانکی..."
-                  value={manualTrackingCode}
-                  onChange={(e) => setManualTrackingCode(e.target.value)}
-                  className="h-10 rounded-xl text-xs font-mono"
-                />
-              </div>
+            {/* روش پرداخت */}
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold">روش پرداخت:</Label>
+              <Select value={manualMethod} onValueChange={setManualMethod}>
+                <SelectTrigger className="h-10 rounded-xl text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="rounded-xl">
+                  <SelectItem value="CARD" className="text-xs">کارت به کارت</SelectItem>
+                  <SelectItem value="TRANSFER" className="text-xs">شبا / ساتنا</SelectItem>
+                  <SelectItem value="CASH" className="text-xs">نقدی صندوق</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             <div className="space-y-1.5">
@@ -701,7 +814,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
               تایید واریز وجه مساعده به پرسنل
             </DialogTitle>
             <DialogDescription className="text-xs">
-              مبلغ {targetAdvance ? money(targetAdvance.amount) : "۰"} {unitLabel()} به حساب {targetAdvance?.employee?.firstName} {targetAdvance?.employee?.lastName}
+              مبلغ {targetAdvance ? formatAdvanceMoney(targetAdvance.amount) : "۰"} {unitLabel(panelUnit)} به حساب {targetAdvance?.employee?.firstName} {targetAdvance?.employee?.lastName}
             </DialogDescription>
           </DialogHeader>
 
@@ -711,6 +824,16 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
               <JalaliDateInput
                 value={payDateInput}
                 onChange={(val) => setPayDateInput(val || "")}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold">شماره پیگیری بانکی (اختیاری):</Label>
+              <Input
+                type="text"
+                placeholder="شماره ارجاع / پیگیری..."
+                value={payTrackingCode}
+                onChange={(e) => setPayTrackingCode(e.target.value)}
+                className="h-10 rounded-xl text-xs font-mono"
               />
             </div>
           </div>
@@ -725,12 +848,17 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
             </Button>
             <Button
               onClick={() => {
-                if (targetAdvance) {
-                  payAdvanceMut.mutate({
-                    id: targetAdvance.id,
-                    paidDate: new Date(payDateInput).toISOString(),
-                  });
+                if (!targetAdvance) return;
+                const parsed = payDateInput ? new Date(payDateInput) : null;
+                if (!parsed || Number.isNaN(parsed.getTime())) {
+                  toast({ variant: "destructive", title: "تاریخ واریز معتبر نیست" });
+                  return;
                 }
+                payAdvanceMut.mutate({
+                  id: targetAdvance.id,
+                  paidDate: parsed.toISOString(),
+                  trackingCode: payTrackingCode.trim() || undefined,
+                });
               }}
               disabled={payAdvanceMut.isPending}
               className="rounded-xl text-xs font-bold h-10 gap-1.5 shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white"

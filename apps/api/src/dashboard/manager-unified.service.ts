@@ -14,6 +14,7 @@ import {
 } from '../auth/permissions.catalog';
 import { PrismaService } from '../prisma/prisma.service';
 import { CompaniesService } from '../companies/companies.service';
+import { startOfTehranDay } from '../common/tehran-day';
 import {
   KpiAvailability,
   KpiMetric,
@@ -35,6 +36,11 @@ export interface ManagerOverviewQuery {
 
 export interface UnauthorizedSlice {
   availability: 'UNAUTHORIZED';
+  reason?: 'UNLICENSED';
+}
+
+export interface UnlicensedSlice {
+  availability: 'UNLICENSED';
 }
 
 export type BulletinsOverviewSection =
@@ -60,6 +66,7 @@ export type KartablOverviewSection =
 
 export type HrLeavesOverviewSlice =
   | UnauthorizedSlice
+  | UnlicensedSlice
   | {
       availability: 'OK';
       pendingLeavesCount: number;
@@ -68,6 +75,7 @@ export type HrLeavesOverviewSlice =
 
 export type HrAdvancesOverviewSlice =
   | UnauthorizedSlice
+  | UnlicensedSlice
   | {
       availability: 'OK';
       pendingAdvancesCount: number;
@@ -97,13 +105,37 @@ export type WorkshopQualityOverviewSection =
       firstPassYield: KpiMetric;
     };
 
-export type OperationsOverviewSection =
+export type OperationsProductionSlice =
   | UnauthorizedSlice
+  | UnlicensedSlice
   | {
       availability: 'OK';
       delayedProductionOrdersCount: number;
       activeInstallationsScheduledCount: number;
+    };
+
+export type OperationsAppointmentsSlice =
+  | UnauthorizedSlice
+  | UnlicensedSlice
+  | {
+      availability: 'OK';
       upcomingAppointmentsCount: number;
+    };
+
+export type OperationsOverviewSection =
+  | {
+      availability: 'UNAUTHORIZED';
+      reason?: 'UNLICENSED';
+      production?: OperationsProductionSlice;
+      appointments?: OperationsAppointmentsSlice;
+    }
+  | {
+      availability: 'OK' | 'PARTIAL';
+      delayedProductionOrdersCount?: number;
+      activeInstallationsScheduledCount?: number;
+      upcomingAppointmentsCount?: number;
+      production: OperationsProductionSlice;
+      appointments: OperationsAppointmentsSlice;
     };
 
 export interface ManagerOverviewResult {
@@ -224,7 +256,7 @@ export interface DepartmentLeaveAvailabilityItem {
 }
 
 export type WorkforceAvailabilityReportSection =
-  | UnauthorizedSlice
+  | (UnauthorizedSlice & { moduleStatus?: 'UNLICENSED' })
   | {
       availability: KpiAvailability;
       totalApprovedLeavesCount: number;
@@ -233,10 +265,43 @@ export type WorkforceAvailabilityReportSection =
       byDepartment: DepartmentLeaveAvailabilityItem[];
     };
 
+export interface UnlicensedQualityKpiResult {
+  availability: 'UNLICENSED';
+  scope: WorkshopQualityKpiResult['scope'];
+  metrics: Record<
+    keyof WorkshopQualityKpiResult['metrics'],
+    {
+      key: string;
+      label: string;
+      numerator: null;
+      denominator: null;
+      rate: null;
+      unit: 'PERCENT' | 'COUNT' | 'RIAL' | 'MINUTES';
+      scope: WorkshopQualityKpiResult['scope'];
+      availability: 'UNLICENSED';
+      evidence: [];
+    }
+  >;
+  byRootCause: [];
+  byStation: [];
+  operatorScorecards: [];
+  costSummary: {
+    availability: 'UNLICENSED';
+    currency: 'RIAL';
+    dossierCount: null;
+    materialScrapCost: null;
+    reworkLaborCost: null;
+    overheadCost: null;
+    totalDefectCost: null;
+    reworkMinutes: null;
+  };
+  confirmedDefectCost: null;
+}
+
 export interface UnifiedOperationalReportResult {
   generatedAt: string;
   range: { from: string; to: string };
-  quality: WorkshopQualityKpiResult;
+  quality: (WorkshopQualityKpiResult & { availability?: 'OK' }) | UnlicensedQualityKpiResult;
   kartablSla: KartablSlaReportSection;
   bulletinCompliance: BulletinComplianceReportSection;
   workforceAvailability: WorkforceAvailabilityReportSection;
@@ -349,44 +414,47 @@ export class ManagerUnifiedService {
   private buildUnlicensedQualityKpis(
     fromIso: string,
     toIsoStr: string,
-  ): WorkshopQualityKpiResult {
+  ): UnlicensedQualityKpiResult {
     const scope = { from: fromIso, to: toIsoStr };
-    const noDataMetric = (
+    const unlicensedMetric = (
       key: string,
       label: string,
       unit: 'PERCENT' | 'COUNT' | 'RIAL' | 'MINUTES',
     ) => ({
       key,
       label,
-      numerator: 0,
-      denominator: 0,
+      numerator: null,
+      denominator: null,
       rate: null,
       unit,
       scope,
-      availability: 'NO_DATA' as const,
-      evidence: [],
+      availability: 'UNLICENSED' as const,
+      evidence: [] as [],
     });
     return {
+      availability: 'UNLICENSED',
       scope,
       metrics: {
-        firstPassYield: noDataMetric('firstPassYield', 'تحویل سالم بار اول', 'PERCENT'),
-        confirmedDefectRate: noDataMetric('confirmedDefectRate', 'نرخ خرابی تأییدشده', 'PERCENT'),
-        reworkRate: noDataMetric('reworkRate', 'نرخ دوباره‌کاری', 'PERCENT'),
-        scrapRate: noDataMetric('scrapRate', 'نرخ ضایعات و بازساخت', 'PERCENT'),
-        totalDefectCost: noDataMetric('totalDefectCost', 'جمع هزینه خرابی', 'RIAL'),
+        firstPassYield: unlicensedMetric('firstPassYield', 'تحویل سالم بار اول', 'PERCENT'),
+        confirmedDefectRate: unlicensedMetric('confirmedDefectRate', 'نرخ خرابی تأییدشده', 'PERCENT'),
+        reworkRate: unlicensedMetric('reworkRate', 'نرخ دوباره‌کاری', 'PERCENT'),
+        scrapRate: unlicensedMetric('scrapRate', 'نرخ ضایعات و بازساخت', 'PERCENT'),
+        totalDefectCost: unlicensedMetric('totalDefectCost', 'جمع هزینه خرابی', 'RIAL'),
       },
       byRootCause: [],
       byStation: [],
       operatorScorecards: [],
       costSummary: {
+        availability: 'UNLICENSED',
         currency: 'RIAL',
-        dossierCount: 0,
-        materialScrapCost: 0,
-        reworkLaborCost: 0,
-        overheadCost: 0,
-        totalDefectCost: 0,
-        reworkMinutes: 0,
+        dossierCount: null,
+        materialScrapCost: null,
+        reworkLaborCost: null,
+        overheadCost: null,
+        totalDefectCost: null,
+        reworkMinutes: null,
       },
+      confirmedDefectCost: null,
     };
   }
 
@@ -394,7 +462,7 @@ export class ManagerUnifiedService {
     actor: ManagerUnifiedActor,
     query: ManagerOverviewQuery = {},
   ): Promise<ManagerOverviewResult> {
-    if (!actor) {
+    if (!actor || (!getActorUserId(actor) && !actor.role)) {
       throw new ForbiddenException('دسترسی به نمای یکپارچه مدیریت مجاز نیست');
     }
 
@@ -436,19 +504,18 @@ export class ManagerUnifiedService {
       caps.canBroadcastNotifications || isManager || isAdmin;
     const canSeeKartabl =
       caps.canManageOffice || isManager || isAdmin || hasReportsView;
-    const canSeeHrLeaves = caps.canViewHr && hasHrLicense;
-    const canSeeHrAdvances =
-      (caps.canPayroll || caps.canViewTreasury) && hasHrLicense;
-    const canSeeWorkshop =
-      hasProductionLicense &&
-      (caps.canManageWorkshop ||
-        caps.canSuperviseWorkshop ||
-        isManager ||
-        isAdmin ||
-        hasReportsView);
-    const canSeeOperations =
-      (hasProductionLicense || hasAppointmentsLicense) &&
-      (caps.canManageWorkshop || isManager || isAdmin || hasReportsView);
+    const hasHrLeavesRole = caps.canViewHr;
+    const hasHrAdvancesRole = caps.canPayroll || caps.canViewTreasury;
+    const hasWorkshopRole =
+      caps.canManageWorkshop ||
+      caps.canSuperviseWorkshop ||
+      isManager ||
+      isAdmin ||
+      hasReportsView;
+    const hasOpsRole =
+      caps.canManageWorkshop || isManager || isAdmin || hasReportsView;
+    const hasAppointmentsOpsRole =
+      hasOpsRole || caps.canViewAppointments || caps.canManageAppointments;
 
     const [bulletins, kartabl, hr, workshopQuality, operations] =
       await Promise.all([
@@ -462,23 +529,27 @@ export class ManagerUnifiedService {
           : Promise.resolve<KartablOverviewSection>({
               availability: 'UNAUTHORIZED',
             }),
-        this.computeHrOverview(now, canSeeHrLeaves, canSeeHrAdvances),
-        canSeeWorkshop
+        this.computeHrOverview(
+          now,
+          hasHrLeavesRole,
+          hasHrAdvancesRole,
+          hasHrLicense,
+        ),
+        hasWorkshopRole && hasProductionLicense
           ? this.computeWorkshopQualityOverview(actor, fromIso, toIsoStr)
           : Promise.resolve<WorkshopQualityOverviewSection>({
               availability: 'UNAUTHORIZED',
+              ...(hasWorkshopRole && !hasProductionLicense ? { reason: 'UNLICENSED' as const } : {}),
             }),
-        canSeeOperations
-          ? this.computeOperationsOverview(
-              now,
-              fromDate,
-              toDate,
-              hasProductionLicense,
-              hasAppointmentsLicense,
-            )
-          : Promise.resolve<OperationsOverviewSection>({
-              availability: 'UNAUTHORIZED',
-            }),
+        this.computeOperationsOverview(
+          now,
+          fromDate,
+          toDate,
+          hasProductionLicense,
+          hasAppointmentsLicense,
+          hasOpsRole,
+          hasAppointmentsOpsRole,
+        ),
       ]);
 
     return {
@@ -576,35 +647,30 @@ export class ManagerUnifiedService {
 
   private async computeHrOverview(
     now: Date,
-    canViewHr: boolean,
-    canViewAdvances: boolean,
+    hasLeavesRole: boolean,
+    hasAdvancesRole: boolean,
+    hasHrLicense = true,
   ): Promise<HrOverviewSection> {
+    const canViewHr = hasLeavesRole && hasHrLicense;
+    const canViewAdvances = hasAdvancesRole && hasHrLicense;
+
+    const unavailableLeaves: HrLeavesOverviewSlice = !hasLeavesRole
+      ? { availability: 'UNAUTHORIZED' }
+      : { availability: 'UNLICENSED' };
+    const unavailableAdvances: HrAdvancesOverviewSlice = !hasAdvancesRole
+      ? { availability: 'UNAUTHORIZED' }
+      : { availability: 'UNLICENSED' };
+
     if (!canViewHr && !canViewAdvances) {
       return {
         availability: 'UNAUTHORIZED',
-        leaves: { availability: 'UNAUTHORIZED' },
-        advances: { availability: 'UNAUTHORIZED' },
+        leaves: unavailableLeaves,
+        advances: unavailableAdvances,
       };
     }
 
-    const todayStart = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      0,
-      0,
-      0,
-      0,
-    );
-    const todayEnd = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      23,
-      59,
-      59,
-      999,
-    );
+    const todayStart = startOfTehranDay(now);
+    const todayEnd = new Date(todayStart.getTime() + 86_400_000 - 1);
 
     const [leavesSlice, advancesSlice] = await Promise.all([
       canViewHr
@@ -628,9 +694,7 @@ export class ManagerUnifiedService {
               approvedLeavesTodayCount,
             };
           })()
-        : Promise.resolve<HrLeavesOverviewSlice>({
-            availability: 'UNAUTHORIZED',
-          }),
+        : Promise.resolve<HrLeavesOverviewSlice>(unavailableLeaves),
       canViewAdvances
         ? (async (): Promise<HrAdvancesOverviewSlice> => {
             const [pendingAdvancesCount, unpaidAggregate] = await Promise.all([
@@ -651,9 +715,7 @@ export class ManagerUnifiedService {
               currency: 'RIAL',
             };
           })()
-        : Promise.resolve<HrAdvancesOverviewSlice>({
-            availability: 'UNAUTHORIZED',
-          }),
+        : Promise.resolve<HrAdvancesOverviewSlice>(unavailableAdvances),
     ]);
 
     return {
@@ -702,7 +764,8 @@ export class ManagerUnifiedService {
       availability: 'OK',
       openDefectDossiersCount,
       underReviewCount,
-      confirmedDefectCostInRange: qualityKpis.costSummary.totalDefectCost,
+      confirmedDefectCostInRange:
+        qualityKpis.confirmedDefectCost ?? qualityKpis.costSummary.totalDefectCost,
       currency: 'RIAL',
       firstPassYield: qualityKpis.metrics.firstPassYield,
     };
@@ -714,48 +777,100 @@ export class ManagerUnifiedService {
     toDate: Date,
     hasProductionLicense = true,
     hasAppointmentsLicense = true,
+    hasOpsRole = true,
+    hasAppointmentsOpsRole = true,
   ): Promise<OperationsOverviewSection> {
+    const canSeeProduction = hasOpsRole && hasProductionLicense;
+    const canSeeAppointments = hasAppointmentsOpsRole && hasAppointmentsLicense;
+
+    const productionUnavailable: OperationsProductionSlice = !hasOpsRole
+      ? { availability: 'UNAUTHORIZED' }
+      : { availability: 'UNLICENSED' };
+    const appointmentsUnavailable: OperationsAppointmentsSlice = !hasAppointmentsOpsRole
+      ? { availability: 'UNAUTHORIZED' }
+      : { availability: 'UNLICENSED' };
+
+    if (!canSeeProduction && !canSeeAppointments) {
+      if (!hasOpsRole && !hasAppointmentsOpsRole) {
+        return { availability: 'UNAUTHORIZED' };
+      }
+      return {
+        availability: 'UNAUTHORIZED',
+        reason: 'UNLICENSED',
+        production: productionUnavailable,
+        appointments: appointmentsUnavailable,
+      };
+    }
+
     const upcomingEnd =
       toDate.getTime() > now.getTime()
         ? toDate
         : new Date(now.getTime() + 7 * 86_400_000);
 
-    const [
-      delayedProductionOrdersCount,
-      activeInstallationsScheduledCount,
-      upcomingAppointmentsCount,
-    ] = await Promise.all([
-      hasProductionLicense
-        ? this.prisma.productionOrder.count({
-            where: {
-              status: { notIn: ['COMPLETED', 'CANCELLED'] },
-              OR: [{ isDelayed: true }, { dueDate: { lt: now } }],
-            },
-          })
-        : Promise.resolve(0),
-      hasProductionLicense
-        ? this.prisma.installationOrder.count({
-            where: {
-              status: { notIn: ['COMPLETED', 'CANCELLED'] },
-              scheduledDate: { gte: fromDate, lte: toDate },
-            },
-          })
-        : Promise.resolve(0),
-      hasAppointmentsLicense
-        ? this.prisma.appointment.count({
-            where: {
-              status: { in: ['SCHEDULED', 'CONFIRMED', 'IN_PROGRESS'] },
-              startTime: { gte: now, lte: upcomingEnd },
-            },
-          })
-        : Promise.resolve(0),
+    const [productionSlice, appointmentsSlice] = await Promise.all([
+      canSeeProduction
+        ? (async (): Promise<OperationsProductionSlice> => {
+            const [delayedProductionOrdersCount, activeInstallationsScheduledCount] =
+              await Promise.all([
+                this.prisma.productionOrder.count({
+                  where: {
+                    status: { notIn: ['COMPLETED', 'CANCELLED'] },
+                    OR: [{ isDelayed: true }, { dueDate: { lt: now } }],
+                  },
+                }),
+                this.prisma.installationOrder.count({
+                  where: {
+                    status: { notIn: ['COMPLETED', 'CANCELLED'] },
+                    scheduledDate: { gte: fromDate, lte: toDate },
+                  },
+                }),
+              ]);
+            return {
+              availability: 'OK',
+              delayedProductionOrdersCount,
+              activeInstallationsScheduledCount,
+            };
+          })()
+        : Promise.resolve<OperationsProductionSlice>(productionUnavailable),
+      canSeeAppointments
+        ? (async (): Promise<OperationsAppointmentsSlice> => {
+            const upcomingAppointmentsCount =
+              await this.prisma.appointment.count({
+                where: {
+                  status: { in: ['SCHEDULED', 'CONFIRMED', 'IN_PROGRESS'] },
+                  startTime: { gte: now, lte: upcomingEnd },
+                },
+              });
+            return {
+              availability: 'OK',
+              upcomingAppointmentsCount,
+            };
+          })()
+        : Promise.resolve<OperationsAppointmentsSlice>(appointmentsUnavailable),
     ]);
 
+    const bothOk =
+      productionSlice.availability === 'OK' &&
+      appointmentsSlice.availability === 'OK';
+
     return {
-      availability: 'OK',
-      delayedProductionOrdersCount,
-      activeInstallationsScheduledCount,
-      upcomingAppointmentsCount,
+      availability: bothOk ? 'OK' : 'PARTIAL',
+      ...(productionSlice.availability === 'OK'
+        ? {
+            delayedProductionOrdersCount:
+              productionSlice.delayedProductionOrdersCount,
+            activeInstallationsScheduledCount:
+              productionSlice.activeInstallationsScheduledCount,
+          }
+        : {}),
+      ...(appointmentsSlice.availability === 'OK'
+        ? {
+            upcomingAppointmentsCount:
+              appointmentsSlice.upcomingAppointmentsCount,
+          }
+        : {}),
+      production: productionSlice,
+      appointments: appointmentsSlice,
     };
   }
 
@@ -774,7 +889,8 @@ export class ManagerUnifiedService {
     actor: ManagerUnifiedActor,
     query: UnifiedCalendarQuery,
   ): Promise<UnifiedCalendarFeedResult> {
-    if (!actor) {
+    const actorUserId = getActorUserId(actor);
+    if (!actor || (!actorUserId && !actor.role)) {
       throw new ForbiddenException('احراز هویت برای مشاهدهٔ تقویم الزامی است');
     }
 
@@ -792,7 +908,6 @@ export class ManagerUnifiedService {
       (query.includeAppointments ?? true) &&
       this.hasLicensedModule(activeModules, 'appointments');
 
-    const actorUserId = getActorUserId(actor);
     const caps = resolveEffectiveCapabilities(actor);
     const isAdmin = isActorAdmin(actor);
     const isManager = isActorManager(actor);
@@ -1053,7 +1168,7 @@ export class ManagerUnifiedService {
     actor: ManagerUnifiedActor,
     query: ManagerOverviewQuery = {},
   ): Promise<UnifiedOperationalReportResult> {
-    if (!actor) {
+    if (!actor || (!getActorUserId(actor) && !actor.role)) {
       throw new ForbiddenException('دسترسی به گزارش جامع عملیاتی مجاز نیست');
     }
 
@@ -1082,10 +1197,12 @@ export class ManagerUnifiedService {
     const [quality, kartablSla, bulletinCompliance, workforceAvailability] =
       await Promise.all([
         hasProductionLicense
-          ? qualityService.getWorkshopQualityKpis(actor, {
-              from: fromIso,
-              to: toIsoStr,
-            })
+          ? qualityService
+              .getWorkshopQualityKpis(actor, {
+                from: fromIso,
+                to: toIsoStr,
+              })
+              .then((res) => ({ ...res, availability: 'OK' as const }))
           : Promise.resolve(this.buildUnlicensedQualityKpis(fromIso, toIsoStr)),
         this.computeKartablSlaReport(fromDate, toDate, now),
         this.computeBulletinComplianceReport(fromDate, toDate),
@@ -1093,6 +1210,7 @@ export class ManagerUnifiedService {
           ? this.computeWorkforceAvailabilityReport(fromDate, toDate)
           : Promise.resolve<WorkforceAvailabilityReportSection>({
               availability: 'UNAUTHORIZED',
+              ...(caps.canViewHr && !hasHrLicense ? { moduleStatus: 'UNLICENSED' as const } : {}),
             }),
       ]);
 

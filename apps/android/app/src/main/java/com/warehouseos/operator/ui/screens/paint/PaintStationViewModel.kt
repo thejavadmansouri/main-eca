@@ -208,6 +208,15 @@ class PaintStationViewModel @Inject constructor(
                     cur.areaInput
                 }
                 val orderChanged = currentSelected != cur.selectedOrderId && cur.selectedOrderId.isNotBlank()
+                val loadError = listOf(queueRes, allOrdersRes, invRes, batchesRes).firstNotNullOfOrNull { res ->
+                    when (res) {
+                        is ApiResult.Unauthorized -> "نشست کاربری منقضی شده است"
+                        is ApiResult.ServerError ->
+                            if (res.code == 403) "شما مجوز دسترسی به ایستگاه رنگ را ندارید" else res.message
+                        is ApiResult.NetworkError -> "اتصال به سرور کارگاه برقرار نشد"
+                        is ApiResult.Success -> null
+                    }
+                }
                 val nextState = cur.copy(
                     isLoading = false,
                     orders = combined,
@@ -216,11 +225,7 @@ class PaintStationViewModel @Inject constructor(
                     inventory = (invRes as? ApiResult.Success)?.data.orEmpty(),
                     recentBatches = (batchesRes as? ApiResult.Success)?.data?.take(12).orEmpty(),
                     draftRequestId = if (orderChanged) UUID.randomUUID().toString() else cur.draftRequestId,
-                    error = if (queueRes is ApiResult.NetworkError && allOrdersRes is ApiResult.NetworkError) {
-                        "اتصال به سرور کارگاه برقرار نشد"
-                    } else {
-                        null
-                    },
+                    error = loadError,
                 )
                 syncDraftWeightsWithRecipe(nextState, resetManual = cur.actualBaseInput.isBlank())
             }

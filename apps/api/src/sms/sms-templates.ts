@@ -100,6 +100,24 @@ export const SMS_TEMPLATES: SmsTemplateSeed[] = [
     body: '{customer} عزیز، قرار «{title}» لغو شد. {shop}',
     vars: ['customer', 'title', 'shop'],
   },
+  {
+    key: 'club_welcome_after_install',
+    title: 'خوش‌آمدگویی باشگاه مشتریان پس از نصب',
+    body: '{customer} عزیز، نصب پروژه شما با موفقیت انجام شد و به باشگاه مشتریان {shop} خوش آمدید. {points} امتیاز هدیه در کیف پول شما ثبت شد.',
+    vars: ['customer', 'points', 'shop'],
+  },
+  {
+    key: 'post_install_survey',
+    title: 'نظرسنجی رضایت پس از نصب',
+    body: '{customer} عزیز، امیدواریم از کیفیت کار و نصب راضی باشید. لطفاً نظر خود را از طریق لینک زیر ثبت کنید: {link} — {shop}',
+    vars: ['customer', 'link', 'shop'],
+  },
+  {
+    key: 'dormant_club_reactivation',
+    title: 'هدیه احیای مشتریان باشگاه',
+    body: '{customer} عزیز، دلتنگ همکاری با شما هستیم! به عنوان عضو باشگاه مشتریان {shop}، {points} امتیاز هدیه ویژه برای سفارش بعدی شما فعال شد.',
+    vars: ['customer', 'points', 'shop'],
+  },
 ];
 
 /** جای‌گذاری متغیرها. متغیرِ ناشناخته دست‌نخورده می‌ماند تا در پیش‌نمایش دیده شود. */

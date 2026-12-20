@@ -311,7 +311,7 @@ export default function DocumentsPage() {
           value="payouts"
           className="mt-0 flex min-h-0 flex-1 flex-col overflow-auto"
         >
-          <PayoutsPanel embedded />
+          <PayoutsPanel embedded initialTab="payouts" />
         </TabsContent>
       )}
     </Tabs>

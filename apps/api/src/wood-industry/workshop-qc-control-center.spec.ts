@@ -494,4 +494,66 @@ describe('QC Gate, SmartCut Full Sheet Plan, and Control Center', () => {
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('STAB-37: surfaces APPROVED advances awaiting treasury payout and masks medicalCertUrl/iban without HR/Treasury perms', async () => {
+    const { prisma } = createQcMockPrisma();
+    (prisma.employeeLeave.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: 'leave-1',
+        status: 'PENDING',
+        medicalCertUrl: '/uploads/photo/med-1',
+        employee: { id: 'emp-1', firstName: 'علی', lastName: 'رضایی' },
+      },
+    ]);
+    (prisma.salaryAdvance.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: 'adv-approved',
+        status: 'APPROVED',
+        amount: 5_000_000,
+        employee: {
+          id: 'emp-1',
+          firstName: 'علی',
+          lastName: 'رضایی',
+          bankAccount: '1234',
+          iban: 'IR00112233',
+        },
+      },
+    ]);
+    const service = new WoodIndustryService(prisma, { send: jest.fn() } as any, undefined as any, undefined as any);
+
+    // 1. Workshop manager without HR/treasury perms gets hrAccessDenied + zero HR leaks
+    const plainMgr = await service.getWorkshopControlCenter({
+      userId: 'mgr-shop',
+      role: 'MANAGER',
+      permissions: ['wood:manage'],
+    });
+    expect(plainMgr.capabilities?.hrAccessDenied).toBe(true);
+    expect(plainMgr.pendingLeaves).toEqual([]);
+    expect(plainMgr.pendingAdvances).toEqual([]);
+
+    // 2. Treasury payout manager receives APPROVED advance with iban/bankAccount intact
+    const treasuryMgr = await service.getWorkshopControlCenter({
+      userId: 'mgr-tr',
+      role: 'MANAGER',
+      permissions: ['treasury:payroll_pay'],
+    });
+    expect(treasuryMgr.summary.pendingAdvancesCount).toBe(1);
+    expect(treasuryMgr.summary.awaitingPayoutAdvancesCount).toBe(1);
+    expect(treasuryMgr.pendingAdvances[0].status).toBe('APPROVED');
+    expect(treasuryMgr.pendingAdvances[0].employee.iban).toBe('IR00112233');
+    expect((prisma.salaryAdvance.findMany as jest.Mock)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { status: { in: ['PENDING', 'APPROVED'] } },
+      }),
+    );
+
+    // 3. hr:view only manager sees leave medicalCertUrl, but advance IBAN is omitted without treasury perm
+    const hrViewMgr = await service.getWorkshopControlCenter({
+      userId: 'mgr-hrv',
+      role: 'MANAGER',
+      permissions: ['hr:view'],
+    });
+    expect(hrViewMgr.pendingLeaves[0].medicalCertUrl).toBe('/uploads/photo/med-1');
+    expect(hrViewMgr.pendingAdvances[0].employee.iban).toBeUndefined();
+  });
 });

@@ -26,7 +26,14 @@ import {
   HelpCircle,
   RefreshCw,
   ArrowRight,
+  Flame,
+  Star,
+  Clock,
+  Phone,
+  AlertTriangle,
+  UserPlus,
 } from "lucide-react";
+import Link from "next/link";
 import { useToast } from "@/hooks/use-toast";
 import { PageHeader } from "@/components/page-header";
 import {
@@ -38,19 +45,56 @@ import {
   getCustomerClubProfile,
   adjustCustomerPoints,
   searchCustomers,
+  getClubMembers,
+  enrollCustomerInClub,
+  grantReactivationBonus,
+  backfillInstalledToClub,
 } from "@/lib/api";
 import type {
   CustomerLoyaltyTierRow,
   CustomerClubSettingsRow,
   CustomerClubProfile,
+  CustomerClubMemberRow,
   Customer,
 } from "@/lib/types";
+
+const DORMANCY_BADGE: Record<
+  CustomerClubMemberRow["dormancyState"],
+  { label: string; cls: string }
+> = {
+  ACTIVE: {
+    label: "فعال",
+    cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+  },
+  AT_RISK: {
+    label: "در آستانه رکود",
+    cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40",
+  },
+  DORMANT: {
+    label: "راکد (اولویت احیا)",
+    cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40",
+  },
+  LONG_DORMANT: {
+    label: "راکد طولانی (+۱ سال)",
+    cls: "bg-rose-600/20 text-rose-800 dark:text-rose-200 border-rose-600/50",
+  },
+};
 
 export default function CustomerClubPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = React.useState<"tiers" | "settings" | "wallet">("tiers");
+  const [activeTab, setActiveTab] = React.useState<"members" | "tiers" | "settings" | "wallet">("members");
+
+  // Members & Dormant Priority state
+  const [memberDormancyFilter, setMemberDormancyFilter] = React.useState<string>("ALL");
+  const [memberSearch, setMemberSearch] = React.useState("");
+  const [onlyClubMembers, setOnlyClubMembers] = React.useState(true);
+  const [memberSortBy, setMemberSortBy] = React.useState<"priority" | "inactivity" | "points" | "spend">("priority");
+  const [reactTarget, setReactTarget] = React.useState<CustomerClubMemberRow | null>(null);
+  const [reactPoints, setReactPoints] = React.useState<number>(40);
+  const [reactNotes, setReactNotes] = React.useState<string>("هدیه ویژه باشگاه مشتریان جهت بازگشت و سفارش جدید");
+  const [reactSendSms, setReactSendSms] = React.useState<boolean>(false);
 
   // State for Tier Dialog (Create / Edit)
   const [tierDialogOpen, setTierDialogOpen] = React.useState(false);
@@ -83,6 +127,19 @@ export default function CustomerClubPage() {
     queryFn: getClubSettings,
   });
 
+  const { data: membersData, isLoading: isLoadingMembers } = useQuery({
+    queryKey: ["customer-club-members", memberDormancyFilter, memberSearch, onlyClubMembers, memberSortBy],
+    queryFn: () =>
+      getClubMembers({
+        dormancy: memberDormancyFilter,
+        search: memberSearch.trim() || undefined,
+        onlyClubMembers,
+        sortBy: memberSortBy,
+        page: 1,
+        pageSize: 100,
+      }),
+  });
+
   const { data: customers = [] } = useQuery({
     queryKey: ["customers-list-club", searchCustomerQuery],
     queryFn: () => searchCustomers(searchCustomerQuery, 100),
@@ -91,8 +148,7 @@ export default function CustomerClubPage() {
   // Automatically select first customer if none selected
   React.useEffect(() => {
     if (!selectedCustomerId && customers.length > 0) {
-      const mirzayi = customers.find((c: Customer) => c.fullName?.includes("میرزایی") || c.firstName?.includes("میرزایی"));
-      setSelectedCustomerId(mirzayi ? mirzayi.id : customers[0].id);
+      setSelectedCustomerId(customers[0].id);
     }
   }, [customers, selectedCustomerId]);
 
@@ -159,6 +215,17 @@ export default function CustomerClubPage() {
         onTimePaymentBonus: Number(localSettings.onTimePaymentBonus),
         referralPoints: Number(localSettings.referralPoints),
         isClubActive: localSettings.isClubActive,
+        autoEnrollAfterInstall: localSettings.autoEnrollAfterInstall ?? true,
+        sendAutoClubSms: localSettings.sendAutoClubSms ?? false,
+        installCompletionBonus: Number(localSettings.installCompletionBonus ?? 30),
+        surveyBonusPoints: Number(localSettings.surveyBonusPoints ?? 15),
+        reactivationBonusPoints: Number(localSettings.reactivationBonusPoints ?? 40),
+        dormantWarningDaysWholesale: Number(localSettings.dormantWarningDaysWholesale ?? 45),
+        dormantCriticalDaysWholesale: Number(localSettings.dormantCriticalDaysWholesale ?? 90),
+        dormantWarningDaysRetail: Number(localSettings.dormantWarningDaysRetail ?? 90),
+        dormantCriticalDaysRetail: Number(localSettings.dormantCriticalDaysRetail ?? 180),
+        postInstallFollowUpDelayHours: Number(localSettings.postInstallFollowUpDelayHours ?? 48),
+        reactivationCooldownDays: Number(localSettings.reactivationCooldownDays ?? 30),
       });
     },
     onSuccess: () => {
@@ -198,6 +265,55 @@ export default function CustomerClubPage() {
         title: "خطا در تنظیم امتیاز",
         description: err.message,
       });
+    },
+  });
+
+  const backfillMutation = useMutation({
+    mutationFn: backfillInstalledToClub,
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["customer-club-members"] });
+      toast({
+        title: "همگام‌سازی نصب‌های قبلی انجام شد",
+        description: `${res.newlyEnrolled.toLocaleString("fa-IR")} مشتری دارای نصب تکمیل‌شده به باشگاه اضافه شدند.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({ variant: "destructive", title: "خطا در همگام‌سازی", description: err.message });
+    },
+  });
+
+  const enrollMutation = useMutation({
+    mutationFn: (customerId: string) =>
+      enrollCustomerInClub(customerId, { awardWelcomePoints: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["customer-club-members"] });
+      toast({ title: "مشتری با موفقیت عضو باشگاه شد" });
+    },
+    onError: (err: any) => {
+      toast({ variant: "destructive", title: "خطا در عضویت", description: err.message });
+    },
+  });
+
+  const reactivationBonusMutation = useMutation({
+    mutationFn: () => {
+      if (!reactTarget) throw new Error("مشتری انتخاب نشده");
+      return grantReactivationBonus(reactTarget.customerId, {
+        points: Math.max(1, Math.round(Number(reactPoints) || 1)),
+        notes: reactNotes,
+        sendSms: reactSendSms,
+      });
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["customer-club-members"] });
+      queryClient.invalidateQueries({ queryKey: ["crm-after-sales-followups"] });
+      setReactTarget(null);
+      toast({
+        title: "هدیه احیای باشگاه واریز شد",
+        description: `${res.pointsAwarded.toLocaleString("fa-IR")} امتیاز به کیف‌پول اضافه شد${res.smsQueued ? " و پیامک اطلاع‌رسانی در صف قرار گرفت" : ""}.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({ variant: "destructive", title: "خطا در اعطای هدیه احیا", description: err.message });
     },
   });
 
@@ -307,10 +423,22 @@ export default function CustomerClubPage() {
       </div>
 
       {/* ───────────────────────── تب‌بار ناوبری صفحه ───────────────────────── */}
-      <div className="flex items-center gap-1.5 bg-muted/50 p-1 rounded-xl border border-border/60 w-fit">
+      <div className="flex flex-wrap items-center gap-1.5 bg-muted/50 p-1 rounded-xl border border-border/60 w-fit">
+        <button
+          onClick={() => setActiveTab("members")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+            activeTab === "members"
+              ? "bg-card text-foreground shadow-xs border border-border/80"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Flame className="w-4 h-4 text-rose-500" />
+          اعضای باشگاه و اولویت راکدها ({membersData?.summary?.totalMembers ?? 0})
+        </button>
+
         <button
           onClick={() => setActiveTab("tiers")}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-xs transition-all ${
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-xs transition-all cursor-pointer ${
             activeTab === "tiers"
               ? "bg-card text-foreground shadow-xs border border-border/80"
               : "text-muted-foreground hover:text-foreground"
@@ -344,6 +472,281 @@ export default function CustomerClubPage() {
           کیف‌پول و سوابق مشتریان
         </button>
       </div>
+
+      {/* ───────────────────────── تب ۰: اعضای باشگاه و اولویت مشتریان راکد ───────────────────────── */}
+      {activeTab === "members" && (
+        <div className="space-y-4">
+          {/* خلاصه وضعیت اعضای باشگاه */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="bg-card border border-border/80 rounded-2xl p-3.5 shadow-xs">
+              <p className="text-[11px] text-muted-foreground">کل اعضای باشگاه</p>
+              <p className="text-xl font-black mt-1 text-foreground">
+                {(membersData?.summary?.totalMembers ?? 0).toLocaleString("fa-IR")}
+              </p>
+            </div>
+            <div className="bg-card border border-border/80 rounded-2xl p-3.5 shadow-xs">
+              <p className="text-[11px] text-muted-foreground">تازه‌وارد (۳۰ روز اخیر)</p>
+              <p className="text-xl font-black mt-1 text-emerald-600 dark:text-emerald-400">
+                {(membersData?.summary?.recentlyJoined30d ?? 0).toLocaleString("fa-IR")}
+              </p>
+            </div>
+            <div className="bg-card border border-border/80 rounded-2xl p-3.5 shadow-xs">
+              <p className="text-[11px] text-muted-foreground">در آستانه رکود</p>
+              <p className="text-xl font-black mt-1 text-amber-600 dark:text-amber-400">
+                {(membersData?.summary?.atRiskCount ?? 0).toLocaleString("fa-IR")}
+              </p>
+            </div>
+            <div className="bg-card border border-border/80 rounded-2xl p-3.5 shadow-xs">
+              <p className="text-[11px] text-muted-foreground">راکدهای اولویت‌دار</p>
+              <p className="text-xl font-black mt-1 text-rose-600 dark:text-rose-400">
+                {(membersData?.summary?.dormantCount ?? 0).toLocaleString("fa-IR")}
+              </p>
+            </div>
+            <div className="bg-card border border-border/80 rounded-2xl p-3.5 shadow-xs">
+              <p className="text-[11px] text-muted-foreground">میانگین رضایت اعضا</p>
+              <p className="text-xl font-black mt-1 text-foreground">
+                {membersData?.summary?.avgSatisfaction !== null &&
+                membersData?.summary?.avgSatisfaction !== undefined
+                  ? `${membersData.summary.avgSatisfaction.toLocaleString("fa-IR")} / ۵`
+                  : "—"}
+              </p>
+            </div>
+          </div>
+
+          {/* نوار فیلتر و همگام‌سازی */}
+          <div className="bg-card border border-border/80 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { key: "ALL", label: "همه" },
+                { key: "PRIORITY_DORMANT", label: "راکدها و در آستانه رکود (اولویت)" },
+                { key: "DORMANT", label: "فقط راکدها" },
+                { key: "AT_RISK", label: "در آستانه رکود" },
+                { key: "ACTIVE", label: "فعال" },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setMemberDormancyFilter(f.key)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                    memberDormancyFilter === f.key
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-muted/50 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  type="text"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="جستجو نام یا شماره..."
+                  className="bg-muted/40 border border-border/80 rounded-xl pr-8 pl-3 py-1.5 text-xs w-48 focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              <select
+                value={memberSortBy}
+                onChange={(e) => setMemberSortBy(e.target.value as any)}
+                className="bg-muted/40 border border-border/80 rounded-xl px-2.5 py-1.5 text-xs"
+              >
+                <option value="priority">مرتب‌سازی: اولویت بازگشت (راکدهای ارزشمند)</option>
+                <option value="inactivity">مرتب‌سازی: بیشترین مدت بی‌خبری</option>
+                <option value="spend">مرتب‌سازی: بیشترین گردش مالی</option>
+                <option value="points">مرتب‌سازی: بیشترین امتیاز</option>
+              </select>
+
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer px-1">
+                <input
+                  type="checkbox"
+                  checked={!onlyClubMembers}
+                  onChange={(e) => setOnlyClubMembers(!e.target.checked)}
+                />
+                نمایش غیرعضوها هم
+              </label>
+
+              <button
+                type="button"
+                onClick={() => backfillMutation.mutate()}
+                disabled={backfillMutation.isPending}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-xs font-bold hover:bg-amber-500/25 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${backfillMutation.isPending ? "animate-spin" : ""}`} />
+                عضویت خودکار نصب‌های قبلی
+              </button>
+            </div>
+          </div>
+
+          {/* جدول اعضا با اولویت رکود */}
+          <div className="bg-card border border-border/80 rounded-2xl overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-muted/50 text-muted-foreground border-b border-border/80">
+                  <tr>
+                    <th className="py-3 px-4 font-bold">مشتری / نوع</th>
+                    <th className="py-3 px-3 font-bold">وضعیت باشگاه و رده</th>
+                    <th className="py-3 px-3 font-bold">امتیاز اولویت</th>
+                    <th className="py-3 px-3 font-bold">مدت بی‌خبری</th>
+                    <th className="py-3 px-3 font-bold">رضایت / تیکت</th>
+                    <th className="py-3 px-3 font-bold">امتیاز / گردش کل</th>
+                    <th className="py-3 px-4 font-bold text-left">اقدام</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {isLoadingMembers ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-muted-foreground">
+                        در حال تحلیل و رتبه‌بندی اعضای باشگاه...
+                      </td>
+                    </tr>
+                  ) : !membersData?.items?.length ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-muted-foreground">
+                        مشتری‌ای با این فیلتر یافت نشد. می‌توانید «عضویت خودکار نصب‌های قبلی» یا «نمایش غیرعضوها» را امتحان کنید.
+                      </td>
+                    </tr>
+                  ) : (
+                    membersData.items.map((m) => {
+                      const dBadge = DORMANCY_BADGE[m.dormancyState];
+                      return (
+                        <tr key={m.customerId} className="hover:bg-muted/30 transition-colors">
+                          <td className="py-3 px-4">
+                            <Link
+                              href={`/admin/customers/${m.customerId}`}
+                              className="font-bold text-foreground hover:text-primary"
+                            >
+                              {m.fullName}
+                            </Link>
+                            <div className="flex items-center gap-2 text-[11px] text-muted-foreground mt-0.5">
+                              {m.primaryPhone && <span className="font-mono" dir="ltr">{m.primaryPhone}</span>}
+                              <span className="px-1.5 py-0.2 rounded bg-muted">
+                                {m.isWholesale ? "همکار / عمده" : "مصرف‌کننده"}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3">
+                            {m.isEnrolled ? (
+                              <div className="space-y-1">
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-bold"
+                                  style={
+                                    m.loyaltyTier
+                                      ? {
+                                          borderColor: `${m.loyaltyTier.color}66`,
+                                          color: m.loyaltyTier.color,
+                                        }
+                                      : undefined
+                                  }
+                                >
+                                  <Crown className="w-3 h-3" />
+                                  {m.loyaltyTier?.name || "عضو باشگاه"}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">غیرعضو</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded-lg font-mono font-black ${
+                                  m.priorityScore >= 70
+                                    ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                    : m.priorityScore >= 45
+                                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                      : "bg-muted text-muted-foreground"
+                                }`}
+                              >
+                                {m.priorityScore.toLocaleString("fa-IR")}
+                              </span>
+                              {m.inCooldown && (
+                                <span className="text-[10px] text-muted-foreground">(تنفس)</span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <div className="space-y-1">
+                              <span className={`inline-flex px-2 py-0.5 rounded-lg border text-[10px] font-bold ${dBadge.cls}`}>
+                                {dBadge.label}
+                              </span>
+                              <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                {m.daysSinceLastActivity.toLocaleString("fa-IR")} روز بی‌خبری
+                              </p>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <div className="space-y-1">
+                              {m.lastSatisfactionScore ? (
+                                <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                                  {m.lastSatisfactionScore.toLocaleString("fa-IR")} / ۵
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                              {m.needsIssueResolutionFirst && (
+                                <p className="text-[10px] text-rose-600 font-bold flex items-center gap-1">
+                                  <AlertTriangle className="w-3 h-3" />
+                                  اول رفع تیکت باز ({m.openTicketCount.toLocaleString("fa-IR")})
+                                </p>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 font-mono">
+                            <p className="font-bold text-amber-600 dark:text-amber-400">
+                              {m.loyaltyPoints.toLocaleString("fa-IR")} امتیاز
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {(m.totalSpend / 10).toLocaleString("fa-IR")} ت
+                            </p>
+                          </td>
+
+                          <td className="py-3 px-4 text-left">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {!m.isEnrolled && (
+                                <button
+                                  type="button"
+                                  onClick={() => enrollMutation.mutate(m.customerId)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold hover:bg-emerald-600/20 cursor-pointer"
+                                >
+                                  عضویت در باشگاه
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReactTarget(m);
+                                  setReactPoints(clubSettings?.reactivationBonusPoints ?? 40);
+                                  setReactSendSms(false);
+                                }}
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-bold hover:bg-rose-500/20 cursor-pointer"
+                              >
+                                <Gift className="w-3.5 h-3.5" />
+                                هدیه احیا
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ───────────────────────── تب ۱: رده‌های وفاداری ───────────────────────── */}
       {activeTab === "tiers" && (
@@ -604,6 +1007,199 @@ export default function CustomerClubPage() {
               <p className="text-[11px] text-muted-foreground">
                 امتیاز مستقیم به معرف پس از ثبت اولین فاکتور توسط مشتری معرفی‌شده.
               </p>
+            </div>
+
+            {/* ── بخش اتوماسیون پس از نصب و آستانه‌های رکود ── */}
+            <div className="md:col-span-2 border-t border-border/80 pt-4 mt-2">
+              <h3 className="text-sm font-bold text-foreground mb-3 flex items-center gap-2">
+                <Flame className="w-4 h-4 text-rose-500" />
+                قوانین عضویت خودکار پس از نصب و اولویت مشتریان راکد
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <label className="flex items-center gap-2 text-xs font-bold p-3 rounded-xl bg-muted/40 border border-border/70 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={localSettings.autoEnrollAfterInstall ?? true}
+                    onChange={(e) =>
+                      setLocalSettings({ ...localSettings, autoEnrollAfterInstall: e.target.checked })
+                    }
+                  />
+                  عضویت خودکار در باشگاه پس از اتمام نصب
+                </label>
+
+                <label className="flex items-center gap-2 text-xs font-bold p-3 rounded-xl bg-muted/40 border border-border/70 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={localSettings.sendAutoClubSms ?? false}
+                    onChange={(e) =>
+                      setLocalSettings({ ...localSettings, sendAutoClubSms: e.target.checked })
+                    }
+                  />
+                  ارسال پیامک خودکار خوش‌آمدگویی باشگاه
+                </label>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    تاخیر نظرسنجی پس از نصب (ساعت)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={localSettings.postInstallFollowUpDelayHours ?? 48}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        postInstallFollowUpDelayHours: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    امتیاز تکمیل نصب و عضویت
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={localSettings.installCompletionBonus ?? 30}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        installCompletionBonus: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    امتیاز هدیه نظرسنجی رضایت
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={localSettings.surveyBonusPoints ?? 15}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        surveyBonusPoints: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    امتیاز پیش‌فرض هدیه احیای راکدها
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={localSettings.reactivationBonusPoints ?? 40}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        reactivationBonusPoints: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    هشدار بی‌خبری همکار/عمده (روز)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={localSettings.dormantWarningDaysWholesale ?? 45}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        dormantWarningDaysWholesale: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    رکود بحرانی همکار/عمده (روز)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={localSettings.dormantCriticalDaysWholesale ?? 90}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        dormantCriticalDaysWholesale: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    دوره تنفس پس از تماس (روز)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={localSettings.reactivationCooldownDays ?? 30}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        reactivationCooldownDays: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    هشدار بی‌خبری مصرف‌کننده/خرده (روز)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={localSettings.dormantWarningDaysRetail ?? 90}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        dormantWarningDaysRetail: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground block">
+                    رکود بحرانی مصرف‌کننده/خرده (روز)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={localSettings.dormantCriticalDaysRetail ?? 180}
+                    onChange={(e) =>
+                      setLocalSettings({
+                        ...localSettings,
+                        dormantCriticalDaysRetail: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -959,6 +1555,67 @@ export default function CustomerClubPage() {
                 className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-bold disabled:opacity-50"
               >
                 {saveTierMutation.isPending ? "در حال ذخیره..." : "ثبت و تأیید رده"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ───────────────────────── مدال هدیه احیای مشتری راکد ───────────────────────── */}
+      {reactTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-4">
+            <h3 className="font-bold text-base text-foreground flex items-center gap-2">
+              <Gift className="w-5 h-5 text-rose-500" />
+              اعطای هدیه بازگشت به «{reactTarget.fullName}»
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              {reactTarget.daysSinceLastActivity.toLocaleString("fa-IR")} روز بدون سفارش جدید — با ثبت هدیه، امتیاز به کیف‌پول اضافه شده و مشتری وارد دوره تنفس پیگیری می‌شود.
+            </p>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold block mb-1">امتیاز هدیه احیا:</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={reactPoints}
+                  onChange={(e) => setReactPoints(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full bg-muted/40 border border-border rounded-xl px-3 py-2 font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="font-bold block mb-1">توضیح سند باشگاه:</label>
+                <input
+                  type="text"
+                  value={reactNotes}
+                  onChange={(e) => setReactNotes(e.target.value)}
+                  className="w-full bg-muted/40 border border-border rounded-xl px-3 py-2"
+                />
+              </div>
+              <label className="flex items-center gap-2 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={reactSendSms}
+                  onChange={(e) => setReactSendSms(e.target.checked)}
+                />
+                ارسال پیامک دعوت به بازگشت و اعلام امتیاز هدیه
+              </label>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/80">
+              <button
+                type="button"
+                onClick={() => setReactTarget(null)}
+                className="px-4 py-2 rounded-xl border border-border text-xs font-bold"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={reactivationBonusMutation.isPending}
+                onClick={() => reactivationBonusMutation.mutate()}
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold hover:bg-rose-700"
+              >
+                {reactivationBonusMutation.isPending ? "در حال ثبت..." : "واریز هدیه احیا"}
               </button>
             </div>
           </div>

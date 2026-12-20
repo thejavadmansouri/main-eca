@@ -113,6 +113,22 @@ function topologicalSortStations(
   for (const s of active) {
     if (s !== 'SAW') addEdge(adj, active, 'SAW', s);
   }
+  addEdge(adj, active, 'PLANER', 'MOLDER');
+  for (const s of [
+    'VENEER_PRESS',
+    'EDGE',
+    'CNC',
+    'DRILL',
+    'MITER',
+    'SANDING',
+    'GLUE',
+    'VACUUM',
+    'PAINT',
+    'ASSM',
+  ] as const) {
+    addEdge(adj, active, 'PLANER', s);
+    addEdge(adj, active, 'MOLDER', s);
+  }
 
   // 2. Universal machining / finishing / assembly / tail invariants
   addEdge(adj, active, 'EDGE', 'CNC');

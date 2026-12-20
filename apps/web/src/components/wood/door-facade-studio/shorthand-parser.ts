@@ -1,14 +1,16 @@
-import type {
-  EdgeBands,
-  OptionValue,
-  StudioColumnRowSpec,
-  StudioCurveArchRowSpec,
-  StudioFlatPanelSpec,
-  StudioRow,
+import {
+  createCarcassAssemblySpec,
+  type EdgeBands,
+  type OptionValue,
+  type StudioColumnRowSpec,
+  type StudioCurveArchRowSpec,
+  type StudioFlatPanelSpec,
+  type StudioRow,
 } from '@warehouse-os/wood-engine';
 
 export type StudioDisplayUnit = 'mm' | 'cm';
-export type QuickEntryPartType = 'DOOR' | 'DRAWER' | 'FACADE' | 'COLUMN' | 'CURVE_ARCH';
+export type ShorthandEntryMode = 'FLAT' | 'VOLUME';
+export type QuickEntryPartType = 'DOOR' | 'DRAWER' | 'FACADE' | 'COLUMN' | 'CURVE_ARCH' | 'PARAMETRIC_ASSEMBLY';
 
 export const QUICK_ENTRY_TYPE_OPTIONS: readonly {
   type: QuickEntryPartType;
@@ -22,6 +24,7 @@ export const QUICK_ENTRY_TYPE_OPTIONS: readonly {
 ];
 
 export function detectRowQuickEntryType(row: StudioRow): QuickEntryPartType {
+  if (row.kind === 'PARAMETRIC_ASSEMBLY' || row.kind === 'COMPOSITE_PROJECT') return 'PARAMETRIC_ASSEMBLY';
   if (row.kind === 'COLUMN') return 'COLUMN';
   if (row.kind === 'CURVE_ARCH') return 'CURVE_ARCH';
   const cat = (row.spec as Record<string, unknown> | undefined)?.productCategory as
@@ -112,6 +115,27 @@ export function convertStudioRowType(
     };
   }
 
+  if (targetType === 'PARAMETRIC_ASSEMBLY') {
+    const nextCarcass = createCarcassAssemblySpec({
+      partName: row.label ?? 'باکس پارامتریک',
+      lengthMm: roundMm(Math.max(200, primaryMm)),
+      depthMm: 450,
+      heightMm: roundMm(Math.max(200, heightMm)),
+      leftWallThicknessMm: thicknessMm,
+      rightWallThicknessMm: thicknessMm,
+      topPanelThicknessMm: thicknessMm,
+      bottomPanelThicknessMm: thicknessMm,
+      shelfThicknessMm: thicknessMm,
+      shelfCount: 0,
+      inheritThicknessesFromProject: true,
+    });
+    return {
+      ...baseMeta,
+      kind: 'PARAMETRIC_ASSEMBLY',
+      spec: nextCarcass as unknown as Record<string, unknown>,
+    };
+  }
+
   // CURVE_ARCH
   const radiusMm = roundMm(Math.max(180, primaryMm));
   const arcLen = roundMm(radiusMm * Math.PI);
@@ -197,9 +221,12 @@ export interface ParsedShorthandResult {
   ok: true;
   row: StudioRow;
   summaryFa: string;
+  entryMode: ShorthandEntryMode;
   parsed: {
     widthMm: number;
     heightMm: number;
+    depthMm?: number;
+    lengthMm?: number;
     quantity: number;
     hingeSide?: ShorthandHingeSide;
     edgeBandsMm?: EdgeBands;
@@ -210,6 +237,8 @@ export interface ParsedShorthandResult {
 export interface ParsedShorthandError {
   ok: false;
   errorFa: string;
+  requiresConfirmation?: boolean;
+  suggestedMode?: ShorthandEntryMode;
 }
 
 function parseHingeToken(token: string): ShorthandHingeSide | null {
@@ -296,6 +325,16 @@ function parseTypeKeywordToken(tok: string): {
   if (lower === 'درب' || lower === 'door') {
     return { partType: 'DOOR' };
   }
+  if (
+    lower === 'باکس' ||
+    lower === 'کابینت' ||
+    lower === 'حجم' ||
+    lower === 'حجمی' ||
+    lower === 'box' ||
+    lower === 'carcass'
+  ) {
+    return { partType: 'PARAMETRIC_ASSEMBLY' };
+  }
   return null;
 }
 
@@ -319,6 +358,8 @@ export function parseShorthandRowInput(
     defaultThicknessMm?: number;
     defaultPartName?: string;
     partType?: QuickEntryPartType;
+    entryMode?: ShorthandEntryMode;
+    confirmAmbiguous?: boolean;
   } = {},
 ): ParsedShorthandResult | ParsedShorthandError {
   const normalized = faToEn(String(rawInput ?? '').trim());
@@ -338,9 +379,20 @@ export function parseShorthandRowInput(
   const labelTokens: string[] = [];
 
   for (const tok of tokens) {
-    if (/^\d+(?:\.\d+)?$/.test(tok) && numericValues.length < 3) {
-      numericValues.push(Number(tok));
-      continue;
+    const lowerTok = tok.toLowerCase();
+    if (lowerTok === 'nan' || lowerTok === 'infinity' || lowerTok === '+infinity' || lowerTok === '-infinity') {
+      return { ok: false, errorFa: 'مقادیر نامعتبر (NaN یا بی‌نهایت) در ورودی مجاز نیستند.' };
+    }
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(tok)) {
+      const val = Number(tok);
+      if (!Number.isFinite(val) || val <= 0) {
+        return { ok: false, errorFa: 'تمام ابعاد و تعداد باید عدد مثبت و بزرگ‌تر از صفر باشند.' };
+      }
+      if (numericValues.length < 4) {
+        numericValues.push(val);
+        continue;
+      }
+      return { ok: false, errorFa: 'حداکثر ۴ عدد (طول، عمق، ارتفاع و تعداد) قابل پردازش است.' };
     }
     const maybeType = parseTypeKeywordToken(tok);
     if (maybeType) {
@@ -359,6 +411,111 @@ export function parseShorthandRowInput(
       continue;
     }
     labelTokens.push(tok);
+  }
+
+  const effectiveType: QuickEntryPartType = detectedType ?? opts.partType ?? 'DOOR';
+  const requestedMode: ShorthandEntryMode =
+    effectiveType === 'PARAMETRIC_ASSEMBLY'
+      ? 'VOLUME'
+      : (opts.entryMode ?? 'FLAT');
+
+  if (requestedMode === 'FLAT' && numericValues.length >= 4 && !opts.confirmAmbiguous) {
+    return {
+      ok: false,
+      errorFa: '۴ عدد در حالت تخت وارد شده است. برای ثبت باکس سه‌بعدی (طول × عمق × ارتفاع × تعداد) تأیید کنید یا حالت حجمی را فعال نمایید.',
+      requiresConfirmation: true,
+      suggestedMode: 'VOLUME',
+    };
+  }
+
+  if (requestedMode === 'VOLUME') {
+    if (numericValues.length < 3) {
+      return {
+        ok: false,
+        errorFa: 'در حالت حجمی حداقل ۳ عدد (طول × عمق × ارتفاع) لازم است. مثال: 800*550*720*2',
+      };
+    }
+    const rawL = numericValues[0]!;
+    const rawD = numericValues[1]!;
+    const rawH = numericValues[2]!;
+    const rawQty = numericValues[3] ?? 1;
+
+    if (
+      numericValues.length === 3 &&
+      !opts.confirmAmbiguous &&
+      ((displayUnit === 'mm' && rawH <= 30) || (displayUnit === 'cm' && rawH <= 12))
+    ) {
+      return {
+        ok: false,
+        errorFa: 'عبارت ۳ عددی وارد شده ممکن است «عرض × ارتفاع × تعداد» در حالت تخت باشد. برای ثبت به صورت باکس حجمی تأیید کنید.',
+        requiresConfirmation: true,
+        suggestedMode: 'FLAT',
+      };
+    }
+
+    const lengthMm = displayUnit === 'cm' ? roundMm(rawL * 10) : roundMm(rawL);
+    const depthMm = displayUnit === 'cm' ? roundMm(rawD * 10) : roundMm(rawD);
+    const heightMm = displayUnit === 'cm' ? roundMm(rawH * 10) : roundMm(rawH);
+    const quantity = Math.max(1, Math.round(rawQty));
+
+    if (
+      !Number.isFinite(lengthMm) ||
+      lengthMm <= 0 ||
+      !Number.isFinite(depthMm) ||
+      depthMm <= 0 ||
+      !Number.isFinite(heightMm) ||
+      heightMm <= 0
+    ) {
+      return { ok: false, errorFa: 'طول، عمق و ارتفاع باید بزرگ‌تر از صفر باشند.' };
+    }
+
+    const thicknessMm =
+      typeof opts.defaultThicknessMm === 'number' && opts.defaultThicknessMm > 0
+        ? opts.defaultThicknessMm
+        : 18;
+    const label = labelTokens.length > 0 ? labelTokens.join(' ') : undefined;
+    const studioRowId = opts.studioRowId ?? createRowId('asm');
+    const carcassSpec = createCarcassAssemblySpec({
+      partName: label ?? opts.defaultPartName ?? 'باکس سفارشی',
+      lengthMm,
+      depthMm,
+      heightMm,
+      leftWallThicknessMm: thicknessMm,
+      rightWallThicknessMm: thicknessMm,
+      topPanelThicknessMm: thicknessMm,
+      bottomPanelThicknessMm: thicknessMm,
+      shelfThicknessMm: thicknessMm,
+      shelfCount: 0,
+      inheritThicknessesFromProject: true,
+    });
+    const row: StudioRow = {
+      studioRowId,
+      ...(typeof opts.rowOrder === 'number' ? { rowOrder: opts.rowOrder } : {}),
+      label: label ?? 'باکس سفارشی',
+      quantity,
+      kind: 'PARAMETRIC_ASSEMBLY',
+      spec: carcassSpec as unknown as Record<string, unknown>,
+    };
+    const summaryParts = [
+      `${formatMmForUnit(lengthMm, displayUnit)} × ${formatMmForUnit(depthMm, displayUnit)} × ${formatMmForUnit(heightMm, displayUnit)} ${displayUnit === 'cm' ? 'سانتی‌متر' : 'میلی‌متر'}`,
+      `${quantity} عدد`,
+      label ?? 'باکس سه‌بعدی',
+    ].filter(Boolean);
+
+    return {
+      ok: true,
+      row,
+      entryMode: 'VOLUME',
+      summaryFa: summaryParts.join(' · '),
+      parsed: {
+        widthMm: lengthMm,
+        lengthMm,
+        depthMm,
+        heightMm,
+        quantity,
+        ...(label ? { label } : {}),
+      },
+    };
   }
 
   if (numericValues.length < 2) {
@@ -380,7 +537,6 @@ export function parseShorthandRowInput(
     return { ok: false, errorFa: 'ابعاد عرض و ارتفاع باید بزرگ‌تر از صفر باشند.' };
   }
 
-  const effectiveType: QuickEntryPartType = detectedType ?? opts.partType ?? 'DOOR';
   const thicknessMm =
     typeof opts.defaultThicknessMm === 'number' && opts.defaultThicknessMm > 0
       ? opts.defaultThicknessMm
@@ -495,6 +651,7 @@ export function parseShorthandRowInput(
   return {
     ok: true,
     row,
+    entryMode: 'FLAT',
     summaryFa: summaryParts.join(' · '),
     parsed: {
       widthMm,

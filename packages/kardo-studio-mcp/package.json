@@ -1,0 +1,15 @@
+{
+  "name": "@warehouse-os/kardo-studio-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "kardo-studio-mcp": "./bin/kardo-studio-mcp.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0"
+  }
+}

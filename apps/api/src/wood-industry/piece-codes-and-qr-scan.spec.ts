@@ -731,10 +731,14 @@ describe('Per-order continuous piece codes, QR/row/legacy scans, and accessory p
     expect(reprinted.printData.orderPieceSeq).toBe(12);
     expect(reprinted.printData.totalOrderPieces).toBe(15);
 
-    const issued = await tracking.issuePieceLabel(r2.id, {
-      requestId: '11111111-1111-4111-8111-111111111111',
-      pieceIndex: 2,
-    });
+    const issued = await tracking.issuePieceLabel(
+      r2.id,
+      {
+        requestId: '11111111-1111-4111-8111-111111111111',
+        pieceIndex: 2,
+      },
+      { userId: 'op-label-1', fullName: 'اپراتور لیبل' },
+    );
     expect(issued.printData.barcode).toBe('59C01K-012');
     expect(issued.printData.orderPieceSeq).toBe(12);
     expect(issued.printData.totalOrderPieces).toBe(15);

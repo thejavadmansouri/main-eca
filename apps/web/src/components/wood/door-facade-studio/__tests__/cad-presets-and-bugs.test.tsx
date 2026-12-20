@@ -287,7 +287,7 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
       useStudioStore.getState().setActiveRow("row-focus-2");
     });
     render(<StudioInspector orderId="draft-order" />);
-    fireEvent.click(screen.getByTestId("inspector-tab-column_curve"));
+    expect(screen.getByTestId("inspector-section-body-column_curve")).toBeTruthy();
     const radiusInput = screen.getByTestId("curve-input-radius") as HTMLInputElement;
     fireEvent.change(radiusInput, { target: { value: "360" } });
     const updatedCurve = (useStudioStore.getState().draft.rows[1]!.spec as any).curveArchSpec.arc;
@@ -437,7 +437,7 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     });
 
     render(<StudioInspector orderId="draft-order" />);
-    fireEvent.click(screen.getByTestId("inspector-tab-column_curve"));
+    expect(screen.getByTestId("inspector-section-body-column_curve")).toBeTruthy();
     fireEvent.click(screen.getByTestId("column-mode-COMPOSITE_STRIPS"));
 
     // Starts with 3 strips: strip-front, strip-side, strip-back
@@ -605,7 +605,7 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     });
 
     render(<StudioInspector orderId="draft-order" />);
-    fireEvent.click(screen.getByTestId("inspector-tab-column_curve"));
+    expect(screen.getByTestId("inspector-section-body-column_curve")).toBeTruthy();
 
     // 1. Switch to COMPOSITE_STRIPS first -> verify 0 HIDDEN_WALL by default (no sneaky strip-back hidden!)
     fireEvent.click(screen.getByTestId("column-mode-COMPOSITE_STRIPS"));
@@ -681,7 +681,7 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     });
 
     render(<StudioInspector orderId="draft-order" />);
-    fireEvent.click(screen.getByTestId("inspector-tab-column_curve"));
+    expect(screen.getByTestId("inspector-section-body-column_curve")).toBeTruthy();
 
     // Turn F3 (face-2) miter OFF while F1 (face-0) stays ON
     fireEvent.click(screen.getByTestId("col-face-miter-face-2"));
@@ -742,10 +742,11 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     const st = useStudioStore.getState();
     expect(st.compiledPlan.rows[0]!.bomItems[0]!.hasMiter45).toBe(true);
 
-    // Explicit Save button confirms saved state and writes snapshot
-    fireEvent.click(screen.getByTestId("inspector-save-piece-btn"));
-    expect(screen.getByTestId("inspector-save-piece-btn").textContent).toContain("ثبت شد");
-    expect(window.localStorage.getItem("kardo-studio-inspector-last-saved")).toContain("door-miter-graphic-1");
+    // Phase 1: the misleading "ثبت قطعه" button (which only wrote a dead localStorage key)
+    // is replaced by an honest live-apply indicator; project persistence stays in the header.
+    expect(screen.queryByTestId("inspector-save-piece-btn")).toBeNull();
+    expect(screen.getByTestId("inspector-live-apply-indicator").textContent).toContain("اعمال شد");
+    expect(window.localStorage.getItem("kardo-studio-inspector-last-saved")).toBeNull();
     cleanup();
 
     // 2D Blueprint shows 45° bevel graphics + badge

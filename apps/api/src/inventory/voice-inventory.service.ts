@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ParsingEngineService } from '../engine/parsing-engine.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
@@ -7,6 +13,12 @@ import {
   WarehouseAccessService,
   type WarehouseAccessActor,
 } from '../warehouses/warehouse-access.service';
+import { EventsGateway } from '../realtime/events.gateway';
+import {
+  computeIdempotencyPayloadHash,
+  executeWithInventoryIdempotency,
+  resolveIdempotencyKey,
+} from './inventory-idempotency.helper';
 
 @Injectable()
 export class VoiceInventoryService {
@@ -16,7 +28,42 @@ export class VoiceInventoryService {
     private parsingEngine: ParsingEngineService,
     private productMatcher: ProductMatcherService,
     @Optional() private warehouseAccess?: WarehouseAccessService,
+    @Optional() private realtime?: EventsGateway,
   ) {}
+
+  private assertActiveLocation(
+    location: { id: string; isActive?: boolean; deletedAt?: Date | null } | null,
+  ): asserts location is { id: string; isActive?: boolean; deletedAt?: Date | null } {
+    if (!location) {
+      throw new NotFoundException({
+        error: 'LOCATION_NOT_FOUND',
+        message: 'موقعیت پیدا نشد',
+      });
+    }
+    if (location.isActive === false || location.deletedAt != null) {
+      throw new BadRequestException({
+        error: 'LOCATION_INACTIVE',
+        message: 'موقعیت غیرفعال یا حذف شده است',
+      });
+    }
+  }
+
+  private async assertActiveProduct(
+    db: PrismaService | Prisma.TransactionClient,
+    productId: string,
+  ): Promise<void> {
+    if (!db.product?.findUnique) return;
+    const product = await db.product.findUnique({
+      where: { id: productId },
+      select: { id: true, deletedAt: true },
+    });
+    if (!product || product.deletedAt != null) {
+      throw new NotFoundException({
+        error: 'PRODUCT_NOT_FOUND',
+        message: 'کالا پیدا نشد یا حذف شده است',
+      });
+    }
+  }
 
   async process(
     locationBarcode: string,
@@ -24,21 +71,21 @@ export class VoiceInventoryService {
     sessionId: string,
     userId?: string,
     user?: WarehouseAccessActor,
+    idempotency?: { idempotencyKey?: string; idempotencyKeyHeader?: string },
   ) {
     await this.warehouseAccess?.assertLocationBarcodeAccess(
       user,
       locationBarcode,
     );
+    const idempotencyKey = resolveIdempotencyKey(
+      idempotency?.idempotencyKey,
+      idempotency?.idempotencyKeyHeader,
+    );
     const location = await this.prisma.location.findUnique({
       where: { barcode: locationBarcode },
     });
 
-    if (!location) {
-      throw new NotFoundException({
-        error: 'LOCATION_NOT_FOUND',
-        message: 'موقعیت پیدا نشد',
-      });
-    }
+    this.assertActiveLocation(location);
 
     const engineResult = this.parsingEngine.parse(text);
 
@@ -105,7 +152,62 @@ export class VoiceInventoryService {
     }
 
     const product = matchResult.best!.product;
+    await this.assertActiveProduct(this.prisma, product.id);
     const quantity = parsed.quantity || 1;
+
+    if (idempotencyKey) {
+      const payloadHash = computeIdempotencyPayloadHash('VOICE_IN', {
+        locationBarcode: locationBarcode.trim(),
+        text: text.trim(),
+        sessionId,
+      });
+      const { result, replayed } = await executeWithInventoryIdempotency(
+        this.prisma,
+        {
+          idempotencyKey,
+          operation: 'VOICE_IN',
+          payloadHash,
+          userId: userId ?? null,
+        },
+        async (tx) => {
+          const txLoc = await tx.location.findUnique({
+            where: { barcode: locationBarcode },
+          });
+          this.assertActiveLocation(txLoc);
+          await this.assertActiveProduct(tx, product.id);
+          const inventory = await this.inventoryOperation.execute(
+            {
+              type: 'IN',
+              productId: product.id,
+              locationId: txLoc.id,
+              quantity,
+              note: text,
+              source: 'VOICE',
+              sessionId,
+              userId,
+            },
+            tx,
+          );
+          return {
+            success: true,
+            parsed,
+            product,
+            quantity,
+            location: txLoc,
+            inventory,
+            confidence: matchResult.best!.confidence,
+            reasons: matchResult.best!.reasons,
+          };
+        },
+      );
+      if (!replayed) {
+        this.realtime?.broadcast({
+          type: 'stock.changed',
+          productId: product.id,
+        });
+      }
+      return result;
+    }
 
     const inventory = await this.inventoryOperation.execute({
       type: 'IN',
@@ -147,12 +249,7 @@ export class VoiceInventoryService {
       where: { barcode: locationBarcode },
     });
 
-    if (!location) {
-      throw new NotFoundException({
-        error: 'LOCATION_NOT_FOUND',
-        message: 'موقعیت پیدا نشد',
-      });
-    }
+    this.assertActiveLocation(location);
 
     const engineResult = this.parsingEngine.parse(text);
     const parsed = engineResult.data;
@@ -232,13 +329,77 @@ export class VoiceInventoryService {
 
   // تایید دستی زمانی که کاربر از بین پیشنهادها انتخاب می‌کند
   async confirm(dto: any, user?: WarehouseAccessActor) {
-    const { productId, locationBarcode, quantity, sessionId, note, userId } =
-      dto;
+    const {
+      productId,
+      locationBarcode,
+      quantity,
+      sessionId,
+      note,
+      userId,
+      idempotencyKey: bodyKey,
+      idempotencyKeyHeader,
+    } = dto;
 
     await this.warehouseAccess?.assertLocationBarcodeAccess(
       user,
       locationBarcode,
     );
+
+    const idempotencyKey = resolveIdempotencyKey(bodyKey, idempotencyKeyHeader);
+    const resolvedQty = quantity || 1;
+    const resolvedNote = note || 'تایید دستی بعد از عدم تشخیص صوتی';
+
+    if (idempotencyKey) {
+      const payloadHash = computeIdempotencyPayloadHash('VOICE_CONFIRM', {
+        productId,
+        locationBarcode: String(locationBarcode ?? '').trim(),
+        quantity: resolvedQty,
+        sessionId,
+        note: resolvedNote,
+      });
+      const { result, replayed } = await executeWithInventoryIdempotency(
+        this.prisma,
+        {
+          idempotencyKey,
+          operation: 'VOICE_CONFIRM',
+          payloadHash,
+          userId: userId ?? null,
+        },
+        async (tx) => {
+          const txLoc = await tx.location.findUnique({
+            where: { barcode: locationBarcode },
+          });
+          this.assertActiveLocation(txLoc);
+          await this.assertActiveProduct(tx, productId);
+          const inventory = await this.inventoryOperation.execute(
+            {
+              type: 'IN',
+              productId,
+              locationId: txLoc.id,
+              quantity: resolvedQty,
+              note: resolvedNote,
+              source: 'VOICE_MANUAL_CONFIRM',
+              sessionId,
+              userId,
+            },
+            tx,
+          );
+          return {
+            success: true,
+            productId,
+            location: txLoc,
+            inventory,
+          };
+        },
+      );
+      if (!replayed) {
+        this.realtime?.broadcast({
+          type: 'stock.changed',
+          productId,
+        });
+      }
+      return result;
+    }
 
     const location = await this.prisma.location.findUnique({
       where: {
@@ -246,19 +407,15 @@ export class VoiceInventoryService {
       },
     });
 
-    if (!location) {
-      throw new NotFoundException({
-        error: 'LOCATION_NOT_FOUND',
-        message: 'موقعیت پیدا نشد',
-      });
-    }
+    this.assertActiveLocation(location);
+    await this.assertActiveProduct(this.prisma, productId);
 
     const inventory = await this.inventoryOperation.execute({
       type: 'IN',
       productId,
       locationId: location.id,
-      quantity: quantity || 1,
-      note: note || 'تایید دستی بعد از عدم تشخیص صوتی',
+      quantity: resolvedQty,
+      note: resolvedNote,
       source: 'VOICE_MANUAL_CONFIRM',
       sessionId,
       userId,

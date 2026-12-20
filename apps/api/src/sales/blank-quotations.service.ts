@@ -4,7 +4,7 @@ import {
   NotFoundException,
   ConflictException,
 } from '@nestjs/common';
-import { Prisma, BlankQuotationStatus } from '@prisma/client';
+import { Prisma, BlankQuotationStatus, Role } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesService } from './sales.service';
@@ -620,7 +620,12 @@ export class BlankQuotationsService {
    * عوضش کند: دو تبدیلِ هم‌زمان با دو کلیدِ متفاوت، دو فاکتور می‌ساختند و موجودی
    * دو بار کم می‌شد (همان اشتباهی که در `QuotationsService` ثبت شده است).
    */
-  async convert(id: string, body: ConvertBlankQuotationDto, userId?: string) {
+  async convert(
+    id: string,
+    body: ConvertBlankQuotationDto,
+    userId?: string,
+    role?: Role,
+  ) {
     const q = await this.prisma.blankQuotation.findUnique({
       where: { id },
       include: { lines: { orderBy: LINE_ORDER } },
@@ -698,6 +703,8 @@ export class BlankQuotationsService {
         payments: body?.payments,
       },
       userId,
+      undefined,
+      role,
     );
 
     await this.prisma.blankQuotation.update({

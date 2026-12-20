@@ -54,6 +54,7 @@ async function boot() {
 
 async function main() {
   // ─────────── نقشِ سایت ───────────
+  process.env.APP_ROLE = 'site';
   process.env.SYNC_ROLE = 'site';
   {
     const app = await boot();
@@ -107,6 +108,7 @@ async function main() {
   }
 
   // ─────────── نقشِ انبار: هیچ دری نباید باشد ───────────
+  process.env.APP_ROLE = 'warehouse';
   process.env.SYNC_ROLE = 'warehouse';
   {
     const app = await boot();
@@ -125,6 +127,23 @@ async function main() {
         `status=${res.status}`,
       );
     }
+    await app.close();
+  }
+
+  // ─────────── پروفایل انبار حتی با SYNC_ROLE=site هم درِ سینک باز نمی‌کند ───────────
+  process.env.APP_ROLE = 'warehouse';
+  process.env.SYNC_ROLE = 'site';
+  {
+    const app = await boot();
+    const res = await request(app.getHttpServer())
+      .post('/sync/catalog')
+      .set('x-sync-key', KEY)
+      .send({ storedUnit: 'RIAL', products: [] });
+    check(
+      'APP_ROLE=warehouse + SYNC_ROLE=site: POST /sync/catalog → 404',
+      res.status === 404,
+      `status=${res.status}`,
+    );
     await app.close();
   }
 

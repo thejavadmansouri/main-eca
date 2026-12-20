@@ -41,6 +41,9 @@ const api = vi.hoisted(() => ({
   isProtectedChatAttachmentUrl: vi.fn().mockReturnValue(false),
   listChatGroups: vi.fn().mockResolvedValue([]),
   getProjectGroupInfo: vi.fn().mockResolvedValue(null),
+  updateProjectGroupSettings: vi.fn(),
+  createProjectGroupAsset: vi.fn(),
+  deleteProjectGroupAsset: vi.fn(),
   createChatGroup: vi.fn(),
   updateChatGroup: vi.fn(),
   deleteChatGroup: vi.fn(),
@@ -95,6 +98,7 @@ describe("Stage 5B Web Stabilization — Chat Reply Reset & Logout Cleanup", () 
     expect(await screen.findByText(/پاسخ به/)).toBeTruthy();
 
     // تعویض گفتگو به کانال مستقیم با علی کارگر
+    fireEvent.click(screen.getByTestId("chat-category-direct"));
     const dmButton = await screen.findByRole("button", { name: /علی کارگر/ });
     fireEvent.click(dmButton);
 

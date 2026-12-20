@@ -902,13 +902,29 @@ export function OpenAccounts({
                 <p className="py-6 text-center text-sm text-muted-foreground">در حال بارگذاری…</p>
               )}
 
-              {!detail.isLoading && visits.length === 0 && (
+              {detail.isError && (
+                <div role="alert" className="py-6 text-center text-sm text-rose-600 space-y-2">
+                  <p>
+                    {(detail.error as { status?: number } | null)?.status === 403
+                      ? "شما مجوز مشاهده پرونده حساب‌باز را ندارید."
+                      : "خطا در دریافت سوابق حساب‌باز از سرور."}
+                  </p>
+                  {(detail.error as { status?: number } | null)?.status !== 403 && (
+                    <Button variant="outline" size="sm" onClick={() => detail.refetch()}>
+                      تلاش مجدد
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {!detail.isLoading && !detail.isError && visits.length === 0 && (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   هنوز چیزی نبرده
                 </p>
               )}
 
               {!detail.isLoading &&
+                !detail.isError &&
                 visits.map((inv) => (
                   <div key={inv.id} className="overflow-hidden rounded-lg border">
                     <div className="flex items-center justify-between gap-2 bg-muted/40 px-3 py-1.5 text-xs">

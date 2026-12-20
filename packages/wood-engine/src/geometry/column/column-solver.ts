@@ -86,6 +86,7 @@ export interface SolvedColumnChainResult {
   status: 'OK' | 'WARNING';
   issues: DfmIssue[];
   kind: ColumnChainSpec['kind'];
+  axisOrientation?: 'VERTICAL' | 'HORIZONTAL';
   dimensionBasis: DimensionBasis;
   widthDistribution: WidthDistribution;
   form?: ColumnForm;
@@ -262,6 +263,7 @@ export function solveRedesignedColumn(
     status: validation.status === 'WARNING' ? 'WARNING' : 'OK',
     issues: validation.issues,
     kind: spec.kind,
+    ...(spec.axisOrientation ? { axisOrientation: spec.axisOrientation } : {}),
     dimensionBasis: spec.dimensionBasis,
     widthDistribution: spec.widthDistribution,
     ...(spec.form ? { form: spec.form } : {}),

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { getTrialBalance } from "@/lib/api";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { faDate, money, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { CustomerDetailItem, TrialBalanceItem, TrialBalanceReport } from "@/lib/types";
@@ -45,7 +46,7 @@ import {
 import { LoadingState, ErrorState, EmptyState } from "@/components/states";
 
 interface TrialBalanceViewProps {
-  onSelectAccountForLedger?: (account: string) => void;
+  onSelectAccountForLedger?: (account: string, customerId?: string) => void;
 }
 
 export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewProps) {
@@ -75,7 +76,8 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
       if (levelFilter === "GROUP") return data.groups;
       if (levelFilter === "KOL") return data.kols;
       if (levelFilter === "MOEIN") return data.moeins;
-      if (levelFilter === "CUSTOMER" && data.customerDetails) {
+      if (levelFilter === "CUSTOMER") {
+        if (!data.customerDetails?.length) return [];
         return data.customerDetails.map((c) => ({
           ...c,
           code: c.customerPhone || c.customerId.slice(0, 8),
@@ -134,28 +136,33 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
   const exportCsv = () => {
     if (!data) return;
     const is8 = columnMode === "8_COL";
+    const u = unitLabel();
+    const displayVal = (val: number) => {
+      const d = toDisplay(val);
+      return d === 0 ? 0 : d;
+    };
     const headers = is8
       ? [
           "کد حساب",
           "نام حساب",
           "سطح",
-          "ابتدای دوره بدهکار",
-          "ابتدای دوره بستانکار",
-          "طی دوره بدهکار",
-          "طی دوره بستانکار",
-          "گردش کل بدهکار",
-          "گردش کل بستانکار",
-          "مانده پایان دوره بدهکار",
-          "مانده پایان دوره بستانکار",
+          `مانده ابتدای دوره بدهکار (${u})`,
+          `مانده ابتدای دوره بستانکار (${u})`,
+          `گردش طی دوره بدهکار (${u})`,
+          `گردش طی دوره بستانکار (${u})`,
+          `مجموع گردش و مانده بدهکار (${u})`,
+          `مجموع گردش و مانده بستانکار (${u})`,
+          `مانده پایان دوره بدهکار (${u})`,
+          `مانده پایان دوره بستانکار (${u})`,
         ]
       : [
           "کد حساب",
           "نام حساب",
           "سطح",
-          "مجموع گردش بدهکار",
-          "مجموع گردش بستانکار",
-          "مانده بدهکار",
-          "مانده بستانکار",
+          `مجموع گردش بدهکار (${u})`,
+          `مجموع گردش بستانکار (${u})`,
+          `مانده بدهکار (${u})`,
+          `مانده بستانکار (${u})`,
         ];
 
     const rows = items.map((it) => {
@@ -164,24 +171,24 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
           it.code,
           `"${it.name.replace(/"/g, '""')}"`,
           it.level,
-          it.openingDebitBalance,
-          it.openingCreditBalance,
-          it.periodDebit,
-          it.periodCredit,
-          "cumulativeDebit" in it ? it.cumulativeDebit : it.debitTurn,
-          "cumulativeCredit" in it ? it.cumulativeCredit : it.creditTurn,
-          it.closingDebitBalance,
-          it.closingCreditBalance,
+          displayVal(it.openingDebitBalance),
+          displayVal(it.openingCreditBalance),
+          displayVal(it.periodDebit),
+          displayVal(it.periodCredit),
+          displayVal("cumulativeDebit" in it ? it.cumulativeDebit : it.debitTurn),
+          displayVal("cumulativeCredit" in it ? it.cumulativeCredit : it.creditTurn),
+          displayVal(it.closingDebitBalance),
+          displayVal(it.closingCreditBalance),
         ].join(",");
       } else {
         return [
           it.code,
           `"${it.name.replace(/"/g, '""')}"`,
           it.level,
-          it.debitTurn,
-          it.creditTurn,
-          it.debitBalance,
-          it.creditBalance,
+          displayVal(it.debitTurn),
+          displayVal(it.creditTurn),
+          displayVal(it.debitBalance),
+          displayVal(it.creditBalance),
         ].join(",");
       }
     });
@@ -213,7 +220,9 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
 
           <Select
             value={levelFilter}
-            onValueChange={(v) => setLevelFilter(v as any)}
+            onValueChange={(v) =>
+              setLevelFilter(v as "MOEIN" | "KOL" | "GROUP" | "CUSTOMER")
+            }
           >
             <SelectTrigger className="h-8 w-36 text-xs">
               <SelectValue />
@@ -269,7 +278,7 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
       </div>
 
       {/* بنر تراز بودن / موازنه دوطرفه */}
-      {data && (
+      {data && !query.isError && !query.isLoading && (
         <div
           className={cn(
             "flex items-center justify-between rounded-md border p-3 text-xs transition-colors",
@@ -291,7 +300,7 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
                   : "هشدار: عدم تراز در مانده‌های آزمایشی!"}
               </span>{" "}
               {data.isBalanced
-                ? "جمع مانده بدهکار با جمع مانده بستانکار دقیقاً برابر است (تفاضل: ۰ تومان)."
+                ? `جمع مانده بدهکار با جمع مانده بستانکار دقیقاً برابر است (تفاضل: ۰ ${unitLabel()}).`
                 : "گردش‌های بدهکار با بستانکار همخوانی ندارد؛ لطفاً دفتر اسناد را بررسی کنید."}
             </div>
           </div>
@@ -302,11 +311,17 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
         </div>
       )}
 
+      {levelFilter === "CUSTOMER" && data && !query.isError && !query.isLoading && (
+        <p className="text-2xs text-muted-foreground rounded-md border bg-muted/20 px-3 py-2">
+          تفصیلی مشتریان بر اساس اسناد مالی ثبت‌شده محاسبه می‌شود و ردیف‌های افتتاحیه (OPENING) یا تعدیل دستی (ADJUSTMENT) بدون سند مالی را شامل نمی‌شود.
+        </p>
+      )}
+
       {/* جدول تراز */}
       {query.isLoading ? (
         <LoadingState label="در حال محاسبه تراز آزمایشی و گردش حساب‌ها..." />
       ) : query.isError ? (
-        <ErrorState onRetry={() => query.refetch()} />
+        <ErrorState error={query.error} onRetry={() => query.refetch()} />
       ) : !items.length ? (
         <EmptyState title="هیچ ردیفی با این فیلتر یافت نشد" />
       ) : (
@@ -320,13 +335,13 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
                     <TableHead className="w-20 text-start">کد حساب</TableHead>
                     <TableHead className="text-start">نام سرفصل حسابداری</TableHead>
                     <TableHead className="w-16 text-center">سطح</TableHead>
-                    <TableHead className="w-32 text-end">گردش بدهکار (تومان)</TableHead>
-                    <TableHead className="w-32 text-end">گردش بستانکار (تومان)</TableHead>
+                    <TableHead className="w-32 text-end">گردش بدهکار ({unitLabel()})</TableHead>
+                    <TableHead className="w-32 text-end">گردش بستانکار ({unitLabel()})</TableHead>
                     <TableHead className="w-32 text-end font-semibold text-emerald-800 dark:text-emerald-400">
-                      مانده بدهکار (تومان)
+                      مانده بدهکار ({unitLabel()})
                     </TableHead>
                     <TableHead className="w-32 text-end font-semibold text-amber-800 dark:text-amber-400">
-                      مانده بستانکار (تومان)
+                      مانده بستانکار ({unitLabel()})
                     </TableHead>
                     <TableHead className="w-24 text-center">دفتر معین</TableHead>
                   </TableRow>
@@ -387,7 +402,9 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
                             variant="ghost"
                             size="sm"
                             className="h-6 px-2 text-2xs hover:bg-primary/10 hover:text-primary"
-                            onClick={() => onSelectAccountForLedger("CUSTOMERS")}
+                            onClick={() =>
+                              onSelectAccountForLedger("CUSTOMERS", (row as CustomerDetailItem).customerId)
+                            }
                           >
                             دفتر حساب
                           </Button>
@@ -429,16 +446,16 @@ export function TrialBalanceView({ onSelectAccountForLedger }: TrialBalanceViewP
                     <TableHead rowSpan={2} className="w-16 text-start">کد</TableHead>
                     <TableHead rowSpan={2} className="text-start">نام حساب</TableHead>
                     <TableHead colSpan={2} className="text-center border-x bg-muted/90 font-bold">
-                      گردش ابتدای دوره
+                      مانده ابتدای دوره ({unitLabel()})
                     </TableHead>
                     <TableHead colSpan={2} className="text-center border-x bg-muted/70 font-bold">
-                      گردش طی دوره
+                      گردش طی دوره ({unitLabel()})
                     </TableHead>
                     <TableHead colSpan={2} className="text-center border-x bg-muted/90 font-bold">
-                      مجموع گردش دوره
+                      مجموع گردش و مانده ({unitLabel()})
                     </TableHead>
                     <TableHead colSpan={2} className="text-center border-x bg-emerald-500/10 font-bold text-emerald-900 dark:text-emerald-300">
-                      مانده پایان دوره
+                      مانده پایان دوره ({unitLabel()})
                     </TableHead>
                   </TableRow>
                   <TableRow>

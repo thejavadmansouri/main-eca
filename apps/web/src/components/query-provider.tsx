@@ -4,11 +4,18 @@ import * as React from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { DirectionProvider } from "@radix-ui/react-direction";
 import { useLiveEvents } from "@/lib/use-live-events";
-import { setCurrencyConfig } from "@/lib/currency";
+import { currencyConfig, setCurrencyConfig } from "@/lib/currency";
 import { clearClientMediaCaches, getShopSettings } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
 import { clearChatLocalStateForUser } from "@/lib/chat-offline-store";
-import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
+import {
+  clearKioskStationBinding,
+  useKioskOperatorStore,
+} from "@/lib/kiosk-operator-store";
+import {
+  clearFastCheckoutMethod,
+  clearSavedCarts,
+} from "@/app/admin/pos/_lib/carts-persist";
 
 /**
  * ایزوله‌سازی کامل کش React Query، کش رسانه‌های Blob و پیش‌نویس/صف آفلاین چت به حساب کاربر جاری.
@@ -24,7 +31,10 @@ function SessionIsolationBridge({ client }: { client: QueryClient }) {
     if (prev !== undefined && prev !== userId) {
       if (prev) {
         clearChatLocalStateForUser(prev);
+        clearKioskStationBinding(prev);
       }
+      clearSavedCarts(undefined, prev);
+      clearFastCheckoutMethod();
       client.clear();
       clearClientMediaCaches();
       useKioskOperatorStore.getState().clear();
@@ -59,25 +69,23 @@ function CurrencyBridge({ onConversionActive }: { onConversionActive: () => void
     staleTime: Infinity,
   });
 
-  const applied = React.useRef(false);
+  const lastSynced = React.useRef<string | null>(null);
 
   React.useEffect(() => {
-    if (!settings.data || applied.current) return;
-    applied.current = true;
+    if (!settings.data) return;
 
-    const stored = settings.data.storedUnit ?? "TOMAN";
-    const panel = settings.data.panelUnit ?? "TOMAN";
+    const stored = settings.data.storedUnit ?? "RIAL";
+    const panel = settings.data.panelUnit ?? "RIAL";
+    const sig = `${stored}:${panel}`;
+    if (lastSynced.current === sig) return;
+
+    const prev = currencyConfig();
+    lastSynced.current = sig;
     setCurrencyConfig({ stored, panel });
 
-    /*
-     * مبلغ‌هایی که پیش از رسیدنِ این پاسخ رندر شده‌اند با واحدِ پیش‌فرض کشیده
-     * شده‌اند و خودشان دوباره رندر نمی‌شوند — `money()` تابع است نه hook.
-     *
-     * فقط وقتی تبدیل واقعاً معنا دارد درخت دوباره ساخته می‌شود. اگر واحدِ داده و
-     * واحدِ نمایش یکی باشند (حالت پیش‌فرضِ امروز) هیچ عددی عوض نشده و remountِ
-     * بی‌دلیل فقط یعنی یک بار fetchِ دوباره‌ی همه‌ی صفحه.
-     */
-    if (stored !== panel) onConversionActive();
+    if (prev.stored !== stored || prev.panel !== panel || stored !== panel) {
+      onConversionActive();
+    }
   }, [settings.data, onConversionActive]);
 
   return null;

@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  GoneException,
   Logger,
 } from '@nestjs/common';
 import { newDate } from 'date-fns-jalali/newDate';
@@ -1981,9 +1982,8 @@ export class HrService {
           ],
         },
       });
-      const advanceDeductions = paidAdvances.reduce(
-        (sum: number, a: any) => sum + a.amount,
-        0,
+      const advanceDeductions = Math.round(
+        paidAdvances.reduce((sum: number, a: any) => sum + a.amount, 0),
       );
       const loanDeductions = manualLoanDeductions + advanceDeductions;
 
@@ -3166,6 +3166,8 @@ export class HrService {
       periodYear?: number;
       periodMonth?: number;
       status?: string;
+      page?: number;
+      limit?: number;
     },
     actor?: HrActor,
   ) {
@@ -3178,59 +3180,77 @@ export class HrService {
     if (params?.periodMonth) where.periodMonth = Number(params.periodMonth);
     if (params?.status && params.status !== 'ALL') where.status = params.status;
 
+    const include = {
+      employee: {
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          personnelCode: true,
+          jobTitle: true,
+          department: true,
+        },
+      },
+      approvedBy: { select: { id: true, fullName: true } },
+      paidBy: { select: { id: true, fullName: true } },
+    } as const;
+
+    const hasPagination =
+      params?.page !== undefined || params?.limit !== undefined;
+    if (hasPagination) {
+      const page = Math.max(1, Math.trunc(Number(params?.page) || 1));
+      const limit = Math.min(
+        200,
+        Math.max(1, Math.trunc(Number(params?.limit) || 50)),
+      );
+      const skip = (page - 1) * limit;
+
+      const hasCount =
+        typeof (this.prisma.salaryAdvance as any).count === 'function';
+      const [items, total] =
+        typeof (this.prisma as any).$transaction === 'function' && hasCount
+          ? await this.prisma.$transaction([
+              this.prisma.salaryAdvance.findMany({
+                where,
+                include,
+                orderBy: { createdAt: 'desc' },
+                skip,
+                take: limit,
+              }),
+              this.prisma.salaryAdvance.count({ where }),
+            ])
+          : [
+              await this.prisma.salaryAdvance.findMany({
+                where,
+                include,
+                orderBy: { createdAt: 'desc' },
+                skip,
+                take: limit,
+              }),
+              hasCount ? await this.prisma.salaryAdvance.count({ where }) : 0,
+            ];
+
+      return {
+        items,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      };
+    }
+
     return this.prisma.salaryAdvance.findMany({
       where,
-      include: {
-        employee: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            personnelCode: true,
-            jobTitle: true,
-            department: true,
-          },
-        },
-        approvedBy: { select: { id: true, fullName: true } },
-      },
+      include,
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 
-  async createSalaryAdvance(dto: CreateSalaryAdvanceDto, actor?: HrActor) {
-    const canManageHr =
-      actor?.role === 'ADMIN' ||
-      Boolean(actor?.permissions?.includes('*')) ||
-      Boolean(actor?.permissions?.includes('hr:manage'));
-    // سلف‌سرویس یا کاربر صرفاً hr:view: مساعده فقط برای پروندهٔ خود کاربر و در وضعیت PENDING ثبت می‌شود.
-    const employeeId = canManageHr && dto.employeeId ? dto.employeeId : await this.selfEmployeeId(actor);
-
-    const employee = await this.prisma.employee.findUnique({
-      where: { id: employeeId },
-    });
-    if (!employee) throw new NotFoundException('پرسنل یافت نشد.');
-
-    // تنها مدیر HR هنگام ثبت برای پرسنل دیگر تأیید مستقیم دارد؛ درخواست شخصی همیشه PENDING است
-    const autoApprove = canManageHr && employee.userId !== actor?.userId;
-
-    return this.prisma.salaryAdvance.create({
-      data: {
-        employeeId,
-        amount: Number(dto.amount),
-        periodYear: Number(dto.periodYear),
-        periodMonth: Number(dto.periodMonth),
-        reason: dto.reason || null,
-        paymentMethod: dto.paymentMethod || 'TRANSFER',
-        trackingCode: dto.trackingCode || null,
-        status: autoApprove ? 'APPROVED' : 'PENDING',
-        approvedById: autoApprove ? (actor?.userId ?? null) : null,
-        approvedAt: autoApprove ? new Date() : null,
-        paidDate: null,
-      },
-      include: {
-        employee: true,
-      },
-    });
+  async createSalaryAdvance(_dto: CreateSalaryAdvanceDto, _actor?: HrActor) {
+    throw new GoneException(
+      'مسیر قدیمی ثبت مستقیم مساعده بازنشسته شده است؛ لطفاً از مسیر کارتابل اداری POST /hr/advances/workflow استفاده کنید.',
+    );
   }
 
   async updateSalaryAdvanceStatus(
@@ -3263,14 +3283,25 @@ export class HrService {
       });
       if (!adv) throw new NotFoundException('رکورد مساعده یافت نشد.');
 
-      // جلوگیری از خودتأییدی در مسیر قدیمی (STAB-14)
+      // مسدودسازی تغییر وضعیت مساعده متصل به کارتابل از مسیر قدیمی (06.05-F07)
+      if (adv.adminRequestId) {
+        throw new BadRequestException(
+          'مساعده متصل به کارتابل اداری فقط از مسیرهای گردش کار (/hr/advances/:id/decide و /hr/advances/:id/pay) قابل تغییر وضعیت است.',
+        );
+      }
+
+      // جلوگیری از خودتأییدی و خودپرداختی در مسیر قدیمی (STAB-14 و 06.05-F05)
       if (
         actorUserId &&
         adv.employee?.userId &&
         adv.employee.userId === actorUserId &&
-        (dto.status === 'APPROVED' || dto.status === 'REJECTED')
+        (dto.status === 'APPROVED' || dto.status === 'REJECTED' || dto.status === 'PAID')
       ) {
-        throw new ForbiddenException('امکان تأیید یا رد درخواست مساعده خودتان وجود ندارد.');
+        throw new ForbiddenException(
+          dto.status === 'PAID'
+            ? 'امکان ثبت پرداخت برای درخواست مساعده خودتان وجود ندارد.'
+            : 'امکان تأیید یا رد درخواست مساعده خودتان وجود ندارد.',
+        );
       }
 
       if (adv.status === 'DEDUCTED') {
@@ -3306,10 +3337,49 @@ export class HrService {
           'ثبت پرداخت مساعده نیازمند مجوز پرداخت حقوق خزانه (treasury:payroll_pay یا treasury:manage) است.',
         );
       }
+      if (dto.status === 'PAID') {
+        const lockedStatuses = new Set(['FINALIZED', 'PAID', 'LOCKED']);
+        if (typeof tx.payrollPeriod?.findUnique === 'function') {
+          const period = await tx.payrollPeriod.findUnique({
+            where: {
+              year_month: { year: adv.periodYear, month: adv.periodMonth },
+            },
+            select: { id: true, status: true },
+          });
+          if (
+            period &&
+            lockedStatuses.has(String(period.status || '').toUpperCase())
+          ) {
+            throw new ConflictException(
+              'دوره حقوقی انتخاب‌شده نهایی یا پرداخت شده است؛ امکان پرداخت مساعده روی دوره بسته‌شده وجود ندارد.',
+            );
+          }
+        }
+        if (typeof tx.payrollSlip?.findFirst === 'function') {
+          const lockedSlip = await tx.payrollSlip.findFirst({
+            where: {
+              employeeId: adv.employeeId,
+              period: { year: adv.periodYear, month: adv.periodMonth },
+              status: { in: ['PAID', 'FINALIZED', 'LOCKED'] },
+            },
+            select: { id: true, status: true },
+          });
+          if (lockedSlip) {
+            throw new ConflictException(
+              'فیش حقوقی این پرسنل در دوره انتخاب‌شده قبلاً پرداخت یا نهایی شده است؛ امکان پرداخت مساعده روی دوره بسته‌شده وجود ندارد.',
+            );
+          }
+        }
+      }
       if (adv.status === 'APPROVED') {
         if (dto.status === 'PENDING') {
           throw new BadRequestException(
             'مساعدهٔ تأییدشده قابل بازگشت به حالت انتظار نیست.',
+          );
+        }
+        if (dto.status === 'REJECTED') {
+          throw new BadRequestException(
+            'مساعدهٔ تأییدشده قابل تغییر به وضعیت ردشده نیست.',
           );
         }
         if (dto.status === 'APPROVED') {

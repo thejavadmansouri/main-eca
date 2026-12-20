@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { Invoice, InvoiceSettlement } from "@/lib/types";
+import { useAuthStore } from "@/lib/auth-store";
+import { setCurrencyConfig } from "@/lib/currency";
 
 import InvoiceDetailPage from "./page";
 
@@ -20,6 +22,9 @@ Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 /* صفحه از پارامترِ مسیر شناسهٔ فاکتور را می‌خواند. */
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "inv-1" }),
+  usePathname: () => "/admin/invoices/inv-1",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 /*
@@ -48,6 +53,8 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useAuthStore.getState().logout();
+  setCurrencyConfig({ stored: "RIAL", panel: "RIAL" });
 });
 
 const DATE = "2026-09-11T08:00:00.000Z";
@@ -108,9 +115,12 @@ const settlement: InvoiceSettlement = {
   editableMethods: ["CASH", "CARD", "CREDIT"],
 };
 
-function renderPage(over: Partial<InvoiceSettlement> = {}) {
+function renderPage(
+  over: Partial<InvoiceSettlement> = {},
+  invOver: Partial<Invoice> = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  api.getInvoice.mockResolvedValue(invoice);
+  api.getInvoice.mockResolvedValue({ ...invoice, ...invOver });
   api.getReturns.mockResolvedValue({ data: [], meta: {} });
   api.getCorrections.mockResolvedValue({ data: [], meta: {} });
   api.getReturnableLines.mockResolvedValue({ lines: [] });
@@ -149,5 +159,61 @@ describe("صفحهٔ جزئیات فاکتور — اصلاح نحوهٔ پرد�
     });
     await expect.poll(() => (button as HTMLButtonElement).disabled).toBe(true);
     expect(button.getAttribute("title")).toMatch(/چک/);
+  });
+
+  it("02.05-F08: تفاوت فروش مدت‌دار (financeCharge > 0) را نمایش می‌دهد و دکمه برگشت پرداخت فقط برای MANAGER/ADMIN است", async () => {
+    setCurrencyConfig({ stored: "RIAL", panel: "RIAL" });
+    useAuthStore.getState().setAuth("tok-sales", {
+      id: "u-sales",
+      username: "seller1",
+      fullName: "فروشنده",
+      role: "SALES",
+    } as any);
+
+    const cust = {
+      id: "c1",
+      firstName: "رضا",
+      lastName: "کریمی",
+      fullName: "رضا کریمی",
+      phones: [],
+    };
+
+    const { unmount } = renderPage(
+      {},
+      {
+        customer: cust,
+        subtotal: 1_000_000,
+        financeCharge: 500_000,
+        total: 1_500_000,
+        paidAmount: 1_500_000,
+      },
+    );
+
+    const chargeLabel = await screen.findByText("تفاوت فروش مدت‌دار");
+    expect(chargeLabel.parentElement?.textContent).toMatch(/۵۰۰٬۰۰۰/);
+    expect(screen.queryByRole("button", { name: "برگشت پرداخت" })).toBeNull();
+    unmount();
+
+    // با نقش MANAGER دکمه برگشت پرداخت دیده می‌شود و وقتی financeCharge=0 است سطر سود پنهان است
+    useAuthStore.getState().setAuth("tok-mgr", {
+      id: "u-mgr",
+      username: "mgr1",
+      fullName: "مدیر",
+      role: "MANAGER",
+    } as any);
+    renderPage(
+      {},
+      {
+        customer: cust,
+        subtotal: 1_000_000,
+        financeCharge: 0,
+        total: 1_000_000,
+        paidAmount: 1_000_000,
+      },
+    );
+    expect(
+      await screen.findByRole("button", { name: "برگشت پرداخت" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("تفاوت فروش مدت‌دار")).toBeNull();
   });
 });

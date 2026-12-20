@@ -1,9 +1,14 @@
-import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { newDate } from 'date-fns-jalali/newDate';
 import * as crypto from 'crypto';
 import * as dns from 'dns/promises';
 import * as net from 'net';
 import { PrismaService } from '../prisma/prisma.service';
+import { startOfTehranDay } from '../common/tehran-day';
+import {
+  WarehouseAccessActor,
+  WarehouseAccessService,
+} from '../warehouses/warehouse-access.service';
 import { CreateWebhookDto, SaveIntegrationDto, TriggerWebhookTestDto } from './dto/integrations.dto';
 
 const SECRET_MASK = '••••••••';
@@ -12,7 +17,10 @@ const SECRET_MASK = '••••••••';
 export class IntegrationsService {
   private readonly logger = new Logger(IntegrationsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly warehouseAccess?: WarehouseAccessService,
+  ) {}
 
   private maskSecret(value?: string | null): string | null {
     return value ? SECRET_MASK : null;
@@ -536,18 +544,21 @@ export class IntegrationsService {
     const ny = month === 12 ? year + 1 : year;
     const nm = month === 12 ? 1 : month + 1;
     const end = newDate(ny, nm - 1, 1);
-    const startMs = Date.UTC(
-      start.getFullYear(),
-      start.getMonth(),
-      start.getDate(),
-    );
-    const endMs = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate());
+    const startMs = startOfTehranDay(
+      new Date(Date.UTC(start.getFullYear(), start.getMonth(), start.getDate(), 12, 0, 0)),
+    ).getTime();
+    const endMs = startOfTehranDay(
+      new Date(Date.UTC(end.getFullYear(), end.getMonth(), end.getDate(), 12, 0, 0)),
+    ).getTime();
     const monthDays = Math.max(1, Math.round((endMs - startMs) / 86_400_000));
     return { startMs, endMs, monthDays };
   }
 
   // ───────────────────────── داشبورد هوش تجاری و تصمیم‌گیری مدیریتی (Executive BI) ─────────────────────────
-  async getBiExecutiveMetrics(query?: { startDate?: string; endDate?: string }) {
+  async getBiExecutiveMetrics(
+    query?: { startDate?: string; endDate?: string },
+    actor?: WarehouseAccessActor | null,
+  ) {
     const parsedStart = query?.startDate ? new Date(query.startDate) : null;
     const parsedEnd = query?.endDate ? new Date(query.endDate) : null;
     const hasRange =
@@ -560,7 +571,7 @@ export class IntegrationsService {
       ? { gte: parsedStart, lte: parsedEnd }
       : undefined;
 
-    // ۱. فروش ناخالص، مرجوعی، فروش خالص و سود واقعی از صورت‌حساب‌ها و اسناد مرجوعی
+    // ۱. فروش ناخالص، مرجوعی، فروش خالص و سود واقعی هم‌تراز با گزارش periodic-profit
     const invoices = await this.prisma.saleInvoice.findMany({
       where: {
         status: { not: 'CANCELLED' },
@@ -577,17 +588,17 @@ export class IntegrationsService {
       },
     });
 
-    const grossRevenue = invoices.reduce((sum, inv: any) => {
+    const financeCharge = invoices.reduce(
+      (sum, inv: any) => sum + Number(inv.financeCharge ?? 0),
+      0,
+    );
+    const grossGoodsRevenue = invoices.reduce((sum, inv: any) => {
       if (inv.subtotal !== undefined && inv.discount !== undefined) {
-        return (
-          sum +
-          (Number(inv.subtotal) -
-            Number(inv.discount) +
-            Number(inv.financeCharge ?? 0))
-        );
+        return sum + (Number(inv.subtotal) - Number(inv.discount));
       }
-      return sum + Number(inv.total || 0);
+      return sum + Math.max(0, Number(inv.total || 0) - Number(inv.financeCharge ?? 0));
     }, 0);
+    const grossRevenue = grossGoodsRevenue + financeCharge;
 
     let returnsAmount = 0;
     if (typeof (this.prisma as any).saleReturn?.aggregate === 'function') {
@@ -599,19 +610,30 @@ export class IntegrationsService {
     }
 
     const totalRevenue = grossRevenue - returnsAmount;
+    const goodsRevenue = Math.max(0, grossGoodsRevenue - returnsAmount);
     const invoiceCount = invoices.length;
     const averageOrderValue =
       invoiceCount > 0 ? Math.round(grossRevenue / invoiceCount) : 0;
 
-    // ۲. سود واقعی ثبت‌شده روی فاکتورها (بدون ضریب ثابت تخمینی)
-    const grossProfit = invoices.reduce(
+    // ۲. سود واقعی ثبت‌شده روی فاکتورها (هم‌تعریف با periodic-profit)
+    const costedInvoices = (invoices as any[]).filter(
+      (inv) => inv.profit !== null && inv.profit !== undefined,
+    );
+    const costedGoodsRevenue = costedInvoices.reduce((sum, inv: any) => {
+      if (inv.subtotal !== undefined && inv.discount !== undefined) {
+        return sum + (Number(inv.subtotal) - Number(inv.discount));
+      }
+      return sum + Math.max(0, Number(inv.total || 0) - Number(inv.financeCharge ?? 0));
+    }, 0);
+    const grossProfit = costedInvoices.reduce(
       (sum, inv: any) => sum + Number(inv.profit ?? 0),
       0,
     );
-    const costOfGoodsSold = Math.max(0, grossRevenue - grossProfit);
+    const totalProfit = grossProfit + financeCharge;
+    const costOfGoodsSold = Math.max(0, costedGoodsRevenue - grossProfit);
     const grossProfitMargin =
-      totalRevenue > 0
-        ? Number(((grossProfit / totalRevenue) * 100).toFixed(1))
+      costedGoodsRevenue > 0
+        ? Number(((grossProfit / costedGoodsRevenue) * 100).toFixed(2))
         : null;
 
     // ۳. نرخ بازگشت واقعی مشتریان از تاریخچه فاکتورها
@@ -653,28 +675,54 @@ export class IntegrationsService {
 
     // ۴. کالاها و نرخ واقعی گردش سالانه موجودی
     const productsCount = await this.prisma.product.count({
-      where: { isActive: true },
+      where: { isActive: true, deletedAt: null },
     });
     const categoriesCount = await this.prisma.category.count();
 
+    const allowedWarehouseIds = this.warehouseAccess
+      ? await this.warehouseAccess.resolveAllowedWarehouseIds(actor)
+      : null;
+
     let inventoryCostValue = 0;
-    if (typeof (this.prisma as any).$queryRaw === 'function') {
-      const valRows = await (this.prisma as any).$queryRaw<
-        Array<{ totalValue: number | bigint | null }>
-      >`
-        WITH latest_price AS (
-          SELECT DISTINCT ON (pp."productId")
-                 pp."productId",
-                 COALESCE(pp."purchasePrice", 0) AS "purchasePrice"
-          FROM "ProductPrice" pp
-          ORDER BY pp."productId", pp."createdAt" DESC
-        )
-        SELECT COALESCE(SUM(GREATEST(i."quantity", 0) * COALESCE(lp."purchasePrice", 0)), 0) AS "totalValue"
-        FROM "Inventory" i
-        JOIN "Product" p ON p."id" = i."productId"
-        LEFT JOIN latest_price lp ON lp."productId" = p."id"
-        WHERE p."isActive" = true AND p."deletedAt" IS NULL
-      `;
+    if (allowedWarehouseIds !== null && allowedWarehouseIds.length === 0) {
+      inventoryCostValue = 0;
+    } else if (typeof (this.prisma as any).$queryRaw === 'function') {
+      const valRows =
+        allowedWarehouseIds !== null
+          ? await (this.prisma as any).$queryRaw<
+              Array<{ totalValue: number | bigint | null }>
+            >`
+              WITH latest_price AS (
+                SELECT DISTINCT ON (pp."productId")
+                       pp."productId",
+                       COALESCE(pp."purchasePrice", 0) AS "purchasePrice"
+                FROM "ProductPrice" pp
+                ORDER BY pp."productId", pp."createdAt" DESC
+              )
+              SELECT COALESCE(SUM(GREATEST(i."quantity", 0) * COALESCE(lp."purchasePrice", 0)), 0) AS "totalValue"
+              FROM "Inventory" i
+              JOIN "Product" p ON p."id" = i."productId"
+              JOIN "Location" l ON l."id" = i."locationId"
+              LEFT JOIN latest_price lp ON lp."productId" = p."id"
+              WHERE p."isActive" = true AND p."deletedAt" IS NULL
+                AND l."warehouseId" = ANY(${allowedWarehouseIds}::text[])
+            `
+          : await (this.prisma as any).$queryRaw<
+              Array<{ totalValue: number | bigint | null }>
+            >`
+              WITH latest_price AS (
+                SELECT DISTINCT ON (pp."productId")
+                       pp."productId",
+                       COALESCE(pp."purchasePrice", 0) AS "purchasePrice"
+                FROM "ProductPrice" pp
+                ORDER BY pp."productId", pp."createdAt" DESC
+              )
+              SELECT COALESCE(SUM(GREATEST(i."quantity", 0) * COALESCE(lp."purchasePrice", 0)), 0) AS "totalValue"
+              FROM "Inventory" i
+              JOIN "Product" p ON p."id" = i."productId"
+              LEFT JOIN latest_price lp ON lp."productId" = p."id"
+              WHERE p."isActive" = true AND p."deletedAt" IS NULL
+            `;
       inventoryCostValue = Number(valRows?.[0]?.totalValue ?? 0);
     }
 
@@ -693,10 +741,10 @@ export class IntegrationsService {
       );
     }
 
-    // ۵. سفارشات تولید و نرخ تحقق
+    // ۵. سفارشات تولید و نرخ تحقق (بدون احتساب سفارشات لغوشده)
     const prodWhere = dateFilter ? { createdAt: dateFilter } : undefined;
     const prodOrdersCount = await this.prisma.productionOrder.count({
-      where: prodWhere,
+      where: { status: { not: 'CANCELLED' }, ...(prodWhere ?? {}) },
     });
     const completedProdOrders = await this.prisma.productionOrder.count({
       where: { status: 'COMPLETED', ...(prodWhere ?? {}) },
@@ -704,7 +752,7 @@ export class IntegrationsService {
     const productionFulfillmentRate =
       prodOrdersCount > 0
         ? Math.round((completedProdOrders / prodOrdersCount) * 100)
-        : 100;
+        : null;
 
     // ۶. تعمیرگاه: حذف پرونده‌های لغوشده + تفکیک درآمد تحقق‌یافته (تحویل‌شده) از برآورد
     const repairOrdersCount = await this.prisma.repairOrder.count({
@@ -788,11 +836,15 @@ export class IntegrationsService {
     return {
       totalRevenue,
       grossRevenue,
+      goodsRevenue,
+      costedGoodsRevenue,
+      financeCharge,
       returnsAmount,
       averageOrderValue,
       invoiceCount,
       productsCount,
       categoriesCount,
+      inventoryValue: inventoryCostValue,
       prodOrdersCount,
       productionFulfillmentRate,
       repairOrdersCount,
@@ -809,6 +861,7 @@ export class IntegrationsService {
       },
       costOfGoodsSold,
       grossProfit,
+      totalProfit,
       grossProfitMargin,
       inventoryTurnoverRatio,
       customerRetentionRate,

@@ -11,9 +11,12 @@
   },
   "scripts": {
     "build:wood-engine": "npm run build --workspace=@warehouse-os/wood-engine",
-    "build": "npm run build:wood-engine && npm run build:api && npm run build:web",
+    "build:studio-agent-core": "npm run build --workspace=@warehouse-os/studio-agent-core",
+    "build": "npm run build:wood-engine && npm run build:studio-agent-core && npm run build:api && npm run build:web",
     "typecheck:wood-engine": "npm run typecheck --workspace=@warehouse-os/wood-engine",
+    "typecheck:studio-agent-core": "npm run typecheck --workspace=@warehouse-os/studio-agent-core",
     "test:wood-engine": "npm test --workspace=@warehouse-os/wood-engine",
+    "test:studio-agent-core": "npm test --workspace=@warehouse-os/studio-agent-core",
     "test:designer": "npm --prefix \"test blum\" test",
     "dev:api": "npm run start:dev --workspace=@warehouse-os/api",
     "dev:web": "npm run dev --workspace=@warehouse-os/web",
@@ -24,15 +27,15 @@
     "db:studio": "prisma studio",
     "typecheck:api": "tsc --noEmit -p apps/api/tsconfig.json",
     "typecheck:web": "tsc --noEmit -p apps/web/tsconfig.json",
-    "typecheck": "npm run typecheck:wood-engine && npm run typecheck:api && npm run typecheck:web",
+    "typecheck": "npm run typecheck:wood-engine && npm run typecheck:studio-agent-core && npm run typecheck:api && npm run typecheck:web",
     "test:api": "npm test --workspace=@warehouse-os/api --",
     "test:web": "npm test --workspace=@warehouse-os/web --",
-    "test": "npm run test:wood-engine && npm run test:designer && npm run test:api -- --runInBand && npm run test:web -- --maxWorkers=2",
+    "test": "npm run test:wood-engine && npm run test:studio-agent-core && npm run test:designer && npm run test:api -- --runInBand && npm run test:web -- --maxWorkers=2",
     "lint:api": "npm run lint --workspace=@warehouse-os/api",
     "lint:web": "npm run lint --workspace=@warehouse-os/web",
     "lint": "npm run lint:web && npm run lint:api",
     "verify": "npm run typecheck && npm run test",
-    "pretypecheck": "npm run build:wood-engine"
+    "pretypecheck": "npm run build:wood-engine && npm run build:studio-agent-core"
   },
   "devDependencies": {
     "@types/multer": "^2.2.0",

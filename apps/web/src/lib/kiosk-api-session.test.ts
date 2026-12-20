@@ -69,6 +69,52 @@ describe("Stabilization Stage 3 — Web Kiosk PIN & Operator Token 401 isolation
     expect(sentHeaders["X-Operator-Token"]).toBeUndefined();
   });
 
+  it("STAB-26: legacy generic 401 without error code on verifyKioskPin must NOT log out the shared tablet", async () => {
+    const logoutSpy = vi.spyOn(useAuthStore.getState(), "logout");
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ message: "پین نامعتبر است" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      }),
+    ) as any;
+
+    await expect(
+      verifyKioskPin({ employeeId: "emp-1", pin: "0000" }),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: "HTTP_401",
+    });
+
+    expect(logoutSpy).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().token).toBe("station-jwt-1");
+    expect(useKioskOperatorStore.getState().operatorToken).toBe("op-jwt-valid");
+  });
+
+  it("STAB-26: 401 SESSION_REPLACED even on verifyKioskPin logs out station and clears kiosk operator", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: "SESSION_REPLACED",
+          message: "این حساب روی دستگاه دیگری وارد شده است",
+        }),
+        {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        },
+      ),
+    ) as any;
+
+    await expect(
+      verifyKioskPin({ employeeId: "emp-1", pin: "2468" }),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: "SESSION_REPLACED",
+    });
+
+    expect(useAuthStore.getState().token).toBeNull();
+    expect(useKioskOperatorStore.getState().operatorToken).toBeNull();
+  });
+
   it("STAB-26: 401 INVALID_OPERATOR_TOKEN clears ONLY kiosk operator store and keeps station logged in", async () => {
     const logoutSpy = vi.spyOn(useAuthStore.getState(), "logout");
     globalThis.fetch = vi.fn().mockResolvedValue(

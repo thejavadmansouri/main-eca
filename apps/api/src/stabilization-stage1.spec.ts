@@ -49,10 +49,12 @@ import { QualityKpiService } from './wood-industry/quality-kpi.service';
 
 import { AppointmentsController } from './appointments/appointments.controller';
 import { AppointmentsService } from './appointments/appointments.service';
+import { AppointmentsRemindersService } from './appointments/appointments-reminders.service';
 import { AppointmentsPermissionGuard } from './appointments/appointments-permission.guard';
 import { AppointmentsGoogleService } from './appointments/appointments-google.service';
 import { AppointmentsEmailService } from './appointments/appointments-email.service';
 import { VoiceAppointmentsService } from './appointments/voice-appointments.service';
+import { SmsSender } from './sms/sms-sender';
 
 import { UploadsController } from './uploads/uploads.controller';
 import { UploadsService } from './uploads/uploads.service';
@@ -366,8 +368,21 @@ describe('Stabilization Stage 1 — Security, Confidentiality, Permissions & Lic
         { provide: WorkshopPaintService, useValue: {} },
         { provide: WorkshopVeneerService, useValue: {} },
         {
+          provide: AppointmentsRemindersService,
+          useFactory: () =>
+            new AppointmentsRemindersService(
+              prisma,
+              new SmsSender(prisma),
+              new AppointmentsEmailService(prisma),
+            ),
+        },
+        {
           provide: AppointmentsService,
-          useFactory: () => new AppointmentsService(prisma),
+          inject: [AppointmentsRemindersService, EventsGateway],
+          useFactory: (
+            reminders: AppointmentsRemindersService,
+            events: EventsGateway,
+          ) => new AppointmentsService(prisma, reminders, events),
         },
         { provide: AppointmentsGoogleService, useValue: {} },
         { provide: AppointmentsEmailService, useValue: {} },

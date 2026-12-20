@@ -8,6 +8,7 @@ import {
 import {
   Prisma,
   PurchaseStatus,
+  PaymentMethod,
   WorkTaskKind,
   WorkTaskStatus,
   WorkTaskItemStatus,
@@ -19,6 +20,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { SystemLocationsService } from '../inventory/system-locations.service';
 import { PostingService } from '../vouchers/posting.service';
+import {
+  ledgerAccountForTreasuryType,
+  recordTreasuryInflow,
+  recordTreasuryOutflow,
+  resolveTreasuryAccount,
+} from '../treasury/treasury-payments.util';
 import { WorkTasksService } from '../work-tasks/work-tasks.service';
 import { EventsGateway } from '../realtime/events.gateway';
 import {
@@ -288,11 +295,16 @@ export class PurchasesService {
         /*
          * ---- سند خودکارِ این خرید (پشت صحنه) ----
          *
-         * بدهکار: موجودی انبار به بهای خریدِ خالص (جمعِ سند). بستانکار: حسابِ
-         * تأمین‌کنندگان — چه تأمین‌کننده ثبت شده باشد چه نه، بدهیِ خریدِ
-         * پرداخت‌نشده است. (پرداخت به تأمین‌کننده در فاز ۲ سندِ خودش را
-         * می‌گیرد.)
+         * بدهکار: موجودی انبار به بهای خریدِ خالص (جمعِ سند). بستانکار: اگر
+         * تسویه نقد/کارت باشد از حساب خزانه (صندوق/بانک) کم می‌شود و در سند
+         * روی همان حساب می‌نشیند؛ وگرنه بستانکار «حساب تأمین‌کنندگان» (بدهی).
          */
+        const isImmediateTreasury =
+          payMethod === PaymentMethod.CASH || payMethod === PaymentMethod.CARD;
+        const purchaseTreasury = isImmediateTreasury
+          ? await resolveTreasuryAccount(tx, payMethod, dto.treasuryAccountId)
+          : null;
+
         await this.posting.post(tx, {
           sourceType: VoucherSourceType.PURCHASE_INVOICE,
           sourceId: purchase.id,
@@ -303,15 +315,38 @@ export class PurchasesService {
               amount: total,
               note: 'کالای خریداری‌شده به بهای خرید',
             },
-            {
-              account: FixedAccount.SUPPLIERS,
-              amount: -total,
-              note: 'بدهی به تأمین‌کننده',
-            },
+            isImmediateTreasury
+              ? {
+                  account: purchaseTreasury
+                    ? ledgerAccountForTreasuryType(purchaseTreasury.type)
+                    : payMethod === PaymentMethod.CARD
+                      ? FixedAccount.BANK
+                      : FixedAccount.CASH,
+                  amount: -total,
+                  treasuryAccountId: purchaseTreasury?.id ?? null,
+                  note:
+                    payMethod === PaymentMethod.CARD
+                      ? 'پرداخت کارتی فاکتور خرید'
+                      : 'پرداخت نقدی فاکتور خرید',
+                }
+              : {
+                  account: FixedAccount.SUPPLIERS,
+                  amount: -total,
+                  note: 'بدهی به تأمین‌کننده',
+                },
           ],
           note: `فاکتور خرید ${purchase.number}`,
           userId: userId ?? null,
         });
+
+        if (isImmediateTreasury && purchaseTreasury && total > 0) {
+          await recordTreasuryOutflow(
+            tx,
+            purchaseTreasury,
+            total,
+            `پرداخت فاکتور خرید ${purchase.number}`,
+          );
+        }
 
         return purchase.id;
       });
@@ -435,7 +470,7 @@ export class PurchasesService {
        */
       const purchase = await tx.purchaseInvoice.findUniqueOrThrow({
         where: { id },
-        select: { number: true, total: true },
+        select: { number: true, total: true, payMethod: true },
       });
 
       const original = await tx.voucher.findFirst({
@@ -443,8 +478,34 @@ export class PurchasesService {
           sourceType: VoucherSourceType.PURCHASE_INVOICE,
           sourceId: id,
         },
-        select: { id: true },
+        select: {
+          id: true,
+          lines: {
+            select: { account: true, amount: true, treasuryAccountId: true },
+          },
+        },
       });
+
+      const paidTreasuryLine = (original?.lines ?? []).find(
+        (l) =>
+          (l.account === FixedAccount.CASH || l.account === FixedAccount.BANK) &&
+          l.amount < 0,
+      );
+
+      if (paidTreasuryLine && purchase.total > 0 && paidTreasuryLine.treasuryAccountId) {
+        const account = await tx.treasuryAccount.findUnique({
+          where: { id: paidTreasuryLine.treasuryAccountId },
+          select: { id: true, name: true, type: true, balance: true, isActive: true },
+        });
+        if (account) {
+          await recordTreasuryInflow(
+            tx,
+            account,
+            purchase.total,
+            `بازگشت وجه ابطال فاکتور خرید ${purchase.number}`,
+          );
+        }
+      }
 
       await this.posting.post(tx, {
         sourceType: VoucherSourceType.PURCHASE_CANCEL,
@@ -456,11 +517,18 @@ export class PurchasesService {
             amount: -purchase.total,
             note: 'خروجِ کالای ابطال‌شده',
           },
-          {
-            account: FixedAccount.SUPPLIERS,
-            amount: purchase.total,
-            note: 'ابطالِ بدهی به تأمین‌کننده',
-          },
+          paidTreasuryLine
+            ? {
+                account: paidTreasuryLine.account,
+                amount: purchase.total,
+                treasuryAccountId: paidTreasuryLine.treasuryAccountId ?? null,
+                note: 'برگشت وجه خرید ابطال‌شده به خزانه',
+              }
+            : {
+                account: FixedAccount.SUPPLIERS,
+                amount: purchase.total,
+                note: 'ابطالِ بدهی به تأمین‌کننده',
+              },
         ],
         note: `ابطال فاکتور خرید ${purchase.number}: ${reason}`,
         userId: userId ?? null,
@@ -685,10 +753,15 @@ export class PurchasesService {
     const totalPurchases = supplierAgg?._sum?.total ?? 0;
     const invoiceCount = supplierAgg?._count?.id ?? 0;
     const totalChequesCleared = supplierCheques
-      .filter((c) => c.status === 'CASHED' || c.status === 'DEPOSITED')
+      .filter((c) => c.status === 'CASHED')
       .reduce((sum, c) => sum + (c.amount ?? 0), 0);
     const totalChequesPending = supplierCheques
-      .filter((c) => c.status === 'IN_HAND' || c.status === 'ENDORSED')
+      .filter(
+        (c) =>
+          c.status === 'IN_HAND' ||
+          c.status === 'DEPOSITED' ||
+          c.status === 'PASSED',
+      )
       .reduce((sum, c) => sum + (c.amount ?? 0), 0);
 
     const paymentStatus =

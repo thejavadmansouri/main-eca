@@ -1,0 +1,201 @@
+// Kardo Design Studio — Prisma Database Models
+// Extracted from apps/api/prisma/schema.prisma
+
+// ============================================================================
+// SOURCE: apps/api/prisma/schema.prisma (lines 4155-4232 of 6438)
+// ============================================================================
+model ProductionOrderRevision {
+  id                        String                    @id @default(uuid())
+  productionOrderId         String
+  revisionNumber            Int
+  idempotencyKey            String?
+  payloadHash               String
+  engineSnapshot            Json
+  engineSchemaVersion       Int                       @default(2)
+  engineVersion             String
+  workshopStandardsSnapshot Json
+  responsePayload           Json?
+  dfmStatus                 String                    @default("OK")
+  warningAcknowledged       Boolean                   @default(false)
+  warningAcknowledgedBy     String?
+  warningAcknowledgmentNote String?
+  acknowledgedWarningCodes  String[]                  @default([])
+  changedBy                 String?
+  changedAt                 DateTime                  @default(now())
+  reason                    String
+  previousRevisionId        String?
+
+  productionOrder           ProductionOrder           @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  previousRevision          ProductionOrderRevision?  @relation("RevisionChain", fields: [previousRevisionId], references: [id], onDelete: SetNull)
+  nextRevisions             ProductionOrderRevision[] @relation("RevisionChain")
+
+  @@unique([productionOrderId, revisionNumber])
+  @@unique([productionOrderId, idempotencyKey])
+  @@index([productionOrderId, changedAt])
+  @@index([previousRevisionId])
+}
+
+model AssemblyPieceBinding {
+  id                   String    @id @default(uuid())
+  productionOrderId    String
+  parentItemId         String
+  parentPieceIndex     Int
+  parentPieceBarcode   String
+  childItemId          String?
+  childPieceIndex      Int?
+  childPieceBarcode    String?
+  bindingMode          String    @default("STRICT_SLOT_BINDING") // STRICT_SLOT_BINDING | DYNAMIC_POOL_BINDING
+  slotId               String?
+  status               String    @default("RESERVED") // RESERVED | CONSUMED_IN_ASSEMBLY | REPLACED | DETACHED
+  replacesPieceBarcode String?
+  boundAt              DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  productionOrder ProductionOrder  @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  parentItem      CuttingListItem  @relation("ParentAssemblyItem", fields: [parentItemId], references: [id], onDelete: Cascade)
+  childItem       CuttingListItem? @relation("ChildAssemblyItem", fields: [childItemId], references: [id], onDelete: SetNull)
+
+  @@index([productionOrderId])
+  @@index([parentItemId, parentPieceIndex])
+  @@index([parentPieceBarcode])
+  @@index([childItemId, childPieceIndex])
+  @@index([childPieceBarcode])
+  @@index([status])
+}
+
+model WoodOrderProfile {
+  id                String    @id @default(uuid())
+  productionOrderId String
+  itemType          String // PROFILE (پروفیل), GLASS (شیشه), INFILL (فیلر)
+  title             String // مثلاً «پروفیل آلومینیومی تاج»، «شیشه دودی سکوریت ۶ میل»
+  dimensions        String // مثلاً «طول ۲۴۰۰ میلی‌متر» یا «۴۵۰x۸۰۰ میلی‌متر»
+  quantity          Float     @default(1)
+  unit              String    @default("شاخه") // شاخه، متر، جام، عدد
+  supplierName      String? // نام تأمین‌کننده شیشه یا پروفیل
+  barcode           String    @unique
+  status            String    @default("ORDERED") // ORDERED, RECEIVED, CUT, INSTALLED
+  labelPrintedAt    DateTime?
+  notes             String?
+  createdAt         DateTime  @default(now())
+
+  @@index([productionOrderId])
+  @@index([barcode])
+}
+
+// ============================================================================
+// SOURCE: apps/api/prisma/schema.prisma (lines 6325-6437 of 6438)
+// ============================================================================
+model WoodOrderDraft {
+  id              String    @id @default(uuid())
+  title           String
+  currentStep     Int       @default(1)
+  customerName    String?
+  customerPhone   String?
+  projectTitle    String?
+  productType     String?
+  partsCount      Int       @default(0)
+  handoverNote    String?
+  estimatedTotal  Float?
+  hasCustomerInfo Boolean   @default(false)
+  hasSpecsInfo    Boolean   @default(false)
+  hasPricingInfo  Boolean   @default(false)
+  isAutoSave      Boolean   @default(false)
+  scopeKey        String    @default("new")
+  payload             Json
+  engineSnapshot      Json?
+  engineSchemaVersion Int?
+  createdById     String
+  createdBy       User      @relation("UserWoodOrderDraftsCreated", fields: [createdById], references: [id], onDelete: Cascade)
+  updatedById     String?
+  updatedBy       User?     @relation("UserWoodOrderDraftsUpdated", fields: [updatedById], references: [id], onDelete: SetNull)
+  editingById     String?
+  editingBy       User?     @relation("UserWoodOrderDraftsEditing", fields: [editingById], references: [id], onDelete: SetNull)
+  editingAt       DateTime?
+  deletedAt       DateTime?
+  isFreeEntry     Boolean          @default(false)
+  customerId      String?
+  customer        Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  revision        Int              @default(1)
+  convertedOrderId String?
+  convertedOrder  ProductionOrder? @relation("WoodOrderDraftConvertedOrder", fields: [convertedOrderId], references: [id], onDelete: SetNull)
+  convertedAt     DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([createdById, isAutoSave, scopeKey])
+  @@index([isAutoSave, deletedAt, updatedAt])
+  @@index([isFreeEntry, createdById, deletedAt])
+  @@index([customerId])
+}
+
+model StudioTemplate {
+  id              String   @id @default(uuid())
+  code            String   @unique
+  nameFa          String
+  descriptionFa   String?
+  level           String
+  category        String
+  templateType    String?
+  displayCategory String?
+  folderName      String?
+  tags            String[] @default([])
+  isExperimental  Boolean  @default(false)
+  schemaVersion   Int      @default(1)
+  payload         Json
+  ownerUserId     String?
+  ownerUser       User?    @relation("UserStudioTemplates", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([level, category, isActive])
+  @@index([displayCategory, isActive])
+  @@index([ownerUserId])
+}
+
+model WoodMaterialProfile {
+  id                 String   @id @default(uuid())
+  code               String   @unique
+  nameFa             String
+  productId          String?  @unique
+  product            Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  mappingStatus      String   @default("EXPERIMENTAL")
+  materialKind       String
+  nominalThicknessMm Float
+  actualThicknessMm  Float?
+  allowedSheetSizes  Json
+  hasGrain           Boolean  @default(false)
+  defaultGrain       String   @default("NONE")
+  allowRotation      Boolean  @default(true)
+  veneerType         String?
+  colorCode          String?
+  bendable           Boolean  @default(false)
+  minBendRadiusMm    Float?
+  curveMethodLimits  Json?
+  isExperimental     Boolean  @default(true)
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([materialKind, isActive])
+  @@index([mappingStatus])
+}
+
+model WorkshopEngineeringSettings {
+  id                String    @id @default(uuid())
+  version           Int       @unique
+  isActive          Boolean   @default(false)
+  isExperimental    Boolean   @default(true)
+  calibrationStatus String    @default("DEFAULT")
+  calibratedAt      DateTime?
+  calibratedById    String?
+  calibratedBy      User?     @relation("UserWorkshopSettingsCalibratedBy", fields: [calibratedById], references: [id], onDelete: SetNull)
+  calibrationNote   String?
+  settingsJson      Json
+  updatedById       String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([isActive, version])
+}

@@ -26,6 +26,7 @@ import {
   Send,
   Boxes,
   HelpCircle,
+  Star,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -35,6 +36,7 @@ import {
   getPortalTickets,
   createPortalTicket,
   replyPortalTicket,
+  submitPortalOrderSatisfaction,
   clearPortalToken,
   getPortalToken,
 } from "@/lib/api";
@@ -78,14 +80,24 @@ export default function ClientPortalDashboardPage() {
   });
 
   // Statement Query
-  const { data: statement } = useQuery({
+  const {
+    data: statement,
+    isLoading: isStatementLoading,
+    isError: isStatementError,
+    refetch: refetchStatement,
+  } = useQuery({
     queryKey: ["portal-statement"],
     queryFn: getPortalStatement,
     enabled: activeTab === "statement",
   });
 
   // Tickets Query
-  const { data: tickets = [] } = useQuery({
+  const {
+    data: tickets = [],
+    isLoading: isTicketsLoading,
+    isError: isTicketsError,
+    refetch: refetchTickets,
+  } = useQuery({
     queryKey: ["portal-tickets"],
     queryFn: getPortalTickets,
     enabled: activeTab === "warranty",
@@ -138,6 +150,39 @@ export default function ClientPortalDashboardPage() {
   const [ticketMessage, setTicketMessage] = React.useState("");
   const [ticketWarranty, setTicketWarranty] = React.useState(true);
   const [replyDrafts, setReplyDrafts] = React.useState<Record<string, string>>({});
+  const [ratingOrderId, setRatingOrderId] = React.useState<string | null>(null);
+  const [ratingScore, setRatingScore] = React.useState<number>(5);
+  const [ratingComment, setRatingComment] = React.useState<string>("");
+
+  const submitSatisfactionMutation = useMutation({
+    mutationFn: () => {
+      if (!ratingOrderId) throw new Error("سفارش انتخاب نشده");
+      return submitPortalOrderSatisfaction(ratingOrderId, {
+        satisfactionScore: ratingScore,
+        feedbackComment: ratingComment.trim() || undefined,
+        dissatisfactionReason:
+          ratingScore <= 3 ? ratingComment.trim() || "نیاز به بررسی پس از نصب" : undefined,
+      });
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["portal-dashboard"] });
+      setRatingOrderId(null);
+      setRatingComment("");
+      toast({
+        title: res.ticketCreated
+          ? "بازخورد ثبت و تیکت پیگیری فوری ایجاد شد"
+          : "با تشکر! امتیاز رضایت شما ثبت شد",
+        description: res.ticketCreated
+          ? `تیکت #${res.ticketNumber} برای پیگیری تیم فنی ثبت گردید.`
+          : res.pointsAwarded > 0
+            ? `${res.pointsAwarded.toLocaleString("fa-IR")} امتیاز هدیه به کیف‌پول باشگاه شما اضافه شد.`
+            : undefined,
+      });
+    },
+    onError: (err: any) => {
+      toast({ variant: "destructive", title: "خطا در ثبت نظر", description: err?.message });
+    },
+  });
 
   const createTicketMutation = useMutation({
     mutationFn: async () => {
@@ -368,6 +413,11 @@ export default function ClientPortalDashboardPage() {
                     </h2>
                     <p className="text-xs text-zinc-400 mt-1">
                       شماره پرونده: <span className="font-mono text-zinc-300">{customer.id.slice(0, 8)}</span>
+                      {customer.clubStatus && customer.clubStatus !== "NOT_ENROLLED" && (
+                        <span className="mr-2 inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-500/30">
+                          عضو رسمی باشگاه کاردو
+                        </span>
+                      )}
                     </p>
                   </div>
 
@@ -520,10 +570,86 @@ export default function ClientPortalDashboardPage() {
                         مشاهده مدل سه‌بعدی و سیر زنده
                       </a>
                     )}
+
+                    {(order.currentStage === "INSTALLED" || order.status === "COMPLETED") && (
+                      order.satisfaction?.status === "COMPLETED" ? (
+                        <div className="flex items-center justify-between text-[11px] rounded-xl bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 text-emerald-300">
+                          <span>امتیاز رضایت ثبت‌شده:</span>
+                          <span className="font-bold flex items-center gap-1">
+                            <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                            {(order.satisfaction.satisfactionScore || 5).toLocaleString("fa-IR")} / ۵
+                          </span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRatingOrderId(order.id);
+                            setRatingScore(5);
+                            setRatingComment("");
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold transition-all border border-emerald-500/30 cursor-pointer"
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                          ثبت امتیاز رضایت پس از نصب (دریافت امتیاز باشگاه)
+                        </button>
+                      )
+                    )}
                   </div>
                 ))}
               </div>
             </div>
+
+            {ratingOrderId && (
+              <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+                <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 w-full max-w-md space-y-4">
+                  <h3 className="font-bold text-base text-white flex items-center gap-2">
+                    <Star className="w-5 h-5 text-amber-400 fill-amber-400" />
+                    ثبت رضایت از پروژه و نصب
+                  </h3>
+                  <div className="flex items-center justify-center gap-2 py-2" dir="ltr">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setRatingScore(star)}
+                        className="p-1 cursor-pointer"
+                      >
+                        <Star
+                          className={`w-7 h-7 ${
+                            star <= ratingScore ? "fill-amber-400 text-amber-400" : "text-zinc-600"
+                          }`}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={ratingComment}
+                    onChange={(e) => setRatingComment(e.target.value)}
+                    placeholder="توضیحات یا پیشنهاد شما..."
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl p-3 text-xs text-white"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRatingOrderId(null)}
+                      className="px-4 py-2 rounded-xl border border-zinc-700 text-xs text-zinc-300"
+                    >
+                      انصراف
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitSatisfactionMutation.isPending}
+                      onClick={() => submitSatisfactionMutation.mutate()}
+                      className="px-4 py-2 rounded-xl bg-amber-500 text-stone-950 text-xs font-bold"
+                    >
+                      {submitSatisfactionMutation.isPending ? "در حال ثبت..." : "ثبت امتیاز"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* سوابق تراکنش‌های کیف‌پول */}
             <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-6 shadow-xl space-y-4">
@@ -809,7 +935,7 @@ export default function ClientPortalDashboardPage() {
                           className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-800/30 border border-zinc-800 text-xs"
                         >
                           <div>
-                            <span className="font-bold text-zinc-200">چک {ch.bankName || "بانک ملت"}</span>
+                            <span className="font-bold text-zinc-200">چک {ch.bankName || "بانک ثبت‌نشده"}</span>
                             <span className="text-zinc-500 font-mono text-[11px] mr-2">شماره: {ch.number}</span>
                             {ch.sayadId && (
                               <span className="text-zinc-400 font-mono text-[10px] block mt-0.5">
@@ -870,8 +996,21 @@ export default function ClientPortalDashboardPage() {
                   </div>
                 )}
               </div>
-            ) : (
+            ) : isStatementError ? (
+              <div className="py-8 text-center space-y-2">
+                <p className="text-xs text-rose-400">خطا در دریافت گردش حساب از سرور.</p>
+                <button
+                  type="button"
+                  onClick={() => void refetchStatement()}
+                  className="text-xs underline text-emerald-400"
+                >
+                  تلاش مجدد
+                </button>
+              </div>
+            ) : isStatementLoading ? (
               <p className="text-xs text-zinc-400 py-8 text-center">در حال دریافت گردش حساب...</p>
+            ) : (
+              <p className="text-xs text-zinc-400 py-8 text-center">گردش حسابی ثبت نشده است.</p>
             )}
           </div>
         )}
@@ -902,6 +1041,24 @@ export default function ClientPortalDashboardPage() {
 
               {/* لیست تیکت‌ها */}
               <div className="space-y-3">
+                {isTicketsLoading && (
+                  <p className="text-xs text-zinc-400 py-4 text-center">در حال بارگذاری تیکت‌ها...</p>
+                )}
+                {isTicketsError && (
+                  <div className="py-4 text-center space-y-2">
+                    <p className="text-xs text-rose-400">خطا در دریافت تیکت‌ها.</p>
+                    <button
+                      type="button"
+                      onClick={() => void refetchTickets()}
+                      className="text-xs underline text-emerald-400"
+                    >
+                      تلاش مجدد
+                    </button>
+                  </div>
+                )}
+                {!isTicketsLoading && !isTicketsError && tickets.length === 0 && (
+                  <p className="text-xs text-zinc-400 py-4 text-center">هنوز تیکتی ثبت نشده است.</p>
+                )}
                 {tickets.map((t) => (
                   <div
                     key={t.id}

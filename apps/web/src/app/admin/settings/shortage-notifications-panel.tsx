@@ -13,7 +13,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { BellRing, Search } from "lucide-react";
 
-import { getShopSettings, getStaffOptions, updateShopSettings } from "@/lib/api";
+import { getAdminShopSettings, getStaffOptions, updateShopSettings } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
 import { LoadingState, ErrorState } from "@/components/states";
 import { PageHeader } from "@/components/page-header";
@@ -32,7 +32,7 @@ const ROLE_LABELS: Record<string, string> = {
 
 export function ShortageNotificationPanel({ embedded }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
-  const settingsQ = useQuery({ queryKey: ["shop-settings"], queryFn: getShopSettings });
+  const settingsQ = useQuery({ queryKey: ["shop-settings", "admin"], queryFn: getAdminShopSettings });
   const staffQ = useQuery({ queryKey: ["staff-options"], queryFn: getStaffOptions });
 
   const [selected, setSelected] = React.useState<string[] | null>(null);
@@ -46,6 +46,7 @@ export function ShortageNotificationPanel({ embedded }: { embedded?: boolean } =
       toast.success("گیرندگان اعلان کسری ذخیره شد");
       setSelected(null);
       qc.invalidateQueries({ queryKey: ["shop-settings"] });
+      qc.invalidateQueries({ queryKey: ["shop-settings", "admin"] });
     },
     onError: (e: unknown) =>
       toast.error(e instanceof ApiException ? e.message : "ذخیره گیرندگان ناموفق بود"),

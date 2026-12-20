@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "@/styles/kardo-design-preview.css";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as SonnerToaster } from "@/components/ui/sonner";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -7,6 +8,13 @@ import { QueryProvider } from "@/components/query-provider";
 import { ServiceWorkerRegister } from "@/components/sw-register";
 import { UiScaleProvider, uiScaleBootScript } from "@/components/ui-scale-provider";
 import { BackupCloseGuard } from "@/components/backup-close-guard";
+import {
+  KardoDesignPreviewBar,
+  kardoDesignPreviewBootScript,
+} from "@/components/design-preview/kardo-design-preview-bar";
+
+const isDesignPreviewEnabled =
+  process.env.NEXT_PUBLIC_KARDO_DESIGN_PREVIEW === "1";
 
 export const metadata: Metadata = {
   title: "کاردو — پنل مدیریت فروشگاه",
@@ -43,6 +51,11 @@ export default function RootLayout({
       <head>
         {/* پیش از رنگ‌آمیزی اجرا می‌شود — توضیحش کنار خودِ اسکریپت است. */}
         <script dangerouslySetInnerHTML={{ __html: uiScaleBootScript }} />
+        {isDesignPreviewEnabled ? (
+          <script
+            dangerouslySetInnerHTML={{ __html: kardoDesignPreviewBootScript }}
+          />
+        ) : null}
       </head>
       <body
         className="font-sans antialiased bg-background text-foreground"
@@ -63,6 +76,7 @@ export default function RootLayout({
             <UiScaleProvider />
             {/* در مرورگر بی‌اثر است؛ فقط داخل قاب دسکتاپ فعال می‌شود. */}
             <BackupCloseGuard />
+            {isDesignPreviewEnabled ? <KardoDesignPreviewBar /> : null}
           </QueryProvider>
         </ThemeProvider>
       </body>

@@ -3,6 +3,7 @@ import {
   IsInt,
   IsOptional,
   IsArray,
+  IsBoolean,
   ValidateNested,
   ArrayMinSize,
   ArrayMaxSize,
@@ -191,6 +192,15 @@ export class CreateInvoiceDto {
   @IsOptional()
   @IsString()
   accountId?: string;
+
+  /**
+   * باز کردن/اتصال خودکار به حساب بازِ مشتری داخل همان تراکنشِ اتمیک فاکتور.
+   * به‌جای ساخت جداگانه حساب باز پیش از ثبت فاکتور، تا اگر فاکتور رد شد حساب
+   * بازِ خالی/یتیم در دیتابیس باقی نماند (02.05-F03).
+   */
+  @IsOptional()
+  @IsBoolean()
+  openOnAccount?: boolean;
 
   @IsOptional()
   @ValidateNested()

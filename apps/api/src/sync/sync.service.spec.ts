@@ -1,8 +1,62 @@
+import { ForbiddenException } from '@nestjs/common';
 import { SyncAgentService } from './sync-agent.service';
+import { SyncController } from './sync.controller';
+import { SyncModule } from './sync.module';
 import { SyncService } from './sync.service';
 
 describe('SyncService & SyncAgentService (#69, #71)', () => {
+  const prevAppRole = process.env.APP_ROLE;
+  const prevSyncRole = process.env.SYNC_ROLE;
+
+  afterEach(() => {
+    if (prevAppRole === undefined) delete process.env.APP_ROLE;
+    else process.env.APP_ROLE = prevAppRole;
+    if (prevSyncRole === undefined) delete process.env.SYNC_ROLE;
+    else process.env.SYNC_ROLE = prevSyncRole;
+  });
+
+  it('03.05-F05: blocks SyncController mounting and POST /sync/catalog execution on warehouse-only profile/node', async () => {
+    process.env.APP_ROLE = 'warehouse';
+    process.env.SYNC_ROLE = 'site';
+    const modMeta = SyncModule.forRole();
+    expect(modMeta.controllers ?? []).toHaveLength(0);
+
+    delete process.env.APP_ROLE;
+    process.env.SYNC_ROLE = 'site';
+    const defaultMeta = SyncModule.forRole();
+    expect(defaultMeta.controllers ?? []).toHaveLength(0);
+
+    process.env.APP_ROLE = 'site';
+    process.env.SYNC_ROLE = 'site';
+    const siteMeta = SyncModule.forRole();
+    expect(siteMeta.controllers).toContain(SyncController);
+
+    const prisma = {
+      location: { findFirst: jest.fn() },
+      inventory: { upsert: jest.fn() },
+      product: { upsert: jest.fn() },
+    };
+    const svc = new SyncService(prisma as any);
+    const ctrl = new SyncController(svc);
+
+    process.env.APP_ROLE = 'warehouse';
+    process.env.SYNC_ROLE = 'warehouse';
+    await expect(
+      ctrl.catalog({ storedUnit: 'RIAL', products: [] } as any),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.inventory.upsert).not.toHaveBeenCalled();
+
+    process.env.APP_ROLE = 'warehouse';
+    process.env.SYNC_ROLE = 'site';
+    await expect(
+      svc.applyCatalog({ storedUnit: 'RIAL', products: [] } as any),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.inventory.upsert).not.toHaveBeenCalled();
+  });
+
   it('upsertProduct syncs PRODUCT_IMAGE assets and compareAtPrice', async () => {
+    process.env.APP_ROLE = 'site';
+    process.env.SYNC_ROLE = 'site';
     const prisma = {
       location: { findFirst: jest.fn().mockResolvedValue({ id: 'loc-1' }) },
       brand: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn() },

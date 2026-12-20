@@ -1,19 +1,39 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import * as XLSX from 'xlsx';
 import { PrismaService } from '../prisma/prisma.service';
+import { InventoryService } from '../inventory/inventory.service';
+import {
+  forceTextCellsInColumn,
+  KARDEX_EXPORT_LIMIT,
+  sanitizeExcelSheetName,
+} from '../inventory/kardex-excel.helper';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 
-export const KARDEX_EXPORT_LIMIT = 50_000;
+export { KARDEX_EXPORT_LIMIT };
 
 /** خروجی اکسل گزارش‌ها — نگهداری، موجودی، کاردکس */
 @Injectable()
 export class ExportService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly warehouseAccess?: WarehouseAccessService,
+    @Optional() private readonly inventoryService?: InventoryService,
+  ) {}
 
-  private toXlsx(rows: Array<Record<string, unknown>>, sheetName: string): Buffer {
+  private toXlsx(
+    rows: Array<Record<string, unknown>>,
+    sheetName: string,
+    textColumns: string[] = [],
+  ): Buffer {
     const ws = XLSX.utils.json_to_sheet(rows);
+    for (const col of textColumns) {
+      forceTextCellsInColumn(ws, col, rows.length);
+    }
     const wb = XLSX.utils.book_new();
-    const safeSheet =
-      sheetName.replace(/[:\\/?*\[\]]/g, '_').trim().slice(0, 31) || 'Sheet1';
+    const safeSheet = sanitizeExcelSheetName(sheetName, 'Sheet1');
     XLSX.utils.book_append_sheet(wb, ws, safeSheet);
     return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
   }
@@ -45,11 +65,24 @@ export class ExportService {
     return this.toXlsx(rows, 'گزارش نگهداری');
   }
 
-  /** موجودی فعلی همه‌ی کالاها (جمع بین انبارها) */
-  async inventoryXlsx(warehouseId?: string): Promise<Buffer> {
+  /** موجودی فعلی همه‌ی کالاها (جمع بین انبارهای مجاز) */
+  async inventoryXlsx(
+    warehouseId?: string,
+    user?: WarehouseAccessActor,
+  ): Promise<Buffer> {
+    if (warehouseId) {
+      await this.warehouseAccess?.assertWarehouseAccess(user, warehouseId);
+    }
+    const allowed = await this.warehouseAccess?.resolveAllowedWarehouseIds(user);
+    const invWhere = warehouseId
+      ? { location: { warehouseId } }
+      : allowed != null
+        ? { location: { warehouseId: { in: allowed } } }
+        : undefined;
+
     const groups = await this.prisma.inventory.groupBy({
       by: ['productId'],
-      where: warehouseId ? { location: { warehouseId } } : undefined,
+      where: invWhere,
       _sum: { quantity: true },
     });
     const stockMap = new Map(groups.map((g) => [g.productId, g._sum.quantity ?? 0]));
@@ -68,77 +101,56 @@ export class ExportService {
       orderBy: { name: 'asc' },
     });
 
-    const rows = products.map((p) => ({
-      'کد کالا': p.sku,
-      'نام کالا': p.name,
-      'دسته': p.category?.name ?? '',
-      'برند': p.brand?.name ?? '',
-      'واحد': p.unit,
-      'موجودی': stockMap.get(p.id) ?? 0,
-      'حداقل موجودی': p.minStock,
-      'وضعیت':
-        (stockMap.get(p.id) ?? 0) < p.minStock ? 'زیر حداقل ⚠' : 'تأمین‌شده',
-    }));
+    const rows = products.map((p) => {
+      const stock = stockMap.get(p.id) ?? 0;
+      const isLow = stock < 0 || (p.minStock > 0 && stock <= p.minStock);
+      return {
+        'کد کالا': p.sku,
+        'نام کالا': p.name,
+        'دسته': p.category?.name ?? '',
+        'برند': p.brand?.name ?? '',
+        'واحد': p.unit,
+        'موجودی': stock,
+        'حداقل موجودی': p.minStock,
+        'وضعیت': isLow ? 'زیر حداقل ⚠' : 'تأمین‌شده',
+      };
+    });
 
-    return this.toXlsx(rows, 'موجودی انبار');
+    return this.toXlsx(rows, 'موجودی انبار', ['A']);
   }
 
-  /** کاردکس یک کالا — تا ۵۰٬۰۰۰ گردش اخیر به‌همراه هشدار در صورت برش */
+  /** کاردکس یک کالا — مسیر واحد مشترک با InventoryService.kardexExcelWithMeta */
   async kardexXlsxWithMeta(
     productId: string,
-  ): Promise<{ buffer: Buffer; truncated: boolean; limit: number }> {
+    user?: WarehouseAccessActor,
+    filters: {
+      startDate?: string;
+      endDate?: string;
+      action?: string;
+      warehouseId?: string;
+      locationId?: string;
+    } = {},
+  ): Promise<{ buffer: Buffer; truncated: boolean; limit: number; sku: string }> {
     if (!productId?.trim()) {
       throw new BadRequestException('شناسه کالا الزامی است.');
     }
-    const product = await this.prisma.product.findUnique({
-      where: { id: productId },
-      select: { name: true, sku: true },
-    });
-
-    const logs = await this.prisma.inventoryLog.findMany({
-      where: { productId },
-      orderBy: { createdAt: 'desc' },
-      take: KARDEX_EXPORT_LIMIT + 1,
-      include: {
-        location: { select: { name: true } },
-        user: { select: { fullName: true } },
-      },
-    });
-
-    const truncated = logs.length > KARDEX_EXPORT_LIMIT;
-    const slice = truncated ? logs.slice(0, KARDEX_EXPORT_LIMIT) : logs;
-
-    const rows: Array<Record<string, unknown>> = slice.map((log) => ({
-      'تاریخ': log.createdAt.toISOString().slice(0, 16).replace('T', ' '),
-      'عملیات': log.action,
-      'قفسه': log.location?.name ?? '',
-      'تعداد': log.quantity,
-      'کاربر': log.user?.fullName ?? '',
-      'توضیح': log.note ?? '',
-    }));
-
-    if (truncated) {
-      rows.unshift({
-        'تاریخ': '⚠️ هشدار',
-        'عملیات': 'TRUNCATED',
-        'قفسه': '',
-        'تعداد': KARDEX_EXPORT_LIMIT,
-        'کاربر': '',
-        'توضیح':
-          'تعداد گردش‌های این کالا بیش از ۵۰٬۰۰۰ ردیف است؛ فقط ۵۰٬۰۰۰ گردش اخیر در این فایل درج شده است.',
-      });
-    }
-
-    return {
-      buffer: this.toXlsx(rows, `کاردکس ${product?.name ?? productId}`),
-      truncated,
-      limit: KARDEX_EXPORT_LIMIT,
-    };
+    const inv =
+      this.inventoryService ??
+      new InventoryService(
+        this.prisma,
+        undefined as any,
+        undefined as any,
+        this.warehouseAccess,
+      );
+    return inv.kardexExcelWithMeta(productId, filters, user);
   }
 
   /** کاردکس یک کالا — همه‌ی لاگ‌های انبار */
-  async kardexXlsx(productId: string): Promise<Buffer> {
-    const { buffer } = await this.kardexXlsxWithMeta(productId);
+  async kardexXlsx(
+    productId: string,
+    user?: WarehouseAccessActor,
+  ): Promise<Buffer> {
+    const { buffer } = await this.kardexXlsxWithMeta(productId, user);
     return buffer;
   }
 }

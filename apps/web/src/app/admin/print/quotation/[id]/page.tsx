@@ -6,6 +6,7 @@ import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getQuotation } from "@/lib/api";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
 import { faDate } from "@/lib/format";
 import type { PaperSize } from "../../_components/print-styles";
@@ -72,6 +73,7 @@ export default function QuotationPrintPage({
             type="button"
             onClick={() => {
               const q = quotation.data;
+              const u = unitLabel();
               void exportStructuredExcel({
                 filename: `پیش-فاکتور-${q.number}`,
                 sheetName: "پیش‌فاکتور",
@@ -87,9 +89,9 @@ export default function QuotationPrintPage({
                   { header: "کد کالا", key: "sku", width: 16 },
                   { header: "تعداد", key: "qty", width: 12 },
                   { header: "واحد", key: "unit", width: 10 },
-                  { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
-                  { header: "تخفیف (تومان)", key: "discount", width: 16 },
-                  { header: "جمع (تومان)", key: "total", width: 20 },
+                  { header: `قیمت واحد (${u})`, key: "unitPrice", width: 18 },
+                  { header: `تخفیف (${u})`, key: "discount", width: 16 },
+                  { header: `جمع (${u})`, key: "total", width: 20 },
                 ],
                 rows: (q.lines ?? []).map((l, i) => ({
                   idx: i + 1,
@@ -97,13 +99,13 @@ export default function QuotationPrintPage({
                   sku: l.product.sku ?? "—",
                   qty: l.quantity,
                   unit: l.product.unit ?? "",
-                  unitPrice: l.unitPrice,
-                  discount: l.discount ?? 0,
-                  total: l.quantity * l.unitPrice - (l.discount ?? 0),
+                  unitPrice: toDisplay(l.unitPrice),
+                  discount: toDisplay(l.discount ?? 0),
+                  total: toDisplay(l.quantity * l.unitPrice - (l.discount ?? 0)),
                 })),
                 summaryRows: [
-                  ["تخفیف پیش‌فاکتور", q.discount],
-                  ["مبلغ کل (تومان)", q.total],
+                  [`تخفیف پیش‌فاکتور (${u})`, toDisplay(q.discount)],
+                  [`مبلغ کل (${u})`, toDisplay(q.total)],
                 ],
               });
             }}

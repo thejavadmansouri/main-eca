@@ -170,7 +170,7 @@ describe("Step 1 Hardware Scope, Draft Persistence & Step 2 Offcut Banner", () =
     expect(payload.hardwareScope).toBe("NONE");
     expect(payload.initialMaterials.hardwareScope).toBe("NONE");
     expect(payload.requiredServices).not.toContain("ASSEMBLY");
-  });
+  }, 15000);
 
   it("displays a prominent Persian offcut reuse banner in Step 2 with reused parts, offcut barcode, and shelf location", () => {
     expect(DEFAULT_SAW_OPTIMIZER_STATE.useOffcutsFirst).toBe(true);

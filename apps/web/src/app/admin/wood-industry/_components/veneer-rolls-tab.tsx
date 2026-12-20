@@ -83,16 +83,16 @@ export function VeneerRollsTab() {
 
   const [isAddOpen, setIsAddOpen] = React.useState(false);
   const [newRoll, setNewRoll] = React.useState({
-    name: "رول ممبران وکیوم PVC",
+    name: "",
     stockKind: "PVC_MEMBRANE_ROLL" as VeneerStockKind,
-    colorCode: "SM-101",
-    colorName: "سفید سوپرمات",
+    colorCode: "",
+    colorName: "",
     widthMm: 1400,
-    initialLengthMeters: 50,
+    initialLengthMeters: 0,
     thicknessMm: 0.4,
     grainDirection: "LENGTHWISE" as "LENGTHWISE" | "NONE",
-    shelfLocation: "قفسه روکش R1",
-    unitPricePerSqM: 320000,
+    shelfLocation: "",
+    unitPricePerSqM: 0,
     lowStockThresholdMeters: 5,
   });
 
@@ -141,6 +141,7 @@ export function VeneerRollsTab() {
     edgeAllowanceMm: number;
     partGapMm: number;
     allowGrainRotation: boolean;
+    stationCode?: "VACUUM" | "VENEER_PRESS";
   };
 
   const planMutation = useMutation({
@@ -403,6 +404,8 @@ export function VeneerRollsTab() {
                 planMutation.mutate({
                   veneerStockId: selectedRollId || undefined,
                   productionOrderId: selectedOrderId || undefined,
+                  stationCode:
+                    selectedRoll?.stockKind === "PVC_MEMBRANE_ROLL" ? "VACUUM" : "VENEER_PRESS",
                   edgeAllowanceMm,
                   partGapMm,
                   allowGrainRotation: allowRotation,
@@ -548,12 +551,37 @@ export function VeneerRollsTab() {
 
               <Button
                 className="w-full h-9 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
-                disabled={!isPlanMatchingSelection || !plan.isEnoughInRoll || consumeMutation.isPending}
+                disabled={
+                  !isPlanMatchingSelection ||
+                  !plan.isEnoughInRoll ||
+                  plan.requiredLengthMm <= 0 ||
+                  consumeMutation.isPending
+                }
                 onClick={() => consumeMutation.mutate()}
               >
                 <PackageCheck className="size-4" />
                 ثبت برش و کسر {toFa(plan.requiredMeters)} متر از انبار روکش
               </Button>
+              {plan.filteringSummary &&
+                (plan.filteringSummary.excludedByStationCount > 0 ||
+                  plan.filteringSummary.excludedByColorCount > 0) && (
+                  <div className="p-2.5 rounded-xl border border-sky-500/30 bg-sky-500/10 text-[11px] text-sky-900 dark:text-sky-200 space-y-0.5">
+                    <div className="font-bold">
+                      فیلتر خودکار: {toFa(plan.filteringSummary.includedRows)} از{" "}
+                      {toFa(plan.filteringSummary.totalOrderRows)} ردیف سفارش وارد چیدمان شد.
+                    </div>
+                    {plan.filteringSummary.excludedByStationCount > 0 && (
+                      <div>
+                        • {toFa(plan.filteringSummary.excludedByStationCount)} ردیف مربوط به ایستگاه دیگر حذف شد
+                      </div>
+                    )}
+                    {plan.filteringSummary.excludedByColorCount > 0 && (
+                      <div>
+                        • {toFa(plan.filteringSummary.excludedByColorCount)} ردیف غیرهم‌رنگ با رول حذف شد
+                      </div>
+                    )}
+                  </div>
+                )}
             </div>
 
             {/* نقشه بصری SVG عرض رول و قطعات */}

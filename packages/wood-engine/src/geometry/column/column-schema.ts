@@ -101,6 +101,7 @@ export type StaveSpecInput = z.input<typeof staveSpecSchema>;
 export const columnChainSpecSchema = z.strictObject({
   kind: z.enum(['STAVE_CHAIN', 'COMPOSITE_STRIPS']),
   mode: z.literal('STAVE_CHAIN').optional(),
+  axisOrientation: z.enum(['VERTICAL', 'HORIZONTAL']).optional(),
   dimensionBasis: dimensionBasisSchema.default('FINISHED_FACE'),
   widthDistribution: widthDistributionSchema.default('AUTO_FROM_FORM'),
   form: columnFormSchema.optional(),
@@ -220,6 +221,8 @@ export const compositeProjectSubItemKindSchema = z.enum([
   'COLUMN',
   'CURVE_ARCH',
   'ACCESSORY',
+  'PARAMETRIC_ASSEMBLY',
+  'LINEAR_TRIM',
 ]);
 export type CompositeProjectSubItemKind = z.infer<typeof compositeProjectSubItemKindSchema>;
 
@@ -258,3 +261,198 @@ export const studioCompositeProjectSpecSchema = z.strictObject({
 });
 export type StudioCompositeProjectSpec = z.infer<typeof studioCompositeProjectSpecSchema>;
 export type StudioCompositeProjectSpecInput = z.input<typeof studioCompositeProjectSpecSchema>;
+
+export type CompositeSnapMode =
+  | 'ATTACH_RIGHT'
+  | 'ATTACH_LEFT'
+  | 'ATTACH_FRONT'
+  | 'ATTACH_BACK'
+  | 'STACK_ON_TOP'
+  | 'ALIGN_BOTTOM'
+  | 'ALIGN_TOP'
+  | 'ALIGN_FRONT'
+  | 'ALIGN_BACK'
+  | 'TURN_L_90_RIGHT'
+  | 'TURN_L_90_LEFT';
+
+export interface CompositeSubItemBox {
+  subItemId: string;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+const roundSnap2 = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * Computes world-space axis-aligned bounding boxes for each sub-item in a
+ * compiled `COMPOSITE_PROJECT` row from its `placements3D`.
+ */
+export function computeCompositeSubItemBoxes(params: {
+  studioRowId: string;
+  subItems: readonly CompositeProjectSubItem[];
+  placements3D: ReadonlyArray<{
+    partId: string;
+    partKey: string;
+    partKind: string;
+    dimsMm: { widthMm: number; heightMm: number; depthMm: number };
+    positionMm: { x: number; y: number; z: number };
+    rotationRad: { x: number; y: number; z: number };
+  }>;
+}): Map<string, CompositeSubItemBox> {
+  const result = new Map<string, CompositeSubItemBox>();
+  for (const sub of params.subItems) {
+    const encodedRowPrefix = encodeURIComponent(`${params.studioRowId}__${sub.subItemId}`);
+    const accKey = `sub-${sub.subItemId}`;
+    const matching = params.placements3D.filter(p => {
+      if (p.partKind !== 'COMPONENT') return false;
+      if (sub.kind === 'ACCESSORY') {
+        return p.partKey === accKey || p.partId.endsWith(`/${accKey}`);
+      }
+      const seg = p.partId.split('/')[1] ?? '';
+      return seg === encodedRowPrefix;
+    });
+    if (matching.length === 0) {
+      const t = sub.transform3D ?? { xMm: 0, yMm: 0, zMm: 0, rotYDeg: 0 };
+      result.set(sub.subItemId, {
+        subItemId: sub.subItemId,
+        minX: t.xMm - 100,
+        maxX: t.xMm + 100,
+        minY: t.yMm,
+        maxY: t.yMm + 100,
+        minZ: t.zMm - 100,
+        maxZ: t.zMm + 100,
+      });
+      continue;
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    for (const p of matching) {
+      const cosY = Math.abs(Math.cos(p.rotationRad.y));
+      const sinY = Math.abs(Math.sin(p.rotationRad.y));
+      const halfW = (p.dimsMm.widthMm * cosY + p.dimsMm.depthMm * sinY) / 2;
+      const halfD = (p.dimsMm.widthMm * sinY + p.dimsMm.depthMm * cosY) / 2;
+      const halfH = p.dimsMm.heightMm / 2;
+      minX = Math.min(minX, p.positionMm.x - halfW);
+      maxX = Math.max(maxX, p.positionMm.x + halfW);
+      minY = Math.min(minY, p.positionMm.y - halfH);
+      maxY = Math.max(maxY, p.positionMm.y + halfH);
+      minZ = Math.min(minZ, p.positionMm.z - halfD);
+      maxZ = Math.max(maxZ, p.positionMm.z + halfD);
+    }
+
+    result.set(sub.subItemId, {
+      subItemId: sub.subItemId,
+      minX: roundSnap2(minX),
+      maxX: roundSnap2(maxX),
+      minY: roundSnap2(minY),
+      maxY: roundSnap2(maxY),
+      minZ: roundSnap2(minZ),
+      maxZ: roundSnap2(maxZ),
+    });
+  }
+  return result;
+}
+
+/**
+ * Computes the updated `Transform3D` that snaps `target` relative to `anchor`.
+ */
+export function computeCompositeSnapTransform(params: {
+  targetBox: CompositeSubItemBox;
+  anchorBox: CompositeSubItemBox;
+  targetTransform: Transform3D;
+  mode: CompositeSnapMode;
+}): Transform3D {
+  const { targetBox, anchorBox, targetTransform, mode } = params;
+  const cur: Transform3D = {
+    xMm: targetTransform.xMm ?? 0,
+    yMm: targetTransform.yMm ?? 0,
+    zMm: targetTransform.zMm ?? 0,
+    rotYDeg: targetTransform.rotYDeg ?? 0,
+  };
+  const targetW = targetBox.maxX - targetBox.minX;
+  const targetD = targetBox.maxZ - targetBox.minZ;
+
+  switch (mode) {
+    case 'ATTACH_RIGHT':
+      return {
+        ...cur,
+        xMm: roundSnap2(cur.xMm + (anchorBox.maxX - targetBox.minX)),
+        yMm: roundSnap2(cur.yMm + (anchorBox.minY - targetBox.minY)),
+        zMm: roundSnap2(cur.zMm + (anchorBox.maxZ - targetBox.maxZ)),
+      };
+    case 'ATTACH_LEFT':
+      return {
+        ...cur,
+        xMm: roundSnap2(cur.xMm + (anchorBox.minX - targetBox.maxX)),
+        yMm: roundSnap2(cur.yMm + (anchorBox.minY - targetBox.minY)),
+        zMm: roundSnap2(cur.zMm + (anchorBox.maxZ - targetBox.maxZ)),
+      };
+    case 'ATTACH_FRONT':
+      return {
+        ...cur,
+        zMm: roundSnap2(cur.zMm + (anchorBox.maxZ - targetBox.minZ)),
+      };
+    case 'ATTACH_BACK':
+      return {
+        ...cur,
+        zMm: roundSnap2(cur.zMm + (anchorBox.minZ - targetBox.maxZ)),
+      };
+    case 'STACK_ON_TOP':
+      return {
+        ...cur,
+        yMm: roundSnap2(cur.yMm + (anchorBox.maxY - targetBox.minY)),
+      };
+    case 'ALIGN_BOTTOM':
+      return {
+        ...cur,
+        yMm: roundSnap2(cur.yMm + (anchorBox.minY - targetBox.minY)),
+      };
+    case 'ALIGN_TOP':
+      return {
+        ...cur,
+        yMm: roundSnap2(cur.yMm + (anchorBox.maxY - targetBox.maxY)),
+      };
+    case 'ALIGN_FRONT':
+      return {
+        ...cur,
+        zMm: roundSnap2(cur.zMm + (anchorBox.maxZ - targetBox.maxZ)),
+      };
+    case 'ALIGN_BACK':
+      return {
+        ...cur,
+        zMm: roundSnap2(cur.zMm + (anchorBox.minZ - targetBox.minZ)),
+      };
+    case 'TURN_L_90_RIGHT': {
+      const nextRot = (cur.rotYDeg + 90) % 360;
+      const newSpanX = targetD;
+      const newSpanZ = targetW;
+      return {
+        xMm: roundSnap2(anchorBox.maxX - newSpanX / 2),
+        yMm: roundSnap2(cur.yMm + (anchorBox.minY - targetBox.minY)),
+        zMm: roundSnap2(anchorBox.maxZ + newSpanZ / 2),
+        rotYDeg: nextRot,
+      };
+    }
+    case 'TURN_L_90_LEFT': {
+      const nextRot = (cur.rotYDeg - 90 + 360) % 360;
+      const newSpanX = targetD;
+      const newSpanZ = targetW;
+      return {
+        xMm: roundSnap2(anchorBox.minX + newSpanX / 2),
+        yMm: roundSnap2(cur.yMm + (anchorBox.minY - targetBox.minY)),
+        zMm: roundSnap2(anchorBox.maxZ + newSpanZ / 2),
+        rotYDeg: nextRot,
+      };
+    }
+  }
+}

@@ -125,7 +125,7 @@ describe("1C Phase 1 Web & Engine Integration", () => {
     });
     const decoded = readOrderSnapshot(JSON.parse(JSON.stringify(snap)));
     expect(decoded.kind).toBe("APPROVED");
-    if (decoded.kind === "APPROVED") expect(decoded.schemaVersion).toBe(2);
+    if (decoded.kind === "APPROVED") expect(decoded.schemaVersion).toBe(3);
 
     // Web SUB_ASSEMBLY exclusion across Step2, Nesting, and Cutlist PDF
     expect(

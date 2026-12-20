@@ -16,14 +16,18 @@ import {
 } from "lucide-react";
 
 import {
+  decideAdvanceWorkflow,
+  decideLeaveWorkflow,
   getAssetImageUrl,
   getWorkshopControlCenter,
+  markAdvancePaid,
   resolveControlCenterQc,
-  updateLeaveStatus,
-  updateSalaryAdvanceStatus,
 } from "@/lib/api";
-import { unitLabel } from "@/lib/currency";
-import { faDate, money, toFa } from "@/lib/format";
+import { ApiException } from "@/lib/api-error-messages";
+import { useAuthStore } from "@/lib/auth-store";
+import { useFallbackPoll } from "@/lib/use-live-events";
+import { convert, currencyConfig, unitLabel } from "@/lib/currency";
+import { faDate, formatNumberFa, toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -117,13 +121,21 @@ function AuthenticatedPhotoPreview({ url, alt }: { url?: string | null; alt: str
 export default function WorkshopControlCenterPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const user = useAuthStore((s) => s.user);
+  const perms = user?.permissions ?? [];
+  const isAdmin = user?.role === "ADMIN" || perms.includes("*");
+  const fallbackPoll = useFallbackPoll(10_000);
   const [activeTab, setActiveTab] = React.useState("qc");
   const [notesMap, setNotesMap] = React.useState<Record<string, string>>({});
+  const panelUnit = currencyConfig().panel;
+  const formatAdvanceMoney = (rialValue: number) =>
+    formatNumberFa(Math.round(convert(rialValue, "RIAL", panelUnit)));
 
   const dataQ = useQuery({
     queryKey: ["workshop-control-center"],
     queryFn: getWorkshopControlCenter,
-    refetchInterval: 8000,
+    refetchInterval: fallbackPoll,
+    retry: false,
   });
 
   const qcResolveMutation = useMutation({
@@ -151,36 +163,119 @@ export default function WorkshopControlCenterPage() {
   });
 
   const leaveMutation = useMutation({
-    mutationFn: ({ id, status, managerNotes }: { id: string; status: string; managerNotes?: string }) =>
-      updateLeaveStatus(id, { status, managerNotes }),
+    mutationFn: ({
+      id,
+      action,
+      comment,
+    }: {
+      id: string;
+      action: "APPROVE" | "REJECT";
+      comment?: string;
+    }) => decideLeaveWorkflow(id, { action, comment }),
     onSuccess: () => {
       toast({ title: "وضعیت مرخصی به‌روزرسانی شد" });
       qc.invalidateQueries({ queryKey: ["workshop-control-center"] });
+      qc.invalidateQueries({ queryKey: ["hr-leaves"] });
     },
     onError: (err: any) => {
       toast({ variant: "destructive", title: "خطا", description: err?.message });
     },
   });
 
-  const advanceMutation = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: string }) =>
-      updateSalaryAdvanceStatus(id, {
-        status,
-        paidDate: status === "PAID" ? new Date().toISOString() : undefined,
+  const advanceDecideMutation = useMutation({
+    mutationFn: ({
+      id,
+      action,
+      comment,
+    }: {
+      id: string;
+      action: "APPROVE" | "REJECT";
+      comment?: string;
+    }) => decideAdvanceWorkflow(id, { action, comment }),
+    onSuccess: () => {
+      toast({ title: "وضعیت بررسی مساعده ثبت شد" });
+      qc.invalidateQueries({ queryKey: ["workshop-control-center"] });
+      qc.invalidateQueries({ queryKey: ["hr-advances"] });
+    },
+    onError: (err: any) => {
+      toast({ variant: "destructive", title: "خطا", description: err?.message });
+    },
+  });
+
+  const advancePayMutation = useMutation({
+    mutationFn: ({ id, managerNotes }: { id: string; managerNotes?: string }) =>
+      markAdvancePaid(id, {
+        paidDate: new Date().toISOString(),
+        managerNotes,
       }),
     onSuccess: () => {
-      toast({ title: "وضعیت مساعده به‌روزرسانی شد" });
+      toast({ title: "پرداخت خزانه مساعده با موفقیت ثبت شد" });
       qc.invalidateQueries({ queryKey: ["workshop-control-center"] });
+      qc.invalidateQueries({ queryKey: ["hr-advances"] });
     },
     onError: (err: any) => {
       toast({ variant: "destructive", title: "خطا", description: err?.message });
     },
   });
 
+  const isForbidden =
+    dataQ.error instanceof ApiException && dataQ.error.status === 403;
   const summary = dataQ.data?.summary;
+  const caps = dataQ.data?.capabilities;
+  const canApproveHr =
+    caps?.canApproveHr ?? (isAdmin || perms.includes("hr:manage") || perms.includes("hr:approve"));
+  const canPayTreasury =
+    caps?.canPayTreasury ?? (isAdmin || perms.includes("treasury:payroll_pay") || perms.includes("treasury:manage"));
+  const hrAccessDenied = Boolean(caps?.hrAccessDenied);
   const qcItems = dataQ.data?.qcItems ?? [];
   const pendingLeaves = dataQ.data?.pendingLeaves ?? [];
   const pendingAdvances = dataQ.data?.pendingAdvances ?? [];
+
+  if (dataQ.isLoading) {
+    return (
+      <div className="flex flex-col gap-4 select-none" dir="rtl">
+        <PageHeader
+          title="مرکز کنترل یکپارچه کارگاه و پرسنل"
+          description="در حال بارگذاری اطلاعات کنترل کیفی و کارگزینی..."
+          icon={ShieldCheck}
+        />
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {Array.from({ length: 5 }).map((_, idx) => (
+            <Card key={idx} className="p-4 rounded-2xl h-20 animate-pulse bg-muted/40" />
+          ))}
+        </div>
+        <Card className="p-10 text-center text-sm font-bold text-muted-foreground rounded-2xl">
+          در حال دریافت داده‌های زنده از سرور...
+        </Card>
+      </div>
+    );
+  }
+
+  if (dataQ.isError) {
+    return (
+      <div className="flex flex-col gap-4 select-none" dir="rtl">
+        <PageHeader
+          title="مرکز کنترل یکپارچه کارگاه و پرسنل"
+          description="مدیریت ارجاعات کنترل کیفی قطعات، مرخصی و مساعده"
+          icon={ShieldCheck}
+          onRefresh={() => dataQ.refetch()}
+        />
+        <Card className="p-8 rounded-2xl border-destructive/40 bg-destructive/5 text-center space-y-3">
+          <p className="text-sm font-bold text-destructive">
+            {isForbidden
+              ? "شما مجوز مشاهده مرکز کنترل یکپارچه را ندارید (عدم دسترسی ۴۰۳)."
+              : `خطا در دریافت اطلاعات مرکز کنترل: ${dataQ.error?.message || "خطای ارتباط با سرور"}`}
+          </p>
+          {!isForbidden && (
+            <Button size="sm" variant="outline" onClick={() => dataQ.refetch()}>
+              <RefreshCw className="size-3.5 ml-1.5" />
+              تلاش مجدد
+            </Button>
+          )}
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4 select-none" dir="rtl">
@@ -357,7 +452,11 @@ export default function WorkshopControlCenterPage() {
         </TabsContent>
 
         <TabsContent value="leaves" className="mt-4 space-y-3">
-          {pendingLeaves.length === 0 ? (
+          {hrAccessDenied ? (
+            <Card className="p-8 text-center text-sm font-bold text-amber-700 border-amber-500/40 bg-amber-500/5 rounded-2xl">
+              برای مشاهده یا بررسی درخواست‌های مرخصی پرسنل، مجوز کارگزینی (`hr:view` / `hr:approve`) لازم است.
+            </Card>
+          ) : pendingLeaves.length === 0 ? (
             <Card className="p-10 text-center text-sm font-bold text-muted-foreground rounded-2xl">
               هیچ درخواست مرخصی در انتظار تایید نیست.
             </Card>
@@ -389,29 +488,41 @@ export default function WorkshopControlCenterPage() {
                       className="h-9 text-xs rounded-xl"
                     />
                     <div className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        disabled={leaveMutation.isPending}
-                        onClick={() =>
-                          leaveMutation.mutate({ id: leave.id, status: "APPROVED", managerNotes: noteVal })
-                        }
-                        className="flex-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
-                      >
-                        <CheckCircle2 className="size-3.5" />
-                        تایید مرخصی
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={leaveMutation.isPending}
-                        onClick={() =>
-                          leaveMutation.mutate({ id: leave.id, status: "REJECTED", managerNotes: noteVal })
-                        }
-                        className="flex-1 text-xs font-bold text-rose-600 border-rose-500/40 gap-1"
-                      >
-                        <XCircle className="size-3.5" />
-                        رد درخواست
-                      </Button>
+                      {canApproveHr ? (
+                        <>
+                          <Button
+                            size="sm"
+                            disabled={leaveMutation.isPending}
+                            onClick={() =>
+                              leaveMutation.mutate({ id: leave.id, action: "APPROVE", comment: noteVal || undefined })
+                            }
+                            className="flex-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            تایید مرخصی
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={leaveMutation.isPending}
+                            onClick={() =>
+                              leaveMutation.mutate({
+                                id: leave.id,
+                                action: "REJECT",
+                                comment: noteVal.trim() || "رد از مرکز کنترل",
+                              })
+                            }
+                            className="flex-1 text-xs font-bold text-rose-600 border-rose-500/40 gap-1"
+                          >
+                            <XCircle className="size-3.5" />
+                            رد درخواست
+                          </Button>
+                        </>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">
+                          فقط قابل مشاهده (نیازمند مجوز تایید کارگزینی)
+                        </span>
+                      )}
                     </div>
                   </Card>
                 );
@@ -421,9 +532,13 @@ export default function WorkshopControlCenterPage() {
         </TabsContent>
 
         <TabsContent value="advances" className="mt-4 space-y-3">
-          {pendingAdvances.length === 0 ? (
+          {hrAccessDenied ? (
+            <Card className="p-8 text-center text-sm font-bold text-amber-700 border-amber-500/40 bg-amber-500/5 rounded-2xl">
+              برای مشاهده یا پرداخت درخواست‌های مساعده، مجوز کارگزینی یا پرداخت خزانه لازم است.
+            </Card>
+          ) : pendingAdvances.length === 0 ? (
             <Card className="p-10 text-center text-sm font-bold text-muted-foreground rounded-2xl">
-              هیچ درخواست مساعده‌ای در انتظار بررسی نیست.
+              هیچ درخواست مساعده‌ای در انتظار بررسی یا واریز نیست.
             </Card>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -431,45 +546,97 @@ export default function WorkshopControlCenterPage() {
                 const empName = adv.employee
                   ? `${adv.employee.firstName} ${adv.employee.lastName}`
                   : "پرسنل";
+                const isApprovedAwaitingPay = adv.status === "APPROVED";
+                const noteVal = notesMap[`adv:${adv.id}`] || "";
 
                 return (
                   <Card key={adv.id} className="p-4 rounded-2xl space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-black">{empName}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-black">{empName}</span>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[10px] font-bold",
+                            isApprovedAwaitingPay
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700"
+                              : "border-amber-500/40 bg-amber-500/10 text-amber-700",
+                          )}
+                        >
+                          {isApprovedAwaitingPay ? "تأییدشده — در انتظار واریز خزانه" : "در انتظار تأیید کارگزینی"}
+                        </Badge>
+                      </div>
                       <span className="text-base font-black text-emerald-700 font-mono">
-                        {money(adv.amount)} {unitLabel()}
+                        {formatAdvanceMoney(adv.amount)} {unitLabel(panelUnit)}
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground">
                       دوره فیش: <strong>{PERSIAN_MONTHS[(adv.periodMonth || 1) - 1]} {toFa(adv.periodYear)}</strong>
                     </p>
                     {adv.reason && <p className="text-xs">توضیحات: {adv.reason}</p>}
+                    <Input
+                      value={noteVal}
+                      onChange={(e) => setNotesMap((m) => ({ ...m, [`adv:${adv.id}`]: e.target.value }))}
+                      placeholder="یادداشت / شرح تصمیم (اختیاری)..."
+                      className="h-9 text-xs rounded-xl"
+                    />
                     <div className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        disabled={advanceMutation.isPending}
-                        onClick={() => advanceMutation.mutate({ id: adv.id, status: "APPROVED" })}
-                        className="flex-1 text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white"
-                      >
-                        موافقت
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={advanceMutation.isPending}
-                        onClick={() => advanceMutation.mutate({ id: adv.id, status: "PAID" })}
-                        className="flex-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
-                      >
-                        ثبت واریز
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={advanceMutation.isPending}
-                        onClick={() => advanceMutation.mutate({ id: adv.id, status: "REJECTED" })}
-                        className="flex-1 text-xs font-bold text-rose-600 border-rose-500/40"
-                      >
-                        رد
-                      </Button>
+                      {!isApprovedAwaitingPay && canApproveHr && (
+                        <>
+                          <Button
+                            size="sm"
+                            disabled={advanceDecideMutation.isPending}
+                            onClick={() =>
+                              advanceDecideMutation.mutate({
+                                id: adv.id,
+                                action: "APPROVE",
+                                comment: noteVal || undefined,
+                              })
+                            }
+                            className="flex-1 text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white"
+                          >
+                            موافقت کارگزینی
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={advanceDecideMutation.isPending}
+                            onClick={() =>
+                              advanceDecideMutation.mutate({
+                                id: adv.id,
+                                action: "REJECT",
+                                comment: noteVal.trim() || "رد از مرکز کنترل",
+                              })
+                            }
+                            className="flex-1 text-xs font-bold text-rose-600 border-rose-500/40"
+                          >
+                            رد درخواست
+                          </Button>
+                        </>
+                      )}
+                      {isApprovedAwaitingPay && canPayTreasury && (
+                        <Button
+                          size="sm"
+                          disabled={advancePayMutation.isPending}
+                          onClick={() =>
+                            advancePayMutation.mutate({
+                              id: adv.id,
+                              managerNotes: noteVal || undefined,
+                            })
+                          }
+                          className="flex-1 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                        >
+                          ثبت واریز خزانه
+                        </Button>
+                      )}
+                      {((!isApprovedAwaitingPay && !canApproveHr) ||
+                        (isApprovedAwaitingPay && !canPayTreasury)) && (
+                        <span className="text-[11px] text-muted-foreground">
+                          {isApprovedAwaitingPay
+                            ? "نیازمند مجوز پرداخت خزانه (`treasury:payroll_pay`)"
+                            : "نیازمند مجوز تأیید کارگزینی (`hr:approve`)"}
+                        </span>
+                      )}
                     </div>
                   </Card>
                 );

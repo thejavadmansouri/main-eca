@@ -1,4 +1,4 @@
-import { BadRequestException, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FixedAccount, Role, VoucherSourceType } from '@prisma/client';
@@ -330,5 +330,235 @@ describe('Manual Accounting Vouchers (POST /vouchers)', () => {
         ],
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('01.01-F02: ثبت سند دستی روی حساب‌های کنترلی عملیاتی (مثل CUSTOMERS و SALES) رد می‌شود', async () => {
+    for (const controlAcc of [
+      FixedAccount.CUSTOMERS,
+      FixedAccount.SUPPLIERS,
+      FixedAccount.CHEQUES,
+      FixedAccount.CHEQUES_PAYABLE,
+      FixedAccount.SALES,
+      FixedAccount.SALES_RETURN,
+      FixedAccount.DISCOUNT,
+      FixedAccount.FINANCE_CHARGE,
+    ]) {
+      await expect(
+        controller.createManual({
+          lines: [
+            { account: controlAcc, debit: 5000, credit: 0 },
+            { account: FixedAccount.CASH, debit: 0, credit: 5000 },
+          ],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(posting.post).not.toHaveBeenCalled();
+  });
+
+  it('01.01-F02: ناهماهنگی نوع حساب خزانه با CASH در برابر BANK رد می‌شود و voucherId روی TreasuryTransaction ثبت می‌شود', async () => {
+    prisma.treasuryAccount.findMany.mockResolvedValueOnce([
+      { id: 'bank-1', name: 'بانک ملت', type: 'BANK', isActive: true },
+    ]);
+    await expect(
+      controller.createManual({
+        lines: [
+          { account: FixedAccount.OPERATING_EXPENSE, debit: 1000, credit: 0 },
+          {
+            account: FixedAccount.CASH,
+            debit: 0,
+            credit: 1000,
+            treasuryAccountId: 'bank-1',
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    prisma.treasuryAccount.findMany.mockResolvedValueOnce([
+      { id: 'cash-1', name: 'صندوق اصلی', type: 'CASH_DESK', isActive: true },
+    ]);
+    await expect(
+      controller.createManual({
+        lines: [
+          { account: FixedAccount.OPERATING_EXPENSE, debit: 1000, credit: 0 },
+          {
+            account: FixedAccount.BANK,
+            debit: 0,
+            credit: 1000,
+            treasuryAccountId: 'cash-1',
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    prisma.treasuryAccount.findMany.mockResolvedValueOnce([
+      { id: 'bank-1', name: 'بانک ملت', type: 'BANK', isActive: true },
+    ]);
+    await controller.createManual({
+      lines: [
+        {
+          account: FixedAccount.BANK,
+          debit: 2000,
+          credit: 0,
+          treasuryAccountId: 'bank-1',
+        },
+        { account: FixedAccount.OPENING_BALANCE, debit: 0, credit: 2000 },
+      ],
+    });
+    expect(prisma.treasuryTransaction.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          voucherId: 'v-manual-1',
+        }),
+      }),
+    );
+  });
+
+  it('01.01-F05: ارسال مجدد همان idempotencyKey با محتوای متفاوت به خطای تعارض ۴۰۹ می‌خورد', async () => {
+    prisma.voucher.findUnique.mockResolvedValueOnce({
+      id: 'v-existing',
+      number: 99,
+      sourceType: VoucherSourceType.MANUAL,
+      sourceId: 'src-old',
+      idempotencyKey: 'dup-key-conflict',
+      note: 'سند قبلی',
+      userId: 'u-1',
+      createdAt: new Date('2026-04-01T10:00:00Z'),
+      reversesVoucherId: null,
+      lines: [
+        { account: FixedAccount.OPERATING_EXPENSE, amount: 1000, customerId: null, treasuryAccountId: null, note: null },
+        { account: FixedAccount.CASH, amount: -1000, customerId: null, treasuryAccountId: null, note: null },
+      ],
+    });
+
+    await expect(
+      controller.createManual({
+        idempotencyKey: 'dup-key-conflict',
+        lines: [
+          { account: FixedAccount.OPERATING_EXPENSE, debit: 9999, credit: 0 },
+          { account: FixedAccount.CASH, debit: 0, credit: 9999 },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('01.01-F10: معکوس‌سازی سند دستی با reversesVoucherId، برگشت خزانه و جلوگیری از ابطال مجدد یا اسناد غیر دستی', async () => {
+    const manualVoucher = {
+      id: 'v-m-orig',
+      number: 55,
+      sourceType: VoucherSourceType.MANUAL,
+      sourceId: 'src-m-1',
+      idempotencyKey: 'manual:src-m-1',
+      note: 'پرداخت هزینه از بانک',
+      userId: 'u-1',
+      createdAt: new Date('2026-04-01T10:00:00Z'),
+      reversesVoucherId: null,
+      reversedBy: [],
+      lines: [
+        {
+          account: FixedAccount.OPERATING_EXPENSE,
+          amount: 300_000,
+          customerId: null,
+          treasuryAccountId: null,
+          note: 'هزینه',
+        },
+        {
+          account: FixedAccount.BANK,
+          amount: -300_000,
+          customerId: null,
+          treasuryAccountId: 'bank-1',
+          note: 'برداشت بانک',
+        },
+      ],
+    };
+
+    prisma.voucher.findUnique
+      .mockResolvedValueOnce(manualVoucher) // load original
+      .mockResolvedValueOnce(null); // check existingReversal
+    prisma.treasuryAccount.findMany.mockResolvedValueOnce([
+      { id: 'bank-1', name: 'بانک ملت', type: 'BANK', isActive: true },
+    ]);
+    posting.post.mockResolvedValueOnce({ id: 'v-m-rev', number: 56 });
+    prisma.voucher.findUniqueOrThrow.mockResolvedValueOnce({
+      id: 'v-m-rev',
+      number: 56,
+      sourceType: VoucherSourceType.MANUAL,
+      sourceId: 'v-m-orig',
+      note: 'معکوس سند ۵۵',
+      userId: 'u-1',
+      createdAt: new Date('2026-04-02T10:00:00Z'),
+      reversesVoucherId: 'v-m-orig',
+      lines: [
+        { account: FixedAccount.OPERATING_EXPENSE, amount: -300_000, customerId: null, treasuryAccountId: null, note: 'معکوس: هزینه' },
+        { account: FixedAccount.BANK, amount: 300_000, customerId: null, treasuryAccountId: 'bank-1', note: 'معکوس: برداشت بانک' },
+      ],
+    });
+
+    const reversed = await (controller as any).reverseManual(
+      'v-m-orig',
+      { note: 'اشتباه ثبت شده' },
+      { user: { userId: 'u-1' } },
+    );
+
+    expect(reversed.reversesVoucherId).toBe('v-m-orig');
+    expect(posting.post).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sourceType: VoucherSourceType.MANUAL,
+        reversesVoucherId: 'v-m-orig',
+        lines: [
+          expect.objectContaining({ account: FixedAccount.OPERATING_EXPENSE, amount: -300_000 }),
+          expect.objectContaining({ account: FixedAccount.BANK, amount: 300_000, treasuryAccountId: 'bank-1' }),
+        ],
+      }),
+    );
+    expect(prisma.treasuryAccount.update).toHaveBeenCalledWith({
+      where: { id: 'bank-1' },
+      data: { balance: { increment: 300_000 } },
+    });
+    expect(prisma.treasuryTransaction.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          type: 'DEPOSIT',
+          targetAccountId: 'bank-1',
+          amount: 300_000,
+          voucherId: 'v-m-rev',
+        }),
+      }),
+    );
+
+    // ابطال مجدد رد می‌شود
+    prisma.voucher.findUnique.mockResolvedValueOnce({
+      ...manualVoucher,
+      reversedBy: [{ id: 'v-m-rev', number: 56, idempotencyKey: 'manual-reverse:v-m-orig:1' }],
+    });
+    await expect(
+      (controller as any).reverseManual('v-m-orig', {}, { user: { userId: 'u-1' } }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // سند غیردستی رد می‌شود
+    prisma.voucher.findUnique.mockResolvedValueOnce({
+      ...manualVoucher,
+      sourceType: VoucherSourceType.SALE_INVOICE,
+    });
+    await expect(
+      (controller as any).reverseManual('v-m-orig', {}, { user: { userId: 'u-1' } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('01.01-F07 & F08: خطای ۴۰۰ روی sourceType/from/to نامعتبر و ۴۰۴ در نبود سند findOne', async () => {
+    await expect(
+      controller.list('INVALID_TYPE', undefined, undefined, undefined),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      controller.list(undefined, undefined, 'bad-date', undefined),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      controller.list(undefined, undefined, '2026-03-20', '2026-03-19'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    prisma.voucher.findUnique.mockResolvedValueOnce(null);
+    await expect(controller.findOne('missing-id')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 });

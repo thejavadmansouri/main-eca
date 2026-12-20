@@ -416,6 +416,14 @@ export default function InvoiceDetailPage() {
                 <Money value={inv.discount} tone="muted" />
               </div>
             )}
+            {(inv.financeCharge ?? 0) > 0 && (
+              <div className="flex items-center justify-between py-1.5">
+                <span className="text-sm text-muted-foreground">
+                  تفاوت فروش مدت‌دار
+                </span>
+                <Money value={inv.financeCharge!} />
+              </div>
+            )}
             <Separator />
             <div className="flex items-center justify-between py-1.5">
               <span className="text-sm font-bold">مبلغ کل</span>
@@ -426,7 +434,10 @@ export default function InvoiceDetailPage() {
             <div className="flex items-center justify-between py-1.5">
               <span className="text-sm text-muted-foreground">پرداخت‌شده</span>
               <div className="flex items-center gap-2">
-                {inv.paidAmount > 0 && inv.status !== "CANCELLED" && inv.customer && (
+                {isManager &&
+                  inv.paidAmount > 0 &&
+                  inv.status !== "CANCELLED" &&
+                  inv.customer && (
                   <Button
                     variant="outline"
                     size="sm"

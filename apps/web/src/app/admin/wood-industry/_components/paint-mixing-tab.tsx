@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { useAuthStore } from "@/lib/auth-store";
 
 const COATING_RATIOS = {
   POLYURETHANE: { basePerSqM: 110, hardenerRatio: 0.5, thinnerRatio: 0.25, curing: 240, potLife: 180 },
@@ -57,17 +58,18 @@ function parseOptionalGrams(raw: string | number): number | null {
 export function PaintMixingTab() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const currentUserName = useAuthStore((s) => s.user?.fullName || s.user?.username || "");
 
   // Calculator Form State
   const [selectedOrderId, setSelectedOrderId] = React.useState<string>("");
   const [coatingType, setCoatingType] = React.useState<"POLYURETHANE" | "POLYESTER" | "SEALER_CLEAR" | "STAIN">("POLYURETHANE");
-  const [colorCode, setColorCode] = React.useState("RAL 7035 طوسی مات صنعتی");
-  const [surfaceAreaSqM, setSurfaceAreaSqM] = React.useState<number>(12.5);
+  const [colorCode, setColorCode] = React.useState("");
+  const [surfaceAreaSqM, setSurfaceAreaSqM] = React.useState<number>(0);
   const [coatsCount, setCoatsCount] = React.useState<number>(2);
-  const [operatorName, setOperatorName] = React.useState("استادکار سالن رنگ (مرادی)");
+  const [operatorName, setOperatorName] = React.useState(currentUserName);
 
   // Scale & Actual Component Weights State
-  const [scaleEndpoint, setScaleEndpoint] = React.useState<string>("192.168.1.220:4001");
+  const [scaleEndpoint, setScaleEndpoint] = React.useState<string>("");
   const [scaleSource, setScaleSource] = React.useState<"MANUAL" | "NETWORK_TCP" | "NETWORK_HTTP">("MANUAL");
   const [actualBaseGrams, setActualBaseGrams] = React.useState<string>("");
   const [actualHardenerGrams, setActualHardenerGrams] = React.useState<string>("");

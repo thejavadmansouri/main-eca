@@ -14,6 +14,11 @@ import * as argon2 from 'argon2';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionRevocationRegistry } from '../realtime/session-revocation.service';
+import {
+  clearPreviewSession,
+  isPreviewReadOnly,
+  setPreviewSession,
+} from '../common/preview-read-only';
 
 import {
   type VerifiedKioskOperator,
@@ -93,6 +98,7 @@ export class AuthService implements OnModuleInit {
   }
 
   async onModuleInit() {
+    if (isPreviewReadOnly()) return;
     const adminExists = await this.prisma.user.findFirst({
       where: { role: 'ADMIN' },
     });
@@ -160,7 +166,7 @@ export class AuthService implements OnModuleInit {
       isMatch = await bcrypt.compare(pass, user.password);
 
       // تبدیل به Argon2 بعد از ورود موفق
-      if (isMatch) {
+      if (isMatch && !isPreviewReadOnly()) {
         const newHash = await argon2.hash(pass);
 
         await this.prisma.user.update({
@@ -195,16 +201,20 @@ export class AuthService implements OnModuleInit {
     */
     const sessionId = randomUUID();
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { activeSessionId: sessionId },
-    });
+    if (isPreviewReadOnly()) {
+      setPreviewSession(user.id, sessionId);
+    } else {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { activeSessionId: sessionId },
+      });
 
-    // سوکت‌های نشست قبلی همین کاربر بلافاصله قطع شوند (تک‌نشستی واقعی روی WS).
-    this.sessionRevocation?.revokeUser(user.id, {
-      exceptSessionId: sessionId,
-      reason: 'SESSION_REPLACED',
-    });
+      // سوکت‌های نشست قبلی همین کاربر بلافاصله قطع شوند (تک‌نشستی واقعی روی WS).
+      this.sessionRevocation?.revokeUser(user.id, {
+        exceptSessionId: sessionId,
+        reason: 'SESSION_REPLACED',
+      });
+    }
 
     const payload = {
       sub: user.id,
@@ -231,6 +241,10 @@ export class AuthService implements OnModuleInit {
 
   /** خروج: نشست فعال پاک می‌شود و توکن فعلی از همین لحظه بی‌اعتبار است. */
   async logout(userId: string) {
+    if (isPreviewReadOnly()) {
+      clearPreviewSession(userId);
+      return { success: true };
+    }
     await this.prisma.user.updateMany({
       where: { id: userId },
       data: { activeSessionId: null },

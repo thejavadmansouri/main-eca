@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { getCustomerFullStatement, getInvoice } from "@/lib/api";
 import { isDesktop } from "@/lib/desktop";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
 import { faDate } from "@/lib/format";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -154,6 +155,15 @@ export default function InvoicePrintPage({
                 const inv = invoice.data;
                 const refundTotal = inv.refundTotal ?? 0;
                 const hasReturns = refundTotal > 0;
+                const grossBeforeReturns =
+                  inv.subtotal !== undefined
+                    ? inv.subtotal - (inv.discount ?? 0) + (inv.financeCharge ?? 0)
+                    : inv.total;
+                const payable = Math.max(
+                  0,
+                  Math.max(inv.total, grossBeforeReturns) - refundTotal,
+                );
+                const u = unitLabel();
                 const netLines = (inv.lines ?? [])
                   .map((l) => {
                     const q = l.netQuantity ?? Math.abs(l.quantity);
@@ -179,9 +189,9 @@ export default function InvoicePrintPage({
                     { header: "کد کالا", key: "sku", width: 16 },
                     { header: "تعداد", key: "qty", width: 12 },
                     { header: "واحد", key: "unit", width: 10 },
-                    { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
-                    { header: "تخفیف (تومان)", key: "discount", width: 16 },
-                    { header: "مبلغ کل (تومان)", key: "total", width: 20 },
+                    { header: `قیمت واحد (${u})`, key: "unitPrice", width: 18 },
+                    { header: `تخفیف (${u})`, key: "discount", width: 16 },
+                    { header: `مبلغ کل (${u})`, key: "total", width: 20 },
                   ],
                   rows: netLines.map((l, i) => ({
                     idx: i + 1,
@@ -189,15 +199,15 @@ export default function InvoicePrintPage({
                     sku: l.product?.sku ?? "—",
                     qty: l.q,
                     unit: l.product?.unit ?? "",
-                    unitPrice: l.unit,
-                    discount: l.disc,
-                    total: Math.max(0, l.q * l.unit - l.disc),
+                    unitPrice: toDisplay(l.unit),
+                    discount: toDisplay(l.disc),
+                    total: toDisplay(Math.max(0, l.q * l.unit - l.disc)),
                   })),
                   summaryRows: [
-                    ["جمع کل اقلام", inv.subtotal],
-                    ["تخفیف فاکتور", inv.discount],
-                    ["مبلغ قابل پرداخت", Math.max(0, inv.total - refundTotal)],
-                    ["مانده (نسیه)", inv.dueAmount],
+                    [`جمع کل اقلام (${u})`, toDisplay(inv.subtotal)],
+                    [`تخفیف فاکتور (${u})`, toDisplay(inv.discount)],
+                    [`مبلغ قابل پرداخت (${u})`, toDisplay(payable)],
+                    [`مانده (نسیه) (${u})`, toDisplay(inv.dueAmount)],
                   ],
                 });
               }}

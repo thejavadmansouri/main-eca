@@ -40,7 +40,7 @@ export class InventorySessionService {
 
       include: {
         warehouse: true,
-        user: true,
+        user: { select: { id: true, username: true, fullName: true, role: true } },
       },
     });
   }
@@ -62,7 +62,7 @@ export class InventorySessionService {
 
       include: {
         warehouse: true,
-        user: true,
+        user: { select: { id: true, username: true, fullName: true, role: true } },
       },
 
       orderBy: {

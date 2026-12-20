@@ -444,7 +444,8 @@ export interface KardexSummary {
 }
 
 export interface KardexResponse {
-  product: { id: string; name: string; sku: string };
+  product: { id: string; name: string; sku: string; unit?: string };
+  openingBalance?: number;
   currentStock: number;
   summary: KardexSummary;
   rows: {
@@ -457,6 +458,8 @@ export interface KardexQuery {
   startDate?: string;
   endDate?: string;
   action?: InventoryAction;
+  warehouseId?: string;
+  locationId?: string;
   page?: number;
   limit?: number;
 }
@@ -570,9 +573,22 @@ export interface InventoryCount {
   userId?: string | null;
   status?: string;
   createdAt?: string;
+  updatedAt?: string;
   finishedAt?: string | null;
-  location?: { id: string; name: string } | null;
+  location?: { id: string; name: string; code?: string | null; warehouseId?: string | null } | null;
   items?: InventoryCountItem[];
+}
+
+export interface InventoryCountApplyResultItem {
+  item?: string;
+  product?: string;
+  status?: string;
+  oldQty?: number;
+  newQty?: number;
+  diff?: number;
+  reservedQty?: number;
+  hasReservationConflict?: boolean;
+  reservationShortage?: number;
 }
 
 export interface InventoryCountItem {
@@ -633,8 +649,16 @@ export interface ImportPreviewRow {
 
 export interface ImportUploadResponse {
   id: string;
+  importId?: string;
   preview?: ImportPreviewRow[];
   [key: string]: unknown;
+}
+
+export interface ImportConfirmResponse {
+  success: boolean;
+  message: string;
+  createdProducts: number;
+  skippedFailedRows: number;
 }
 
 export interface ImportConfirmDto {
@@ -668,6 +692,8 @@ export interface Supplier {
   bankName?: string | null;
   bankAccount?: string | null;
   iban?: string | null;
+  purchaseCount?: number;
+  purchaseTotal?: number;
   createdAt?: string;
 }
 
@@ -953,6 +979,14 @@ export interface ReservationBreakdown {
     customer: string | null;
   }[];
   onlineOrders: { orderId: string; number: number; quantity: number }[];
+  workshopOrders?: {
+    orderId: string;
+    code: string;
+    customerName: string | null;
+    projectTitle: string | null;
+    status: string;
+    reservedQuantity: number;
+  }[];
 }
 
 export interface CustomerPhone {
@@ -999,6 +1033,14 @@ export interface Customer {
   /** نرخِ فروشِ مدت‌دار برای چکِ این مشتری، به پایه‌ی هزارم. صفر = از فروشگاه. */
   chequeRateBp?: number;
   chequeRateMode?: "FLAT" | "MONTHLY";
+  clubStatus?: "NOT_ENROLLED" | "ACTIVE" | "AT_RISK" | "DORMANT";
+  clubJoinedAt?: string | null;
+  lastActivityAt?: string | null;
+  lastFollowUpAt?: string | null;
+  lastSatisfactionScore?: number | null;
+  dormancyMutedUntil?: string | null;
+  loyaltyPoints?: number;
+  loyaltyTier?: { id: string; name: string; color: string; discountPercent: number } | null;
   createdAt?: string;
   summary?: CustomerSummary;
   invoices?: InvoiceListRow[];
@@ -4139,7 +4181,7 @@ export interface BiExecutiveMetrics {
   productsCount: number;
   categoriesCount: number;
   prodOrdersCount: number;
-  productionFulfillmentRate: number;
+  productionFulfillmentRate: number | null;
   repairOrdersCount: number;
   repairCompletedCount?: number;
   repairRevenue: number;
@@ -5431,12 +5473,12 @@ export interface SmartMaterialOptimizationResult {
   };
   warehouseStatus: {
     productName: string;
-    productSku: string;
-    currentStockQty: number;
-    minStockThreshold: number;
-    projectedStockAfterOrder: number;
+    productSku: string | null;
+    currentStockQty: number | null;
+    minStockThreshold: number | null;
+    projectedStockAfterOrder: number | null;
     isBelowMinStock: boolean;
-    statusLevel: "CRITICAL_SHORTAGE" | "SAFE" | string;
+    statusLevel: "CRITICAL_SHORTAGE" | "SAFE" | "UNMATCHED_PRODUCT" | string;
     alertMessage: string;
   };
   costSummary: {
@@ -6119,11 +6161,15 @@ export interface OrderCostingResult {
   totalAreaSqM: number;
   totalEdgeMeters: number;
   glueWeightGrams: number;
+  costStatus?: "COMPLETE" | "PARTIAL" | "NO_RATES";
+  isComplete?: boolean;
+  missingCostItems?: string[];
   breakdown: {
     rawSheetsCost: number;
     pvcCost: number;
     glueCost: number;
     paintCost: number;
+    confirmedDefectCost?: number;
     offcutSavings: number;
     netMaterialCost: number;
     directLaborCost: number;
@@ -6373,8 +6419,156 @@ export interface CustomerClubSettingsRow {
   onTimePaymentBonus: number;
   referralPoints: number;
   isClubActive: boolean;
+  autoEnrollAfterInstall?: boolean;
+  sendAutoClubSms?: boolean;
+  installCompletionBonus?: number;
+  surveyBonusPoints?: number;
+  reactivationBonusPoints?: number;
+  dormantWarningDaysWholesale?: number;
+  dormantCriticalDaysWholesale?: number;
+  dormantWarningDaysRetail?: number;
+  dormantCriticalDaysRetail?: number;
+  postInstallFollowUpDelayHours?: number;
+  reactivationCooldownDays?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CustomerClubMemberRow {
+  customerId: string;
+  fullName: string;
+  primaryPhone: string | null;
+  categoryName: string | null;
+  isWholesale: boolean;
+  clubStatus: 'NOT_ENROLLED' | 'ACTIVE' | 'AT_RISK' | 'DORMANT';
+  isEnrolled: boolean;
+  clubJoinedAt?: string | null;
+  lastActivityAt: string;
+  lastFollowUpAt?: string | null;
+  lastSatisfactionScore?: number | null;
+  dormancyMutedUntil?: string | null;
+  loyaltyPoints: number;
+  walletBalanceRials: number;
+  loyaltyTier: {
+    id: string;
+    name: string;
+    color: string;
+    sortOrder: number;
+    discountPercent: number;
+  } | null;
+  totalSpend: number;
+  totalAreaPurchased: number;
+  completedInstallationsCount: number;
+  orderCount: number;
+  openTicketCount: number;
+  daysSinceLastActivity: number;
+  dormancyState: 'ACTIVE' | 'AT_RISK' | 'DORMANT' | 'LONG_DORMANT';
+  priorityScore: number;
+  warningThresholdDays: number;
+  criticalThresholdDays: number;
+  inCooldown: boolean;
+  needsIssueResolutionFirst: boolean;
+}
+
+export interface CustomerClubMembersResponse {
+  summary: {
+    totalMembers: number;
+    activeMembers: number;
+    atRiskCount: number;
+    dormantCount: number;
+    recentlyJoined30d: number;
+    avgSatisfaction: number | null;
+  };
+  items: CustomerClubMemberRow[];
+  meta: {
+    total: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+  };
+  settings: CustomerClubSettingsRow;
+}
+
+export interface AfterSalesFollowUpRow {
+  id: string;
+  customerId: string;
+  productionOrderId?: string | null;
+  installationOrderId?: string | null;
+  assignedUserId?: string | null;
+  autoTicketId?: string | null;
+  type: 'INSTALL_SCHEDULING' | 'POST_INSTALL_SATISFACTION' | 'PERIODIC_CHECKIN' | 'DORMANT_REACTIVATION';
+  status: 'PENDING' | 'IN_PROGRESS' | 'RESCHEDULED' | 'COMPLETED' | 'CANCELLED';
+  priority: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+  priorityScore: number;
+  dueAt: string;
+  completedAt?: string | null;
+  preferredInstallDate?: string | null;
+  siteReadyStatus?: 'READY' | 'WAITING_SITE' | 'POSTPONED_BY_CUSTOMER' | null;
+  siteReadinessNotes?: string | null;
+  satisfactionScore?: number | null;
+  qualityScore?: number | null;
+  installerScore?: number | null;
+  timelinessScore?: number | null;
+  wouldRecommend?: boolean | null;
+  feedbackComment?: string | null;
+  dissatisfactionReason?: string | null;
+  surveySubmittedVia?: 'CRM_CALL' | 'PUBLIC_TRACK' | 'CLIENT_PORTAL' | null;
+  surveyBonusAwarded: boolean;
+  outcome?: string | null;
+  outcomeNotes?: string | null;
+  nextFollowUpAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  customer: {
+    id: string;
+    firstName: string;
+    lastName?: string | null;
+    address?: string | null;
+    clubStatus: string;
+    clubJoinedAt?: string | null;
+    loyaltyPoints: number;
+    lastActivityAt?: string | null;
+    lastFollowUpAt?: string | null;
+    lastSatisfactionScore?: number | null;
+    loyaltyTier?: { id: string; name: string; color: string } | null;
+    category?: { id: string; name: string } | null;
+    phones: Array<{ phone: string; isPrimary: boolean }>;
+  };
+  productionOrder?: {
+    id: string;
+    code: string;
+    projectTitle?: string | null;
+    currentStage?: string | null;
+    status: string;
+    trackingToken?: string | null;
+    deliveryAddress?: string | null;
+    customerPhone?: string | null;
+    assignedInstaller?: string | null;
+  } | null;
+  installationOrder?: {
+    id: string;
+    orderNumber: string;
+    status: string;
+    scheduledDate: string;
+    actualCompletedDate?: string | null;
+    installerLead?: string | null;
+    driverName?: string | null;
+    projectAddress: string;
+  } | null;
+  assignedUser?: { id: string; fullName?: string | null; username: string } | null;
+  autoTicket?: { id: string; ticketNumber: string; status: string; priority: string } | null;
+}
+
+export interface AfterSalesSummary {
+  pendingInstallScheduling: number;
+  pendingSatisfaction: number;
+  pendingReactivation: number;
+  overdueCount: number;
+  dissatisfiedOpenCount: number;
+  avgSatisfactionScore: number | null;
+  satisfactionResponseCount: number;
+  clubEnrolledCount: number;
+  dormantPriorityCount: number;
 }
 
 export interface CustomerWalletTransactionRow {
@@ -6391,6 +6585,10 @@ export interface CustomerWalletTransactionRow {
 export interface CustomerClubProfile {
   customerId: string;
   customerName: string;
+  clubStatus?: string;
+  clubJoinedAt?: string | null;
+  lastActivityAt?: string | null;
+  lastSatisfactionScore?: number | null;
   loyaltyTier: CustomerLoyaltyTierRow | null;
   loyaltyPoints: number;
   walletBalanceRials: number;
@@ -6510,6 +6708,9 @@ export interface ClientPortalDashboard {
     creditDays: number;
     loyaltyTier: CustomerLoyaltyTierRow | null;
     loyaltyPoints: number;
+    clubStatus?: string;
+    clubJoinedAt?: string | null;
+    lastSatisfactionScore?: number | null;
     walletBalanceRials: number;
     currentBalance: number;
   };
@@ -6524,6 +6725,12 @@ export interface ClientPortalDashboard {
     status: string;
     trackingToken?: string | null;
     createdAt: string;
+    satisfaction?: {
+      status: string;
+      satisfactionScore?: number | null;
+      feedbackComment?: string | null;
+      completedAt?: string | null;
+    } | null;
   }>;
   walletTransactions: CustomerWalletTransactionRow[];
 }
@@ -6643,7 +6850,27 @@ export interface VeneerPressBedRow {
   placements: VeneerPlacementRow[];
 }
 
+export interface VeneerExcludedPart {
+  partId?: string;
+  partName: string;
+  reason: "STATION_MISMATCH" | "COLOR_MISMATCH";
+  detail: string;
+}
+
+export interface VeneerLayoutFilteringSummary {
+  targetStation: "VACUUM" | "VENEER_PRESS" | null;
+  targetColorCode: string | null;
+  targetColorName: string | null;
+  totalOrderRows: number;
+  includedRows: number;
+  excludedByStationCount: number;
+  excludedByColorCount: number;
+  untaggedColorRows: number;
+  excludedParts: VeneerExcludedPart[];
+}
+
 export interface VeneerLayoutPlanResult {
+  productionOrderId?: string | null;
   veneerStock?: VeneerStockItemRow | null;
   stockKind: string;
   rollWidthMm: number;
@@ -6668,6 +6895,7 @@ export interface VeneerLayoutPlanResult {
   bedsCount: number;
   beds: VeneerPressBedRow[];
   sameColorAlternatives: VeneerStockItemRow[];
+  filteringSummary?: VeneerLayoutFilteringSummary | null;
 }
 
 export interface VeneerConsumptionLogRow {
@@ -6842,6 +7070,11 @@ export interface WoodOrderDraftSummary {
   hasSpecsInfo?: boolean;
   hasPricingInfo?: boolean;
   isAutoSave: boolean;
+  isFreeEntry?: boolean;
+  revision?: number;
+  customerId?: string | null;
+  convertedOrderId?: string | null;
+  convertedAt?: string | null;
   scopeKey: string;
   createdById: string;
   updatedById?: string | null;
@@ -6871,5 +7104,56 @@ export interface SaveWoodOrderDraftInput {
   hasSpecsInfo?: boolean;
   hasPricingInfo?: boolean;
   scopeKey?: string;
+  expectedRevision?: number;
   payload: Record<string, any>;
+}
+
+// ───────────────────────── حضور و غیاب رسمی و قراردادهای هم‌تراز HR ─────────────────────────
+export type EmployeeAttendanceStatus =
+  | "PRESENT"
+  | "LATE"
+  | "EARLY_LEAVE"
+  | "LEAVE"
+  | "UNPAID_LEAVE"
+  | "UNAUTHORIZED_ABSENCE"
+  | "HOLIDAY"
+  | "OFF";
+
+export type EmployeeAttendanceSource = "MANUAL" | "DEVICE" | "LEAVE_SYNC";
+
+export interface EmployeeAttendanceRow {
+  id: string;
+  employeeId: string;
+  workDate: string;
+  status: EmployeeAttendanceStatus;
+  checkInAt?: string | null;
+  checkOutAt?: string | null;
+  workedMinutes?: number | null;
+  delayMinutes?: number | null;
+  overtimeMinutes?: number | null;
+  source?: EmployeeAttendanceSource;
+  note?: string | null;
+  recordedBy?: { id: string; fullName: string } | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface EmployeeAttendanceResponse {
+  items: EmployeeAttendanceRow[];
+  total: number;
+  availability: "OK" | "MISSING_DATA";
+  missingReason?: string;
+}
+
+export interface UpsertAttendanceDto {
+  employeeId: string;
+  workDate: string;
+  status: EmployeeAttendanceStatus;
+  checkInAt?: string;
+  checkOutAt?: string;
+  workedMinutes?: number;
+  delayMinutes?: number;
+  overtimeMinutes?: number;
+  source?: EmployeeAttendanceSource;
+  note?: string;
 }

@@ -330,4 +330,132 @@ describe('PurchasesService', () => {
       );
     });
   });
+
+  describe('تسویه نقدی/کارتی با خزانه و ابطال آن', () => {
+    it('خرید نقدی از حساب خزانه کسر و در سند مالی به جای SUPPLIERS حساب CASH ثبت می‌شود', async () => {
+      const p = makePrisma();
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ nextval: BigInt(1) }]),
+        purchaseInvoice: {
+          create: jest
+            .fn()
+            .mockResolvedValue({ id: 'pur-cash-1', number: 88 }),
+        },
+        productPrice: {
+          findMany: jest.fn().mockResolvedValue([]),
+          createMany: jest.fn(),
+        },
+        auditLog: { create: jest.fn() },
+        treasuryAccount: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'cash-1',
+            name: 'صندوق اصلی',
+            type: 'CASH',
+            balance: 100_000,
+            isActive: true,
+          }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        treasuryTransaction: { create: jest.fn().mockResolvedValue({}) },
+      };
+      p.$transaction.mockImplementation((cb: any) => cb(tx));
+      await build(p);
+      jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValue({ id: 'pur-cash-1' } as any);
+
+      await service.create(
+        dto({
+          payMethod: 'CASH' as any,
+          treasuryAccountId: 'cash-1',
+        }),
+      );
+
+      const posting = (service as any).posting;
+      expect(posting.post).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          lines: expect.arrayContaining([
+            expect.objectContaining({ account: 'INVENTORY', amount: 2000 }),
+            expect.objectContaining({
+              account: 'CASH',
+              amount: -2000,
+              treasuryAccountId: 'cash-1',
+            }),
+          ]),
+        }),
+      );
+      expect(tx.treasuryAccount.updateMany).toHaveBeenCalledWith({
+        where: { id: 'cash-1', balance: { gte: 2000 } },
+        data: { balance: { decrement: 2000 } },
+      });
+    });
+
+    it('ابطال خرید نقدی، موجودی خزانه را برمی‌گرداند و سند ابطال روی همان حساب خزانه ثبت می‌شود', async () => {
+      const p = makePrisma();
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ nextval: BigInt(2) }]),
+        purchaseInvoice: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'pur-cash-1',
+            warehouseId: 'w1',
+          }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          findUniqueOrThrow: jest.fn().mockResolvedValue({
+            number: 88,
+            total: 2000,
+            payMethod: 'CASH',
+          }),
+        },
+        inventoryLog: { findMany: jest.fn().mockResolvedValue([]) },
+        voucher: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'v-pur-88',
+            lines: [
+              { account: 'INVENTORY', amount: 2000, treasuryAccountId: null },
+              { account: 'CASH', amount: -2000, treasuryAccountId: 'cash-1' },
+            ],
+          }),
+        },
+        treasuryAccount: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'cash-1',
+            name: 'صندوق اصلی',
+            type: 'CASH',
+            balance: 98_000,
+            isActive: true,
+          }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        treasuryTransaction: { create: jest.fn().mockResolvedValue({}) },
+      };
+      p.$transaction.mockImplementation((cb: any) => cb(tx));
+      await build(p);
+      jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValue({ id: 'pur-cash-1', paymentStatus: 'CANCELLED' } as any);
+
+      await service.cancel('pur-cash-1', 'اشتباه ثبت');
+
+      expect(tx.treasuryAccount.update).toHaveBeenCalledWith({
+        where: { id: 'cash-1' },
+        data: { balance: { increment: 2000 } },
+      });
+      const posting = (service as any).posting;
+      expect(posting.post).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          sourceType: 'PURCHASE_CANCEL',
+          lines: expect.arrayContaining([
+            expect.objectContaining({ account: 'INVENTORY', amount: -2000 }),
+            expect.objectContaining({
+              account: 'CASH',
+              amount: 2000,
+              treasuryAccountId: 'cash-1',
+            }),
+          ]),
+        }),
+      );
+    });
+  });
 });

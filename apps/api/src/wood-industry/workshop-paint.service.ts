@@ -546,15 +546,44 @@ export class WorkshopPaintService {
         const grams = Math.round(comp.rawGrams || 0);
         if (grams < 1) continue;
 
+        const productMeta = (tx as any).product?.findUnique
+          ? await (tx as any).product
+              .findUnique({
+                where: { id: comp.productId },
+                select: { id: true, name: true, unit: true },
+              })
+              .catch(() => null)
+          : null;
+        const normalizedUnit = String(productMeta?.unit ?? '')
+          .trim()
+          .toLowerCase();
+        const isKgOrLiterUnit =
+          normalizedUnit === 'kg' ||
+          normalizedUnit === 'l' ||
+          normalizedUnit === 'liter' ||
+          normalizedUnit === 'litre' ||
+          normalizedUnit.includes('کیلو') ||
+          normalizedUnit.includes('لیتر');
+
+        let deductQty = grams;
+        if (isKgOrLiterUnit) {
+          if (grams % 1000 !== 0) {
+            throw new BadRequestException(
+              `واحد کالای «${productMeta?.name || comp.label}» در انبار «${productMeta?.unit}» است و امکان کسر ${grams} گرم به‌صورت کسری بدون تبدیل واحد به «گرم» وجود ندارد؛ واحد کالا را روی «گرم» تنظیم کنید یا مضرب دقیق ۱۰۰۰ گرم ثبت نمایید.`,
+            );
+          }
+          deductQty = grams / 1000;
+        }
+
         await this.inventoryOperation.execute(
           {
             type: 'OUT',
             productId: comp.productId,
             locationId: comp.locationId,
-            quantity: grams,
+            quantity: deductQty,
             userId: actorUserId,
             source: 'MANUAL',
-            note: `مصرف ${comp.label} در بچ رنگ #${batchNumber} سفارش ${order.code}`,
+            note: `مصرف ${comp.label} (${grams} گرم) در بچ رنگ #${batchNumber} سفارش ${order.code}`,
           },
           tx,
         );
@@ -616,7 +645,7 @@ export class WorkshopPaintService {
           orderedLots.push(lot);
         }
 
-        let remaining = grams;
+        let remaining = deductQty;
         let fallbackUnitPrice: number | null = null;
         const getFallbackPrice = async () => {
           if (fallbackUnitPrice === null) {

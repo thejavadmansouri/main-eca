@@ -2,7 +2,9 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Printer } from "lucide-react";
+import { useAuthStore } from "@/lib/auth-store";
 import { PieceLabel50 } from "@/components/wood/labels/PieceLabel50";
 import { PieceLabelSheet } from "@/components/wood/labels/PieceLabelSheet";
 import { print50x50LabelsElement } from "@/components/wood/labels/print-50x50";
@@ -215,6 +217,7 @@ function LabelShowcaseCard({ title, data }: LabelShowcaseCardProps) {
 }
 
 export default function LabelPreviewPage() {
+  const user = useAuthStore((s) => s.user);
   const grooveCncSample = React.useMemo(() => buildGrooveCncSample(), []);
   const pocketFrameCncSample = React.useMemo(() => buildPocketFrameCncSample(), []);
   const printSheetRef = React.useRef<HTMLDivElement>(null);
@@ -228,6 +231,25 @@ export default function LabelPreviewPage() {
       setPrinting(false);
     }
   }, []);
+
+  if (!user) {
+    return (
+      <main dir="rtl" className="min-h-screen flex items-center justify-center bg-neutral-100 p-6">
+        <div className="max-w-md rounded-xl border bg-white p-6 text-center space-y-3 shadow-sm">
+          <h1 className="text-base font-bold text-neutral-900">نیاز به ورود به سامانه</h1>
+          <p className="text-xs text-neutral-600">
+            پیش‌نمایش برچسب‌های کارگاه فقط برای کاربران احراز هویت‌شده قابل مشاهده است.
+          </p>
+          <Link
+            href="/login"
+            className="inline-flex items-center justify-center rounded-lg bg-neutral-900 px-4 py-2 text-xs font-bold text-white"
+          >
+            ورود به حساب کاربری
+          </Link>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main dir="rtl" className="min-h-screen bg-neutral-100 text-neutral-900 p-6 md:p-10">

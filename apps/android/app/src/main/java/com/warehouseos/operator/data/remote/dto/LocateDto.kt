@@ -17,6 +17,8 @@ data class LocateResultDto(
     val vehicleModelName: String? = null,
     val totalStock: Int = 0,
     val locations: List<LocateLocationDto> = emptyList(),
+    val stockKnown: Boolean = true,
+    val stockErrorMessage: String? = null,
 )
 
 @Serializable

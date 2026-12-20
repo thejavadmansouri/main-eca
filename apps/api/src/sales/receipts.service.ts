@@ -434,7 +434,7 @@ export class ReceiptsService {
      * چیزی که هنوز خریده نشده، فاکتوری وجود ندارد. حلقه وقتی فاکتورها تمام
      * شوند خودش می‌ایستد و مازاد فقط در دفتر می‌ماند.
      */
-    let remaining = input.targetInvoiceId ? amount - financeCharge : amount;
+    let remaining = Math.max(0, amount - financeCharge);
     if (
       input.targetInvoiceId &&
       (!debts.length || remaining > debts[0].dueAmount)

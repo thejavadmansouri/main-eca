@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Undo2,
   Redo2,
   Ruler,
   ShieldCheck,
   Palette,
+  Paintbrush,
   Layers,
   CheckCircle2,
   Loader2,
@@ -31,12 +33,16 @@ import { CAD_THEME } from './cad-theme';
 import { buildFaceCanvasForPlusChoobModel } from './catalog-model-canvas';
 import { useStudioStore, type StudioStoreState } from './studio-store';
 import { StudioNumberInput } from './StudioNumberInput';
+import { CadTip } from './StudioTooltip';
+import { MaterialPicker } from './MaterialPicker';
+import { WorkshopSettingsDrawer } from './WorkshopSettingsDrawer';
 
 export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 export interface ProjectDefaultsBarProps {
   autosaveStatus?: AutosaveStatus;
   storeHook?: typeof useStudioStore;
+  onOpenSettings?: (tab: 'workshop' | 'project') => void;
 }
 
 const SHEET_THICKNESS_OPTIONS = [8, 16, 18, 22, 25, 32] as const;
@@ -111,7 +117,10 @@ function mapCatalogFinishToOption(finish: string | undefined): string {
 export function ProjectDefaultsBar({
   autosaveStatus = 'idle',
   storeHook = useStudioStore,
+  onOpenSettings,
 }: ProjectDefaultsBarProps) {
+  const [internalSettingsOpen, setInternalSettingsOpen] = useState(false);
+  const [internalSettingsTab, setInternalSettingsTab] = useState<'workshop' | 'project'>('workshop');
   const state = storeHook();
   const {
     draft,
@@ -131,6 +140,55 @@ export function ProjectDefaultsBar({
 
   const [colorQuery, setColorQuery] = useState('');
   const [showColorMenu, setShowColorMenu] = useState(false);
+  const colorTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const colorDropdownRef = useRef<HTMLDivElement | null>(null);
+  const [colorMenuCoords, setColorMenuCoords] = useState<{ top: number; right: number }>({
+    top: 64,
+    right: 16,
+  });
+
+  const updateColorMenuCoords = useCallback(() => {
+    const el = colorTriggerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const rect = el.getBoundingClientRect();
+    const w = 240;
+    const h = 230;
+    let top = rect.bottom > 0 ? rect.bottom + 4 : 64;
+    if (rect.bottom + h + 8 > vh && rect.top > h + 8) {
+      top = Math.max(8, rect.top - h - 4);
+    }
+    const rawRight = rect.right > 0 ? vw - rect.right : 16;
+    const right = Math.max(8, Math.min(vw - w - 8, rawRight));
+    setColorMenuCoords({ top: Math.round(top), right: Math.round(right) });
+  }, []);
+
+  useEffect(() => {
+    if (!showColorMenu) return;
+    updateColorMenuCoords();
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (colorTriggerRef.current?.contains(target) || colorDropdownRef.current?.contains(target)) {
+        return;
+      }
+      setShowColorMenu(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setShowColorMenu(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', updateColorMenuCoords);
+    window.addEventListener('scroll', updateColorMenuCoords, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', updateColorMenuCoords);
+      window.removeEventListener('scroll', updateColorMenuCoords, true);
+    };
+  }, [showColorMenu, updateColorMenuCoords]);
 
   const projectDefaults = draft.projectDefaults ?? {};
   const defaultsOptions = projectDefaults.options ?? {};
@@ -140,6 +198,9 @@ export function ProjectDefaultsBar({
   );
   const currentFinish = String(
     resolveOptionScalar(defaultsOptions['finish.coating']) ?? 'POLYURETHANE',
+  );
+  const currentGrain = String(
+    resolveOptionScalar(defaultsOptions['grain.direction']) ?? 'LENGTHWISE',
   );
   const currentRalColor = String(resolveOptionScalar(defaultsOptions['finish.ralColor']) ?? '');
   const doubleSidedVal = resolveOptionScalar(defaultsOptions['finish.doubleSided']);
@@ -311,150 +372,198 @@ export function ProjectDefaultsBar({
     });
   };
 
-  const handleCycleVerificationStatus = () => {
-    const nextStatus = verificationMeta.next;
-    const prevStandards = compiledPlan.workshopStandards;
-    const keys = Object.keys(prevStandards.calibration?.standards ?? {});
-    const targetKeys =
-      keys.length > 0
-        ? keys
-        : ['cncBedLimits', 'sheetLimits', 'materialLimits', 'slotClearanceMm', 'kerfRemainingSkinMm'];
-    const nextMap: Record<string, { status: VerificationStatus }> = {};
-    for (const k of targetKeys) {
-      nextMap[k] = { status: nextStatus };
+  const handleOpenCalibrationSettings = () => {
+    if (onOpenSettings) {
+      onOpenSettings('workshop');
+    } else {
+      setInternalSettingsTab('workshop');
+      setInternalSettingsOpen(true);
     }
-    updateWorkshopStandards({
-      calibration: {
-        standards: nextMap as NonNullable<WorkshopStandards['calibration']>['standards'],
-      },
-    });
   };
+
+  const colorMenuNode = showColorMenu ? (
+    <div
+      ref={colorDropdownRef}
+      dir="rtl"
+      data-testid="ral-color-dropdown"
+      style={{ top: `${colorMenuCoords.top}px`, right: `${colorMenuCoords.right}px` }}
+      className="fixed z-[140] w-60 rounded-[2px] border border-[#4a4d55] bg-[#25262a] p-1.5 shadow-2xl"
+    >
+      <input
+        type="text"
+        value={colorQuery}
+        onChange={e => setColorQuery(e.target.value)}
+        placeholder="جستجو RAL 9010 یا سفید..."
+        className="mb-1.5 h-6 w-full rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-2 text-[9.5px] text-[#e8e9ec] focus:border-[#2f7fe0] focus:outline-none"
+      />
+      <div className="max-h-48 space-y-0.5 overflow-y-auto">
+        {colorSuggestions.map(color => (
+          <button
+            key={color.ralCode}
+            type="button"
+            onClick={() => {
+              setDefaultOption('finish.ralColor', color.ralCode);
+              setShowColorMenu(false);
+            }}
+            className="flex w-full items-center justify-between rounded-[2px] px-2 py-1 text-right text-[9.5px] text-[#e8e9ec] hover:bg-[#114c86] hover:text-white"
+          >
+            <span className="flex items-center gap-1.5">
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-[1px] border border-white/30"
+                style={{ backgroundColor: color.hex }}
+              />
+              <span>{color.nameFa}</span>
+            </span>
+            <span className="font-mono text-[9px] text-[#9a9da6]">{color.ralCode}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null;
 
   return (
     <header
       dir="rtl"
       data-testid="project-defaults-bar"
-      className={`flex flex-wrap items-center justify-between gap-1.5 border-b px-2.5 py-1.5 text-[11px] ${CAD_THEME.optionBarBg}`}
+      className={`relative z-[45] flex min-h-[28px] flex-wrap items-center justify-between gap-1 border-b px-2 py-0.5 text-[9.5px] ${CAD_THEME.optionBarBg}`}
     >
-      {/* Left-to-Right RTL Primary Project Defaults (Photoshop-style Option Bar) */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* Right-to-Left Compact CAD Project Defaults Option Bar */}
+      <div className="flex flex-wrap items-center gap-1">
         {/* Catalog Model Picker */}
-        <label className="flex h-7 items-center gap-1 rounded border border-[#454a54] bg-[#1c1e22] px-2">
-          <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-          <span className="text-[10.5px] text-[#c4c9d4]">مدل:</span>
-          <select
-            aria-label="مدل کاتالوگ"
-            value={currentModelCode}
-            onChange={e => handleSelectCatalogModel(e.target.value)}
-            className="max-w-[165px] bg-transparent text-[11px] font-medium text-[#f3f4f6] focus:outline-none"
-          >
-            <option value="" className="bg-[#24262b] text-[#f3f4f6]">
-              طرح آزاد (سفارشی)
-            </option>
-            {PLUS_CHOOB_SERIES_META.map(series => (
-              <optgroup
-                key={series.id}
-                label={`پلاس‌چوب — ${series.labelFa}`}
-                className="bg-[#24262b] text-[#f3f4f6]"
-              >
-                {PLUS_CHOOB_DOORS.filter(d => d.series === series.id).map(door => (
-                  <option key={door.code} value={door.code} className="bg-[#24262b] text-[#f3f4f6]">
-                    {door.code} — {door.titleFa}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </label>
+        <CadTip label="مدل کاتالوگ (طرح پیش‌فرض درب/قاب)">
+          <label className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-1.5">
+            <Sparkles className="h-3 w-3 shrink-0 text-[#8a8e99]" />
+            <select
+              aria-label="مدل کاتالوگ"
+              value={currentModelCode}
+              onChange={e => handleSelectCatalogModel(e.target.value)}
+              className="h-[20px] max-w-[138px] bg-transparent text-[9.5px] font-medium text-[#e8e9ec] focus:outline-none"
+            >
+              <option value="" className="bg-[#242529] text-[#e8e9ec]">
+                طرح آزاد
+              </option>
+              {PLUS_CHOOB_SERIES_META.map(series => (
+                <optgroup
+                  key={series.id}
+                  label={`پلاس‌چوب — ${series.labelFa}`}
+                  className="bg-[#242529] text-[#e8e9ec]"
+                >
+                  {PLUS_CHOOB_DOORS.filter(d => d.series === series.id).map(door => (
+                    <option key={door.code} value={door.code} className="bg-[#242529] text-[#e8e9ec]">
+                      {door.code} — {door.titleFa}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+        </CadTip>
 
-        {/* Sheet / Material & Thickness */}
-        <div className="flex h-7 items-center gap-1 rounded border border-[#454a54] bg-[#1c1e22] px-2">
-          <Layers className="h-3.5 w-3.5 text-[#38bdf8]" />
-          <select
-            aria-label="متریال ورق"
-            value={projectDefaults.materialId ?? 'MAT-MDF-16-RAW'}
-            onChange={e => {
-              const preset = MATERIAL_PRESETS.find(m => m.id === e.target.value);
-              updateProjectDefaults({
-                materialId: e.target.value,
-                ...(preset ? { materialType: preset.type } : {}),
-              });
-            }}
-            className="bg-transparent text-[11px] text-[#f3f4f6] focus:outline-none"
-          >
-            {MATERIAL_PRESETS.map(mat => (
-              <option key={mat.id} value={mat.id} className="bg-[#24262b] text-[#f3f4f6]">
-                {mat.labelFa}
-              </option>
-            ))}
-          </select>
-          <span className="text-[#454a54]">|</span>
-          <select
-            aria-label="ضخامت پیش‌فرض"
-            value={projectDefaults.thicknessMm ?? 16}
-            onChange={e => updateProjectDefaults({ thicknessMm: Number(e.target.value) })}
-            className="bg-transparent font-mono text-[11px] text-[#7dd3fc] focus:outline-none"
-          >
-            {SHEET_THICKNESS_OPTIONS.map(t => (
-              <option key={t} value={t} className="bg-[#24262b] text-[#f3f4f6]">
-                {t}mm
-              </option>
-            ))}
-          </select>
+        {/* Sheet / MaterialPicker & Thickness */}
+        <div className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-1.5">
+          <CadTip label="جنس و متریال ورق">
+            <Layers className="h-3 w-3 shrink-0 text-[#8a8e99]" />
+          </CadTip>
+          <div className="min-w-[136px]">
+            <MaterialPicker
+              compact
+              data-testid="project-defaults-material-picker"
+              label=""
+              valueMaterialId={projectDefaults.materialId}
+              valueMaterialType={projectDefaults.materialType}
+              requiredThicknessMm={projectDefaults.thicknessMm}
+              onChange={mat => {
+                updateProjectDefaults({
+                  materialId: mat.id,
+                  materialType: mat.nameFa,
+                  thicknessMm: mat.nominalThicknessMm,
+                });
+              }}
+            />
+          </div>
+          <span className="h-3 w-px bg-[#3c3e45]" aria-hidden />
+          <CadTip label="ضخامت پیش‌فرض ورق (mm)">
+            <select
+              aria-label="ضخامت پیش‌فرض"
+              value={projectDefaults.thicknessMm ?? 16}
+              onChange={e => updateProjectDefaults({ thicknessMm: Number(e.target.value) })}
+              className="h-[20px] bg-transparent font-mono text-[9.5px] text-[#e8e9ec] focus:outline-none"
+            >
+              {SHEET_THICKNESS_OPTIONS.map(t => (
+                <option key={t} value={t} className="bg-[#242529] text-[#e8e9ec]">
+                  {t}mm
+                </option>
+              ))}
+            </select>
+          </CadTip>
         </div>
 
-        {/* Finish Selector */}
-        <label className="flex h-7 items-center gap-1 rounded border border-[#454a54] bg-[#1c1e22] px-2">
-          <span className="text-[10.5px] text-[#c4c9d4]">پوشش:</span>
-          <select
-            aria-label="نوع پوشش پیش‌فرض"
-            value={currentFinish}
-            onChange={e => setDefaultOption('finish.coating', e.target.value)}
-            className="bg-transparent text-[11px] text-[#f3f4f6] focus:outline-none"
-          >
-            {FINISH_OPTIONS.map(f => (
-              <option key={f.value} value={f.value} className="bg-[#24262b] text-[#f3f4f6]">
-                {f.labelFa}
-              </option>
-            ))}
-          </select>
-        </label>
+        {/* Finish Selector (Icon-first + Tooltip) */}
+        <CadTip label="نوع پوشش پیش‌فرض">
+          <label className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-1.5">
+            <Paintbrush className="h-3 w-3 shrink-0 text-[#8a8e99]" />
+            <select
+              aria-label="نوع پوشش پیش‌فرض"
+              value={currentFinish}
+              onChange={e => setDefaultOption('finish.coating', e.target.value)}
+              className="h-[20px] bg-transparent text-[9.5px] text-[#e8e9ec] focus:outline-none"
+            >
+              {FINISH_OPTIONS.map(f => (
+                <option key={f.value} value={f.value} className="bg-[#242529] text-[#e8e9ec]">
+                  {f.labelFa}
+                </option>
+              ))}
+            </select>
+          </label>
+        </CadTip>
 
         {/* RAL Single / Double-Sided Color Selector */}
-        <div className="relative flex h-7 items-center gap-1.5 rounded border border-[#454a54] bg-[#1c1e22] px-2">
-          <Palette className="h-3.5 w-3.5 text-rose-300" />
-          <button
-            type="button"
-            onClick={() => setShowColorMenu(v => !v)}
-            aria-label="انتخاب کد رنگ RAL"
-            className="flex items-center gap-1.5 text-[11px] text-[#f3f4f6]"
-          >
-            <span
-              className="inline-block h-3 w-3 rounded-full border border-white/40"
-              style={{ backgroundColor: frontColorEntry?.hex ?? '#64748b' }}
-            />
-            <span className="font-mono">{currentRalColor || 'RAL رنگ'}</span>
-          </button>
+        <div className="relative flex h-[22px] items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-1.5">
+          <CadTip label="کد رنگ RAL / NCS / NOVA">
+            <button
+              ref={colorTriggerRef}
+              type="button"
+              onClick={() => setShowColorMenu(v => !v)}
+              aria-label="انتخاب کد رنگ RAL"
+              className="flex h-[20px] items-center gap-1 text-[9.5px] text-[#e8e9ec]"
+            >
+              <Palette className="h-3 w-3 text-[#8a8e99]" />
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-[1px] border border-white/35"
+                style={{ backgroundColor: frontColorEntry?.hex ?? '#64748b' }}
+              />
+              <span className="font-mono text-[9.5px]">{currentRalColor || 'RAL'}</span>
+            </button>
+          </CadTip>
 
-          <label className="flex cursor-pointer items-center gap-1 border-r border-[#3d414a] pr-1.5 text-[10.5px] text-[#d1d5db]">
-            <input
-              type="checkbox"
-              aria-label="رنگ دورو"
-              checked={isDoubleSided}
-              onChange={e =>
-                setDefaultOption('finish.doubleSided', e.target.checked ? 'same_color' : 'none')
-              }
-              className="accent-[#38bdf8]"
-            />
-            <span>دورو</span>
-          </label>
+          <CadTip label="پوشش رنگ دو طرف (پشت و رو)">
+            <label className="flex cursor-pointer items-center gap-1 border-r border-[#3c3e45] pr-1.5 text-[9.5px] text-[#b2b5bd]">
+              <input
+                type="checkbox"
+                aria-label="رنگ دورو"
+                checked={isDoubleSided}
+                onChange={e => {
+                  const checked = e.target.checked;
+                  updateProjectDefaults({
+                    options: {
+                      ...defaultsOptions,
+                      'finish.doubleSided': { state: 'VALUE', value: checked ? 'same_color' : 'none' },
+                      ...(checked ? {} : { 'finish.backRalColor': { state: 'INHERITED' } }),
+                    },
+                  });
+                }}
+                className="h-3 w-3 accent-[#2f7fe0]"
+              />
+              <span>دورو</span>
+            </label>
+          </CadTip>
 
           {isDoubleSided && (
             <select
               aria-label="رنگ پشت درب"
               value={currentBackRalColor}
               onChange={e => setDefaultOption('finish.backRalColor', e.target.value)}
-              className="max-w-[105px] rounded border border-[#454a54] bg-[#24262b] px-1 py-0.5 font-mono text-[10.5px] text-[#f3f4f6]"
+              className="h-[18px] max-w-[90px] rounded-[2px] border border-[#4a4d55] bg-[#28292d] px-1 py-0 font-mono text-[9px] text-[#e8e9ec]"
             >
               <option value="">پشت هم‌رنگ</option>
               {POPULAR_COLORS.map(c => (
@@ -466,169 +575,202 @@ export function ProjectDefaultsBar({
           )}
           {isDoubleSided && backColorEntry && (
             <span
-              className="inline-block h-3 w-3 rounded-full border border-white/40"
+              className="inline-block h-2.5 w-2.5 rounded-[1px] border border-white/35"
               title={`پشت: ${backColorEntry.ralCode}`}
               style={{ backgroundColor: backColorEntry.hex }}
             />
           )}
 
-          {showColorMenu && (
-            <div className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-lg border border-[#454a54] bg-[#24262b] p-2 shadow-2xl">
-              <input
-                type="text"
-                value={colorQuery}
-                onChange={e => setColorQuery(e.target.value)}
-                placeholder="جستجو RAL 9010 یا سفید..."
-                className="mb-2 w-full rounded border border-[#454a54] bg-[#1c1e22] px-2 py-1 text-xs text-[#f3f4f6] focus:border-[#38bdf8] focus:outline-none"
-              />
-              <div className="max-h-48 space-y-0.5 overflow-y-auto">
-                {colorSuggestions.map(color => (
-                  <button
-                    key={color.ralCode}
-                    type="button"
-                    onClick={() => {
-                      setDefaultOption('finish.ralColor', color.ralCode);
-                      setShowColorMenu(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded px-2 py-1 text-right text-xs text-[#f3f4f6] hover:bg-[#343841]"
-                  >
-                    <span className="flex items-center gap-2">
-                      <span
-                        className="inline-block h-3.5 w-3.5 rounded-full border border-white/30"
-                        style={{ backgroundColor: color.hex }}
-                      />
-                      <span>{color.nameFa}</span>
-                    </span>
-                    <span className="font-mono text-[11px] text-[#9ca3af]">{color.ralCode}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {colorMenuNode &&
+            (typeof document !== 'undefined' ? createPortal(colorMenuNode, document.body) : colorMenuNode)}
+        </div>
+
+        {/* Grain Direction 3-State Monochrome Segmented Switch */}
+        <div
+          role="group"
+          aria-label="جهت رگه پیش‌فرض"
+          className="inline-flex h-[22px] items-center overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1d1e21]"
+        >
+          {(
+            [
+              ['LENGTHWISE', 'طولی', 'رگه عمودی (طولی)'],
+              ['WIDTHWISE', 'عرضی', 'رگه افقی (عرضی)'],
+              ['NONE', 'آزاد', 'جهت رگه آزاد'],
+            ] as const
+          ).map(([val, shortLbl, titleFa]) => (
+            <CadTip key={val} label={titleFa}>
+              <button
+                type="button"
+                data-testid={`grain-direction-${val.toLowerCase()}`}
+                aria-pressed={currentGrain === val}
+                onClick={() => setDefaultOption('grain.direction', val)}
+                className={`h-[22px] border-l border-[#2e3036] px-1.5 text-[9px] last:border-l-0 ${
+                  currentGrain === val
+                    ? 'bg-[#114c86] font-semibold text-white'
+                    : 'text-[#b2b5bd] hover:bg-[#36383e] hover:text-white'
+                }`}
+              >
+                {shortLbl}
+              </button>
+            </CadTip>
+          ))}
         </div>
 
         {/* Separated Press Oversize & CNC Trim Oversize */}
-        <div className="flex h-7 items-center gap-1.5 rounded border border-[#454a54] bg-[#1c1e22] px-2">
-          <label className="flex items-center gap-1" title="اضافه‌گیری پرس هر طرف (mm)">
-            <span className="text-[10.5px] text-[#c4c9d4]">اورسایز پرس:</span>
-            <StudioNumberInput
-              variant="raw"
-              min={0}
-              clearResetsToValue
-              aria-label="اورسایز پرس هر طرف"
-              value={Number(currentPressOversize ?? 10)}
-              onCommit={num => handleAllowanceCommit('pressOversizePerSideMm', num)}
-              onClear={() => handleAllowanceClear('pressOversizePerSideMm')}
-              className="w-10 rounded border border-[#454a54] bg-[#2a2d34] px-1 py-0.5 text-center font-mono text-[11px] text-amber-300 focus:border-[#38bdf8] focus:outline-none"
-            />
-          </label>
-          <span className="text-[#454a54]">+</span>
-          <label className="flex items-center gap-1" title="اضافه‌گیری پرس/دوربری CNC هر طرف (mm)">
-            <span className="text-[10.5px] text-[#c4c9d4]">دوربری CNC:</span>
-            <StudioNumberInput
-              variant="raw"
-              min={0}
-              clearResetsToValue
-              aria-label="اورسایز دوربری CNC هر طرف"
-              value={Number(currentCncTrimOversize ?? 0)}
-              onCommit={num => handleAllowanceCommit('cncTrimOversizePerSideMm', num)}
-              onClear={() => handleAllowanceClear('cncTrimOversizePerSideMm')}
-              className="w-10 rounded border border-[#454a54] bg-[#2a2d34] px-1 py-0.5 text-center font-mono text-[11px] text-emerald-300 focus:border-[#38bdf8] focus:outline-none"
-            />
-          </label>
-          <span className="text-[10px] text-[#9ca3af]">mm/طرف</span>
+        <div className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-1.5">
+          <CadTip label="اضافه‌گیری پرس هر طرف (mm)">
+            <label className="flex items-center gap-1">
+              <span className="text-[9px] text-[#9a9da6]">پرس:</span>
+              <StudioNumberInput
+                variant="raw"
+                min={0}
+                clearResetsToValue
+                aria-label="اورسایز پرس هر طرف"
+                value={Number(currentPressOversize ?? 10)}
+                onCommit={num => handleAllowanceCommit('pressOversizePerSideMm', num)}
+                onClear={() => handleAllowanceClear('pressOversizePerSideMm')}
+                className="h-4 w-8 rounded-[2px] border border-[#4a4d55] bg-[#28292d] px-0.5 text-center font-mono text-[9.5px] text-[#e8e9ec] focus:border-[#2f7fe0] focus:outline-none"
+              />
+            </label>
+          </CadTip>
+          <span className="text-[9px] text-[#4a4d55]">+</span>
+          <CadTip label="اضافه‌گیری دوربری CNC هر طرف (mm)">
+            <label className="flex items-center gap-1">
+              <span className="text-[9px] text-[#9a9da6]">CNC:</span>
+              <StudioNumberInput
+                variant="raw"
+                min={0}
+                clearResetsToValue
+                aria-label="اورسایز دوربری CNC هر طرف"
+                value={Number(currentCncTrimOversize ?? 0)}
+                onCommit={num => handleAllowanceCommit('cncTrimOversizePerSideMm', num)}
+                onClear={() => handleAllowanceClear('cncTrimOversizePerSideMm')}
+                className="h-4 w-8 rounded-[2px] border border-[#4a4d55] bg-[#28292d] px-0.5 text-center font-mono text-[9.5px] text-[#e8e9ec] focus:border-[#2f7fe0] focus:outline-none"
+              />
+            </label>
+          </CadTip>
+          <span className="text-[8.5px] text-[#7d818b]">mm</span>
         </div>
       </div>
 
-      {/* Right Utility Controls: Workshop Verification, mm/cm Toggle, Undo/Redo, Autosave */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          onClick={handleCycleVerificationStatus}
-          data-testid="workshop-verification-badge"
-          title="وضعیت کالیبراسیون و تأیید استاندارد کارگاه (برای تغییر وضعیت کلیک کنید)"
-          className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[10.5px] font-medium transition hover:brightness-110 ${verificationMeta.className}`}
-        >
-          <ShieldCheck className="h-3.5 w-3.5" />
-          <span>{verificationMeta.labelFa}</span>
-        </button>
+      {/* Left Utility Controls: Workshop Verification, mm/cm Toggle, Undo/Redo, Autosave */}
+      <div className="flex flex-wrap items-center gap-1">
+        <CadTip label={`${verificationMeta.labelFa} — کلیک برای تنظیمات کارگاه`}>
+          <button
+            type="button"
+            onClick={handleOpenCalibrationSettings}
+            data-testid="workshop-verification-badge"
+            className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-1.5 text-[9px] font-medium text-[#b2b5bd] transition hover:bg-[#36383e] hover:text-white"
+          >
+            <ShieldCheck className="h-3 w-3 text-[#5ca7f8]" />
+            <span className="sr-only">{verificationMeta.labelFa}</span>
+            <span aria-hidden className="hidden 2xl:inline">کالیبره</span>
+          </button>
+        </CadTip>
 
         {/* Always-visible mm / cm toggle */}
         <div
           role="group"
           aria-label="واحد اندازه‌گیری"
-          className="inline-flex h-7 overflow-hidden rounded border border-[#454a54] bg-[#1c1e22]"
+          className="inline-flex h-[22px] items-center overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1d1e21]"
         >
-          <Ruler className="my-auto mr-1.5 h-3.5 w-3.5 text-[#9ca3af]" />
+          <Ruler className="mx-1 h-3 w-3 text-[#7d818b]" />
           {(['mm', 'cm'] as const satisfies readonly StudioDisplayUnit[]).map(u => (
-            <button
-              key={u}
-              type="button"
-              aria-pressed={displayUnit === u}
-              onClick={() => setDisplayUnit(u)}
-              className={`px-2 font-mono text-[11px] font-semibold transition ${
-                displayUnit === u
-                  ? 'bg-[#0284c7] text-white'
-                  : 'text-[#c4c9d4] hover:bg-[#343841] hover:text-white'
-              }`}
-            >
-              {u}
-            </button>
+            <CadTip key={u} label={`واحد اندازه‌گیری ${u}`}>
+              <button
+                type="button"
+                aria-pressed={displayUnit === u}
+                onClick={() => setDisplayUnit(u)}
+                className={`h-[22px] px-1.5 font-mono text-[9.5px] font-semibold transition ${
+                  displayUnit === u
+                    ? 'bg-[#114c86] text-white'
+                    : 'text-[#b2b5bd] hover:bg-[#36383e] hover:text-white'
+                }`}
+              >
+                {u}
+              </button>
+            </CadTip>
           ))}
         </div>
 
+        <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
+
         {/* 50-step Undo / Redo */}
-        <div className="inline-flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="بازگشت (Undo)"
-            title={`بازگشت (${undoStack.length}/50)`}
-            disabled={!canUndo()}
-            onClick={() => undo()}
-            className="inline-flex h-7 items-center gap-1 rounded border border-[#454a54] bg-[#1c1e22] px-2 text-[#f3f4f6] hover:bg-[#343841] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">بازگشت</span>
-          </button>
-          <button
-            type="button"
-            aria-label="تکرار (Redo)"
-            disabled={!canRedo()}
-            onClick={() => redo()}
-            className="inline-flex h-7 items-center gap-1 rounded border border-[#454a54] bg-[#1c1e22] px-2 text-[#f3f4f6] hover:bg-[#343841] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </button>
+        <div className="inline-flex items-center gap-0.5">
+          <CadTip label={`بازگشت (${undoStack.length}/50)`} shortcut="Ctrl+Z">
+            <button
+              type="button"
+              aria-label="بازگشت (Undo)"
+              disabled={!canUndo()}
+              onClick={() => undo()}
+              className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] text-[#e8e9ec] hover:bg-[#36383e] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <Undo2 className="h-3 w-3" />
+            </button>
+          </CadTip>
+          <CadTip label="تکرار مرحله بعدی" shortcut="Ctrl+Y">
+            <button
+              type="button"
+              aria-label="تکرار (Redo)"
+              disabled={!canRedo()}
+              onClick={() => redo()}
+              className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] text-[#e8e9ec] hover:bg-[#36383e] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <Redo2 className="h-3 w-3" />
+            </button>
+          </CadTip>
         </div>
 
         {/* Autosave status */}
-        <div
-          data-testid="autosave-indicator"
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px]"
+        <CadTip
+          label={
+            autosaveStatus === 'saving'
+              ? 'در حال ذخیره خودکار...'
+              : autosaveStatus === 'saved'
+                ? 'پروژه ذخیره شد'
+                : autosaveStatus === 'error'
+                  ? 'خطا در ذخیره خودکار'
+                  : 'آماده ذخیره خودکار'
+          }
         >
-          {autosaveStatus === 'saving' && (
-            <span className="inline-flex items-center gap-1 text-[#7dd3fc]">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              در حال ذخیره...
-            </span>
-          )}
-          {autosaveStatus === 'saved' && (
-            <span className="inline-flex items-center gap-1 text-emerald-400">
-              <CheckCircle2 className="h-3 w-3" />
-              ذخیره شد
-            </span>
-          )}
-          {autosaveStatus === 'error' && (
-            <span className="inline-flex items-center gap-1 text-rose-400">
-              <AlertTriangle className="h-3 w-3" />
-              خطای ذخیره
-            </span>
-          )}
-          {autosaveStatus === 'idle' && (
-            <span className="text-[#9ca3af]">آماده</span>
-          )}
-        </div>
+          <div
+            data-testid="autosave-indicator"
+            className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-1.5 text-[9px]"
+          >
+            {autosaveStatus === 'saving' && (
+              <span className="inline-flex items-center gap-1 text-[#5ca7f8]">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>ذخیره...</span>
+              </span>
+            )}
+            {autosaveStatus === 'saved' && (
+              <span className="inline-flex items-center gap-1 text-[#5bb872]">
+                <CheckCircle2 className="h-3 w-3" />
+                <span>ذخیره شد</span>
+              </span>
+            )}
+            {autosaveStatus === 'error' && (
+              <span className="inline-flex items-center gap-1 text-[#dc5b5b]">
+                <AlertTriangle className="h-3 w-3" />
+                <span>خطا</span>
+              </span>
+            )}
+            {autosaveStatus === 'idle' && (
+              <span className="inline-flex items-center gap-1 text-[#7d818b]">
+                <CheckCircle2 className="h-2.5 w-2.5 text-[#5bb872]/70" />
+                <span>آماده</span>
+              </span>
+            )}
+          </div>
+        </CadTip>
       </div>
+      {!onOpenSettings && internalSettingsOpen && (
+        <WorkshopSettingsDrawer
+          open={internalSettingsOpen}
+          onOpenChange={setInternalSettingsOpen}
+          initialTab={internalSettingsTab}
+        />
+      )}
     </header>
   );
 }

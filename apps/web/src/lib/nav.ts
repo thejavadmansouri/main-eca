@@ -42,6 +42,8 @@ import {
 } from "lucide-react";
 
 export interface NavItem {
+  /** شناسه پایدار برای شخصی‌سازی (برای برگ‌ها پیش‌فرض برابر href است) */
+  id?: string;
   title: string;
   /** برگ‌ها href دارند؛ هاب‌ها (فقط گروه‌بندی) می‌توانند نداشته باشند. */
   href?: string;
@@ -64,10 +66,28 @@ export interface NavItem {
 }
 
 export interface NavSection {
+  /** شناسه پایدار سرگروه برای ذخیره تنظیمات شخصی‌سازی بدون وابستگی به تغییر عنوان */
+  id?: string;
   title: string;
   icon: typeof LayoutDashboard;
   pinned?: boolean;
+  /** کلید رنگ اختیاری برای سرگروه‌های سفارشی کاربر */
+  themeKey?: string;
+  /** آیا این بخش توسط کاربر ساخته شده است؟ */
+  isCustom?: boolean;
   items: NavItem[];
+}
+
+export function getNavSectionId(section: Pick<NavSection, "id" | "pinned" | "title">): string {
+  if (section.id) return section.id;
+  if (section.pinned) return "pinned";
+  return `section:${section.title}`;
+}
+
+export function getNavItemId(item: Pick<NavItem, "id" | "href" | "title">): string {
+  if (item.id) return item.id;
+  if (item.href) return item.href;
+  return `group:${item.title}`;
 }
 
 export type WorkspaceMode = "ALL" | "SHOPFLOOR" | "COMMERCIAL" | "FINANCE" | "EXECUTIVE";
@@ -156,8 +176,14 @@ export function filterNavByWorkspaceMode(
         return sec;
       }
 
+      if (sec.isCustom || sec.id?.startsWith("custom:")) {
+        return sec;
+      }
+
       if (mode === "SHOPFLOOR") {
         if (
+          sec.id === "workshop" ||
+          sec.id === "inventory" ||
           sec.title.includes("کارگاه") ||
           sec.title.includes("تولید") ||
           sec.title.includes("انبار")
@@ -168,10 +194,10 @@ export function filterNavByWorkspaceMode(
       }
 
       if (mode === "COMMERCIAL") {
-        if (sec.title.includes("فروش")) {
+        if (sec.id === "sales" || sec.title.includes("فروش")) {
           return sec;
         }
-        if (sec.title.includes("مالی") || sec.title.includes("خزانه‌داری")) {
+        if (sec.id === "finance" || sec.title.includes("مالی") || sec.title.includes("خزانه‌داری")) {
           return {
             ...sec,
             items: sec.items.filter((it) =>
@@ -179,7 +205,7 @@ export function filterNavByWorkspaceMode(
             ),
           };
         }
-        if (sec.title.includes("انبار")) {
+        if (sec.id === "inventory" || sec.title.includes("انبار")) {
           return {
             ...sec,
             items: sec.items.filter((it) =>
@@ -187,7 +213,7 @@ export function filterNavByWorkspaceMode(
             ),
           };
         }
-        if (sec.title.includes("کارگاه") || sec.title.includes("تولید")) {
+        if (sec.id === "workshop" || sec.title.includes("کارگاه") || sec.title.includes("تولید")) {
           return {
             ...sec,
             items: sec.items.filter(
@@ -201,6 +227,8 @@ export function filterNavByWorkspaceMode(
 
       if (mode === "FINANCE") {
         if (
+          sec.id === "finance" ||
+          sec.id === "sales" ||
           sec.title.includes("مالی") ||
           sec.title.includes("خزانه‌داری") ||
           sec.title.includes("فروش")
@@ -226,6 +254,7 @@ export function filterNavByWorkspaceMode(
 export const NAV_SECTIONS: NavSection[] = [
   // ───────────────────────── ۱. پیشخوان ─────────────────────────
   {
+    id: "pinned",
     title: "",
     icon: LayoutDashboard,
     pinned: true,
@@ -253,6 +282,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
   // ───────────────────────── ۲. فروش و مشتریان ─────────────────────────
   {
+    id: "sales",
     title: "فروش و مشتریان",
     icon: Receipt,
     items: [
@@ -285,6 +315,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
   // ───────────────────────── ۳. کارگاه و تولید ─────────────────────────
   {
+    id: "workshop",
     title: "کارگاه و تولید",
     icon: Factory,
     items: [
@@ -353,6 +384,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
   // ───────────────────────── ۴. انبار و لجستیک ─────────────────────────
   {
+    id: "inventory",
     title: "انبار و لجستیک",
     icon: Warehouse,
     items: [
@@ -381,6 +413,7 @@ export const NAV_SECTIONS: NavSection[] = [
         roles: ["ADMIN", "MANAGER"],
       },
       {
+        id: "group:inventory-ops",
         title: "عملیات و انبارگردانی",
         icon: ClipboardList,
         roles: ["ADMIN", "MANAGER", "STAFF"],
@@ -440,6 +473,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
   // ───────────────────────── ۵. مالی و خزانه‌داری ─────────────────────────
   {
+    id: "finance",
     title: "مالی و خزانه‌داری",
     icon: Wallet,
     items: [
@@ -492,6 +526,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
   // ───────────────────────── ۶. منابع انسانی (HR) ─────────────────────────
   {
+    id: "hr",
     title: "منابع انسانی (HR)",
     icon: Users,
     items: [
@@ -501,6 +536,13 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: Users,
         roles: ["ADMIN", "MANAGER", "STAFF"],
         permissions: ["hr:view", "hr:manage"],
+      },
+      {
+        title: "حضور و غیاب و رمز کارگاه",
+        href: "/admin/hr?tab=attendance",
+        icon: ClipboardCheck,
+        roles: ["ADMIN", "MANAGER", "STAFF"],
+        permissions: ["hr:view", "hr:manage", "hr:approve"],
       },
       {
         title: "محاسبه حقوق و دستمزد",
@@ -528,6 +570,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
   // ───────────────────────── ۷. تنظیمات سیستم ─────────────────────────
   {
+    id: "settings",
     title: "تنظیمات سیستم",
     icon: Settings,
     items: [

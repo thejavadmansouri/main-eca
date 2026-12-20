@@ -274,4 +274,71 @@ describe('WorkshopPaintService (Phase 3 Paint Scale & Stock)', () => {
     expect(skippedRes.labelPrintError).toBeNull();
     expect(labelsService.printWorkshopLabelDirect).not.toHaveBeenCalled();
   });
+
+  it('تبدیل واحد رنگ: برای کالای کیلویی مضرب دقیق ۱۰۰۰ گرم را به کیلوگرم کسر می‌کند و گرم غیرصحیح را رد می‌کند', async () => {
+    const { service, prisma, inventoryOperation } = createService();
+    prisma.product = {
+      findUnique: jest.fn(async ({ where }: any) =>
+        where.id === 'prod-kg'
+          ? { id: 'prod-kg', name: 'رنگ پلی‌اورتان', unit: 'کیلوگرم' }
+          : null,
+      ),
+    };
+    prisma.inventoryLot.findFirst.mockResolvedValue({
+      id: 'lot-kg',
+      lotNumber: 'LOT-KG',
+      quantity: 20,
+      unitPrice: 1_500_000,
+    });
+    prisma.paintMixingBatch.create.mockResolvedValue({
+      id: 'pb-kg-1',
+      batchNumber: 'PNT-KG-1',
+    });
+
+    await service.createPaintBatchWithStock({
+      requestId: 'req-kg-exact',
+      productionOrderId: 'ord-1',
+      coatingType: 'POLYURETHANE',
+      colorCode: 'RAL 9010',
+      surfaceAreaSqM: 5,
+      baseWeightGrams: 2000,
+      hardenerWeightGrams: 1000,
+      thinnerWeightGrams: 500,
+      actualBaseGrams: 2000,
+      baseProductId: 'prod-kg',
+      baseLocationId: 'loc-paint-1',
+    });
+
+    expect(inventoryOperation.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'OUT',
+        productId: 'prod-kg',
+        quantity: 2,
+      }),
+      prisma,
+    );
+    expect(prisma.productionOrder.update).toHaveBeenCalledWith({
+      where: { id: 'ord-1' },
+      data: {
+        totalMaterialCost: { increment: 2 * 1_500_000 },
+        totalCost: { increment: 2 * 1_500_000 },
+      },
+    });
+
+    await expect(
+      service.createPaintBatchWithStock({
+        requestId: 'req-kg-frac',
+        productionOrderId: 'ord-1',
+        coatingType: 'POLYURETHANE',
+        colorCode: 'RAL 9010',
+        surfaceAreaSqM: 5,
+        baseWeightGrams: 1150,
+        hardenerWeightGrams: 500,
+        thinnerWeightGrams: 250,
+        actualBaseGrams: 1150,
+        baseProductId: 'prod-kg',
+        baseLocationId: 'loc-paint-1',
+      }),
+    ).rejects.toThrow(/کیلوگرم|لیتر|صحیح/);
+  });
 });

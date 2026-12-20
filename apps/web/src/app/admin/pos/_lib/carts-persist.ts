@@ -24,23 +24,49 @@ import type { Cart } from "./carts";
 /** حداکثر تب — باید با MAX_CARTS در carts.ts هم‌خوان بماند. */
 const MAX_CARTS = 10;
 
-const STORAGE_KEY = "warehouse-os.pos-carts";
-const VERSION = 2;
+const LEGACY_STORAGE_KEY = "warehouse-os.pos-carts";
+const FAST_METHOD_KEY = "warehouse-os.pos-fast-method";
+const VERSION = 3;
+
+export function cartsStorageKey(
+  userId: string | null | undefined,
+): string | null {
+  const trimmed = userId?.trim();
+  return trimmed ? `${LEGACY_STORAGE_KEY}:${trimmed}` : null;
+}
 /**
  * نسخه‌هایی که خوانده می‌شوند.
  *
  * v2 فیلدِ `ephemeral` (تبِ خودکارِ ویرایش) را دارد؛ v1 ندارد و فقط همان
  * فیلد با مقدارِ امنِ `false` پر می‌شود — یعنی «تبِ دستی»، که رفتارِ قبلیِ
- * برنامه است.
+ * برنامه است. v3 کلیدهای یکتای در جریان (`idempotencyKeys`) را هم کنار سبد
+ * نگه می‌دارد تا با رفرش مرورگر در میانه ثبت فاکتور دوباره مصرف شوند.
  */
-const READABLE_VERSIONS = new Set([1, 2]);
+const READABLE_VERSIONS = new Set([1, 2, 3]);
 
 type SavedPayload = {
   version: number;
   /** تبِ فعالِ آخرین جلسه — بعد از برگرداندن همان‌جا ادامه می‌دهیم. */
   activeId: string | null;
   carts: Cart[];
+  /** کلیدهای یکتای ثبت به تفکیک شناسهٔ تب — برای بقا بعد از رفرش مرورگر (02.05-F01). */
+  idempotencyKeys?: Record<string, string>;
 };
+
+function sanitizeIdemMap(
+  raw: Record<string, string | null | undefined> | undefined,
+  carts: Cart[],
+): Record<string, string> {
+  if (!raw || typeof raw !== "object") return {};
+  const validIds = new Set(carts.map((c) => c.id));
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (validIds.has(k) && typeof v === "string" && v.trim()) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
 
 function defaultStorage(): Storage | null {
   return typeof window !== "undefined" ? window.localStorage : null;
@@ -54,15 +80,25 @@ export function saveCarts(
   carts: Cart[],
   activeId: string,
   storage: Storage | null = defaultStorage(),
+  idempotencyKeys?: Record<string, string | null | undefined>,
+  userId?: string | null,
 ): void {
-  if (!storage || !carts.length) {
+  const key = cartsStorageKey(userId);
+  if (!storage || !carts.length || !key) {
     // تبِ تنها و خالی هم ذخیره می‌شود، ولی کلِ حذف‌شده یعنی «چیزی نبود» —
     // نگه‌داشتنش همان resurrection ناخواسته بعد از بستنِ عمدیِ تب‌هاست.
+    // بدون userId معتبر نیز چیزی در فضای مشترک ذخیره نمی‌شود (02.05-F06).
     return;
   }
-  const payload: SavedPayload = { version: VERSION, activeId, carts };
+  const cleanIdem = sanitizeIdemMap(idempotencyKeys, carts);
+  const payload: SavedPayload = {
+    version: VERSION,
+    activeId,
+    carts,
+    ...(Object.keys(cleanIdem).length ? { idempotencyKeys: cleanIdem } : {}),
+  };
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    storage.setItem(key, JSON.stringify(payload));
   } catch {
     // سهمیه یا حالت خصوصی مرورگر — بی‌صدا؛ صندوق باید کار کند حتی بدون ذخیره.
   }
@@ -71,11 +107,22 @@ export function saveCarts(
 /** داده‌ی ذخیره‌شده را بخوان — یا هیچ. هرگز پرتاب نمی‌کند. */
 export function loadSavedCarts(
   storage: Storage | null = defaultStorage(),
+  userId?: string | null,
 ): SavedPayload | null {
   if (!storage) return null;
+  // پاک‌سازی کلید قدیمیِ بدون اسکوپ تا سبد کاربر قبلی هرگز به کاربر بعدی نشت نکند.
+  try {
+    storage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {
+    // نادیده
+  }
+
+  const key = cartsStorageKey(userId);
+  if (!key) return null;
+
   let raw: string | null = null;
   try {
-    raw = storage.getItem(STORAGE_KEY);
+    raw = storage.getItem(key);
   } catch {
     return null;
   }
@@ -105,17 +152,49 @@ export function loadSavedCarts(
         ? parsed.activeId
         : null;
 
-    return { version: VERSION, activeId, carts };
+    const idempotencyKeys = sanitizeIdemMap(
+      parsed.idempotencyKeys as Record<string, string | null | undefined> | undefined,
+      carts,
+    );
+
+    return { version: VERSION, activeId, carts, idempotencyKeys };
   } catch {
     return null;
   }
 }
 
-/** برای تست و «پاک کردن دستی» — کلیدِ ذخیره را از بین می‌برد. */
-export function clearSavedCarts(storage: Storage | null = defaultStorage()): void {
+/** برای تست، خروج و تغییر کاربر — کلیدِ ذخیره کاربر و کلید قدیمی را از بین می‌برد. */
+export function clearSavedCarts(
+  storage: Storage | null = defaultStorage(),
+  userId?: string | null,
+): void {
+  if (!storage) return;
   try {
-    storage?.removeItem(STORAGE_KEY);
+    storage.removeItem(LEGACY_STORAGE_KEY);
+    if (userId !== undefined) {
+      const scoped = cartsStorageKey(userId);
+      if (scoped) storage.removeItem(scoped);
+      return;
+    }
+    const prefix = `${LEGACY_STORAGE_KEY}:`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && k.startsWith(prefix)) toRemove.push(k);
+    }
+    for (const k of toRemove) storage.removeItem(k);
   } catch {
     // بی‌اهمیت — نبودِ ذخیره همان «هیچی برای برگرداندن» است.
+  }
+}
+
+/** پاک‌سازی آخرین روش پرداخت سریع صندوق در تغییر کاربر یا خروج (02.05-F06). */
+export function clearFastCheckoutMethod(
+  storage: Storage | null = defaultStorage(),
+): void {
+  try {
+    storage?.removeItem(FAST_METHOD_KEY);
+  } catch {
+    // بی‌اهمیت
   }
 }

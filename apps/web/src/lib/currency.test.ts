@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   convert,
@@ -36,6 +36,13 @@ describe("convert", () => {
 });
 
 describe("پیکربندی پیش‌فرض", () => {
+  it("مقدار اولیه‌ی ماژول هنگام لود اولیه هم باید RIAL/RIAL باشد (02.05-F02)", async () => {
+    vi.resetModules();
+    const fresh = await import("./currency");
+    expect(fresh.currencyConfig()).toEqual({ stored: "RIAL", panel: "RIAL" });
+    expect(fresh.unitLabel()).toBe("ریال");
+  });
+
   it("پیش از رسیدنِ تنظیمات هیچ تبدیلی انجام نمی‌دهد", () => {
     // مهم‌ترین تست فایل: بدترین حالتِ «تنظیمات نرسیده» باید رفتار قبلی باشد،
     // نه عددی که ده برابر روی صفحه می‌نشیند.

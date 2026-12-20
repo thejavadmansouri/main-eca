@@ -1,9 +1,12 @@
-import type {
-  AppliedTemplateSnapshot,
-  ColumnChainSpecInput,
-  StaveSpecInput,
-  StudioColumnRowSpec,
-  StudioRow,
+import {
+  generateSampleSvgPreview,
+  KARDO_BUILT_IN_SAMPLES,
+  type AppliedTemplateSnapshot,
+  type ColumnChainSpecInput,
+  type KardoTemplateDisplayCategory,
+  type StaveSpecInput,
+  type StudioColumnRowSpec,
+  type StudioRow,
 } from "@warehouse-os/wood-engine";
 import { apiFetch } from "./api";
 import { ApiException } from "./api-error-messages";
@@ -18,7 +21,25 @@ export type StudioTemplateCategory =
   | "DOOR_STYLE"
   | "COLUMN_PRESET"
   | "CURVE_PRESET"
-  | "OPTION_BUNDLE";
+  | "OPTION_BUNDLE"
+  | "COMPOSITE_PROJECT"
+  | "PARAMETRIC_ASSEMBLY"
+  | "TRIM_STYLE";
+
+export type StudioTemplateDisplayCategory = KardoTemplateDisplayCategory;
+
+export const DISPLAY_CATEGORY_LABELS_FA: Record<StudioTemplateDisplayCategory, string> = {
+  FLAT_DOOR_FACADE: "درب و نمای تخت",
+  UTILITY_PANEL: "پنل کاربردی / سوراخ‌کاری",
+  ASYMMETRIC_PANEL: "پنل نامتقارن / قوس",
+  FILLETED_EDGE: "ستون و قطعه گوشه‌گرد",
+  VERTICAL_COLUMN: "ستون عمودی",
+  HORIZONTAL_BEAM: "تیر و آرشیت افقی",
+  COFFEE_BAR: "کافی‌بار و مینی‌بار",
+  KITCHEN_ISLAND: "جزیره آشپزخانه",
+  DECOR: "دکور و کتابخانه",
+  LINEAR_TRIM: "تاج، پاخور و زیرچراغی",
+};
 
 export interface StudioTemplateRecord {
   id: string;
@@ -27,6 +48,13 @@ export interface StudioTemplateRecord {
   descriptionFa: string | null;
   level: StudioTemplateLevel;
   category: StudioTemplateCategory;
+  templateType?: StudioTemplateCategory;
+  displayCategory?: StudioTemplateDisplayCategory | string | null;
+  folderName?: string | null;
+  tags?: string[];
+  isExperimental?: boolean;
+  svgPreview?: string | null;
+  dimensionsSummaryMm?: string | null;
   schemaVersion: number;
   payload: Record<string, unknown>;
   ownerUserId: string | null;
@@ -38,6 +66,9 @@ export interface StudioTemplateRecord {
 export interface ListStudioTemplatesParams {
   level?: StudioTemplateLevel;
   category?: StudioTemplateCategory;
+  displayCategory?: StudioTemplateDisplayCategory | string;
+  folderName?: string;
+  tag?: string;
   search?: string;
   includeBuiltinDefaults?: boolean;
 }
@@ -48,6 +79,11 @@ export interface CreateStudioTemplateInput {
   descriptionFa?: string;
   level: StudioTemplateLevel;
   category: StudioTemplateCategory;
+  templateType?: StudioTemplateCategory;
+  displayCategory?: string;
+  folderName?: string;
+  tags?: string[];
+  isExperimental?: boolean;
   schemaVersion?: number;
   payload: Record<string, unknown>;
   isActive?: boolean;
@@ -56,6 +92,9 @@ export interface CreateStudioTemplateInput {
 export interface UpdateStudioTemplateInput {
   nameFa?: string;
   descriptionFa?: string | null;
+  displayCategory?: string | null;
+  folderName?: string | null;
+  tags?: string[];
   schemaVersion?: number;
   payload?: Record<string, unknown>;
   isActive?: boolean;
@@ -291,6 +330,60 @@ export const BUILTIN_KARDO_DEFAULT_TEMPLATES: readonly StudioTemplateRecord[] = 
     createdAt: BUILTIN_TIMESTAMP,
     updatedAt: BUILTIN_TIMESTAMP,
   },
+  ...KARDO_BUILT_IN_SAMPLES.map((sample): StudioTemplateRecord => {
+    const builtRow = sample.buildRow();
+    let category: StudioTemplateCategory = sample.templateType;
+    let payload: Record<string, unknown>;
+    if (sample.templateType === "COLUMN_PRESET" && builtRow.kind === "COLUMN") {
+      const colSpec = (builtRow.spec as StudioColumnRowSpec).columnSpec as Record<string, unknown>;
+      if (colSpec?.kind === "STAVE_CHAIN") {
+        payload = {
+          templateFormat: "PARAMETRIC_COLUMN_V1",
+          columnSpec: colSpec,
+        };
+      } else {
+        payload = colSpec;
+      }
+    } else if (builtRow.kind === "FLAT_PANEL") {
+      category = "DOOR_STYLE";
+      payload = {
+        kind: builtRow.kind,
+        label: builtRow.label,
+        quantity: builtRow.quantity,
+        spec: builtRow.spec,
+        ...(builtRow.options ? { options: builtRow.options } : {}),
+      };
+    } else {
+      payload = {
+        studioRow: builtRow,
+        kind: builtRow.kind,
+        label: builtRow.label,
+        quantity: builtRow.quantity,
+        spec: builtRow.spec,
+      };
+    }
+    return {
+      id: `builtin-${sample.code.toLowerCase()}`,
+      code: sample.code,
+      nameFa: sample.nameFa,
+      descriptionFa: sample.descriptionFa,
+      level: "KARDO_DEFAULT",
+      category,
+      templateType: sample.templateType,
+      displayCategory: sample.displayCategory,
+      folderName: sample.folderName,
+      tags: [...sample.tags],
+      isExperimental: sample.isExperimental,
+      svgPreview: generateSampleSvgPreview(sample.code),
+      dimensionsSummaryMm: sample.dimensionsSummaryMm,
+      schemaVersion: 2,
+      payload,
+      ownerUserId: null,
+      isActive: true,
+      createdAt: BUILTIN_TIMESTAMP,
+      updatedAt: BUILTIN_TIMESTAMP,
+    };
+  }),
 ];
 
 function getSafeLocalStorage(): Storage | null {
@@ -368,12 +461,20 @@ export function filterStudioTemplates(
   params?: ListStudioTemplatesParams,
 ): StudioTemplateRecord[] {
   const search = params?.search?.trim().toLowerCase();
+  const tagFilter = params?.tag?.trim().toLowerCase();
   return templates.filter((tpl) => {
     if (tpl.isActive === false) return false;
     if (params?.level && tpl.level !== params.level) return false;
     if (params?.category && tpl.category !== params.category) return false;
+    if (params?.displayCategory && tpl.displayCategory !== params.displayCategory) {
+      return false;
+    }
+    if (params?.folderName && tpl.folderName !== params.folderName) return false;
+    if (tagFilter && !(tpl.tags ?? []).some((t) => t.toLowerCase() === tagFilter)) {
+      return false;
+    }
     if (search) {
-      const hay = `${tpl.nameFa} ${tpl.code} ${tpl.descriptionFa ?? ""}`.toLowerCase();
+      const hay = `${tpl.nameFa} ${tpl.code} ${tpl.descriptionFa ?? ""} ${tpl.folderName ?? ""} ${(tpl.tags ?? []).join(" ")}`.toLowerCase();
       if (!hay.includes(search)) return false;
     }
     return true;
@@ -390,6 +491,8 @@ export function buildAppliedTemplateSnapshot(
     nameFa: template.nameFa,
     level: template.level,
     category: template.category,
+    ...(template.templateType ? { templateType: template.templateType } : {}),
+    ...(template.displayCategory ? { displayCategory: template.displayCategory } : {}),
     schemaVersion: template.schemaVersion,
     appliedAtIso,
     payloadSnapshot: deepClone(template.payload),

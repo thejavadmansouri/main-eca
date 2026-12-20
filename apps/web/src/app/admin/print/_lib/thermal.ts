@@ -106,13 +106,18 @@ export function thermalTotals(inv: Invoice, lines: ReceiptLine[]): ReceiptTotals
     lines.reduce((s, l) => s + l.discount, 0) ||
     (hasReturns ? 0 : Math.max(0, linesGross - inv.subtotal));
 
+  const grossBeforeReturns =
+    inv.subtotal !== undefined
+      ? inv.subtotal - (inv.discount ?? 0) + (inv.financeCharge ?? 0)
+      : inv.total;
+
   return {
     linesGross,
     lineDiscounts,
     perLineKnown: !hasReturns && lineDiscounts > 0,
     invoiceDiscount: hasReturns ? 0 : inv.discount,
     financeCharge: inv.financeCharge ?? 0,
-    payable: Math.max(0, inv.total - refundTotal),
+    payable: Math.max(0, Math.max(inv.total, grossBeforeReturns) - refundTotal),
     dueAmount: inv.dueAmount,
   };
 }

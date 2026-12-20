@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createProjectPost } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
 
 interface StagePhotoUploadDialogProps {
   open: boolean;
@@ -28,11 +29,12 @@ export function StagePhotoUploadDialog({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const currentUserName = useAuthStore((s) => s.user?.fullName || s.user?.username || "");
 
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
   const [photoBase64, setPhotoBase64] = React.useState<string | null>(null);
   const [caption, setCaption] = React.useState<string>("");
-  const [operator, setOperator] = React.useState<string>("اپراتور کارگاه");
+  const [operator, setOperator] = React.useState<string>(currentUserName);
 
   React.useEffect(() => {
     if (!open) {

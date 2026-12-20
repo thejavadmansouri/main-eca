@@ -10,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 
-import { createSupplier, getPurchases, getSuppliers } from "@/lib/api";
+import { createSupplier, getSuppliers } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
 import { money, toFa } from "@/lib/format";
 import { useAuthStore } from "@/lib/auth-store";
@@ -66,12 +66,6 @@ export default function SuppliersPage() {
     enabled: canUse,
   });
 
-  const purchasesQ = useQuery({
-    queryKey: ["purchases", "supplier-summary"],
-    queryFn: () => getPurchases({ limit: 200, page: 1 }),
-    enabled: canUse,
-  });
-
   const resetForm = () => {
     setName("");
     setContactName("");
@@ -110,22 +104,6 @@ export default function SuppliersPage() {
     onError: (e) =>
       toast.error(e instanceof ApiException ? e.message : "افزودن تأمین‌کننده ناموفق بود"),
   });
-
-  /*
-   * آمار خرید هر تأمین‌کننده — باید پیش از هر returnِ شرطی محاسبه شود؛ هوک
-   * نمی‌تواند بعد از `if (!canUse) return` بیاید (ترتیب هوک‌ها ثابت است).
-   */
-  const stats = React.useMemo(() => {
-    const map = new Map<string, { count: number; total: number }>();
-    for (const p of purchasesQ.data?.data ?? []) {
-      if (!p.supplier?.id || p.status === "CANCELLED") continue;
-      const cur = map.get(p.supplier.id) ?? { count: 0, total: 0 };
-      cur.count += 1;
-      cur.total += p.total ?? 0;
-      map.set(p.supplier.id, cur);
-    }
-    return map;
-  }, [purchasesQ.data]);
 
   if (!canUse) {
     return (
@@ -227,7 +205,8 @@ export default function SuppliersPage() {
               </TableHeader>
               <TableBody>
                 {rows.map((s) => {
-                  const st = stats.get(s.id);
+                  const purchaseCount = s.purchaseCount ?? 0;
+                  const purchaseTotal = s.purchaseTotal ?? 0;
                   return (
                     <TableRow key={s.id}>
                       <TableCell className="min-w-[180px] whitespace-normal font-medium">
@@ -262,10 +241,10 @@ export default function SuppliersPage() {
                           .join(" · ") || "—"}
                       </TableCell>
                       <TableCell className="text-end tabular-nums">
-                        {toFa(st?.count ?? 0)}
+                        {toFa(purchaseCount)}
                       </TableCell>
                       <TableCell className="text-end tabular-nums">
-                        {st ? money(st.total) : money(0)}
+                        {money(purchaseTotal)}
                       </TableCell>
                     </TableRow>
                   );

@@ -88,6 +88,7 @@ export async function recordTreasuryInflow(
   account: TreasuryAccountLite,
   amount: number,
   description: string,
+  voucherId?: string | null,
 ): Promise<void> {
   const value = Math.round(amount);
   if (!(value > 0)) return;
@@ -102,6 +103,7 @@ export async function recordTreasuryInflow(
       targetAccountId: account.id,
       amount: value,
       description,
+      ...(voucherId ? { voucherId } : {}),
     },
   });
 }
@@ -112,6 +114,7 @@ export async function recordTreasuryOutflow(
   account: TreasuryAccountLite,
   amount: number,
   description: string,
+  voucherId?: string | null,
 ): Promise<void> {
   const value = Math.round(amount);
   if (!(value > 0)) return;
@@ -131,6 +134,7 @@ export async function recordTreasuryOutflow(
       sourceAccountId: account.id,
       amount: value,
       description,
+      ...(voucherId ? { voucherId } : {}),
     },
   });
 }

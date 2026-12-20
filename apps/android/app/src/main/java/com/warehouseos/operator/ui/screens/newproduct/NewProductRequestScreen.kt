@@ -83,6 +83,7 @@ fun NewProductRequestScreen(
                     Text(
                         when {
                             !state.done -> "افزودن کالای جدید"
+                            state.queuedLocally -> "در صف همگام‌سازی ذخیره شد"
                             state.commitsDirectly -> "کالا ثبت شد"
                             else -> "درخواست ثبت شد"
                         },
@@ -105,6 +106,7 @@ fun NewProductRequestScreen(
                 quantity = state.quantity,
                 unit = state.unit,
                 commitsDirectly = state.commitsDirectly,
+                queuedLocally = state.queuedLocally,
                 onNext = onDone,
                 padding = padding,
             )
@@ -315,6 +317,7 @@ private fun SuccessContent(
     quantity: Int,
     unit: String,
     commitsDirectly: Boolean,
+    queuedLocally: Boolean,
     onNext: () -> Unit,
     padding: androidx.compose.foundation.layout.PaddingValues,
 ) {
@@ -333,7 +336,11 @@ private fun SuccessContent(
             modifier = Modifier.size(80.dp),
         )
         Text(
-            text = if (commitsDirectly) "کالا ثبت شد" else "درخواست ثبت شد",
+            text = when {
+                queuedLocally -> "ذخیره موقت در صف ارسال گوشی"
+                commitsDirectly -> "کالا ثبت شد"
+                else -> "درخواست ثبت شد"
+            },
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.padding(top = Dimens.gap),
         )
@@ -344,10 +351,10 @@ private fun SuccessContent(
             modifier = Modifier.padding(top = Dimens.gapSmall),
         )
         Text(
-            text = if (commitsDirectly) {
-                "کد یکتا ساخته شد، موجودی ثبت شد و لیبل در صف چاپ PC است."
-            } else {
-                "اطلاعات کالا برای بررسی مدیر ارسال شد. پس از تأیید، کالا در سیستم ثبت خواهد شد."
+            text = when {
+                queuedLocally -> "درخواست فعلاً فقط در صف آفلاین گوشی ذخیره شد و هنوز در سرور ثبت نشده است؛ به‌محض اتصال به شبکه همگام‌سازی و ارسال می‌شود."
+                commitsDirectly -> "کد یکتا ساخته شد، موجودی ثبت شد و لیبل در صف چاپ PC است."
+                else -> "اطلاعات کالا برای بررسی مدیر ارسال شد. پس از تأیید، کالا در سیستم ثبت خواهد شد."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

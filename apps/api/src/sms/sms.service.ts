@@ -312,7 +312,7 @@ export class SmsService {
     let failed = 0;
 
     for (const msg of pending) {
-      const result = await this.sender.sendText(msg.phone, msg.body);
+      const result = await this.sender.sendText(msg.phone, msg.body, true);
 
       await this.prisma.smsMessage.update({
         where: { id: msg.id },

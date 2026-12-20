@@ -16,6 +16,378 @@ export interface ActiveKioskOperator {
 
 export const KIOSK_EXPIRY_WARNING_MS = 30 * 60 * 1000; // هشدار ۳۰ دقیقه پیش از انقضا
 
+export const KIOSK_EXPIRED_OPERATOR_MESSAGE =
+  "اعتبار پین اپراتور ایستگاه به پایان رسیده است — برای ادامه، دوباره پین وارد کنید یا نوبت را پایان دهید.";
+
+export const MISSING_OPERATOR_IDENTITY_MESSAGE =
+  "هویت اپراتور معتبر برای ثبت اسکن مشخص نیست. لطفاً با حساب کاربری معتبر وارد شوید یا پین اپراتور را فعال کنید.";
+
+export const SCAN_OFFLINE_UNSENT_MESSAGE =
+  "ارتباط با سرور قطع است — اسکن ارسال نشد. پس از برقراری اتصال دوباره اسکن کنید.";
+
+export const SCAN_SESSION_CHANGED_MESSAGE =
+  "هویت یا نشست اپراتور پیش از ارسال اسکن تغییر کرد — اسکن ارسال نشد. لطفاً دوباره اسکن کنید.";
+
+export const SCAN_NETWORK_UNKNOWN_OUTCOME_MESSAGE =
+  "ارتباط پس از ارسال اسکن قطع شد و نتیجه ثبت نامعلوم است — وضعیت اسکن را در فید بررسی کنید و در صورت ثبت‌نشدن دوباره اسکن کنید.";
+
+export type ScanClientPreconditionCode =
+  | "SCAN_OFFLINE_UNSENT"
+  | "SCAN_SESSION_CHANGED"
+  | "OPERATOR_TOKEN_EXPIRED"
+  | "MISSING_OPERATOR_IDENTITY";
+
+export class ScanClientPreconditionError extends Error {
+  readonly code: ScanClientPreconditionCode;
+  readonly status?: number;
+
+  constructor(
+    code: ScanClientPreconditionCode,
+    message: string,
+    status?: number,
+  ) {
+    super(message);
+    this.name = "ScanClientPreconditionError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface WorkshopScanSessionBinding {
+  authEpoch: number;
+  kioskEpoch: number;
+  stationUserId: string | null;
+  hasAuthToken: boolean;
+  source: "kiosk" | "user";
+  kioskEmployeeId: string | null;
+  kioskExpiresAt: string | null;
+}
+
+export function createWorkshopScanSessionBinding(params: {
+  authState:
+    | {
+        token?: string | null;
+        user?: { id?: string | null } | null;
+        sessionEpoch?: number;
+      }
+    | null
+    | undefined;
+  kioskState:
+    | {
+        expiresAt?: string | null;
+        operator?: ActiveKioskOperator | null;
+        sessionEpoch?: number;
+      }
+    | null
+    | undefined;
+  source: "kiosk" | "user";
+}): WorkshopScanSessionBinding {
+  const { authState, kioskState, source } = params;
+  return {
+    authEpoch: authState?.sessionEpoch ?? 0,
+    kioskEpoch: kioskState?.sessionEpoch ?? 0,
+    stationUserId: authState?.user?.id ?? null,
+    hasAuthToken: Boolean(authState?.token),
+    source,
+    kioskEmployeeId:
+      source === "kiosk" ? (kioskState?.operator?.employeeId ?? null) : null,
+    kioskExpiresAt:
+      source === "kiosk" ? (kioskState?.expiresAt ?? null) : null,
+  };
+}
+
+export function verifyWorkshopScanSessionBinding(params: {
+  binding: WorkshopScanSessionBinding;
+  authState:
+    | {
+        token?: string | null;
+        user?: {
+          id?: string | null;
+          fullName?: string | null;
+          username?: string | null;
+        } | null;
+        sessionEpoch?: number;
+      }
+    | null
+    | undefined;
+  kioskState:
+    | {
+        stationUserId?: string | null;
+        operatorToken?: string | null;
+        expiresAt?: string | null;
+        operator?: ActiveKioskOperator | null;
+        expiredOperator?: ActiveKioskOperator | null;
+        sessionEpoch?: number;
+      }
+    | null
+    | undefined;
+  nowMs?: number;
+}):
+  | { ok: true }
+  | {
+      ok: false;
+      code: ScanClientPreconditionCode;
+      message: string;
+      shouldMarkExpired?: boolean;
+    } {
+  const { binding, authState, kioskState, nowMs = Date.now() } = params;
+  const currentAuthEpoch = authState?.sessionEpoch ?? 0;
+  const currentStationUserId = authState?.user?.id ?? null;
+  const currentHasAuthToken = Boolean(authState?.token);
+  if (
+    currentAuthEpoch !== binding.authEpoch ||
+    currentStationUserId !== binding.stationUserId ||
+    currentHasAuthToken !== binding.hasAuthToken
+  ) {
+    return {
+      ok: false,
+      code: "SCAN_SESSION_CHANGED",
+      message: SCAN_SESSION_CHANGED_MESSAGE,
+    };
+  }
+
+  const currentKioskEpoch = kioskState?.sessionEpoch ?? 0;
+  if (currentKioskEpoch !== binding.kioskEpoch) {
+    return {
+      ok: false,
+      code: "SCAN_SESSION_CHANGED",
+      message: SCAN_SESSION_CHANGED_MESSAGE,
+    };
+  }
+
+  const liveIdentity = resolveWorkshopOperatorIdentity({
+    user: authState?.user,
+    kioskState,
+    nowMs,
+  });
+  if (liveIdentity.status === "expired") {
+    return {
+      ok: false,
+      code: "OPERATOR_TOKEN_EXPIRED",
+      message: liveIdentity.message,
+      shouldMarkExpired: true,
+    };
+  }
+  if (liveIdentity.status === "missing") {
+    return {
+      ok: false,
+      code: "MISSING_OPERATOR_IDENTITY",
+      message: liveIdentity.message,
+    };
+  }
+  if (liveIdentity.source !== binding.source) {
+    return {
+      ok: false,
+      code: "SCAN_SESSION_CHANGED",
+      message: SCAN_SESSION_CHANGED_MESSAGE,
+    };
+  }
+  if (
+    binding.source === "kiosk" &&
+    ((kioskState?.operator?.employeeId ?? null) !== binding.kioskEmployeeId ||
+      (kioskState?.expiresAt ?? null) !== binding.kioskExpiresAt ||
+      (kioskState?.stationUserId ?? null) !== binding.stationUserId ||
+      !kioskState?.operatorToken)
+  ) {
+    return {
+      ok: false,
+      code: "SCAN_SESSION_CHANGED",
+      message: SCAN_SESSION_CHANGED_MESSAGE,
+    };
+  }
+
+  return { ok: true };
+}
+
+export const KIOSK_STATION_BINDING_KEY = "kardo-kiosk-station-binding";
+
+export interface KioskStationBinding {
+  stationUserId: string;
+  operatorRequired: true;
+}
+
+export function readKioskStationBinding(): KioskStationBinding | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(KIOSK_STATION_BINDING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<KioskStationBinding> | null;
+    if (
+      parsed &&
+      typeof parsed.stationUserId === "string" &&
+      parsed.stationUserId.trim() !== "" &&
+      parsed.operatorRequired === true
+    ) {
+      return {
+        stationUserId: parsed.stationUserId,
+        operatorRequired: true,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeKioskStationBinding(stationUserId: string): void {
+  if (typeof window === "undefined" || !stationUserId.trim()) return;
+  try {
+    const payload: KioskStationBinding = {
+      stationUserId,
+      operatorRequired: true,
+    };
+    window.localStorage.setItem(
+      KIOSK_STATION_BINDING_KEY,
+      JSON.stringify(payload),
+    );
+  } catch {
+    /* ignore storage errors on SSR/locked mode */
+  }
+}
+
+export function clearKioskStationBinding(
+  onlyIfStationUserId?: string | null,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (onlyIfStationUserId) {
+      const current = readKioskStationBinding();
+      if (current && current.stationUserId !== onlyIfStationUserId) {
+        return;
+      }
+    }
+    window.localStorage.removeItem(KIOSK_STATION_BINDING_KEY);
+  } catch {
+    /* ignore storage errors on SSR/locked mode */
+  }
+}
+
+export function isKioskStationLocked(
+  stationUserId?: string | null,
+  binding?: KioskStationBinding | null,
+): boolean {
+  if (!stationUserId) return false;
+  const resolved = binding === undefined ? readKioskStationBinding() : binding;
+  return Boolean(
+    resolved &&
+      resolved.operatorRequired === true &&
+      resolved.stationUserId === stationUserId,
+  );
+}
+
+export type ResolvedOperatorIdentity =
+  | {
+      status: "valid";
+      source: "kiosk" | "user";
+      name: string;
+    }
+  | {
+      status: "expired";
+      source: "kiosk";
+      message: string;
+      expiredOperator: ActiveKioskOperator;
+    }
+  | {
+      status: "missing";
+      source: "none";
+      message: string;
+    };
+
+export function resolveWorkshopOperatorIdentity(params: {
+  user?: {
+    id?: string | null;
+    fullName?: string | null;
+    username?: string | null;
+    isSharedKiosk?: boolean | null;
+  } | null;
+  kioskState?: {
+    stationUserId?: string | null;
+    operatorToken?: string | null;
+    expiresAt?: string | null;
+    operator?: ActiveKioskOperator | null;
+    expiredOperator?: ActiveKioskOperator | null;
+  } | null;
+  kioskBinding?: KioskStationBinding | null;
+  nowMs?: number;
+}): ResolvedOperatorIdentity {
+  const { user, kioskState, nowMs = Date.now() } = params;
+  const stationUserId = user?.id ?? null;
+  const isSameStation = Boolean(
+    stationUserId &&
+      kioskState?.stationUserId &&
+      kioskState.stationUserId === stationUserId,
+  );
+
+  if (isSameStation && kioskState) {
+    const expMs = kioskState.expiresAt ? Date.parse(kioskState.expiresAt) : NaN;
+    const isActiveToken = Boolean(
+      kioskState.operatorToken && Number.isFinite(expMs) && expMs > nowMs,
+    );
+
+    if (isActiveToken && kioskState.operator) {
+      const kioskName =
+        (kioskState.operator.fullName ?? "").trim() ||
+        (kioskState.operator.personnelCode ?? "").trim();
+      if (!kioskName) {
+        return {
+          status: "missing",
+          source: "none",
+          message: MISSING_OPERATOR_IDENTITY_MESSAGE,
+        };
+      }
+      return {
+        status: "valid",
+        source: "kiosk",
+        name: kioskName,
+      };
+    }
+
+    const expiredOp =
+      kioskState.expiredOperator ??
+      (kioskState.operator &&
+      (Boolean(kioskState.operatorToken) || Boolean(kioskState.expiresAt)) &&
+      (!Number.isFinite(expMs) || expMs <= nowMs)
+        ? kioskState.operator
+        : null);
+
+    if (expiredOp) {
+      return {
+        status: "expired",
+        source: "kiosk",
+        message: KIOSK_EXPIRED_OPERATOR_MESSAGE,
+        expiredOperator: expiredOp,
+      };
+    }
+  }
+
+  if (
+    user?.isSharedKiosk === true ||
+    isKioskStationLocked(stationUserId, params.kioskBinding)
+  ) {
+    return {
+      status: "missing",
+      source: "none",
+      message: MISSING_OPERATOR_IDENTITY_MESSAGE,
+    };
+  }
+
+  const userName =
+    (user?.fullName ?? "").trim() || (user?.username ?? "").trim();
+  if (userName) {
+    return {
+      status: "valid",
+      source: "user",
+      name: userName,
+    };
+  }
+
+  return {
+    status: "missing",
+    source: "none",
+    message: MISSING_OPERATOR_IDENTITY_MESSAGE,
+  };
+}
+
 interface KioskOperatorState {
   stationUserId: string | null;
   operatorToken: string | null;
@@ -24,6 +396,7 @@ interface KioskOperatorState {
   /** اپراتوری که اعتبار توکنش وسط شیفت تمام شده و تا تأیید مجدد پین یا «پایان نوبت» قفل می‌ماند. */
   expiredOperator: ActiveKioskOperator | null;
   expiredAt: string | null;
+  sessionEpoch: number;
   setOperatorSession: (params: {
     stationUserId: string;
     operatorToken: string;
@@ -67,20 +440,24 @@ export const useKioskOperatorStore = create<KioskOperatorState>()(
       operator: null,
       expiredOperator: null,
       expiredAt: null,
+      sessionEpoch: 0,
       setOperatorSession: ({
         stationUserId,
         operatorToken,
         expiresAt,
         operator,
-      }) =>
-        set({
+      }) => {
+        writeKioskStationBinding(stationUserId);
+        set((s) => ({
           stationUserId,
           operatorToken,
           expiresAt,
           operator,
           expiredOperator: null,
           expiredAt: null,
-        }),
+          sessionEpoch: s.sessionEpoch + 1,
+        }));
+      },
       markExpired: (currentStationUserId) => {
         const s = get();
         if (
@@ -96,24 +473,26 @@ export const useKioskOperatorStore = create<KioskOperatorState>()(
           get().clear();
           return;
         }
-        set({
-          stationUserId: s.stationUserId,
+        set((cur) => ({
+          stationUserId: cur.stationUserId,
           operatorToken: null,
           expiresAt: null,
           operator: null,
           expiredOperator: expiredOp,
-          expiredAt: s.expiresAt ?? s.expiredAt ?? new Date().toISOString(),
-        });
+          expiredAt: cur.expiresAt ?? cur.expiredAt ?? new Date().toISOString(),
+          sessionEpoch: cur.sessionEpoch + 1,
+        }));
       },
       clear: () =>
-        set({
+        set((s) => ({
           stationUserId: null,
           operatorToken: null,
           expiresAt: null,
           operator: null,
           expiredOperator: null,
           expiredAt: null,
-        }),
+          sessionEpoch: s.sessionEpoch + 1,
+        })),
       getValidToken: (currentStationUserId) => {
         const s = get();
         if (!s.stationUserId) return null;
@@ -184,3 +563,17 @@ export const useKioskOperatorStore = create<KioskOperatorState>()(
     },
   ),
 );
+
+useKioskOperatorStore.subscribe((state, prevState) => {
+  const sessionChanged =
+    state.operatorToken !== prevState.operatorToken ||
+    state.stationUserId !== prevState.stationUserId ||
+    state.expiresAt !== prevState.expiresAt ||
+    (state.operator?.employeeId ?? null) !==
+      (prevState.operator?.employeeId ?? null) ||
+    (state.expiredOperator?.employeeId ?? null) !==
+      (prevState.expiredOperator?.employeeId ?? null);
+  if (sessionChanged && state.sessionEpoch === prevState.sessionEpoch) {
+    useKioskOperatorStore.setState({ sessionEpoch: state.sessionEpoch + 1 });
+  }
+});

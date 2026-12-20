@@ -24,9 +24,20 @@ import {
   getCategories,
   getInventoryCount,
 } from "@/lib/api";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import { KardoReservationDrawer, KardoStatusPill } from "@/components/kardo-ds";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import type {
   CreateInventoryCountItemDto,
   InventoryCount,
+  InventoryCountApplyResultItem,
 } from "@/lib/types";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
@@ -77,11 +88,21 @@ const ALLOWED_ITEMS: Array<"ADMIN" | "MANAGER" | "STAFF"> = [
 const ALLOWED_APPLY: Array<"ADMIN" | "MANAGER"> = ["ADMIN", "MANAGER"];
 
 export default function InventoryCountDetailPage() {
+  const isProposed = useKardoDesignMode() === "proposed";
   const params = useParams<{ id: string }>();
   const id = params?.id ?? "";
   const hasRole = useAuthStore((s) => s.hasRole);
   const canAddItems = hasRole(...ALLOWED_ITEMS);
   const canApply = hasRole(...ALLOWED_APPLY);
+  const [reserveTarget, setReserveTarget] = React.useState<{
+    productId: string;
+    productName: string;
+    reservedHint?: number | null;
+    triggerEl: HTMLElement | null;
+  } | null>(null);
+  const [applySummary, setApplySummary] = React.useState<
+    InventoryCountApplyResultItem[] | null
+  >(null);
 
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -190,13 +211,16 @@ export default function InventoryCountDetailPage() {
   // طبق بخش ۶.۹ — POST /inventory-count/:id/apply
   const applyMut = useMutation({
     mutationFn: () => applyInventoryCount(id),
-    onSuccess: () => {
+    onSuccess: (results) => {
       toast({
         title: "اعمال شد",
         description:
           "موجودی واقعی با نتیجه‌ی انبارگردانی به‌روزرسانی شد.",
       });
       setApplyOpen(false);
+      if (isProposed && Array.isArray(results)) {
+        setApplySummary(results);
+      }
       queryClient.invalidateQueries({
         queryKey: ["inventory-count", id],
       });
@@ -310,7 +334,12 @@ export default function InventoryCountDetailPage() {
           onRetry={() => countQ.refetch()}
         />
       ) : (
-        <CountView countQ={countQ} />
+        <CountView
+          countQ={countQ}
+          isProposed={isProposed}
+          canApply={canApply}
+          onInspectReservation={(t) => setReserveTarget(t)}
+        />
       )}
 
       {/* فرم افزودن آیتم — فقط در صورت مجاز بودن و وجود سشن باز */}
@@ -534,6 +563,80 @@ export default function InventoryCountDetailPage() {
         loading={applyMut.isPending}
         onConfirm={() => applyMut.mutate()}
       />
+
+      <KardoReservationDrawer
+        open={reserveTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setReserveTarget(null);
+        }}
+        productId={reserveTarget?.productId ?? null}
+        productName={reserveTarget?.productName ?? null}
+        reservedHint={reserveTarget?.reservedHint ?? null}
+        returnFocusTo={reserveTarget?.triggerEl ?? null}
+      />
+
+      <Dialog open={applySummary !== null} onOpenChange={(o) => !o && setApplySummary(null)}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">
+              گزارش نتایج اعمال انبارگردانی روی موجودی
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              تغییرات اعمال‌شده، اقلام متصل‌نشده و تعارض‌های رزرو از خروجی سرور:
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-80 overflow-y-auto rounded-lg border">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/40">
+                  <TableHead>کالا / قلم</TableHead>
+                  <TableHead className="text-end">قبلی</TableHead>
+                  <TableHead className="text-end">جدید</TableHead>
+                  <TableHead className="text-end">اختلاف</TableHead>
+                  <TableHead>وضعیت / رزرو</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(applySummary ?? []).map((row, idx) => (
+                  <TableRow key={idx}>
+                    <TableCell className="text-xs font-medium">
+                      {row.product ?? row.item ?? "—"}
+                    </TableCell>
+                    <TableCell className="text-end tabular-nums text-xs">
+                      {row.oldQty != null ? formatNumber(row.oldQty) : "—"}
+                    </TableCell>
+                    <TableCell className="text-end tabular-nums text-xs">
+                      {row.newQty != null ? formatNumber(row.newQty) : "—"}
+                    </TableCell>
+                    <TableCell className="text-end tabular-nums text-xs font-bold">
+                      {row.diff != null
+                        ? `${row.diff > 0 ? "+" : ""}${formatNumber(row.diff)}`
+                        : "—"}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {row.status === "NO_PRODUCT_LINK" ? (
+                        <KardoStatusPill tone="neutral" label="متصل به کالا نیست (نادیده‌گرفته‌شد)" />
+                      ) : row.hasReservationConflict ? (
+                        <KardoStatusPill
+                          tone="warning"
+                          label={`کسری رزرو: ${formatNumber(row.reservationShortage ?? 0)}`}
+                        />
+                      ) : (
+                        <KardoStatusPill tone="success" label="اعمال‌شده" />
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <DialogFooter>
+            <Button type="button" size="sm" onClick={() => setApplySummary(null)}>
+              بستن
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -541,8 +644,19 @@ export default function InventoryCountDetailPage() {
 // ----- نمایش اطلاعات سشن + جدول آیتم‌ها -----
 function CountView({
   countQ,
+  isProposed,
+  canApply,
+  onInspectReservation,
 }: {
   countQ: UseQueryResult<InventoryCount>;
+  isProposed: boolean;
+  canApply: boolean;
+  onInspectReservation: (target: {
+    productId: string;
+    productName: string;
+    reservedHint?: number | null;
+    triggerEl: HTMLElement | null;
+  }) => void;
 }) {
   const data = countQ.data;
   if (!data) return null;
@@ -675,11 +789,28 @@ function CountView({
                           >
                             {formatNumber(it.goodQuantity ?? 0)}
                           </Badge>
-                          {(it as any).hasReservationConflict && (
-                            <Badge variant="destructive" className="bg-amber-600 hover:bg-amber-700 text-white text-[10px] h-4.5 px-1 font-bold whitespace-nowrap">
-                              تعارض با {(it as any).reservedQuantity} رزرو
-                            </Badge>
-                          )}
+                          {(it as any).hasReservationConflict &&
+                            (isProposed && canApply && it.productId ? (
+                              <button
+                                type="button"
+                                onClick={(e) =>
+                                  onInspectReservation({
+                                    productId: it.productId!,
+                                    productName: it.product?.name ?? it.name,
+                                    reservedHint: Number((it as any).reservedQuantity ?? 0),
+                                    triggerEl: e.currentTarget,
+                                  })
+                                }
+                                title="مشاهده تفکیک رزرو کالا"
+                                className="inline-flex items-center rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] h-5 px-1.5 font-bold whitespace-nowrap cursor-pointer underline-offset-2 hover:underline"
+                              >
+                                تعارض با {formatNumber((it as any).reservedQuantity ?? 0)} رزرو (جزئیات)
+                              </button>
+                            ) : (
+                              <Badge variant="destructive" className="bg-amber-600 hover:bg-amber-700 text-white text-[10px] h-4.5 px-1 font-bold whitespace-nowrap">
+                                تعارض با {(it as any).reservedQuantity} رزرو
+                              </Badge>
+                            ))}
                         </div>
                       </TableCell>
                       <TableCell className="text-end">

@@ -25,7 +25,12 @@ export function PieceHistory({ parts, logs, stationLabel }: { parts: Part[]; log
     }
   }
   const active = [...groups.values()].flat().find(row => selected === `${row.part.id}/${row.piece.index}`);
-  const scans = active?.barcode ? logs.filter(log => log.barcode === active.barcode) : [];
+  const legacyHandoverBarcode = active ? `${active.part.id}#P${active.piece.index}` : null;
+  const scans = active?.barcode
+    ? logs.filter(
+        log => log.barcode === active.barcode || (legacyHandoverBarcode && log.barcode === legacyHandoverBarcode),
+      )
+    : [];
   return <section className="space-y-3 rounded-lg border p-3">
     <h3 className="font-bold">پیگیری تک‌قطعه</h3>
     <input aria-label="جست‌وجوی بارکد یا نام قطعه" placeholder="بارکد یا نام قطعه" value={query} onChange={e => setQuery(e.target.value)} className="rounded border bg-background p-2" />

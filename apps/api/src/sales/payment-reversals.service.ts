@@ -18,6 +18,7 @@ import { ReversePaymentDto } from './dto/reverse-payment.dto';
 import { EventsGateway } from '../realtime/events.gateway';
 import { PostingService } from '../vouchers/posting.service';
 import {
+  ledgerAccountForTreasuryType,
   recordTreasuryOutflow,
   resolveTreasuryAccount,
 } from '../treasury/treasury-payments.util';
@@ -217,6 +218,15 @@ export class PaymentReversalsService {
        * ولی بدون دست‌زدن به سندِ قبلی: این یک سندِ تازه است که پرداختِ قبلی
        * را خنثی می‌کند.
        */
+      const treasuryAccount =
+        dto.method !== PaymentMethod.CHEQUE
+          ? await resolveTreasuryAccount(
+              tx,
+              dto.method,
+              dto.treasuryAccountId ?? null,
+            )
+          : null;
+
       await this.posting.post(tx, {
         sourceType: VoucherSourceType.PAYMENT_REVERSAL,
         sourceId: reversal.id,
@@ -232,8 +242,11 @@ export class PaymentReversalsService {
             account:
               dto.method === PaymentMethod.CHEQUE
                 ? FixedAccount.CHEQUES
-                : FixedAccount.CASH,
+                : treasuryAccount
+                  ? ledgerAccountForTreasuryType(treasuryAccount.type)
+                  : FixedAccount.CASH,
             amount: -dto.amount,
+            ...(treasuryAccount ? { treasuryAccountId: treasuryAccount.id } : {}),
             note: 'برگشتِ پرداخت',
           },
         ],
@@ -242,16 +255,13 @@ export class PaymentReversalsService {
       });
 
       // برگشت وجه از همان حساب خزانه‌ای که دریافت شده بود.
-      if (dto.method !== PaymentMethod.CHEQUE) {
-        const account = await resolveTreasuryAccount(tx, dto.method);
-        if (account) {
-          await recordTreasuryOutflow(
-            tx,
-            account,
-            dto.amount,
-            `برگشت پرداخت فاکتور ${invoice.number}`,
-          );
-        }
+      if (treasuryAccount) {
+        await recordTreasuryOutflow(
+          tx,
+          treasuryAccount,
+          dto.amount,
+          `برگشت پرداخت فاکتور ${invoice.number}`,
+        );
       }
 
       return reversal.id;

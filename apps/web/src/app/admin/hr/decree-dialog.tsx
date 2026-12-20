@@ -17,6 +17,7 @@ import {
 import type { EmployeeContractRow, EmployeeRow, HrRulingTypeRow } from "@/lib/types";
 import { FALLBACK_PAYROLL_RATES } from "@/lib/payroll";
 import { money, toFa } from "@/lib/format";
+import { toJalali } from "@/lib/jalali";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -65,7 +66,7 @@ function jalaliYearFromIso(iso?: string): number {
       .format(safe)
       .replace(/\D/g, ""),
   );
-  return Number.isFinite(y) && y > 1300 ? y : 1405;
+  return Number.isFinite(y) && y > 1300 ? y : toJalali(new Date()).jy;
 }
 
 export function DecreeDialog({

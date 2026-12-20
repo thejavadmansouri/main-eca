@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Scissors,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Trash2,
   Truck,
@@ -72,6 +73,11 @@ import type {
   WorkstationRow,
   WorkstationTeamMember,
 } from "@/lib/types";
+import {
+  WorkshopLimitsSettingsPanel,
+  resolveStationLimitsFilter,
+  type WorkshopLimitsStationFilter,
+} from "@/app/admin/settings/workshop-limits-panel";
 import { cn } from "@/lib/utils";
 import {
   getStationMeta,
@@ -152,6 +158,10 @@ export function WorkstationsManagementDialog({
 
   // پنل مدیریت تیم پیش‌فرض یک ایستگاه
   const [teamStation, setTeamStation] = React.useState<WorkstationRow | null>(null);
+  const [limitsTarget, setLimitsTarget] = React.useState<{
+    station: WorkstationRow | null;
+    filter: WorkshopLimitsStationFilter | null;
+  } | null>(null);
   const [teamDraft, setTeamDraft] = React.useState<WorkstationTeamMember[]>([]);
   const [newTeamUserId, setNewTeamUserId] = React.useState<string>("");
   const [newTeamRole, setNewTeamRole] = React.useState<"LEAD" | "HELPER">("HELPER");
@@ -227,6 +237,7 @@ export function WorkstationsManagementDialog({
 
   const startCreate = (presetCode?: string) => {
     setTeamStation(null);
+    setLimitsTarget(null);
     resetForm();
     if (presetCode) {
       const meta = getStationMeta(presetCode);
@@ -240,6 +251,7 @@ export function WorkstationsManagementDialog({
 
   const startEdit = (st: WorkstationRow) => {
     setTeamStation(null);
+    setLimitsTarget(null);
     setEditingStation(st);
     setCode(st.code);
     setName(st.name);
@@ -257,6 +269,7 @@ export function WorkstationsManagementDialog({
   const openTeamEditor = (st: WorkstationRow) => {
     setIsEditing(false);
     setEditingStation(null);
+    setLimitsTarget(null);
     setTeamStation(st);
     const existing = Array.isArray(st.teamMembers)
       ? st.teamMembers.filter((m) => m.isActive !== false)
@@ -307,6 +320,7 @@ export function WorkstationsManagementDialog({
     } else {
       resetForm();
       setTeamStation(null);
+      setLimitsTarget(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialStation]);
@@ -566,8 +580,16 @@ export function WorkstationsManagementDialog({
               </div>
             </div>
 
-            {!isEditing && !teamStation && (
+            {!isEditing && !teamStation && !limitsTarget && (
               <div className="flex flex-wrap items-center gap-2">
+                <BigActionButton
+                  variant="secondary"
+                  data-testid="workstations-all-limits-btn"
+                  onClick={() => setLimitsTarget({ station: null, filter: null })}
+                >
+                  <Sliders className="size-4" />
+                  محدودیت‌های دستگاه‌ها
+                </BigActionButton>
                 <BigActionButton
                   variant="secondary"
                   disabled={syncMachinesMutation.isPending}
@@ -622,7 +644,44 @@ export function WorkstationsManagementDialog({
             </BigActionButton>
           </ProdCard>
 
-          {teamStation ? (
+          {limitsTarget ? (
+            /* ═══════════ پنل محدودیت‌ها و دستگاه‌های ایستگاه ═══════════ */
+            <ProdCard padding="md" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.08] pb-3 dark:border-white/[0.12]">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-[12px] bg-[#007aff]/10 text-[#007aff]">
+                    <Sliders className="size-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-[16px] font-bold text-[#1d1d1f] dark:text-white">
+                        {limitsTarget.station
+                          ? `محدودیت‌ها و دستگاه‌های ایستگاه: ${limitsTarget.station.name}`
+                          : "محدودیت‌های کارگاه و دستگاه‌ها"}
+                      </h4>
+                      {limitsTarget.station && (
+                        <StationChip code={limitsTarget.station.code} size="sm" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[13px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                      ابعاد میزکار، چند دستگاه هم‌زمان، اضافه‌سایز و قوانین کنترل فنی این ایستگاه
+                    </p>
+                  </div>
+                </div>
+                <BigActionButton
+                  variant="secondary"
+                  onClick={() => setLimitsTarget(null)}
+                >
+                  <X className="size-4" />
+                  بازگشت به لیست ایستگاه‌ها
+                </BigActionButton>
+              </div>
+              <WorkshopLimitsSettingsPanel
+                compact
+                stationFilter={limitsTarget.filter}
+              />
+            </ProdCard>
+          ) : teamStation ? (
             /* ═══════════ پنل تنظیم تیم پیش‌فرض یک ایستگاه ═══════════ */
             <ProdCard padding="md" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.08] pb-3 dark:border-white/[0.12]">
@@ -1144,6 +1203,10 @@ export function WorkstationsManagementDialog({
                       ? st.teamMembers.filter((m) => m.isActive !== false)
                       : [];
                     const canonicalMeta = getStationMeta(st.code);
+                    const normalizedStationCode =
+                      normalizeWorkshopStationCode(st.code) || st.code;
+                    const stationLimitsFilter =
+                      resolveStationLimitsFilter(normalizedStationCode);
 
                     return (
                       <ProdCard
@@ -1217,19 +1280,37 @@ export function WorkstationsManagementDialog({
 
                         {/* بخش نمایش تیم پیش‌فرض ایستگاه */}
                         <div className="space-y-2.5 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7] p-3 dark:border-white/[0.12] dark:bg-[#2c2c2e]">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[#1d1d1f] dark:text-white">
                               <Users className="size-4 text-[#007aff]" />
                               تیم پیش‌فرض ({toFa(team.length)} نفر)
                             </span>
-                            <BigActionButton
-                              variant="secondary"
-                              onClick={() => openTeamEditor(st)}
-                              className="px-3"
-                            >
-                              <UserPlus className="size-4 text-[#007aff]" />
-                              تنظیم تیم
-                            </BigActionButton>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {stationLimitsFilter && (
+                                <BigActionButton
+                                  variant="secondary"
+                                  data-testid={`station-limits-btn-${normalizedStationCode}`}
+                                  onClick={() =>
+                                    setLimitsTarget({
+                                      station: st,
+                                      filter: stationLimitsFilter,
+                                    })
+                                  }
+                                  className="px-2.5"
+                                >
+                                  <Sliders className="size-4 text-[#007aff]" />
+                                  محدودیت و دستگاه‌ها
+                                </BigActionButton>
+                              )}
+                              <BigActionButton
+                                variant="secondary"
+                                onClick={() => openTeamEditor(st)}
+                                className="px-3"
+                              >
+                                <UserPlus className="size-4 text-[#007aff]" />
+                                تنظیم تیم
+                              </BigActionButton>
+                            </div>
                           </div>
                           {team.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">

@@ -274,7 +274,7 @@ export class SalesController {
     @Body() body: ConvertQuotationDto,
     @Req() req: any,
   ) {
-    return this.quotations.convert(id, body ?? {}, req.user?.userId);
+    return this.quotations.convert(id, body ?? {}, req.user?.userId, req.user?.role);
   }
 
   // تمدید اعتبار — فقط مدیر.
@@ -347,7 +347,7 @@ export class SalesController {
     @Body() dto: ConvertBlankQuotationDto,
     @Req() req: any,
   ) {
-    return this.blankQuotations.convert(id, dto, req.user?.userId);
+    return this.blankQuotations.convert(id, dto, req.user?.userId, req.user?.role);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER)
@@ -362,7 +362,7 @@ export class SalesController {
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
   @Post('invoices')
   createInvoice(@Body() dto: CreateInvoiceDto, @Req() req: any) {
-    return this.sales.createInvoice(dto, req.user?.userId);
+    return this.sales.createInvoice(dto, req.user?.userId, undefined, req.user?.role);
   }
 
   // سبدِ خالص — فروشِ نو + برگشت از چند فاکتورِ قبلیِ همین مشتری، در یک درخواستِ اتمیک.
@@ -942,10 +942,10 @@ export class SalesController {
   }
 
   /**
-   * بررسی اعتبار پیش از ثبت فروش حساب‌باز.
+   * بررسی اعتبار پیش از ثبت فروش نسیه/حساب باز.
    *
-   * فروشنده صدایش می‌زند تا هشدار را *قبل* از ثبت ببیند. عبور از سقف جلوی
-   * فروش را نمی‌گیرد، فقط عدد را نشان می‌دهد.
+   * هم‌راستا با assertCreditLimit در SalesService: عبور از سقف در ثبت نسیه
+   * مجاز نیست و UI از این پاسخ برای قفل و نمایش پیام پیش از ثبت استفاده می‌کند.
    */
   @Roles(Role.ADMIN, Role.MANAGER, Role.SALES)
   @Get('customers/:id/credit-check')

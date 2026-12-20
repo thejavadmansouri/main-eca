@@ -293,33 +293,70 @@ export default function WorkerLeavesPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-4">
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="p-3 rounded-xl bg-background border border-border/60">
-                <p className="text-[11px] text-muted-foreground font-medium">سهمیه کل سال</p>
-                <p className="text-lg font-black text-foreground mt-1">
-                  {toFa(balance?.totalEntitledDays ?? 30)} <span className="text-[10px] font-normal">روز</span>
-                </p>
+            {profileQ.isLoading || balanceQ.isLoading ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                در حال دریافت مانده مرخصی از سرور…
               </div>
-
-              <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-900/40">
-                <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">استفاده شده</p>
-                <p className="text-lg font-black text-amber-700 dark:text-amber-400 mt-1">
-                  {toFa(balance?.usedDays ?? 0)} <span className="text-[10px] font-normal">روز</span>
+            ) : profileQ.isError || balanceQ.isError ? (
+              <div role="alert" className="py-5 text-center text-xs space-y-2">
+                <p className="font-bold text-rose-600">
+                  {((profileQ.error as { status?: number } | null)?.status === 403 ||
+                    (balanceQ.error as { status?: number } | null)?.status === 403)
+                    ? "شما مجوز مشاهده کاردکس مرخصی را ندارید."
+                    : "خطا در دریافت کاردکس مرخصی از سرور."}
                 </p>
-                {balance && balance.usedHourlyHours > 0 && (
-                  <p className="text-[10px] text-amber-600 mt-0.5 font-mono">
-                    +{toFa(balance.usedHourlyHours)} ساعت ساعتی
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    if (profileQ.isError) profileQ.refetch();
+                    if (balanceQ.isError) balanceQ.refetch();
+                  }}
+                >
+                  تلاش مجدد
+                </Button>
+              </div>
+            ) : missingEmployeeProfile ? (
+              <div className="py-4 text-center text-xs text-amber-700 dark:text-amber-400">
+                پرونده پرسنلی شما هنوز ثبت نشده است؛ مانده مرخصی در دسترس نیست.
+              </div>
+            ) : !balance ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                هنوز کاردکس مرخصی برای این سال تنظیم نشده است.
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-3 rounded-xl bg-background border border-border/60">
+                  <p className="text-[11px] text-muted-foreground font-medium">سهمیه کل سال</p>
+                  <p className="text-lg font-black text-foreground mt-1">
+                    {balance.totalEntitledDays != null
+                      ? <> {toFa(balance.totalEntitledDays)} <span className="text-[10px] font-normal">روز</span></>
+                      : <span className="text-xs text-muted-foreground">تنظیم نشده</span>}
                   </p>
-                )}
-              </div>
+                </div>
 
-              <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-900/40">
-                <p className="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">مانده قابل استفاده</p>
-                <p className="text-lg font-black text-emerald-700 dark:text-emerald-400 mt-1">
-                  {toFa(balance?.remainingDays ?? 30)} <span className="text-[10px] font-normal">روز</span>
-                </p>
+                <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-900/40">
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">استفاده شده</p>
+                  <p className="text-lg font-black text-amber-700 dark:text-amber-400 mt-1">
+                    {toFa(balance.usedDays)} <span className="text-[10px] font-normal">روز</span>
+                  </p>
+                  {balance.usedHourlyHours > 0 && (
+                    <p className="text-[10px] text-amber-600 mt-0.5 font-mono">
+                      +{toFa(balance.usedHourlyHours)} ساعت ساعتی
+                    </p>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-900/40">
+                  <p className="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">مانده قابل استفاده</p>
+                  <p className="text-lg font-black text-emerald-700 dark:text-emerald-400 mt-1">
+                    {balance.remainingDays != null
+                      ? <>{toFa(balance.remainingDays)} <span className="text-[10px] font-normal">روز</span></>
+                      : <span className="text-xs text-muted-foreground">تنظیم نشده</span>}
+                  </p>
+                </div>
               </div>
-            </div>
+            )}
 
             {balance && balance.sickDays > 0 && (
               <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground bg-muted/40 p-2.5 rounded-xl border border-border/50">

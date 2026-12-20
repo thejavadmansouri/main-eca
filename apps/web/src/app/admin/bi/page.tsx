@@ -37,31 +37,95 @@ import { Button } from "@/components/ui/button";
 
 type BiRange = "this_year" | "this_month" | "this_week";
 
+const TEHRAN_OFFSET_MS = 210 * 60_000;
+
+function tehranDateStart(gy: number, gm0: number, gd: number): Date {
+  return new Date(Date.UTC(gy, gm0, gd) - TEHRAN_OFFSET_MS);
+}
+
+function tehranDateEnd(gy: number, gm0: number, gd: number): Date {
+  return new Date(Date.UTC(gy, gm0, gd) - TEHRAN_OFFSET_MS + 86_400_000 - 1);
+}
+
 function rangeDates(range: BiRange): { startDate: string; endDate: string } {
   const now = new Date();
-  const end = new Date(now);
-  end.setHours(23, 59, 59, 999);
+  const tehranWall = new Date(now.getTime() + TEHRAN_OFFSET_MS);
+  const ty = tehranWall.getUTCFullYear();
+  const tm0 = tehranWall.getUTCMonth();
+  const td = tehranWall.getUTCDate();
+  const end = tehranDateEnd(ty, tm0, td);
 
   if (range === "this_week") {
-    const back = (now.getDay() + 1) % 7;
-    const start = new Date(now);
-    start.setDate(now.getDate() - back);
-    start.setHours(0, 0, 0, 0);
-    return { startDate: start.toISOString(), endDate: end.toISOString() };
-  }
-
-  const { jy, jm } = toJalali(now);
-  if (range === "this_month") {
+    const back = (tehranWall.getUTCDay() + 1) % 7;
+    const startWall = new Date(Date.UTC(ty, tm0, td - back));
     return {
-      startDate: toGregorian(jy, jm, 1).toISOString(),
+      startDate: tehranDateStart(
+        startWall.getUTCFullYear(),
+        startWall.getUTCMonth(),
+        startWall.getUTCDate(),
+      ).toISOString(),
       endDate: end.toISOString(),
     };
   }
 
+  const { jy, jm } = toJalali(new Date(ty, tm0, td));
+  const startGreg =
+    range === "this_month" ? toGregorian(jy, jm, 1) : toGregorian(jy, 1, 1);
+
   return {
-    startDate: toGregorian(jy, 1, 1).toISOString(),
+    startDate: tehranDateStart(
+      startGreg.getFullYear(),
+      startGreg.getMonth(),
+      startGreg.getDate(),
+    ).toISOString(),
     endDate: end.toISOString(),
   };
+}
+
+function isForbiddenQueryError(err: unknown): boolean {
+  return (err as { status?: number } | null)?.status === 403;
+}
+
+function QueryCardBodyFallback({
+  isLoading,
+  isError,
+  error,
+  onRetry,
+}: {
+  isLoading: boolean;
+  isError: boolean;
+  error: unknown;
+  onRetry: () => void;
+}) {
+  if (isLoading) {
+    return (
+      <div className="mt-4 text-xs text-muted-foreground">
+        در حال بارگذاری...
+      </div>
+    );
+  }
+  if (isError) {
+    const forbidden = isForbiddenQueryError(error);
+    return (
+      <div className="mt-4 space-y-2">
+        <div className="text-xs font-semibold text-destructive">
+          {forbidden ? "عدم دسترسی (۴۰۳)" : "خطا در دریافت اطلاعات"}
+        </div>
+        {!forbidden && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onRetry}
+            className="h-7 text-xs"
+          >
+            تلاش مجدد
+          </Button>
+        )}
+      </div>
+    );
+  }
+  return null;
 }
 
 export default function BiDashboardPage() {
@@ -117,11 +181,11 @@ export default function BiDashboardPage() {
     );
   }
 
-  const isLoading =
-    metricsQ.isLoading ||
-    salesQ.isLoading ||
-    profitQ.isLoading ||
-    byCategoryQ.isLoading ||
+  const allLoading =
+    metricsQ.isLoading &&
+    salesQ.isLoading &&
+    profitQ.isLoading &&
+    byCategoryQ.isLoading &&
     inventoryQ.isLoading;
 
   const isFetching =
@@ -152,12 +216,13 @@ export default function BiDashboardPage() {
   const categories = byCategoryQ.data?.categories ?? [];
   const inventory = inventoryQ.data;
 
-  const periodRevenue = sales?.summary.netAmount ?? 0;
+  const hasSalesData = !salesQ.isLoading && !salesQ.isError && Boolean(sales);
+  const periodRevenue = hasSalesData ? (sales?.summary.netAmount ?? 0) : null;
   const hasPayrollData = metrics
     ? (metrics.payrollMeta ? metrics.payrollMeta.hasData : metrics.payrollExpense > 0)
     : false;
   const payrollRatio =
-    metrics && hasPayrollData && periodRevenue > 0
+    metrics && hasPayrollData && periodRevenue !== null && periodRevenue > 0
       ? Number(((metrics.payrollExpense / periodRevenue) * 100).toFixed(1))
       : null;
 
@@ -201,10 +266,13 @@ export default function BiDashboardPage() {
         }
       />
 
-      {isLoading ? (
+      {allLoading ? (
         <LoadingState label="در حال دریافت شاخص‌های واقعی هوش تجاری..." />
       ) : allFailed ? (
-        <ErrorState onRetry={refetchAll} />
+        <ErrorState
+          error={metricsQ.error ?? salesQ.error}
+          onRetry={refetchAll}
+        />
       ) : (
         <>
           {(metricsQ.isError ||
@@ -231,19 +299,26 @@ export default function BiDashboardPage() {
                   <TrendingUp className="size-5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <div className="text-2xl font-bold tabular-nums">
-                  {sales ? money(sales.summary.netAmount) : "—"}
+              {salesQ.isLoading || salesQ.isError || !sales ? (
+                <QueryCardBodyFallback
+                  isLoading={salesQ.isLoading}
+                  isError={salesQ.isError}
+                  error={salesQ.error}
+                  onRetry={() => salesQ.refetch()}
+                />
+              ) : (
+                <div className="mt-4">
+                  <div className="text-2xl font-bold tabular-nums">
+                    {money(sales.summary.netAmount)}
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5 text-xs text-emerald-600 font-semibold">
+                    <ArrowUpRight className="size-3.5" />
+                    <span>
+                      {`${toFa(sales.summary.invoiceCount)} فاکتور · ${toFa(sales.summary.returnCount)} مرجوعی`}
+                    </span>
+                  </div>
                 </div>
-                <div className="mt-1 flex items-center gap-1.5 text-xs text-emerald-600 font-semibold">
-                  <ArrowUpRight className="size-3.5" />
-                  <span>
-                    {sales
-                      ? `${toFa(sales.summary.invoiceCount)} فاکتور · ${toFa(sales.summary.returnCount)} مرجوعی`
-                      : "—"}
-                  </span>
-                </div>
-              </div>
+              )}
             </Card>
 
             <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-emerald-500/5">
@@ -255,17 +330,26 @@ export default function BiDashboardPage() {
                   <Wallet className="size-5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <div className="text-2xl font-bold text-emerald-600 tabular-nums">
-                  {profit ? money(profit.summary.grossProfit) : "—"}
+              {profitQ.isLoading || profitQ.isError || !profit ? (
+                <QueryCardBodyFallback
+                  isLoading={profitQ.isLoading}
+                  isError={profitQ.isError}
+                  error={profitQ.error}
+                  onRetry={() => profitQ.refetch()}
+                />
+              ) : (
+                <div className="mt-4">
+                  <div className="text-2xl font-bold text-emerald-600 tabular-nums">
+                    {money(profit.summary.grossProfit)}
+                  </div>
+                  <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+                    <span>حاشیه سود واقعی: </span>
+                    <strong className="text-emerald-700 font-mono">
+                      {`٪${toFa(profit.summary.profitMarginPercent)}`}
+                    </strong>
+                  </div>
                 </div>
-                <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-                  <span>حاشیه سود واقعی: </span>
-                  <strong className="text-emerald-700 font-mono">
-                    {profit ? `٪${toFa(profit.summary.profitMarginPercent)}` : "—"}
-                  </strong>
-                </div>
-              </div>
+              )}
             </Card>
 
             <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-indigo-500/5">
@@ -277,17 +361,26 @@ export default function BiDashboardPage() {
                   <BarChart3 className="size-5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <div className="text-2xl font-bold tabular-nums">
-                  {sales ? money(sales.summary.averageInvoiceAmount) : "—"}
+              {salesQ.isLoading || salesQ.isError || !sales ? (
+                <QueryCardBodyFallback
+                  isLoading={salesQ.isLoading}
+                  isError={salesQ.isError}
+                  error={salesQ.error}
+                  onRetry={() => salesQ.refetch()}
+                />
+              ) : (
+                <div className="mt-4">
+                  <div className="text-2xl font-bold tabular-nums">
+                    {money(sales.summary.averageInvoiceAmount)}
+                  </div>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    برگشت از فروش دوره:{" "}
+                    <span className="font-mono font-semibold text-foreground">
+                      {`${money(sales.summary.returnsAmount)} ${unit}`}
+                    </span>
+                  </div>
                 </div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  برگشت از فروش دوره:{" "}
-                  <span className="font-mono font-semibold text-foreground">
-                    {sales ? `${money(sales.summary.returnsAmount)} ${unit}` : "—"}
-                  </span>
-                </div>
-              </div>
+              )}
             </Card>
 
             <Card className="flex flex-col justify-between p-5 bg-gradient-to-br from-card to-amber-500/5">
@@ -299,17 +392,24 @@ export default function BiDashboardPage() {
                   <Boxes className="size-5" />
                 </div>
               </div>
-              <div className="mt-4">
-                <div className="text-2xl font-bold tabular-nums">
-                  {inventory ? qty(inventory.totalQuantity) : "—"}{" "}
-                  <span className="text-xs font-normal text-muted-foreground">واحد</span>
+              {inventoryQ.isLoading || inventoryQ.isError || !inventory ? (
+                <QueryCardBodyFallback
+                  isLoading={inventoryQ.isLoading}
+                  isError={inventoryQ.isError}
+                  error={inventoryQ.error}
+                  onRetry={() => inventoryQ.refetch()}
+                />
+              ) : (
+                <div className="mt-4">
+                  <div className="text-2xl font-bold tabular-nums">
+                    {qty(inventory.totalQuantity)}{" "}
+                    <span className="text-xs font-normal text-muted-foreground">واحد</span>
+                  </div>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    {`${toFa(inventory.uniqueProductCount)} کالای موجود · ${toFa(inventory.lowStockCount)} قلم زیر حد سفارش`}
+                  </div>
                 </div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {inventory
-                    ? `${toFa(inventory.uniqueProductCount)} کالای موجود · ${toFa(inventory.lowStockCount)} قلم زیر حد سفارش`
-                    : "—"}
-                </div>
-              </div>
+              )}
             </Card>
           </div>
 
@@ -322,63 +422,76 @@ export default function BiDashboardPage() {
                   <Factory className="size-4 text-primary" />
                   بهره‌وری و تحقق برنامه ساخت (MRP)
                 </h3>
-                <Badge className="bg-primary/10 text-primary font-mono text-xs">
-                  {metrics ? `٪${toFa(metrics.productionFulfillmentRate)}` : "—"}
-                </Badge>
+                {metrics && !metricsQ.isError && !metricsQ.isLoading ? (
+                  <Badge className="bg-primary/10 text-primary font-mono text-xs">
+                    {metrics.productionFulfillmentRate != null
+                      ? `٪${toFa(metrics.productionFulfillmentRate)}`
+                      : "بدون داده"}
+                  </Badge>
+                ) : null}
               </div>
 
-              <div className="mt-4 flex flex-col gap-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">کل دستورات کار تولید:</span>
-                  <span className="font-bold">
-                    {metrics ? `${toFa(metrics.prodOrdersCount)} سفارش` : "—"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">کالاهای فعال کاتالوگ:</span>
-                  <span className="font-bold">
-                    {metrics
-                      ? `${toFa(metrics.productsCount)} کالا در ${toFa(metrics.categoriesCount)} دسته`
-                      : "—"}
-                  </span>
-                </div>
-
-                {/* نوار پیشرفت */}
-                <div className="mt-2 flex flex-col gap-1.5">
-                  <div className="flex justify-between text-[11px] text-muted-foreground">
-                    <span>نرخ تکمیل سفارشات تولید</span>
-                    <span className="font-mono">
-                      {metrics ? `٪${toFa(metrics.productionFulfillmentRate)}` : "—"}
+              {metricsQ.isLoading || metricsQ.isError || !metrics ? (
+                <QueryCardBodyFallback
+                  isLoading={metricsQ.isLoading}
+                  isError={metricsQ.isError}
+                  error={metricsQ.error}
+                  onRetry={() => metricsQ.refetch()}
+                />
+              ) : (
+                <div className="mt-4 flex flex-col gap-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">کل دستورات کار تولید:</span>
+                    <span className="font-bold">
+                      {`${toFa(metrics.prodOrdersCount)} سفارش`}
                     </span>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-                    <div
-                      className="h-full bg-primary rounded-full transition-all duration-500"
-                      style={{
-                        width: `${Math.min(100, Math.max(0, metrics?.productionFulfillmentRate ?? 0))}%`,
-                      }}
-                    />
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">کالاهای فعال کاتالوگ:</span>
+                    <span className="font-bold">
+                      {`${toFa(metrics.productsCount)} کالا در ${toFa(metrics.categoriesCount)} دسته`}
+                    </span>
+                  </div>
+
+                  {/* نوار پیشرفت */}
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    <div className="flex justify-between text-[11px] text-muted-foreground">
+                      <span>نرخ تکمیل سفارشات تولید</span>
+                      <span className="font-mono">
+                        {metrics.productionFulfillmentRate != null
+                          ? `٪${toFa(metrics.productionFulfillmentRate)}`
+                          : "بدون داده"}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full bg-primary rounded-full transition-all duration-500"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, metrics.productionFulfillmentRate ?? 0))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-border/60 flex items-center justify-between">
+                    <span className="text-muted-foreground">گردش سالانه موجودی (واقعی):</span>
+                    <span className="font-bold font-mono">
+                      {metrics.inventoryTurnoverRatio !== null &&
+                      metrics.inventoryTurnoverRatio !== undefined
+                        ? `${toFa(metrics.inventoryTurnoverRatio)}×`
+                        : "اطلاعات کافی نیست"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">نرخ بازگشت مشتریان دوره:</span>
+                    <span className="font-bold font-mono">
+                      {metrics.customerRetentionRate !== null &&
+                      metrics.customerRetentionRate !== undefined
+                        ? `٪${toFa(metrics.customerRetentionRate)}`
+                        : "اطلاعات کافی نیست"}
+                    </span>
                   </div>
                 </div>
-                <div className="pt-2 border-t border-border/60 flex items-center justify-between">
-                  <span className="text-muted-foreground">گردش سالانه موجودی (واقعی):</span>
-                  <span className="font-bold font-mono">
-                    {metrics?.inventoryTurnoverRatio !== null &&
-                    metrics?.inventoryTurnoverRatio !== undefined
-                      ? `${toFa(metrics.inventoryTurnoverRatio)}×`
-                      : "اطلاعات کافی نیست"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">نرخ بازگشت مشتریان دوره:</span>
-                  <span className="font-bold font-mono">
-                    {metrics?.customerRetentionRate !== null &&
-                    metrics?.customerRetentionRate !== undefined
-                      ? `٪${toFa(metrics.customerRetentionRate)}`
-                      : "اطلاعات کافی نیست"}
-                  </span>
-                </div>
-              </div>
+              )}
             </Card>
 
             {/* کارت خدمات، تعمیرگاه و درآمد پشتیبانی */}
@@ -388,36 +501,47 @@ export default function BiDashboardPage() {
                   <Wrench className="size-4 text-amber-600" />
                   خدمات پس از فروش و تعمیرگاه
                 </h3>
-                <Badge variant="outline" className="text-xs">
-                  {metrics ? `${toFa(metrics.repairOrdersCount)} پذیرش فعال/تحویلی` : "—"}
-                </Badge>
+                {metrics && !metricsQ.isError && !metricsQ.isLoading ? (
+                  <Badge variant="outline" className="text-xs">
+                    {`${toFa(metrics.repairOrdersCount)} پذیرش فعال/تحویلی`}
+                  </Badge>
+                ) : null}
               </div>
 
-              <div className="mt-4 flex flex-col gap-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">درآمد تحقق‌یافته (تحویل‌شده) ({unit}):</span>
-                  <span className="font-bold text-amber-600 font-mono">
-                    {metrics ? money(metrics.repairRevenue) : "—"}
-                  </span>
+              {metricsQ.isLoading || metricsQ.isError || !metrics ? (
+                <QueryCardBodyFallback
+                  isLoading={metricsQ.isLoading}
+                  isError={metricsQ.isError}
+                  error={metricsQ.error}
+                  onRetry={() => metricsQ.refetch()}
+                />
+              ) : (
+                <div className="mt-4 flex flex-col gap-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">درآمد تحقق‌یافته (تحویل‌شده) ({unit}):</span>
+                    <span className="font-bold text-amber-600 font-mono">
+                      {money(metrics.repairRevenue)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">برآورد پرونده‌های در جریان / آماده ({unit}):</span>
+                    <span className="font-bold font-mono">
+                      {money(metrics.repairEstimatedRevenue ?? 0)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">میانگین پرونده تحویل‌شده:</span>
+                    <span className="font-bold font-mono">
+                      {(metrics.repairCompletedCount ?? 0) > 0
+                        ? `${money(Math.round(metrics.repairRevenue / (metrics.repairCompletedCount ?? 1)))} ${unit}`
+                        : "اطلاعات کافی نیست"}
+                    </span>
+                  </div>
+                  <div className="mt-1 rounded-lg bg-muted/40 p-2.5 text-[11px] text-muted-foreground">
+                    پرونده‌های لغوشده از درآمد و تعداد پذیرش تعمیرگاه حذف شده‌اند.
+                  </div>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">برآورد پرونده‌های در جریان / آماده ({unit}):</span>
-                  <span className="font-bold font-mono">
-                    {metrics ? money(metrics.repairEstimatedRevenue ?? 0) : "—"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">میانگین پرونده تحویل‌شده:</span>
-                  <span className="font-bold font-mono">
-                    {metrics && (metrics.repairCompletedCount ?? 0) > 0
-                      ? `${money(Math.round(metrics.repairRevenue / (metrics.repairCompletedCount ?? 1)))} ${unit}`
-                      : "اطلاعات کافی نیست"}
-                  </span>
-                </div>
-                <div className="mt-1 rounded-lg bg-muted/40 p-2.5 text-[11px] text-muted-foreground">
-                  پرونده‌های لغوشده از درآمد و تعداد پذیرش تعمیرگاه حذف شده‌اند.
-                </div>
-              </div>
+              )}
             </Card>
 
             {/* کارت حقوق و دستمزد و کل فروش تجمعی */}
@@ -427,52 +551,92 @@ export default function BiDashboardPage() {
                   <Users className="size-4 text-indigo-600" />
                   هزینه منابع انسانی و فروش دوره
                 </h3>
-                <Badge variant="outline" className="text-xs font-mono">
-                  {payrollRatio !== null ? `٪${toFa(payrollRatio)}` : "اطلاعات کافی نیست"}
-                </Badge>
+                {metrics && !metricsQ.isError && !metricsQ.isLoading ? (
+                  <Badge variant="outline" className="text-xs font-mono">
+                    {salesQ.isLoading
+                      ? "در حال بارگذاری..."
+                      : salesQ.isError
+                        ? isForbiddenQueryError(salesQ.error)
+                          ? "عدم دسترسی (۴۰۳)"
+                          : "خطا در فروش"
+                        : payrollRatio !== null
+                          ? `٪${toFa(payrollRatio)}`
+                          : "اطلاعات کافی نیست"}
+                  </Badge>
+                ) : null}
               </div>
 
-              <div className="mt-4 flex flex-col gap-3 text-xs">
-                {metrics?.payrollMeta?.isProrated ? (
-                  <>
+              {metricsQ.isLoading || metricsQ.isError || !metrics ? (
+                <QueryCardBodyFallback
+                  isLoading={metricsQ.isLoading}
+                  isError={metricsQ.isError}
+                  error={metricsQ.error}
+                  onRetry={() => metricsQ.refetch()}
+                />
+              ) : (
+                <div className="mt-4 flex flex-col gap-3 text-xs">
+                  {metrics.payrollMeta?.isProrated ? (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">هزینه حقوق ماهانه ثبت‌شده ({unit}):</span>
+                        <span className="font-bold font-mono">
+                          {money(metrics.payrollMeta.registeredExpense)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">
+                          هزینه حقوق برآوردی بازه ({toFa(metrics.payrollMeta.calculatedDays)} روز):
+                        </span>
+                        <span className="font-bold text-indigo-600 font-mono">
+                          {money(metrics.payrollMeta.periodExpense)}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">هزینه حقوق ماهانه ثبت‌شده ({unit}):</span>
+                      <span className="text-muted-foreground">هزینه حقوق بازه انتخابی ({unit}):</span>
                       <span className="font-bold font-mono">
-                        {money(metrics.payrollMeta.registeredExpense)}
+                        {hasPayrollData ? money(metrics.payrollExpense) : "اطلاعات کافی نیست"}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">
-                        هزینه حقوق برآوردی بازه ({toFa(metrics.payrollMeta.calculatedDays)} روز):
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">نسبت حقوق به فروش خالص بازه:</span>
+                    {salesQ.isLoading ? (
+                      <span className="text-muted-foreground">در حال بارگذاری...</span>
+                    ) : salesQ.isError ? (
+                      <span className="flex items-center gap-1.5 text-destructive font-semibold">
+                        <span>
+                          {isForbiddenQueryError(salesQ.error)
+                            ? "عدم دسترسی (۴۰۳)"
+                            : "خطا در دریافت فروش"}
+                        </span>
+                        {!isForbiddenQueryError(salesQ.error) && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => salesQ.refetch()}
+                            className="h-6 px-2 text-[11px]"
+                          >
+                            تلاش مجدد
+                          </Button>
+                        )}
                       </span>
+                    ) : (
                       <span className="font-bold text-indigo-600 font-mono">
-                        {money(metrics.payrollMeta.periodExpense)}
+                        {payrollRatio !== null ? `٪${toFa(payrollRatio)}` : "اطلاعات کافی نیست"}
                       </span>
-                    </div>
-                  </>
-                ) : (
+                    )}
+                  </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">هزینه حقوق بازه انتخابی ({unit}):</span>
+                    <span className="text-muted-foreground">فروش خالص همین بازه ({unit}):</span>
                     <span className="font-bold font-mono">
-                      {metrics ? (hasPayrollData ? money(metrics.payrollExpense) : "اطلاعات کافی نیست") : "—"}
+                      {`${money(metrics.totalRevenue)} (${toFa(metrics.invoiceCount)} فاکتور)`}
                     </span>
                   </div>
-                )}
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">نسبت حقوق به فروش خالص بازه:</span>
-                  <span className="font-bold text-indigo-600 font-mono">
-                    {payrollRatio !== null ? `٪${toFa(payrollRatio)}` : "اطلاعات کافی نیست"}
-                  </span>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">فروش خالص همین بازه ({unit}):</span>
-                  <span className="font-bold font-mono">
-                    {metrics
-                      ? `${money(metrics.totalRevenue)} (${toFa(metrics.invoiceCount)} فاکتور)`
-                      : "—"}
-                  </span>
-                </div>
-              </div>
+              )}
             </Card>
           </div>
 
@@ -490,8 +654,13 @@ export default function BiDashboardPage() {
               )}
             </div>
 
-            {byCategoryQ.isError ? (
-              <ErrorState onRetry={() => byCategoryQ.refetch()} />
+            {byCategoryQ.isLoading ? (
+              <LoadingState label="در حال دریافت سهم دسته‌بندی‌ها..." className="py-8" />
+            ) : byCategoryQ.isError ? (
+              <ErrorState
+                error={byCategoryQ.error}
+                onRetry={() => byCategoryQ.refetch()}
+              />
             ) : categories.length === 0 ? (
               <div className="rounded-xl border border-dashed p-8 text-center text-xs text-muted-foreground">
                 در این بازه زمانی، فروشی برای محاسبه سهم دسته‌بندی‌ها ثبت نشده است.

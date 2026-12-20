@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { WorkshopTrackingService } from './workshop-tracking.service';
 
@@ -264,6 +264,81 @@ describe('WorkshopTrackingService', () => {
           { userId: 'operator-1' },
         ),
       ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('05.04-F02: prioritizes verified kiosk operator identity over client dto.printedBy and station user name', async () => {
+      const createdLogs: any[] = [];
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'part-1' }]),
+        cuttingListItem: {
+          findUnique: jest.fn().mockResolvedValue(part),
+          findUniqueOrThrow: jest.fn().mockResolvedValue(part),
+          update: jest.fn().mockResolvedValue(part),
+        },
+        partBarcodePrintLog: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          count: jest.fn().mockResolvedValue(0),
+          create: jest.fn(async ({ data }: any) => {
+            createdLogs.push(data);
+            return data;
+          }),
+          findMany: jest.fn(async () => createdLogs),
+        },
+      };
+      const prisma = { $transaction: jest.fn((fn: any) => fn(tx)) };
+
+      await serviceWith(prisma).issuePieceLabel(
+        'part-1',
+        { requestId: 'request-kiosk-1', pieceIndex: 1, printedBy: 'تبلت ایستگاه ۱' },
+        {
+          userId: 'u-op-a',
+          fullName: 'تبلت ایستگاه ۱',
+          kioskOperator: {
+            employeeId: 'emp-a',
+            linkedUserId: 'u-op-a',
+            stationUserId: 'u-station-1',
+            personnelCode: '1001',
+            fullName: 'رضا احمدی',
+          },
+        } as any,
+      );
+
+      expect(createdLogs).toHaveLength(1);
+      expect(createdLogs[0].printedBy).toBe('رضا احمدی');
+    });
+
+    it('QA Gate 2 hygiene: rejects missing operator identity without falling back to placeholder operator names', async () => {
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'part-1' }]),
+        cuttingListItem: {
+          findUnique: jest.fn().mockResolvedValue(part),
+        },
+        partBarcodePrintLog: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          create: jest.fn(),
+        },
+        productionScanLog: {
+          create: jest.fn(),
+        },
+      };
+      const prisma = { $transaction: jest.fn((fn: any) => fn(tx)) };
+
+      await expect(
+        serviceWith(prisma).issuePieceLabel(
+          'part-1',
+          { requestId: 'request-anon-1', pieceIndex: 1 },
+          {} as any,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      await expect(
+        serviceWith(prisma).startWorkSession(
+          { requestId: 'request-anon-sess', stationCode: 'SAW' },
+          {} as any,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(tx.partBarcodePrintLog.create).not.toHaveBeenCalled();
     });
   });
 });

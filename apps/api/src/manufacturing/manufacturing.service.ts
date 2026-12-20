@@ -200,39 +200,41 @@ export class ManufacturingService {
       }
     }
 
-    if (dto.items) {
-      await this.prisma.bomItem.deleteMany({ where: { bomId: id } });
-      if (dto.items.length > 0) {
-        await this.prisma.bomItem.createMany({
-          data: dto.items.map((it) => ({
-            bomId: id,
-            materialId: it.materialId,
-            quantity: it.quantity,
-            unit: it.unit ?? 'عدد',
-            scrapPercentage: it.scrapPercentage ?? 0,
-            note: it.note,
-          })),
-        });
+    return this.prisma.$transaction(async (tx) => {
+      if (dto.items) {
+        await tx.bomItem.deleteMany({ where: { bomId: id } });
+        if (dto.items.length > 0) {
+          await tx.bomItem.createMany({
+            data: dto.items.map((it) => ({
+              bomId: id,
+              materialId: it.materialId,
+              quantity: it.quantity,
+              unit: it.unit ?? 'عدد',
+              scrapPercentage: it.scrapPercentage ?? 0,
+              note: it.note,
+            })),
+          });
+        }
       }
-    }
 
-    return this.prisma.billOfMaterials.update({
-      where: { id },
-      data: {
-        ...(dto.code ? { code: dto.code } : {}),
-        ...(dto.name ? { name: dto.name } : {}),
-        ...(dto.productId ? { productId: dto.productId } : {}),
-        ...(dto.quantity !== undefined ? { quantity: dto.quantity } : {}),
-        ...(dto.unit !== undefined ? { unit: dto.unit } : {}),
-        ...(dto.routingNote !== undefined ? { routingNote: dto.routingNote } : {}),
-        ...(dto.estimatedLaborCost !== undefined ? { estimatedLaborCost: dto.estimatedLaborCost } : {}),
-        ...(dto.estimatedOverheadCost !== undefined ? { estimatedOverheadCost: dto.estimatedOverheadCost } : {}),
-        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-      },
-      include: {
-        product: { select: { id: true, name: true, sku: true } },
-        _count: { select: { items: true, operations: true, productionOrders: true } },
-      },
+      return tx.billOfMaterials.update({
+        where: { id },
+        data: {
+          ...(dto.code ? { code: dto.code } : {}),
+          ...(dto.name ? { name: dto.name } : {}),
+          ...(dto.productId ? { productId: dto.productId } : {}),
+          ...(dto.quantity !== undefined ? { quantity: dto.quantity } : {}),
+          ...(dto.unit !== undefined ? { unit: dto.unit } : {}),
+          ...(dto.routingNote !== undefined ? { routingNote: dto.routingNote } : {}),
+          ...(dto.estimatedLaborCost !== undefined ? { estimatedLaborCost: dto.estimatedLaborCost } : {}),
+          ...(dto.estimatedOverheadCost !== undefined ? { estimatedOverheadCost: dto.estimatedOverheadCost } : {}),
+          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+        },
+        include: {
+          product: { select: { id: true, name: true, sku: true } },
+          _count: { select: { items: true, operations: true, productionOrders: true } },
+        },
+      });
     });
   }
 
@@ -266,62 +268,74 @@ export class ManufacturingService {
       throw new NotFoundException(`فرمول ساخت ${dto.bomId} یافت نشد`);
     }
 
-    // تولید کد خودکار در صورت نبودن کد
-    const count = await this.prisma.productionOrder.count();
-    const code = dto.code || `MO-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
-
     const multiplier = dto.targetQuantity / (bom.quantity || 1);
+    const createOrderWithCode = (code: string) =>
+      this.prisma.productionOrder.create({
+        data: {
+          code,
+          bomId: dto.bomId,
+          productId: dto.productId,
+          targetQuantity: dto.targetQuantity,
+          priority: dto.priority ?? 1,
+          startDate: dto.startDate ? new Date(dto.startDate) : new Date(),
+          dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+          warehouseId: dto.warehouseId,
+          targetWarehouseId: dto.targetWarehouseId,
+          companyId: dto.companyId,
+          branchId: dto.branchId,
+          notes: dto.notes,
+          status: ProductionOrderStatus.PLANNED,
+          // پیش‌بینی نیاز مواد اولیه بر اساس BOM و ضریب ضایعات
+          materials: {
+            create: bom.items.map((it) => {
+              const scrapFactor = 1 + (it.scrapPercentage || 0) / 100;
+              const plannedQty = it.quantity * multiplier * scrapFactor;
+              return {
+                materialId: it.materialId,
+                plannedQuantity: Math.round(plannedQty * 100) / 100,
+              };
+            }),
+          },
+          // ایجاد ایستگاه‌های کاری مرتبط با سفارش
+          operations: {
+            create: bom.operations.map((op) => ({
+              workstationId: op.workstationId,
+              step: op.step,
+              title: op.title,
+              status: 'PENDING',
+            })),
+          },
+        },
+        include: {
+          product: { select: { id: true, name: true, sku: true, dimensions: true, material: true, color: true, thicknessMm: true } },
+          materials: {
+            include: {
+              material: { select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true } },
+            },
+          },
+          operations: {
+            include: {
+              workstation: { select: { id: true, code: true, name: true } },
+            },
+          },
+        },
+      });
 
-    return this.prisma.productionOrder.create({
-      data: {
-        code,
-        bomId: dto.bomId,
-        productId: dto.productId,
-        targetQuantity: dto.targetQuantity,
-        priority: dto.priority ?? 1,
-        startDate: dto.startDate ? new Date(dto.startDate) : new Date(),
-        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
-        warehouseId: dto.warehouseId,
-        targetWarehouseId: dto.targetWarehouseId,
-        companyId: dto.companyId,
-        branchId: dto.branchId,
-        notes: dto.notes,
-        status: ProductionOrderStatus.PLANNED,
-        // پیش‌بینی نیاز مواد اولیه بر اساس BOM و ضریب ضایعات
-        materials: {
-          create: bom.items.map((it) => {
-            const scrapFactor = 1 + (it.scrapPercentage || 0) / 100;
-            const plannedQty = it.quantity * multiplier * scrapFactor;
-            return {
-              materialId: it.materialId,
-              plannedQuantity: Math.round(plannedQty * 100) / 100,
-            };
-          }),
-        },
-        // ایجاد ایستگاه‌های کاری مرتبط با سفارش
-        operations: {
-          create: bom.operations.map((op) => ({
-            workstationId: op.workstationId,
-            step: op.step,
-            title: op.title,
-            status: 'PENDING',
-          })),
-        },
-      },
-      include: {
-        product: { select: { id: true, name: true, sku: true, dimensions: true, material: true, color: true, thicknessMm: true } },
-        materials: {
-          include: {
-            material: { select: { id: true, name: true, sku: true, unit: true, dimensions: true, material: true, color: true, thicknessMm: true } },
-          },
-        },
-        operations: {
-          include: {
-            workstation: { select: { id: true, code: true, name: true } },
-          },
-        },
-      },
-    });
+    if (dto.code) {
+      return createOrderWithCode(dto.code);
+    }
+
+    const baseCount = await this.prisma.productionOrder.count();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const code = `MO-${new Date().getFullYear()}-${String(baseCount + 1 + attempt).padStart(4, '0')}`;
+      try {
+        return await createOrderWithCode(code);
+      } catch (err: any) {
+        if (err?.code === 'P2002' && attempt < 2) continue;
+        throw err;
+      }
+    }
+    throw new ConflictException('امکان تولید کد یکتای سفارش تولید وجود ندارد');
   }
 
   async startOrder(id: string, actor?: { role: string; username?: string; fullName?: string }) {
@@ -638,11 +652,19 @@ export class ManufacturingService {
         );
       }
 
+      const bomBatchQty =
+        order.bom?.quantity && order.bom.quantity > 0 ? order.bom.quantity : 1;
       const laborCost =
-        dto.laborCost ?? order.bom.estimatedLaborCost * dto.completedQuantity;
+        dto.laborCost ??
+        Math.round(
+          (order.bom.estimatedLaborCost / bomBatchQty) * dto.completedQuantity,
+        );
       const overheadCost =
         dto.overheadCost ??
-        order.bom.estimatedOverheadCost * dto.completedQuantity;
+        Math.round(
+          (order.bom.estimatedOverheadCost / bomBatchQty) *
+            dto.completedQuantity,
+        );
       const totalCost = order.totalMaterialCost + laborCost + overheadCost;
       const unitCost =
         dto.completedQuantity > 0 ? totalCost / dto.completedQuantity : 0;

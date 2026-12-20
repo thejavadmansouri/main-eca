@@ -479,10 +479,23 @@ export function StudioColumnStavesTree({
                         {stave.label ?? `لت ${idx + 1}`}
                       </span>
                       {idx > 0 && stave.jointToPrev && (
-                        <span className="rounded border border-[#454a54] bg-[#16181d] px-1 py-0.2 font-mono text-[9.5px] text-[#fbbf24]">
+                        <span
+                          data-testid={`stave-joint-badge-${stave.id}`}
+                          className="rounded border border-[#454a54] bg-[#16181d] px-1 py-0.2 font-mono text-[9.5px] text-[#fbbf24]"
+                        >
+                          {stave.jointToPrev.kind === 'BUTT'
+                            ? 'بات '
+                            : stave.jointToPrev.kind === 'NONE'
+                              ? 'آزاد '
+                              : 'میتر '}
                           {stave.jointToPrev.angleDeg > 0
                             ? `+${stave.jointToPrev.angleDeg}°`
                             : `${stave.jointToPrev.angleDeg}°`}
+                          {stave.jointToPrev.kind === 'BUTT' && stave.jointToPrev.deductFrom !== 'NEITHER'
+                            ? stave.jointToPrev.deductFrom === 'CURR'
+                              ? ' (کسر این لت)'
+                              : ' (کسر قبلی)'
+                            : ''}
                         </span>
                       )}
                     </div>

@@ -26,9 +26,10 @@ import { SyncAuthGuard } from './sync-auth';
 @Module({})
 export class SyncModule {
   static forRole(): DynamicModule {
-    const role = (process.env.SYNC_ROLE ?? '').trim().toLowerCase();
+    const syncRole = (process.env.SYNC_ROLE ?? '').trim().toLowerCase();
+    const appRole = (process.env.APP_ROLE ?? 'warehouse').trim().toLowerCase();
 
-    if (role === 'site') {
+    if (syncRole === 'site' && appRole === 'site') {
       return {
         module: SyncModule,
         imports: [PrismaModule],
@@ -37,7 +38,7 @@ export class SyncModule {
       };
     }
 
-    if (role === 'warehouse') {
+    if (syncRole === 'warehouse') {
       return {
         module: SyncModule,
         // ایجنت فاکتور صادر می‌کند، پس به سرویس فروش نیاز دارد.

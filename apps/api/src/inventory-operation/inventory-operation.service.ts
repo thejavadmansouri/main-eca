@@ -76,17 +76,32 @@ export class InventoryOperationService {
 
     if (!target?.warehouseId) return;
 
-    const negatives = await tx.inventory.findMany({
-      where: {
-        productId,
-        quantity: { lt: 0 },
-        location: { warehouseId: target.warehouseId },
-      },
-      select: { locationId: true, quantity: true },
-      orderBy: { locationId: 'asc' },
-    });
+    const negatives: Array<{ locationId: string; quantity: number }> =
+      typeof (tx as any).$queryRaw === 'function'
+        ? await tx.$queryRaw<{ locationId: string; quantity: number }[]>`
+            SELECT i."locationId", i."quantity"
+            FROM "Inventory" i
+            INNER JOIN "Location" l ON l."id" = i."locationId"
+            WHERE i."productId" = ${productId}
+              AND l."warehouseId" = ${target.warehouseId}
+              AND i."quantity" < 0
+            ORDER BY i."locationId" ASC
+            FOR UPDATE OF i
+          `
+        : await tx.inventory.findMany({
+            where: {
+              productId,
+              quantity: { lt: 0 },
+              location: { warehouseId: target.warehouseId },
+            },
+            select: { locationId: true, quantity: true },
+            orderBy: { locationId: 'asc' },
+          });
 
     for (const row of negatives) {
+      const lockedQty = Number(row.quantity);
+      if (lockedQty >= 0) continue;
+
       await tx.inventory.update({
         where: {
           productId_locationId: { productId, locationId: row.locationId },
@@ -99,7 +114,7 @@ export class InventoryOperationService {
           ...logBase,
           locationId: row.locationId,
           // منفی بود، پس قرینه‌اش مثبت است — همان قراردادِ ADJUST که دلتا ثبت می‌کند.
-          quantity: -row.quantity,
+          quantity: -lockedQty,
           action: 'ADJUST',
           unitPrice: null,
           note:
@@ -225,9 +240,14 @@ export class InventoryOperationService {
 
       note: note ?? null,
 
-      // فروش با نرخ فروش و ورود خرید یا ورود دستی با بهای ورود در کاردکس ثبت می‌شود.
+      // فروش با نرخ فروش و ورود خرید، ورود دستی یا تأمین کسری کارگاه با بهای ورود در کاردکس ثبت می‌شود.
       unitPrice:
-        (type === 'SALE' || (type === 'IN' && (purchaseId || source === 'MANUAL'))) && unitPrice != null
+        (type === 'SALE' ||
+          (type === 'IN' &&
+            (purchaseId ||
+              source === 'MANUAL' ||
+              source === 'WOOD_SHORTAGE_PROCUREMENT'))) &&
+        unitPrice != null
           ? Number(unitPrice)
           : null,
 

@@ -105,8 +105,12 @@ export function InvoiceSheet({
       0,
     ) || (hasReturns ? 0 : Math.max(0, linesGross - inv.subtotal));
   const perLineKnown = !hasReturns && lineDiscounts > 0;
-  /** مبلغِ نهایی: جمعِ فاکتور منهم همه‌ی وجهِ برگشتی — وضعیتِ واقعیِ حسابِ همین برگه. */
-  const payable = Math.max(0, inv.total - refundTotal);
+  /** مبلغِ نهایی: جمع ناخالص فاکتور (پیش از کسر مرجوعی اعتباری) منهای کل برگشتی‌ها تا مرجوعی اعتباری دوبار کسر نشود. */
+  const grossBeforeReturns =
+    inv.subtotal !== undefined
+      ? inv.subtotal - (inv.discount ?? 0) + (inv.financeCharge ?? 0)
+      : inv.total;
+  const payable = Math.max(0, Math.max(inv.total, grossBeforeReturns) - refundTotal);
   const cancelled = inv.status === "CANCELLED";
 
   return (

@@ -13,6 +13,10 @@ import { buildSearchTokens, tokenizeQuery } from './search-tokens';
 import { nextSku } from './sku.util';
 import { BulkOnlineDto } from './dto/bulk-online.dto';
 import { BulkPriceDto } from './dto/bulk-price.dto';
+import {
+  WarehouseAccessService,
+  type WarehouseAccessActor,
+} from '../warehouses/warehouse-access.service';
 
 /** سقف نتایج جستجو — صندوق فروش هیچ‌وقت بیش از این را نشان نمی‌دهد. */
 const MAX_SEARCH_RESULTS = 100;
@@ -40,6 +44,7 @@ export class ProductsService {
   constructor(
     private prisma: PrismaService,
     @Optional() private realtime?: EventsGateway,
+    @Optional() private warehouseAccess?: WarehouseAccessService,
   ) {}
 
   /** productId خالی یعنی تغییر گروهی (قیمت/سایتِ دسته‌ای). */
@@ -1379,12 +1384,22 @@ export class ProductsService {
         managerPrice?: number | null;
       }[];
     },
-  >(products: T[], opts?: { includePurchase?: boolean }) {
+  >(
+    products: T[],
+    opts?: { includePurchase?: boolean; user?: WarehouseAccessActor },
+  ) {
     if (products.length === 0) return [];
 
+    const allowed = opts?.user
+      ? await this.warehouseAccess?.resolveAllowedWarehouseIds(opts.user)
+      : null;
     const ids = products.map((p) => p.id);
     const inv = await this.prisma.inventory.findMany({
-      where: { productId: { in: ids }, quantity: { gt: 0 } },
+      where: {
+        productId: { in: ids },
+        quantity: { gt: 0 },
+        ...(allowed != null ? { location: { warehouseId: { in: allowed } } } : {}),
+      },
       include: { location: true },
       orderBy: { quantity: 'desc' },
     });
@@ -1440,7 +1455,10 @@ export class ProductsService {
   // «یافتن کالا»: سرچ قوی + آدرسِ دقیق. برای هر نتیجه، مکان‌هایی که موجودی دارد
   // (نام/کد/مسیرِ کامل + تعداد) و مجموع کل را ضمیمه می‌کند. برای مدیر/فروشنده/کارگر:
   // اسم را می‌زند → اگر موجود باشد، دقیقاً می‌گوید کجاست.
-  async searchWithStock(query: string, opts?: { includePurchase?: boolean }) {
+  async searchWithStock(
+    query: string,
+    opts?: { includePurchase?: boolean; user?: WarehouseAccessActor },
+  ) {
     const products = (await this.search(query)) as unknown as Array<{
       id: string;
       name: string;
@@ -1484,7 +1502,7 @@ export class ProductsService {
    */
   async productStockBatch(
     ids: string[],
-    opts?: { includePurchase?: boolean },
+    opts?: { includePurchase?: boolean; user?: WarehouseAccessActor },
   ) {
     if (ids.length === 0) return [];
     const products = await this.prisma.product.findMany({
@@ -1519,7 +1537,10 @@ export class ProductsService {
     );
   }
 
-  async productStock(productId: string, opts?: { includePurchase?: boolean }) {
+  async productStock(
+    productId: string,
+    opts?: { includePurchase?: boolean; user?: WarehouseAccessActor },
+  ) {
     const product = await this.prisma.product.findFirst({
       where: { id: productId, deletedAt: null },
       select: {
@@ -1757,6 +1778,7 @@ export class ProductsService {
     includePrice = false,
     includePurchase = false,
     includeStock = false,
+    user?: WarehouseAccessActor,
   ) {
     const since = updatedSince ? new Date(updatedSince) : undefined;
     if (since && Number.isNaN(since.getTime())) {
@@ -1832,9 +1854,16 @@ export class ProductsService {
     // «موجودها اول» است؛ چاپ فروش همچنان موجودی را لحظه‌ی pick تازه می‌گیرد.
     let stockMap: Map<string, number> | null = null;
     if (includeStock && rows.length) {
+      const allowed = user
+        ? await this.warehouseAccess?.resolveAllowedWarehouseIds(user)
+        : null;
       const inv = await this.prisma.inventory.groupBy({
         by: ['productId'],
-        where: { productId: { in: rows.map((r) => r.id) }, quantity: { gt: 0 } },
+        where: {
+          productId: { in: rows.map((r) => r.id) },
+          quantity: { gt: 0 },
+          ...(allowed != null ? { location: { warehouseId: { in: allowed } } } : {}),
+        },
         _sum: { quantity: true },
       });
       stockMap = new Map(

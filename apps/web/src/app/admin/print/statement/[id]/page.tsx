@@ -6,6 +6,7 @@ import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getCustomer, getCustomerFullStatement, getStatement } from "@/lib/api";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
 import { amount, faDate, money, qty, toFa, PAYMENT_LABELS } from "@/lib/format";
 import { JalaliDateInput } from "@/components/jalali-date-input";
@@ -168,6 +169,7 @@ export default function StatementPrintPage({
           <button
             type="button"
             onClick={() => {
+              const u = unitLabel();
               void exportStructuredExcel({
                 filename: `صورت-حساب-${c.fullName}`,
                 sheetName: "گردش حساب",
@@ -181,28 +183,28 @@ export default function StatementPrintPage({
                   { header: "تاریخ", key: "date", width: 16 },
                   { header: "نوع رویداد", key: "type", width: 20 },
                   { header: "شرح / یادداشت", key: "note", width: 32 },
-                  { header: "بدهکار (تومان)", key: "debit", width: 18 },
-                  { header: "بستانکار (تومان)", key: "credit", width: 18 },
-                  { header: "مانده (تومان)", key: "balance", width: 18 },
+                  { header: `بدهکار (${u})`, key: "debit", width: 18 },
+                  { header: `بستانکار (${u})`, key: "credit", width: 18 },
+                  { header: `مانده (${u})`, key: "balance", width: 18 },
                 ],
                 rows: rows.map((e, i) => ({
                   idx: i + 1,
                   date: faDate(e.createdAt),
                   type: LABELS[e.type],
                   note: e.note ?? "—",
-                  debit: e.amount > 0 ? e.amount : 0,
-                  credit: e.amount < 0 ? Math.abs(e.amount) : 0,
-                  balance: e.balance,
+                  debit: e.amount > 0 ? toDisplay(e.amount) : 0,
+                  credit: e.amount < 0 ? toDisplay(Math.abs(e.amount)) : 0,
+                  balance: toDisplay(e.balance),
                 })),
                 summaryRows: f
                   ? [
-                      ["مانده اول دوره", f.totals.openingBalance],
-                      ["جمع خرید", f.totals.purchasedGross],
-                      ["برگشت کالا", f.totals.returned],
-                      ["جمع پرداختی", f.totals.paidTotal],
-                      ["مانده بدهی فعلی", s?.totalDue ?? 0],
+                      [`مانده اول دوره (${u})`, toDisplay(f.totals.openingBalance)],
+                      [`جمع خرید (${u})`, toDisplay(f.totals.purchasedGross)],
+                      [`برگشت کالا (${u})`, toDisplay(f.totals.returned)],
+                      [`جمع پرداختی (${u})`, toDisplay(f.totals.paidTotal)],
+                      [`مانده بدهی فعلی (${u})`, toDisplay(s?.totalDue ?? 0)],
                     ]
-                  : [["مانده بدهی فعلی", s?.totalDue ?? 0]],
+                  : [[`مانده بدهی فعلی (${u})`, toDisplay(s?.totalDue ?? 0)]],
               });
             }}
             className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100 transition-colors"

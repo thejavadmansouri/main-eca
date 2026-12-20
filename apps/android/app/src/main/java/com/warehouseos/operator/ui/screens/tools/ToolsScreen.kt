@@ -97,6 +97,8 @@ fun ToolsScreen(
         }
     }
 
+    com.warehouseos.operator.ui.components.KioskPinExpiredDialog()
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -184,6 +186,33 @@ private fun ToolsList(
                     icon = Icons.Filled.QrCodeScanner,
                 )
             }
+            if (state.tools.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        ),
+                    ) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                "ابزاری در سیستم ثبت نشده است.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "ابزارهای کارگاه را در پنل مدیریت تعریف کنید یا برچسب ابزار را اسکن نمایید.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
             items(state.tools, key = { it.id }) { tool ->
                 ToolCard(
                     tool = tool,
@@ -207,6 +236,7 @@ fun ToolCard(
     onRecordUsage: () -> Unit,
     onSendToSharpening: () -> Unit,
     compactActions: Boolean = false,
+    showActions: Boolean = true,
 ) {
     val critical = tool.healthStatus == "CRITICAL_SHARPEN" || tool.status == "NEEDS_SHARPENING"
     val sharpening = tool.status == "IN_SHARPENING"
@@ -290,7 +320,7 @@ fun ToolCard(
                 }
             }
 
-            if (!sharpening && !retired) {
+            if (showActions && !sharpening && !retired) {
                 Spacer(Modifier.height(8.dp))
                 if (compactActions) {
                     PrimaryButton(
@@ -376,6 +406,7 @@ private fun ScanOverlay(
             if (cameraPermission.status.isGranted) {
                 BarcodeScanner(
                     modifier = Modifier.fillMaxSize(),
+                    resetKey = error,
                     onBarcodeDetected = onDetected,
                 )
             } else {
@@ -423,7 +454,13 @@ private fun ScannedToolDialog(
         title = { Text("${tool.code} — ${tool.name}") },
         text = {
             Column {
-                ToolCard(tool = tool, busy = busy, onRecordUsage = {}, onSendToSharpening = {})
+                ToolCard(
+                    tool = tool,
+                    busy = busy,
+                    onRecordUsage = {},
+                    onSendToSharpening = {},
+                    showActions = false,
+                )
                 Spacer(Modifier.height(12.dp))
                 if (tool.status != "IN_SHARPENING" && tool.status != "RETIRED") {
                     OutlinedTextField(

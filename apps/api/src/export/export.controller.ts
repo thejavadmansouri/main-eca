@@ -3,21 +3,28 @@ import {
   Get,
   ParseUUIDPipe,
   Query,
+  Req,
   Res,
   StreamableFile,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { Role } from '@prisma/client';
 import { Roles } from '../auth/roles.decorator';
+import { applyXlsxResponseHeaders } from '../inventory/kardex-excel.helper';
 import { ExportService } from './export.service';
 
 @Controller('export')
 export class ExportController {
   constructor(private readonly service: ExportService) {}
 
-  private send(res: Response, buffer: Buffer, filename: string): StreamableFile {
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  private send(
+    res: Response,
+    buffer: Buffer,
+    filename: string,
+    truncated = false,
+    limit?: number,
+  ): StreamableFile {
+    applyXlsxResponseHeaders(res, filename, truncated, limit);
     return new StreamableFile(buffer);
   }
 
@@ -37,8 +44,9 @@ export class ExportController {
   async inventory(
     @Query('warehouseId') warehouseId?: string,
     @Res({ passthrough: true }) res?: Response,
+    @Req() req?: any,
   ): Promise<StreamableFile> {
-    const buffer = await this.service.inventoryXlsx(warehouseId);
+    const buffer = await this.service.inventoryXlsx(warehouseId, req?.user);
     return this.send(res!, buffer, 'موجودی-انبار.xlsx');
   }
 
@@ -46,18 +54,22 @@ export class ExportController {
   @Get('kardex.xlsx')
   async kardex(
     @Query('productId', new ParseUUIDPipe()) productId: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('action') action?: string,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('locationId') locationId?: string,
     @Res({ passthrough: true }) res?: Response,
+    @Req() req?: any,
   ): Promise<StreamableFile> {
-    const { buffer, truncated, limit } =
-      await this.service.kardexXlsxWithMeta(productId);
-    if (truncated && res) {
-      res.setHeader('X-Export-Truncated', 'true');
-      res.setHeader('X-Export-Limit', String(limit));
-      res.setHeader(
-        'Access-Control-Expose-Headers',
-        'X-Export-Truncated, X-Export-Limit',
-      );
-    }
-    return this.send(res!, buffer, 'کاردکس.xlsx');
+    const { buffer, truncated, limit, sku } =
+      await this.service.kardexXlsxWithMeta(productId, req?.user, {
+        startDate,
+        endDate,
+        action,
+        warehouseId,
+        locationId,
+      });
+    return this.send(res!, buffer, `kardex-${sku}.xlsx`, truncated, limit);
   }
 }

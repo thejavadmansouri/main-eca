@@ -171,6 +171,15 @@ describe('ManagerUnifiedService (Phase 9)', () => {
         delayedProductionOrdersCount: 2,
         activeInstallationsScheduledCount: 3,
         upcomingAppointmentsCount: 8,
+        production: {
+          availability: 'OK',
+          delayedProductionOrdersCount: 2,
+          activeInstallationsScheduledCount: 3,
+        },
+        appointments: {
+          availability: 'OK',
+          upcomingAppointmentsCount: 8,
+        },
       });
     });
 
@@ -648,6 +657,157 @@ describe('ManagerUnifiedService (Phase 9)', () => {
       expect(leaveQueryArg.select.medicalCertUrl).toBeUndefined();
       expect(leaveQueryArg.select.reason).toBeUndefined();
       expect(leaveQueryArg.select.leaveType).toBeUndefined();
+    });
+
+    it('07.09-F06: fails closed on missing or identity-less actor across getManagerOverview, getUnifiedCalendarFeed, and getUnifiedOperationalReport', async () => {
+      const prisma = makePrismaMock();
+      const service = new ManagerUnifiedService(prisma as any);
+
+      for (const badActor of [undefined, null, {}] as any[]) {
+        await expect(service.getManagerOverview(badActor)).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+        await expect(
+          service.getUnifiedCalendarFeed(badActor, { from, to }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(
+          service.getUnifiedOperationalReport(badActor, { from, to }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+      }
+    });
+  });
+
+  describe('07.09-F07: per-submodule UNLICENSED/UNAUTHORIZED separation & Tehran day boundary', () => {
+    const originalLicense = process.env.KARDO_LICENSE_COMPANY_ID;
+
+    afterEach(() => {
+      jest.useRealTimers();
+      if (originalLicense === undefined) delete process.env.KARDO_LICENSE_COMPANY_ID;
+      else process.env.KARDO_LICENSE_COMPANY_ID = originalLicense;
+    });
+
+    it('07.09-F07: separates UNLICENSED submodules in operations & quality across production-only, appointments-only, full, and empty contracts without fake 0 or NO_DATA', async () => {
+      process.env.KARDO_LICENSE_COMPANY_ID = 'comp-f07';
+      const activeModules = jest.fn();
+      const adminActor = { userId: 'adm-f07', role: 'ADMIN', permissions: ['*'] };
+
+      // 1) production-only contract: operations.appointments is UNLICENSED (no upcomingAppointmentsCount=0), hr slices UNLICENSED
+      activeModules.mockResolvedValue({ modules: ['production'] });
+      const prismaProd = makePrismaMock();
+      prismaProd.productionOrder.count.mockResolvedValue(4);
+      prismaProd.installationOrder.count.mockResolvedValue(2);
+      const svcProd = new ManagerUnifiedService(prismaProd as any, undefined, { activeModules } as any);
+
+      const ovProd = await svcProd.getManagerOverview(adminActor, { from, to });
+      expect(ovProd.operations).toMatchObject({
+        availability: 'PARTIAL',
+        delayedProductionOrdersCount: 4,
+        activeInstallationsScheduledCount: 2,
+        production: {
+          availability: 'OK',
+          delayedProductionOrdersCount: 4,
+          activeInstallationsScheduledCount: 2,
+        },
+        appointments: { availability: 'UNLICENSED' },
+      });
+      expect((ovProd.operations as any).upcomingAppointmentsCount).toBeUndefined();
+      expect(prismaProd.appointment.count).not.toHaveBeenCalled();
+      expect(ovProd.hr.leaves).toEqual({ availability: 'UNLICENSED' });
+      expect(ovProd.hr.advances).toEqual({ availability: 'UNLICENSED' });
+
+      const repProd = await svcProd.getUnifiedOperationalReport(adminActor, { from, to });
+      expect((repProd.quality as any).availability).toBe('OK');
+      expect((repProd.workforceAvailability as any).moduleStatus).toBe('UNLICENSED');
+
+      // 2) appointments-only contract: operations.production is UNLICENSED (no delayed=0), quality metrics are UNLICENSED (NEVER NO_DATA or 0)
+      activeModules.mockResolvedValue({ modules: ['appointments'] });
+      const prismaAppt = makePrismaMock();
+      prismaAppt.appointment.count.mockResolvedValue(6);
+      const svcAppt = new ManagerUnifiedService(prismaAppt as any, undefined, { activeModules } as any);
+
+      const ovAppt = await svcAppt.getManagerOverview(adminActor, { from, to });
+      expect(ovAppt.operations).toMatchObject({
+        availability: 'PARTIAL',
+        upcomingAppointmentsCount: 6,
+        production: { availability: 'UNLICENSED' },
+        appointments: { availability: 'OK', upcomingAppointmentsCount: 6 },
+      });
+      expect((ovAppt.operations as any).delayedProductionOrdersCount).toBeUndefined();
+      expect((ovAppt.operations as any).activeInstallationsScheduledCount).toBeUndefined();
+      expect(prismaAppt.productionOrder.count).not.toHaveBeenCalled();
+      expect(prismaAppt.installationOrder.count).not.toHaveBeenCalled();
+      expect(ovAppt.workshopQuality).toMatchObject({
+        availability: 'UNAUTHORIZED',
+        reason: 'UNLICENSED',
+      });
+
+      const repAppt = await svcAppt.getUnifiedOperationalReport(adminActor, { from, to });
+      expect((repAppt.quality as any).availability).toBe('UNLICENSED');
+      expect((repAppt.quality.metrics.firstPassYield as any).availability).toBe('UNLICENSED');
+      expect((repAppt.quality.metrics.firstPassYield as any).numerator).toBeNull();
+      expect((repAppt.quality.metrics.totalDefectCost as any).availability).toBe('UNLICENSED');
+      expect((repAppt.quality.costSummary as any).totalDefectCost).toBeNull();
+
+      // 3) full contract: production + appointments + hr -> operations OK with both submodules OK
+      activeModules.mockResolvedValue({ modules: ['production', 'appointments', 'hr'] });
+      const prismaFull = makePrismaMock();
+      prismaFull.productionOrder.count.mockResolvedValue(1);
+      prismaFull.installationOrder.count.mockResolvedValue(2);
+      prismaFull.appointment.count.mockResolvedValue(3);
+      const svcFull = new ManagerUnifiedService(prismaFull as any, undefined, { activeModules } as any);
+
+      const ovFull = await svcFull.getManagerOverview(adminActor, { from, to });
+      expect(ovFull.operations).toMatchObject({
+        availability: 'OK',
+        delayedProductionOrdersCount: 1,
+        activeInstallationsScheduledCount: 2,
+        upcomingAppointmentsCount: 3,
+        production: {
+          availability: 'OK',
+          delayedProductionOrdersCount: 1,
+          activeInstallationsScheduledCount: 2,
+        },
+        appointments: {
+          availability: 'OK',
+          upcomingAppointmentsCount: 3,
+        },
+      });
+      expect(ovFull.hr.availability).toBe('OK');
+
+      // 4) empty contract: all licensed submodules report UNLICENSED, zero DB queries, zero fake 0s
+      activeModules.mockResolvedValue({ modules: [] });
+      const prismaEmpty = makePrismaMock();
+      const svcEmpty = new ManagerUnifiedService(prismaEmpty as any, undefined, { activeModules } as any);
+
+      const ovEmpty = await svcEmpty.getManagerOverview(adminActor, { from, to });
+      expect(ovEmpty.operations).toMatchObject({
+        availability: 'UNAUTHORIZED',
+        reason: 'UNLICENSED',
+        production: { availability: 'UNLICENSED' },
+        appointments: { availability: 'UNLICENSED' },
+      });
+      expect((ovEmpty.operations as any).delayedProductionOrdersCount).toBeUndefined();
+      expect((ovEmpty.operations as any).upcomingAppointmentsCount).toBeUndefined();
+      expect(prismaEmpty.productionOrder.count).not.toHaveBeenCalled();
+      expect(prismaEmpty.appointment.count).not.toHaveBeenCalled();
+    });
+
+    it('07.09-F07: computeHrOverview uses Tehran day boundaries (tehran-day.ts) rather than server local midnight', async () => {
+      // 21:00 UTC on May 1 = 00:30 Tehran on May 2 -> Tehran day is [2026-05-01T20:30:00.000Z, 2026-05-02T20:29:59.999Z]
+      jest.useFakeTimers().setSystemTime(new Date('2026-05-01T21:00:00.000Z'));
+      delete process.env.KARDO_LICENSE_COMPANY_ID;
+      const prisma = makePrismaMock();
+      const service = new ManagerUnifiedService(prisma as any);
+
+      await service.getManagerOverview({ userId: 'adm-tz', role: 'ADMIN', permissions: ['*'] });
+
+      expect(prisma.employeeLeave.count).toHaveBeenNthCalledWith(2, {
+        where: {
+          status: 'APPROVED',
+          startDate: { lte: new Date('2026-05-02T20:29:59.999Z') },
+          endDate: { gte: new Date('2026-05-01T20:30:00.000Z') },
+        },
+      });
     });
   });
 });

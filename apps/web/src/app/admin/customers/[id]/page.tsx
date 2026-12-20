@@ -32,6 +32,9 @@ import {
   Undo2,
   PencilLine,
   CreditCard,
+  Crown,
+  Star,
+  AlertTriangle,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -447,6 +450,33 @@ export default function CustomerPage() {
             title="مرجوعی‌ها و پیش‌پرداخت‌هایی که روی فاکتور ننشسته و از مانده کم شده"
           >
             اعتبار حساب {money(s!.accountCredit!)}
+          </span>
+        )}
+        {c.clubStatus && c.clubStatus !== "NOT_ENROLLED" && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300"
+            title="عضو باشگاه مشتریان"
+          >
+            <Crown className="size-3" />
+            {c.loyaltyTier?.name || "باشگاه مشتریان"} ({toFa(c.loyaltyPoints ?? 0)} امتیاز)
+          </span>
+        )}
+        {c.lastSatisfactionScore && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2 py-0.5 text-xs font-semibold text-blue-700 dark:text-blue-300"
+            title="آخرین امتیاز رضایت پس از نصب"
+          >
+            <Star className="size-3 fill-amber-400 text-amber-500" />
+            رضایت {toFa(c.lastSatisfactionScore)}/۵
+          </span>
+        )}
+        {(c.clubStatus === "AT_RISK" || c.clubStatus === "DORMANT") && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 px-2 py-0.5 text-xs font-semibold text-rose-700 dark:text-rose-300"
+            title="مشتری در وضعیت نیازمند پیگیری مجدد و احیا"
+          >
+            <AlertTriangle className="size-3" />
+            {c.clubStatus === "DORMANT" ? "مشتری راکد (اولویت احیا)" : "در آستانه رکود"}
           </span>
         )}
 

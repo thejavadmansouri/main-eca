@@ -193,26 +193,24 @@ function scenarioVoucherLines(exclude: string[] = []): VoucherLineMock[] {
 /** سرصفحه‌ی سندها — برای شمارشِ پوششِ هر خانواده. */
 function scenarioVoucherHeaders(
   exclude: string[] = [],
-): { sourceType: string }[] {
-  const all: { id: string; sourceType: string }[] = [
-    { id: V.inv1, sourceType: 'SALE_INVOICE' },
-    { id: V.rec1, sourceType: 'RECEIPT' },
-    { id: V.inv2, sourceType: 'SALE_INVOICE' },
-    { id: V.ret1, sourceType: 'SALE_RETURN' },
-    { id: V.dep1, sourceType: 'CHEQUE_DEPOSIT' },
-    { id: V.bnc1, sourceType: 'CHEQUE_BOUNCED' },
-    { id: V.csh1, sourceType: 'CHEQUE_CASHED' },
-    { id: V.inv3, sourceType: 'SALE_INVOICE' },
-    { id: V.cor1, sourceType: 'SALE_CORRECTION' },
-    { id: V.ret2, sourceType: 'SALE_RETURN' },
-    { id: V.ret3, sourceType: 'SALE_RETURN' },
-    { id: V.pay1, sourceType: 'CUSTOMER_PAYOUT' },
-    { id: V.pur1, sourceType: 'PURCHASE_INVOICE' },
+): { id: string; sourceType: string; sourceId: string; reversesVoucherId: string | null }[] {
+  const all: { id: string; sourceType: string; sourceId: string; reversesVoucherId: string | null }[] = [
+    { id: V.inv1, sourceType: 'SALE_INVOICE', sourceId: 'inv-1', reversesVoucherId: null },
+    { id: V.rec1, sourceType: 'RECEIPT', sourceId: 'rec-1', reversesVoucherId: null },
+    { id: V.inv2, sourceType: 'SALE_INVOICE', sourceId: 'inv-2', reversesVoucherId: null },
+    { id: V.ret1, sourceType: 'SALE_RETURN', sourceId: 'ret-1', reversesVoucherId: null },
+    { id: V.dep1, sourceType: 'CHEQUE_DEPOSIT', sourceId: 'chq-2', reversesVoucherId: null },
+    { id: V.bnc1, sourceType: 'CHEQUE_BOUNCED', sourceId: 'chq-2', reversesVoucherId: null },
+    { id: V.csh1, sourceType: 'CHEQUE_CASHED', sourceId: 'chq-2', reversesVoucherId: V.bnc1 },
+    { id: V.inv3, sourceType: 'SALE_INVOICE', sourceId: 'inv-3', reversesVoucherId: null },
+    { id: V.cor1, sourceType: 'SALE_CORRECTION', sourceId: 'cor-1', reversesVoucherId: null },
+    { id: V.ret2, sourceType: 'SALE_RETURN', sourceId: 'ret-2', reversesVoucherId: null },
+    { id: V.ret3, sourceType: 'SALE_RETURN', sourceId: 'ret-3', reversesVoucherId: null },
+    { id: V.pay1, sourceType: 'CUSTOMER_PAYOUT', sourceId: 'pay-1', reversesVoucherId: null },
+    { id: V.pur1, sourceType: 'PURCHASE_INVOICE', sourceId: 'pur-1', reversesVoucherId: null },
   ];
   const excluded = new Set(exclude);
-  return all
-    .filter((v) => !excluded.has(v.id))
-    .map(({ sourceType }) => ({ sourceType }));
+  return all.filter((v) => !excluded.has(v.id));
 }
 
 function resolve<T>(value: T[]) {
@@ -254,15 +252,18 @@ function mockPrisma(exclude: string[] = []): DbMock {
       ]),
     },
     saleInvoice: {
-      findMany: resolve<InvoiceMock>([
+      findMany: resolve<any>([
         {
+          id: 'inv-1',
           status: InvoiceStatus.CONFIRMED,
-          subtotal: 20_000,
+          // اصلاحیه `cor1` (+۱٬۰۰۰) قبلاً روی `subtotal` فاکتور نشسته است.
+          subtotal: 21_000,
           discount: 2_000,
           financeCharge: 0,
           lines: [{ lineDiscount: 0 }, { lineDiscount: 0 }],
         },
         {
+          id: 'inv-2',
           status: InvoiceStatus.CONFIRMED,
           subtotal: 10_000,
           discount: 0,
@@ -270,6 +271,7 @@ function mockPrisma(exclude: string[] = []): DbMock {
           lines: [{ lineDiscount: 0 }],
         },
         {
+          id: 'inv-3',
           status: InvoiceStatus.CONFIRMED,
           subtotal: 6_000,
           discount: 1_000,
@@ -279,26 +281,52 @@ function mockPrisma(exclude: string[] = []): DbMock {
       ]),
     },
     saleCorrection: {
-      findMany: resolve([{ amountAdjust: 1_000 }]),
+      findMany: resolve([{ id: 'cor-1', amountAdjust: 1_000 }] as any),
     },
     saleReturn: {
       findMany: resolve([
-        { refundAmount: 2_000 },
-        { refundAmount: 500 },
-        { refundAmount: 1_200 },
-      ]),
+        { id: 'ret-1', refundAmount: 2_000 },
+        { id: 'ret-2', refundAmount: 500 },
+        { id: 'ret-3', refundAmount: 1_200 },
+      ] as any),
     },
     purchaseInvoice: {
-      findMany: resolve([{ status: PurchaseStatus.CONFIRMED, total: 30_000 }]),
+      findMany: resolve([{ id: 'pur-1', status: PurchaseStatus.CONFIRMED, total: 30_000 }] as any),
     },
     cheque: {
-      findMany: resolve<ChequeMock>([
-        // فقط چکِ فاکتور ۳ هنوز نزدِ ماست (۵٬۰۰۰). چکِ فاکتور ۲ مسیرش کامل شد.
-        { payment: { amount: 5_000 }, receiptPayment: null },
-      ]),
+      findMany: jest.fn(async (args?: any) => {
+        const all = [
+          // چک فاکتور ۲ مسیرش کامل شد (CASHED)
+          {
+            id: 'chq-2',
+            status: 'CASHED',
+            chequeType: 'RECEIVABLE',
+            amount: 10_800,
+            paymentId: 'pay-chq-2',
+            receiptPaymentId: null,
+            payment: { amount: 10_800 },
+            receiptPayment: null,
+          },
+          // فقط چکِ فاکتور ۳ هنوز نزدِ ماست (۵٬۰۰۰).
+          {
+            id: 'chq-3',
+            status: 'IN_HAND',
+            chequeType: 'RECEIVABLE',
+            amount: 5_000,
+            paymentId: 'pay-chq-3',
+            receiptPaymentId: null,
+            payment: { amount: 5_000 },
+            receiptPayment: null,
+          },
+        ];
+        if (args?.where?.status === 'IN_HAND') return [all[1]];
+        if (args?.where?.chequeType === 'PAYABLE') return [];
+        if (args?.where?.status === 'PASSED') return [];
+        return all;
+      }),
     },
     customerPayout: {
-      findMany: resolve([{ method: PaymentMethod.CASH, amount: 1_200 }]),
+      findMany: resolve([{ id: 'pay-1', method: PaymentMethod.CASH, amount: 1_200 }] as any),
     },
     receiptPayment: {
       findMany: resolve([]),
@@ -507,11 +535,11 @@ describe('ReconciliationService — تستِ تطبیقِ سندری', () => {
     db.cheque.findMany.mockResolvedValue([]);
     db.customerLedger.findMany.mockResolvedValue([]);
     db.purchaseInvoice.findMany.mockResolvedValue([
-      { status: PurchaseStatus.CANCELLED, total: 50_000_000 },
+      { id: 'pur-c1', status: PurchaseStatus.CANCELLED, total: 50_000_000 } as any,
     ]);
     db.voucher.findMany.mockResolvedValue([
-      { id: 'vp1', sourceType: 'PURCHASE_INVOICE' },
-      { id: 'vp2', sourceType: 'PURCHASE_CANCEL' },
+      { id: 'vp1', sourceType: 'PURCHASE_INVOICE', sourceId: 'pur-c1', reversesVoucherId: null },
+      { id: 'vp2', sourceType: 'PURCHASE_CANCEL', sourceId: 'pur-c1', reversesVoucherId: 'vp1' },
     ]);
     db.voucherLine.findMany.mockResolvedValue([
       line('vp1', FixedAccount.INVENTORY, 50_000_000),
@@ -528,5 +556,131 @@ describe('ReconciliationService — تستِ تطبیقِ سندری', () => {
     expect(suppliers.fromVouchers).toBe(0);
     expect(suppliers.difference).toBe(0);
     expect(report.ok).toBe(true);
+  });
+
+  it('مرجوعی اعتباریِ فاکتور باطل‌شده از SALES_RETURN حذف و چک پرسنلی خرج‌شده در SUPPLIERS لحاظ می‌شود', async () => {
+    const db = mockPrisma(Object.values(V));
+    db.saleInvoice.findMany.mockResolvedValue([
+      {
+        status: InvoiceStatus.CANCELLED,
+        subtotal: 10_000,
+        discount: 0,
+        financeCharge: 0,
+        lines: [],
+      },
+    ]);
+    db.saleCorrection.findMany.mockResolvedValue([]);
+    db.saleReturn.findMany.mockResolvedValue([
+      {
+        refundAmount: 4_000,
+        refundMethod: PaymentMethod.CREDIT,
+        invoice: { status: InvoiceStatus.CANCELLED },
+      },
+    ] as any);
+    db.purchaseInvoice.findMany.mockResolvedValue([]);
+    db.customerPayout.findMany.mockResolvedValue([]);
+    db.receiptPayment.findMany.mockResolvedValue([]);
+    db.receipt.findMany.mockResolvedValue([]);
+    db.paymentReversal.findMany.mockResolvedValue([]);
+    db.customerLedger.findMany.mockResolvedValue([]);
+    db.cheque.findMany.mockImplementation(async (args: any) => {
+      if (args?.where?.status === 'PASSED') {
+        return [{ amount: 2_500 }] as any;
+      }
+      return [];
+    });
+    db.voucher.findMany.mockResolvedValue([
+      { id: 'v1', sourceType: 'SALE_INVOICE' },
+      { id: 'v2', sourceType: 'SALE_RETURN' },
+      { id: 'v3', sourceType: 'SALE_CANCEL' },
+    ]);
+    db.voucherLine.findMany.mockResolvedValue([
+      line('v-emp', FixedAccount.SUPPLIERS, 2_500),
+      line('v-emp', FixedAccount.CHEQUES, -2_500),
+    ]);
+
+    const service = await buildService(db);
+    const report = await service.reconcile();
+
+    expect(rowOf(report, FixedAccount.SALES_RETURN).fromOperations).toBe(0);
+    expect(rowOf(report, FixedAccount.SUPPLIERS).fromOperations).toBe(2_500);
+    expect(rowOf(report, FixedAccount.SUPPLIERS).difference).toBe(0);
+  });
+
+  it('01.01-F06: برابری تعداد سند با ۲ فاکتور که یکی ۲ سند و دیگری ۰ سند دارد نباید ok: true بدهد (bijection روی sourceId)', async () => {
+    const db = mockPrisma(Object.values(V));
+    db.saleCorrection.findMany.mockResolvedValue([]);
+    db.saleReturn.findMany.mockResolvedValue([]);
+    db.purchaseInvoice.findMany.mockResolvedValue([]);
+    db.customerPayout.findMany.mockResolvedValue([]);
+    db.receiptPayment.findMany.mockResolvedValue([]);
+    db.receipt.findMany.mockResolvedValue([]);
+    db.paymentReversal.findMany.mockResolvedValue([]);
+    db.cheque.findMany.mockResolvedValue([]);
+    db.customerLedger.findMany.mockResolvedValue([]);
+
+    db.saleInvoice.findMany.mockResolvedValue([
+      { id: 'inv-a', status: InvoiceStatus.CONFIRMED, subtotal: 5_000, discount: 0, financeCharge: 0, lines: [] },
+      { id: 'inv-b', status: InvoiceStatus.CONFIRMED, subtotal: 5_000, discount: 0, financeCharge: 0, lines: [] },
+    ] as any);
+    // هر دو سند به inv-a اشاره دارند و inv-b سند ندارد (تعداد کل برابر = ۲)
+    db.voucher.findMany.mockResolvedValue([
+      { id: 'v-a1', sourceType: 'SALE_INVOICE', sourceId: 'inv-a', reversesVoucherId: null },
+      { id: 'v-a2', sourceType: 'SALE_INVOICE', sourceId: 'inv-a', reversesVoucherId: null },
+    ]);
+    db.voucherLine.findMany.mockResolvedValue([
+      line('v-a1', FixedAccount.CASH, 5_000),
+      line('v-a1', FixedAccount.SALES, -5_000),
+      line('v-a2', FixedAccount.CASH, 5_000),
+      line('v-a2', FixedAccount.SALES, -5_000),
+    ]);
+
+    const service = await buildService(db);
+    const report = await service.reconcile();
+
+    expect(report.ok).toBe(false);
+    const saleCov = report.coverage.find((c) => c.sourceType === 'SALE_INVOICE')!;
+    expect(saleCov.ok).toBe(false);
+  });
+
+  it('01.01-F06: پوشش کامل همه ۲۰ نوع VoucherSourceType و کشف قرارداد پروژه‌ای جدید بدون سند پس از cutover', async () => {
+    const db = mockPrisma(Object.values(V));
+    db.saleInvoice.findMany.mockResolvedValue([]);
+    db.saleCorrection.findMany.mockResolvedValue([]);
+    db.saleReturn.findMany.mockResolvedValue([]);
+    db.purchaseInvoice.findMany.mockResolvedValue([]);
+    db.customerPayout.findMany.mockResolvedValue([]);
+    db.receiptPayment.findMany.mockResolvedValue([]);
+    db.receipt.findMany.mockResolvedValue([]);
+    db.paymentReversal.findMany.mockResolvedValue([]);
+    db.cheque.findMany.mockResolvedValue([]);
+    db.customerLedger.findMany.mockResolvedValue([]);
+    db.voucher.findMany.mockResolvedValue([]);
+    db.voucherLine.findMany.mockResolvedValue([]);
+    db.projectContract.findMany.mockResolvedValue([
+      {
+        id: 'pc-new',
+        totalAmount: 100_000,
+        discount: 0,
+        tax: 0,
+        ledgerVersion: 0,
+        createdAt: new Date('2026-12-10T10:00:00Z'), // بعد از cutover
+        productionOrder: {
+          customerId: 'cust-pc',
+          referrerId: null,
+          projectOrigin: 'DIRECT',
+        },
+      } as any,
+    ]);
+
+    const service = await buildService(db);
+    const report = await service.reconcile();
+
+    expect(report.coverage).toHaveLength(20);
+    expect(report.ok).toBe(false);
+    expect(rowOf(report, FixedAccount.SALES).fromOperations).toBe(-100_000);
+    expect(rowOf(report, FixedAccount.SALES).difference).toBe(100_000);
+    const pcCov = report.coverage.find((c) => c.sourceType === 'PROJECT_CONTRACT')!;
+    expect(pcCov.ok).toBe(false);
   });
 });

@@ -1,10 +1,12 @@
 import { validDimensions } from '@warehouse-os/wood-engine/dimensions';
 import {
   aggregateDfmIssues,
+  CALIBRATION_KEYS,
   canonicalPayloadHash,
   columnChainSpecSchema,
   columnSpecSchema,
   compileStudioDraftToOrderPlan,
+  computeBomTotalRawSheetAreaSqM,
   computeRowEngineeringHash,
   computeSlotCoupling,
   createOrderSnapshot,
@@ -13,13 +15,19 @@ import {
   evaluateDfm,
   faceCanvasSchema,
   initialWorkshopStandards,
+  KARDO_BUILT_IN_SAMPLES,
+  LEGACY_MATERIAL_MAP,
+  linearTrimSpecSchema,
   optionValueSchema,
+  parametricAssemblySpecSchema,
   partId as makeEnginePartId,
   pieceInstanceId as makeEnginePieceInstanceId,
   placeCurveSeams,
+  previewStandardsDiff,
   readOrderSnapshot,
   rectFilletedSpecSchema,
   resolveLayerUsefulSheetSpan,
+  resolveMaterialReference,
   revalidateSlotCouplings,
   reviseOrderSnapshot,
   roundToCutPrecisionMm,
@@ -30,6 +38,7 @@ import {
   studioCompositeProjectSpecSchema,
   studioDraftSchema,
   studioRowSchema,
+  validateMaterialThickness,
   validatePositiveCutDimensionMm,
   workshopStandardsSchema,
   type CanonicalBomItem,
@@ -41,6 +50,9 @@ import {
   type DfmResult,
   type LayerSeamLimit,
   type ManufacturingSnapshot,
+  type MaterialGrainDirection,
+  type MaterialKind,
+  type MaterialMappingStatus,
   type OrderSnapshot,
   type Part as EnginePart,
   type SlotAllocationUpdate,
@@ -48,6 +60,7 @@ import {
   type StudioDraft,
   type SurfaceSummarySnapshotRecord,
   type Thickness,
+  type WoodMaterialProfile as EngineWoodMaterialProfile,
   type WorkshopStandards,
 } from '@warehouse-os/wood-engine';
 import {
@@ -61,11 +74,13 @@ import { newDate } from 'date-fns-jalali/newDate';
 import { getYear } from 'date-fns-jalali/getYear';
 import { FixedAccount, IntakeStage, Prisma, ProductionOrderStatus, Role, VoucherSourceType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { isPreviewReadOnly } from '../common/preview-read-only';
 import { PostingService } from '../vouchers/posting.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { normalizePhone, phoneKind } from '../common/phone.util';
 import { normalizePersian } from '../engine/utils/persian-normalize';
 import { convertMoney, type CurrencyUnit } from '../common/money';
+import { jalaliYearOf } from '../common/ticket-number';
 import {
   cuttingRowBarcode,
   isNewOrderCode,
@@ -99,6 +114,8 @@ import {
 } from './offcut-matching';
 import { EventsGateway } from '../realtime/events.gateway';
 import { NotificationsService } from '../notifications/notifications.service';
+import { SmsSender } from '../sms/sms-sender';
+import { AfterSalesService } from '../crm/after-sales.service';
 import {
   AddCuttingItemDto,
   AddProfileGlassDto,
@@ -161,7 +178,10 @@ import {
   ProcureOrderShortagesDto,
   SaveWoodOrderDraftDto,
   UpdateWoodOrderDraftMetaDto,
+  LockWoodOrderDraftDto,
   DuplicateWoodOrderDraftDto,
+  AssignCustomerToDraftDto,
+  ConvertDraftToOrderDto,
   BindPieceToAssemblyDto,
   PreAssemblyScrapRemakeDto,
   PostAssemblyDefectDto,
@@ -170,6 +190,14 @@ import {
   ListStudioTemplatesQueryDto,
   CreateStudioTemplateDto,
   UpdateStudioTemplateDto,
+  ListWoodMaterialsQueryDto,
+  CreateWoodMaterialDto,
+  UpdateWoodMaterialDto,
+  ResolveWoodMaterialsDto,
+  UpdateWorkshopEngineeringSettingsDto,
+  CalibrateWorkshopEngineeringSettingsDto,
+  PreviewStandardsUpgradeDto,
+  StudioCompilePreviewDto,
   type StudioTemplateCategory,
 } from './dto/wood-industry.dto';
 import {
@@ -406,15 +434,19 @@ export class WoodIndustryService implements OnModuleInit {
     private readonly events: EventsGateway,
     private readonly inventoryOperation: InventoryOperationService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly smsSender?: SmsSender,
+    @Optional() private readonly afterSales?: AfterSalesService,
   ) {}
 
   async onModuleInit() {
-    if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) return;
+    if (isPreviewReadOnly() || process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) return;
     try {
       await this.ensureDefaultWorkstations();
+      await this.ensureDefaultExperimentalMaterials();
+      await this.ensureKardoBuiltInSampleTemplates();
     } catch (err) {
       this.logger.warn(
-        `Could not ensure default workstations on startup: ${err instanceof Error ? err.message : String(err)}`,
+        `Could not ensure default workstations/materials/templates on startup: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -1666,7 +1698,164 @@ export class WoodIndustryService implements OnModuleInit {
     return map[station] || 'IN_PROGRESS';
   }
 
-  private buildPieceScanUpdate(part: any, pieceIndex: number, station: string) {
+  private resolveWorkshopActor(
+    operatorUser?: {
+      userId?: string;
+      id?: string;
+      username?: string;
+      fullName?: string;
+      role?: string;
+      kioskOperator?: {
+        employeeId?: string;
+        linkedUserId?: string | null;
+        stationUserId?: string;
+        personnelCode?: string;
+        fullName?: string;
+      };
+    },
+    fallbackOperatorName?: string,
+    allowUnrecordedIfNoActor = false,
+  ) {
+    if (operatorUser) {
+      const kioskName =
+        String(operatorUser.kioskOperator?.fullName ?? '').trim() ||
+        String(operatorUser.kioskOperator?.personnelCode ?? '').trim();
+      const userName =
+        String(operatorUser.fullName ?? '').trim() ||
+        String(operatorUser.username ?? '').trim();
+      const operatorName = kioskName || userName || String(fallbackOperatorName ?? '').trim();
+      if (!operatorName) {
+        throw new BadRequestException({
+          error: 'OPERATOR_IDENTITY_REQUIRED',
+          message: 'هویت اپراتور معتبر برای ثبت عملیات کارگاهی مشخص نیست.',
+        });
+      }
+      const authActorUserId = String(operatorUser.userId ?? operatorUser.id ?? '').trim() || null;
+      const attributedUserId = operatorUser.kioskOperator
+        ? (operatorUser.kioskOperator.linkedUserId ?? null)
+        : authActorUserId;
+      const kioskEmployeeId = operatorUser.kioskOperator?.employeeId ?? null;
+      return {
+        operatorName,
+        authActorUserId,
+        attributedUserId,
+        kioskEmployeeId,
+        isManagerActor: operatorUser.role === 'ADMIN' || operatorUser.role === 'MANAGER',
+      };
+    }
+
+    const dtoName = String(fallbackOperatorName ?? '').trim();
+    if (!dtoName) {
+      if (allowUnrecordedIfNoActor) {
+        return {
+          operatorName: 'هویت ثبت‌نشده',
+          authActorUserId: null,
+          attributedUserId: null,
+          kioskEmployeeId: null,
+          isManagerActor: false,
+        };
+      }
+      throw new BadRequestException({
+        error: 'OPERATOR_IDENTITY_REQUIRED',
+        message: 'هویت اپراتور معتبر برای ثبت اسکن مشخص نیست.',
+      });
+    }
+    return {
+      operatorName: dtoName,
+      authActorUserId: null,
+      attributedUserId: null,
+      kioskEmployeeId: null,
+      isManagerActor: false,
+    };
+  }
+
+  private async assertOperatorAuthorizedForStation(
+    client: any,
+    stationCode: string,
+    operatorUser: any,
+    operatorName: string,
+    orderId?: string | null,
+  ): Promise<{ activeWorkstations: any[]; sourceWorkstation: any | null }> {
+    const normStation = normalizeStationCode(stationCode);
+    if (typeof client?.workstation?.findMany !== 'function') {
+      return { activeWorkstations: [], sourceWorkstation: null };
+    }
+    const activeWorkstations = await client.workstation.findMany({
+      where: { isActive: true },
+      select: { id: true, code: true, name: true, assignedUserId: true },
+    });
+    const sourceWorkstation =
+      activeWorkstations.find((w: any) => w.code === normStation) ??
+      activeWorkstations.find((w: any) => normalizeStationCode(w.code) === normStation) ??
+      null;
+
+    if (operatorUser && operatorUser.role !== 'ADMIN' && operatorUser.role !== 'MANAGER') {
+      const authActorUserId = String(operatorUser.userId ?? operatorUser.id ?? '').trim() || null;
+      const stationRoster = sourceWorkstation
+        ? await loadWorkstationTeamRoster(client, sourceWorkstation.code)
+        : undefined;
+      const hasActiveRoster = Boolean(
+        stationRoster?.some((member) => member.isActive !== false),
+      );
+      const isTeamMemberAuthorized = Boolean(
+        authActorUserId &&
+          stationRoster?.some(
+            (member) => member.userId === authActorUserId && member.isActive !== false,
+          ),
+      );
+      const isCollaboratorAuthorized =
+        authActorUserId &&
+        sourceWorkstation &&
+        orderId &&
+        !isTeamMemberAuthorized &&
+        client?.stationCollaborator?.findFirst
+          ? Boolean(
+              await client.stationCollaborator.findFirst({
+                where: {
+                  productionOrderId: orderId,
+                  stationCode: normStation,
+                  userId: authActorUserId,
+                  status: 'ACTIVE',
+                },
+                select: { id: true },
+              }),
+            )
+          : false;
+      const isRestrictedStation = Boolean(sourceWorkstation?.assignedUserId || hasActiveRoster);
+      const isAssignedOwner = Boolean(
+        authActorUserId &&
+          sourceWorkstation?.assignedUserId &&
+          sourceWorkstation.assignedUserId === authActorUserId,
+      );
+      if (
+        !authActorUserId ||
+        !sourceWorkstation ||
+        (isRestrictedStation &&
+          !isAssignedOwner &&
+          !isTeamMemberAuthorized &&
+          !isCollaboratorAuthorized)
+      ) {
+        throw new ForbiddenException({
+          error: 'OPERATOR_NOT_AUTHORIZED',
+          message: `اپراتور ${operatorName} مجاز به ثبت عملیات در ایستگاه ${sourceWorkstation?.name ?? normStation} نیست.`,
+        });
+      }
+    }
+
+    return { activeWorkstations, sourceWorkstation };
+  }
+
+  private buildPieceScanUpdate(
+    part: any,
+    pieceIndex: number,
+    station: string,
+    actorMeta?: {
+      operatorUserId?: string | null;
+      operatorName?: string | null;
+      kioskEmployeeId?: string | null;
+      isManagerActor?: boolean;
+    },
+  ) {
     const totalPieces = Math.max(1, part.quantity || 1);
     if (pieceIndex < 1 || pieceIndex > totalPieces) {
       throw new BadRequestException({
@@ -1699,6 +1888,19 @@ export class WoodIndustryService implements OnModuleInit {
       throw new NotFoundException(`قطعهٔ شماره ${pieceIndex} در این ردیف یافت نشد.`);
     }
 
+    const targetStatusUpper = String(targetPiece.status || '').trim().toUpperCase();
+    const targetDispUpper = String(targetPiece.disposition || '').trim().toUpperCase();
+    if (
+      (targetStatusUpper === 'MANAGER_REVIEW' || targetDispUpper === 'ESCALATED_TO_MANAGER') &&
+      !actorMeta?.isManagerActor
+    ) {
+      throw new BadRequestException({
+        error: 'QC_ESCALATED_TO_MANAGER',
+        message:
+          'این قطعه به دلیل عدم تایید کیفی به مدیر ارجاع شده و تا زمان تعیین تکلیف در مرکز کنترل مدیریت قابل اسکن یا تغییر وضعیت نیست.',
+      });
+    }
+
     const previousStation = normalizeStationCode(targetPiece.currentStationCode || '');
     const pieceRoute =
       Array.isArray(targetPiece.customWorkflowSteps) && targetPiece.customWorkflowSteps.length > 0
@@ -1713,8 +1915,31 @@ export class WoodIndustryService implements OnModuleInit {
     const nextRank = useRouteOrder ? nextRouteIdx : this.scanStationRank(station);
     const isReturn = previousRank >= 0 && nextRank >= 0 && nextRank < previousRank;
 
+    const targetScanStatus =
+      targetPiece.status === 'DEFECT_REPORTED' || targetPiece.status === 'REWORK'
+        ? 'REWORK'
+        : this.scanStatusForStation(station);
+
+    if (
+      !isReturn &&
+      previousStation === station &&
+      targetStatusUpper === targetScanStatus &&
+      targetStatusUpper !== 'PENDING'
+    ) {
+      return { pieceStatuses: pieces, noStateChange: true };
+    }
+
+    const nowIso = new Date().toISOString();
     targetPiece.currentStationCode = station;
-    targetPiece.updatedAt = new Date().toISOString();
+    targetPiece.updatedAt = nowIso;
+    if (actorMeta?.operatorName) {
+      targetPiece.lastScannedByName = actorMeta.operatorName;
+      targetPiece.lastScannedByUserId = actorMeta.operatorUserId ?? null;
+      if (actorMeta.kioskEmployeeId) {
+        targetPiece.lastScannedByKioskEmployeeId = actorMeta.kioskEmployeeId;
+      }
+      targetPiece.lastScannedAt = nowIso;
+    }
 
     if (isReturn) {
       targetPiece.status = 'REWORK';
@@ -1739,20 +1964,228 @@ export class WoodIndustryService implements OnModuleInit {
       }
     }
 
-    return { pieceStatuses: pieces };
+    const orderRoute = part.productionOrder?.customRoute || [];
+    const activePieces = pieces.filter((p) => {
+      const stKey = String(p?.status || '').trim().toUpperCase();
+      return !(
+        stKey === 'SCRAPPED' &&
+        (p.supersededByRemake === true || Boolean(p.replacedByPieceBarcode))
+      );
+    });
+    const effectivePieces = activePieces.length > 0 ? activePieces : pieces;
+    const rowRouteInfo = resolvePieceRoute(orderRoute, part);
+    const rowRouteOrder =
+      rowRouteInfo.route.length > 0 ? rowRouteInfo.route : [...WORKSHOP_STATION_ORDER];
+    const rowStationRank = (st: string | null | undefined) => {
+      const norm = normalizeStationCode(st);
+      const idx = rowRouteOrder.indexOf(norm);
+      if (idx >= 0) return idx;
+      const globalIdx = WORKSHOP_STATION_ORDER.indexOf(norm);
+      return globalIdx >= 0 ? rowRouteOrder.length + globalIdx : Number.MAX_SAFE_INTEGER;
+    };
+
+    let earliestRowStation: string | null = null;
+    let earliestRowRank = Number.MAX_SAFE_INTEGER;
+    for (const p of effectivePieces) {
+      const stKey = String(p?.status || '').trim().toUpperCase();
+      if (stKey === 'CONSUMED_IN_ASSEMBLY') continue;
+      const st = normalizeStationCode(p.currentStationCode);
+      if (!st) continue;
+      const rank = rowStationRank(st);
+      if (rank < earliestRowRank) {
+        earliestRowRank = rank;
+        earliestRowStation = st;
+      }
+    }
+
+    const allPassedSaw = effectivePieces.every(
+      (p) =>
+        !rowRouteInfo.route.includes('SAW') ||
+        hasPiecePassedStation(orderRoute, part, p, 'SAW'),
+    );
+    const allPassedEdge = effectivePieces.every(
+      (p) =>
+        !rowRouteInfo.hasEdgeBanding ||
+        hasPiecePassedStation(orderRoute, part, p, 'EDGE'),
+    );
+    const allPassedCnc = effectivePieces.every(
+      (p) =>
+        !rowRouteInfo.cnc.requiresCnc ||
+        hasPiecePassedStation(orderRoute, part, p, 'CNC'),
+    );
+    const allPassedAssm = effectivePieces.every((p) =>
+      hasPiecePassedStation(orderRoute, part, p, 'ASSM'),
+    );
+
+    const candidateRowStations = Array.from(
+      new Set([
+        ...rowRouteInfo.route,
+        ...((part.completedStations || []) as string[])
+          .map((st) => normalizeStationCode(st))
+          .filter(Boolean),
+        station,
+      ]),
+    );
+    const updatedCompletedStations = candidateRowStations.filter((st) =>
+      effectivePieces.every((p) => hasPiecePassedStation(orderRoute, part, p, st)),
+    );
+
+    const allPiecesAtTargetScanStatus = effectivePieces.every(
+      (p) => String(p.status || '').trim().toUpperCase() === targetPiece.status,
+    );
+    const anyDefect = effectivePieces.some((p) => {
+      const st = String(p.status || '').trim().toUpperCase();
+      return st === 'DEFECT_REPORTED' || st === 'REWORK' || st === 'MANAGER_REVIEW';
+    });
+
+    return {
+      pieceStatuses: pieces,
+      currentStationCode: earliestRowStation ?? part.currentStationCode ?? station,
+      completedStations: updatedCompletedStations,
+      isCut: part.isCut || allPassedSaw,
+      isEdged: part.isEdged || (rowRouteInfo.hasEdgeBanding ? allPassedEdge : false),
+      isCncDone: part.isCncDone || (rowRouteInfo.cnc.requiresCnc ? allPassedCnc : false),
+      isAssembled: part.isAssembled || allPassedAssm,
+      status: anyDefect
+        ? targetPiece.status === 'REWORK'
+          ? 'REWORK'
+          : 'DEFECT_REPORTED'
+        : allPiecesAtTargetScanStatus
+          ? targetPiece.status
+          : part.status,
+      noStateChange: false,
+    };
+  }
+
+  private async recomputeOrderProgressFromScanInTx(
+    tx: any,
+    order: { id: string; customRoute?: string[] | null; currentStage?: string | null; progressPercent?: number | null },
+  ) {
+    if (
+      typeof tx?.cuttingListItem?.findMany !== 'function' ||
+      typeof tx?.productionOrder?.update !== 'function'
+    ) {
+      return;
+    }
+    const allParts: any[] = (await tx.cuttingListItem.findMany({
+      where: { productionOrderId: order.id },
+    })) || [];
+    if (allParts.length === 0) return;
+
+    const route = (order.customRoute || []).map(normalizeStationCode).filter(Boolean);
+    const routeOrder = route.length > 0 ? route : [...WORKSHOP_STATION_ORDER];
+    const stationRank = (st: string | null | undefined) => {
+      const norm = normalizeStationCode(st);
+      const idx = routeOrder.indexOf(norm);
+      if (idx >= 0) return idx;
+      const globalIdx = WORKSHOP_STATION_ORDER.indexOf(norm);
+      return globalIdx >= 0 ? routeOrder.length + globalIdx : Number.MAX_SAFE_INTEGER;
+    };
+
+    let totalPieceSteps = 0;
+    let completedPieceSteps = 0;
+    let earliestActiveStation: string | null = null;
+    let earliestRank = Number.MAX_SAFE_INTEGER;
+
+    for (const pt of allParts) {
+      const q = Math.max(1, pt.quantity || 1);
+      const ptResolved = resolvePieceRoute(route, pt);
+      const ptRoute = ptResolved.route.length > 0 ? ptResolved.route : routeOrder;
+      if (Array.isArray(pt.pieceStatuses) && pt.pieceStatuses.length > 0) {
+        for (const p of pt.pieceStatuses as any[]) {
+          const stKey = String(p.status || '').trim().toUpperCase();
+          if (stKey === 'SCRAPPED' && (p.supersededByRemake === true || p.replacedByPieceBarcode)) {
+            continue;
+          }
+          totalPieceSteps += ptRoute.length;
+          if (stKey === 'CONSUMED_IN_ASSEMBLY') {
+            completedPieceSteps += ptRoute.length;
+            continue;
+          }
+          const passedCount = ptRoute.filter((st) =>
+            hasPiecePassedStation(route, pt, p, st),
+          ).length;
+          completedPieceSteps += passedCount;
+
+          const st = normalizeStationCode(p.currentStationCode || pt.currentStationCode);
+          if (st && st !== 'READY_FOR_DELIVERY' && st !== 'DELIVERED') {
+            const rank = stationRank(st);
+            if (rank < earliestRank) {
+              earliestRank = rank;
+              earliestActiveStation = st;
+            }
+          }
+        }
+      } else {
+        totalPieceSteps += q * ptRoute.length;
+        const passedCount = ptRoute.filter((st) =>
+          hasPiecePassedStation(route, pt, pt, st),
+        ).length;
+        completedPieceSteps += passedCount * q;
+
+        const st = normalizeStationCode(pt.currentStationCode);
+        if (st && st !== 'READY_FOR_DELIVERY' && st !== 'DELIVERED') {
+          const rank = stationRank(st);
+          if (rank < earliestRank) {
+            earliestRank = rank;
+            earliestActiveStation = st;
+          }
+        }
+      }
+    }
+
+    const realPieceProgress =
+      totalPieceSteps > 0
+        ? Math.min(100, Math.max(0, Math.round((completedPieceSteps / totalPieceSteps) * 100)))
+        : Number(order.progressPercent || 0);
+
+    await tx.productionOrder.update({
+      where: { id: order.id },
+      data: {
+        ...(earliestActiveStation ? { currentStage: earliestActiveStation } : {}),
+        progressPercent: realPieceProgress,
+      },
+    });
   }
 
   // ───────────────────────── کنسول اسکن بارکد کارگاهی (Scan Monitor Console) ─────────────────────────
-  async processShopFloorScan(dto: ProcessScanDto) {
+  async processShopFloorScan(
+    dto: ProcessScanDto,
+    operatorUser?: {
+      userId?: string;
+      id?: string;
+      username?: string;
+      fullName?: string;
+      role?: string;
+      kioskOperator?: {
+        employeeId?: string;
+        linkedUserId?: string | null;
+        stationUserId?: string;
+        personnelCode?: string;
+        fullName?: string;
+      };
+    },
+  ) {
+    const actor = this.resolveWorkshopActor(operatorUser, dto.operatorName, false);
+    const resolvedOperatorName = actor.operatorName;
     const trimmedBarcode = this.normalizeScannedBarcode(dto.barcode);
     const upperBarcode = trimmedBarcode.toUpperCase();
     const station = normalizeStationCode(dto.stationCode);
+    const requestTag = dto.requestId?.trim() ? `[req:${dto.requestId.trim()}]` : '';
 
     // ۱. بررسی قطعه برش (Cutting Part) شامل بارکد ردیف، قطعه فیزیکی، کدهای جدید و بارکدهای قدیمی
     const scanTarget = await this.resolveScannedCuttingPart(trimmedBarcode);
 
     if (scanTarget) {
       const cuttingPart = scanTarget.part;
+      const { sourceWorkstation } = await this.assertOperatorAuthorizedForStation(
+        this.prisma,
+        station,
+        operatorUser,
+        resolvedOperatorName,
+        cuttingPart.productionOrderId,
+      );
+
       if (cuttingPart.productionOrder?.status === 'DRAFT') {
         throw new BadRequestException({
           error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
@@ -1763,103 +2196,236 @@ export class WoodIndustryService implements OnModuleInit {
         throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
       }
       if (station === 'CNC') this.assertCncDesignReady(cuttingPart);
-      let newStatus = cuttingPart.status;
-      let updatedPart: any;
-
-      if (scanTarget.pieceIndex !== null) {
-        updatedPart = await this.prisma.cuttingListItem.update({
-          where: { id: cuttingPart.id },
-          data: this.buildPieceScanUpdate(cuttingPart, scanTarget.pieceIndex, station),
-        });
-        const scannedPiece = Array.isArray(updatedPart.pieceStatuses)
-          ? updatedPart.pieceStatuses.find((piece: any) => piece.index === scanTarget.pieceIndex)
-          : null;
-        newStatus = scannedPiece?.status || newStatus;
-      } else {
-        const updates: any = { currentStationCode: station };
-
-        if (station === 'SAW') {
-          updates.isCut = true;
-          newStatus = 'CUT';
-        } else if (station === 'EDGE') {
-          updates.isEdged = true;
-          newStatus = 'EDGED';
-        } else if (station === 'CNC') {
-          updates.isCncDone = true;
-          newStatus = 'CNC_DONE';
-        } else if (station === 'ASSM') {
-          updates.isAssembled = true;
-          newStatus = 'ASSEMBLED';
-        }
-
-        updates.status = newStatus;
-
-        updatedPart = await this.prisma.cuttingListItem.update({
-          where: { id: cuttingPart.id },
-          data: updates,
-        });
-      }
-
-      const resolvedPieceBarcode =
-        scanTarget.pieceIndex !== null
-          ? resolvePieceBarcode(updatedPart, scanTarget.pieceIndex)
-          : undefined;
-      const orderPieceSeq =
-        scanTarget.pieceIndex !== null
-          ? resolveOrderPieceSeq(
-              updatedPart,
-              scanTarget.pieceIndex,
-              cuttingPart.productionOrder?.code,
-            ) ?? undefined
-          : undefined;
-      let totalOrderPieces = Number(cuttingPart.productionOrder?.lastPieceNumber || 0);
-      if (!(totalOrderPieces > 0) && typeof (this.prisma.cuttingListItem as any)?.findMany === 'function') {
-        const orderRows = await this.prisma.cuttingListItem.findMany({
-          where: { productionOrderId: cuttingPart.productionOrderId },
-          select: { quantity: true },
-        });
-        if (Array.isArray(orderRows) && orderRows.length > 0) {
-          totalOrderPieces = orderRows.reduce(
-            (sum, row) => sum + Math.max(1, Number(row?.quantity) || 1),
-            0,
-          );
-        }
-      }
-      if (!(totalOrderPieces > 0)) {
-        totalOrderPieces = Math.max(1, Number(cuttingPart.quantity) || 1);
-      }
 
       const logBarcode = scanTarget.scannedBarcode || trimmedBarcode;
+      const anyPrisma = this.prisma as any;
+      const runInTx =
+        typeof anyPrisma.$transaction === 'function'
+          ? (fn: (tx: Prisma.TransactionClient) => Promise<any>) => this.prisma.$transaction(fn)
+          : (fn: (tx: Prisma.TransactionClient) => Promise<any>) => fn(this.prisma as any);
 
-      // ثبت لاگ اسکن
-      await this.prisma.productionScanLog.create({
-        data: {
-          productionOrderId: cuttingPart.productionOrderId,
-          barcode: logBarcode,
-          operatorName: dto.operatorName,
-          stationCode: station,
-          action:
-            scanTarget.pieceIndex !== null
-              ? `اسکن قطعهٔ فیزیکی ${scanTarget.pieceIndex} در ایستگاه ${station}: وضعیت به ${newStatus} تغییر یافت`
-              : `اسکن موفق در ایستگاه ${station}: وضعیت به ${newStatus} تغییر یافت`,
-          isSuccess: true,
-        },
-      });
+      return runInTx(async (tx: any) => {
+        if (typeof tx?.$queryRaw === 'function') {
+          const [lockedOrder] = await tx.$queryRaw<
+            { id: string; status: string; isPaused?: boolean | null; customRoute?: string[] | null; currentStage?: string | null; progressPercent?: number | null }[]
+          >`SELECT id, status, "isPaused", "customRoute", "currentStage", "progressPercent" FROM "ProductionOrder" WHERE id = ${cuttingPart.productionOrderId} FOR UPDATE`;
+          if (lockedOrder?.status === 'DRAFT') {
+            throw new BadRequestException({
+              error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
+              message: 'سفارش این قطعه در وضعیت پیش‌فاکتور (پیش‌نویس) است و هنوز برای تولید آزادسازی نشده است.',
+            });
+          }
+          if (lockedOrder?.isPaused === true) {
+            throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
+          }
+        }
 
-      return {
-        type: 'CUTTING_PART',
-        message:
+        let lockedPart: any = cuttingPart;
+        if (typeof tx?.$queryRaw === 'function') {
+          const lockedPartRows = await tx.$queryRaw<any[]>`SELECT * FROM "CuttingListItem" WHERE id = ${cuttingPart.id} FOR UPDATE`;
+          if (Array.isArray(lockedPartRows) && lockedPartRows[0]) {
+            lockedPart = {
+              ...lockedPartRows[0],
+              productionOrder: cuttingPart.productionOrder,
+            };
+          }
+        } else if (typeof tx?.cuttingListItem?.findUnique === 'function') {
+          const freshPart = await tx.cuttingListItem.findUnique({
+            where: { id: cuttingPart.id },
+            include: { productionOrder: true },
+          });
+          if (freshPart) lockedPart = freshPart;
+        }
+
+        if (requestTag && typeof tx?.productionScanLog?.findFirst === 'function') {
+          const replayScan = await tx.productionScanLog.findFirst({
+            where: {
+              productionOrderId: lockedPart.productionOrderId,
+              barcode: logBarcode,
+              stationCode: station,
+              isSuccess: true,
+              message: { contains: requestTag },
+            },
+            orderBy: { scannedAt: 'desc' },
+          });
+          if (replayScan) {
+            const resolvedPieceBarcode =
+              scanTarget.pieceIndex !== null
+                ? resolvePieceBarcode(lockedPart, scanTarget.pieceIndex)
+                : undefined;
+            const orderPieceSeq =
+              scanTarget.pieceIndex !== null
+                ? resolveOrderPieceSeq(
+                    lockedPart,
+                    scanTarget.pieceIndex,
+                    lockedPart.productionOrder?.code,
+                  ) ?? undefined
+                : undefined;
+            const totalOrderPieces =
+              Number(lockedPart.productionOrder?.lastPieceNumber || 0) ||
+              Math.max(1, Number(lockedPart.quantity) || 1);
+            return {
+              type: 'CUTTING_PART',
+              message:
+                scanTarget.pieceIndex !== null
+                  ? `قطعهٔ ${scanTarget.pieceIndex} از «${lockedPart.partName}» (${lockedPart.lengthMm}x${lockedPart.widthMm} mm) در ایستگاه ${station} قبلاً ثبت شده است.`
+                  : `قطعه «${lockedPart.partName}» (${lockedPart.lengthMm}x${lockedPart.widthMm} mm) در ایستگاه ${station} قبلاً ثبت شده است.`,
+              part: lockedPart,
+              pieceIndex: scanTarget.pieceIndex ?? undefined,
+              pieceBarcode: resolvedPieceBarcode,
+              orderPieceSeq,
+              totalOrderPieces,
+              orderCode: lockedPart.productionOrder?.code,
+              isSuccess: true,
+              idempotentReplay: true,
+            };
+          }
+        }
+
+        let newStatus = lockedPart.status;
+        let updatedPart: any = lockedPart;
+        let noStateChange = false;
+
+        if (scanTarget.pieceIndex !== null) {
+          const pieceUpdate = this.buildPieceScanUpdate(lockedPart, scanTarget.pieceIndex, station, {
+            operatorUserId: actor.attributedUserId,
+            operatorName: resolvedOperatorName,
+            kioskEmployeeId: actor.kioskEmployeeId,
+            isManagerActor: actor.isManagerActor,
+          });
+          noStateChange = pieceUpdate.noStateChange === true;
+          if (!noStateChange) {
+            const { noStateChange: _ignore, ...updateData } = pieceUpdate;
+            updatedPart = await tx.cuttingListItem.update({
+              where: { id: lockedPart.id },
+              data: updateData,
+            });
+          }
+          const scannedPiece = Array.isArray(updatedPart.pieceStatuses)
+            ? updatedPart.pieceStatuses.find((piece: any) => piece.index === scanTarget.pieceIndex)
+            : null;
+          newStatus = scannedPiece?.status || newStatus;
+        } else {
+          const hasManagerReviewPiece =
+            String(lockedPart.status || '').trim().toUpperCase() === 'MANAGER_REVIEW' ||
+            (Array.isArray(lockedPart.pieceStatuses) &&
+              (lockedPart.pieceStatuses as any[]).some((p) => {
+                const st = String(p?.status || '').trim().toUpperCase();
+                const disp = String(p?.disposition || '').trim().toUpperCase();
+                return st === 'MANAGER_REVIEW' || disp === 'ESCALATED_TO_MANAGER';
+              }));
+          if (hasManagerReviewPiece && !actor.isManagerActor) {
+            throw new BadRequestException({
+              error: 'QC_ESCALATED_TO_MANAGER',
+              message:
+                'این قطعه یا یکی از نسخه‌های آن در وضعیت ارجاع به مدیر است و تا زمان تعیین تکلیف قابل تغییر نیست.',
+            });
+          }
+
+          const updates: any = { currentStationCode: station };
+
+          if (station === 'SAW') {
+            updates.isCut = true;
+            newStatus = 'CUT';
+          } else if (station === 'EDGE') {
+            updates.isEdged = true;
+            newStatus = 'EDGED';
+          } else if (station === 'CNC') {
+            updates.isCncDone = true;
+            newStatus = 'CNC_DONE';
+          } else if (station === 'ASSM') {
+            updates.isAssembled = true;
+            newStatus = 'ASSEMBLED';
+          }
+
+          updates.status = newStatus;
+          updates.completedStations = Array.from(
+            new Set([...(Array.isArray(lockedPart.completedStations) ? lockedPart.completedStations : []), station]),
+          );
+
+          noStateChange =
+            normalizeStationCode(lockedPart.currentStationCode) === station &&
+            String(lockedPart.status || '').trim().toUpperCase() === newStatus;
+
+          if (!noStateChange) {
+            updatedPart = await tx.cuttingListItem.update({
+              where: { id: lockedPart.id },
+              data: updates,
+            });
+          }
+        }
+
+        if (!noStateChange && lockedPart.productionOrder) {
+          await this.recomputeOrderProgressFromScanInTx(tx, lockedPart.productionOrder);
+        }
+
+        const resolvedPieceBarcode =
           scanTarget.pieceIndex !== null
-            ? `قطعهٔ ${scanTarget.pieceIndex} از «${cuttingPart.partName}» (${cuttingPart.lengthMm}x${cuttingPart.widthMm} mm) در ایستگاه ${station} با موفقیت ثبت شد.`
-            : `قطعه «${cuttingPart.partName}» (${cuttingPart.lengthMm}x${cuttingPart.widthMm} mm) در ایستگاه ${station} با موفقیت ثبت شد.`,
-        part: updatedPart,
-        pieceIndex: scanTarget.pieceIndex ?? undefined,
-        pieceBarcode: resolvedPieceBarcode,
-        orderPieceSeq,
-        totalOrderPieces,
-        orderCode: cuttingPart.productionOrder?.code,
-        isSuccess: true,
-      };
+            ? resolvePieceBarcode(updatedPart, scanTarget.pieceIndex)
+            : undefined;
+        const orderPieceSeq =
+          scanTarget.pieceIndex !== null
+            ? resolveOrderPieceSeq(
+                updatedPart,
+                scanTarget.pieceIndex,
+                lockedPart.productionOrder?.code,
+              ) ?? undefined
+            : undefined;
+        let totalOrderPieces = Number(lockedPart.productionOrder?.lastPieceNumber || 0);
+        if (!(totalOrderPieces > 0) && typeof tx?.cuttingListItem?.findMany === 'function') {
+          const orderRows = await tx.cuttingListItem.findMany({
+            where: { productionOrderId: lockedPart.productionOrderId },
+            select: { quantity: true },
+          });
+          if (Array.isArray(orderRows) && orderRows.length > 0) {
+            totalOrderPieces = orderRows.reduce(
+              (sum: number, row: any) => sum + Math.max(1, Number(row?.quantity) || 1),
+              0,
+            );
+          }
+        }
+        if (!(totalOrderPieces > 0)) {
+          totalOrderPieces = Math.max(1, Number(lockedPart.quantity) || 1);
+        }
+
+        const baseScanMessage =
+          scanTarget.pieceIndex !== null
+            ? `قطعهٔ ${scanTarget.pieceIndex} از «${lockedPart.partName}» (${lockedPart.lengthMm}x${lockedPart.widthMm} mm) در ایستگاه ${station} ${noStateChange ? 'مجدداً اسکن شد' : 'با موفقیت ثبت شد'}.`
+            : `قطعه «${lockedPart.partName}» (${lockedPart.lengthMm}x${lockedPart.widthMm} mm) در ایستگاه ${station} ${noStateChange ? 'مجدداً اسکن شد' : 'با موفقیت ثبت شد'}.`;
+
+        // ثبت لاگ اسکن
+        await tx.productionScanLog.create({
+          data: {
+            productionOrderId: lockedPart.productionOrderId,
+            ...(sourceWorkstation?.id ? { workstationId: sourceWorkstation.id } : {}),
+            barcode: logBarcode,
+            operatorName: resolvedOperatorName,
+            stationCode: station,
+            action:
+              noStateChange
+                ? `اسکن تکراری/خواندنی در ایستگاه ${station} بدون تغییر وضعیت (${newStatus})`
+                : scanTarget.pieceIndex !== null
+                  ? `اسکن قطعهٔ فیزیکی ${scanTarget.pieceIndex} در ایستگاه ${station}: وضعیت به ${newStatus} تغییر یافت`
+                  : `اسکن موفق در ایستگاه ${station}: وضعیت به ${newStatus} تغییر یافت`,
+            ...(requestTag ? { message: `${baseScanMessage} ${requestTag}` } : {}),
+            isSuccess: true,
+          },
+        });
+
+        return {
+          type: 'CUTTING_PART',
+          message: baseScanMessage,
+          part: updatedPart,
+          pieceIndex: scanTarget.pieceIndex ?? undefined,
+          pieceBarcode: resolvedPieceBarcode,
+          orderPieceSeq,
+          totalOrderPieces,
+          orderCode: lockedPart.productionOrder?.code,
+          operatorUserId: actor.attributedUserId,
+          operatorName: resolvedOperatorName,
+          isSuccess: true,
+        };
+      });
     }
 
     // ۲. بررسی لیبل پروفیل یا شیشه
@@ -1873,6 +2439,13 @@ export class WoodIndustryService implements OnModuleInit {
     }
 
     if (profileItem) {
+      const { sourceWorkstation } = await this.assertOperatorAuthorizedForStation(
+        this.prisma,
+        station,
+        operatorUser,
+        resolvedOperatorName,
+        profileItem.productionOrderId,
+      );
       if (
         profileItem.productionOrderId &&
         typeof this.prisma.productionOrder?.findUnique === 'function'
@@ -1895,10 +2468,12 @@ export class WoodIndustryService implements OnModuleInit {
       await this.prisma.productionScanLog.create({
         data: {
           productionOrderId: profileItem.productionOrderId,
+          ...(sourceWorkstation?.id ? { workstationId: sourceWorkstation.id } : {}),
           barcode: profileItem.barcode,
-          operatorName: dto.operatorName,
+          operatorName: resolvedOperatorName,
           stationCode: station,
           action: `اسکن پروفیل/شیشه در ایستگاه ${station}`,
+          ...(requestTag ? { message: requestTag } : {}),
           isSuccess: true,
         },
       });
@@ -1907,6 +2482,8 @@ export class WoodIndustryService implements OnModuleInit {
         type: 'PROFILE_GLASS',
         message: `آیتم «${profileItem.title}» ثبت شد.`,
         profile: updatedProfile,
+        operatorUserId: actor.attributedUserId,
+        operatorName: resolvedOperatorName,
         isSuccess: true,
       };
     }
@@ -1924,13 +2501,22 @@ export class WoodIndustryService implements OnModuleInit {
         });
       }
       if (offcutItem) {
+        const { sourceWorkstation } = await this.assertOperatorAuthorizedForStation(
+          this.prisma,
+          station,
+          operatorUser,
+          resolvedOperatorName,
+          offcutItem.sourceOrderId ?? offcutItem.consumedInOrderId ?? null,
+        );
         await this.prisma.productionScanLog.create({
           data: {
             productionOrderId: offcutItem.sourceOrderId ?? offcutItem.consumedInOrderId ?? null,
+            ...(sourceWorkstation?.id ? { workstationId: sourceWorkstation.id } : {}),
             barcode: offcutItem.barcode,
-            operatorName: dto.operatorName,
+            operatorName: resolvedOperatorName,
             stationCode: station,
             action: `اسکن لیبل پرتی ${offcutItem.barcode} در ایستگاه ${station}`,
+            ...(requestTag ? { message: requestTag } : {}),
             isSuccess: true,
           },
         });
@@ -1939,6 +2525,8 @@ export class WoodIndustryService implements OnModuleInit {
           message: `پرتی «${offcutItem.materialType}» (${offcutItem.lengthMm}×${offcutItem.widthMm} mm) شناسایی شد.`,
           offcut: offcutItem,
           orderCode: offcutItem.sourceOrder?.code,
+          operatorUserId: actor.attributedUserId,
+          operatorName: resolvedOperatorName,
           isSuccess: true,
         };
       }
@@ -1955,6 +2543,13 @@ export class WoodIndustryService implements OnModuleInit {
     }
 
     if (prodOrder) {
+      const { sourceWorkstation } = await this.assertOperatorAuthorizedForStation(
+        this.prisma,
+        station,
+        operatorUser,
+        resolvedOperatorName,
+        prodOrder.id,
+      );
       if (prodOrder.status === 'DRAFT') {
         throw new BadRequestException({
           error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
@@ -1967,10 +2562,12 @@ export class WoodIndustryService implements OnModuleInit {
       await this.prisma.productionScanLog.create({
         data: {
           productionOrderId: prodOrder.id,
+          ...(sourceWorkstation?.id ? { workstationId: sourceWorkstation.id } : {}),
           barcode: trimmedBarcode,
-          operatorName: dto.operatorName,
+          operatorName: resolvedOperatorName,
           stationCode: station,
           action: `اسکن سربرگ سفارش تولید ${prodOrder.code}`,
+          ...(requestTag ? { message: requestTag } : {}),
           isSuccess: true,
         },
       });
@@ -1979,17 +2576,30 @@ export class WoodIndustryService implements OnModuleInit {
         type: 'PRODUCTION_ORDER',
         message: `برگه سفارش تولید ${prodOrder.code} ثبت شد.`,
         order: prodOrder,
+        operatorUserId: actor.attributedUserId,
+        operatorName: resolvedOperatorName,
         isSuccess: true,
       };
     }
 
+    // بررسی مجوز ایستگاه پیش از ثبت خطای بارکد ناشناخته
+    const { sourceWorkstation } = await this.assertOperatorAuthorizedForStation(
+      this.prisma,
+      station,
+      operatorUser,
+      resolvedOperatorName,
+      null,
+    );
+
     // بارکد ناشناخته
     await this.prisma.productionScanLog.create({
       data: {
+        ...(sourceWorkstation?.id ? { workstationId: sourceWorkstation.id } : {}),
         barcode: trimmedBarcode,
-        operatorName: dto.operatorName,
+        operatorName: resolvedOperatorName,
         stationCode: station,
         action: 'بارکد در سامانه یافت نشد',
+        ...(requestTag ? { message: requestTag } : {}),
         isSuccess: false,
       },
     });
@@ -2198,7 +2808,10 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   // ───────────────────────── ثبت سفارش صنایع چوب دوگانه B2B/B2C ─────────────────────────
-  async createWoodProductionOrder(dto: CreateWoodOrderDto) {
+  private async prepareCreateWoodOrderContext(
+    db: PrismaService | Prisma.TransactionClient,
+    dto: CreateWoodOrderDto,
+  ) {
     if (dto.cuttingRows?.length) {
       if (dto.id) throw new BadRequestException('قطعات سفارش ثبت‌شده را از لیست برش همان سفارش ویرایش کنید.');
       if (!['READY_DESIGN', 'COLLABORATOR_DIMENSIONS'].includes(dto.initialMaterials?.technicalReadinessStatus)) {
@@ -2210,37 +2823,43 @@ export class WoodIndustryService implements OnModuleInit {
     }
 
     const clientRequestId = dto.clientRequestId?.trim() || null;
-    if (clientRequestId && (this.prisma as any).productionOrder?.findUnique) {
-      const existingByReq = await this.prisma.productionOrder.findUnique({
+    if (clientRequestId && (db as any).productionOrder?.findUnique) {
+      const existingByReq = await (db as any).productionOrder.findUnique({
         where: { clientRequestId },
         include: this.orderCreateInclude,
       });
       if (existingByReq) {
-        return existingByReq;
+        return { kind: 'EXISTING' as const, existingOrder: existingByReq };
       }
     }
 
     const sourceLead = dto.crmLeadId
-      ? await this.prisma.crmLead.findUnique({ where: { id: dto.crmLeadId } })
+      ? await (db as any).crmLead.findUnique({ where: { id: dto.crmLeadId } })
       : null;
     if (dto.crmLeadId && !sourceLead) throw new BadRequestException("فرصت فروش پیدا نشد.");
     const leadMarker = sourceLead ? `[CRM:${sourceLead.id}]` : null;
     if (leadMarker) {
-      const previous = await this.prisma.productionOrder.findFirst({ where: { notes: { contains: leadMarker } } });
-      if (previous) return this.getOrderById(previous.id);
+      const previous = await (db as any).productionOrder.findFirst({ where: { notes: { contains: leadMarker } } });
+      if (previous) {
+        const loaded = await (db as any).productionOrder.findUnique({
+          where: { id: previous.id },
+          include: this.orderCreateInclude,
+        });
+        return { kind: 'EXISTING' as const, existingOrder: loaded ?? previous };
+      }
     }
 
     const intakeState = computeInitialIntakeState(dto);
 
-    const selectedBom = dto.bomId ? await this.prisma.billOfMaterials.findUnique({
+    const selectedBom = dto.bomId ? await (db as any).billOfMaterials.findUnique({
       where: { id: dto.bomId },
       include: { operations: { orderBy: { step: 'asc' }, include: { workstation: true } } },
     }) : null;
     if (dto.bomId && (!selectedBom?.isActive || (dto.productId && dto.productId !== selectedBom.productId))) {
       throw new BadRequestException('فرمول انتخاب‌شده برای این محصول در دسترس نیست.');
     }
-    const formulaRoute = selectedBom?.operations.map(op => normalizeStationCode(op.workstation.code));
-    if (selectedBom && (!formulaRoute?.length || selectedBom.operations.some(op => !op.workstation.isActive)
+    const formulaRoute = selectedBom?.operations.map((op: any) => normalizeStationCode(op.workstation.code));
+    if (selectedBom && (!formulaRoute?.length || selectedBom.operations.some((op: any) => !op.workstation.isActive)
       || new Set(formulaRoute).size !== formulaRoute.length)) {
       throw new BadRequestException('مسیر فرمول باید ایستگاه‌های فعال و غیرتکراری داشته باشد.');
     }
@@ -2248,10 +2867,10 @@ export class WoodIndustryService implements OnModuleInit {
       || dto.customRoute.some((code, index) => normalizeStationCode(code) !== formulaRoute[index]))) {
       throw new BadRequestException('مسیر فرمول تغییر کرده است. فرمول را دوباره بررسی کنید.');
     }
-    if (!selectedBom && dto.customRoute?.length && !await this.hasConfiguredRoute(this.prisma, dto.customRoute)) {
+    if (!selectedBom && dto.customRoute?.length && !await this.hasConfiguredRoute(db, dto.customRoute)) {
       throw new BadRequestException('مسیر ساخت باید از ایستگاه‌های فعال و غیرتکراری کارگاه انتخاب شود.');
     }
-    const formulaMinutes = selectedBom && Math.ceil(selectedBom.operations.reduce((sum, op) => sum + op.durationMinutes, 0));
+    const formulaMinutes = selectedBom && Math.ceil(selectedBom.operations.reduce((sum: number, op: any) => sum + op.durationMinutes, 0));
 
     // تبدیل ایمن تاریخ سررسید (پشتیبانی از شمسی 1405 و اعداد فارسی)
     let parsedDueDate: Date | undefined = undefined;
@@ -2358,8 +2977,300 @@ export class WoodIndustryService implements OnModuleInit {
     const skipWorkshopAssembly = hardwareScope === 'NONE' || hardwareScope === 'ON_SITE';
     const effectiveFormulaRoute =
       formulaRoute && skipWorkshopAssembly
-        ? formulaRoute.filter((code) => normalizeStationCode(code) !== 'ASSM')
+        ? formulaRoute.filter((code: string) => normalizeStationCode(code) !== 'ASSM')
         : formulaRoute;
+
+    return {
+      kind: 'NEW' as const,
+      existingOrder: null,
+      clientRequestId,
+      sourceLead,
+      intakeState,
+      selectedBom,
+      formulaRoute,
+      formulaMinutes,
+      parsedDueDate,
+      combinedNotes,
+      projectOrigin,
+      hasCustomerId,
+      hasCustomerNamePhone,
+      deliveryDestination,
+      hardwareScope,
+      effectiveFormulaRoute,
+    } as const;
+  }
+
+  async createWoodProductionOrderInTx(
+    tx: Prisma.TransactionClient,
+    dto: CreateWoodOrderDto,
+    _currentUser?: any,
+    opts?: {
+      sourceDraftId?: string;
+      trackingToken?: string;
+      attemptedCodes?: string[];
+      onAttemptedCode?: (code: string) => void;
+      prepared?: Awaited<ReturnType<WoodIndustryService['prepareCreateWoodOrderContext']>>;
+    },
+  ) {
+    const prepared = opts?.prepared ?? (await this.prepareCreateWoodOrderContext(tx, dto));
+    if (prepared.kind === 'EXISTING') {
+      return prepared.existingOrder;
+    }
+
+    const {
+      clientRequestId,
+      intakeState,
+      selectedBom,
+      formulaMinutes,
+      parsedDueDate,
+      combinedNotes,
+      projectOrigin,
+      deliveryDestination,
+      hardwareScope,
+      effectiveFormulaRoute,
+    } = prepared;
+
+    const resolvedProductType =
+      dto.productType ?? dto.initialMaterials?.productType ?? null;
+    const attemptedCodes = opts?.attemptedCodes ?? [];
+    const trackingToken = opts?.trackingToken ?? randomUUID().replace(/-/g, '').slice(0, 12);
+
+    const referrerRecord =
+      projectOrigin === 'COLLABORATOR_REFERRAL'
+        ? await this.resolveOrCreatePersonInTx(tx, {
+            id: dto.referrerId,
+            name: dto.referrerName,
+            phone: dto.referrerPhone,
+            role: 'REFERRER',
+          })
+        : null;
+
+    const customerRecord = await this.resolveOrCreatePersonInTx(tx, {
+      id: dto.customerId,
+      name: dto.customerName,
+      phone: dto.customerPhone,
+      role: 'CUSTOMER',
+      address: dto.deliveryAddress?.trim() || dto.projectAddress?.trim() || null,
+    });
+
+    if (referrerRecord && customerRecord && referrerRecord.id === customerRecord.id) {
+      throw new BadRequestException({
+        error: 'REFERRER_CANNOT_BE_CUSTOMER',
+        message:
+          'مشتری نهایی و همکار معرف نمی‌توانند یک شخص باشند. لطفاً شخص دیگری را به عنوان معرف انتخاب کنید یا پروژه را به صورت مراجعه مستقیم ثبت نمایید.',
+      });
+    }
+
+    const resolvedCustomerName =
+      dto.customerName?.trim() ||
+      [customerRecord.firstName, customerRecord.lastName].filter(Boolean).join(' ') ||
+      'مشتری مستقیم';
+    const resolvedCustomerPhone =
+      dto.customerPhone?.trim() || customerRecord?.phones?.[0]?.phone || null;
+    const deliveryAddress =
+      deliveryDestination === 'PROJECT_ADDRESS'
+        ? (dto.deliveryAddress?.trim() || dto.projectAddress?.trim() || customerRecord?.address || null)
+        : null;
+
+    // سرور همیشه کد سفارش را می‌سازد و کد ارسالی کلاینت را برای سفارش جدید نادیده می‌گیرد
+    const prefix = orderCodePrefix();
+    const existingCodeRows = (tx as any).productionOrder?.findMany
+      ? await tx.productionOrder.findMany({
+          where: { code: { startsWith: prefix } },
+          select: { code: true },
+        })
+      : [];
+    const dbCodes = Array.isArray(existingCodeRows)
+      ? existingCodeRows.map((row: { code: string }) => row.code)
+      : [];
+    const orderCode = nextOrderCode(
+      [...dbCodes, ...attemptedCodes],
+      resolvedProductType,
+    );
+    opts?.onAttemptedCode?.(orderCode);
+
+    const pId = selectedBom?.productId || dto.productId || (await tx.product.create({
+      data: { sku: `WOOD-${randomUUID()}`, name: dto.projectTitle || 'محصول سفارشی کارگاه', unit: 'دست' },
+    })).id;
+    const bom = selectedBom || (dto.productId && await tx.billOfMaterials.findFirst({
+      where: { productId: pId, isActive: true }, orderBy: { version: 'desc' },
+    })) || await (async () => {
+      const baseBomCode = `BOM-${orderCode}`;
+      const existingBomWithCode =
+        typeof (tx as any).billOfMaterials?.findUnique === 'function'
+          ? await tx.billOfMaterials.findUnique({
+              where: { code: baseBomCode },
+              select: { id: true },
+            })
+          : null;
+      const bomCode = existingBomWithCode
+        ? `${baseBomCode}-${randomUUID().slice(0, 6).toUpperCase()}`
+        : baseBomCode;
+      return tx.billOfMaterials.create({
+        data: { code: bomCode, productId: pId, name: `ساختار محصول ${orderCode}`, quantity: 1 },
+      });
+    })();
+    const skipWorkshopAssembly = hardwareScope === 'NONE' || hardwareScope === 'ON_SITE';
+    const rawCustomRoute = effectiveFormulaRoute ?? (dto.customRoute ?? []).map(normalizeStationCode);
+    const customRoute = skipWorkshopAssembly
+      ? rawCustomRoute.filter((code: string) => normalizeStationCode(code) !== 'ASSM')
+      : rawCustomRoute;
+    const initialStage = customRoute[0] ?? null;
+    // شروع خط تولید فقط پس از دریافت معتبر (بیعانه) یا صدور صریح مجوز اعتباری مدیر
+    // ارسال مستقیم status=IN_PROGRESS از کلاینت نمی‌تواند این گیت را دور بزند
+    const initialStatus = 'DRAFT';
+
+    const cuttingRows = (dto.cuttingRows ?? []).map((row) =>
+      row?.designSnapshot && typeof row.designSnapshot === 'object'
+        ? {
+            ...row,
+            designSnapshot: this.sanitizeClientDesignSnapshot(row.designSnapshot),
+          }
+        : row,
+    );
+    const useNewPieceCodes = isNewOrderCode(orderCode);
+    let cuttingCreateRows: ReturnType<WoodIndustryService['buildCuttingRow']>[] = [];
+    let totalAllocatedPieces = 0;
+
+    if (cuttingRows.length > 0) {
+      if (useNewPieceCodes) {
+        let pieceCursor = 1;
+        cuttingCreateRows = cuttingRows.map((row, index) => {
+          const qty = Math.max(1, row.quantity ?? 1);
+          const pieceStartSeq = pieceCursor;
+          const pieceEndSeq = pieceCursor + qty - 1;
+          pieceCursor += qty;
+          const pieceBarcodes = Array.from({ length: qty }, (_, k) =>
+            partLabelCode(orderCode, pieceStartSeq + k),
+          );
+          const rowInitialStation =
+            customRoute.length > 0 || this.hasExplicitPieceRoute(row)
+              ? getPieceInitialStation(customRoute, row)
+              : null;
+          return this.buildCuttingRow(
+            row,
+            cuttingRowBarcode(orderCode, index + 1),
+            rowInitialStation ?? initialStage,
+            {
+              orderCode,
+              pieceStartSeq,
+              pieceEndSeq,
+              pieceBarcodes,
+            },
+            customRoute,
+          );
+        });
+        totalAllocatedPieces = pieceCursor - 1;
+      } else {
+        const partCodes = await this.allocatePartCodes(tx, cuttingRows.length);
+        cuttingCreateRows = cuttingRows.map((row, index) => {
+          const rowInitialStation =
+            customRoute.length > 0 || this.hasExplicitPieceRoute(row)
+              ? getPieceInitialStation(customRoute, row)
+              : null;
+          return this.buildCuttingRow(row, partCodes[index], rowInitialStation ?? initialStage, undefined, customRoute);
+        });
+      }
+    }
+
+    const created = await tx.productionOrder.create({
+      data: {
+        code: orderCode,
+        ...(totalAllocatedPieces > 0 ? { lastPieceNumber: totalAllocatedPieces } : {}),
+        ...(opts?.sourceDraftId ? { sourceDraftId: opts.sourceDraftId } : {}),
+        productId: pId,
+        bomId: bom.id,
+        ...(this.normalizeWarehouseScope(dto.warehouseId)
+          ? { warehouseId: this.normalizeWarehouseScope(dto.warehouseId) }
+          : {}),
+        targetQuantity: dto.targetQuantity ? Number(dto.targetQuantity) : 1,
+        priority: dto.priority || 1,
+        dueDate: parsedDueDate,
+        status: initialStatus,
+        intakeStage: intakeState.intakeStage,
+        isProforma: intakeState.isProforma,
+        quoteValidUntil: intakeState.quoteValidUntil,
+        salePrice: intakeState.salePrice,
+        depositRequired: intakeState.depositRequired,
+        clientRequestId,
+        customerId: customerRecord.id,
+        referrerId: referrerRecord?.id ?? null,
+        projectOrigin,
+        customerType: projectOrigin === 'COLLABORATOR_REFERRAL' ? 'B2B' : (dto.customerType || 'B2C'),
+        customerName: resolvedCustomerName,
+        customerPhone: resolvedCustomerPhone,
+        endClientName: projectOrigin === 'COLLABORATOR_REFERRAL' ? (dto.endClientName || resolvedCustomerName) : null,
+        projectTitle: dto.projectTitle || null,
+        assignedInstaller: dto.assignedInstaller || null,
+        installerPhone: dto.installerPhone || null,
+        deliveryDestination,
+        deliveryAddress,
+        hardwareScope,
+        requiredServices: dto.requiredServices || [],
+        initialMaterials: dto.initialMaterials || Prisma.JsonNull,
+        ...(dto.engineSnapshot !== undefined
+          ? (() => {
+              const parsedSnap = readOrderSnapshot(dto.engineSnapshot);
+              return {
+                engineSnapshot: parsedSnap.snapshot as unknown as Prisma.InputJsonValue,
+                engineSchemaVersion:
+                  parsedSnap.kind === 'APPROVED'
+                    ? parsedSnap.schemaVersion
+                    : (dto.engineSchemaVersion ?? 0),
+              };
+            })()
+          : {}),
+        currentStage: initialStage,
+        ...(cuttingCreateRows.length && { cuttingListItems: { create: cuttingCreateRows } }),
+        trackingToken,
+        customRoute,
+        estimatedMinutes: formulaMinutes ?? (dto.estimatedMinutes ? Number(dto.estimatedMinutes) : customRoute.length * 35),
+        totalCost: dto.totalCost ? Number(dto.totalCost) : 0,
+        totalMaterialCost: dto.totalMaterialCost ? Number(dto.totalMaterialCost) : 0,
+        totalLaborCost: dto.totalLaborCost ? Number(dto.totalLaborCost) : 0,
+        notes: combinedNotes,
+      },
+      include: this.orderCreateInclude,
+    });
+    if (
+      cuttingCreateRows.some((r: any) => r.partKind === 'SUB_ASSEMBLY') &&
+      (tx as any).cuttingListItem?.findMany &&
+      (tx as any).assemblyPieceBinding?.create
+    ) {
+      const subItems = await tx.cuttingListItem.findMany({
+        where: { productionOrderId: created.id, partKind: 'SUB_ASSEMBLY' },
+      });
+      await this.seedInitialAssemblyBindingsInTx(tx, created.id, subItems);
+    }
+    if (!selectedBom && cuttingCreateRows.length > 0) {
+      await this.syncAutoBomItemsFromOrder(tx, created);
+    }
+    await this.checkShortagesOnRegistration(tx, created);
+    await this.notifyPlannedStations(tx, created);
+    return created;
+  }
+
+  async createWoodProductionOrder(dto: CreateWoodOrderDto) {
+    const prepared = await this.prepareCreateWoodOrderContext(this.prisma, dto);
+    if (prepared.kind === 'EXISTING') {
+      return prepared.existingOrder;
+    }
+
+    const {
+      clientRequestId,
+      sourceLead,
+      intakeState,
+      selectedBom,
+      formulaRoute,
+      formulaMinutes,
+      parsedDueDate,
+      combinedNotes,
+      projectOrigin,
+      hasCustomerId,
+      hasCustomerNamePhone,
+      deliveryDestination,
+      effectiveFormulaRoute,
+    } = prepared;
 
     // در صورت وجود شناسه سفارش، همان سفارش به‌روزرسانی گردد تا از ایجاد رکوردهای تکراری جلوگیری شود
     if (dto.id) {
@@ -2426,7 +3337,7 @@ export class WoodIndustryService implements OnModuleInit {
             effectiveFormulaRoute ||
             (dto.customRoute ? dto.customRoute.map(normalizeStationCode) : existing.customRoute);
           const effectiveUpdateRoute = updatedSkipWorkshopAssembly
-            ? baseUpdateRoute.filter((code) => normalizeStationCode(code) !== 'ASSM')
+            ? baseUpdateRoute.filter((code: string) => normalizeStationCode(code) !== 'ASSM')
             : baseUpdateRoute;
 
           const updated = await tx.productionOrder.update({
@@ -2479,8 +3390,6 @@ export class WoodIndustryService implements OnModuleInit {
       }
     }
 
-    const resolvedProductType =
-      dto.productType ?? dto.initialMaterials?.productType ?? null;
     const attemptedCodes: string[] = [];
     let trackingToken = randomUUID().replace(/-/g, '').slice(0, 12);
     let createdOrder: any;
@@ -2488,219 +3397,16 @@ export class WoodIndustryService implements OnModuleInit {
     for (let attempt = 0; attempt <= 5; attempt++) {
       let lastAttemptedCode: string | null = null;
       try {
-        createdOrder = await this.prisma.$transaction(async tx => {
-          const referrerRecord =
-            projectOrigin === 'COLLABORATOR_REFERRAL'
-              ? await this.resolveOrCreatePersonInTx(tx, {
-                  id: dto.referrerId,
-                  name: dto.referrerName,
-                  phone: dto.referrerPhone,
-                  role: 'REFERRER',
-                })
-              : null;
-
-          const customerRecord = await this.resolveOrCreatePersonInTx(tx, {
-            id: dto.customerId,
-            name: dto.customerName,
-            phone: dto.customerPhone,
-            role: 'CUSTOMER',
-            address: dto.deliveryAddress?.trim() || dto.projectAddress?.trim() || null,
-          });
-
-          if (referrerRecord && customerRecord && referrerRecord.id === customerRecord.id) {
-            throw new BadRequestException({
-              error: 'REFERRER_CANNOT_BE_CUSTOMER',
-              message:
-                'مشتری نهایی و همکار معرف نمی‌توانند یک شخص باشند. لطفاً شخص دیگری را به عنوان معرف انتخاب کنید یا پروژه را به صورت مراجعه مستقیم ثبت نمایید.',
-            });
-          }
-
-          const resolvedCustomerName =
-            dto.customerName?.trim() ||
-            [customerRecord.firstName, customerRecord.lastName].filter(Boolean).join(' ') ||
-            'مشتری مستقیم';
-          const resolvedCustomerPhone =
-            dto.customerPhone?.trim() || customerRecord?.phones?.[0]?.phone || null;
-          const deliveryAddress =
-            deliveryDestination === 'PROJECT_ADDRESS'
-              ? (dto.deliveryAddress?.trim() || dto.projectAddress?.trim() || customerRecord?.address || null)
-              : null;
-
-          // سرور همیشه کد سفارش را می‌سازد و کد ارسالی کلاینت را برای سفارش جدید نادیده می‌گیرد
-          const prefix = orderCodePrefix();
-          const existingCodeRows = (tx as any).productionOrder?.findMany
-            ? await tx.productionOrder.findMany({
-                where: { code: { startsWith: prefix } },
-                select: { code: true },
-              })
-            : [];
-          const dbCodes = Array.isArray(existingCodeRows)
-            ? existingCodeRows.map((row: { code: string }) => row.code)
-            : [];
-          const orderCode = nextOrderCode(
-            [...dbCodes, ...attemptedCodes],
-            resolvedProductType,
-          );
-          lastAttemptedCode = orderCode;
-
-          const pId = selectedBom?.productId || dto.productId || (await tx.product.create({
-            data: { sku: `WOOD-${randomUUID()}`, name: dto.projectTitle || 'محصول سفارشی کارگاه', unit: 'دست' },
-          })).id;
-          const bom = selectedBom || (dto.productId && await tx.billOfMaterials.findFirst({
-            where: { productId: pId, isActive: true }, orderBy: { version: 'desc' },
-          })) || await (async () => {
-            const baseBomCode = `BOM-${orderCode}`;
-            const existingBomWithCode =
-              typeof (tx as any).billOfMaterials?.findUnique === 'function'
-                ? await tx.billOfMaterials.findUnique({
-                    where: { code: baseBomCode },
-                    select: { id: true },
-                  })
-                : null;
-            const bomCode = existingBomWithCode
-              ? `${baseBomCode}-${randomUUID().slice(0, 6).toUpperCase()}`
-              : baseBomCode;
-            return tx.billOfMaterials.create({
-              data: { code: bomCode, productId: pId, name: `ساختار محصول ${orderCode}`, quantity: 1 },
-            });
-          })();
-          const rawCustomRoute = effectiveFormulaRoute ?? (dto.customRoute ?? []).map(normalizeStationCode);
-          const customRoute = skipWorkshopAssembly
-            ? rawCustomRoute.filter((code) => normalizeStationCode(code) !== 'ASSM')
-            : rawCustomRoute;
-          const initialStage = customRoute[0] ?? null;
-          // شروع خط تولید فقط پس از دریافت معتبر (بیعانه) یا صدور صریح مجوز اعتباری مدیر
-          // ارسال مستقیم status=IN_PROGRESS از کلاینت نمی‌تواند این گیت را دور بزند
-          const initialStatus = 'DRAFT';
-
-          const cuttingRows = (dto.cuttingRows ?? []).map((row) =>
-            row?.designSnapshot && typeof row.designSnapshot === 'object'
-              ? {
-                  ...row,
-                  designSnapshot: this.sanitizeClientDesignSnapshot(row.designSnapshot),
-                }
-              : row,
-          );
-          const useNewPieceCodes = isNewOrderCode(orderCode);
-          let cuttingCreateRows: ReturnType<WoodIndustryService['buildCuttingRow']>[] = [];
-          let totalAllocatedPieces = 0;
-
-          if (cuttingRows.length > 0) {
-            if (useNewPieceCodes) {
-              let pieceCursor = 1;
-              cuttingCreateRows = cuttingRows.map((row, index) => {
-                const qty = Math.max(1, row.quantity ?? 1);
-                const pieceStartSeq = pieceCursor;
-                const pieceEndSeq = pieceCursor + qty - 1;
-                pieceCursor += qty;
-                const pieceBarcodes = Array.from({ length: qty }, (_, k) =>
-                  partLabelCode(orderCode, pieceStartSeq + k),
-                );
-                const rowInitialStation =
-                  customRoute.length > 0 || this.hasExplicitPieceRoute(row)
-                    ? getPieceInitialStation(customRoute, row)
-                    : null;
-                return this.buildCuttingRow(
-                  row,
-                  cuttingRowBarcode(orderCode, index + 1),
-                  rowInitialStation ?? initialStage,
-                  {
-                    orderCode,
-                    pieceStartSeq,
-                    pieceEndSeq,
-                    pieceBarcodes,
-                  },
-                  customRoute,
-                );
-              });
-              totalAllocatedPieces = pieceCursor - 1;
-            } else {
-              const partCodes = await this.allocatePartCodes(tx, cuttingRows.length);
-              cuttingCreateRows = cuttingRows.map((row, index) => {
-                const rowInitialStation =
-                  customRoute.length > 0 || this.hasExplicitPieceRoute(row)
-                    ? getPieceInitialStation(customRoute, row)
-                    : null;
-                return this.buildCuttingRow(row, partCodes[index], rowInitialStation ?? initialStage, undefined, customRoute);
-              });
-            }
-          }
-
-          const created = await tx.productionOrder.create({
-            data: {
-              code: orderCode,
-              ...(totalAllocatedPieces > 0 ? { lastPieceNumber: totalAllocatedPieces } : {}),
-              productId: pId,
-              bomId: bom.id,
-              ...(this.normalizeWarehouseScope(dto.warehouseId)
-                ? { warehouseId: this.normalizeWarehouseScope(dto.warehouseId) }
-                : {}),
-              targetQuantity: dto.targetQuantity ? Number(dto.targetQuantity) : 1,
-              priority: dto.priority || 1,
-              dueDate: parsedDueDate,
-              status: initialStatus,
-              intakeStage: intakeState.intakeStage,
-              isProforma: intakeState.isProforma,
-              quoteValidUntil: intakeState.quoteValidUntil,
-              salePrice: intakeState.salePrice,
-              depositRequired: intakeState.depositRequired,
-              clientRequestId,
-              customerId: customerRecord.id,
-              referrerId: referrerRecord?.id ?? null,
-              projectOrigin,
-              customerType: projectOrigin === 'COLLABORATOR_REFERRAL' ? 'B2B' : (dto.customerType || 'B2C'),
-              customerName: resolvedCustomerName,
-              customerPhone: resolvedCustomerPhone,
-              endClientName: projectOrigin === 'COLLABORATOR_REFERRAL' ? (dto.endClientName || resolvedCustomerName) : null,
-              projectTitle: dto.projectTitle || null,
-              assignedInstaller: dto.assignedInstaller || null,
-              installerPhone: dto.installerPhone || null,
-              deliveryDestination,
-              deliveryAddress,
-              hardwareScope,
-              requiredServices: dto.requiredServices || [],
-              initialMaterials: dto.initialMaterials || Prisma.JsonNull,
-              ...(dto.engineSnapshot !== undefined
-                ? (() => {
-                    const parsedSnap = readOrderSnapshot(dto.engineSnapshot);
-                    return {
-                      engineSnapshot: parsedSnap.snapshot as unknown as Prisma.InputJsonValue,
-                      engineSchemaVersion:
-                        parsedSnap.kind === 'APPROVED'
-                          ? parsedSnap.schemaVersion
-                          : (dto.engineSchemaVersion ?? 0),
-                    };
-                  })()
-                : {}),
-              currentStage: initialStage,
-              ...(cuttingCreateRows.length && { cuttingListItems: { create: cuttingCreateRows } }),
-              trackingToken,
-              customRoute,
-              estimatedMinutes: formulaMinutes ?? (dto.estimatedMinutes ? Number(dto.estimatedMinutes) : customRoute.length * 35),
-              totalCost: dto.totalCost ? Number(dto.totalCost) : 0,
-              totalMaterialCost: dto.totalMaterialCost ? Number(dto.totalMaterialCost) : 0,
-              totalLaborCost: dto.totalLaborCost ? Number(dto.totalLaborCost) : 0,
-              notes: combinedNotes,
+        createdOrder = await this.prisma.$transaction(async tx =>
+          this.createWoodProductionOrderInTx(tx, dto, undefined, {
+            prepared,
+            trackingToken,
+            attemptedCodes,
+            onAttemptedCode: (code) => {
+              lastAttemptedCode = code;
             },
-            include: this.orderCreateInclude,
-          });
-          if (
-            cuttingCreateRows.some((r: any) => r.partKind === 'SUB_ASSEMBLY') &&
-            (tx as any).cuttingListItem?.findMany &&
-            (tx as any).assemblyPieceBinding?.create
-          ) {
-            const subItems = await tx.cuttingListItem.findMany({
-              where: { productionOrderId: created.id, partKind: 'SUB_ASSEMBLY' },
-            });
-            await this.seedInitialAssemblyBindingsInTx(tx, created.id, subItems);
-          }
-          if (!selectedBom && cuttingCreateRows.length > 0) {
-            await this.syncAutoBomItemsFromOrder(tx, created);
-          }
-          await this.checkShortagesOnRegistration(tx, created);
-          await this.notifyPlannedStations(tx, created);
-          return created;
-        });
+          }),
+        );
         break;
       } catch (err: any) {
         const isUniqueViolation =
@@ -4105,7 +4811,12 @@ export class WoodIndustryService implements OnModuleInit {
         const meta = snap.consumableMeta as Record<string, any>;
         const linearMeters = Number(meta.linearMeters ?? 0) * qty;
         if (linearMeters > 0) {
-          const kindLabel = meta.kind === 'LIGHT_LINER' ? 'لاینر نوری' : 'نوار استیل';
+          const kindLabel =
+            meta.kind === 'LIGHT_LINER'
+              ? 'لاینر نوری'
+              : meta.kind === 'WATERPROOF_SEAL'
+                ? 'نوار آب‌بند پاخور'
+                : 'نوار استیل';
           const rawName =
             String(item.partName || '').trim() ||
             `${kindLabel} (${String(meta.variant || 'standard')})`;
@@ -4782,7 +5493,7 @@ export class WoodIndustryService implements OnModuleInit {
         })
       : undefined;
 
-    return await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.installationOrder.update({
         where: { id },
         data: {
@@ -4871,6 +5582,19 @@ export class WoodIndustryService implements OnModuleInit {
 
       return updated;
     });
+
+    if (isFullyCompleted && this.afterSales) {
+      await this.afterSales
+        .onInstallationCompleted({
+          customerId: inst.customerId ?? (inst.productionOrder as any)?.customerId,
+          productionOrderId: inst.productionOrderId,
+          installationOrderId: inst.id,
+          orderNumber: inst.orderNumber,
+        })
+        .catch(() => {});
+    }
+
+    return result;
   }
 
   /** تولید و دریافت توکن رهگیری اختصاصی برای مشتری/کارفرما */
@@ -4908,8 +5632,35 @@ export class WoodIndustryService implements OnModuleInit {
         installerPhone: true,
         estimatedCompletionDate: true,
         status: true,
+        customerId: true,
         createdAt: true,
         updatedAt: true,
+        customer: {
+          select: {
+            clubStatus: true,
+            clubJoinedAt: true,
+            loyaltyPoints: true,
+            loyaltyTier: {
+              select: { name: true, color: true },
+            },
+          },
+        },
+        afterSalesFollowUps: {
+          where: { type: 'POST_INSTALL_SATISFACTION' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            id: true,
+            status: true,
+            satisfactionScore: true,
+            qualityScore: true,
+            installerScore: true,
+            timelinessScore: true,
+            wouldRecommend: true,
+            feedbackComment: true,
+            completedAt: true,
+          },
+        },
         contract: {
           select: {
             id: true,
@@ -4966,9 +5717,23 @@ export class WoodIndustryService implements OnModuleInit {
         }
       : null;
 
+    const latestSatisfaction = (order as any).afterSalesFollowUps?.[0] ?? null;
+    const clubInfo = (order as any).customer
+      ? {
+          clubStatus: (order as any).customer.clubStatus,
+          clubJoinedAt: (order as any).customer.clubJoinedAt,
+          loyaltyPoints: (order as any).customer.loyaltyPoints,
+          loyaltyTier: (order as any).customer.loyaltyTier,
+        }
+      : null;
+
     return {
       ...order,
       contract: contractWithSettlement,
+      afterSalesSummary: {
+        satisfaction: latestSatisfaction,
+        club: clubInfo,
+      },
     };
   }
 
@@ -5266,11 +6031,22 @@ export class WoodIndustryService implements OnModuleInit {
       });
     }
 
-    const recipientMobile = customMobile || order.customerPhone || '09120000000';
+    const recipientMobile = (customMobile || order.customerPhone || '').trim();
+    if (!recipientMobile) {
+      throw new BadRequestException('شماره موبایل مشتری برای ارسال لینک رهگیری ثبت نشده است.');
+    }
     const trackingUrl = `/track/${token}`;
     const smsMessage = `کارفرمای گرامی جناب ${order.customerName || 'مشتری'}\nسفارش شما با کد ${order.code} در کارگاه کاردو در حال آماده‌سازی است.\nجهت مشاهده پیشرفت لحظه‌ای و تصاویر تولید:\n${trackingUrl}\nکاردو OS`;
 
-    this.logger.log(`📱 SMS Sent to ${recipientMobile}: ${smsMessage}`);
+    if (!this.smsSender) {
+      throw new BadRequestException('سرویس پیامک برای ارسال لینک رهگیری در دسترس نیست.');
+    }
+    const smsResult = await this.smsSender.sendText(recipientMobile, smsMessage, true);
+    if (!smsResult.ok) {
+      throw new BadRequestException(
+        smsResult.detail || 'درگاه پیامک فعال یا پیکربندی نشده است؛ لینک رهگیری ارسال نشد.',
+      );
+    }
 
     await this.prisma.productionScanLog.create({
       data: {
@@ -5287,6 +6063,7 @@ export class WoodIndustryService implements OnModuleInit {
     return {
       success: true,
       mobile: recipientMobile,
+      provider: smsResult.provider,
       trackingUrl,
       token,
       message: smsMessage,
@@ -6156,6 +6933,15 @@ export class WoodIndustryService implements OnModuleInit {
           progressPercent: Math.max(order.progressPercent, defaultProgress),
         },
       });
+
+      if (
+        ['QC_PACKING', 'QC_PACK', 'READY_TO_INSTALL', 'READY_FOR_DELIVERY'].includes(
+          stageKey,
+        ) &&
+        this.afterSales
+      ) {
+        await this.afterSales.ensureInstallSchedulingFollowUp(orderId).catch(() => {});
+      }
     }
 
     return update;
@@ -7186,9 +7972,14 @@ export class WoodIndustryService implements OnModuleInit {
     const H = Number(dto.heightMm) || 720;
     const D = Number(dto.depthMm) || 550;
     const qty = Number(dto.quantity) || 1;
-    const shelves = Number(dto.shelfCount) ?? 1;
-    const doors = Number(dto.doorCount) ?? 2;
-    const drawers = Number(dto.drawerCount) ?? 0;
+    const parseOptCount = (v: unknown, fallback: number): number => {
+      if (v === undefined || v === null || v === '') return fallback;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
+    };
+    const shelves = parseOptCount(dto.shelfCount, 1);
+    const doors = parseOptCount(dto.doorCount, 2);
+    const drawers = parseOptCount(dto.drawerCount, 0);
     const bodyMat = dto.bodyMaterial || 'MDF سفید صابونی ۱۶ میل';
     const doorMat = dto.doorMaterial || 'هایگلاس AGT سفید براق';
     const edgeThick = dto.edgeThicknessMm || 2;
@@ -7577,6 +8368,16 @@ export class WoodIndustryService implements OnModuleInit {
       },
     });
 
+    if (this.afterSales) {
+      await this.afterSales
+        .onInstallationCompleted({
+          customerId: order.customerId,
+          productionOrderId: orderId,
+          orderNumber: order.code,
+        })
+        .catch(() => {});
+    }
+
     return {
       success: true,
       orderCode: order.code,
@@ -7711,7 +8512,33 @@ export class WoodIndustryService implements OnModuleInit {
         const randomHex = Math.random().toString(36).substring(2, 6).toUpperCase();
         barcode = `OFC-${Math.round(dto.lengthMm)}x${Math.round(dto.widthMm)}-${randomHex}-${Date.now().toString(36).slice(-3).toUpperCase()}`;
       }
-      const estimatedValue = dto.estimatedValue ?? Math.round(areaSqM * 1800000); // برآورد پیش‌فرض ۱.۸ میلیون ریال بر مترمربع
+      let estimatedValue = dto.estimatedValue;
+      if (estimatedValue === undefined || estimatedValue === null) {
+        let derivedValue = 0;
+        const matchedProd = (conn as any).product?.findFirst
+          ? await conn.product
+              .findFirst({
+                where: {
+                  isActive: true,
+                  OR: [
+                    ...(dto.materialType
+                      ? [{ name: { contains: dto.materialType } }]
+                      : []),
+                    { category: { name: { contains: 'ورق' } } },
+                  ],
+                },
+                include: {
+                  prices: { orderBy: { createdAt: 'desc' }, take: 1 },
+                },
+              })
+              .catch(() => null)
+          : null;
+        const purchasePrice = Number(matchedProd?.prices?.[0]?.purchasePrice ?? 0);
+        if (purchasePrice > 0) {
+          derivedValue = Math.round((purchasePrice / 3.416) * areaSqM);
+        }
+        estimatedValue = derivedValue;
+      }
 
       const resolvedThickness = resolveOffcutThickness({
         measurementStatus: dto.measurementStatus,
@@ -10289,34 +11116,155 @@ export class WoodIndustryService implements OnModuleInit {
     // محاسبه ارزش پرتی‌های مفید صرفه‌جویی‌شده
     const offcutSavings = order.consumedOffcuts.reduce((sum, o) => sum + (o.estimatedValue || 0), 0);
 
-    // بهای متریال تخمینی
-    const estimatedRawSheetsCost = Math.round(totalAreaSqM * 1400000); // به ازای هر مترمربع شیت
-    const estimatedPvcCost = Math.round(totalEdgeMeters * 65000); // به ازای هر متر نوار
-    const glueWeightGrams = Math.round(totalEdgeMeters * 25); // ۲۵ گرم چسب گرانول در هر متر
-    const estimatedGlueCost = Math.round((glueWeightGrams / 1000) * 450000);
+    // خواندن نرخ‌های واقعی مصوب کارگاه و بهای خرید کالا از دیتابیس (بدون هیچ نرخ ثابت جعلی)
+    const rawRates: Array<{ name: string; unit: string; amount: number }> =
+      (this.prisma as any).workshopServiceRate?.findMany
+        ? await (this.prisma as any).workshopServiceRate.findMany()
+        : [];
+    const rateLookup = new Map<string, number>();
+    for (const r of rawRates) {
+      if (r && typeof r.name === 'string' && Number.isFinite(Number(r.amount)) && Number(r.amount) > 0) {
+        rateLookup.set(r.name.trim().toUpperCase(), Number(r.amount));
+      }
+    }
+    const resolveRate = (...aliases: string[]): number | null => {
+      for (const alias of aliases) {
+        const val = rateLookup.get(alias.trim().toUpperCase());
+        if (val !== undefined && val > 0) return val;
+      }
+      return null;
+    };
 
-    // هزینه رنگ مصرف‌شده
-    const paintWeightGrams = order.paintBatches.reduce((sum, b) => sum + (b.actualWeightGrams || 0), 0);
+    const missingCostItems: string[] = [];
+
+    // نرخ ورق خام: ابتدا آخرین قیمت خرید کالای متریال هر قطعه، و در نبود آن نرخ مصوب کارگاه
+    const materialProductIds = Array.from(
+      new Set(
+        billableItems
+          .map((item: any) => item.materialProductId)
+          .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0),
+      ),
+    );
+    const productPriceById = new Map<string, number>();
+    if (materialProductIds.length > 0 && (this.prisma as any).productPrice?.findMany) {
+      const prices: Array<{ productId: string; purchasePrice: number | null }> =
+        await (this.prisma as any).productPrice
+          .findMany({
+            where: { productId: { in: materialProductIds }, purchasePrice: { gt: 0 } },
+            orderBy: { createdAt: 'desc' },
+          })
+          .catch(() => []);
+      for (const p of prices) {
+        if (!productPriceById.has(p.productId) && (p.purchasePrice ?? 0) > 0) {
+          productPriceById.set(p.productId, Number(p.purchasePrice));
+        }
+      }
+    }
+
+    const fallbackRawSheetRatePerSqM = resolveRate(
+      'RAW_SHEET_SQM',
+      'ورق خام',
+      'شیت خام',
+      'RAW_SHEET',
+    );
+    let estimatedRawSheetsCost = 0;
+    let hasMissingRawSheetRate = false;
+    for (const item of billableItems as any[]) {
+      const area = (item.lengthMm * item.widthMm * item.quantity) / 1000000;
+      if (area <= 0) continue;
+      const prodPurchase = item.materialProductId
+        ? productPriceById.get(item.materialProductId)
+        : undefined;
+      if (prodPurchase && prodPurchase > 0) {
+        estimatedRawSheetsCost += (area / 3.416) * prodPurchase;
+      } else if (fallbackRawSheetRatePerSqM !== null) {
+        estimatedRawSheetsCost += area * fallbackRawSheetRatePerSqM;
+      } else {
+        hasMissingRawSheetRate = true;
+      }
+    }
+    estimatedRawSheetsCost = Math.round(estimatedRawSheetsCost);
+    if (totalAreaSqM > 0 && hasMissingRawSheetRate) {
+      missingCostItems.push('نرخ ورق خام (مترمربع) یا قیمت خرید کالا');
+    }
+
+    const pvcRatePerMeter = resolveRate('PVC_EDGE_METER', 'نوار لبه', 'نوار PVC');
+    let estimatedPvcCost = 0;
+    if (totalEdgeMeters > 0) {
+      if (pvcRatePerMeter !== null) {
+        estimatedPvcCost = Math.round(totalEdgeMeters * pvcRatePerMeter);
+      } else {
+        missingCostItems.push('نرخ نوار لبه PVC (متر)');
+      }
+    }
+
+    const glueWeightGrams = Math.round(totalEdgeMeters * 25); // ۲۵ گرم چسب گرانول در هر متر
+    const glueRatePerKg = resolveRate('GLUE_KG', 'چسب گرانول');
+    let estimatedGlueCost = 0;
+    if (glueWeightGrams > 0) {
+      if (glueRatePerKg !== null) {
+        estimatedGlueCost = Math.round((glueWeightGrams / 1000) * glueRatePerKg);
+      } else {
+        missingCostItems.push('نرخ چسب گرانول (کیلوگرم)');
+      }
+    }
+
+    // هزینه رنگ مصرف‌شده (ابتدا بهای واقعی بچ رنگ، در نبود آن نرخ مصوب رنگ)
+    const paintRatePerKg = resolveRate('PAINT_KG', 'رنگ');
+    let missingPaintRate = false;
     const estimatedPaintCost = Math.round(
       order.paintBatches.reduce((sum, b: any) => {
         if ((b.materialCostRials || 0) > 0) return sum + b.materialCostRials;
-        return sum + ((b.actualWeightGrams || 0) / 1000) * 1600000;
+        if ((b.actualWeightGrams || 0) > 0) {
+          if (paintRatePerKg !== null) {
+            return sum + ((b.actualWeightGrams || 0) / 1000) * paintRatePerKg;
+          }
+          missingPaintRate = true;
+        }
+        return sum;
       }, 0),
     );
+    if (missingPaintRate) {
+      missingCostItems.push('بهای رنگ مصرفی (کیلوگرم)');
+    }
 
     // هزینه روکش و ممبران مصرف‌شده از انبار روکش
+    const veneerConsumptions: any[] = (order as any).veneerConsumptions || [];
     const veneerMeters = Number(
-      (((order as any).veneerConsumptions || []).reduce((sum: number, c: any) => sum + (c.usedLengthMm || 0), 0) / 1000).toFixed(2),
+      (veneerConsumptions.reduce((sum: number, c: any) => sum + (c.usedLengthMm || 0), 0) / 1000).toFixed(2),
     );
+    const veneerRatePerMeter = resolveRate('VENEER_METER', 'روکش');
+    let missingVeneerRate = false;
     const estimatedVeneerCost = Math.round(
-      ((order as any).veneerConsumptions || []).reduce((sum: number, c: any) => sum + (c.costAmount || 0), 0),
+      veneerConsumptions.reduce((sum: number, c: any) => {
+        if ((c.costAmount || 0) > 0) return sum + c.costAmount;
+        if ((c.usedLengthMm || 0) > 0) {
+          if (veneerRatePerMeter !== null) {
+            return sum + (c.usedLengthMm / 1000) * veneerRatePerMeter;
+          }
+          missingVeneerRate = true;
+        }
+        return sum;
+      }, 0),
     );
+    if (missingVeneerRate) {
+      missingCostItems.push('بهای روکش مصرفی');
+    }
 
-    // مصرفی‌های سطح (لاینر نوری، نوار استیل) و یراق‌آلات / متعلقات مستقل (سرستون، شلف، جاگیلاسی) بدون ورود به سطح شیت
+    // مصرفی‌های سطح (لاینر نوری، نوار استیل) و یراق‌آلات / متعلقات مستقل
+    const lightLinerRate = resolveRate('CONSUMABLE_LIGHT_LINER', 'لاینر نوری');
+    const consumableMeterRate = resolveRate('CONSUMABLE_METER', 'مصرفی متری', 'نوار استیل');
+    const capitalRate = resolveRate('ACCESSORY_CAPITAL', 'سرستون');
+    const stemwareRate = resolveRate('ACCESSORY_STEMWARE_RACK', 'جاگیلاسی');
+    const accessoryUnitRate = resolveRate('ACCESSORY_UNIT', 'متعلقات', 'یراق');
+
     let consumablesLinearMeters = 0;
     let estimatedConsumablesCost = 0;
+    let missingConsumableRate = false;
     let accessoriesCount = 0;
     let estimatedAccessoriesCost = 0;
+    let missingAccessoryRate = false;
+
     for (const item of order.cuttingListItems || []) {
       const snap =
         item.designSnapshot && typeof item.designSnapshot === 'object' && !Array.isArray(item.designSnapshot)
@@ -10328,19 +11276,42 @@ export class WoodIndustryService implements OnModuleInit {
         const meta = snap.consumableMeta as Record<string, any>;
         const meters = Math.max(0, Number(meta.linearMeters ?? 0)) * qty;
         consumablesLinearMeters += meters;
-        const ratePerMeter = meta.kind === 'LIGHT_LINER' ? 350000 : 220000;
-        estimatedConsumablesCost += Math.round(meters * ratePerMeter);
+        const ratePerMeter =
+          meta.kind === 'LIGHT_LINER'
+            ? lightLinerRate ?? consumableMeterRate
+            : consumableMeterRate;
+        if (meters > 0) {
+          if (ratePerMeter !== null) {
+            estimatedConsumablesCost += Math.round(meters * ratePerMeter);
+          } else {
+            missingConsumableRate = true;
+          }
+        }
       } else if (snap.bomKind === 'HARDWARE_ACCESSORY' && snap.accessoryMeta && typeof snap.accessoryMeta === 'object') {
         const meta = snap.accessoryMeta as Record<string, any>;
         accessoriesCount += qty;
         const unitRate =
-          meta.kind === 'CAPITAL' ? 850000 : meta.kind === 'STEMWARE_RACK' ? 650000 : 450000;
-        estimatedAccessoriesCost += Math.round(qty * unitRate);
+          meta.kind === 'CAPITAL'
+            ? capitalRate ?? accessoryUnitRate
+            : meta.kind === 'STEMWARE_RACK'
+              ? stemwareRate ?? accessoryUnitRate
+              : accessoryUnitRate;
+        if (unitRate !== null) {
+          estimatedAccessoriesCost += Math.round(qty * unitRate);
+        } else {
+          missingAccessoryRate = true;
+        }
       } else if (snap.bomKind === 'INDEPENDENT_PART' && snap.accessoryMeta) {
         accessoriesCount += qty;
       }
     }
     consumablesLinearMeters = Math.round(consumablesLinearMeters * 1000) / 1000;
+    if (missingConsumableRate) {
+      missingCostItems.push('نرخ متری مصرفی‌ها');
+    }
+    if (missingAccessoryRate) {
+      missingCostItems.push('نرخ متعلقات و یراق');
+    }
 
     const netMaterialCost = Math.max(
       0,
@@ -10354,18 +11325,76 @@ export class WoodIndustryService implements OnModuleInit {
         offcutSavings,
     );
 
-    // دستمزد مستقیم (برش و نوار و مونتاژ)
-    const directLaborCost = Math.round((totalAreaSqM * 450000) + (totalEdgeMeters * 18000));
+    // دستمزد مستقیم (برش و نوار و مونتاژ) از نرخ مصوب
+    const laborSqmRate = resolveRate('LABOR_SQM', 'دستمزد برش و مونتاژ', 'دستمزد ساخت');
+    const laborEdgeRate = resolveRate('LABOR_EDGE_METER', 'دستمزد نوار لبه');
+    let directLaborCost = 0;
+    if (totalAreaSqM > 0 || totalEdgeMeters > 0) {
+      const sqLabor = totalAreaSqM > 0 && laborSqmRate !== null ? totalAreaSqM * laborSqmRate : 0;
+      const edgeLabor = totalEdgeMeters > 0 && laborEdgeRate !== null ? totalEdgeMeters * laborEdgeRate : 0;
+      directLaborCost = Math.round(sqLabor + edgeLabor);
+      if ((totalAreaSqM > 0 && laborSqmRate === null) || (totalEdgeMeters > 0 && laborEdgeRate === null)) {
+        missingCostItems.push('نرخ دستمزد برش و نوار');
+      }
+    }
 
-    // سربار دستگاه و استهلاک ابزار
-    const machineDepreciationCost = Math.round((totalAreaSqM * 120000) + (totalEdgeMeters * 8000));
+    // سربار دستگاه و استهلاک ابزار از نرخ مصوب
+    const overheadSqmRate = resolveRate('OVERHEAD_SQM', 'استهلاک و سربار', 'سربار کارگاه');
+    const overheadEdgeRate = resolveRate('OVERHEAD_EDGE_METER', 'سربار نوار');
+    let machineDepreciationCost = 0;
+    if (totalAreaSqM > 0 || totalEdgeMeters > 0) {
+      const sqOver = totalAreaSqM > 0 && overheadSqmRate !== null ? totalAreaSqM * overheadSqmRate : 0;
+      const edgeOver = totalEdgeMeters > 0 && overheadEdgeRate !== null ? totalEdgeMeters * overheadEdgeRate : 0;
+      machineDepreciationCost = Math.round(sqOver + edgeOver);
+      if ((totalAreaSqM > 0 && overheadSqmRate === null) || (totalEdgeMeters > 0 && overheadEdgeRate === null)) {
+        missingCostItems.push('نرخ سربار و استهلاک دستگاه');
+      }
+    }
 
-    const totalCost = netMaterialCost + directLaborCost + machineDepreciationCost;
+    // هزینه خرابی‌های تأییدشده و برطرف‌شده ثبت‌شده روی سفارش (تنها موارد تأییدشده)
+    const confirmedDefects: Array<{
+      totalDefectCost: number;
+      materialScrapCost: number;
+      reworkLaborCost: number;
+      overheadCost: number;
+    }> = (this.prisma as any).defectDossier?.findMany
+      ? await (this.prisma as any).defectDossier
+          .findMany({
+            where: {
+              productionOrderId: orderId,
+              status: { in: ['CONFIRMED', 'RESOLVED'] },
+            },
+            select: {
+              totalDefectCost: true,
+              materialScrapCost: true,
+              reworkLaborCost: true,
+              overheadCost: true,
+            },
+          })
+          .catch(() => [])
+      : [];
+    const confirmedDefectCost = Math.round(
+      confirmedDefects.reduce((sum, d) => {
+        const sub = (d.materialScrapCost || 0) + (d.reworkLaborCost || 0) + (d.overheadCost || 0);
+        const eff = (d.totalDefectCost || 0) > 0 ? d.totalDefectCost : sub;
+        return sum + eff;
+      }, 0),
+    );
+
+    const totalCost = netMaterialCost + directLaborCost + machineDepreciationCost + confirmedDefectCost;
     const revenue = order.contract?.totalAmount ?? null;
-    const grossProfit = revenue === null ? null : revenue - totalCost;
-    const profitMarginPercent = revenue !== null && revenue > 0 && grossProfit !== null
-      ? Number(((grossProfit / revenue) * 100).toFixed(1))
-      : null;
+    const isComplete = missingCostItems.length === 0;
+    const costStatus: 'COMPLETE' | 'PARTIAL' | 'NO_RATES' = isComplete
+      ? 'COMPLETE'
+      : totalCost > 0
+        ? 'PARTIAL'
+        : 'NO_RATES';
+    // در صورت ناقص بودن نرخ‌ها، سود صوری ۱۰۰٪ محاسبه نمی‌شود.
+    const grossProfit = isComplete && revenue !== null ? revenue - totalCost : null;
+    const profitMarginPercent =
+      isComplete && revenue !== null && revenue > 0 && grossProfit !== null
+        ? Number(((grossProfit / revenue) * 100).toFixed(1))
+        : null;
 
     return {
       orderId: order.id,
@@ -10378,6 +11407,9 @@ export class WoodIndustryService implements OnModuleInit {
       glueWeightGrams,
       consumablesLinearMeters,
       accessoriesCount,
+      costStatus,
+      isComplete,
+      missingCostItems,
       breakdown: {
         rawSheetsCost: estimatedRawSheetsCost,
         pvcCost: estimatedPvcCost,
@@ -10387,6 +11419,7 @@ export class WoodIndustryService implements OnModuleInit {
         veneerMeters,
         consumablesCost: estimatedConsumablesCost,
         accessoriesCost: estimatedAccessoriesCost,
+        confirmedDefectCost,
         offcutSavings,
         netMaterialCost,
         directLaborCost,
@@ -10542,12 +11575,16 @@ export class WoodIndustryService implements OnModuleInit {
       return pName.includes(mName) || mName.includes(pName) || p.sku.includes('RAW-MDF');
     });
 
-    const physicalStockSum = matchingProduct
+    const physicalStockSum: number | null = matchingProduct
       ? matchingProduct.inventories.reduce((acc: number, inv: { quantity: number }) => acc + inv.quantity, 0)
-      : 35;
-    const minStockThreshold = matchingProduct?.minStock || 15;
-    const projectedStockAfterOrder = physicalStockSum - requiredFullSheets;
-    const isBelowMinStock = projectedStockAfterOrder < minStockThreshold;
+      : null;
+    const minStockThreshold: number | null = matchingProduct ? (matchingProduct.minStock ?? 0) : null;
+    const projectedStockAfterOrder: number | null =
+      physicalStockSum !== null ? physicalStockSum - requiredFullSheets : null;
+    const isBelowMinStock =
+      projectedStockAfterOrder !== null && minStockThreshold !== null
+        ? projectedStockAfterOrder < minStockThreshold
+        : false;
 
     const fullSheetsGrossCost = requiredFullSheets * sheetPrice;
     const totalServicesCost = (requiredFullSheets * cutPricePerSheet) + Math.round(totalPvcMeters * pvcPricePerMeter);
@@ -10555,7 +11592,7 @@ export class WoodIndustryService implements OnModuleInit {
 
     const partsFromOffcutsCount = allocatedParts.filter((p) => p.source === 'OFFCUT').length;
     const offcutCoveragePercent = totalPiecesCount > 0 ? Math.round((partsFromOffcutsCount / totalPiecesCount) * 100) : 0;
-    const wasteReductionScore = Math.min(100, Math.round(offcutCoveragePercent * 0.95 + 10));
+    const wasteReductionScore = offcutCoveragePercent;
 
     return {
       summary: {
@@ -10569,16 +11606,22 @@ export class WoodIndustryService implements OnModuleInit {
         wasteReductionScore,
       },
       warehouseStatus: {
-        productName: matchingProduct?.name || primaryMaterialName || 'ورق MDF استاندارد',
-        productSku: matchingProduct?.sku || 'RAW-MDF-16',
+        productName: matchingProduct?.name || primaryMaterialName || 'نامشخص (بدون کالای انبار)',
+        productSku: matchingProduct?.sku ?? null,
         currentStockQty: physicalStockSum,
         minStockThreshold,
         projectedStockAfterOrder,
         isBelowMinStock,
-        statusLevel: isBelowMinStock ? 'CRITICAL_SHORTAGE' : 'SAFE',
-        alertMessage: isBelowMinStock
-          ? `هشدار نقطه سفارش: موجودی انبار (${physicalStockSum}) پس از اجرای این سفارش به ${projectedStockAfterOrder} ورق کاهش می‌یابد که زیر حد کسری (${minStockThreshold}) است! پیشنهاد ثبت سفارش خرید.`
-          : `موجودی انبار در سطح مطمئن است (${physicalStockSum} ورق موجود، نقطه سفارش ${minStockThreshold} ورق).`,
+        statusLevel: !matchingProduct
+          ? 'UNMATCHED_PRODUCT'
+          : isBelowMinStock
+            ? 'CRITICAL_SHORTAGE'
+            : 'SAFE',
+        alertMessage: !matchingProduct
+          ? 'کالای متناظر در انبار یافت نشد — موجودی واقعی برای بررسی کسری ثبت نشده است.'
+          : isBelowMinStock
+            ? `هشدار نقطه سفارش: موجودی انبار (${physicalStockSum}) پس از اجرای این سفارش به ${projectedStockAfterOrder} ورق کاهش می‌یابد که زیر حد کسری (${minStockThreshold}) است! پیشنهاد ثبت سفارش خرید.`
+            : `موجودی انبار در سطح مطمئن است (${physicalStockSum} ورق موجود، نقطه سفارش ${minStockThreshold} ورق).`,
       },
       costSummary: {
         rawSheetPrice: sheetPrice,
@@ -11230,8 +12273,26 @@ export class WoodIndustryService implements OnModuleInit {
   // ───────────────────────── گیت کنترل کیفیت و تحویل بین‌ایستگاهی ─────────────────────────
   async processStationHandover(
     dto: StationHandoverDto,
-    operatorUser?: { userId?: string; id?: string; username?: string; fullName?: string; role: string },
-    internalOptions?: { controlCenterDecision?: 'RETURN_TO_PREVIOUS' | 'APPROVE_TO_NEXT' | 'SCRAP_REMAKE' },
+    operatorUser?: {
+      userId?: string;
+      id?: string;
+      username?: string;
+      fullName?: string;
+      role: string;
+      kioskOperator?: {
+        employeeId?: string;
+        linkedUserId?: string | null;
+        stationUserId?: string;
+        personnelCode?: string;
+        fullName?: string;
+      };
+    },
+    internalOptions?: {
+      controlCenterDecision?: 'RETURN_TO_PREVIOUS' | 'APPROVE_TO_NEXT' | 'SCRAP_REMAKE';
+      skipOrderLockInTx?: boolean;
+      incomingBatchReviewRestoreForStation?: string;
+      skipAuthCheck?: boolean;
+    },
   ) {
     const order = await this.prisma.productionOrder.findUnique({
       where: { id: dto.productionOrderId },
@@ -11239,6 +12300,44 @@ export class WoodIndustryService implements OnModuleInit {
     });
     if (!order) throw new NotFoundException('سفارش تولید یافت نشد.');
 
+    const prepared = await this.prepareStationHandover(
+      this.prisma,
+      order,
+      dto,
+      operatorUser,
+      internalOptions,
+    );
+
+    return this.runInTx((tx) =>
+      this.executeStationHandoverInTx(tx, order, dto, prepared, operatorUser, internalOptions),
+    );
+  }
+
+  private async prepareStationHandover(
+    client: any,
+    order: any,
+    dto: StationHandoverDto,
+    operatorUser?: {
+      userId?: string;
+      id?: string;
+      username?: string;
+      fullName?: string;
+      role: string;
+      kioskOperator?: {
+        employeeId?: string;
+        linkedUserId?: string | null;
+        stationUserId?: string;
+        personnelCode?: string;
+        fullName?: string;
+      };
+    },
+    internalOptions?: {
+      controlCenterDecision?: 'RETURN_TO_PREVIOUS' | 'APPROVE_TO_NEXT' | 'SCRAP_REMAKE';
+      skipOrderLockInTx?: boolean;
+      incomingBatchReviewRestoreForStation?: string;
+      skipAuthCheck?: boolean;
+    },
+  ) {
     // گیت آزادسازی خط تولید: سفارش در وضعیت پیش‌فاکتور (پیش‌نویس) بدون بیعانه یا مجوز اعتباری مدیر امکان تحویل بین‌ایستگاهی ندارد
     if (order.status === 'DRAFT') {
       throw new BadRequestException({
@@ -11251,68 +12350,51 @@ export class WoodIndustryService implements OnModuleInit {
       throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
     }
 
-    const operatorName = operatorUser?.fullName || operatorUser?.username || dto.operatorName || 'اپراتور ایستگاه';
-    const operatorUserId = operatorUser?.userId ?? operatorUser?.id ?? null;
+    const actor = this.resolveWorkshopActor(operatorUser, dto.operatorName, true);
+    const operatorName = actor.operatorName;
+    const operatorUserId = actor.attributedUserId;
     const fromStation = normalizeStationCode(dto.fromStationCode);
     const rawToStation = normalizeStationCode(dto.toStationCode);
     const pieceIndex = dto.pieceIndex && dto.pieceIndex > 0 ? dto.pieceIndex : 1;
-    const effectiveStatus = dto.status || 'ACCEPTED';
-    const disposition = dto.disposition || (effectiveStatus === 'ACCEPTED' ? 'ACCEPTED' : 'REWORK_IN_PROGRESS');
+    const disposition =
+      dto.disposition || (dto.status && dto.status !== 'ACCEPTED' ? 'REWORK_IN_PROGRESS' : 'ACCEPTED');
+    const effectiveStatus =
+      disposition === 'REWORK_ACCEPTED' || dto.status === 'REWORK_ACCEPTED'
+        ? 'ACCEPTED'
+        : dto.status || 'ACCEPTED';
     const isForwardHandover =
       effectiveStatus === 'ACCEPTED' || disposition === 'REWORK_ACCEPTED';
+    const authStation = normalizeStationCode(
+      internalOptions?.incomingBatchReviewRestoreForStation || fromStation,
+    );
 
-    // اعتبارسنجی ۱: فهرست ایستگاه‌های مجاز کارگاه
-    const activeWorkstations = await this.prisma.workstation.findMany({
-      where: { isActive: true },
-      select: { code: true, name: true, assignedUserId: true },
-    });
+    const { activeWorkstations } = internalOptions?.skipAuthCheck
+      ? {
+          activeWorkstations: await client.workstation.findMany({
+            where: { isActive: true },
+            select: { id: true, code: true, name: true, assignedUserId: true },
+          }),
+        }
+      : await this.assertOperatorAuthorizedForStation(
+          client,
+          authStation,
+          operatorUser,
+          operatorName,
+          order.id,
+        );
+
     const validStationCodes = new Set([
-      ...activeWorkstations.map(w => normalizeStationCode(w.code)),
+      ...activeWorkstations.map((w: any) => normalizeStationCode(w.code)),
       ...(order.customRoute || []).map(normalizeStationCode),
       ...WORKSHOP_STATION_ORDER,
     ]);
 
-    if (operatorUser && operatorUser.role !== 'ADMIN' && operatorUser.role !== 'MANAGER') {
-      const source = activeWorkstations.find(station => station.code === fromStation)
-        ?? activeWorkstations.find(station => normalizeStationCode(station.code) === fromStation);
-      const stationRoster = source
-        ? await loadWorkstationTeamRoster(this.prisma, source.code)
-        : undefined;
-      const isTeamMemberAuthorized = Boolean(
-        operatorUserId &&
-          stationRoster?.some(
-            (member) => member.userId === operatorUserId && member.isActive !== false,
-          ),
-      );
-      const isCollaboratorAuthorized =
-        operatorUserId && source?.assignedUserId && source.assignedUserId !== operatorUserId && !isTeamMemberAuthorized && (this.prisma as any).stationCollaborator?.findFirst
-          ? Boolean(
-              await (this.prisma as any).stationCollaborator.findFirst({
-                where: {
-                  productionOrderId: order.id,
-                  stationCode: fromStation,
-                  userId: operatorUserId,
-                  status: 'ACTIVE',
-                },
-                select: { id: true },
-              }),
-            )
-          : false;
-      if (!operatorUserId || !source || (source.assignedUserId && source.assignedUserId !== operatorUserId && !isTeamMemberAuthorized && !isCollaboratorAuthorized)) {
-        throw new ForbiddenException({
-          error: 'OPERATOR_NOT_AUTHORIZED',
-          message: `اپراتور ${operatorName} مجاز به ثبت عملیات در ایستگاه ${source?.name ?? fromStation} نیست.`,
-        });
-      }
-    }
-
     let part: any = null;
     if (dto.partId) {
-      part = await this.prisma.cuttingListItem.findUnique({ where: { id: dto.partId } });
+      part = await client.cuttingListItem.findUnique({ where: { id: dto.partId } });
       if (!part) {
-        // در صورتی که شناسه قطعه دارای پسوند شماره کپی فیزیکی باشد یا بارکد قطعه ارسال شده باشد
         const cleanPartId = dto.partId.replace(/-\d+$/, '');
-        part = await this.prisma.cuttingListItem.findFirst({
+        part = await client.cuttingListItem.findFirst({
           where: {
             productionOrderId: dto.productionOrderId,
             OR: [
@@ -11327,7 +12409,6 @@ export class WoodIndustryService implements OnModuleInit {
 
       dto.partId = part.id;
 
-      // اعتبارسنجی ۲: تعلق قطعه به سفارش
       if (part.productionOrderId !== dto.productionOrderId) {
         throw new BadRequestException({
           error: 'PART_NOT_BELONG_TO_ORDER',
@@ -11335,7 +12416,6 @@ export class WoodIndustryService implements OnModuleInit {
         });
       }
 
-      // اعتبارسنجی ۳: بازه شماره قطعه (بازه ۱ تا تعداد کل در ردیف)
       const maxPieces = Math.max(1, part.quantity || 1);
       if (pieceIndex < 1 || pieceIndex > maxPieces) {
         throw new BadRequestException({
@@ -11345,7 +12425,6 @@ export class WoodIndustryService implements OnModuleInit {
       }
     }
 
-    // تعیین و اعتبارسنجی ایستگاه مقصد بر اساس مسیر اختصاصی همان قطعه (برای تحویل روبه‌جلو)
     const currentOrderRoute = (order.customRoute || []).map(normalizeStationCode);
     let toStation = rawToStation;
 
@@ -11427,18 +12506,90 @@ export class WoodIndustryService implements OnModuleInit {
     }
 
     if (part && isForwardHandover && (toStation === 'CNC' || fromStation === 'CNC')) {
-      // گیت CNC: پیش از ورود یا خروج روبه‌جلوی ایستگاه ماشین‌کاری، پروفایل فنی معتبر همان نسخهٔ قطعه تأیید شده باشد.
       this.assertCncDesignReady(part);
     }
 
-    // به‌روزرسانی پویای مسیر کلی سفارش در صورتی که ایستگاه مقصد جدید باشد (گردش کار خوشه‌ای با حفظ ترتیب استاندارد ایستگاه‌ها)
     const route = currentOrderRoute.includes(toStation)
       ? currentOrderRoute
       : orderWorkshopStations([...currentOrderRoute, toStation]);
 
-    // اجرای اتمیک تغییر وضعیت و ثبت سوابق درون تراکنش دیتابیس با قفل ردیف (FOR UPDATE)
-    return this.prisma.$transaction(async (tx) => {
-      const [state] = await tx.$queryRaw<
+    return {
+      operatorName,
+      operatorUserId,
+      fromStation,
+      toStation,
+      pieceIndex,
+      effectiveStatus,
+      disposition,
+      isForwardHandover,
+      activeWorkstations,
+      part,
+      currentOrderRoute,
+      route,
+    };
+  }
+
+  private async executeStationHandoverInTx(
+    tx: any,
+    order: any,
+    dto: StationHandoverDto,
+    prepared: {
+      operatorName: string;
+      operatorUserId: string | null;
+      fromStation: string;
+      toStation: string;
+      pieceIndex: number;
+      effectiveStatus: string;
+      disposition: string;
+      isForwardHandover: boolean;
+      activeWorkstations: any[];
+      part: any;
+      currentOrderRoute: string[];
+      route: string[];
+    },
+    operatorUser?: { userId?: string; id?: string; username?: string; fullName?: string; role: string },
+    internalOptions?: {
+      controlCenterDecision?: 'RETURN_TO_PREVIOUS' | 'APPROVE_TO_NEXT' | 'SCRAP_REMAKE';
+      skipOrderLockInTx?: boolean;
+      incomingBatchReviewRestoreForStation?: string;
+    },
+  ) {
+    const {
+      operatorName,
+      operatorUserId,
+      fromStation,
+      toStation,
+      pieceIndex,
+      effectiveStatus,
+      disposition,
+      isForwardHandover,
+      activeWorkstations,
+      part,
+      currentOrderRoute,
+      route,
+    } = prepared;
+    const normRequestId = String(dto.requestId ?? '').trim();
+
+    let state: {
+      status: string;
+      isPaused?: boolean | null;
+      actualMinutes?: number | null;
+      currentStationStartedAt?: Date | null;
+      startDate?: Date | null;
+      currentStage?: string | null;
+    } | undefined;
+
+    if (internalOptions?.skipOrderLockInTx) {
+      state = {
+        status: order.status,
+        isPaused: (order as any).isPaused,
+        actualMinutes: order.actualMinutes,
+        currentStationStartedAt: order.currentStationStartedAt,
+        startDate: order.startDate,
+        currentStage: order.currentStage,
+      };
+    } else {
+      const [lockedState] = await tx.$queryRaw<
         {
           status: string;
           isPaused?: boolean | null;
@@ -11448,237 +12599,271 @@ export class WoodIndustryService implements OnModuleInit {
           currentStage?: string | null;
         }[]
       >`SELECT status, "actualMinutes", "currentStationStartedAt", "startDate", "currentStage", "isPaused" FROM "ProductionOrder" WHERE id = ${dto.productionOrderId} FOR UPDATE`;
-      if (!state || ['COMPLETED', 'CANCELLED'].includes(state.status)) {
-        throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
-      }
-      if ((state as any).isPaused === true) {
-        throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
-      }
-      let lockedPart: any = null;
-      if (dto.partId) {
-        const rows = await tx.$queryRaw<any[]>`SELECT * FROM "CuttingListItem" WHERE id = ${dto.partId} FOR UPDATE`;
-        lockedPart = rows[0];
-        if (!lockedPart) throw new NotFoundException('قطعه مورد نظر یافت نشد.');
+      state = lockedState;
+    }
 
-        // تضمین اتمیک Idempotency درون تراکنش + گیت قفل ارجاع به مدیر + جلوگیری از تصمیم تکراری/برگشت نامعتبر
-        const targetPieceInfo = Array.isArray(lockedPart.pieceStatuses)
-          ? (lockedPart.pieceStatuses as any[]).find((p) => Number(p.index) === pieceIndex)
-          : undefined;
-        const lockedCurStation = normalizeStationCode(
-          String(targetPieceInfo?.currentStationCode || lockedPart.currentStationCode || ''),
-        );
-        const lockedPieceStatus = String(targetPieceInfo?.status || lockedPart.status || '')
-          .trim()
-          .toUpperCase();
-        const lockedPieceDisp = String(targetPieceInfo?.disposition || '')
-          .trim()
-          .toUpperCase();
-        const isRemakeAlreadyOrdered =
-          targetPieceInfo?.remakeRequested === true ||
-          targetPieceInfo?.qcResolvedDisposition === 'SCRAP_REMAKE' ||
-          lockedPieceDisp === 'SCRAP_REMAKE_ORDERED';
-        const isActivelyFlaggedForQc =
-          !isRemakeAlreadyOrdered &&
-          (lockedPieceStatus === 'MANAGER_REVIEW' ||
-            lockedPieceStatus === 'DEFECT_REPORTED' ||
-            lockedPieceStatus === 'REWORK' ||
-            lockedPieceDisp === 'ESCALATED_TO_MANAGER' ||
-            lockedPieceDisp === 'RETURNED_TO_PREVIOUS_STAGE');
+    if (!state || ['COMPLETED', 'CANCELLED'].includes(state.status)) {
+      throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
+    }
+    if ((state as any).isPaused === true) {
+      throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
+    }
 
-        // گارد تراکنشی مرکز کنترل مدیریت (جلوگیری از تصمیم تکراری در کلیک‌های هم‌زمان و برگشت بی‌معنی مثل SAW→SAW)
-        if (internalOptions?.controlCenterDecision) {
-          const decision = internalOptions.controlCenterDecision;
-          if (decision === 'SCRAP_REMAKE') {
-            if (isRemakeAlreadyOrdered || !isActivelyFlaggedForQc) {
-              throw new BadRequestException({
-                error: 'QC_DECISION_ALREADY_APPLIED',
-                message: 'دستور برش و ساخت مجدد قبلاً ثبت شده یا این قطعه دیگر در صف بررسی کیفی نیست.',
-              });
-            }
-          } else if (decision === 'APPROVE_TO_NEXT') {
-            if (!isActivelyFlaggedForQc) {
-              throw new BadRequestException({
-                error: 'QC_DECISION_ALREADY_APPLIED',
-                message: 'این قطعه قبلاً تعیین تکلیف شده و دیگر در صف بررسی کیفی نیست.',
-              });
-            }
-          } else if (decision === 'RETURN_TO_PREVIOUS') {
-            if (!isActivelyFlaggedForQc) {
-              throw new BadRequestException({
-                error: 'QC_DECISION_ALREADY_APPLIED',
-                message: 'این قطعه قبلاً تعیین تکلیف شده و دیگر در صف بررسی کیفی نیست.',
-              });
-            }
-            const lockedPieceContext =
-              Array.isArray(targetPieceInfo?.customWorkflowSteps) &&
-              targetPieceInfo.customWorkflowSteps.length > 0
-                ? { ...lockedPart, customWorkflowSteps: targetPieceInfo.customWorkflowSteps }
-                : lockedPart;
-            const lockedActualPrev = getPreviousPieceStation(
-              route,
-              lockedPieceContext,
-              lockedCurStation || fromStation,
-            );
-            if (lockedCurStation && toStation === lockedCurStation) {
-              if (
-                lockedPieceDisp === 'RETURNED_TO_PREVIOUS_STAGE' &&
-                targetPieceInfo?.qcResolvedDisposition === 'RETURN_TO_PREVIOUS'
-              ) {
-                throw new BadRequestException({
-                  error: 'QC_DECISION_ALREADY_APPLIED',
-                  message: 'برگشت این قطعه به مرحلهٔ قبل قبلاً ثبت شده است.',
-                });
-              }
-              throw new BadRequestException({
-                error: 'NO_PREVIOUS_STATION_AVAILABLE',
-                message:
-                  'این قطعه هم‌اکنون در اولین ایستگاه مسیر تولید قرار دارد و مرحلهٔ قبلی برای برگشت وجود ندارد.',
-              });
-            }
-            if (!lockedActualPrev) {
-              throw new BadRequestException({
-                error: 'NO_PREVIOUS_STATION_AVAILABLE',
-                message:
-                  'این قطعه هم‌اکنون در اولین ایستگاه مسیر تولید قرار دارد و مرحلهٔ قبلی برای برگشت وجود ندارد.',
-              });
-            }
-          }
+    if (normRequestId && typeof (tx as any).stationHandoverLog?.findMany === 'function') {
+      const recentForReq = await (tx as any).stationHandoverLog.findMany({
+        where: {
+          productionOrderId: dto.productionOrderId,
+          partId: dto.partId || null,
+          ...(dto.partId ? { pieceIndex } : {}),
+          fromStationCode: fromStation,
+          toStationCode: toStation,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+      });
+      const existingByReq = (recentForReq || []).find((log: any) => {
+        const snap = log?.collaboratorsSnapshot;
+        if (Array.isArray(snap)) {
+          return snap.some((entry: any) => entry?.requestId === normRequestId);
         }
+        if (snap && typeof snap === 'object') {
+          return (snap as any).requestId === normRequestId;
+        }
+        return false;
+      });
+      if (existingByReq) {
+        return existingByReq;
+      }
+    }
 
-        // گارد عمومی جلوگیری از برگشت به همان ایستگاه یا تکرار دستور ساخت مجدد حتی خارج از مرکز کنترل
-        if (!isForwardHandover && disposition === 'RETURNED_TO_PREVIOUS_STAGE') {
-          if (toStation === fromStation || (lockedCurStation && toStation === lockedCurStation)) {
-            if (lockedPieceDisp === 'RETURNED_TO_PREVIOUS_STAGE' && lockedCurStation === toStation) {
+    let lockedPart: any = null;
+    if (dto.partId) {
+      const rows = await tx.$queryRaw<any[]>`SELECT * FROM "CuttingListItem" WHERE id = ${dto.partId} FOR UPDATE`;
+      lockedPart = rows[0];
+      if (!lockedPart) throw new NotFoundException('قطعه مورد نظر یافت نشد.');
+
+      const targetPieceInfo = Array.isArray(lockedPart.pieceStatuses)
+        ? (lockedPart.pieceStatuses as any[]).find((p) => Number(p.index) === pieceIndex)
+        : undefined;
+      const lockedCurStation = normalizeStationCode(
+        String(targetPieceInfo?.currentStationCode || lockedPart.currentStationCode || ''),
+      );
+      const lockedPieceStatus = String(targetPieceInfo?.status || lockedPart.status || '')
+        .trim()
+        .toUpperCase();
+      const lockedPieceDisp = String(targetPieceInfo?.disposition || '')
+        .trim()
+        .toUpperCase();
+      const isRemakeAlreadyOrdered =
+        targetPieceInfo?.remakeRequested === true ||
+        targetPieceInfo?.qcResolvedDisposition === 'SCRAP_REMAKE' ||
+        lockedPieceDisp === 'SCRAP_REMAKE_ORDERED';
+      const isActivelyFlaggedForQc =
+        !isRemakeAlreadyOrdered &&
+        (lockedPieceStatus === 'MANAGER_REVIEW' ||
+          lockedPieceStatus === 'DEFECT_REPORTED' ||
+          lockedPieceStatus === 'REWORK' ||
+          lockedPieceDisp === 'ESCALATED_TO_MANAGER' ||
+          lockedPieceDisp === 'RETURNED_TO_PREVIOUS_STAGE');
+
+      if (internalOptions?.controlCenterDecision) {
+        const decision = internalOptions.controlCenterDecision;
+        if (decision === 'SCRAP_REMAKE') {
+          if (isRemakeAlreadyOrdered || !isActivelyFlaggedForQc) {
+            throw new BadRequestException({
+              error: 'QC_DECISION_ALREADY_APPLIED',
+              message: 'دستور برش و ساخت مجدد قبلاً ثبت شده یا این قطعه دیگر در صف بررسی کیفی نیست.',
+            });
+          }
+        } else if (decision === 'APPROVE_TO_NEXT') {
+          if (!isActivelyFlaggedForQc) {
+            throw new BadRequestException({
+              error: 'QC_DECISION_ALREADY_APPLIED',
+              message: 'این قطعه قبلاً تعیین تکلیف شده و دیگر در صف بررسی کیفی نیست.',
+            });
+          }
+        } else if (decision === 'RETURN_TO_PREVIOUS') {
+          if (!isActivelyFlaggedForQc) {
+            throw new BadRequestException({
+              error: 'QC_DECISION_ALREADY_APPLIED',
+              message: 'این قطعه قبلاً تعیین تکلیف شده و دیگر در صف بررسی کیفی نیست.',
+            });
+          }
+          const lockedPieceContext =
+            Array.isArray(targetPieceInfo?.customWorkflowSteps) &&
+            targetPieceInfo.customWorkflowSteps.length > 0
+              ? { ...lockedPart, customWorkflowSteps: targetPieceInfo.customWorkflowSteps }
+              : lockedPart;
+          const lockedActualPrev = getPreviousPieceStation(
+            route,
+            lockedPieceContext,
+            lockedCurStation || fromStation,
+          );
+          if (lockedCurStation && toStation === lockedCurStation) {
+            if (
+              lockedPieceDisp === 'RETURNED_TO_PREVIOUS_STAGE' &&
+              targetPieceInfo?.qcResolvedDisposition === 'RETURN_TO_PREVIOUS'
+            ) {
               throw new BadRequestException({
                 error: 'QC_DECISION_ALREADY_APPLIED',
-                message: 'این قطعه هم‌اکنون به همین ایستگاه برگشت داده شده است.',
+                message: 'برگشت این قطعه به مرحلهٔ قبل قبلاً ثبت شده است.',
               });
             }
             throw new BadRequestException({
               error: 'NO_PREVIOUS_STATION_AVAILABLE',
-              message: 'ایستگاه مقصد برگشت نمی‌تواند با ایستگاه فعلی قطعه یکسان باشد.',
+              message:
+                'این قطعه هم‌اکنون در اولین ایستگاه مسیر تولید قرار دارد و مرحلهٔ قبلی برای برگشت وجود ندارد.',
+            });
+          }
+          if (!lockedActualPrev) {
+            throw new BadRequestException({
+              error: 'NO_PREVIOUS_STATION_AVAILABLE',
+              message:
+                'این قطعه هم‌اکنون در اولین ایستگاه مسیر تولید قرار دارد و مرحلهٔ قبلی برای برگشت وجود ندارد.',
             });
           }
         }
-        if (!isForwardHandover && disposition === 'SCRAP_REMAKE_ORDERED' && isRemakeAlreadyOrdered) {
+      }
+
+      if (!isForwardHandover && disposition === 'RETURNED_TO_PREVIOUS_STAGE') {
+        if (toStation === fromStation || (lockedCurStation && toStation === lockedCurStation)) {
+          if (lockedPieceDisp === 'RETURNED_TO_PREVIOUS_STAGE' && lockedCurStation === toStation) {
+            throw new BadRequestException({
+              error: 'QC_DECISION_ALREADY_APPLIED',
+              message: 'این قطعه هم‌اکنون به همین ایستگاه برگشت داده شده است.',
+            });
+          }
           throw new BadRequestException({
-            error: 'QC_DECISION_ALREADY_APPLIED',
-            message: 'دستور برش و ساخت مجدد قبلاً برای این قطعه ثبت شده است.',
+            error: 'NO_PREVIOUS_STATION_AVAILABLE',
+            message: 'ایستگاه مقصد برگشت نمی‌تواند با ایستگاه فعلی قطعه یکسان باشد.',
           });
         }
-
-        if (Array.isArray(lockedPart.pieceStatuses)) {
-          const isManagerActor =
-            operatorUser?.role === 'ADMIN' || operatorUser?.role === 'MANAGER';
-          if (
-            targetPieceInfo &&
-            (targetPieceInfo.status === 'MANAGER_REVIEW' ||
-              targetPieceInfo.disposition === 'ESCALATED_TO_MANAGER') &&
-            (effectiveStatus === 'ACCEPTED' || disposition === 'REWORK_ACCEPTED') &&
-            !isManagerActor
-          ) {
-            throw new BadRequestException({
-              error: 'QC_ESCALATED_TO_MANAGER',
-              message:
-                'این قطعه به دلیل عدم تایید کیفی به مدیر ارجاع شده و تا زمان تعیین تکلیف در مرکز کنترل مدیریت قابل انتقال به مرحله بعد نیست.',
-            });
-          }
-          if (
-            effectiveStatus === 'ACCEPTED' &&
-            targetPieceInfo &&
-            targetPieceInfo.status === 'ACCEPTED' &&
-            targetPieceInfo.currentStationCode === toStation
-          ) {
-            const existingLog = await tx.stationHandoverLog.findFirst({
-              where: {
-                productionOrderId: dto.productionOrderId,
-                partId: dto.partId,
-                pieceIndex,
-                toStationCode: toStation,
-                status: 'ACCEPTED',
-              },
-              orderBy: { createdAt: 'desc' },
-            });
-            if (existingLog) return existingLog;
-          }
-
-          if (
-            isForwardHandover &&
-            fromStation === 'ASSM' &&
-            lockedPart.partKind === 'SUB_ASSEMBLY'
-          ) {
-            const readiness = await this.evaluateAssemblyReadinessInTx(
-              tx,
-              lockedPart,
-              targetPieceInfo?.pieceBarcode || resolvePieceBarcode(lockedPart, pieceIndex),
-            );
-            if (targetPieceInfo?.status === 'WAITING_COMPONENTS' || !readiness.ready) {
-              throw new BadRequestException({
-                error: 'ASSEMBLY_WAITING_COMPONENTS',
-                message:
-                  'این زیرمجموعه هنوز در انتظار تکمیل و اسکن تمام قطعات تشکیل‌دهنده در ایستگاه مونتاژ است و نمی‌تواند از ایستگاه ASSM خارج شود.',
-                boundChildrenCount: readiness.consumedCount,
-                requiredChildrenCount: readiness.requiredCount,
-              });
-            }
-          }
-        }
       }
-
-      if (!currentOrderRoute.includes(toStation)) {
-        await tx.productionOrder.update({ where: { id: order.id }, data: { customRoute: route } });
-      }
-
-      let collaboratorsSnapshot: any = undefined;
-      if (
-        (effectiveStatus === 'ACCEPTED' || disposition === 'REWORK_ACCEPTED') &&
-        (tx as any).stationCollaborator?.findMany
-      ) {
-        const activeCollabs = await (tx as any).stationCollaborator.findMany({
-          where: {
-            productionOrderId: dto.productionOrderId,
-            stationCode: fromStation,
-            status: 'ACTIVE',
-          },
+      if (!isForwardHandover && disposition === 'SCRAP_REMAKE_ORDERED' && isRemakeAlreadyOrdered) {
+        throw new BadRequestException({
+          error: 'QC_DECISION_ALREADY_APPLIED',
+          message: 'دستور برش و ساخت مجدد قبلاً برای این قطعه ثبت شده است.',
         });
-        if (activeCollabs.length > 0) {
-          const shareMap = computeEffectiveCollaboratorShares(activeCollabs);
-          collaboratorsSnapshot = activeCollabs.map((c: any) => ({
-            userId: c.userId,
-            operatorName: c.operatorName,
-            role: c.role,
-            sharePercent: shareMap.get(c.userId) ?? 0,
-          }));
-          for (const c of activeCollabs) {
-            const share = shareMap.get(c.userId) ?? 0;
-            await (tx as any).stationCollaborator.update({
-              where: { id: c.id },
-              data: {
-                rawPiecesCount: { increment: 1 },
-                weightedPieces: Math.round(((c.weightedPieces || 0) + share / 100) * 1000) / 1000,
-              },
+      }
+
+      if (Array.isArray(lockedPart.pieceStatuses)) {
+        const isManagerActor =
+          operatorUser?.role === 'ADMIN' || operatorUser?.role === 'MANAGER';
+        if (
+          targetPieceInfo &&
+          (targetPieceInfo.status === 'MANAGER_REVIEW' ||
+            targetPieceInfo.disposition === 'ESCALATED_TO_MANAGER') &&
+          (effectiveStatus === 'ACCEPTED' || disposition === 'REWORK_ACCEPTED') &&
+          !isManagerActor
+        ) {
+          throw new BadRequestException({
+            error: 'QC_ESCALATED_TO_MANAGER',
+            message:
+              'این قطعه به دلیل عدم تایید کیفی به مدیر ارجاع شده و تا زمان تعیین تکلیف در مرکز کنترل مدیریت قابل انتقال به مرحله بعد نیست.',
+          });
+        }
+        if (
+          isForwardHandover &&
+          targetPieceInfo &&
+          String(targetPieceInfo.status || '').trim().toUpperCase() === 'ACCEPTED' &&
+          normalizeStationCode(String(targetPieceInfo.currentStationCode || '')) === toStation
+        ) {
+          const existingLog = await tx.stationHandoverLog.findFirst({
+            where: {
+              productionOrderId: dto.productionOrderId,
+              partId: dto.partId,
+              pieceIndex,
+              toStationCode: toStation,
+              OR: [
+                { status: 'ACCEPTED' },
+                { disposition: 'REWORK_ACCEPTED' },
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+          if (existingLog) return existingLog;
+        }
+
+        if (
+          isForwardHandover &&
+          fromStation === 'ASSM' &&
+          lockedPart.partKind === 'SUB_ASSEMBLY'
+        ) {
+          const readiness = await this.evaluateAssemblyReadinessInTx(
+            tx,
+            lockedPart,
+            targetPieceInfo?.pieceBarcode || resolvePieceBarcode(lockedPart, pieceIndex),
+          );
+          if (targetPieceInfo?.status === 'WAITING_COMPONENTS' || !readiness.ready) {
+            throw new BadRequestException({
+              error: 'ASSEMBLY_WAITING_COMPONENTS',
+              message:
+                'این زیرمجموعه هنوز در انتظار تکمیل و اسکن تمام قطعات تشکیل‌دهنده در ایستگاه مونتاژ است و نمی‌تواند از ایستگاه ASSM خارج شود.',
+              boundChildrenCount: readiness.consumedCount,
+              requiredChildrenCount: readiness.requiredCount,
             });
           }
         }
       }
+    }
 
-      const handoverLog = await tx.stationHandoverLog.create({
-        data: {
+    if (!currentOrderRoute.includes(toStation)) {
+      await tx.productionOrder.update({ where: { id: order.id }, data: { customRoute: route } });
+    }
+
+    let collaboratorsSnapshot: any = normRequestId
+      ? { kind: 'HANDOVER_IDEMPOTENCY', requestId: normRequestId }
+      : undefined;
+    if (
+      (effectiveStatus === 'ACCEPTED' || disposition === 'REWORK_ACCEPTED') &&
+      (tx as any).stationCollaborator?.findMany
+    ) {
+      const activeCollabs = await (tx as any).stationCollaborator.findMany({
+        where: {
           productionOrderId: dto.productionOrderId,
-          partId: dto.partId || null,
-          fromStationCode: fromStation,
-          toStationCode: toStation,
-          operatorName,
-          operatorUserId,
-          pieceIndex,
-          status: effectiveStatus,
-          defectReason: dto.defectReason || null,
-          defectNotes: dto.defectNotes || null,
-          disposition,
-          photoUrl: dto.photoUrl || null,
-          ...(collaboratorsSnapshot ? { collaboratorsSnapshot } : {}),
+          stationCode: fromStation,
+          status: 'ACTIVE',
         },
       });
+      if (activeCollabs.length > 0) {
+        const shareMap = computeEffectiveCollaboratorShares(activeCollabs);
+        collaboratorsSnapshot = activeCollabs.map((c: any) => ({
+          userId: c.userId,
+          operatorName: c.operatorName,
+          role: c.role,
+          sharePercent: shareMap.get(c.userId) ?? 0,
+          ...(normRequestId ? { requestId: normRequestId } : {}),
+        }));
+        for (const c of activeCollabs) {
+          const share = shareMap.get(c.userId) ?? 0;
+          await (tx as any).stationCollaborator.update({
+            where: { id: c.id },
+            data: {
+              rawPiecesCount: { increment: 1 },
+              weightedPieces: Math.round(((c.weightedPieces || 0) + share / 100) * 1000) / 1000,
+            },
+          });
+        }
+      }
+    }
+
+    const handoverLog = await tx.stationHandoverLog.create({
+      data: {
+        productionOrderId: dto.productionOrderId,
+        partId: dto.partId || null,
+        fromStationCode: fromStation,
+        toStationCode: toStation,
+        operatorName,
+        operatorUserId,
+        pieceIndex,
+        status: effectiveStatus,
+        defectReason: dto.defectReason || null,
+        defectNotes: dto.defectNotes || null,
+        disposition,
+        photoUrl: dto.photoUrl || null,
+        ...(collaboratorsSnapshot ? { collaboratorsSnapshot } : {}),
+      },
+    });
 
       if (dto.partId && lockedPart) {
         const totalPieces = Math.max(1, lockedPart.quantity || 1);
@@ -12063,7 +13248,12 @@ export class WoodIndustryService implements OnModuleInit {
               allParts.length > 0
                 ? realPieceProgress
                 : Math.max(order.progressPercent, realPieceProgress),
-            ...(!hasAnyDefect && !anyRemainingAtFromStation
+            ...(!hasAnyDefect &&
+            !anyRemainingAtFromStation &&
+            !(
+              disposition === 'REWORK_ACCEPTED' &&
+              Boolean(state.currentStationStartedAt ?? order.currentStationStartedAt)
+            )
               ? { currentStationStartedAt: now }
               : {}),
             ...(elapsedMinutes > 0 ? { actualMinutes: nextActualMinutes } : {}),
@@ -12100,7 +13290,7 @@ export class WoodIndustryService implements OnModuleInit {
               where: { isActive: true, role: { in: ['ADMIN', 'MANAGER'] } },
               select: { id: true },
             });
-            const recipients = new Set(managers.map((m) => m.id));
+            const recipients = new Set<string>(managers.map((m: any) => String(m.id)));
             if (toStation && toStation !== fromStation) {
               const targetWs = activeWorkstations.find(
                 (w) => normalizeStationCode(w.code) === toStation,
@@ -12149,7 +13339,6 @@ export class WoodIndustryService implements OnModuleInit {
       }
 
       return handoverLog;
-    });
   }
 
   // ───────────────────────── زیرمجموعه فیزیکی (SUB_ASSEMBLY)، همزمانی اسکن و ضایعات پیش/پس از مونتاژ ─────────────────────────
@@ -12916,7 +14105,7 @@ export class WoodIndustryService implements OnModuleInit {
         data: {
           productionOrderId: lockedParentItem.productionOrderId,
           stationCode: 'ASSM',
-          operatorName: params.operatorName || 'اپراتور مونتاژ',
+          operatorName: params.operatorName || 'هویت ثبت‌نشده',
           barcode: childBarcode,
           action: 'ASSEMBLY_PIECE_BOUND',
           isSuccess: true,
@@ -12943,11 +14132,8 @@ export class WoodIndustryService implements OnModuleInit {
     dto: BindPieceToAssemblyDto,
     operatorUser?: { userId?: string; id?: string; username?: string; fullName?: string; role?: string },
   ) {
-    const operatorName =
-      dto.operatorName?.trim() ||
-      operatorUser?.fullName ||
-      operatorUser?.username ||
-      'اپراتور مونتاژ';
+    const actor = this.resolveWorkshopActor(operatorUser, dto.operatorName, true);
+    const operatorName = actor.operatorName;
     return this.prisma.$transaction(async (tx) => {
       return this.bindChildPieceInTx(tx, {
         productionOrderId: dto.productionOrderId,
@@ -12965,9 +14151,9 @@ export class WoodIndustryService implements OnModuleInit {
     operatorUser?: { userId?: string; id?: string; username?: string; fullName?: string; role?: string },
   ) {
     const operatorName =
-      dto.operatorName?.trim() ||
       operatorUser?.fullName ||
       operatorUser?.username ||
+      dto.operatorName?.trim() ||
       'اپراتور/کنترل کیفی';
     const anyPrisma = this.prisma as any;
     const run = typeof anyPrisma.$transaction === 'function'
@@ -13094,9 +14280,9 @@ export class WoodIndustryService implements OnModuleInit {
     operatorUser?: { userId?: string; id?: string; username?: string; fullName?: string; role?: string },
   ) {
     const operatorName =
-      dto.operatorName?.trim() ||
       operatorUser?.fullName ||
       operatorUser?.username ||
+      dto.operatorName?.trim() ||
       'کنترل کیفی / مدیر';
 
     return this.prisma.$transaction(async (tx) => {
@@ -13453,12 +14639,185 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   // ───────────────────────── فاز ۱ یکپارچه (1C): Snapshot v2 و پل تبدیل مشخصات مهندسی به لیست برش ─────────────────────────
-  async getOrderEngineSnapshot(orderId: string) {
+  private async assertStudioOrderAccess(
+    order: { id: string; sourceDraftId?: string | null; initialMaterials?: unknown },
+    currentUser?: any,
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    const initMat =
+      order.initialMaterials &&
+      typeof order.initialMaterials === 'object' &&
+      !Array.isArray(order.initialMaterials)
+        ? (order.initialMaterials as Record<string, unknown>)
+        : null;
+    const sourceDraftId =
+      (typeof order.sourceDraftId === 'string' && order.sourceDraftId.trim()
+        ? order.sourceDraftId.trim()
+        : null) ||
+      (typeof initMat?.sourceDraftId === 'string' && initMat.sourceDraftId.trim()
+        ? initMat.sourceDraftId.trim()
+        : null);
+    const createdById =
+      typeof initMat?.createdById === 'string' && initMat.createdById.trim()
+        ? initMat.createdById.trim()
+        : null;
+
+    const actorUserId = String(currentUser?.userId ?? currentUser?.id ?? '').trim();
+    const role = String(currentUser?.role ?? '').trim().toUpperCase();
+    if (role === Role.ADMIN || role === Role.MANAGER) {
+      return;
+    }
+
+    const anyDb = db as any;
+    if (sourceDraftId && typeof anyDb.woodOrderDraft?.findUnique === 'function') {
+      const sourceDraft = await anyDb.woodOrderDraft.findUnique({
+        where: { id: sourceDraftId },
+        select: {
+          createdById: true,
+          isFreeEntry: true,
+          payload: true,
+        },
+      });
+      if (sourceDraft) {
+        this.assertDraftAccess(sourceDraft, actorUserId, currentUser);
+        return;
+      }
+    }
+
+    if (createdById) {
+      if (!actorUserId || actorUserId !== createdById) {
+        throw new ForbiddenException('شما مجاز به دسترسی یا ویرایش این سفارش نیستید.');
+      }
+      return;
+    }
+
+    if (currentUser !== undefined && !actorUserId) {
+      throw new ForbiddenException('شناسه کاربر برای دسترسی به سفارش معتبر نیست.');
+    }
+  }
+
+  private requireExpectedOrderRevision(expectedRevision: number | undefined | null): number {
+    if (
+      expectedRevision === undefined ||
+      expectedRevision === null ||
+      typeof expectedRevision !== 'number' ||
+      !Number.isInteger(expectedRevision) ||
+      expectedRevision < 0
+    ) {
+      throw new BadRequestException({
+        code: 'EXPECTED_REVISION_REQUIRED',
+        error: 'EXPECTED_REVISION_REQUIRED',
+        message: 'ارسال نسخه مورد انتظار سفارش (expectedRevision) الزامی است.',
+      });
+    }
+    return expectedRevision;
+  }
+
+  private async validateAndPrepareStudioDraftForOrderInTx(
+    tx: Prisma.TransactionClient,
+    rawStudioDraft: unknown,
+    opts?: { allowExperimentalMaterials?: boolean },
+  ): Promise<StudioDraft> {
+    const parsedDraftResult = studioDraftSchema.safeParse(rawStudioDraft);
+    if (!parsedDraftResult.success) {
+      throw new BadRequestException({
+        error: 'INVALID_STUDIO_DRAFT',
+        message: 'ساختار StudioDraft معتبر نیست.',
+        issues: parsedDraftResult.error.issues,
+      });
+    }
+
+    const activeSettings = await this.getActiveWorkshopSettingsEntity(tx);
+    const activeStandardsParsed = workshopStandardsSchema.safeParse(activeSettings.settingsJson);
+    const fallbackStandards = activeStandardsParsed.success
+      ? activeStandardsParsed.data
+      : (activeSettings.settingsJson as unknown as WorkshopStandards);
+
+    const studioDraftForCompile: StudioDraft = {
+      ...parsedDraftResult.data,
+      workshopStandards: parsedDraftResult.data.workshopStandards ?? fallbackStandards,
+    };
+
+    const catalog = await this.loadMaterialProfileCatalog(tx);
+    const stdMatLimits = (studioDraftForCompile.workshopStandards?.materialLimits ?? {}) as Record<
+      string,
+      { verificationStatus?: string } | undefined
+    >;
+    const stdSheetEntries = Object.values(
+      (studioDraftForCompile.workshopStandards?.sheetLimits ?? {}) as Record<
+        string,
+        { materialIds?: readonly string[]; verificationStatus?: string } | undefined
+      >,
+    );
+    const referencedMaterials = this.collectReferencedMaterialRefs(studioDraftForCompile);
+    for (const ref of referencedMaterials) {
+      const resolved = this.resolveSingleMaterialReference(ref.materialId, catalog);
+      const stdLimit = stdMatLimits[ref.materialId];
+      const matchingSheets = stdSheetEntries.filter(
+        (sh) => Array.isArray(sh?.materialIds) && sh.materialIds.includes(ref.materialId),
+      );
+      const isDeclaredInStandards = Boolean(stdLimit) || matchingSheets.length > 0;
+      const isVerifiedInStandards =
+        stdLimit?.verificationStatus === 'MATERIAL_VERIFIED' ||
+        stdLimit?.verificationStatus === 'WORKSHOP_VERIFIED' ||
+        matchingSheets.some(
+          (sh) =>
+            sh?.verificationStatus === 'MATERIAL_VERIFIED' ||
+            sh?.verificationStatus === 'WORKSHOP_VERIFIED',
+        );
+      const isCatalogDirect =
+        catalog.some(
+          (p) =>
+            p.id === ref.materialId ||
+            p.code === ref.materialId ||
+            (resolved.profile && (p.id === resolved.profile.id || p.code === resolved.profile.code)),
+        );
+
+      if (resolved.mappingStatus === 'NEEDS_MAPPING' && !isDeclaredInStandards) {
+        throw new BadRequestException({
+          error: 'MATERIAL_NEEDS_MAPPING',
+          materialId: ref.materialId,
+          message: `متریال «${ref.materialId}» در بانک متریال تعریف یا تطبیق نشده است.`,
+        });
+      }
+
+      const effectiveExperimental =
+        resolved.mappingStatus === 'EXPERIMENTAL'
+          ? isCatalogDirect || !isVerifiedInStandards
+          : resolved.mappingStatus === 'NEEDS_MAPPING' && isDeclaredInStandards && !isVerifiedInStandards;
+
+      if (effectiveExperimental && opts?.allowExperimentalMaterials !== true) {
+        throw new BadRequestException({
+          error: 'MATERIAL_REQUIRES_PRODUCT_MAPPING',
+          materialId: ref.materialId,
+          message: `برای ثبت یا کامپایل قطعی سفارش، متریال «${resolved.profile?.nameFa ?? ref.materialId}» باید به کالای انبار متصل شود.`,
+        });
+      }
+      if (ref.thicknessMm !== undefined && resolved.profile) {
+        const thickIssue = validateMaterialThickness(resolved.profile, ref.thicknessMm, {
+          partId: ref.partId,
+          materialId: ref.materialId,
+        });
+        if (thickIssue) {
+          throw new BadRequestException({
+            error: thickIssue.code,
+            message: thickIssue.message,
+            issues: [thickIssue],
+          });
+        }
+      }
+    }
+
+    return studioDraftForCompile;
+  }
+
+  async getOrderEngineSnapshot(orderId: string, currentUser?: any) {
     const order = await this.prisma.productionOrder.findUnique({
       where: { id: orderId },
       include: { cuttingListItems: true },
     });
     if (!order) throw new NotFoundException('سفارش تولید یافت نشد.');
+    await this.assertStudioOrderAccess(order as any, currentUser, this.prisma);
 
     const rawDirect = (order as any).engineSnapshot;
     if (rawDirect) {
@@ -13688,11 +15047,12 @@ export class WoodIndustryService implements OnModuleInit {
     return order;
   }
 
-  async listOrderRevisions(orderId: string) {
+  async listOrderRevisions(orderId: string, currentUser?: any) {
     const order = await this.prisma.productionOrder.findUnique({
       where: { id: orderId },
     });
     if (!order) throw new NotFoundException('سفارش تولید یافت نشد.');
+    await this.assertStudioOrderAccess(order as any, currentUser, this.prisma);
 
     const anyPrisma = this.prisma as any;
     const revisions =
@@ -13717,24 +15077,7 @@ export class WoodIndustryService implements OnModuleInit {
     dto: CompileStudioDraftDto,
     currentUser?: any,
   ) {
-    const parsedDraftResult = studioDraftSchema.safeParse(dto.studioDraft);
-    if (!parsedDraftResult.success) {
-      throw new BadRequestException({
-        error: 'INVALID_STUDIO_DRAFT',
-        message: 'ساختار StudioDraft معتبر نیست.',
-        issues: parsedDraftResult.error.issues,
-      });
-    }
-
-    const studioDraft: StudioDraft = parsedDraftResult.data;
-    const plan: CanonicalOrderPlan = compileStudioDraftToOrderPlan(studioDraft, { orderId });
-    const warnAudit = this.enforceStage2DfmGate(plan.dfm, {
-      acknowledgeDfmWarnings: dto.acknowledgeDfmWarnings,
-      warningAcknowledgmentNote: dto.warningAcknowledgmentNote,
-      currentUser,
-      allowUnacknowledgedWarning: false,
-    });
-
+    const expectedRevision = this.requireExpectedOrderRevision(dto.expectedRevision);
     const idempotencyKey = dto.idempotencyKey?.trim() || null;
     const payloadHash = canonicalPayloadHash(this.omitIdempotencyKey(dto as unknown as Record<string, unknown>));
     const actorId =
@@ -13743,6 +15086,7 @@ export class WoodIndustryService implements OnModuleInit {
     return this.runInTx(async (tx) => {
       const anyTx = tx as any;
       const order = await this.lockAndLoadOrderForStage2InTx(tx, orderId);
+      await this.assertStudioOrderAccess(order as any, currentUser, tx);
 
       if (idempotencyKey) {
         const existingRev = await this.findRevisionByIdempotencyKeyInTx(tx, orderId, idempotencyKey);
@@ -13758,14 +15102,27 @@ export class WoodIndustryService implements OnModuleInit {
       }
 
       const currentRevision = Number((order as any).currentRevisionNumber ?? 0);
-      if (dto.expectedRevision !== undefined && dto.expectedRevision !== currentRevision) {
+      if (expectedRevision !== currentRevision) {
         throw new ConflictException({
           error: 'REVISION_CONFLICT',
-          message: `نسخه سفارش (${currentRevision}) با نسخه مورد انتظار (${dto.expectedRevision}) مطابقت ندارد.`,
-          expectedRevision: dto.expectedRevision,
+          message: `نسخه سفارش (${currentRevision}) با نسخه مورد انتظار (${expectedRevision}) مطابقت ندارد.`,
+          expectedRevision,
           currentRevision,
         });
       }
+
+      const studioDraft = await this.validateAndPrepareStudioDraftForOrderInTx(
+        tx,
+        dto.studioDraft,
+        { allowExperimentalMaterials: dto.allowExperimentalMaterials },
+      );
+      const plan: CanonicalOrderPlan = compileStudioDraftToOrderPlan(studioDraft, { orderId });
+      const warnAudit = this.enforceStage2DfmGate(plan.dfm, {
+        acknowledgeDfmWarnings: dto.acknowledgeDfmWarnings,
+        warningAcknowledgmentNote: dto.warningAcknowledgmentNote,
+        currentUser,
+        allowUnacknowledgedWarning: false,
+      });
 
       const existingItems = Array.isArray((order as any).cuttingListItems)
         ? ((order as any).cuttingListItems as any[])
@@ -14256,11 +15613,12 @@ export class WoodIndustryService implements OnModuleInit {
     if (!cleanRowId) {
       throw new BadRequestException('شناسه ردیف (studioRowId) الزامی است.');
     }
+    const expectedRevision = this.requireExpectedOrderRevision(options?.expectedRevision);
     const idempotencyKey = options?.idempotencyKey?.trim() || null;
     const payloadHash = canonicalPayloadHash({
       action: 'DELETE_STUDIO_ROW',
       studioRowId: cleanRowId,
-      ...(options?.expectedRevision !== undefined ? { expectedRevision: options.expectedRevision } : {}),
+      expectedRevision,
     });
     const actorId =
       currentUser?.userId ?? currentUser?.id ?? currentUser?.username ?? null;
@@ -14268,6 +15626,7 @@ export class WoodIndustryService implements OnModuleInit {
     return this.runInTx(async (tx) => {
       const anyTx = tx as any;
       const order = await this.lockAndLoadOrderForStage2InTx(tx, orderId);
+      await this.assertStudioOrderAccess(order as any, currentUser, tx);
 
       if (idempotencyKey) {
         const existingRev = await this.findRevisionByIdempotencyKeyInTx(tx, orderId, idempotencyKey);
@@ -14283,14 +15642,11 @@ export class WoodIndustryService implements OnModuleInit {
       }
 
       const currentRevision = Number((order as any).currentRevisionNumber ?? 0);
-      if (
-        options?.expectedRevision !== undefined &&
-        options.expectedRevision !== currentRevision
-      ) {
+      if (expectedRevision !== currentRevision) {
         throw new ConflictException({
           error: 'REVISION_CONFLICT',
-          message: `نسخه سفارش (${currentRevision}) با نسخه مورد انتظار (${options.expectedRevision}) مطابقت ندارد.`,
-          expectedRevision: options.expectedRevision,
+          message: `نسخه سفارش (${currentRevision}) با نسخه مورد انتظار (${expectedRevision}) مطابقت ندارد.`,
+          expectedRevision,
           currentRevision,
         });
       }
@@ -14495,9 +15851,10 @@ export class WoodIndustryService implements OnModuleInit {
         {
           studioDraft: dto.studioDraft,
           idempotencyKey: dto.idempotencyKey,
-          expectedRevision: dto.expectedRevision,
+          expectedRevision: dto.expectedRevision as number,
           acknowledgeDfmWarnings: dto.acknowledgeDfmWarnings,
           warningAcknowledgmentNote: dto.warningAcknowledgmentNote,
+          allowExperimentalMaterials: dto.allowExperimentalMaterials,
           reason: dto.reason,
         },
         currentUser,
@@ -16232,7 +17589,7 @@ export class WoodIndustryService implements OnModuleInit {
       totalPiecesAtReview: Number(meta?.totalPiecesAtReview || 0) || 0,
       defectReason: meta?.defectReason ?? log.defectReason ?? null,
       defectNotes: meta?.defectNotes ?? log.defectNotes ?? null,
-      operatorName: String(log.operatorName || 'اپراتور ایستگاه'),
+      operatorName: String(log.operatorName || 'هویت ثبت‌نشده'),
       operatorUserId: log.operatorUserId ?? null,
       reviewedAt:
         typeof meta?.reviewedAt === 'string'
@@ -16270,59 +17627,111 @@ export class WoodIndustryService implements OnModuleInit {
   async processStationBatchReview(
     orderId: string,
     dto: StationBatchReviewDto,
-    operatorUser?: { userId?: string; id?: string; username?: string; fullName?: string; role: string },
+    operatorUser?: {
+      userId?: string;
+      id?: string;
+      username?: string;
+      fullName?: string;
+      role: string;
+      kioskOperator?: {
+        employeeId?: string;
+        linkedUserId?: string | null;
+        stationUserId?: string;
+        personnelCode?: string;
+        fullName?: string;
+      };
+    },
   ) {
-    const order = await this.prisma.productionOrder.findUnique({
-      where: { id: orderId },
-      include: { cuttingListItems: true },
-    });
-    if (!order) throw new NotFoundException('سفارش تولید یافت نشد.');
+    const currentStationCode = normalizeStationCode(dto.currentStationCode);
+    const actor = this.resolveWorkshopActor(operatorUser, dto.operatorName, true);
+    const operatorName = actor.operatorName;
+    const operatorUserId = actor.attributedUserId;
 
-    if (order.status === 'DRAFT') {
+    await this.assertOperatorAuthorizedForStation(
+      this.prisma,
+      currentStationCode,
+      operatorUser,
+      operatorName,
+      orderId,
+    );
+
+    if (
+      dto.action === 'REJECT_SELECTED' &&
+      (!Array.isArray(dto.pieces) || dto.pieces.length === 0)
+    ) {
+      throw new BadRequestException({
+        error: 'REJECT_PIECES_REQUIRED',
+        message: 'برای برگشت انتخابی، حداقل یک قطعه باید انتخاب شود.',
+      });
+    }
+
+    const preOrder = await this.prisma.productionOrder.findUnique({
+      where: { id: orderId },
+    });
+    if (!preOrder) throw new NotFoundException('سفارش تولید یافت نشد.');
+    if (preOrder.status === 'DRAFT') {
       throw new BadRequestException({
         error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
         message:
           'سفارش در وضعیت پیش‌فاکتور است و هنوز برای تولید آزادسازی نشده است. ثبت بررسی ایستگاهی فقط پس از آزادسازی مجاز است.',
       });
     }
-    if ((order as any).isPaused === true) {
+    if ((preOrder as any).isPaused === true) {
       throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
     }
-    if (['COMPLETED', 'CANCELLED'].includes(order.status)) {
+    if (['COMPLETED', 'CANCELLED'].includes(preOrder.status)) {
       throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
     }
 
-    const DEFAULT_STATION_ORDER = [...WORKSHOP_STATION_ORDER];
-
-    const currentStationCode = normalizeStationCode(dto.currentStationCode);
-    const normalizedRoute = (order.customRoute || []).map(normalizeStationCode);
-
-    let prevStation: string;
-    if (dto.targetPreviousStationCode?.trim()) {
-      prevStation = normalizeStationCode(dto.targetPreviousStationCode);
-    } else {
-      const routeIdx = normalizedRoute.indexOf(currentStationCode);
-      if (routeIdx > 0) {
-        prevStation = normalizedRoute[routeIdx - 1];
-      } else {
-        const defaultIdx = DEFAULT_STATION_ORDER.indexOf(currentStationCode);
-        if (defaultIdx > 0) {
-          prevStation = DEFAULT_STATION_ORDER[defaultIdx - 1];
-        } else {
-          prevStation = normalizedRoute[0] || 'SAW';
+    return this.runInTx(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        const rawLockRows = await (tx as any).$queryRaw<
+          { status: string; isPaused?: boolean | null }[]
+        >`SELECT status, "isPaused" FROM "ProductionOrder" WHERE id = ${orderId} FOR UPDATE`;
+        if (Array.isArray(rawLockRows)) {
+          const [lockedState] = rawLockRows;
+          if (!lockedState) {
+            throw new NotFoundException('سفارش تولید یافت نشد.');
+          }
+          if (lockedState.status === 'DRAFT') {
+            throw new BadRequestException({
+              error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
+              message:
+                'سفارش در وضعیت پیش‌فاکتور است و هنوز برای تولید آزادسازی نشده است. ثبت بررسی ایستگاهی فقط پس از آزادسازی مجاز است.',
+            });
+          }
+          if ((lockedState as any).isPaused === true) {
+            throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
+          }
+          if (['COMPLETED', 'CANCELLED'].includes(lockedState.status)) {
+            throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
+          }
         }
       }
-    }
 
-    const operatorName =
-      operatorUser?.fullName ||
-      operatorUser?.username ||
-      dto.operatorName ||
-      'اپراتور ایستگاه';
-    const operatorUserId = operatorUser?.userId ?? operatorUser?.id ?? null;
+      const order = await tx.productionOrder.findUnique({
+        where: { id: orderId },
+        include: { cuttingListItems: true },
+      });
+      if (!order) throw new NotFoundException('سفارش تولید یافت نشد.');
 
-    const existingReviewLog = (this.prisma as any).stationHandoverLog?.findFirst
-      ? await (this.prisma as any).stationHandoverLog.findFirst({
+      if (order.status === 'DRAFT') {
+        throw new BadRequestException({
+          error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
+          message:
+            'سفارش در وضعیت پیش‌فاکتور است و هنوز برای تولید آزادسازی نشده است. ثبت بررسی ایستگاهی فقط پس از آزادسازی مجاز است.',
+        });
+      }
+      if ((order as any).isPaused === true) {
+        throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
+      }
+      if (['COMPLETED', 'CANCELLED'].includes(order.status)) {
+        throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
+      }
+
+      const normRequestId = String(dto.requestId ?? '').trim();
+      if (normRequestId && typeof (tx as any).stationHandoverLog?.findMany === 'function') {
+        const recentBatchLogs = await (tx as any).stationHandoverLog.findMany({
           where: {
             productionOrderId: order.id,
             toStationCode: currentStationCode,
@@ -16330,89 +17739,168 @@ export class WoodIndustryService implements OnModuleInit {
             disposition: { in: ['INCOMING_BATCH_ACCEPTED', 'INCOMING_BATCH_REVIEWED'] },
           },
           orderBy: { createdAt: 'desc' },
-        })
-      : null;
-    const previousReview = this.parseIncomingBatchReviewLog(existingReviewLog);
-
-    if (previousReview && dto.isEdit !== true) {
-      throw new BadRequestException({
-        error: 'INCOMING_REVIEW_ALREADY_SUBMITTED',
-        message:
-          'بررسی ورودی این ایستگاه قبلاً ثبت شده است. برای تغییر وضعیت از گزینه «ویرایش» استفاده کنید.',
-        existingReview: previousReview,
-      });
-    }
-
-    const allOrderPieceEntries: Array<{ part: any; partId: string; pieceIndex: number; key: string; currentStation: string; status: string; disposition: string }> = [];
-    const stationPieceKeys: string[] = [];
-    for (const item of order.cuttingListItems || []) {
-      const qty = Math.max(1, item.quantity || 1);
-      const statuses = Array.isArray(item.pieceStatuses) ? (item.pieceStatuses as any[]) : [];
-      if (statuses.length > 0) {
-        for (const ps of statuses) {
-          const idx = Math.max(1, Number(ps?.index) || 1);
-          const curSt = normalizeStationCode(String(ps?.currentStationCode || item.currentStationCode || ''));
-          const key = `${item.id}:${idx}`;
-          allOrderPieceEntries.push({
-            part: item,
-            partId: item.id,
-            pieceIndex: idx,
-            key,
-            currentStation: curSt,
-            status: String(ps?.status || item.status || ''),
-            disposition: String(ps?.disposition || ''),
-          });
-          if (curSt === currentStationCode) {
-            stationPieceKeys.push(key);
-          }
+          take: 25,
+        });
+        const existingByRequest = (recentBatchLogs || []).find(
+          (log: any) =>
+            log?.collaboratorsSnapshot &&
+            typeof log.collaboratorsSnapshot === 'object' &&
+            !Array.isArray(log.collaboratorsSnapshot) &&
+            (log.collaboratorsSnapshot as any).requestId === normRequestId,
+        );
+        if (existingByRequest) {
+          const existingParsed = this.parseIncomingBatchReviewLog(existingByRequest)!;
+          return {
+            success: true,
+            idempotent: true,
+            action: existingParsed.action,
+            orderId: order.id,
+            currentStationCode,
+            targetPreviousStationCode: existingParsed.previousStationCode,
+            affectedCount:
+              existingParsed.action === 'REJECT_SELECTED'
+                ? existingParsed.rejectedPieceKeys.length
+                : existingParsed.approvedPieceKeys.length,
+            message: 'این نتیجه بررسی ورودی قبلاً ثبت شده است.',
+            review: existingParsed,
+          };
         }
+      }
+
+      const DEFAULT_STATION_ORDER = [...WORKSHOP_STATION_ORDER];
+      const normalizedRoute = (order.customRoute || []).map(normalizeStationCode);
+
+      let prevStation: string;
+      if (dto.targetPreviousStationCode?.trim()) {
+        prevStation = normalizeStationCode(dto.targetPreviousStationCode);
       } else {
-        const curSt = normalizeStationCode(String(item.currentStationCode || ''));
-        for (let idx = 1; idx <= qty; idx++) {
-          const key = `${item.id}:${idx}`;
-          allOrderPieceEntries.push({
-            part: item,
-            partId: item.id,
-            pieceIndex: idx,
-            key,
-            currentStation: curSt,
-            status: String(item.status || ''),
-            disposition: '',
-          });
-          if (curSt === currentStationCode) {
-            stationPieceKeys.push(key);
+        const routeIdx = normalizedRoute.indexOf(currentStationCode);
+        if (routeIdx > 0) {
+          prevStation = normalizedRoute[routeIdx - 1];
+        } else {
+          const defaultIdx = DEFAULT_STATION_ORDER.indexOf(currentStationCode);
+          if (defaultIdx > 0) {
+            prevStation = DEFAULT_STATION_ORDER[defaultIdx - 1];
+          } else {
+            prevStation = normalizedRoute[0] || 'SAW';
           }
         }
       }
-    }
-    const effectiveStationPieceKeys =
-      stationPieceKeys.length > 0
-        ? stationPieceKeys
-        : allOrderPieceEntries.map((entry) => entry.key);
-    const totalPieces = effectiveStationPieceKeys.length;
-    const prevRejectedSet = new Set(previousReview?.rejectedPieceKeys ?? []);
-    const isEdited = Boolean(previousReview);
-    const editCount = isEdited ? (previousReview?.editCount ?? 0) + 1 : 0;
-    const reviewedAt = new Date().toISOString();
 
-    const restorePreviouslyRejectedPieces = async (keysToRestore: string[]) => {
-      if (!isEdited || keysToRestore.length === 0) return;
-      const entryByKey = new Map(allOrderPieceEntries.map((e) => [e.key, e]));
-      for (const key of keysToRestore) {
-        const entry = entryByKey.get(key);
-        if (!entry) continue;
-        const stUpper = entry.status.toUpperCase();
-        const dispUpper = entry.disposition.toUpperCase();
-        const isDefectiveAtEarlierStation =
-          entry.currentStation &&
-          entry.currentStation !== currentStationCode &&
-          (stUpper === 'DEFECT_REPORTED' ||
-            stUpper === 'REWORK' ||
-            dispUpper === 'REWORK_IN_PROGRESS' ||
-            dispUpper === 'RETURNED_TO_PREVIOUS_STAGE');
-        if (!isDefectiveAtEarlierStation) continue;
-        await this.processStationHandover(
-          {
+      const existingReviewLog = (tx as any).stationHandoverLog?.findFirst
+        ? await (tx as any).stationHandoverLog.findFirst({
+            where: {
+              productionOrderId: order.id,
+              toStationCode: currentStationCode,
+              partId: null,
+              disposition: { in: ['INCOMING_BATCH_ACCEPTED', 'INCOMING_BATCH_REVIEWED'] },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : null;
+      const previousReview = this.parseIncomingBatchReviewLog(existingReviewLog);
+
+      if (previousReview && dto.isEdit !== true) {
+        throw new BadRequestException({
+          error: 'INCOMING_REVIEW_ALREADY_SUBMITTED',
+          message:
+            'بررسی ورودی این ایستگاه قبلاً ثبت شده است. برای تغییر وضعیت از گزینه «ویرایش» استفاده کنید.',
+          existingReview: previousReview,
+        });
+      }
+
+      const allOrderPieceEntries: Array<{ part: any; partId: string; pieceIndex: number; key: string; currentStation: string; status: string; disposition: string }> = [];
+      const stationPieceKeys: string[] = [];
+      for (const item of order.cuttingListItems || []) {
+        const qty = Math.max(1, item.quantity || 1);
+        const statuses = Array.isArray(item.pieceStatuses) ? (item.pieceStatuses as any[]) : [];
+        if (statuses.length > 0) {
+          for (const ps of statuses) {
+            const idx = Math.max(1, Number(ps?.index) || 1);
+            const curSt = normalizeStationCode(String(ps?.currentStationCode || item.currentStationCode || ''));
+            const key = `${item.id}:${idx}`;
+            allOrderPieceEntries.push({
+              part: item,
+              partId: item.id,
+              pieceIndex: idx,
+              key,
+              currentStation: curSt,
+              status: String(ps?.status || item.status || ''),
+              disposition: String(ps?.disposition || ''),
+            });
+            if (curSt === currentStationCode) {
+              stationPieceKeys.push(key);
+            }
+          }
+        } else {
+          const curSt = normalizeStationCode(String(item.currentStationCode || ''));
+          for (let idx = 1; idx <= qty; idx++) {
+            const key = `${item.id}:${idx}`;
+            allOrderPieceEntries.push({
+              part: item,
+              partId: item.id,
+              pieceIndex: idx,
+              key,
+              currentStation: curSt,
+              status: String(item.status || ''),
+              disposition: '',
+            });
+            if (curSt === currentStationCode) {
+              stationPieceKeys.push(key);
+            }
+          }
+        }
+      }
+      const effectiveStationPieceKeys =
+        stationPieceKeys.length > 0
+          ? stationPieceKeys
+          : allOrderPieceEntries.map((entry) => entry.key);
+      const totalPieces = effectiveStationPieceKeys.length;
+      const prevRejectedSet = new Set(previousReview?.rejectedPieceKeys ?? []);
+      const isEdited = Boolean(previousReview);
+      const editCount = isEdited ? (previousReview?.editCount ?? 0) + 1 : 0;
+      const reviewedAt = new Date().toISOString();
+
+      const runInternalHandoverInTx = async (handoverDto: StationHandoverDto) => {
+        const internalOpts = {
+          skipOrderLockInTx: true,
+          incomingBatchReviewRestoreForStation: currentStationCode,
+          skipAuthCheck: true,
+        };
+        const prepared = await this.prepareStationHandover(
+          tx,
+          order,
+          handoverDto,
+          operatorUser,
+          internalOpts,
+        );
+        return this.executeStationHandoverInTx(
+          tx,
+          order,
+          handoverDto,
+          prepared,
+          operatorUser,
+          internalOpts,
+        );
+      };
+
+      const restorePreviouslyRejectedPieces = async (keysToRestore: string[]) => {
+        if (!isEdited || keysToRestore.length === 0) return;
+        const entryByKey = new Map(allOrderPieceEntries.map((e) => [e.key, e]));
+        for (const key of keysToRestore) {
+          const entry = entryByKey.get(key);
+          if (!entry) continue;
+          const stUpper = entry.status.toUpperCase();
+          const dispUpper = entry.disposition.toUpperCase();
+          const isDefectiveAtEarlierStation =
+            entry.currentStation &&
+            entry.currentStation !== currentStationCode &&
+            (stUpper === 'DEFECT_REPORTED' ||
+              stUpper === 'REWORK' ||
+              dispUpper === 'REWORK_IN_PROGRESS' ||
+              dispUpper === 'RETURNED_TO_PREVIOUS_STAGE');
+          if (!isDefectiveAtEarlierStation) continue;
+          await runInternalHandoverInTx({
             productionOrderId: order.id,
             partId: entry.partId,
             pieceIndex: entry.pieceIndex,
@@ -16422,150 +17910,148 @@ export class WoodIndustryService implements OnModuleInit {
             status: 'ACCEPTED',
             disposition: 'REWORK_ACCEPTED',
             defectNotes: 'اصلاح نتیجه بررسی ورودی (ویرایش اپراتور)',
-          },
-          operatorUser,
-        );
-      }
-    };
-
-    if (dto.action === 'APPROVE_ALL') {
-      await restorePreviouslyRejectedPieces(Array.from(prevRejectedSet));
-      const approvedPieceKeys = Array.from(
-        new Set([...effectiveStationPieceKeys, ...Array.from(prevRejectedSet)]),
-      );
-
-      const createdLog = await this.prisma.stationHandoverLog.create({
-        data: {
-          productionOrderId: order.id,
-          partId: null,
-          fromStationCode: prevStation,
-          toStationCode: currentStationCode,
-          operatorName,
-          operatorUserId,
-          pieceIndex: 1,
-          status: 'ACCEPTED',
-          defectReason: null,
-          defectNotes:
-            dto.defectNotes?.trim() ||
-            `تایید کلی ورودی سفارش (${approvedPieceKeys.length} قطعه) در ایستگاه ${currentStationCode}`,
-          disposition: 'INCOMING_BATCH_ACCEPTED',
-          collaboratorsSnapshot: {
-            kind: 'INCOMING_BATCH_REVIEW',
-            action: 'APPROVE_ALL',
-            approvedPieceKeys,
-            rejectedPieceKeys: [],
-            totalPiecesAtReview: approvedPieceKeys.length,
-            targetPreviousStationCode: prevStation,
-            defectReason: null,
-            defectNotes: dto.defectNotes?.trim() || null,
-            isEdited,
-            editCount,
-            reviewedAt,
-          },
-        },
-      });
-
-      if ((this.prisma as any).productionScanLog?.create) {
-        await this.prisma.productionScanLog.create({
-          data: {
-            productionOrderId: order.id,
-            stationCode: currentStationCode,
-            operatorName,
-            barcode: order.code,
-            action: `BATCH_INCOMING_APPROVED_FROM_${prevStation}`,
-            isSuccess: true,
-            message: `تایید کلی ورودی ${approvedPieceKeys.length} قطعه سفارش ${order.code} در ایستگاه ${currentStationCode} (تحویل از ${prevStation}).`,
-          },
-        });
-      }
-
-      const review = this.parseIncomingBatchReviewLog(createdLog)!;
-      return {
-        success: true,
-        action: 'APPROVE_ALL' as const,
-        orderId: order.id,
-        currentStationCode,
-        targetPreviousStationCode: prevStation,
-        affectedCount: approvedPieceKeys.length,
-        message: `کل قطعات سفارش (${approvedPieceKeys.length} قطعه) در ورودی ایستگاه ${currentStationCode} از ${prevStation} تایید شد.`,
-        review,
-      };
-    }
-
-    const itemsById = new Map<string, any>();
-    const itemsByBarcode = new Map<string, any>();
-    for (const item of order.cuttingListItems || []) {
-      itemsById.set(item.id, item);
-      if (item.barcode) itemsByBarcode.set(item.barcode, item);
-    }
-
-    const resolvePieceArray = (list?: StationBatchReviewDto['pieces']) => {
-      const seenKeys = new Set<string>();
-      const resolved: Array<{ partId: string; pieceIndex: number; key: string }> = [];
-      for (const piece of list || []) {
-        const rawId = String(piece?.partId || '').trim();
-        const cleanId = rawId.replace(/-\d+$/, '');
-        const part =
-          itemsById.get(rawId) ||
-          itemsById.get(cleanId) ||
-          itemsByBarcode.get(rawId) ||
-          itemsByBarcode.get(cleanId);
-        if (!part) {
-          throw new NotFoundException(`قطعه «${rawId}» در این سفارش یافت نشد.`);
-        }
-        const maxPieces = Math.max(1, part.quantity || 1);
-        const pIdx = Math.floor(Number(piece?.pieceIndex));
-        if (!Number.isFinite(pIdx) || pIdx < 1 || pIdx > maxPieces) {
-          throw new BadRequestException({
-            error: 'INVALID_PIECE_INDEX',
-            message: `شماره قطعه (${piece?.pieceIndex}) برای «${part.partName}» خارج از بازه مجاز است (۱ تا ${maxPieces}).`,
           });
         }
-        const key = `${part.id}:${pIdx}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          resolved.push({ partId: part.id, pieceIndex: pIdx, key });
-        }
-      }
-      return resolved;
-    };
+      };
 
-    if (dto.action === 'APPROVE_SELECTED') {
-      const rawApproved =
-        Array.isArray(dto.approvedPieces) && dto.approvedPieces.length > 0
-          ? dto.approvedPieces
-          : Array.isArray(dto.pieces)
+      if (dto.action === 'APPROVE_ALL') {
+        await restorePreviouslyRejectedPieces(Array.from(prevRejectedSet));
+        const approvedPieceKeys = Array.from(
+          new Set([...effectiveStationPieceKeys, ...Array.from(prevRejectedSet)]),
+        );
+
+        const createdLog = await (tx as any).stationHandoverLog.create({
+          data: {
+            productionOrderId: order.id,
+            partId: null,
+            fromStationCode: prevStation,
+            toStationCode: currentStationCode,
+            operatorName,
+            operatorUserId,
+            pieceIndex: 1,
+            status: 'ACCEPTED',
+            defectReason: null,
+            defectNotes:
+              dto.defectNotes?.trim() ||
+              `تایید کلی ورودی سفارش (${approvedPieceKeys.length} قطعه) در ایستگاه ${currentStationCode}`,
+            disposition: 'INCOMING_BATCH_ACCEPTED',
+            collaboratorsSnapshot: {
+              kind: 'INCOMING_BATCH_REVIEW',
+              action: 'APPROVE_ALL',
+              approvedPieceKeys,
+              rejectedPieceKeys: [],
+              totalPiecesAtReview: approvedPieceKeys.length,
+              targetPreviousStationCode: prevStation,
+              defectReason: null,
+              defectNotes: dto.defectNotes?.trim() || null,
+              isEdited,
+              editCount,
+              reviewedAt,
+              ...(normRequestId ? { requestId: normRequestId } : {}),
+            },
+          },
+        });
+
+        if ((tx as any).productionScanLog?.create) {
+          await (tx as any).productionScanLog.create({
+            data: {
+              productionOrderId: order.id,
+              stationCode: currentStationCode,
+              operatorName,
+              barcode: order.code,
+              action: `BATCH_INCOMING_APPROVED_FROM_${prevStation}`,
+              isSuccess: true,
+              message: `تایید کلی ورودی ${approvedPieceKeys.length} قطعه سفارش ${order.code} در ایستگاه ${currentStationCode} (تحویل از ${prevStation}).`,
+            },
+          });
+        }
+
+        const review = this.parseIncomingBatchReviewLog(createdLog)!;
+        return {
+          success: true,
+          action: 'APPROVE_ALL' as const,
+          orderId: order.id,
+          currentStationCode,
+          targetPreviousStationCode: prevStation,
+          affectedCount: approvedPieceKeys.length,
+          message: `کل قطعات سفارش (${approvedPieceKeys.length} قطعه) در ورودی ایستگاه ${currentStationCode} از ${prevStation} تایید شد.`,
+          review,
+        };
+      }
+
+      const itemsById = new Map<string, any>();
+      const itemsByBarcode = new Map<string, any>();
+      for (const item of order.cuttingListItems || []) {
+        itemsById.set(item.id, item);
+        if (item.barcode) itemsByBarcode.set(item.barcode, item);
+      }
+
+      const resolvePieceArray = (list?: StationBatchReviewDto['pieces']) => {
+        const seenKeys = new Set<string>();
+        const resolved: Array<{ partId: string; pieceIndex: number; key: string }> = [];
+        for (const piece of list || []) {
+          const rawId = String(piece?.partId || '').trim();
+          const cleanId = rawId.replace(/-\d+$/, '');
+          const part =
+            itemsById.get(rawId) ||
+            itemsById.get(cleanId) ||
+            itemsByBarcode.get(rawId) ||
+            itemsByBarcode.get(cleanId);
+          if (!part) {
+            throw new NotFoundException(`قطعه «${rawId}» در این سفارش یافت نشد.`);
+          }
+          const maxPieces = Math.max(1, part.quantity || 1);
+          const pIdx = Math.floor(Number(piece?.pieceIndex));
+          if (!Number.isFinite(pIdx) || pIdx < 1 || pIdx > maxPieces) {
+            throw new BadRequestException({
+              error: 'INVALID_PIECE_INDEX',
+              message: `شماره قطعه (${piece?.pieceIndex}) برای «${part.partName}» خارج از بازه مجاز است (۱ تا ${maxPieces}).`,
+            });
+          }
+          const key = `${part.id}:${pIdx}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            resolved.push({ partId: part.id, pieceIndex: pIdx, key });
+          }
+        }
+        return resolved;
+      };
+
+      if (dto.action === 'APPROVE_SELECTED') {
+        const rawApproved =
+          Array.isArray(dto.approvedPieces) && dto.approvedPieces.length > 0
+            ? dto.approvedPieces
+            : Array.isArray(dto.pieces)
+              ? dto.pieces
+              : [];
+        const rawRejected =
+          Array.isArray(dto.approvedPieces) && dto.approvedPieces.length > 0 && Array.isArray(dto.pieces)
             ? dto.pieces
             : [];
-      const rawRejected =
-        Array.isArray(dto.approvedPieces) && dto.approvedPieces.length > 0 && Array.isArray(dto.pieces)
-          ? dto.pieces
-          : [];
 
-      const resolvedApproved = resolvePieceArray(rawApproved);
-      const resolvedRejected = resolvePieceArray(rawRejected);
+        const resolvedApproved = resolvePieceArray(rawApproved);
+        const resolvedRejected = resolvePieceArray(rawRejected);
 
-      if (resolvedApproved.length === 0 && resolvedRejected.length === 0) {
-        throw new BadRequestException({
-          error: 'REVIEW_PIECES_REQUIRED',
-          message: 'حداقل یک قطعه را برای ثبت نتیجه بررسی انتخاب کنید.',
-        });
-      }
+        if (resolvedApproved.length === 0 && resolvedRejected.length === 0) {
+          throw new BadRequestException({
+            error: 'REVIEW_PIECES_REQUIRED',
+            message: 'حداقل یک قطعه را برای ثبت نتیجه بررسی انتخاب کنید.',
+          });
+        }
 
-      const rejectedKeySet = new Set(resolvedRejected.map((p) => p.key));
-      const approvedPieceKeys = resolvedApproved
-        .map((p) => p.key)
-        .filter((key) => !rejectedKeySet.has(key));
-      const rejectedPieceKeys = resolvedRejected.map((p) => p.key);
+        const rejectedKeySet = new Set(resolvedRejected.map((p) => p.key));
+        const approvedPieceKeys = resolvedApproved
+          .map((p) => p.key)
+          .filter((key) => !rejectedKeySet.has(key));
+        const rejectedPieceKeys = resolvedRejected.map((p) => p.key);
 
-      await restorePreviouslyRejectedPieces(
-        approvedPieceKeys.filter((key) => prevRejectedSet.has(key)),
-      );
+        await restorePreviouslyRejectedPieces(
+          approvedPieceKeys.filter((key) => prevRejectedSet.has(key)),
+        );
 
-      for (const piece of resolvedRejected) {
-        if (prevRejectedSet.has(piece.key)) continue;
-        await this.processStationHandover(
-          {
+        for (const piece of resolvedRejected) {
+          if (prevRejectedSet.has(piece.key)) continue;
+          await runInternalHandoverInTx({
             productionOrderId: order.id,
             partId: piece.partId,
             pieceIndex: piece.pieceIndex,
@@ -16576,84 +18062,74 @@ export class WoodIndustryService implements OnModuleInit {
             defectReason: dto.defectReason || 'SAW_CHIP',
             defectNotes: dto.defectNotes,
             disposition: 'REWORK_IN_PROGRESS',
+          });
+        }
+
+        const allReviewedPoolCount = Array.from(
+          new Set([...effectiveStationPieceKeys, ...approvedPieceKeys, ...rejectedPieceKeys]),
+        ).length;
+        const allClean =
+          rejectedPieceKeys.length === 0 && approvedPieceKeys.length >= totalPieces;
+
+        const createdLog = await (tx as any).stationHandoverLog.create({
+          data: {
+            productionOrderId: order.id,
+            partId: null,
+            fromStationCode: prevStation,
+            toStationCode: currentStationCode,
+            operatorName,
+            operatorUserId,
+            pieceIndex: 1,
+            status: 'ACCEPTED',
+            defectReason: rejectedPieceKeys.length > 0 ? dto.defectReason || 'SAW_CHIP' : null,
+            defectNotes:
+              dto.defectNotes?.trim() ||
+              `بررسی انتخابی ورودی ایستگاه ${currentStationCode}: ${approvedPieceKeys.length} قطعه تأیید و ${rejectedPieceKeys.length} قطعه ارجاع شد.`,
+            disposition: allClean ? 'INCOMING_BATCH_ACCEPTED' : 'INCOMING_BATCH_REVIEWED',
+            collaboratorsSnapshot: {
+              kind: 'INCOMING_BATCH_REVIEW',
+              action: 'APPROVE_SELECTED',
+              approvedPieceKeys,
+              rejectedPieceKeys,
+              totalPiecesAtReview: allReviewedPoolCount,
+              targetPreviousStationCode: prevStation,
+              defectReason: rejectedPieceKeys.length > 0 ? dto.defectReason || 'SAW_CHIP' : null,
+              defectNotes: dto.defectNotes?.trim() || null,
+              isEdited,
+              editCount,
+              reviewedAt,
+              ...(normRequestId ? { requestId: normRequestId } : {}),
+            },
           },
-          operatorUser,
-        );
+        });
+
+        const review = this.parseIncomingBatchReviewLog(createdLog)!;
+        return {
+          success: true,
+          action: 'APPROVE_SELECTED' as const,
+          orderId: order.id,
+          currentStationCode,
+          targetPreviousStationCode: prevStation,
+          affectedCount: approvedPieceKeys.length,
+          message: `${approvedPieceKeys.length} قطعه انتخابی در ورودی ایستگاه ${currentStationCode} تأیید شد${rejectedPieceKeys.length > 0 ? ` و ${rejectedPieceKeys.length} قطعه به ${prevStation} ارجاع شد` : ''}.`,
+          review,
+        };
       }
 
-      const allReviewedPoolCount = Array.from(
-        new Set([...effectiveStationPieceKeys, ...approvedPieceKeys, ...rejectedPieceKeys]),
-      ).length;
-      const allClean =
-        rejectedPieceKeys.length === 0 && approvedPieceKeys.length >= totalPieces;
+      const resolvedPieces = resolvePieceArray(dto.pieces);
+      const rejectedPieceKeys = resolvedPieces.map((p) => p.key);
+      const rejectedSet = new Set(rejectedPieceKeys);
 
-      const createdLog = await this.prisma.stationHandoverLog.create({
-        data: {
-          productionOrderId: order.id,
-          partId: null,
-          fromStationCode: prevStation,
-          toStationCode: currentStationCode,
-          operatorName,
-          operatorUserId,
-          pieceIndex: 1,
-          status: 'ACCEPTED',
-          defectReason: rejectedPieceKeys.length > 0 ? dto.defectReason || 'SAW_CHIP' : null,
-          defectNotes:
-            dto.defectNotes?.trim() ||
-            `بررسی انتخابی ورودی ایستگاه ${currentStationCode}: ${approvedPieceKeys.length} قطعه تأیید و ${rejectedPieceKeys.length} قطعه ارجاع شد.`,
-          disposition: allClean ? 'INCOMING_BATCH_ACCEPTED' : 'INCOMING_BATCH_REVIEWED',
-          collaboratorsSnapshot: {
-            kind: 'INCOMING_BATCH_REVIEW',
-            action: 'APPROVE_SELECTED',
-            approvedPieceKeys,
-            rejectedPieceKeys,
-            totalPiecesAtReview: allReviewedPoolCount,
-            targetPreviousStationCode: prevStation,
-            defectReason: rejectedPieceKeys.length > 0 ? dto.defectReason || 'SAW_CHIP' : null,
-            defectNotes: dto.defectNotes?.trim() || null,
-            isEdited,
-            editCount,
-            reviewedAt,
-          },
-        },
-      });
+      if (isEdited) {
+        const removedFromReject = Array.from(prevRejectedSet).filter(
+          (key) => !rejectedSet.has(key),
+        );
+        await restorePreviouslyRejectedPieces(removedFromReject);
+      }
 
-      const review = this.parseIncomingBatchReviewLog(createdLog)!;
-      return {
-        success: true,
-        action: 'APPROVE_SELECTED' as const,
-        orderId: order.id,
-        currentStationCode,
-        targetPreviousStationCode: prevStation,
-        affectedCount: approvedPieceKeys.length,
-        message: `${approvedPieceKeys.length} قطعه انتخابی در ورودی ایستگاه ${currentStationCode} تأیید شد${rejectedPieceKeys.length > 0 ? ` و ${rejectedPieceKeys.length} قطعه به ${prevStation} ارجاع شد` : ''}.`,
-        review,
-      };
-    }
-
-    // REJECT_SELECTED: اعتبارسنجی قطعات انتخابی و برگشت انتخابی به ایستگاه قبلی بدون دست‌زدن به قطعات سالم
-    if (!Array.isArray(dto.pieces) || dto.pieces.length === 0) {
-      throw new BadRequestException({
-        error: 'REJECT_PIECES_REQUIRED',
-        message: 'برای برگشت انتخابی، حداقل یک قطعه باید انتخاب شود.',
-      });
-    }
-
-    const resolvedPieces = resolvePieceArray(dto.pieces);
-    const rejectedPieceKeys = resolvedPieces.map((p) => p.key);
-    const rejectedSet = new Set(rejectedPieceKeys);
-
-    if (isEdited) {
-      const removedFromReject = Array.from(prevRejectedSet).filter(
-        (key) => !rejectedSet.has(key),
-      );
-      await restorePreviouslyRejectedPieces(removedFromReject);
-    }
-
-    for (const piece of resolvedPieces) {
-      if (isEdited && prevRejectedSet.has(piece.key)) continue;
-      await this.processStationHandover(
-        {
+      for (const piece of resolvedPieces) {
+        if (isEdited && prevRejectedSet.has(piece.key)) continue;
+        await runInternalHandoverInTx({
           productionOrderId: order.id,
           partId: piece.partId,
           pieceIndex: piece.pieceIndex,
@@ -16664,64 +18140,64 @@ export class WoodIndustryService implements OnModuleInit {
           defectReason: dto.defectReason || 'SAW_CHIP',
           defectNotes: dto.defectNotes,
           disposition: 'REWORK_IN_PROGRESS',
-        },
-        operatorUser,
+        });
+      }
+
+      const resolvedApprovedExplicit = Array.isArray(dto.approvedPieces)
+        ? resolvePieceArray(dto.approvedPieces).map((p) => p.key)
+        : [];
+      const poolKeys = Array.from(
+        new Set([...effectiveStationPieceKeys, ...Array.from(prevRejectedSet), ...rejectedPieceKeys]),
       );
-    }
+      const approvedPieceKeys =
+        resolvedApprovedExplicit.length > 0
+          ? resolvedApprovedExplicit.filter((k) => !rejectedSet.has(k))
+          : poolKeys.filter((k) => !rejectedSet.has(k));
 
-    const resolvedApprovedExplicit = Array.isArray(dto.approvedPieces)
-      ? resolvePieceArray(dto.approvedPieces).map((p) => p.key)
-      : [];
-    const poolKeys = Array.from(
-      new Set([...effectiveStationPieceKeys, ...Array.from(prevRejectedSet), ...rejectedPieceKeys]),
-    );
-    const approvedPieceKeys =
-      resolvedApprovedExplicit.length > 0
-        ? resolvedApprovedExplicit.filter((k) => !rejectedSet.has(k))
-        : poolKeys.filter((k) => !rejectedSet.has(k));
-
-    const createdLog = await this.prisma.stationHandoverLog.create({
-      data: {
-        productionOrderId: order.id,
-        partId: null,
-        fromStationCode: prevStation,
-        toStationCode: currentStationCode,
-        operatorName,
-        operatorUserId,
-        pieceIndex: 1,
-        status: 'ACCEPTED',
-        defectReason: dto.defectReason || 'SAW_CHIP',
-        defectNotes:
-          dto.defectNotes?.trim() ||
-          `بررسی ورودی ایستگاه ${currentStationCode}: ${rejectedPieceKeys.length} قطعه معیوب به ${prevStation} برگشت داده شد.`,
-        disposition: 'INCOMING_BATCH_REVIEWED',
-        collaboratorsSnapshot: {
-          kind: 'INCOMING_BATCH_REVIEW',
-          action: 'REJECT_SELECTED',
-          approvedPieceKeys,
-          rejectedPieceKeys,
-          totalPiecesAtReview: poolKeys.length,
-          targetPreviousStationCode: prevStation,
+      const createdLog = await (tx as any).stationHandoverLog.create({
+        data: {
+          productionOrderId: order.id,
+          partId: null,
+          fromStationCode: prevStation,
+          toStationCode: currentStationCode,
+          operatorName,
+          operatorUserId,
+          pieceIndex: 1,
+          status: 'ACCEPTED',
           defectReason: dto.defectReason || 'SAW_CHIP',
-          defectNotes: dto.defectNotes?.trim() || null,
-          isEdited,
-          editCount,
-          reviewedAt,
+          defectNotes:
+            dto.defectNotes?.trim() ||
+            `بررسی ورودی ایستگاه ${currentStationCode}: ${rejectedPieceKeys.length} قطعه معیوب به ${prevStation} برگشت داده شد.`,
+          disposition: 'INCOMING_BATCH_REVIEWED',
+          collaboratorsSnapshot: {
+            kind: 'INCOMING_BATCH_REVIEW',
+            action: 'REJECT_SELECTED',
+            approvedPieceKeys,
+            rejectedPieceKeys,
+            totalPiecesAtReview: poolKeys.length,
+            targetPreviousStationCode: prevStation,
+            defectReason: dto.defectReason || 'SAW_CHIP',
+            defectNotes: dto.defectNotes?.trim() || null,
+            isEdited,
+            editCount,
+            reviewedAt,
+            ...(normRequestId ? { requestId: normRequestId } : {}),
+          },
         },
-      },
-    });
+      });
 
-    const review = this.parseIncomingBatchReviewLog(createdLog)!;
-    return {
-      success: true,
-      action: 'REJECT_SELECTED' as const,
-      orderId: order.id,
-      currentStationCode,
-      targetPreviousStationCode: prevStation,
-      affectedCount: resolvedPieces.length,
-      message: `${resolvedPieces.length} قطعه انتخابی از ایستگاه ${currentStationCode} جهت اصلاح به ایستگاه ${prevStation} برگشت داده شد.`,
-      review,
-    };
+      const review = this.parseIncomingBatchReviewLog(createdLog)!;
+      return {
+        success: true,
+        action: 'REJECT_SELECTED' as const,
+        orderId: order.id,
+        currentStationCode,
+        targetPreviousStationCode: prevStation,
+        affectedCount: resolvedPieces.length,
+        message: `${resolvedPieces.length} قطعه انتخابی از ایستگاه ${currentStationCode} جهت اصلاح به ایستگاه ${prevStation} برگشت داده شد.`,
+        review,
+      };
+    });
   }
 
   // ───────────────────────── چاپ مجدد و پیگیری بارکد قطعات ─────────────────────────
@@ -17305,7 +18781,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   // ───────────────────────── فرم آنلاین طراح و مشتریان ─────────────────────────
   async createDesignerOrder(dto: CreateDesignerOrderDto) {
-    const code = `DSGN-1405-${String(Math.floor(1000 + Math.random() * 9000))}`;
+    const code = `DSGN-${jalaliYearOf(new Date())}-${String(Math.floor(1000 + Math.random() * 9000))}`;
     const storedUnit = await this.getStoredCurrencyUnit();
     const sourceCurrency: CurrencyUnit = dto.currencyUnit ?? storedUnit;
 
@@ -17359,7 +18835,7 @@ export class WoodIndustryService implements OnModuleInit {
       data: {
         title: dto.projectTitle || `پروژه طراحی آنلاین ${code}`,
         contactName: dto.clientName || dto.designerName || 'کارفرما',
-        contactPhone: dto.clientPhone || '09120000000',
+        contactPhone: dto.clientPhone?.trim() || '',
         stage: 'DESIGN_3D',
         estimatedValue: normalizedEstimatedBudget,
         notes: leadNotes,
@@ -17714,47 +19190,84 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   // ───────────────────────── تایید دریافت سفارش توسط اپراتور ایستگاه ─────────────────────────
-  async acceptStationWork(orderId: string, operatorName?: string) {
-    const order = await this.prisma.productionOrder.findUnique({
+  async acceptStationWork(orderId: string, operatorName?: string, operatorUser?: any) {
+    const actor = this.resolveWorkshopActor(operatorUser, operatorName, true);
+    const preOrder = await this.prisma.productionOrder.findUnique({
       where: { id: orderId },
     });
-    if (!order) throw new NotFoundException('سفارش یافت نشد.');
-
-    if (order.status === 'DRAFT') {
+    if (!preOrder) throw new NotFoundException('سفارش یافت نشد.');
+    if (preOrder.status === 'DRAFT') {
       throw new BadRequestException({
         error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
         message: 'سفارش در وضعیت پیش‌فاکتور (پیش‌نویس) است و هنوز برای تولید آزادسازی نشده است.',
       });
     }
-    if ((order as any).isPaused === true) {
+    if ((preOrder as any).isPaused === true) {
       throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
     }
+    if (['COMPLETED', 'CANCELLED'].includes(preOrder.status)) {
+      throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
+    }
 
-    const now = new Date();
-    const updated = await this.prisma.productionOrder.update({
-      where: { id: orderId },
-      data: {
-        status: 'IN_PROGRESS',
-        currentStationStartedAt: now,
-      },
+    return this.runInTx(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`SELECT id FROM "ProductionOrder" WHERE id = ${orderId} FOR UPDATE`;
+      }
+      const order =
+        (await tx.productionOrder.findUnique({
+          where: { id: orderId },
+        })) ?? preOrder;
+      if (!order) throw new NotFoundException('سفارش یافت نشد.');
+
+      if (order.status === 'DRAFT') {
+        throw new BadRequestException({
+          error: 'ORDER_NOT_RELEASED_FOR_PRODUCTION',
+          message: 'سفارش در وضعیت پیش‌فاکتور (پیش‌نویس) است و هنوز برای تولید آزادسازی نشده است.',
+        });
+      }
+      if ((order as any).isPaused === true) {
+        throw new BadRequestException(PAUSED_ORDER_ERROR_MESSAGE);
+      }
+      if (['COMPLETED', 'CANCELLED'].includes(order.status)) {
+        throw new BadRequestException('این سفارش دیگر در صف تولید نیست.');
+      }
+
+      const targetStation = normalizeStationCode(order.currentStage || 'CUTTING') || 'CUTTING';
+      const { sourceWorkstation } = await this.assertOperatorAuthorizedForStation(
+        tx,
+        targetStation,
+        operatorUser,
+        actor.operatorName,
+        orderId,
+      );
+
+      const now = new Date();
+      const updated = await tx.productionOrder.update({
+        where: { id: orderId },
+        data: {
+          status: 'IN_PROGRESS',
+          currentStationStartedAt: order.currentStationStartedAt ?? now,
+        },
+      });
+
+      await tx.productionScanLog.create({
+        data: {
+          productionOrderId: orderId,
+          ...(sourceWorkstation?.id ? { workstationId: sourceWorkstation.id } : {}),
+          barcode: order.code,
+          operatorName: actor.operatorName,
+          stationCode: order.currentStage || 'CUTTING',
+          action: `تایید دریافت سفارش و شروع رسمی عملیات در ایستگاه ${order.currentStage}`,
+          isSuccess: true,
+        },
+      });
+
+      return {
+        success: true,
+        order: updated,
+        message: `سفارش ${order.code} در ایستگاه ${order.currentStage} آغاز به کار کرد.`,
+      };
     });
-
-    await this.prisma.productionScanLog.create({
-      data: {
-        productionOrderId: orderId,
-        barcode: order.code,
-        operatorName: operatorName || 'اپراتور ایستگاه',
-        stationCode: order.currentStage || 'CUTTING',
-        action: `تایید دریافت سفارش و شروع رسمی عملیات در ایستگاه ${order.currentStage}`,
-        isSuccess: true,
-      },
-    });
-
-    return {
-      success: true,
-      order: updated,
-      message: `سفارش ${order.code} در ایستگاه ${order.currentStage} آغاز به کار کرد.`,
-    };
   }
 
   /** ایجاد یا بازگرداندن کار جمع‌آوری یراق‌آلات و متریال BOM سفارش برای اپ انبار (WorkTask PICK با idempotencyKey) */
@@ -17864,7 +19377,21 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   // ───────────────────────── مرکز کنترل یکپارچه مدیریت (کنترل کیفی، مرخصی و مساعده) ─────────────────────────
-  async getWorkshopControlCenter() {
+  async getWorkshopControlCenter(actor?: {
+    userId?: string;
+    id?: string;
+    role?: string;
+    permissions?: string[];
+  }) {
+    const perms = Array.isArray(actor?.permissions) ? actor!.permissions! : [];
+    const roleUpper = String(actor?.role ?? '').toUpperCase();
+    const isAdmin = !actor || roleUpper === 'ADMIN' || perms.includes('*');
+    const canViewHr = isAdmin || perms.includes('hr:view') || perms.includes('hr:manage');
+    const canApproveHr = isAdmin || perms.includes('hr:manage') || perms.includes('hr:approve');
+    const canPayTreasury = isAdmin || perms.includes('treasury:payroll_pay') || perms.includes('treasury:manage');
+    const canReadLeaves = canViewHr || canApproveHr;
+    const canReadAdvances = canViewHr || canApproveHr || canPayTreasury;
+
     const defaultPipeline = [
       'SAW',
       'VENEER_PRESS',
@@ -17880,7 +19407,7 @@ export class WoodIndustryService implements OnModuleInit {
       'QC_PACK',
     ];
 
-    const [activeOrders, recentDefectLogs, pendingLeaves, pendingAdvances] =
+    const [activeOrders, recentDefectLogs, rawPendingLeaves, rawPendingAdvances] =
       await Promise.all([
         this.prisma.productionOrder.findMany({
           where: { status: { in: ['IN_PROGRESS', 'PLANNED'] } },
@@ -17919,7 +19446,7 @@ export class WoodIndustryService implements OnModuleInit {
           orderBy: { createdAt: 'desc' },
           take: 60,
         }),
-        (this.prisma as any).employeeLeave?.findMany
+        canReadLeaves && (this.prisma as any).employeeLeave?.findMany
           ? (this.prisma as any).employeeLeave.findMany({
               where: { status: 'PENDING' },
               include: {
@@ -17938,9 +19465,9 @@ export class WoodIndustryService implements OnModuleInit {
               take: 50,
             })
           : Promise.resolve([]),
-        (this.prisma as any).salaryAdvance?.findMany
+        canReadAdvances && (this.prisma as any).salaryAdvance?.findMany
           ? (this.prisma as any).salaryAdvance.findMany({
-              where: { status: 'PENDING' },
+              where: { status: { in: ['PENDING', 'APPROVED'] } },
               include: {
                 employee: {
                   select: {
@@ -17949,17 +19476,29 @@ export class WoodIndustryService implements OnModuleInit {
                     lastName: true,
                     personnelCode: true,
                     jobTitle: true,
-                    bankAccount: true,
-                    iban: true,
+                    bankAccount: canPayTreasury || isAdmin || perms.includes('hr:manage'),
+                    iban: canPayTreasury || isAdmin || perms.includes('hr:manage'),
                     department: { select: { id: true, name: true } },
                   },
                 },
               },
-              orderBy: { createdAt: 'desc' },
-              take: 50,
+              orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+              take: 60,
             })
           : Promise.resolve([]),
       ]);
+
+    const pendingLeaves = (rawPendingLeaves as any[]).map((leave) => {
+      if (canViewHr) return leave;
+      const { medicalCertUrl: _omitCert, ...safeLeave } = leave;
+      return safeLeave;
+    });
+    const pendingAdvances = (rawPendingAdvances as any[]).map((adv) => {
+      if (canPayTreasury || isAdmin || perms.includes('hr:manage')) return adv;
+      if (!adv?.employee) return adv;
+      const { bankAccount: _omitAcc, iban: _omitIban, ...safeEmp } = adv.employee;
+      return { ...adv, employee: safeEmp };
+    });
 
     const latestLogByPiece = new Map<string, (typeof recentDefectLogs)[number]>();
     for (const log of recentDefectLogs) {
@@ -18075,7 +19614,7 @@ export class WoodIndustryService implements OnModuleInit {
               piece.defectNotes || matchedLog?.defectNotes || null,
             photoUrl: piece.photoUrl || matchedLog?.photoUrl || null,
             operatorName:
-              piece.reportedBy || matchedLog?.operatorName || 'اپراتور کارگاه',
+              piece.reportedBy || matchedLog?.operatorName || 'هویت ثبت‌نشده',
             createdAt:
               matchedLog?.createdAt?.toISOString?.() ||
               piece.updatedAt ||
@@ -18108,8 +19647,15 @@ export class WoodIndustryService implements OnModuleInit {
         totalActiveQcCount: activeQcItems.length,
         pendingLeavesCount: pendingLeaves.length,
         pendingAdvancesCount: pendingAdvances.length,
+        awaitingPayoutAdvancesCount: pendingAdvances.filter((a: any) => a.status === 'APPROVED').length,
         totalActionableCount:
           activeQcItems.length + pendingLeaves.length + pendingAdvances.length,
+      },
+      capabilities: {
+        canViewHr,
+        canApproveHr,
+        canPayTreasury,
+        hrAccessDenied: !canReadLeaves && !canReadAdvances,
       },
       qcItems: activeQcItems,
       recentQcHistory: recentDefectLogs.slice(0, 25).map((l) => ({
@@ -18313,6 +19859,7 @@ export class WoodIndustryService implements OnModuleInit {
     id: true,
     title: true,
     currentStep: true,
+    customerId: true,
     customerName: true,
     customerPhone: true,
     projectTitle: true,
@@ -18324,7 +19871,18 @@ export class WoodIndustryService implements OnModuleInit {
     hasSpecsInfo: true,
     hasPricingInfo: true,
     isAutoSave: true,
+    isFreeEntry: true,
     scopeKey: true,
+    revision: true,
+    convertedOrderId: true,
+    convertedAt: true,
+    approvalStatus: true,
+    createdByAgent: true,
+    clientApprovedName: true,
+    clientApprovedAt: true,
+    clientNote: true,
+    managerApprovedAt: true,
+    managerNote: true,
     createdById: true,
     updatedById: true,
     editingById: true,
@@ -18335,6 +19893,118 @@ export class WoodIndustryService implements OnModuleInit {
     updatedBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
     editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
   } as const;
+
+  private assertDraftAccess(
+    draft: { createdById: string; isFreeEntry?: boolean; payload?: unknown },
+    userId: string,
+    currentUser?: any,
+  ): void {
+    const cleanUserId = String(userId ?? '').trim();
+    if (!cleanUserId) {
+      throw new ForbiddenException('شما مجاز به دسترسی یا ویرایش این پیش‌نویس نیستید.');
+    }
+    const role = String(currentUser?.role ?? '').trim().toUpperCase();
+    if (role === Role.ADMIN || role === Role.MANAGER) return;
+    if (draft.createdById && draft.createdById === cleanUserId) return;
+    const sharedUserIds =
+      draft.payload &&
+      typeof draft.payload === 'object' &&
+      !Array.isArray(draft.payload) &&
+      Array.isArray((draft.payload as Record<string, unknown>).sharedWithUserIds)
+        ? ((draft.payload as Record<string, unknown>).sharedWithUserIds as unknown[]).map((v) => String(v))
+        : [];
+    if (sharedUserIds.includes(cleanUserId)) return;
+    throw new ForbiddenException('شما مجاز به دسترسی یا ویرایش این پیش‌نویس نیستید.');
+  }
+
+  private requireExpectedDraftRevision(expectedRevision: number | undefined | null): number {
+    if (
+      expectedRevision === undefined ||
+      expectedRevision === null ||
+      typeof expectedRevision !== 'number' ||
+      !Number.isInteger(expectedRevision) ||
+      expectedRevision < 1
+    ) {
+      throw new BadRequestException({
+        code: 'EXPECTED_REVISION_REQUIRED',
+        error: 'EXPECTED_REVISION_REQUIRED',
+        message: 'ارسال شماره نسخه پیش‌نویس (expectedRevision) الزامی است.',
+      });
+    }
+    return expectedRevision;
+  }
+
+  private buildDraftRevisionConflictException(existing: { revision?: number | null; updatedAt?: Date | string | null }) {
+    return new ConflictException({
+      code: 'DRAFT_REVISION_CONFLICT',
+      error: 'DRAFT_REVISION_CONFLICT',
+      message: 'این پیش‌نویس در نشست دیگری تغییر کرده است. لطفاً پیش‌نویس را بازخوانی کنید.',
+      serverRevision: existing.revision ?? 1,
+      serverUpdatedAt: existing.updatedAt ?? null,
+    });
+  }
+
+  private buildDraftLockedConflictException(
+    conflictEditor: { id: string; username?: string; fullName?: string; role?: string },
+    editingSince?: Date | string | null,
+  ) {
+    const editorName = conflictEditor.fullName || conflictEditor.username || conflictEditor.id;
+    return new ConflictException({
+      code: 'DRAFT_LOCKED',
+      error: 'DRAFT_LOCKED',
+      message: `این پیش‌نویس هم‌اکنون در قفل ویرایش «${editorName}» است.`,
+      conflictEditor,
+      editingSince: editingSince ?? null,
+    });
+  }
+
+  private resolveLiveConflictingEditor(
+    draft: {
+      isAutoSave?: boolean | null;
+      editingById?: string | null;
+      editingAt?: Date | string | null;
+      editingBy?: { id: string; username: string; fullName: string; role: string } | null;
+    },
+    userId: string,
+  ): { id: string; username?: string; fullName?: string; role?: string } | null {
+    if (draft.isAutoSave) return null;
+    const holderId = draft.editingBy?.id ?? draft.editingById ?? null;
+    if (!holderId || holderId === userId) return null;
+    const editingTime = draft.editingAt ? new Date(draft.editingAt).getTime() : 0;
+    const isFresh =
+      Number.isFinite(editingTime) &&
+      editingTime > 0 &&
+      Date.now() - editingTime < WoodIndustryService.DRAFT_EDIT_LOCK_TTL_MS;
+    if (!isFresh) return null;
+    return draft.editingBy ?? { id: holderId };
+  }
+
+  private assertDraftNotLockedByOther(
+    draft: {
+      isAutoSave?: boolean | null;
+      editingById?: string | null;
+      editingAt?: Date | string | null;
+      editingBy?: { id: string; username: string; fullName: string; role: string } | null;
+    },
+    userId: string,
+  ): void {
+    const conflictEditor = this.resolveLiveConflictingEditor(draft, userId);
+    if (conflictEditor) {
+      throw this.buildDraftLockedConflictException(conflictEditor, draft.editingAt);
+    }
+  }
+
+  private buildDraftUnlockedOrMineWhere(userId: string) {
+    const cutoff = new Date(Date.now() - WoodIndustryService.DRAFT_EDIT_LOCK_TTL_MS);
+    return {
+      OR: [
+        { editingById: null },
+        { editingById: userId },
+        { editingAt: null },
+        { editingAt: { lte: cutoff } },
+      ],
+    };
+  }
 
   private serializeDraftSummary<
     T extends {
@@ -18391,6 +20061,10 @@ export class WoodIndustryService implements OnModuleInit {
       hasSpecsInfo: Boolean(dto.hasSpecsInfo),
       hasPricingInfo: Boolean(dto.hasPricingInfo),
       scopeKey,
+      ...(dto.isFreeEntry !== undefined ? { isFreeEntry: Boolean(dto.isFreeEntry) } : {}),
+      ...(dto.customerId !== undefined
+        ? { customerId: dto.customerId ? dto.customerId.trim() : null }
+        : {}),
       payload: (dto.payload ?? {}) as Prisma.InputJsonValue,
       ...(dto.engineSnapshot !== undefined
         ? {
@@ -18403,11 +20077,21 @@ export class WoodIndustryService implements OnModuleInit {
 
   async listOrderDrafts(
     userId: string,
-    opts?: { mineOnly?: boolean; scopeKey?: string },
+    opts?: { mineOnly?: boolean; scopeKey?: string; isFreeEntry?: boolean },
+    currentUser?: any,
   ) {
     const scopeFilter = opts?.scopeKey?.trim()
       ? { scopeKey: opts.scopeKey.trim() }
       : {};
+    const freeEntryFilter =
+      opts?.isFreeEntry !== undefined ? { isFreeEntry: opts.isFreeEntry } : {};
+    const role = String(currentUser?.role ?? '').trim().toUpperCase();
+    const isManagerOrAdmin = role === Role.ADMIN || role === Role.MANAGER;
+    const ownerFilter =
+      opts?.mineOnly || !isManagerOrAdmin
+        ? { createdById: userId }
+        : {};
+
     const [autoSaves, manualDrafts] = await Promise.all([
       this.prisma.woodOrderDraft.findMany({
         where: {
@@ -18415,6 +20099,7 @@ export class WoodIndustryService implements OnModuleInit {
           deletedAt: null,
           createdById: userId,
           ...scopeFilter,
+          ...freeEntryFilter,
         },
         select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
         orderBy: { updatedAt: 'desc' },
@@ -18423,7 +20108,8 @@ export class WoodIndustryService implements OnModuleInit {
         where: {
           isAutoSave: false,
           deletedAt: null,
-          ...(opts?.mineOnly ? { createdById: userId } : {}),
+          ...ownerFilter,
+          ...freeEntryFilter,
         },
         select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
         orderBy: { updatedAt: 'desc' },
@@ -18435,7 +20121,7 @@ export class WoodIndustryService implements OnModuleInit {
     );
   }
 
-  async getOrderDraftById(id: string, userId: string) {
+  async getOrderDraftById(id: string, userId: string, currentUser?: any) {
     const draft = await this.prisma.woodOrderDraft.findUnique({
       where: { id },
       select: {
@@ -18453,6 +20139,7 @@ export class WoodIndustryService implements OnModuleInit {
     ) {
       throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
     }
+    this.assertDraftAccess(draft, userId, currentUser);
     return this.serializeDraftSummary(draft);
   }
 
@@ -18475,75 +20162,225 @@ export class WoodIndustryService implements OnModuleInit {
     return this.serializeDraftSummary(created);
   }
 
-  async updateOrderDraft(id: string, userId: string, dto: SaveWoodOrderDraftDto) {
-    const existing = await this.prisma.woodOrderDraft.findUnique({
-      where: { id },
-      select: { id: true, isAutoSave: true, createdById: true, title: true, deletedAt: true },
-    });
-    if (
-      !existing ||
-      existing.deletedAt ||
-      (existing.isAutoSave && existing.createdById !== userId)
-    ) {
-      throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
-    }
+  async updateOrderDraft(
+    id: string,
+    userId: string,
+    dto: SaveWoodOrderDraftDto,
+    currentUser?: any,
+  ) {
+    const expectedRevision = this.requireExpectedDraftRevision(dto.expectedRevision);
 
-    const meta = this.normalizeDraftMetadata(dto);
-    const nextTitle = dto.title?.trim() || existing.title;
-    const updated = await this.prisma.woodOrderDraft.update({
-      where: { id },
-      data: {
-        title: nextTitle,
-        ...meta,
-        updatedById: userId,
-        ...(!existing.isAutoSave
-          ? { editingById: userId, editingAt: new Date() }
-          : {}),
-      },
-      select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+    return this.runInTx(async (tx) => {
+      const existing = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          isAutoSave: true,
+          isFreeEntry: true,
+          createdById: true,
+          title: true,
+          deletedAt: true,
+          revision: true,
+          approvalStatus: true,
+          updatedAt: true,
+          payload: true,
+          editingById: true,
+          editingAt: true,
+          editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+        },
+      });
+      if (
+        !existing ||
+        existing.deletedAt ||
+        (existing.isAutoSave && existing.createdById !== userId)
+      ) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      this.assertDraftAccess(existing, userId, currentUser);
+      this.assertDraftNotLockedByOther(existing, userId);
+      if (
+        existing.approvalStatus === 'CLIENT_APPROVED' ||
+        existing.approvalStatus === 'MANAGER_APPROVED'
+      ) {
+        throw new ConflictException({
+          code: 'DRAFT_LOCKED',
+          message:
+            'این پیش‌نویس تأیید و قفل شده است. برای ویرایش ابتدا باید توسط مدیر بازگشایی شود.',
+        });
+      }
+
+      const currentRev = existing.revision ?? 1;
+      if (expectedRevision !== currentRev) {
+        throw this.buildDraftRevisionConflictException(existing);
+      }
+
+      const meta = this.normalizeDraftMetadata(dto);
+      const nextTitle = dto.title?.trim() || existing.title;
+      const casResult = await tx.woodOrderDraft.updateMany({
+        where: {
+          id,
+          deletedAt: null,
+          revision: expectedRevision,
+          ...(!existing.isAutoSave ? this.buildDraftUnlockedOrMineWhere(userId) : {}),
+        },
+        data: {
+          title: nextTitle,
+          ...meta,
+          revision: { increment: 1 },
+          updatedById: userId,
+          ...(!existing.isAutoSave
+            ? { editingById: userId, editingAt: new Date() }
+            : {}),
+        },
+      });
+
+      if (casResult.count === 0) {
+        const latest = await tx.woodOrderDraft.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            isAutoSave: true,
+            deletedAt: true,
+            revision: true,
+            updatedAt: true,
+            editingById: true,
+            editingAt: true,
+            editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+          },
+        });
+        if (!latest || latest.deletedAt) {
+          throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+        }
+        this.assertDraftNotLockedByOther(latest, userId);
+        throw this.buildDraftRevisionConflictException(latest);
+      }
+
+      const updated = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+      });
+      if (!updated) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      return this.serializeDraftSummary(updated);
     });
-    return this.serializeDraftSummary(updated);
   }
 
   async updateOrderDraftMeta(
     id: string,
     userId: string,
     dto: UpdateWoodOrderDraftMetaDto,
+    currentUser?: any,
   ) {
-    const existing = await this.prisma.woodOrderDraft.findUnique({
-      where: { id },
-      select: { id: true, isAutoSave: true, createdById: true, title: true, deletedAt: true },
-    });
-    if (
-      !existing ||
-      existing.deletedAt ||
-      existing.isAutoSave
-    ) {
-      throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
-    }
+    const expectedRevision = this.requireExpectedDraftRevision(dto.expectedRevision);
 
     const data: Record<string, unknown> = {
       updatedById: userId,
+      revision: { increment: 1 },
     };
-    if (dto.title !== undefined && dto.title.trim()) {
-      data.title = dto.title.trim();
+    if (dto.title !== undefined) {
+      const trimmedTitle = dto.title.trim();
+      if (!trimmedTitle) {
+        throw new BadRequestException({
+          error: 'INVALID_DRAFT_TITLE',
+          message: 'عنوان پروژه نمی‌تواند خالی باشد.',
+        });
+      }
+      data.title = trimmedTitle;
+      data.projectTitle = trimmedTitle;
     }
     if (dto.handoverNote !== undefined) {
       data.handoverNote = dto.handoverNote.trim() || null;
     }
 
-    const updated = await this.prisma.woodOrderDraft.update({
-      where: { id },
-      data,
-      select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+    return this.runInTx(async (tx) => {
+      const existing = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          isAutoSave: true,
+          isFreeEntry: true,
+          createdById: true,
+          title: true,
+          deletedAt: true,
+          revision: true,
+          approvalStatus: true,
+          updatedAt: true,
+          payload: true,
+          editingById: true,
+          editingAt: true,
+          editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+        },
+      });
+      if (!existing || existing.deletedAt || existing.isAutoSave) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      this.assertDraftAccess(existing, userId, currentUser);
+      this.assertDraftNotLockedByOther(existing, userId);
+      if (
+        existing.approvalStatus === 'CLIENT_APPROVED' ||
+        existing.approvalStatus === 'MANAGER_APPROVED'
+      ) {
+        throw new ConflictException({
+          code: 'DRAFT_LOCKED',
+          message:
+            'این پیش‌نویس تأیید و قفل شده است. برای ویرایش ابتدا باید توسط مدیر بازگشایی شود.',
+        });
+      }
+
+      const currentRev = existing.revision ?? 1;
+      if (expectedRevision !== currentRev) {
+        throw this.buildDraftRevisionConflictException(existing);
+      }
+
+      const casResult = await tx.woodOrderDraft.updateMany({
+        where: {
+          id,
+          deletedAt: null,
+          isAutoSave: false,
+          revision: expectedRevision,
+          ...this.buildDraftUnlockedOrMineWhere(userId),
+        },
+        data,
+      });
+
+      if (casResult.count === 0) {
+        const latest = await tx.woodOrderDraft.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            isAutoSave: true,
+            deletedAt: true,
+            revision: true,
+            updatedAt: true,
+            editingById: true,
+            editingAt: true,
+            editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+          },
+        });
+        if (!latest || latest.deletedAt || latest.isAutoSave) {
+          throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+        }
+        this.assertDraftNotLockedByOther(latest, userId);
+        throw this.buildDraftRevisionConflictException(latest);
+      }
+
+      const updated = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+      });
+      if (!updated) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      return this.serializeDraftSummary(updated);
     });
-    return this.serializeDraftSummary(updated);
   }
 
   async duplicateOrderDraft(
     id: string,
     userId: string,
     dto?: DuplicateWoodOrderDraftDto,
+    currentUser?: any,
   ) {
     const source = await this.prisma.woodOrderDraft.findUnique({
       where: { id },
@@ -18551,6 +20388,7 @@ export class WoodIndustryService implements OnModuleInit {
         id: true,
         title: true,
         currentStep: true,
+        customerId: true,
         customerName: true,
         customerPhone: true,
         projectTitle: true,
@@ -18562,14 +20400,17 @@ export class WoodIndustryService implements OnModuleInit {
         hasSpecsInfo: true,
         hasPricingInfo: true,
         isAutoSave: true,
+        isFreeEntry: true,
         scopeKey: true,
         deletedAt: true,
+        createdById: true,
         payload: true,
       },
     });
     if (!source || source.deletedAt || source.isAutoSave) {
       throw new NotFoundException('پیش‌نویس مورد نظر برای کپی یافت نشد.');
     }
+    this.assertDraftAccess(source, userId, currentUser);
 
     const nextTitle = (
       dto?.title?.trim() || `کپی از ${source.title}`
@@ -18579,6 +20420,7 @@ export class WoodIndustryService implements OnModuleInit {
       data: {
         title: nextTitle,
         currentStep: source.currentStep,
+        ...(source.customerId !== undefined ? { customerId: source.customerId } : {}),
         customerName: source.customerName,
         customerPhone: source.customerPhone,
         projectTitle: source.projectTitle,
@@ -18590,7 +20432,8 @@ export class WoodIndustryService implements OnModuleInit {
         hasSpecsInfo: source.hasSpecsInfo,
         hasPricingInfo: source.hasPricingInfo,
         isAutoSave: false,
-        scopeKey: source.scopeKey,
+        ...(source.isFreeEntry !== undefined ? { isFreeEntry: source.isFreeEntry } : {}),
+        scopeKey: source.isFreeEntry ? `free:${randomUUID()}` : source.scopeKey,
         payload: (source.payload ?? {}) as Prisma.InputJsonValue,
         createdById: userId,
         updatedById: userId,
@@ -18603,47 +20446,114 @@ export class WoodIndustryService implements OnModuleInit {
   async upsertOrderAutoSaveDraft(userId: string, dto: SaveWoodOrderDraftDto) {
     const meta = this.normalizeDraftMetadata(dto);
     const title = dto.title?.trim() || 'ذخیره خودکار اضطراری';
-    const existing = await this.prisma.woodOrderDraft.findFirst({
-      where: {
-        createdById: userId,
-        isAutoSave: true,
-        scopeKey: meta.scopeKey,
-      },
-      select: { id: true },
-    });
 
-    if (existing) {
-      const updated = await this.prisma.woodOrderDraft.update({
-        where: { id: existing.id },
+    const updateExistingSlot = async (
+      tx: Prisma.TransactionClient,
+      existing: { id: string; revision?: number | null; updatedAt?: Date | string | null },
+    ) => {
+      if (
+        dto.expectedRevision !== undefined &&
+        existing.revision !== undefined &&
+        existing.revision !== null &&
+        dto.expectedRevision !== existing.revision
+      ) {
+        throw this.buildDraftRevisionConflictException(existing);
+      }
+
+      const casResult = await tx.woodOrderDraft.updateMany({
+        where: {
+          id: existing.id,
+          createdById: userId,
+          isAutoSave: true,
+          deletedAt: null,
+          ...(dto.expectedRevision !== undefined ? { revision: dto.expectedRevision } : {}),
+        },
         data: {
           title,
           ...meta,
-          deletedAt: null,
+          revision: { increment: 1 },
           updatedById: userId,
         },
+      });
+
+      if (casResult.count === 0) {
+        const latest = await tx.woodOrderDraft.findFirst({
+          where: {
+            createdById: userId,
+            isAutoSave: true,
+            scopeKey: meta.scopeKey,
+            deletedAt: null,
+          },
+          select: { id: true, revision: true, updatedAt: true },
+        });
+        if (latest) {
+          throw this.buildDraftRevisionConflictException(latest);
+        }
+        throw new NotFoundException('پیش‌نویس ذخیره خودکار یافت نشد.');
+      }
+
+      const updated = await tx.woodOrderDraft.findUnique({
+        where: { id: existing.id },
         select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
       });
+      if (!updated) {
+        throw new NotFoundException('پیش‌نویس ذخیره خودکار یافت نشد.');
+      }
       return this.serializeDraftSummary(updated);
-    }
+    };
 
-    const created = await this.prisma.woodOrderDraft.create({
-      data: {
-        title,
-        isAutoSave: true,
-        ...meta,
-        handoverNote: meta.handoverNote ?? null,
-        createdById: userId,
-        updatedById: userId,
-      },
-      select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+    return this.runInTx(async (tx) => {
+      const existing = await tx.woodOrderDraft.findFirst({
+        where: {
+          createdById: userId,
+          isAutoSave: true,
+          scopeKey: meta.scopeKey,
+          deletedAt: null,
+        },
+        select: { id: true, revision: true, updatedAt: true },
+      });
+
+      if (existing) {
+        return updateExistingSlot(tx, existing);
+      }
+
+      try {
+        const created = await tx.woodOrderDraft.create({
+          data: {
+            title,
+            isAutoSave: true,
+            ...meta,
+            handoverNote: meta.handoverNote ?? null,
+            createdById: userId,
+            updatedById: userId,
+          },
+          select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+        });
+        return this.serializeDraftSummary(created);
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          const raced = await tx.woodOrderDraft.findFirst({
+            where: {
+              createdById: userId,
+              isAutoSave: true,
+              scopeKey: meta.scopeKey,
+              deletedAt: null,
+            },
+            select: { id: true, revision: true, updatedAt: true },
+          });
+          if (raced) {
+            return updateExistingSlot(tx, raced);
+          }
+        }
+        throw err;
+      }
     });
-    return this.serializeDraftSummary(created);
   }
 
-  async deleteOrderDraft(id: string, userId: string) {
+  async deleteOrderDraft(id: string, userId: string, currentUser?: any) {
     const existing = await this.prisma.woodOrderDraft.findUnique({
       where: { id },
-      select: { id: true, isAutoSave: true, createdById: true, deletedAt: true },
+      select: { id: true, isAutoSave: true, isFreeEntry: true, createdById: true, deletedAt: true, payload: true },
     });
     if (
       !existing ||
@@ -18652,6 +20562,7 @@ export class WoodIndustryService implements OnModuleInit {
     ) {
       throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
     }
+    this.assertDraftAccess(existing, userId, currentUser);
 
     if (existing.isAutoSave) {
       await this.prisma.woodOrderDraft.delete({ where: { id } });
@@ -18671,14 +20582,465 @@ export class WoodIndustryService implements OnModuleInit {
     return { deleted: true, id };
   }
 
-  async restoreOrderDraft(id: string, _userId: string) {
+  async assignCustomerToOrderDraft(
+    id: string,
+    userId: string,
+    dto: AssignCustomerToDraftDto,
+    currentUser?: any,
+  ) {
+    const expectedRevision = this.requireExpectedDraftRevision(dto.expectedRevision);
+
+    return this.runInTx(async (tx) => {
+      const existing = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          isAutoSave: true,
+          isFreeEntry: true,
+          createdById: true,
+          deletedAt: true,
+          revision: true,
+          approvalStatus: true,
+          updatedAt: true,
+          payload: true,
+          editingById: true,
+          editingAt: true,
+          editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+        },
+      });
+      if (!existing || existing.deletedAt || existing.isAutoSave) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      this.assertDraftAccess(existing, userId, currentUser);
+      this.assertDraftNotLockedByOther(existing, userId);
+      if (
+        existing.approvalStatus === 'CLIENT_APPROVED' ||
+        existing.approvalStatus === 'MANAGER_APPROVED'
+      ) {
+        throw new ConflictException({
+          code: 'DRAFT_LOCKED',
+          message:
+            'این پیش‌نویس تأیید و قفل شده است. برای ویرایش ابتدا باید توسط مدیر بازگشایی شود.',
+        });
+      }
+
+      const currentRev = existing.revision ?? 1;
+      if (expectedRevision !== currentRev) {
+        throw this.buildDraftRevisionConflictException(existing);
+      }
+
+      const targetCustomerId = dto.customerId?.trim();
+      let customer: any;
+      if (targetCustomerId) {
+        customer = await tx.customer.findUnique({
+          where: { id: targetCustomerId },
+          include: { phones: true },
+        });
+        if (!customer || (customer as any).isActive === false) {
+          throw new NotFoundException({
+            error: 'CUSTOMER_NOT_FOUND',
+            message: 'مشتری انتخاب‌شده در سامانه یافت نشد.',
+          });
+        }
+      } else if (dto.newCustomer) {
+        customer = await this.resolveOrCreatePersonInTx(tx, {
+          name: dto.newCustomer.fullName,
+          phone: dto.newCustomer.phone,
+          role: 'CUSTOMER',
+        });
+      } else {
+        throw new BadRequestException({
+          error: 'CUSTOMER_REQUIRED',
+          message: 'انتخاب مشتری یا ثبت مشخصات مشتری جدید الزامی است.',
+        });
+      }
+
+      const customerName =
+        [customer.firstName, customer.lastName].filter(Boolean).join(' ').trim() ||
+        'مشتری';
+      const customerPhone =
+        customer.phones?.[0]?.phone ?? dto.newCustomer?.phone?.trim() ?? null;
+
+      const casResult = await tx.woodOrderDraft.updateMany({
+        where: {
+          id,
+          deletedAt: null,
+          isAutoSave: false,
+          revision: expectedRevision,
+          ...this.buildDraftUnlockedOrMineWhere(userId),
+        },
+        data: {
+          customerId: customer.id,
+          customerName,
+          customerPhone,
+          hasCustomerInfo: true,
+          updatedById: userId,
+          revision: { increment: 1 },
+        },
+      });
+
+      if (casResult.count === 0) {
+        const latest = await tx.woodOrderDraft.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            isAutoSave: true,
+            deletedAt: true,
+            revision: true,
+            updatedAt: true,
+            editingById: true,
+            editingAt: true,
+            editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+          },
+        });
+        if (!latest || latest.deletedAt || latest.isAutoSave) {
+          throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+        }
+        this.assertDraftNotLockedByOther(latest, userId);
+        throw this.buildDraftRevisionConflictException(latest);
+      }
+
+      const updated = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+      });
+      if (!updated) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      return this.serializeDraftSummary(updated);
+    });
+  }
+
+  private extractStudioDraftFromDraftPayload(
+    draftPayload: unknown,
+  ): Record<string, unknown> | null {
+    if (!draftPayload || typeof draftPayload !== 'object' || Array.isArray(draftPayload)) {
+      return null;
+    }
+    const p = draftPayload as Record<string, unknown>;
+    if (p.studioDraft && typeof p.studioDraft === 'object' && !Array.isArray(p.studioDraft)) {
+      return p.studioDraft as Record<string, unknown>;
+    }
+    if (
+      p.doorFacadeStudioDraft &&
+      typeof p.doorFacadeStudioDraft === 'object' &&
+      !Array.isArray(p.doorFacadeStudioDraft)
+    ) {
+      return p.doorFacadeStudioDraft as Record<string, unknown>;
+    }
+    if (p.draft && typeof p.draft === 'object' && !Array.isArray(p.draft)) {
+      return p.draft as Record<string, unknown>;
+    }
+    if (p.draftVersion === 2 && Array.isArray(p.rows)) {
+      return p;
+    }
+    return null;
+  }
+
+  private collectReferencedMaterialRefs(studioDraft: StudioDraft): Array<{
+    partId?: string;
+    materialId: string;
+    thicknessMm?: number;
+  }> {
+    const refs: Array<{ partId?: string; materialId: string; thicknessMm?: number }> = [];
+    if (studioDraft.projectDefaults?.materialId) {
+      refs.push({
+        materialId: studioDraft.projectDefaults.materialId,
+        thicknessMm: studioDraft.projectDefaults.thicknessMm,
+      });
+    }
+    if (studioDraft.projectDefaults?.substructureMaterialId) {
+      refs.push({ materialId: studioDraft.projectDefaults.substructureMaterialId });
+    }
+    if (studioDraft.projectSettings?.concealedParts?.materialId) {
+      refs.push({
+        materialId: studioDraft.projectSettings.concealedParts.materialId,
+        thicknessMm: studioDraft.projectSettings.concealedParts.thicknessMm,
+      });
+    }
+    for (const row of studioDraft.rows) {
+      const sp = (row.spec ?? {}) as Record<string, unknown>;
+      if (typeof sp.materialId === 'string' && sp.materialId.trim()) {
+        refs.push({
+          partId: row.studioRowId,
+          materialId: sp.materialId.trim(),
+          thicknessMm: typeof sp.thicknessMm === 'number' ? sp.thicknessMm : undefined,
+        });
+      }
+      if (typeof sp.substructureMaterialId === 'string' && sp.substructureMaterialId.trim()) {
+        refs.push({
+          partId: row.studioRowId,
+          materialId: sp.substructureMaterialId.trim(),
+        });
+      }
+      if (row.kind === 'PARAMETRIC_ASSEMBLY' && Array.isArray(sp.parts)) {
+        for (const p of sp.parts as Array<Record<string, unknown>>) {
+          if (typeof p?.materialId === 'string' && p.materialId.trim()) {
+            const dims = p.dimsMm as Record<string, unknown> | undefined;
+            refs.push({
+              partId: typeof p.partId === 'string' ? p.partId : row.studioRowId,
+              materialId: p.materialId.trim(),
+              thicknessMm: typeof dims?.thicknessMm === 'number' ? dims.thicknessMm : undefined,
+            });
+          }
+        }
+      }
+      if (row.kind === 'COMPOSITE_PROJECT' && Array.isArray(sp.subItems)) {
+        for (const sub of sp.subItems as Array<Record<string, unknown>>) {
+          const subSp = (sub?.spec ?? {}) as Record<string, unknown>;
+          if (typeof subSp.materialId === 'string' && subSp.materialId.trim()) {
+            refs.push({
+              partId: typeof sub.subItemId === 'string' ? sub.subItemId : row.studioRowId,
+              materialId: subSp.materialId.trim(),
+              thicknessMm: typeof subSp.thicknessMm === 'number' ? subSp.thicknessMm : undefined,
+            });
+          }
+        }
+      }
+    }
+    return refs;
+  }
+
+  async convertOrderDraftToOrder(
+    id: string,
+    userId: string,
+    dto: ConvertDraftToOrderDto = {} as ConvertDraftToOrderDto,
+    currentUser?: any,
+  ) {
+    const expectedRevision = this.requireExpectedDraftRevision(dto.expectedRevision);
+    const idempotencyKey = dto.idempotencyKey?.trim() || null;
+
+    return this.runInTx(async (tx) => {
+      const anyTx = tx as any;
+      if (typeof anyTx.$queryRaw === 'function') {
+        await anyTx.$queryRaw`SELECT id FROM "WoodOrderDraft" WHERE id = ${id} FOR UPDATE`;
+      }
+
+      const draft = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        include: {
+          editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+        },
+      });
+      if (!draft || draft.deletedAt || draft.isAutoSave) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      this.assertDraftAccess(draft, userId, currentUser);
+
+      // Idempotency check 1: draft already converted -> return exact same ProductionOrder
+      if (draft.convertedOrderId) {
+        const existingOrder = await tx.productionOrder.findUnique({
+          where: { id: draft.convertedOrderId },
+          include: this.orderCreateInclude,
+        });
+        if (existingOrder) {
+          return {
+            orderId: existingOrder.id,
+            orderCode: existingOrder.code,
+            order: existingOrder,
+            draft: this.serializeDraftSummary(draft as any),
+            idempotentReplay: true,
+          };
+        }
+      }
+
+      // Idempotency check 2: clientRequestId on ProductionOrder
+      const clientRequestId = idempotencyKey || `draft-convert:${draft.id}`;
+      if (anyTx.productionOrder?.findUnique) {
+        const existingByReq = await tx.productionOrder.findUnique({
+          where: { clientRequestId },
+          include: this.orderCreateInclude,
+        });
+        if (existingByReq) {
+          return {
+            orderId: existingByReq.id,
+            orderCode: existingByReq.code,
+            order: existingByReq,
+            draft: this.serializeDraftSummary(draft as any),
+            idempotentReplay: true,
+          };
+        }
+      }
+
+      this.assertDraftNotLockedByOther(draft, userId);
+
+      const currentRev = draft.revision ?? 1;
+      if (expectedRevision !== currentRev) {
+        throw this.buildDraftRevisionConflictException(draft);
+      }
+
+      const customerId = dto.customerId?.trim() || draft.customerId || undefined;
+      const customerName = dto.customerName?.trim() || draft.customerName || undefined;
+      const customerPhone = dto.customerPhone?.trim() || draft.customerPhone || undefined;
+
+      if (!customerId && !(customerName && customerPhone)) {
+        throw new BadRequestException({
+          error: 'CUSTOMER_REQUIRED',
+          message: 'برای تبدیل پیش‌نویس به سفارش، نسبت دادن مشتری الزامی است.',
+        });
+      }
+
+      const rawStudioDraft = this.extractStudioDraftFromDraftPayload(draft.payload);
+      if (!rawStudioDraft) {
+        throw new BadRequestException({
+          code: 'STUDIO_DRAFT_REQUIRED',
+          error: 'STUDIO_DRAFT_REQUIRED',
+          message:
+            'پیش‌نویس فاقد طرح مهندسی استودیو (studioDraft) است و نمی‌تواند بدون کامپایل و کنترل DFM به سفارش تبدیل شود.',
+        });
+      }
+
+      const studioDraftForCompile = await this.validateAndPrepareStudioDraftForOrderInTx(
+        tx,
+        rawStudioDraft,
+        { allowExperimentalMaterials: dto.allowExperimentalMaterials },
+      );
+
+      const compiledPlan = compileStudioDraftToOrderPlan(studioDraftForCompile, {
+        orderId: draft.id,
+      });
+
+      if (compiledPlan.dfm.status === 'BLOCKED') {
+        const firstBlocked = compiledPlan.dfm.issues.find((i) => i.severity === 'BLOCKED');
+        throw new BadRequestException({
+          error: 'DFM_BLOCKED',
+          message: firstBlocked?.message || 'طرح دارای خطای فنی مسدودکننده است.',
+          issues: compiledPlan.dfm.issues,
+        });
+      }
+
+      const customRoute = compiledPlan.orderRoute;
+      const cuttingRows = compiledPlan.bomItems.map((bom) => ({
+        partName: bom.partName,
+        materialType: bom.materialType,
+        lengthMm: bom.cutDims.heightMm,
+        widthMm: bom.cutDims.widthMm,
+        thicknessMm: bom.thicknessMm,
+        quantity: bom.quantity,
+        grainDirection: bom.grainDirection,
+        edgeL1: this.buildEdgeBandTag(bom.edgeBandsMm.L1),
+        edgeL2: this.buildEdgeBandTag(bom.edgeBandsMm.L2),
+        edgeW1: this.buildEdgeBandTag(bom.edgeBandsMm.W1),
+        edgeW2: this.buildEdgeBandTag(bom.edgeBandsMm.W2),
+        partKind: bom.partKind,
+        materialRole: bom.materialRole,
+        sheetNestable: bom.sheetNestable,
+        materialCostExempt: bom.materialCostExempt,
+        partIdKey: bom.partId,
+        studioRowId: bom.studioRowId,
+        requiresCnc: bom.requiresCnc,
+        hasMiter45: bom.hasMiter45,
+        customWorkflowSteps: bom.route.stations,
+        preserveExplicitOrder: true,
+        designSnapshot: {
+          studioRowId: bom.studioRowId,
+          ...(bom.bomKind ? { bomKind: bom.bomKind } : {}),
+          ...(bom.cncOps.length > 0 ? { cncOps: bom.cncOps } : {}),
+          route: bom.route,
+        },
+      }));
+      const engineSnapshot = createOrderSnapshot(draft.id, {
+        workshopStandardsSnapshot: compiledPlan.workshopStandards,
+        approvedPartsSnapshot: compiledPlan.approvedPartsSnapshot as any,
+        manufacturingSnapshot: compiledPlan.manufacturingSnapshot,
+      }) as unknown as Record<string, unknown>;
+      const estimatedTotal = draft.estimatedTotal ?? 0;
+
+      const overrideProjectTitle = dto.projectTitle?.trim() || undefined;
+      const orderDto: CreateWoodOrderDto = {
+        customerId,
+        customerName,
+        customerPhone,
+        projectTitle: overrideProjectTitle || draft.projectTitle || draft.title,
+        projectOrigin: dto.projectOrigin,
+        referrerId: dto.referrerId,
+        referrerName: dto.referrerName,
+        referrerPhone: dto.referrerPhone,
+        deliveryDestination: dto.deliveryDestination,
+        deliveryAddress: dto.deliveryAddress,
+        warehouseId: dto.warehouseId,
+        notes: dto.notes ?? draft.handoverNote ?? undefined,
+        clientRequestId,
+        customRoute,
+        totalCost: estimatedTotal || undefined,
+        initialMaterials: {
+          technicalReadinessStatus: 'READY_DESIGN',
+          productType: draft.productType ?? undefined,
+          sourceDraftId: draft.id,
+          createdById: draft.createdById || userId,
+        },
+        cuttingRows: cuttingRows as any,
+        engineSnapshot,
+        engineSchemaVersion: ENGINE_SCHEMA_VERSION,
+      };
+
+      const createdOrder = await this.createWoodProductionOrderInTx(
+        tx,
+        orderDto,
+        currentUser,
+        { sourceDraftId: draft.id },
+      );
+
+      const convertedAt = new Date();
+      const casResult = await tx.woodOrderDraft.updateMany({
+        where: {
+          id: draft.id,
+          deletedAt: null,
+          isAutoSave: false,
+          revision: expectedRevision,
+        },
+        data: {
+          ...(overrideProjectTitle
+            ? { title: overrideProjectTitle, projectTitle: overrideProjectTitle }
+            : {}),
+          convertedOrderId: createdOrder.id,
+          convertedAt,
+          updatedById: userId,
+          revision: { increment: 1 },
+        },
+      });
+      if (casResult.count === 0) {
+        const latest = await tx.woodOrderDraft.findUnique({
+          where: { id: draft.id },
+          select: { id: true, revision: true, updatedAt: true },
+        });
+        throw this.buildDraftRevisionConflictException(latest ?? draft);
+      }
+
+      const updatedDraft = await tx.woodOrderDraft.findUnique({
+        where: { id: draft.id },
+        select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+      });
+      if (!updatedDraft) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+
+      return {
+        orderId: createdOrder.id,
+        orderCode: createdOrder.code,
+        order: createdOrder,
+        draft: this.serializeDraftSummary(updatedDraft),
+        compiledPlan,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  async restoreOrderDraft(id: string, userId: string, currentUser?: any) {
     const existing = await this.prisma.woodOrderDraft.findUnique({
       where: { id },
-      select: { id: true, isAutoSave: true },
+      select: {
+        id: true,
+        isAutoSave: true,
+        isFreeEntry: true,
+        createdById: true,
+        payload: true,
+      },
     });
     if (!existing || existing.isAutoSave) {
       throw new NotFoundException('پیش‌نویس مورد نظر برای بازگردانی یافت نشد.');
     }
+    this.assertDraftAccess(existing, userId, currentUser);
     const restored = await this.prisma.woodOrderDraft.update({
       where: { id },
       data: { deletedAt: null },
@@ -18687,7 +21049,7 @@ export class WoodIndustryService implements OnModuleInit {
     return this.serializeDraftSummary(restored);
   }
 
-  async bulkDeleteOrderDrafts(ids: string[], _userId: string) {
+  async bulkDeleteOrderDrafts(ids: string[], userId: string, currentUser?: any) {
     const cleanIds = Array.from(new Set(ids.map((s) => s.trim()).filter(Boolean)));
     if (cleanIds.length === 0) return { deletedIds: [], deletedCount: 0 };
     const rows = await this.prisma.woodOrderDraft.findMany({
@@ -18696,8 +21058,16 @@ export class WoodIndustryService implements OnModuleInit {
         isAutoSave: false,
         deletedAt: null,
       },
-      select: { id: true },
+      select: {
+        id: true,
+        createdById: true,
+        isFreeEntry: true,
+        payload: true,
+      },
     });
+    for (const row of rows) {
+      this.assertDraftAccess(row, userId, currentUser);
+    }
     const targetIds = rows.map((r) => r.id);
     if (targetIds.length > 0) {
       await this.prisma.woodOrderDraft.updateMany({
@@ -18708,12 +21078,29 @@ export class WoodIndustryService implements OnModuleInit {
     return { deletedIds: targetIds, deletedCount: targetIds.length };
   }
 
-  async bulkRestoreOrderDrafts(ids: string[], _userId: string) {
+  async bulkRestoreOrderDrafts(ids: string[], userId: string, currentUser?: any) {
     const cleanIds = Array.from(new Set(ids.map((s) => s.trim()).filter(Boolean)));
     if (cleanIds.length === 0) return { restoredCount: 0 };
-    const result = await this.prisma.woodOrderDraft.updateMany({
+    const rows = await this.prisma.woodOrderDraft.findMany({
       where: {
         id: { in: cleanIds },
+        isAutoSave: false,
+      },
+      select: {
+        id: true,
+        createdById: true,
+        isFreeEntry: true,
+        payload: true,
+      },
+    });
+    for (const row of rows) {
+      this.assertDraftAccess(row, userId, currentUser);
+    }
+    const targetIds = rows.map((r) => r.id);
+    if (targetIds.length === 0) return { restoredCount: 0 };
+    const result = await this.prisma.woodOrderDraft.updateMany({
+      where: {
+        id: { in: targetIds },
         isAutoSave: false,
       },
       data: { deletedAt: null },
@@ -18721,39 +21108,99 @@ export class WoodIndustryService implements OnModuleInit {
     return { restoredCount: result.count };
   }
 
-  async lockOrderDraft(id: string, userId: string) {
-    const existing = await this.prisma.woodOrderDraft.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        isAutoSave: true,
-        deletedAt: true,
-        editingById: true,
-        editingAt: true,
-        editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
-      },
+  async lockOrderDraft(
+    id: string,
+    userId: string,
+    currentUser?: any,
+    dto?: LockWoodOrderDraftDto,
+  ) {
+    const force = Boolean(dto?.force);
+    const role = String(currentUser?.role ?? '').trim().toUpperCase();
+    const isManagerOrAdmin = role === Role.ADMIN || role === Role.MANAGER;
+
+    return this.runInTx(async (tx) => {
+      const existing = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          isAutoSave: true,
+          isFreeEntry: true,
+          createdById: true,
+          payload: true,
+          deletedAt: true,
+          editingById: true,
+          editingAt: true,
+          editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+        },
+      });
+      if (!existing || existing.deletedAt || existing.isAutoSave) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+      this.assertDraftAccess(existing, userId, currentUser);
+
+      const conflictEditor = this.resolveLiveConflictingEditor(existing, userId);
+      if (conflictEditor) {
+        if (!force) {
+          throw this.buildDraftLockedConflictException(conflictEditor, existing.editingAt);
+        }
+        if (!isManagerOrAdmin) {
+          throw new ForbiddenException('شکستن اجباری قفل ویرایش فقط برای مدیران مجاز است.');
+        }
+      }
+
+      if (force && isManagerOrAdmin) {
+        const updated = await tx.woodOrderDraft.update({
+          where: { id },
+          data: { editingById: userId, editingAt: new Date() },
+          select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+        });
+        return {
+          draft: this.serializeDraftSummary(updated),
+          conflictEditor,
+        };
+      }
+
+      const casResult = await tx.woodOrderDraft.updateMany({
+        where: {
+          id,
+          deletedAt: null,
+          isAutoSave: false,
+          ...this.buildDraftUnlockedOrMineWhere(userId),
+        },
+        data: { editingById: userId, editingAt: new Date() },
+      });
+
+      if (casResult.count === 0) {
+        const latest = await tx.woodOrderDraft.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            isAutoSave: true,
+            deletedAt: true,
+            editingById: true,
+            editingAt: true,
+            editingBy: { select: WoodIndustryService.DRAFT_AUTHOR_SELECT },
+          },
+        });
+        if (!latest || latest.deletedAt || latest.isAutoSave) {
+          throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+        }
+        this.assertDraftNotLockedByOther(latest, userId);
+      }
+
+      const updated = await tx.woodOrderDraft.findUnique({
+        where: { id },
+        select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
+      });
+      if (!updated) {
+        throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
+      }
+
+      return {
+        draft: this.serializeDraftSummary(updated),
+        conflictEditor: null,
+      };
     });
-    if (!existing || existing.deletedAt || existing.isAutoSave) {
-      throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
-    }
-
-    const previousSerialized = this.serializeDraftSummary(existing);
-    const conflictEditor =
-      previousSerialized.activeEditor &&
-      previousSerialized.activeEditor.id !== userId
-        ? previousSerialized.activeEditor
-        : null;
-
-    const updated = await this.prisma.woodOrderDraft.update({
-      where: { id },
-      data: { editingById: userId, editingAt: new Date() },
-      select: WoodIndustryService.DRAFT_SUMMARY_SELECT,
-    });
-
-    return {
-      draft: this.serializeDraftSummary(updated),
-      conflictEditor,
-    };
   }
 
   async unlockOrderDraft(id: string, userId: string) {
@@ -18777,6 +21224,87 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   // ───────────────────────── قالب‌ها و پیش‌تنظیم‌های ۳ سطحی استودیو ─────────────────────────
+  private static readonly TEMPLATE_PII_KEYS = new Set([
+    'customerId',
+    'customerName',
+    'customerPhone',
+    'deliveryAddress',
+    'customerLink',
+    'endClientName',
+    'referrerId',
+    'referrerName',
+    'referrerPhone',
+    'projectAddress',
+    'projectTitle',
+    'notes',
+    'orderNotes',
+    'handoverNote',
+    'customerNote',
+    'customerNotes',
+    'clientName',
+    'clientPhone',
+    'nationalId',
+    'assignedInstaller',
+    'installerPhone',
+  ]);
+
+  private static readonly TEMPLATE_FREE_TEXT_SCRUB_KEYS = new Set([
+    'label',
+    'title',
+    'description',
+    'descriptionFa',
+    'partName',
+    'note',
+  ]);
+
+  private scrubFreeTextTemplatePii(raw: string): string {
+    if (!raw || !raw.trim()) return raw;
+    let cleaned = raw;
+    // 1. Strip Iranian mobile/landline phone numbers in Latin, Persian (۰-۹), and Arabic (٠-٩) digits
+    cleaned = cleaned.replace(
+      /(?:\+98|\+۹۸|\+٩٨|0098|۰۰۹۸|٠٠٩٨|0|۰|٠)?[9۹٩][0-9۰-۹٠-٩]{2}[\s\-_]*[0-9۰-۹٠-٩]{3}[\s\-_]*[0-9۰-۹٠-٩]{4}/g,
+      ' ',
+    );
+    cleaned = cleaned.replace(
+      /(?:0|۰|٠)[1-8۱-۸١-٨][0-9۰-۹٠-٩][\s\-_]*[0-9۰-۹٠-٩]{7,8}/g,
+      ' ',
+    );
+    // 2. Strip explicit Persian customer / honorific attributions ("آقای رضایی", "سفارش خانم محمدی", "مشتری کریمی", "کارفرما ...")
+    cleaned = cleaned.replace(
+      /(?:(?:سفارش|مربوط\s+به|برای)\s+)?(?:سرکار\s+خانم|جناب\s+آقای|آقای|خانم|کارفرما|مشتری)\s+[\u0600-\u06FF]{2,}(?:\s+[\u0600-\u06FF]{2,}){0,2}/g,
+      ' ',
+    );
+    // 3. Clean up dangling separators and collapse whitespace
+    cleaned = cleaned
+      .replace(/\s*[-—–:|،/]+\s*$/g, '')
+      .replace(/^\s*[-—–:|،/]+\s*/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    return cleaned || 'قالب بدون نام';
+  }
+
+  private stripCustomerPiiFromTemplatePayload(value: unknown, parentKey?: string): unknown {
+    if (typeof value === 'string') {
+      if (parentKey && WoodIndustryService.TEMPLATE_FREE_TEXT_SCRUB_KEYS.has(parentKey)) {
+        return this.scrubFreeTextTemplatePii(value);
+      }
+      return value;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => this.stripCustomerPiiFromTemplatePayload(item, parentKey));
+    }
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (WoodIndustryService.TEMPLATE_PII_KEYS.has(k)) continue;
+        out[k] = this.stripCustomerPiiFromTemplatePayload(v, k);
+      }
+      return out;
+    }
+    return value;
+  }
+
   private extractStudioTemplateActor(currentUser: any): {
     userId: string;
     role: string;
@@ -18817,6 +21345,69 @@ export class WoodIndustryService implements OnModuleInit {
     throw new ForbiddenException('سطح قالب استودیو معتبر نیست.');
   }
 
+  private validateStudioRowTemplateWrapper(
+    category: StudioTemplateCategory,
+    raw: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const inner = raw.studioRow;
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) {
+      throw new BadRequestException({
+        error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+        message: 'ساختار ردیف استودیو (studioRow) در قالب معتبر نیست.',
+      });
+    }
+    const rowObj = inner as Record<string, unknown>;
+    const expectedKind =
+      category === 'FACE_CANVAS' || category === 'DOOR_STYLE'
+        ? 'FLAT_PANEL'
+        : category === 'COLUMN_PRESET'
+          ? 'COLUMN'
+          : category === 'CURVE_PRESET'
+            ? 'CURVE_ARCH'
+            : category === 'COMPOSITE_PROJECT'
+              ? 'COMPOSITE_PROJECT'
+              : category === 'PARAMETRIC_ASSEMBLY'
+                ? 'PARAMETRIC_ASSEMBLY'
+                : category === 'TRIM_STYLE'
+                  ? 'LINEAR_TRIM'
+                  : null;
+
+    if (!expectedKind) {
+      throw new BadRequestException({
+        error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+        message: `دسته‌بندی ${category} از ساختار studioRow پشتیبانی نمی‌کند.`,
+      });
+    }
+
+    const candidateRow =
+      rowObj.studioRowId !== undefined
+        ? rowObj
+        : { studioRowId: 'template-row', ...rowObj };
+    const parsedRow = studioRowSchema.safeParse(candidateRow);
+    if (!parsedRow.success) {
+      throw new BadRequestException({
+        error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+        message: 'ساختار ردیف استودیو (studioRow) در قالب معتبر نیست.',
+        issues: parsedRow.error.issues,
+      });
+    }
+    if (parsedRow.data.kind !== expectedKind) {
+      throw new BadRequestException({
+        error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+        message: `نوع ردیف (${parsedRow.data.kind}) با دسته‌بندی قالب (${category}) مطابقت ندارد.`,
+      });
+    }
+
+    const validatedInner = this.validateStudioTemplatePayload(
+      category === 'FACE_CANVAS' ? 'DOOR_STYLE' : category,
+      rowObj,
+    );
+    return {
+      ...raw,
+      studioRow: validatedInner,
+    };
+  }
+
   private validateStudioTemplatePayload(
     category: StudioTemplateCategory,
     payload: unknown,
@@ -18828,9 +21419,16 @@ export class WoodIndustryService implements OnModuleInit {
       });
     }
 
-    const raw = payload as Record<string, unknown>;
+    const raw = this.stripCustomerPiiFromTemplatePayload(payload) as Record<string, unknown>;
+
+    if ('studioRow' in raw && category !== 'OPTION_BUNDLE') {
+      return this.validateStudioRowTemplateWrapper(category, raw);
+    }
 
     if (category === 'FACE_CANVAS') {
+      if (raw.kind === 'FLAT_PANEL' && raw.spec && typeof raw.spec === 'object') {
+        return this.validateStudioTemplatePayload('DOOR_STYLE', raw);
+      }
       const parsed = faceCanvasSchema.safeParse(raw);
       if (!parsed.success) {
         throw new BadRequestException({
@@ -18843,6 +21441,41 @@ export class WoodIndustryService implements OnModuleInit {
     }
 
     if (category === 'COLUMN_PRESET') {
+      if (raw.kind === 'COLUMN' && raw.spec && typeof raw.spec === 'object') {
+        const candidateRow =
+          raw.studioRowId !== undefined ? raw : { studioRowId: 'template-column-row', ...raw };
+        const parsedRow = studioRowSchema.safeParse(candidateRow);
+        if (!parsedRow.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار قالب ردیف ستون معتبر نیست.',
+            issues: parsedRow.error.issues,
+          });
+        }
+        const innerCol = (raw.spec as Record<string, unknown>).columnSpec as
+          | Record<string, unknown>
+          | undefined;
+        if (!innerCol || typeof innerCol !== 'object') {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'قالب ستون باید دارای columnSpec معتبر باشد.',
+          });
+        }
+        const innerParsed =
+          innerCol.kind === 'RECT_FILLETED'
+            ? rectFilletedSpecSchema.safeParse(innerCol)
+            : innerCol.kind === 'STAVE_CHAIN' || Array.isArray(innerCol.staves)
+              ? columnChainSpecSchema.safeParse(innerCol)
+              : columnSpecSchema.safeParse(innerCol);
+        if (!innerParsed.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار columnSpec درون قالب ستون معتبر نیست.',
+            issues: innerParsed.error.issues,
+          });
+        }
+        return raw;
+      }
       if (raw.templateFormat === 'PARAMETRIC_COLUMN_V1') {
         if (!raw.columnSpec || typeof raw.columnSpec !== 'object' || Array.isArray(raw.columnSpec)) {
           throw new BadRequestException({
@@ -18886,6 +21519,26 @@ export class WoodIndustryService implements OnModuleInit {
         }
         return raw;
       }
+      if (raw.columnSpec && typeof raw.columnSpec === 'object' && !Array.isArray(raw.columnSpec)) {
+        const innerCol = raw.columnSpec as Record<string, unknown>;
+        const innerParsed =
+          innerCol.kind === 'RECT_FILLETED'
+            ? rectFilletedSpecSchema.safeParse(innerCol)
+            : innerCol.kind === 'STAVE_CHAIN' || Array.isArray(innerCol.staves)
+              ? columnChainSpecSchema.safeParse(innerCol)
+              : columnSpecSchema.safeParse(innerCol);
+        if (!innerParsed.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار columnSpec درون قالب ستون معتبر نیست.',
+            issues: innerParsed.error.issues,
+          });
+        }
+        return {
+          ...raw,
+          columnSpec: innerParsed.data as unknown as Record<string, unknown>,
+        };
+      }
 
       const parsed =
         raw.kind === 'RECT_FILLETED'
@@ -18904,11 +21557,42 @@ export class WoodIndustryService implements OnModuleInit {
     }
 
     if (category === 'COMPOSITE_PROJECT') {
-      const candidateSpec =
-        raw.kind === 'COMPOSITE_PROJECT' && raw.spec && typeof raw.spec === 'object'
-          ? raw.spec
-          : raw;
-      const parsed = studioCompositeProjectSpecSchema.safeParse(candidateSpec);
+      if (raw.draftVersion === 2 && Array.isArray(raw.rows)) {
+        const parsedDraft = studioDraftSchema.safeParse(raw);
+        if (!parsedDraft.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار پیش‌نویس پروژه ترکیبی معتبر نیست.',
+            issues: parsedDraft.error.issues,
+          });
+        }
+        return parsedDraft.data as unknown as Record<string, unknown>;
+      }
+      if (raw.kind === 'COMPOSITE_PROJECT' && raw.spec && typeof raw.spec === 'object') {
+        const candidateRow =
+          raw.studioRowId !== undefined ? raw : { studioRowId: 'template-composite-row', ...raw };
+        const parsedRow = studioRowSchema.safeParse(candidateRow);
+        if (!parsedRow.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار ردیف پروژه ترکیبی معتبر نیست.',
+            issues: parsedRow.error.issues,
+          });
+        }
+        const parsedSpec = studioCompositeProjectSpecSchema.safeParse(raw.spec);
+        if (!parsedSpec.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار قالب پروژه ترکیبی (COMPOSITE_PROJECT) معتبر نیست.',
+            issues: parsedSpec.error.issues,
+          });
+        }
+        return {
+          ...raw,
+          spec: parsedSpec.data as unknown as Record<string, unknown>,
+        };
+      }
+      const parsed = studioCompositeProjectSpecSchema.safeParse(raw);
       if (!parsed.success) {
         throw new BadRequestException({
           error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
@@ -18916,12 +21600,147 @@ export class WoodIndustryService implements OnModuleInit {
           issues: parsed.error.issues,
         });
       }
-      return raw.kind === 'COMPOSITE_PROJECT' && raw.spec
-        ? { ...raw, spec: parsed.data as unknown as Record<string, unknown> }
-        : (parsed.data as unknown as Record<string, unknown>);
+      return parsed.data as unknown as Record<string, unknown>;
+    }
+
+    if (category === 'PARAMETRIC_ASSEMBLY') {
+      if (raw.draftVersion === 2 && Array.isArray(raw.rows)) {
+        const parsedDraft = studioDraftSchema.safeParse(raw);
+        if (!parsedDraft.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار پروژه پارامتریک (StudioDraft) معتبر نیست.',
+            issues: parsedDraft.error.issues,
+          });
+        }
+        return parsedDraft.data as unknown as Record<string, unknown>;
+      }
+      if (raw.kind === 'PARAMETRIC_ASSEMBLY' && raw.spec && typeof raw.spec === 'object') {
+        const candidateRow = raw.studioRowId !== undefined ? raw : { studioRowId: 'template-parametric-row', ...raw };
+        const parsedRow = studioRowSchema.safeParse(candidateRow);
+        if (!parsedRow.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار ردیف مجموعه پارامتریک معتبر نیست.',
+            issues: parsedRow.error.issues,
+          });
+        }
+        const parsedSpec = parametricAssemblySpecSchema.safeParse(raw.spec);
+        if (!parsedSpec.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار مجموعه پارامتریک (PARAMETRIC_ASSEMBLY) معتبر نیست.',
+            issues: parsedSpec.error.issues,
+          });
+        }
+        return {
+          ...raw,
+          spec: parsedSpec.data as unknown as Record<string, unknown>,
+        };
+      }
+      const parsedSpec = parametricAssemblySpecSchema.safeParse(raw);
+      if (!parsedSpec.success) {
+        throw new BadRequestException({
+          error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+          message: 'ساختار قالب مجموعه پارامتریک (PARAMETRIC_ASSEMBLY) معتبر نیست.',
+          issues: parsedSpec.error.issues,
+        });
+      }
+      return parsedSpec.data as unknown as Record<string, unknown>;
+    }
+
+    if (category === 'TRIM_STYLE') {
+      if (raw.kind === 'LINEAR_TRIM' && raw.spec && typeof raw.spec === 'object') {
+        const candidateRow =
+          raw.studioRowId !== undefined ? raw : { studioRowId: 'template-trim-row', ...raw };
+        const parsedRow = studioRowSchema.safeParse(candidateRow);
+        if (!parsedRow.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار ردیف قطعه خطی (LINEAR_TRIM) معتبر نیست.',
+            issues: parsedRow.error.issues,
+          });
+        }
+        const parsedSpec = linearTrimSpecSchema.safeParse(raw.spec);
+        if (!parsedSpec.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'مشخصات قطعه خطی (LINEAR_TRIM) در قالب معتبر نیست.',
+            issues: parsedSpec.error.issues,
+          });
+        }
+        return {
+          ...raw,
+          spec: parsedSpec.data as unknown as Record<string, unknown>,
+        };
+      }
+      const parsedSpec = linearTrimSpecSchema.safeParse(raw);
+      if (!parsedSpec.success) {
+        throw new BadRequestException({
+          error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+          message: 'ساختار قالب تاج، پاخور و زیرچراغی (TRIM_STYLE) معتبر نیست.',
+          issues: parsedSpec.error.issues,
+        });
+      }
+      return parsedSpec.data as unknown as Record<string, unknown>;
     }
 
     if (category === 'CURVE_PRESET') {
+      if (raw.kind === 'CURVE_ARCH' && raw.spec && typeof raw.spec === 'object') {
+        const candidateRow =
+          raw.studioRowId !== undefined ? raw : { studioRowId: 'template-curve-row', ...raw };
+        const parsedRow = studioRowSchema.safeParse(candidateRow);
+        if (!parsedRow.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار ردیف قوس و منحنی معتبر نیست.',
+            issues: parsedRow.error.issues,
+          });
+        }
+        const rawSpec = raw.spec as Record<string, unknown>;
+        const curveCandidate =
+          rawSpec.curveArchSpec && typeof rawSpec.curveArchSpec === 'object'
+            ? rawSpec.curveArchSpec
+            : rawSpec;
+        const parsedCurve = curveArchSpecSchema.safeParse(curveCandidate);
+        if (!parsedCurve.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار قالب قوس و منحنی (CurveArchSpec) معتبر نیست.',
+            issues: parsedCurve.error.issues,
+          });
+        }
+        return rawSpec.curveArchSpec
+          ? {
+              ...raw,
+              spec: {
+                ...rawSpec,
+                curveArchSpec: parsedCurve.data as unknown as Record<string, unknown>,
+              },
+            }
+          : {
+              ...raw,
+              spec: parsedCurve.data as unknown as Record<string, unknown>,
+            };
+      }
+      if (
+        raw.curveArchSpec &&
+        typeof raw.curveArchSpec === 'object' &&
+        !Array.isArray(raw.curveArchSpec)
+      ) {
+        const parsedCurve = curveArchSpecSchema.safeParse(raw.curveArchSpec);
+        if (!parsedCurve.success) {
+          throw new BadRequestException({
+            error: 'INVALID_STUDIO_TEMPLATE_PAYLOAD',
+            message: 'ساختار قالب قوس و منحنی (CurveArchSpec) معتبر نیست.',
+            issues: parsedCurve.error.issues,
+          });
+        }
+        return {
+          ...raw,
+          curveArchSpec: parsedCurve.data as unknown as Record<string, unknown>,
+        };
+      }
       const parsed = curveArchSpecSchema.safeParse(raw);
       if (!parsed.success) {
         throw new BadRequestException({
@@ -19131,6 +21950,26 @@ export class WoodIndustryService implements OnModuleInit {
     if (query?.category) {
       andFilters.push({ category: query.category });
     }
+    if (query?.templateType) {
+      andFilters.push({
+        OR: [
+          { templateType: query.templateType },
+          { templateType: null, category: query.templateType },
+        ],
+      });
+    }
+    if (query?.displayCategory) {
+      andFilters.push({ displayCategory: query.displayCategory.trim() });
+    }
+    if (query?.folderName) {
+      andFilters.push({ folderName: query.folderName.trim() });
+    }
+    if (query?.tag) {
+      andFilters.push({ tags: { has: query.tag.trim() } });
+    }
+    if (query?.includeExperimental === false) {
+      andFilters.push({ isExperimental: false });
+    }
     if (search) {
       andFilters.push({
         OR: [
@@ -19188,6 +22027,9 @@ export class WoodIndustryService implements OnModuleInit {
     }
 
     const ownerUserId = dto.level === 'USER_PERSONAL' ? actor.userId : null;
+    const cleanTags = Array.isArray(dto.tags)
+      ? Array.from(new Set(dto.tags.map((t) => t.trim()).filter(Boolean)))
+      : undefined;
 
     try {
       return await this.prisma.studioTemplate.create({
@@ -19197,6 +22039,11 @@ export class WoodIndustryService implements OnModuleInit {
           descriptionFa,
           level: dto.level,
           category: dto.category,
+          ...(dto.templateType !== undefined ? { templateType: dto.templateType } : {}),
+          ...(dto.displayCategory !== undefined ? { displayCategory: dto.displayCategory.trim() || null } : {}),
+          ...(dto.folderName !== undefined ? { folderName: dto.folderName.trim() || null } : {}),
+          ...(cleanTags !== undefined ? { tags: cleanTags } : {}),
+          ...(dto.isExperimental !== undefined ? { isExperimental: dto.isExperimental } : {}),
           schemaVersion: dto.schemaVersion ?? 1,
           payload: validatedPayload as Prisma.InputJsonValue,
           ownerUserId,
@@ -19235,6 +22082,21 @@ export class WoodIndustryService implements OnModuleInit {
     }
     if (dto.descriptionFa !== undefined) {
       data.descriptionFa = dto.descriptionFa ? dto.descriptionFa.trim() : null;
+    }
+    if (dto.templateType !== undefined) {
+      data.templateType = dto.templateType;
+    }
+    if (dto.displayCategory !== undefined) {
+      data.displayCategory = dto.displayCategory ? dto.displayCategory.trim() : null;
+    }
+    if (dto.folderName !== undefined) {
+      data.folderName = dto.folderName ? dto.folderName.trim() : null;
+    }
+    if (dto.tags !== undefined) {
+      data.tags = Array.from(new Set(dto.tags.map((t) => t.trim()).filter(Boolean)));
+    }
+    if (dto.isExperimental !== undefined) {
+      data.isExperimental = dto.isExperimental;
     }
     if (dto.schemaVersion !== undefined) {
       data.schemaVersion = dto.schemaVersion;
@@ -19275,6 +22137,976 @@ export class WoodIndustryService implements OnModuleInit {
       deleted: true,
       id: updated.id,
       isActive: updated.isActive,
+    };
+  }
+
+  async ensureKardoBuiltInSampleTemplates() {
+    const anyPrisma = this.prisma as any;
+    if (typeof anyPrisma.studioTemplate?.findUnique !== 'function') {
+      return { seeded: 0, skipped: 0, templates: [] };
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    const templates: any[] = [];
+
+    for (const def of KARDO_BUILT_IN_SAMPLES) {
+      const rowPayload = this.stripCustomerPiiFromTemplatePayload(
+        def.buildRow(),
+      ) as Record<string, unknown>;
+      const canonicalPayload = this.validateStudioTemplatePayload(
+        def.templateType,
+        { studioRow: rowPayload },
+      );
+      const existing = await this.prisma.studioTemplate.findUnique({
+        where: { code: def.code },
+      });
+
+      if (!existing) {
+        const created = await this.prisma.studioTemplate.create({
+          data: {
+            code: def.code,
+            nameFa: def.nameFa,
+            descriptionFa: def.descriptionFa,
+            level: 'KARDO_DEFAULT',
+            category: def.templateType,
+            templateType: def.templateType,
+            displayCategory: def.displayCategory,
+            folderName: def.folderName,
+            tags: [...def.tags],
+            isExperimental: true,
+            schemaVersion: 1,
+            payload: canonicalPayload as Prisma.InputJsonValue,
+            ownerUserId: null,
+            isActive: true,
+          },
+        });
+        createdCount++;
+        templates.push(created);
+        continue;
+      }
+
+      if (existing.level !== 'KARDO_DEFAULT') {
+        skippedCount++;
+        templates.push(existing);
+        continue;
+      }
+
+      const updated = await this.prisma.studioTemplate.update({
+        where: { id: existing.id },
+        data: {
+          nameFa: def.nameFa,
+          descriptionFa: def.descriptionFa,
+          category: def.templateType,
+          templateType: def.templateType,
+          displayCategory: def.displayCategory,
+          folderName: def.folderName,
+          tags: [...def.tags],
+          isExperimental: true,
+          payload: canonicalPayload as Prisma.InputJsonValue,
+          isActive: true,
+        },
+      });
+      updatedCount++;
+      templates.push(updated);
+    }
+
+    return {
+      total: KARDO_BUILT_IN_SAMPLES.length,
+      created: createdCount,
+      updated: updatedCount,
+      skipped: skippedCount,
+      templates,
+    };
+  }
+
+  // ───────────────────────── بانک متریال (WoodMaterialProfile) ─────────────────────────
+  private toEngineMaterialProfile(row: any): EngineWoodMaterialProfile {
+    const legacyByCode = Object.values(LEGACY_MATERIAL_MAP).find(
+      (p) => p.code === row.code || p.id === row.code,
+    );
+    return {
+      id: row.id,
+      code: row.code,
+      nameFa: row.nameFa,
+      productId: row.productId ?? null,
+      mappingStatus: (row.mappingStatus || 'EXPERIMENTAL') as MaterialMappingStatus,
+      materialKind: (row.materialKind || 'MDF') as MaterialKind,
+      nominalThicknessMm: Number(row.nominalThicknessMm),
+      actualThicknessMm: row.actualThicknessMm !== null && row.actualThicknessMm !== undefined ? Number(row.actualThicknessMm) : null,
+      allowedThicknessesMm: legacyByCode?.allowedThicknessesMm ?? [Number(row.nominalThicknessMm)],
+      allowedSheetSizes: Array.isArray(row.allowedSheetSizes) ? row.allowedSheetSizes : [],
+      hasGrain: Boolean(row.hasGrain),
+      grainDirection: (row.defaultGrain || 'NONE') as MaterialGrainDirection,
+      allowRotation: row.allowRotation !== false,
+      veneerType: row.veneerType ?? null,
+      colorCode: row.colorCode ?? null,
+      finishType: legacyByCode?.finishType ?? null,
+      bendable: Boolean(row.bendable),
+      minBendRadiusMm: row.minBendRadiusMm !== null && row.minBendRadiusMm !== undefined ? Number(row.minBendRadiusMm) : null,
+      curveMethodLimits: (row.curveMethodLimits as Record<string, unknown> | null) ?? null,
+      isExperimental: Boolean(row.isExperimental),
+    };
+  }
+
+  private async loadMaterialProfileCatalog(
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
+  ): Promise<EngineWoodMaterialProfile[]> {
+    const anyDb = db as any;
+    if (typeof anyDb.woodMaterialProfile?.findMany !== 'function') {
+      return [];
+    }
+    const rows = await anyDb.woodMaterialProfile.findMany({
+      where: { isActive: true },
+      orderBy: { code: 'asc' },
+    });
+    return rows.map((row: any) => this.toEngineMaterialProfile(row));
+  }
+
+  private resolveSingleMaterialReference(
+    materialId: string | undefined,
+    catalog: readonly EngineWoodMaterialProfile[],
+  ) {
+    const id = (materialId ?? '').trim();
+    if (!id) {
+      return resolveMaterialReference(id, catalog);
+    }
+    const directCatalogMatch = catalog.find((p) => p.id === id || p.code === id);
+    if (directCatalogMatch) {
+      return resolveMaterialReference(directCatalogMatch.id, catalog);
+    }
+    const legacy = LEGACY_MATERIAL_MAP[id];
+    if (legacy) {
+      const catalogByLegacyCode = catalog.find((p) => p.code === legacy.code || p.id === legacy.id);
+      if (catalogByLegacyCode) {
+        return resolveMaterialReference(catalogByLegacyCode.id, catalog);
+      }
+      return resolveMaterialReference(id, catalog);
+    }
+    return resolveMaterialReference(id, catalog);
+  }
+
+  async ensureDefaultExperimentalMaterials() {
+    const anyPrisma = this.prisma as any;
+    if (typeof anyPrisma.woodMaterialProfile?.findUnique !== 'function') {
+      return { seeded: 0, skipped: 0 };
+    }
+
+    const seenCodes = new Set<string>();
+    let seeded = 0;
+    let skipped = 0;
+
+    for (const profile of Object.values(LEGACY_MATERIAL_MAP)) {
+      if (seenCodes.has(profile.code)) continue;
+      seenCodes.add(profile.code);
+
+      const existing = await anyPrisma.woodMaterialProfile.findUnique({
+        where: { code: profile.code },
+      });
+      if (existing) {
+        skipped++;
+        continue;
+      }
+
+      await anyPrisma.woodMaterialProfile.create({
+        data: {
+          code: profile.code,
+          nameFa: profile.nameFa,
+          productId: null,
+          mappingStatus: 'EXPERIMENTAL',
+          materialKind: profile.materialKind,
+          nominalThicknessMm: profile.nominalThicknessMm,
+          actualThicknessMm: profile.actualThicknessMm ?? null,
+          allowedSheetSizes: profile.allowedSheetSizes as unknown as Prisma.InputJsonValue,
+          hasGrain: profile.hasGrain,
+          defaultGrain: profile.grainDirection,
+          allowRotation: profile.allowRotation,
+          veneerType: profile.veneerType ?? null,
+          colorCode: profile.colorCode ?? null,
+          bendable: profile.bendable,
+          minBendRadiusMm: profile.minBendRadiusMm ?? null,
+          curveMethodLimits: (profile.curveMethodLimits ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+          isExperimental: true,
+          isActive: true,
+        },
+      });
+      seeded++;
+    }
+
+    return { seeded, skipped };
+  }
+
+  private serializeWoodMaterialRow(row: any) {
+    const product = row.product
+      ? {
+          id: row.product.id,
+          sku: row.product.sku,
+          name: row.product.name,
+          unit: row.product.unit,
+          isActive: row.product.isActive,
+          latestPrice:
+            Array.isArray(row.product.prices) && row.product.prices.length > 0
+              ? row.product.prices[0]
+              : null,
+          inventorySummary: {
+            totalQuantity: Array.isArray(row.product.inventories)
+              ? row.product.inventories.reduce(
+                  (sum: number, inv: any) => sum + Number(inv?.quantity ?? 0),
+                  0,
+                )
+              : 0,
+            locationCount: Array.isArray(row.product.inventories)
+              ? row.product.inventories.length
+              : 0,
+          },
+        }
+      : null;
+
+    return {
+      ...row,
+      grainDirection: row.defaultGrain ?? 'NONE',
+      product,
+    };
+  }
+
+  async listWoodMaterials(query?: ListWoodMaterialsQueryDto) {
+    const anyPrisma = this.prisma as any;
+    const andFilters: Record<string, unknown>[] = [{ isActive: true }];
+
+    if (query?.materialKind) {
+      andFilters.push({ materialKind: query.materialKind });
+    }
+    if (query?.thicknessMm !== undefined) {
+      andFilters.push({ nominalThicknessMm: Number(query.thicknessMm) });
+    }
+    if (query?.mappingStatus) {
+      andFilters.push({ mappingStatus: query.mappingStatus });
+    }
+    if (query?.includeExperimental === false) {
+      andFilters.push({ isExperimental: false });
+    }
+    const search = query?.search?.trim();
+    if (search) {
+      andFilters.push({
+        OR: [
+          { nameFa: { contains: search, mode: 'insensitive' } },
+          { code: { contains: search, mode: 'insensitive' } },
+          { veneerType: { contains: search, mode: 'insensitive' } },
+          { product: { name: { contains: search, mode: 'insensitive' } } },
+          { product: { sku: { contains: search, mode: 'insensitive' } } },
+        ],
+      });
+    }
+
+    const rows = await anyPrisma.woodMaterialProfile.findMany({
+      where: { AND: andFilters },
+      include: {
+        product: {
+          select: {
+            id: true,
+            sku: true,
+            name: true,
+            unit: true,
+            isActive: true,
+            prices: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
+            inventories: {
+              select: {
+                locationId: true,
+                quantity: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: [{ mappingStatus: 'asc' }, { nominalThicknessMm: 'asc' }, { code: 'asc' }],
+    });
+
+    const items = rows.map((row: any) => this.serializeWoodMaterialRow(row));
+    return {
+      items,
+      total: items.length,
+    };
+  }
+
+  async createWoodMaterialProfile(dto: CreateWoodMaterialDto, currentUser?: any) {
+    const actor = this.extractStudioTemplateActor(currentUser);
+    if (actor.role !== Role.ADMIN && actor.role !== Role.MANAGER) {
+      throw new ForbiddenException('ثبت متریال جدید فقط برای مدیران مجاز است.');
+    }
+
+    const anyPrisma = this.prisma as any;
+    const code = dto.code.trim();
+    const productId = dto.productId?.trim() || null;
+
+    if (productId) {
+      const product = await this.prisma.product.findUnique({ where: { id: productId } });
+      if (!product) {
+        throw new NotFoundException({
+          error: 'PRODUCT_NOT_FOUND',
+          message: 'کالای انبار انتخاب‌شده برای اتصال به متریال یافت نشد.',
+        });
+      }
+    }
+
+    const mappingStatus =
+      dto.mappingStatus ?? (productId ? 'MAPPED' : 'EXPERIMENTAL');
+    const isExperimental =
+      dto.isExperimental ?? (mappingStatus !== 'MAPPED');
+
+    try {
+      const created = await anyPrisma.woodMaterialProfile.create({
+        data: {
+          code,
+          nameFa: dto.nameFa.trim(),
+          productId,
+          mappingStatus,
+          materialKind: dto.materialKind,
+          nominalThicknessMm: dto.nominalThicknessMm,
+          actualThicknessMm: dto.actualThicknessMm ?? null,
+          allowedSheetSizes: (dto.allowedSheetSizes ?? []) as unknown as Prisma.InputJsonValue,
+          hasGrain: dto.hasGrain ?? false,
+          defaultGrain: dto.defaultGrain ?? 'NONE',
+          allowRotation: dto.allowRotation ?? true,
+          veneerType: dto.veneerType?.trim() || null,
+          colorCode: dto.colorCode?.trim() || null,
+          bendable: dto.bendable ?? false,
+          minBendRadiusMm: dto.minBendRadiusMm ?? null,
+          curveMethodLimits: (dto.curveMethodLimits ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+          isExperimental,
+          isActive: dto.isActive ?? true,
+        },
+        include: {
+          product: {
+            select: {
+              id: true,
+              sku: true,
+              name: true,
+              unit: true,
+              isActive: true,
+              prices: { orderBy: { createdAt: 'desc' }, take: 1 },
+              inventories: { select: { locationId: true, quantity: true } },
+            },
+          },
+        },
+      });
+      return this.serializeWoodMaterialRow(created);
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException({
+          error: 'WOOD_MATERIAL_CONFLICT',
+          message: 'کد متریال یا کالای متصل تکراری است.',
+        });
+      }
+      throw error;
+    }
+  }
+
+  async updateWoodMaterialProfile(id: string, dto: UpdateWoodMaterialDto, currentUser?: any) {
+    const actor = this.extractStudioTemplateActor(currentUser);
+    if (actor.role !== Role.ADMIN && actor.role !== Role.MANAGER) {
+      throw new ForbiddenException('ویرایش متریال فقط برای مدیران مجاز است.');
+    }
+
+    const anyPrisma = this.prisma as any;
+    const existing = await anyPrisma.woodMaterialProfile.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('پروفیل متریال مورد نظر یافت نشد.');
+    }
+
+    const data: Record<string, unknown> = {};
+    if (dto.nameFa !== undefined) data.nameFa = dto.nameFa.trim();
+    if (dto.materialKind !== undefined) data.materialKind = dto.materialKind;
+    if (dto.nominalThicknessMm !== undefined) data.nominalThicknessMm = dto.nominalThicknessMm;
+    if (dto.actualThicknessMm !== undefined) data.actualThicknessMm = dto.actualThicknessMm;
+    if (dto.allowedSheetSizes !== undefined) {
+      data.allowedSheetSizes = dto.allowedSheetSizes as unknown as Prisma.InputJsonValue;
+    }
+    if (dto.hasGrain !== undefined) data.hasGrain = dto.hasGrain;
+    if (dto.defaultGrain !== undefined) data.defaultGrain = dto.defaultGrain;
+    if (dto.allowRotation !== undefined) data.allowRotation = dto.allowRotation;
+    if (dto.veneerType !== undefined) data.veneerType = dto.veneerType ? dto.veneerType.trim() : null;
+    if (dto.colorCode !== undefined) data.colorCode = dto.colorCode ? dto.colorCode.trim() : null;
+    if (dto.bendable !== undefined) data.bendable = dto.bendable;
+    if (dto.minBendRadiusMm !== undefined) data.minBendRadiusMm = dto.minBendRadiusMm;
+    if (dto.curveMethodLimits !== undefined) {
+      data.curveMethodLimits = (dto.curveMethodLimits ?? Prisma.JsonNull) as Prisma.InputJsonValue;
+    }
+    if (dto.isActive !== undefined) data.isActive = dto.isActive;
+
+    if (dto.productId !== undefined) {
+      const nextProductId = dto.productId ? dto.productId.trim() : null;
+      if (nextProductId) {
+        const product = await this.prisma.product.findUnique({ where: { id: nextProductId } });
+        if (!product) {
+          throw new NotFoundException({
+            error: 'PRODUCT_NOT_FOUND',
+            message: 'کالای انبار انتخاب‌شده برای اتصال به متریال یافت نشد.',
+          });
+        }
+        data.productId = nextProductId;
+        if (dto.mappingStatus === undefined) data.mappingStatus = 'MAPPED';
+        if (dto.isExperimental === undefined) data.isExperimental = false;
+      } else {
+        data.productId = null;
+        if (dto.mappingStatus === undefined) data.mappingStatus = 'NEEDS_MAPPING';
+        if (dto.isExperimental === undefined) data.isExperimental = true;
+      }
+    }
+    if (dto.mappingStatus !== undefined) data.mappingStatus = dto.mappingStatus;
+    if (dto.isExperimental !== undefined) data.isExperimental = dto.isExperimental;
+
+    const updated = await anyPrisma.woodMaterialProfile.update({
+      where: { id },
+      data,
+      include: {
+        product: {
+          select: {
+            id: true,
+            sku: true,
+            name: true,
+            unit: true,
+            isActive: true,
+            prices: { orderBy: { createdAt: 'desc' }, take: 1 },
+            inventories: { select: { locationId: true, quantity: true } },
+          },
+        },
+      },
+    });
+    return this.serializeWoodMaterialRow(updated);
+  }
+
+  async resolveWoodMaterials(dto: ResolveWoodMaterialsDto) {
+    const ids = [
+      ...(dto.materialId ? [dto.materialId] : []),
+      ...(Array.isArray(dto.materialIds) ? dto.materialIds : []),
+    ];
+    const catalog = await this.loadMaterialProfileCatalog(this.prisma);
+    const items = ids.map((rawId) => this.resolveSingleMaterialReference(rawId, catalog));
+    return {
+      items,
+      ...(items.length === 1 ? { resolved: items[0] } : {}),
+    };
+  }
+
+  // ───────────────────────── تنظیمات مهندسی کارگاه و کالیبراسیون ─────────────────────────
+  private buildDefaultWorkshopSettingsPayload() {
+    return {
+      id: null,
+      version: 0,
+      isActive: false,
+      isExperimental: true,
+      calibrationStatus: 'DEFAULT' as const,
+      calibratedAt: null,
+      calibratedById: null,
+      calibrationNote: null,
+      settingsJson: {
+        ...initialWorkshopStandards(),
+        isExperimental: true,
+      },
+      updatedById: null,
+      createdAt: null,
+      updatedAt: null,
+    };
+  }
+
+  private async getActiveWorkshopSettingsEntity(
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
+  ) {
+    const anyDb = db as any;
+    if (typeof anyDb.workshopEngineeringSettings?.findMany !== 'function') {
+      return this.buildDefaultWorkshopSettingsPayload();
+    }
+    const active = await anyDb.workshopEngineeringSettings.findFirst({
+      where: { isActive: true },
+      orderBy: { version: 'desc' },
+    });
+    if (active) return active;
+    const latest = await anyDb.workshopEngineeringSettings.findFirst({
+      orderBy: { version: 'desc' },
+    });
+    return latest ?? this.buildDefaultWorkshopSettingsPayload();
+  }
+
+  async getWorkshopEngineeringSettings() {
+    const anyPrisma = this.prisma as any;
+    if (typeof anyPrisma.workshopEngineeringSettings?.findMany !== 'function') {
+      return {
+        active: this.buildDefaultWorkshopSettingsPayload(),
+        versions: [],
+      };
+    }
+    const versions = await anyPrisma.workshopEngineeringSettings.findMany({
+      orderBy: { version: 'desc' },
+      include: {
+        calibratedBy: {
+          select: WoodIndustryService.DRAFT_AUTHOR_SELECT,
+        },
+      },
+    });
+    const active =
+      versions.find((v: any) => v.isActive) ??
+      versions[0] ??
+      this.buildDefaultWorkshopSettingsPayload();
+
+    return {
+      active,
+      versions,
+    };
+  }
+
+  private resetWorkshopStandardsCalibration(standards: WorkshopStandards): Record<string, unknown> {
+    const resetRecordStatus = (recordObj: unknown): Record<string, unknown> | undefined => {
+      if (!recordObj || typeof recordObj !== 'object') return undefined;
+      const next: Record<string, unknown> = {};
+      for (const [entryKey, entryVal] of Object.entries(recordObj as Record<string, unknown>)) {
+        next[entryKey] =
+          entryVal && typeof entryVal === 'object'
+            ? { ...(entryVal as Record<string, unknown>), verificationStatus: 'DEFAULT' }
+            : entryVal;
+      }
+      return next;
+    };
+
+    const defaultCalStandards: Record<string, { status: 'DEFAULT' }> = {};
+    for (const k of CALIBRATION_KEYS) {
+      defaultCalStandards[k] = { status: 'DEFAULT' };
+    }
+
+    return {
+      ...standards,
+      ...(standards.sheetLimits ? { sheetLimits: resetRecordStatus(standards.sheetLimits) } : {}),
+      ...(standards.cncBedLimits ? { cncBedLimits: resetRecordStatus(standards.cncBedLimits) } : {}),
+      ...(standards.vacuumBedLimits
+        ? { vacuumBedLimits: resetRecordStatus(standards.vacuumBedLimits) }
+        : {}),
+      ...(standards.veneerPressLimits
+        ? { veneerPressLimits: resetRecordStatus(standards.veneerPressLimits) }
+        : {}),
+      ...(standards.paintBoothLimits
+        ? { paintBoothLimits: resetRecordStatus(standards.paintBoothLimits) }
+        : {}),
+      ...(standards.materialLimits
+        ? { materialLimits: resetRecordStatus(standards.materialLimits) }
+        : {}),
+      calibration: {
+        standards: defaultCalStandards,
+      },
+    };
+  }
+
+  async updateWorkshopEngineeringSettings(
+    dto: UpdateWorkshopEngineeringSettingsDto,
+    currentUser?: any,
+  ) {
+    const actor = this.extractStudioTemplateActor(currentUser);
+    if (actor.role !== Role.ADMIN && actor.role !== Role.MANAGER) {
+      throw new ForbiddenException(
+        'تغییر تنظیمات مهندسی کارگاه فقط برای مدیران مجاز است.',
+      );
+    }
+
+    if (
+      dto.expectedVersion === undefined ||
+      dto.expectedVersion === null ||
+      typeof dto.expectedVersion !== 'number' ||
+      !Number.isInteger(dto.expectedVersion) ||
+      dto.expectedVersion < 0
+    ) {
+      throw new BadRequestException({
+        code: 'EXPECTED_VERSION_REQUIRED',
+        error: 'EXPECTED_VERSION_REQUIRED',
+        message: 'ارسال نسخه مورد انتظار تنظیمات کارگاه (expectedVersion) الزامی است.',
+      });
+    }
+
+    const parsed = workshopStandardsSchema.safeParse(dto.settingsJson);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: 'INVALID_WORKSHOP_STANDARDS',
+        message: 'ساختار تنظیمات مهندسی کارگاه معتبر نیست.',
+        issues: parsed.error.issues,
+      });
+    }
+
+    return this.runInTx(async (tx) => {
+      const anyTx = tx as any;
+      if (typeof anyTx.$queryRaw === 'function') {
+        await anyTx.$queryRaw`SELECT pg_advisory_xact_lock(948271)`;
+      }
+
+      const latest = await anyTx.workshopEngineeringSettings.findFirst({
+        orderBy: { version: 'desc' },
+      });
+      const currentVersion = latest?.version ?? 0;
+      if (currentVersion !== dto.expectedVersion) {
+        throw new ConflictException({
+          code: 'WORKSHOP_SETTINGS_VERSION_CONFLICT',
+          error: 'WORKSHOP_SETTINGS_VERSION_CONFLICT',
+          message: 'تنظیمات مهندسی کارگاه توسط کاربر دیگری به‌روزرسانی شده است. لطفاً دوباره بارگذاری کنید.',
+          currentVersion,
+        });
+      }
+      const nextVersion = currentVersion + 1;
+
+      await anyTx.workshopEngineeringSettings.updateMany({
+        where: { isActive: true },
+        data: { isActive: false },
+      });
+
+      // Saving a new standards version always invalidates physical calibration until re-calibrated.
+      const calibrationStatus = 'DEFAULT' as const;
+      const isExperimental = true;
+      const cleanSettings = this.resetWorkshopStandardsCalibration(parsed.data);
+
+      let created: any;
+      try {
+        created = await anyTx.workshopEngineeringSettings.create({
+          data: {
+            version: nextVersion,
+            isActive: true,
+            isExperimental,
+            calibrationStatus,
+            calibratedAt: null,
+            calibratedById: null,
+            calibrationNote: dto.note?.trim() || null,
+            settingsJson: {
+              ...cleanSettings,
+              isExperimental,
+              standardsVersion: nextVersion,
+            } as unknown as Prisma.InputJsonValue,
+            updatedById: actor.userId,
+          },
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          const racedLatest = await anyTx.workshopEngineeringSettings.findFirst({
+            orderBy: { version: 'desc' },
+          });
+          throw new ConflictException({
+            code: 'WORKSHOP_SETTINGS_VERSION_CONFLICT',
+            error: 'WORKSHOP_SETTINGS_VERSION_CONFLICT',
+            message: 'تنظیمات مهندسی کارگاه به صورت هم‌زمان تغییر کرده است. لطفاً دوباره بارگذاری کنید.',
+            currentVersion: racedLatest?.version ?? nextVersion,
+          });
+        }
+        throw err;
+      }
+
+      const versions = await anyTx.workshopEngineeringSettings.findMany({
+        orderBy: { version: 'desc' },
+        include: {
+          calibratedBy: {
+            select: WoodIndustryService.DRAFT_AUTHOR_SELECT,
+          },
+        },
+      });
+
+      return {
+        active: created,
+        versions,
+      };
+    });
+  }
+
+  private applyCalibrationToSettingsJson(
+    rawJson: Record<string, unknown>,
+    params: {
+      calibrationStatus: 'WORKSHOP_VERIFIED' | 'MATERIAL_VERIFIED';
+      calibrationNote: string;
+      caliperReadingMm?: number;
+      target?: string;
+      verifiedBy?: string;
+      verifiedAtIso: string;
+      version: number;
+    },
+  ): Record<string, unknown> {
+    const validKeySet = new Set<string>(CALIBRATION_KEYS);
+    const targetKeys =
+      params.target && params.target !== 'all' && validKeySet.has(params.target)
+        ? [params.target]
+        : [...CALIBRATION_KEYS];
+
+    const noteText =
+      typeof params.caliperReadingMm === 'number' && Number.isFinite(params.caliperReadingMm)
+        ? `${params.calibrationNote} (کولیس: ${params.caliperReadingMm}mm)`
+        : params.calibrationNote;
+
+    const meta = {
+      status: params.calibrationStatus,
+      ...(params.verifiedBy ? { verifiedBy: params.verifiedBy } : {}),
+      verifiedAt: params.verifiedAtIso,
+      ...(noteText ? { note: noteText } : {}),
+    };
+
+    const existingCal =
+      rawJson.calibration && typeof rawJson.calibration === 'object'
+        ? (rawJson.calibration as { standards?: Record<string, unknown> })
+        : {};
+    const nextStandards: Record<string, unknown> = {
+      ...(existingCal.standards && typeof existingCal.standards === 'object'
+        ? existingCal.standards
+        : {}),
+    };
+    for (const k of targetKeys) {
+      nextStandards[k] = meta;
+    }
+
+    const propagateStatus = (
+      recordObj: unknown,
+      enabled: boolean,
+    ): Record<string, unknown> | undefined => {
+      if (!recordObj || typeof recordObj !== 'object') return undefined;
+      if (!enabled) return recordObj as Record<string, unknown>;
+      const next: Record<string, unknown> = {};
+      for (const [entryKey, entryVal] of Object.entries(
+        recordObj as Record<string, unknown>,
+      )) {
+        next[entryKey] =
+          entryVal && typeof entryVal === 'object'
+            ? { ...(entryVal as Record<string, unknown>), verificationStatus: params.calibrationStatus }
+            : entryVal;
+      }
+      return next;
+    };
+
+    const targetSet = new Set(targetKeys);
+    const nextSheetLimits = propagateStatus(rawJson.sheetLimits, targetSet.has('sheetLimits'));
+    const nextCncBedLimits = propagateStatus(rawJson.cncBedLimits, targetSet.has('cncBedLimits'));
+    const nextMaterialLimits = propagateStatus(rawJson.materialLimits, targetSet.has('materialLimits'));
+
+    return {
+      ...rawJson,
+      ...(nextSheetLimits ? { sheetLimits: nextSheetLimits } : {}),
+      ...(nextCncBedLimits ? { cncBedLimits: nextCncBedLimits } : {}),
+      ...(nextMaterialLimits ? { materialLimits: nextMaterialLimits } : {}),
+      calibration: {
+        standards: nextStandards,
+      },
+      isExperimental: false,
+      standardsVersion: params.version,
+    };
+  }
+
+  async calibrateWorkshopEngineeringSettings(
+    dto: CalibrateWorkshopEngineeringSettingsDto,
+    currentUser?: any,
+  ) {
+    const actor = this.extractStudioTemplateActor(currentUser);
+    if (actor.role !== Role.ADMIN && actor.role !== Role.MANAGER) {
+      throw new ForbiddenException(
+        'تأیید کالیبراسیون کارگاه فقط برای مدیران مجاز است.',
+      );
+    }
+
+    const calibrationNote = dto.calibrationNote?.trim();
+    if (!calibrationNote) {
+      throw new BadRequestException({
+        error: 'CALIBRATION_NOTE_REQUIRED',
+        message: 'ذکر یادداشت/اندازه‌گیری برای تأیید کالیبراسیون الزامی است.',
+      });
+    }
+
+    return this.runInTx(async (tx) => {
+      const anyTx = tx as any;
+      let target = dto.version
+        ? await anyTx.workshopEngineeringSettings.findUnique({
+            where: { version: dto.version },
+          })
+        : await anyTx.workshopEngineeringSettings.findFirst({
+            where: { isActive: true },
+            orderBy: { version: 'desc' },
+          });
+
+      if (!target && dto.version) {
+        throw new NotFoundException('نسخه تنظیمات کارگاه برای کالیبراسیون یافت نشد.');
+      }
+
+      const now = new Date();
+      const verifiedAtIso = now.toISOString();
+      if (!target) {
+        const baseStandards = initialWorkshopStandards() as unknown as Record<string, unknown>;
+        const nextJson = this.applyCalibrationToSettingsJson(baseStandards, {
+          calibrationStatus: dto.calibrationStatus,
+          calibrationNote,
+          caliperReadingMm: dto.caliperReadingMm,
+          target: dto.target,
+          verifiedBy: actor.userId ?? undefined,
+          verifiedAtIso,
+          version: 1,
+        });
+        target = await anyTx.workshopEngineeringSettings.create({
+          data: {
+            version: 1,
+            isActive: true,
+            isExperimental: false,
+            calibrationStatus: dto.calibrationStatus,
+            calibratedAt: now,
+            calibratedById: actor.userId,
+            calibrationNote,
+            settingsJson: nextJson as unknown as Prisma.InputJsonValue,
+            updatedById: actor.userId,
+          },
+          include: {
+            calibratedBy: {
+              select: WoodIndustryService.DRAFT_AUTHOR_SELECT,
+            },
+          },
+        });
+        return target;
+      }
+
+      const currentJson =
+        target.settingsJson && typeof target.settingsJson === 'object'
+          ? (target.settingsJson as Record<string, unknown>)
+          : (initialWorkshopStandards() as unknown as Record<string, unknown>);
+      const nextJson = this.applyCalibrationToSettingsJson(currentJson, {
+        calibrationStatus: dto.calibrationStatus,
+        calibrationNote,
+        caliperReadingMm: dto.caliperReadingMm,
+        target: dto.target,
+        verifiedBy: actor.userId ?? undefined,
+        verifiedAtIso,
+        version: target.version,
+      });
+
+      const updated = await anyTx.workshopEngineeringSettings.update({
+        where: { id: target.id },
+        data: {
+          calibrationStatus: dto.calibrationStatus,
+          calibratedAt: now,
+          calibratedById: actor.userId,
+          calibrationNote,
+          isExperimental: false,
+          settingsJson: nextJson as unknown as Prisma.InputJsonValue,
+          updatedById: actor.userId,
+        },
+        include: {
+          calibratedBy: {
+            select: WoodIndustryService.DRAFT_AUTHOR_SELECT,
+          },
+        },
+      });
+      return updated;
+    });
+  }
+
+  async previewEngineeringSettingsUpgrade(dto: PreviewStandardsUpgradeDto) {
+    const parsedDraft = studioDraftSchema.safeParse(dto.studioDraft);
+    if (!parsedDraft.success) {
+      throw new BadRequestException({
+        error: 'INVALID_STUDIO_DRAFT',
+        message: 'ساختار StudioDraft برای پیش‌نمایش استاندارد معتبر نیست.',
+        issues: parsedDraft.error.issues,
+      });
+    }
+
+    const currentStandards: WorkshopStandards =
+      parsedDraft.data.workshopStandards ?? initialWorkshopStandards();
+
+    let targetStandards: WorkshopStandards;
+    let targetVersion: number | null = null;
+    if (dto.targetStandards) {
+      const parsedTarget = workshopStandardsSchema.safeParse(dto.targetStandards);
+      if (!parsedTarget.success) {
+        throw new BadRequestException({
+          error: 'INVALID_WORKSHOP_STANDARDS',
+          message: 'استاندارد هدف معتبر نیست.',
+          issues: parsedTarget.error.issues,
+        });
+      }
+      targetStandards = parsedTarget.data;
+    } else if (dto.targetVersion !== undefined) {
+      const anyPrisma = this.prisma as any;
+      const row = await anyPrisma.workshopEngineeringSettings.findUnique({
+        where: { version: dto.targetVersion },
+      });
+      if (!row) {
+        throw new NotFoundException('نسخه تنظیمات کارگاه یافت نشد.');
+      }
+      targetVersion = row.version;
+      targetStandards = workshopStandardsSchema.parse(row.settingsJson);
+    } else {
+      const active = await this.getActiveWorkshopSettingsEntity(this.prisma);
+      targetVersion = active.version ?? 0;
+      targetStandards = workshopStandardsSchema.parse(active.settingsJson);
+    }
+
+    const diffs = previewStandardsDiff(currentStandards, targetStandards);
+    return {
+      currentVersion: currentStandards.standardsVersion ?? 0,
+      targetVersion,
+      hasChanges: diffs.length > 0,
+      diffs,
+      targetStandards,
+    };
+  }
+
+  // ───────────────────────── کامپایل پیش‌نمایش استودیو در سرور (E07) ─────────────────────────
+  async compileStudioDraftPreview(dto: StudioCompilePreviewDto) {
+    const parsedDraft = studioDraftSchema.safeParse(dto.studioDraft);
+    if (!parsedDraft.success) {
+      throw new BadRequestException({
+        error: 'INVALID_STUDIO_DRAFT',
+        message: 'ساختار StudioDraft معتبر نیست.',
+        issues: parsedDraft.error.issues,
+      });
+    }
+
+    const activeSettings = await this.getActiveWorkshopSettingsEntity(this.prisma);
+    const shouldUseActive =
+      dto.useActiveWorkshopSettings !== false && !parsedDraft.data.workshopStandards;
+    const effectiveDraft: StudioDraft = {
+      ...parsedDraft.data,
+      workshopStandards: shouldUseActive
+        ? workshopStandardsSchema.parse(activeSettings.settingsJson)
+        : (parsedDraft.data.workshopStandards ?? initialWorkshopStandards()),
+    };
+
+    const orderId =
+      dto.orderId?.trim() ||
+      effectiveDraft.orderId ||
+      effectiveDraft.draftId ||
+      'studio-preview';
+
+    const plan = compileStudioDraftToOrderPlan(effectiveDraft, {
+      orderId,
+      revision: dto.revision,
+    });
+
+    const catalog = await this.loadMaterialProfileCatalog(this.prisma);
+    const materialResolution = plan.bomItems.map((bom) => {
+      const res = this.resolveSingleMaterialReference(bom.materialId, catalog);
+      return {
+        partId: bom.partId,
+        partName: bom.partName,
+        materialId: bom.materialId,
+        mappingStatus: res.mappingStatus,
+        resolvedBy: res.resolvedBy,
+        productId: res.profile?.productId ?? null,
+        isExperimental: res.isExperimental,
+      };
+    });
+
+    const totalRawSheetAreaSqM = computeBomTotalRawSheetAreaSqM(plan.bomItems);
+    const ratePerSqM = dto.experimentalRatePerSqM ?? 0;
+    const sheetCostRials = Math.round(totalRawSheetAreaSqM * ratePerSqM);
+
+    return {
+      plan,
+      materialResolution,
+      calibrationStatus: activeSettings.calibrationStatus ?? 'DEFAULT',
+      isExperimental: Boolean(activeSettings.isExperimental ?? true),
+      pricing: {
+        currency: 'IRR',
+        ratePerSqM,
+        totalRawSheetAreaSqM,
+        estimatedMaterialTotal: sheetCostRials,
+        isExperimental: true,
+      },
     };
   }
 }

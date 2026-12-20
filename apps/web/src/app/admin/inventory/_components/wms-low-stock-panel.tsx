@@ -70,13 +70,13 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-destructive">
-              {toFa(total)}{" "}
+              {query.isLoading ? "..." : query.isError ? "—" : toFa(total)}{" "}
               <span className="text-xs font-normal text-muted-foreground">
                 قلم کالا
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              موجودی فعلی کمتر از حد تعیین‌شده (minStock) است
+              موجودی فعلی در حد ایمن یا کمتر (≤ minStock) است
             </p>
           </CardContent>
         </Card>
@@ -90,7 +90,7 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-foreground">
-              {toFa(totalShortage)}{" "}
+              {query.isLoading ? "..." : query.isError ? "—" : toFa(totalShortage)}{" "}
               <span className="text-xs font-normal text-muted-foreground">
                 عدد / قطعه
               </span>
@@ -135,6 +135,7 @@ export function WmsLowStockPanel({ onOpenKardex, onQuickReplenish }: Props) {
             <LoadingState label="در حال استخراج لیست هشدارهای کسری انبار..." />
           ) : query.isError ? (
             <ErrorState
+              error={query.error}
               message="خطا در دریافت هشدارهای کسری موجودی."
               onRetry={() => query.refetch()}
             />

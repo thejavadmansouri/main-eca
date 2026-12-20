@@ -19,6 +19,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InventoryOperationService } from '../inventory-operation/inventory-operation.service';
 import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
 import {
+  ledgerAccountForTreasuryType,
   recordTreasuryOutflow,
   resolveTreasuryAccount,
 } from '../treasury/treasury-payments.util';
@@ -607,6 +608,14 @@ export class ReturnsService {
       },
     ];
 
+    const refundTreasuryAccount = refundIsCash
+      ? await resolveTreasuryAccount(
+          tx,
+          dto.refundMethod,
+          dto.treasuryAccountId ?? null,
+        )
+      : null;
+
     if (dto.refundMethod === PaymentMethod.CREDIT && invoice.customerId) {
       voucherLines.push({
         account: FixedAccount.CUSTOMERS,
@@ -616,8 +625,11 @@ export class ReturnsService {
       });
     } else {
       voucherLines.push({
-        account: FixedAccount.CASH,
+        account: refundTreasuryAccount
+          ? ledgerAccountForTreasuryType(refundTreasuryAccount.type)
+          : FixedAccount.CASH,
         amount: -refundAmount,
+        ...(refundTreasuryAccount ? { treasuryAccountId: refundTreasuryAccount.id } : {}),
         note: 'بازگشت وجه از صندوق',
       });
     }
@@ -648,16 +660,13 @@ export class ReturnsService {
     });
 
     // بازگشت نقد/کارت از حساب خزانهٔ همان روش.
-    if (refundIsCash) {
-      const account = await resolveTreasuryAccount(tx, dto.refundMethod);
-      if (account) {
-        await recordTreasuryOutflow(
-          tx,
-          account,
-          refundAmount,
-          `مرجوعی ${saleReturn.number}`,
-        );
-      }
+    if (refundTreasuryAccount) {
+      await recordTreasuryOutflow(
+        tx,
+        refundTreasuryAccount,
+        refundAmount,
+        `مرجوعی ${saleReturn.number}`,
+      );
     }
 
     return { returnId: saleReturn.id, refundAmount, number: saleReturn.number };

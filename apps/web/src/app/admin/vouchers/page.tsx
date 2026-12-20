@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Layers,
   Plus,
+  RotateCcw,
   Scale,
   ScrollText,
   Trash2,
@@ -55,6 +56,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { sourceHrefFor } from "@/components/voucher-card";
 import { useAuthStore } from "@/lib/auth-store";
 import {
+  apiFetch,
   createManualVoucher,
   getChartOfAccounts,
   getTreasuryAccounts,
@@ -101,6 +103,22 @@ const SOURCE_LABELS: Record<string, string> = {
 
 const PAGE_SIZE = 20;
 
+const MANUAL_BLOCKED_CONTROL_ACCOUNTS = new Set([
+  "CUSTOMERS",
+  "SUPPLIERS",
+  "CHEQUES",
+  "CHEQUES_PAYABLE",
+  "SALES",
+  "SALES_RETURN",
+  "DISCOUNT",
+  "FINANCE_CHARGE",
+]);
+
+type VoucherRowWithReversal = VoucherRow & {
+  reversedById?: string | null;
+  reversedByNumber?: number | null;
+};
+
 /** جمعِ بدهکار/بستانکارِ یک سند — فقط جمعِ نمایشیِ خطوطی که سرور فرستاده. */
 function totals(v: VoucherRow) {
   let debit = 0;
@@ -121,6 +139,8 @@ export default function VouchersPage() {
 
   const [activeTab, setActiveTab] = usePageTab("trial-balance", ["trial-balance", "journal", "general-ledger", "chart-of-accounts", "reconcile"], { ledger: "general-ledger", chart: "chart-of-accounts" });
   const [selectedLedgerAccount, setSelectedLedgerAccount] = React.useState("CUSTOMERS");
+  const [selectedLedgerCustomerId, setSelectedLedgerCustomerId] = React.useState<string | undefined>(undefined);
+  const [ledgerSelectionSeq, setLedgerSelectionSeq] = React.useState(0);
 
   const [sourceType, setSourceType] = React.useState<string>("");
   const [from, setFrom] = React.useState<string | undefined>(undefined);
@@ -133,6 +153,45 @@ export default function VouchersPage() {
     { account: "OPERATING_EXPENSE", debit: 0, credit: 0, note: "" },
     { account: "CASH", debit: 0, credit: 0, note: "" },
   ]);
+  const [manualIdempotencyKey, setManualIdempotencyKey] = React.useState<string>(() => uuid());
+  const [reverseTarget, setReverseTarget] = React.useState<VoucherRowWithReversal | null>(null);
+  const [reverseNote, setReverseNote] = React.useState("");
+  const [reverseIdempotencyKey, setReverseIdempotencyKey] = React.useState<string>(() => uuid());
+
+  const manualFormSignature = React.useMemo(
+    () =>
+      JSON.stringify({
+        note: manualNote.trim(),
+        lines: manualLines.map((l) => ({
+          account: l.account,
+          debit: Number(l.debit || 0),
+          credit: Number(l.credit || 0),
+          treasuryAccountId: l.treasuryAccountId || null,
+          customerId: l.customerId || null,
+          note: (l.note || "").trim(),
+        })),
+      }),
+    [manualNote, manualLines],
+  );
+  const prevManualSigRef = React.useRef(manualFormSignature);
+  React.useEffect(() => {
+    if (prevManualSigRef.current !== manualFormSignature) {
+      prevManualSigRef.current = manualFormSignature;
+      setManualIdempotencyKey(uuid());
+    }
+  }, [manualFormSignature]);
+
+  const invalidateVoucherAndTreasuryCaches = React.useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ["vouchers"] });
+    queryClient.invalidateQueries({ queryKey: ["trial-balance"] });
+    queryClient.invalidateQueries({ queryKey: ["general-ledger"] });
+    queryClient.invalidateQueries({ queryKey: ["voucher-reconciliation"] });
+    queryClient.invalidateQueries({ queryKey: ["treasury-accounts"] });
+    queryClient.invalidateQueries({ queryKey: ["treasury-accounts-for-vouchers"] });
+    queryClient.invalidateQueries({ queryKey: ["treasury-accounts-for-receipt"] });
+    queryClient.invalidateQueries({ queryKey: ["treasury-account"] });
+    queryClient.invalidateQueries({ queryKey: ["treasury-transactions"] });
+  }, [queryClient]);
 
   const coaQuery = useQuery({
     queryKey: ["chart-of-accounts"],
@@ -152,6 +211,7 @@ export default function VouchersPage() {
     for (const g of groups) {
       for (const k of g.kols) {
         for (const m of k.moeins) {
+          if (MANUAL_BLOCKED_CONTROL_ACCOUNTS.has(m.fixedAccount)) continue;
           out.push({
             code: m.fixedAccount,
             moeinCode: m.moeinCode,
@@ -194,7 +254,7 @@ export default function VouchersPage() {
     mutationFn: () =>
       createManualVoucher({
         note: manualNote.trim() || undefined,
-        idempotencyKey: uuid(),
+        idempotencyKey: manualIdempotencyKey,
         lines: manualLines.map((l) => ({
           account: l.account,
           debit: Number(l.debit || 0),
@@ -205,16 +265,14 @@ export default function VouchersPage() {
       }),
     onSuccess: (created) => {
       toast.success(`سند دستی شماره ${toFa(created.number)} ثبت شد.`);
-      queryClient.invalidateQueries({ queryKey: ["vouchers"] });
-      queryClient.invalidateQueries({ queryKey: ["trial-balance"] });
-      queryClient.invalidateQueries({ queryKey: ["general-ledger"] });
-      queryClient.invalidateQueries({ queryKey: ["reconcile"] });
+      invalidateVoucherAndTreasuryCaches();
       setIsManualOpen(false);
       setManualNote("");
       setManualLines([
         { account: "OPERATING_EXPENSE", debit: 0, credit: 0, note: "" },
         { account: "CASH", debit: 0, credit: 0, note: "" },
       ]);
+      setManualIdempotencyKey(uuid());
       setActiveTab("journal");
     },
     onError: (err: unknown) => {
@@ -224,6 +282,38 @@ export default function VouchersPage() {
           : err instanceof Error
             ? err.message
             : "ثبت سند دستی ناموفق بود.",
+      );
+    },
+  });
+
+  const reverseManualMutation = useMutation({
+    mutationFn: () => {
+      if (!reverseTarget) throw new Error("سندی برای ابطال انتخاب نشده است.");
+      return apiFetch<VoucherRowWithReversal>(
+        `/vouchers/${encodeURIComponent(reverseTarget.id)}/reverse`,
+        {
+          method: "POST",
+          body: {
+            note: reverseNote.trim() || undefined,
+            idempotencyKey: reverseIdempotencyKey,
+          },
+        },
+      );
+    },
+    onSuccess: (reversed) => {
+      toast.success(`سند معکوس شماره ${toFa(reversed.number)} صادر شد.`);
+      invalidateVoucherAndTreasuryCaches();
+      setReverseTarget(null);
+      setReverseNote("");
+      setReverseIdempotencyKey(uuid());
+    },
+    onError: (err: unknown) => {
+      toast.error(
+        err instanceof ApiException
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "صدور سند معکوس ناموفق بود.",
       );
     },
   });
@@ -297,8 +387,10 @@ export default function VouchersPage() {
       return next;
     });
 
-  const handleSelectAccountForLedger = (acc: string) => {
+  const handleSelectAccountForLedger = (acc: string, customerId?: string) => {
     setSelectedLedgerAccount(acc);
+    setSelectedLedgerCustomerId(customerId);
+    setLedgerSelectionSeq((s) => s + 1);
     setActiveTab("general-ledger");
   };
 
@@ -335,7 +427,7 @@ export default function VouchersPage() {
 
       {!isManager ? (
         <Card className="p-8 text-center text-sm text-muted-foreground">
-          این صفحه فقط برای مدیر و حسابدار مجاز است.
+          این صفحه فقط برای مدیر (ADMIN / MANAGER) مجاز است.
         </Card>
       ) : (
         <Tabs
@@ -421,7 +513,7 @@ export default function VouchersPage() {
             {list.isLoading ? (
               <LoadingState label="در حال بارگذاری سندها..." />
             ) : list.isError ? (
-              <ErrorState onRetry={() => list.refetch()} />
+              <ErrorState error={list.error} onRetry={() => list.refetch()} />
             ) : !rows.length ? (
               <EmptyState
                 title="سندی یافت نشد"
@@ -452,10 +544,15 @@ export default function VouchersPage() {
                       {rows.map((v, i) => (
                         <VoucherLedgerRows
                           key={v.id}
-                          voucher={v}
+                          voucher={v as VoucherRowWithReversal}
                           index={(page - 1) * PAGE_SIZE + i + 1}
                           open={expanded.has(v.id)}
                           onToggle={() => toggle(v.id)}
+                          onReverse={(target) => {
+                            setReverseTarget(target);
+                            setReverseNote("");
+                            setReverseIdempotencyKey(uuid());
+                          }}
                         />
                       ))}
                     </TableBody>
@@ -500,7 +597,11 @@ export default function VouchersPage() {
 
           {/* تب ۳: دفتر معین و کل */}
           <TabsContent value="general-ledger" className="mt-0">
-            <GeneralLedgerView initialAccount={selectedLedgerAccount} />
+            <GeneralLedgerView
+              initialAccount={selectedLedgerAccount}
+              initialCustomerId={selectedLedgerCustomerId}
+              selectionKey={ledgerSelectionSeq}
+            />
           </TabsContent>
 
           {/* تب ۴: ساختار کدینگ حساب‌ها */}
@@ -606,7 +707,13 @@ export default function VouchersPage() {
                           >
                             <option value="">بدون حساب خزانه تفصیلی</option>
                             {(treasuryQuery.data ?? [])
-                              .filter((a) => a.isActive)
+                              .filter(
+                                (a) =>
+                                  a.isActive &&
+                                  (line.account === "BANK"
+                                    ? a.type === "BANK"
+                                    : a.type !== "BANK"),
+                              )
                               .map((a) => (
                                 <option key={a.id} value={a.id}>
                                   {a.name}
@@ -721,6 +828,56 @@ export default function VouchersPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* مودال تایید ابطال (سند معکوس) سند دستی */}
+      <Dialog
+        open={!!reverseTarget}
+        onOpenChange={(open) => {
+          if (!open) setReverseTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">
+              ابطال و صدور سند معکوس #{reverseTarget ? toFa(reverseTarget.number) : ""}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              یک سند معکوس با خطوط قرینه ثبت می‌شود و اثر خزانه (در صورت وجود) به‌صورت خودکار برگردانده می‌شود.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div>
+              <label className="font-bold block mb-1">علت ابطال (اختیاری)</label>
+              <Input
+                value={reverseNote}
+                onChange={(e) => setReverseNote(e.target.value)}
+                placeholder="بابت اصلاح اشتباه ثبت..."
+                className="h-9 text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setReverseTarget(null)}
+              disabled={reverseManualMutation.isPending}
+            >
+              انصراف
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={reverseManualMutation.isPending}
+              onClick={() => reverseManualMutation.mutate()}
+              className="font-bold gap-1.5"
+            >
+              <RotateCcw className="size-3.5" />
+              {reverseManualMutation.isPending ? "در حال ثبت..." : "ثبت سند معکوس"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -734,16 +891,21 @@ function VoucherLedgerRows({
   index,
   open,
   onToggle,
+  onReverse,
 }: {
-  voucher: VoucherRow;
+  voucher: VoucherRowWithReversal;
   index: number;
   open: boolean;
   onToggle: () => void;
+  onReverse?: (v: VoucherRowWithReversal) => void;
 }) {
   const { debit, credit } = totals(v);
   const balanced = debit === credit;
   const { href, label } = sourceHrefFor(v);
   const isReversal = !!v.reversesVoucherId;
+  const isAlreadyReversed = !!v.reversedById;
+  const canReverseManual =
+    v.sourceType === "MANUAL" && !isReversal && !isAlreadyReversed && !!onReverse;
   const cp = v.counterparty;
   const linesId = `voucher-lines-${v.id}`;
 
@@ -789,15 +951,37 @@ function VoucherLedgerRows({
           )}
         </TableCell>
         <TableCell>
-          <Badge
-            variant="outline"
-            className={cn(
-              "font-normal text-3xs px-1.5 py-0",
-              isReversal && "border-destructive/40 text-destructive"
+          <div className="flex flex-wrap items-center gap-1">
+            <Badge
+              variant="outline"
+              className={cn(
+                "font-normal text-3xs px-1.5 py-0",
+                isReversal && "border-destructive/40 text-destructive"
+              )}
+            >
+              {v.sourceLabel}
+            </Badge>
+            {isAlreadyReversed && (
+              <Badge variant="secondary" className="text-3xs px-1.5 py-0">
+                ابطال‌شده
+              </Badge>
             )}
-          >
-            {v.sourceLabel}
-          </Badge>
+            {canReverseManual && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-1.5 text-3xs text-destructive hover:bg-destructive/10"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReverse(v);
+                }}
+              >
+                <RotateCcw className="size-3 me-1" />
+                ابطال
+              </Button>
+            )}
+          </div>
         </TableCell>
         <TableCell className="max-w-0 whitespace-normal">
           <span className="line-clamp-2 text-2xs">{v.note ?? "—"}</span>

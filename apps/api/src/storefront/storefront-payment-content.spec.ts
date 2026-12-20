@@ -8,7 +8,7 @@ import { StorefrontPaymentService } from './storefront-payment.service';
 import { StorefrontContentService } from './storefront-content.service';
 
 describe('StorefrontPaymentService & StorefrontContentService', () => {
-  it('starts sandbox payment and verifies idempotently with refId and event', async () => {
+  it('blocks sandbox payment unless STOREFRONT_ALLOW_SANDBOX=true and allows explicit non-prod sandbox with refId and event', async () => {
     const prisma: any = {
       onlineOrder: {
         findFirst: jest.fn().mockResolvedValue({
@@ -60,21 +60,36 @@ describe('StorefrontPaymentService & StorefrontContentService', () => {
 
     const svc = new StorefrontPaymentService(prisma, catalog, events);
 
-    const started = await svc.startPayment('cust-1', 'ord-1');
-    expect(started.provider).toBe('sandbox');
-    expect(started.authority).toMatch(/^KRD-/);
-    expect(started.paymentUrl).toContain('/shop/payment/gateway?');
-
-    const verified = await svc.verifyPayment('cust-1', started.authority, 'OK');
-    expect(verified.ok).toBe(true);
-    expect(verified.status).toBe(PaymentAttemptStatus.SUCCEEDED);
-    expect(verified.refId).toBeTruthy();
-    expect(events.broadcast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'online-order.paid',
-        orderId: 'ord-1',
-      }),
+    const prevSandbox = process.env.STOREFRONT_ALLOW_SANDBOX;
+    delete process.env.STOREFRONT_ALLOW_SANDBOX;
+    await expect(svc.startPayment('cust-1', 'ord-1')).rejects.toThrow(
+      BadRequestException,
     );
+
+    process.env.STOREFRONT_ALLOW_SANDBOX = 'true';
+    try {
+      const started = await svc.startPayment('cust-1', 'ord-1');
+      expect(started.provider).toBe('sandbox');
+      expect(started.authority).toMatch(/^KRD-/);
+      expect(started.paymentUrl).toContain('/shop/payment/gateway?');
+
+      const verified = await svc.verifyPayment('cust-1', started.authority, 'OK');
+      expect(verified.ok).toBe(true);
+      expect(verified.status).toBe(PaymentAttemptStatus.SUCCEEDED);
+      expect(verified.refId).toBeTruthy();
+      expect(events.broadcast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'online-order.paid',
+          orderId: 'ord-1',
+        }),
+      );
+    } finally {
+      if (prevSandbox === undefined) {
+        delete process.env.STOREFRONT_ALLOW_SANDBOX;
+      } else {
+        process.env.STOREFRONT_ALLOW_SANDBOX = prevSandbox;
+      }
+    }
   });
 
   it('serves published database articles and computes custom sheet cut inquiries', async () => {

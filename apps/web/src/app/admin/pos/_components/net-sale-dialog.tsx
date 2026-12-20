@@ -8,10 +8,13 @@ import { ArrowLeftRight, Banknote, CreditCard, Loader2, Plus, Trash2, Undo2 } fr
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MoneyInput } from "@/components/money-input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { createNetSale, getInvoices, getReturnableLines, searchProducts } from "@/lib/api";
+import { unitLabel } from "@/lib/currency";
 import { amount, money, parseNum, toFa } from "@/lib/format";
 import { ApiException } from "@/lib/api-error-messages";
+import { uuid } from "@/lib/uuid";
 import type { Customer, ReturnableInvoice } from "@/lib/types";
 
 import {
@@ -81,6 +84,24 @@ export function NetSwapDialog({
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
 
+  /*
+   * کلید یکتای عملیات در سطح وضعیت فرم دیالوگ نگه داشته می‌شود (02.05-F01):
+   * تا وقتی محتوای تعویض تغییر نکرده یا خطای قطعی ۴xx بیزینسی نگرفته‌ایم،
+   * تلاش مجدد بعد از ۵xx/timeout باید همان idempotencyKey را بفرستد.
+   */
+  const idemRef = useRef<string | null>(null);
+  const ensureIdem = () => {
+    if (!idemRef.current) idemRef.current = uuid();
+    return idemRef.current;
+  };
+  const invalidateIdem = () => {
+    idemRef.current = null;
+  };
+
+  useEffect(() => {
+    idemRef.current = null;
+  }, [customer?.id, warehouseId]);
+
   // ورودیِ جست‌وجو با تأخیرِ کوتاه روی کوئری می‌نشیند — هر کلید یک درخواست نه.
   useEffect(() => {
     const t = setTimeout(() => setSearch(term.trim()), 250);
@@ -107,6 +128,7 @@ export function NetSwapDialog({
       }
       setInvData((m) => ({ ...m, [invoiceId]: data }));
       setSelectedIds((ids) => [...ids, invoiceId]);
+      invalidateIdem();
     } catch {
       toast.error("باز کردن فاکتور برای برگشت ناموفق بود");
     } finally {
@@ -115,6 +137,7 @@ export function NetSwapDialog({
   }
 
   function closeInvoice(invoiceId: string) {
+    invalidateIdem();
     setSelectedIds((ids) => ids.filter((id) => id !== invoiceId));
     setInvData((m) => {
       const next = { ...m };
@@ -162,6 +185,7 @@ export function NetSwapDialog({
 
   function setReturnQty(key: string, raw: string, max: number) {
     const n = clampReturnQty(parseNum(raw), max);
+    invalidateIdem();
     setQtyById((m) => ({ ...m, [key]: n }));
   }
 
@@ -176,17 +200,26 @@ export function NetSwapDialog({
       p.salePrice ??
       p.prices?.find((x) => x.salePrice)?.salePrice ??
       0;
-    setSaleRows((rows) => [
-      ...rows,
-      {
-        key: crypto.randomUUID(),
-        productId: p.id,
-        productName: p.name,
-        unit: p.unit ?? "عدد",
-        qty: 1,
-        unitPrice: price ?? 0,
-      },
-    ]);
+    invalidateIdem();
+    setSaleRows((rows) => {
+      const existingIdx = rows.findIndex((r) => r.productId === p.id);
+      if (existingIdx >= 0) {
+        return rows.map((r, i) =>
+          i === existingIdx ? { ...r, qty: r.qty + 1 } : r,
+        );
+      }
+      return [
+        ...rows,
+        {
+          key: uuid(),
+          productId: p.id,
+          productName: p.name,
+          unit: p.unit ?? "عدد",
+          qty: 1,
+          unitPrice: price ?? 0,
+        },
+      ];
+    });
     setTerm("");
     setSearch("");
     searchRef.current?.focus();
@@ -212,7 +245,7 @@ export function NetSwapDialog({
         );
       }
       return createNetSale({
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: ensureIdem(),
         warehouseId,
         customerId: customer!.id,
         refundMethod: method,
@@ -228,6 +261,7 @@ export function NetSwapDialog({
       });
     },
     onSuccess: (res) => {
+      invalidateIdem();
       toast.success(
         `تعویض ثبت شد — فاکتور ${toFa(res.invoice.number)} با ${toFa(res.returns.length)} سندِ مرجوعی`,
       );
@@ -237,16 +271,29 @@ export function NetSwapDialog({
       onClose();
     },
     onError: (e) => {
+      const apiErr = e instanceof ApiException ? e : null;
+      if (
+        apiErr &&
+        apiErr.status >= 400 &&
+        apiErr.status < 500 &&
+        apiErr.status !== 408 &&
+        apiErr.status !== 429
+      ) {
+        invalidateIdem();
+      }
       toast.error(
-        e instanceof ApiException ? e.message : (e as Error).message || "ثبت تعویض ناموفق بود",
+        apiErr ? apiErr.message : (e as Error).message || "ثبت تعویض ناموفق بود",
       );
     },
   });
 
   /* دلیلِ برگشت اختیاری است — تعویض نباید به تایپِ دلیل گره بخورد. */
+  const hasValidSaleRows =
+    saleRows.length > 0 &&
+    saleRows.every((r) => Number.isInteger(r.qty) && r.qty >= 1 && r.unitPrice > 0);
   const canSubmit =
     activeReturns.length > 0 &&
-    saleRows.length > 0 &&
+    hasValidSaleRows &&
     payload.net >= 0 &&
     !submit.isPending;
 
@@ -317,7 +364,9 @@ export function NetSwapDialog({
                   <tr className="text-right text-xs text-muted-foreground">
                     <th className="pb-1 font-normal">کالا</th>
                     <th className="w-24 pb-1 font-normal">تعداد</th>
-                    <th className="w-32 pb-1 font-normal">قیمت واحد</th>
+                    <th className="w-32 pb-1 font-normal">
+                      قیمت واحد <span className="font-normal opacity-70">({unitLabel()})</span>
+                    </th>
                     <th className="w-32 pb-1 font-normal">جمع</th>
                     <th className="w-10" />
                   </tr>
@@ -333,7 +382,8 @@ export function NetSwapDialog({
                           value={row.qty > 0 ? toFa(row.qty) : ""}
                           placeholder="۰"
                           onChange={(e) => {
-                            const q = Math.max(0, parseNum(e.target.value));
+                            const q = Math.max(0, Math.floor(parseNum(e.target.value)));
+                            invalidateIdem();
                             setSaleRows((rows) =>
                               rows.map((r) => (r.key === row.key ? { ...r, qty: q } : r)),
                             );
@@ -341,17 +391,16 @@ export function NetSwapDialog({
                         />
                       </td>
                       <td>
-                        <Input
-                          inputMode="numeric"
+                        <MoneyInput
                           className="h-8"
-                          value={row.unitPrice > 0 ? toFa(row.unitPrice) : ""}
-                          placeholder="۰"
-                          onChange={(e) => {
-                            const v = parseNum(e.target.value);
+                          value={row.unitPrice}
+                          onChange={(v) => {
+                            invalidateIdem();
                             setSaleRows((rows) =>
-                              rows.map((r) => (r.key === row.key ? { ...r, unitPrice: v } : r)),
+                              rows.map((r) => (r.key === row.key ? { ...r, unitPrice: Math.max(0, v) } : r)),
                             );
                           }}
+                          placeholder="۰"
                         />
                       </td>
                       <td className="py-1.5 pe-2 text-end tabular-nums">
@@ -363,9 +412,10 @@ export function NetSwapDialog({
                           variant="ghost"
                           size="icon"
                           className="size-8 text-destructive"
-                          onClick={() =>
-                            setSaleRows((rows) => rows.filter((r) => r.key !== row.key))
-                          }
+                          onClick={() => {
+                            invalidateIdem();
+                            setSaleRows((rows) => rows.filter((r) => r.key !== row.key));
+                          }}
                         >
                           <Trash2 className="size-4" />
                         </Button>
@@ -475,9 +525,10 @@ export function NetSwapDialog({
                                 <label className="flex items-center gap-1.5 text-xs">
                                   <Checkbox
                                     checked={restockById[key] !== false}
-                                    onCheckedChange={(v) =>
-                                      setRestockById((m) => ({ ...m, [key]: v !== false }))
-                                    }
+                                    onCheckedChange={(v) => {
+                                      invalidateIdem();
+                                      setRestockById((m) => ({ ...m, [key]: v !== false }));
+                                    }}
                                   />
                                   به انبار برمی‌گردد
                                 </label>
@@ -499,7 +550,10 @@ export function NetSwapDialog({
               <button
                 key={r}
                 type="button"
-                onClick={() => setReason(r)}
+                onClick={() => {
+                  invalidateIdem();
+                  setReason(r);
+                }}
                 className={
                   "rounded-full border px-3 py-1 text-xs " +
                   (reason === r
@@ -512,7 +566,10 @@ export function NetSwapDialog({
             ))}
             <Input
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                invalidateIdem();
+                setReason(e.target.value);
+              }}
               placeholder={reason ? "" : "یا دلیل را خودت بنویس…"}
               className="h-8 max-w-xs"
             />
@@ -557,7 +614,10 @@ export function NetSwapDialog({
                     type="button"
                     size="sm"
                     variant={method === m ? "default" : "outline"}
-                    onClick={() => setMethod(m)}
+                    onClick={() => {
+                      invalidateIdem();
+                      setMethod(m);
+                    }}
                   >
                     {m === "CASH" ? (
                       <Banknote className="size-4" />
@@ -599,11 +659,15 @@ export function NetSwapDialog({
             <p className="mt-2 text-xs text-muted-foreground">
               {saleRows.length === 0
                 ? "یک کالای نو هم به سبد اضافه کن."
-                : activeReturns.length === 0
-                  ? "حداقل یک قلم برای برگشت انتخاب کن."
-                  : payload.net < 0
-                    ? "برگشتی از خریدِ نو بیشتر است."
-                    : ""}
+                : saleRows.some((r) => !Number.isInteger(r.qty) || r.qty < 1)
+                  ? "تعداد همهٔ کالاهای نو باید حداقل ۱ باشد."
+                  : saleRows.some((r) => r.unitPrice <= 0)
+                    ? "قیمت واحد همهٔ کالاهای نو باید بیشتر از صفر باشد."
+                    : activeReturns.length === 0
+                      ? "حداقل یک قلم برای برگشت انتخاب کن."
+                      : payload.net < 0
+                        ? "برگشتی از خریدِ نو بیشتر است."
+                        : ""}
             </p>
           )}
         </div>

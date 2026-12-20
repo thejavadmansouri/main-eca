@@ -39,6 +39,8 @@ export interface Props {
   faDateTime: (d: string) => string;
   toFa: (v: string | number) => string;
   summary?: KardexSummary | null;
+  openingBalance?: number;
+  unit?: string;
   /** اگر داده شود، عکس‌های کاردکس دکمهٔ «استفاده به عنوان تصویر محصول» می‌گیرند. */
   productId?: string;
   canEdit?: boolean;
@@ -65,17 +67,38 @@ export function KardexTable({
   faDateTime,
   toFa,
   summary,
+  openingBalance,
+  unit,
   productId,
   canEdit,
 }: Props) {
   const [viewAsset, setViewAsset] = React.useState<string | null>(null);
   const hasPhotos = rows.some((r) => (r.assets?.length ?? 0) > 0);
+  const unitSuffix = unit ? ` ${unit}` : "";
   return (
     <div className="space-y-4">
       {summary ? (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <SummaryCard label="جمع وارد" value={qty(summary.totalIn)} tone="emerald" />
-          <SummaryCard label="جمع خارج" value={qty(summary.totalOut)} tone="red" />
+        <div
+          className={`grid grid-cols-2 gap-2 ${
+            openingBalance !== undefined ? "sm:grid-cols-5" : "sm:grid-cols-4"
+          }`}
+        >
+          {openingBalance !== undefined ? (
+            <SummaryCard
+              label="مانده اول دوره"
+              value={`${qty(openingBalance)}${unitSuffix}`}
+            />
+          ) : null}
+          <SummaryCard
+            label="جمع وارد"
+            value={`${qty(summary.totalIn)}${unitSuffix}`}
+            tone="emerald"
+          />
+          <SummaryCard
+            label="جمع خارج"
+            value={`${qty(summary.totalOut)}${unitSuffix}`}
+            tone="red"
+          />
           <SummaryCard label="تعداد فروش" value={toFa(summary.saleCount)} />
           <SummaryCard label="ارزش فروش" value={money(summary.saleValue)} />
         </div>

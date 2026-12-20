@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  GoneException,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -387,48 +388,27 @@ describe('HrService', () => {
     );
   });
 
-  it('مساعده: درخواست کارمند در وضعیت PENDING و بدون تأییدکننده ثبت می‌شود', async () => {
-    mockPrisma.employee.findFirst.mockResolvedValueOnce({ id: 'emp-self' });
+  it('مساعده: مسیر قدیمی createSalaryAdvance برای هر دو نقش عادی و hr:manage بازنشسته (410 Gone) شده و رکوردی نمی‌سازد (06.05-F03)', async () => {
+    await expect(
+      service.createSalaryAdvance(
+        {
+          employeeId: 'emp-other',
+          amount: 1000,
+          periodYear: 1405,
+          periodMonth: 8,
+        },
+        staffActor,
+      ),
+    ).rejects.toBeInstanceOf(GoneException);
 
-    await service.createSalaryAdvance(
-      {
-        employeeId: 'emp-other',
-        amount: 1000,
-        periodYear: 1405,
-        periodMonth: 8,
-      },
-      staffActor,
-    );
+    await expect(
+      service.createSalaryAdvance(
+        { employeeId: 'emp-1', amount: 1000, periodYear: 1405, periodMonth: 8 },
+        hrManagerActor,
+      ),
+    ).rejects.toBeInstanceOf(GoneException);
 
-    expect(mockPrisma.salaryAdvance.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          employeeId: 'emp-self',
-          status: 'PENDING',
-          approvedById: null,
-          approvedAt: null,
-          paidDate: null,
-        }),
-      }),
-    );
-  });
-
-  it('مساعده: دارندهٔ hr:manage می‌تواند برای دیگران به‌صورت تأییدشده ثبت کند بدون آنکه پرداخت‌شده علامت بخورد', async () => {
-    await service.createSalaryAdvance(
-      { employeeId: 'emp-1', amount: 1000, periodYear: 1405, periodMonth: 8 },
-      hrManagerActor,
-    );
-
-    expect(mockPrisma.salaryAdvance.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          employeeId: 'emp-1',
-          status: 'APPROVED',
-          approvedById: 'user-hr',
-          paidDate: null,
-        }),
-      }),
-    );
+    expect(mockPrisma.salaryAdvance.create).not.toHaveBeenCalled();
   });
 
   // ───────────────────────── یکپارچگی احکام و فیش‌های پرداخت‌شده ─────────────────────────
@@ -1555,6 +1535,20 @@ describe('HrService', () => {
       service.updateSalaryAdvanceStatus('adv-app', { status: 'PENDING' }, 'mgr-2'),
     ).rejects.toBeInstanceOf(BadRequestException);
 
+    mockPrisma.salaryAdvance.findUnique.mockResolvedValueOnce(existingApproved);
+    await expect(
+      service.updateSalaryAdvanceStatus('adv-app', { status: 'REJECTED' }, 'mgr-2'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // رکورد متصل به کارتابل (adminRequestId != null) نباید از مسیر قدیمی تغییر کند (06.05-F07)
+    mockPrisma.salaryAdvance.findUnique.mockResolvedValueOnce({
+      ...existingApproved,
+      adminRequestId: 'req-linked-1',
+    });
+    await expect(
+      service.updateSalaryAdvanceStatus('adv-app', { status: 'PAID' }, 'mgr-2'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
     // تکرار APPROVED نباید approvedById قبلی را بازنویسی کند
     mockPrisma.salaryAdvance.findUnique.mockResolvedValueOnce(existingApproved);
     const sameApp = await service.updateSalaryAdvanceStatus(
@@ -1746,5 +1740,34 @@ describe('HrService', () => {
       employeeId: 'emp-1',
     });
     expect(slip29Day2.workingDays).toBe(29);
+  });
+
+  it('06.05-F08 unit: getSalaryAdvances supports pagination with max cap and includes paidBy', async () => {
+    (mockPrisma.salaryAdvance as any).count = jest.fn().mockResolvedValue(42);
+    mockPrisma.salaryAdvance.findMany.mockResolvedValueOnce([
+      { id: 'adv-1', paidBy: { id: 'u-tr', fullName: 'خزانه‌دار' } },
+    ]);
+
+    const res: any = await service.getSalaryAdvances(
+      { page: 2, limit: 500 },
+      { userId: 'mgr-1', role: 'ADMIN' },
+    );
+
+    expect(res).toEqual({
+      items: [{ id: 'adv-1', paidBy: { id: 'u-tr', fullName: 'خزانه‌دار' } }],
+      total: 42,
+      page: 2,
+      limit: 200,
+      totalPages: 1,
+    });
+    expect(mockPrisma.salaryAdvance.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skip: 200,
+        take: 200,
+        include: expect.objectContaining({
+          paidBy: { select: { id: true, fullName: true } },
+        }),
+      }),
+    );
   });
 });

@@ -972,4 +972,77 @@ describe('Phase 7: DefectDossierService & StationMemoryService', () => {
       expect(res.items[1].content).toContain('تعویض تیغه');
     });
   });
+
+  describe('concurrency lock & audit consistency in reviewOrReviseDefect', () => {
+    it('throws ConflictException when locked row version changed inside transaction and logs effectiveAttributionStatus on DISMISSED', async () => {
+      const prisma = createMockPrisma();
+      const existingDossier = {
+        id: 'dos-lock-1',
+        dossierNumber: 'DEF-1405-0999',
+        productionOrderId: 'ord-1',
+        discoveryStationCode: 'ASSM',
+        originStationCode: 'SAW',
+        symptomCode: 'SAW_CHIP',
+        rootCause: 'UNKNOWN',
+        severity: 'MEDIUM',
+        status: 'REPORTED',
+        attributionStatus: 'UNCONFIRMED',
+        responsibleUserId: null,
+        hasEvidence: false,
+        evidencePhotos: [],
+        disposition: 'UNDER_REVIEW',
+        reworkMinutes: 0,
+        materialScrapCost: 0,
+        reworkLaborCost: 0,
+        overheadCost: 0,
+        totalDefectCost: 0,
+        reviewedAt: null,
+        resolvedAt: null,
+        version: 1,
+        events: [],
+        productionOrder: { id: 'ord-1', code: 'MO-1405-001' },
+      };
+      prisma.defectDossier.findUnique.mockResolvedValue(existingDossier);
+      prisma.$queryRaw = jest
+        .fn()
+        .mockResolvedValueOnce([{ id: 'dos-lock-1', version: 2 }]);
+
+      const service = new DefectDossierService(prisma);
+
+      await expect(
+        service.reviewOrReviseDefect(supervisorActor, 'dos-lock-1', {
+          status: 'DISMISSED',
+          rootCause: 'UNKNOWN',
+          attributionStatus: 'UNCONFIRMED',
+          expectedVersion: 1,
+        }),
+      ).rejects.toThrow(ConflictException);
+
+      // حالا با نسخه همگام و status=DISMISSED → در event و audit باید NO_INDIVIDUAL_FAULT ثبت شود
+      prisma.defectDossier.findUnique.mockResolvedValue({
+        ...existingDossier,
+        version: 2,
+      });
+      prisma.$queryRaw = jest
+        .fn()
+        .mockResolvedValueOnce([{ id: 'dos-lock-1', version: 2 }]);
+      await service.reviewOrReviseDefect(supervisorActor, 'dos-lock-1', {
+        status: 'DISMISSED',
+        rootCause: 'UNKNOWN',
+        attributionStatus: 'UNCONFIRMED',
+        expectedVersion: 2,
+      });
+
+      expect(prisma.defectDossierEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            meta: expect.objectContaining({
+              newAttributionStatus: 'NO_INDIVIDUAL_FAULT',
+              version: 3,
+            }),
+          }),
+        }),
+      );
+    });
+  });
 });

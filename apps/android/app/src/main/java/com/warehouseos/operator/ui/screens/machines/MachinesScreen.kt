@@ -108,6 +108,8 @@ fun MachinesScreen(
         }
     }
 
+    com.warehouseos.operator.ui.components.KioskPinExpiredDialog()
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -401,7 +403,7 @@ private fun MachineServiceDialog(
                     OutlinedTextField(
                         value = costText,
                         onValueChange = { costText = it },
-                        label = { Text("هزینهٔ روغن/قطعه (ریال)") },
+                        label = { Text("هزینهٔ روغن/قطعه (تومان)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -434,7 +436,9 @@ private fun MachineServiceDialog(
                         onClick = {
                             onSubmitService(
                                 selectedDuePlan.id,
-                                WorkshopLabelPrinter.parseNormalizedDouble(costText)?.takeIf { it > 0 },
+                                WorkshopLabelPrinter.parseNormalizedDouble(costText)
+                                    ?.takeIf { it > 0 }
+                                    ?.let { it * 10.0 },
                                 technician.ifBlank { null },
                                 note.ifBlank { null },
                             )
@@ -535,7 +539,7 @@ private fun ServicePlanRow(
             )
             if (plan.lastDoneAt != null) {
                 Text(
-                    "آخرین انجام: ${plan.lastDoneAt.take(10)}",
+                    "آخرین انجام: ${com.warehouseos.operator.ui.components.JalaliCalendar.formatIsoFa(plan.lastDoneAt)}",
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -638,6 +642,7 @@ private fun ScanOverlayMachines(
             if (cameraPermission.status.isGranted) {
                 BarcodeScanner(
                     modifier = Modifier.fillMaxSize(),
+                    resetKey = error,
                     onBarcodeDetected = onDetected,
                 )
             } else {

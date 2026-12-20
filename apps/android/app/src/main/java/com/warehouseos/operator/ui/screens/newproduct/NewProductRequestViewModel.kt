@@ -31,6 +31,7 @@ data class NewProductUiState(
     val isSubmitting: Boolean = false,
     val error: String? = null,
     val done: Boolean = false,
+    val queuedLocally: Boolean = false,
     /** مدیر/مدیرکل: کالا همان لحظه ساخته می‌شود؛ کارگر منتظر تأیید می‌ماند. */
     val commitsDirectly: Boolean = false,
     /** میکروفون روشن است و برای کدام فیلد. */
@@ -203,7 +204,13 @@ class NewProductRequestViewModel @Inject constructor(
                 sessionId = sessionRepository.sessionId.value,
             )
             when (val result = repository.submit(body)) {
-                is ApiResult.Success -> _uiState.update { it.copy(isSubmitting = false, done = true) }
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        done = true,
+                        queuedLocally = result.data.id == "local",
+                    )
+                }
                 ApiResult.Unauthorized -> fail("نشست شما منقضی شده. دوباره وارد شوید")
                 is ApiResult.NetworkError -> fail("اتصال به سرور برقرار نشد. شبکه را بررسی کنید")
                 is ApiResult.ServerError -> fail(result.message)

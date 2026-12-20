@@ -25,6 +25,7 @@ import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { useToast } from "@/hooks/use-toast";
 import { formatNumber } from "@/lib/format";
+import { parseStrictIntegerInput } from "./inventory-number-input";
 import { PageHeader } from "@/components/page-header";
 import {
   LoadingState,
@@ -205,6 +206,7 @@ function CurrentStockTab() {
           <LoadingState label="در حال بارگذاری موجودی..." />
         ) : stockQ.isError ? (
           <ErrorState
+            error={stockQ.error}
             message="بارگذاری موجودی ناموفق بود."
             onRetry={() => stockQ.refetch()}
           />
@@ -407,11 +409,12 @@ function ManualOperationTab() {
       setFormError("موقعیت را انتخاب کنید.");
       return null;
     }
-    const qty = Number(quantity);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setFormError("تعداد باید عددی بزرگتر از صفر باشد.");
+    const parsedQty = parseStrictIntegerInput(quantity, { allowZero: false });
+    if (!parsedQty.ok) {
+      setFormError(parsedQty.message);
       return null;
     }
+    const qty = parsedQty.value;
     setFormError(null);
     return {
       productId,
@@ -502,9 +505,9 @@ function ManualOperationTab() {
             <Label htmlFor="qty">تعداد</Label>
             <Input
               id="qty"
-              type="number"
-              min={1}
+              type="text"
               inputMode="numeric"
+              dir="ltr"
               value={quantity}
               onChange={(e) => setQuantity(e.target.value)}
               placeholder="مثال: 10"

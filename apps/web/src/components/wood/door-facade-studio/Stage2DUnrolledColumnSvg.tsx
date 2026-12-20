@@ -20,7 +20,8 @@ export interface Stage2DUnrolledColumnSvgProps {
   row?: StudioRow | null;
   projectDefaults?: StudioProjectDefaults;
   activeFaceId: string | null;
-  onSelectFace: (faceId: string) => void;
+  onSelectFace: (faceId: string, opts?: { ctrlKey?: boolean }) => void;
+  pairedFaceIds?: { a: string | null; b: string | null; others?: ReadonlyArray<string> };
   onEditFace?: (faceId: string) => void;
   displayUnit: StudioDisplayUnit;
   className?: string;
@@ -83,6 +84,7 @@ export function Stage2DUnrolledColumnSvg({
   projectDefaults,
   activeFaceId,
   onSelectFace,
+  pairedFaceIds,
   onEditFace,
   displayUnit,
   className,
@@ -367,6 +369,15 @@ export function Stage2DUnrolledColumnSvg({
             activeFaceId === face.faceId ||
             activeFaceId === face.label ||
             activeFaceId === `face-${face.index}`;
+          const otherPairIdx = pairedFaceIds?.others ? pairedFaceIds.others.indexOf(face.faceId) : -1;
+          const pairRole: string | null =
+            pairedFaceIds?.a === face.faceId
+              ? 'A'
+              : pairedFaceIds?.b === face.faceId
+                ? 'B'
+                : otherPairIdx >= 0
+                  ? String.fromCharCode(67 + otherPairIdx)
+                  : null;
           const isHidden = face.role === 'HIDDEN_WALL';
           const bomForFace = compiledRow?.bomItems.find(
             b =>
@@ -403,8 +414,12 @@ export function Stage2DUnrolledColumnSvg({
               data-active={isActive ? 'true' : 'false'}
               data-ctx-row-id={compiledRow?.studioRowId}
               data-ctx-face-id={face.faceId}
-              onClick={() => {
-                onSelectFace(face.faceId);
+              onClick={e => {
+                if (e.ctrlKey || e.metaKey) {
+                  onSelectFace(face.faceId, { ctrlKey: true });
+                } else {
+                  onSelectFace(face.faceId);
+                }
               }}
               className="cursor-pointer"
             >
@@ -413,9 +428,33 @@ export function Stage2DUnrolledColumnSvg({
                 y={y}
                 width={wPx}
                 height={hPx}
-                fill={isHidden ? '#22242a' : '#2d3038'}
-                stroke={isActive ? '#38bdf8' : isHidden ? '#6b7280' : isMiterEnabled ? '#f59e0b' : '#cbd5e1'}
-                strokeWidth={isActive ? 2.5 : 1.3}
+                fill={
+                  pairRole === 'A'
+                    ? 'rgba(47, 127, 224, 0.25)'
+                    : pairRole === 'B'
+                      ? 'rgba(45, 212, 191, 0.22)'
+                      : pairRole
+                        ? 'rgba(99, 102, 241, 0.22)'
+                        : isHidden
+                          ? '#22242a'
+                          : '#2d3038'
+                }
+                stroke={
+                  pairRole === 'A'
+                    ? '#5ca7f8'
+                    : pairRole === 'B'
+                      ? '#2dd4bf'
+                      : pairRole
+                        ? '#818cf8'
+                        : isActive
+                          ? '#38bdf8'
+                          : isHidden
+                            ? '#6b7280'
+                          : isMiterEnabled
+                            ? '#f59e0b'
+                            : '#cbd5e1'
+                }
+                strokeWidth={pairRole || isActive ? 2.5 : 1.3}
                 rx={2}
               />
               {isMiterEnabled && (
@@ -551,9 +590,9 @@ export function Stage2DUnrolledColumnSvg({
                 textAnchor="middle"
                 fontSize={11}
                 fontWeight={700}
-                fill={isActive ? '#7dd3fc' : '#f3f4f6'}
+                fill={isActive ? '#7dd3fc' : pairRole ? '#a5b4fc' : '#f3f4f6'}
               >
-                {face.label}
+                {pairRole ? `${face.label} (${pairRole})` : face.label}
               </text>
               <text
                 x={x + wPx / 2}

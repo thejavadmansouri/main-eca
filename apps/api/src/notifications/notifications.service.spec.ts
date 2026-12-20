@@ -2041,5 +2041,116 @@ describe('NotificationsService', () => {
       const refs = await service.searchChatReferences('staff-notif', { q: 'احمد', scope: 'cases' }, notifStaff);
       expect(refs).toEqual([]);
     });
+
+    it('STAB-46: getUnreadCount respects inAppEnabled=false / mutedTypes and markBulletinRead sends targeted user sync', async () => {
+      const prisma: any = {
+        userNotificationPreference: {
+          findUnique: jest.fn().mockResolvedValue({ inAppEnabled: false, mutedTypes: [] }),
+        },
+        staffNotification: { count: jest.fn().mockResolvedValue(5) },
+        notificationBulletinRecipient: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findUnique: jest.fn().mockResolvedValue({ bulletinId: 'b-1', userId: 'u-1', isActive: true, readVersion: 0 }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        notificationBulletin: {
+          findUnique: jest.fn().mockResolvedValue({ id: 'b-1', status: 'PUBLISHED', currentVersion: 1 }),
+        },
+      };
+      const events = { broadcast: jest.fn(), sendToUsers: jest.fn() };
+      const svc = new NotificationsService(prisma, events as any);
+
+      expect(await svc.getUnreadCount('u-1')).toEqual({ count: 0, staffCount: 0, bulletinCount: 0 });
+
+      prisma.userNotificationPreference.findUnique.mockResolvedValue({
+        inAppEnabled: true,
+        mutedTypes: ['INFO'],
+      });
+      prisma.staffNotification.count.mockResolvedValue(2);
+      const countRes = await svc.getUnreadCount('u-1');
+      expect(countRes.staffCount).toBe(2);
+      expect(prisma.staffNotification.count).toHaveBeenCalledWith({
+        where: { recipientId: 'u-1', isRead: false, type: { notIn: ['INFO'] } },
+      });
+      expect(prisma.notificationBulletinRecipient.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: 'u-1',
+            bulletin: expect.objectContaining({
+              status: 'PUBLISHED',
+              type: { notIn: ['INFO'] },
+            }),
+          }),
+        }),
+      );
+
+      await svc.markBulletinRead({ userId: 'u-1', role: 'STAFF' }, 'b-1');
+      expect(events.sendToUsers).toHaveBeenCalledWith(
+        ['u-1'],
+        expect.objectContaining({ type: 'notification.created', bulletinId: 'b-1' }),
+      );
+    });
+
+    it('listDefaultChatChannels و updateDefaultChatChannel فقط برای مدیران مجاز است و تغییرات را ذخیره می‌کند', async () => {
+      const prisma: any = {
+        customField: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'cf-1',
+            values: [
+              {
+                entityId: 'general',
+                value: JSON.stringify({
+                  name: 'اطلاعیه‌های اصلی کارگاه',
+                  description: 'اخبار روزانه کارخانه',
+                  icon: '🏢',
+                }),
+              },
+            ],
+          }),
+          upsert: jest.fn().mockResolvedValue({ id: 'cf-1' }),
+        },
+        customFieldValue: {
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+        auditLog: { create: jest.fn().mockResolvedValue({}) },
+      };
+      const events = { broadcast: jest.fn(), sendToUsers: jest.fn() };
+      const svc = new NotificationsService(prisma, events as any);
+
+      const list = await svc.listDefaultChatChannels();
+      expect(list.find((c) => c.id === 'general')).toEqual({
+        id: 'general',
+        name: 'اطلاعیه‌های اصلی کارگاه',
+        description: 'اخبار روزانه کارخانه',
+        icon: '🏢',
+      });
+
+      await expect(
+        svc.updateDefaultChatChannel('u-staff', 'general', { name: 'تغییر غیرمجاز' }, 'STAFF'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      await expect(
+        svc.updateDefaultChatChannel('mgr-1', 'unknown-channel', { name: 'نامعتبر' }, 'ADMIN'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      const updated = await svc.updateDefaultChatChannel(
+        'mgr-1',
+        'workshop',
+        { name: 'تولید و CNC کارگاه', description: 'هماهنگی خطوط تولید', icon: '⚙️' },
+        'ADMIN',
+      );
+      expect(updated).toEqual({
+        id: 'workshop',
+        name: 'تولید و CNC کارگاه',
+        description: 'هماهنگی خطوط تولید',
+        icon: '⚙️',
+      });
+      expect(prisma.customFieldValue.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { customFieldId_entityId: { customFieldId: 'cf-1', entityId: 'workshop' } },
+        }),
+      );
+      expect(events.broadcast).toHaveBeenCalledWith({ type: 'chat.message', channelId: 'workshop' });
+    });
   });
 });

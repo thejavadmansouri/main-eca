@@ -20,8 +20,13 @@ import {
 @Injectable()
 export class AppointmentsTokenCipher {
   private key(): Buffer {
-    const secret =
-      process.env.APPOINTMENT_TOKEN_KEY || 'kardo-dev-only-token-key';
+    const envSecret = process.env.APPOINTMENT_TOKEN_KEY?.trim();
+    if (!envSecret && process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'APPOINTMENT_TOKEN_KEY باید در محیط عملیاتی (production) تنظیم شود.',
+      );
+    }
+    const secret = envSecret || 'kardo-dev-only-token-key';
     return createHash('sha256').update(secret).digest();
   }
 

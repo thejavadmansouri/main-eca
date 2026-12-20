@@ -35,6 +35,8 @@ model User {
   /// null یعنی هیچ نشست فعالی نیست (خروج یا هرگز وارد نشده).
   activeSessionId              String?
   avatarAssetId                String?
+  /// تنظیمات شخصی‌سازی منوی سمت راست (سایدبار) مخصوص هر کاربر
+  sidebarConfig                Json?
   createdAt                    DateTime                   @default(now())
   updatedAt                    DateTime                   @updatedAt
   avatarAsset                  Asset?                     @relation("UserAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
@@ -97,6 +99,7 @@ model User {
   chatAttachments              ChatAttachment[]           @relation("ChatAttachments")
   chatGroupsCreated            ChatGroup[]                @relation("ChatGroupsCreated")
   chatGroupMembers             ChatGroupMember[]
+  projectGroupAssets           ProjectGroupAsset[]        @relation("ProjectGroupAssetsCreated")
   chatReactions                ChatMessageReaction[]      @relation("ChatMessageReactions")
   chatPins                     ChatMessagePin[]           @relation("ChatMessagePins")
   chatBookmarks                ChatMessageBookmark[]      @relation("ChatMessageBookmarks")
@@ -104,7 +107,16 @@ model User {
   woodOrderDraftsCreated       WoodOrderDraft[]           @relation("UserWoodOrderDraftsCreated")
   woodOrderDraftsUpdated       WoodOrderDraft[]           @relation("UserWoodOrderDraftsUpdated")
   woodOrderDraftsEditing       WoodOrderDraft[]           @relation("UserWoodOrderDraftsEditing")
-  studioTemplates              StudioTemplate[]           @relation("UserStudioTemplates")
+  woodOrderDraftsManagerApproved WoodOrderDraft[]         @relation("UserWoodOrderDraftsManagerApproved")
+  agentAccessTokens            AgentAccessToken[]         @relation("UserAgentAccessTokens")
+  studioAgentSessions          StudioAgentSession[]       @relation("UserStudioAgentSessions")
+  studioAgentAuditLogs         StudioAgentAuditLog[]      @relation("UserStudioAgentAuditLogs")
+  telegramAccountLink          TelegramAccountLink?       @relation("UserTelegramAccountLink")
+  telegramLinkCodes            TelegramLinkCode[]         @relation("UserTelegramLinkCodes")
+  aiProviderSettingsUpdated    AiProviderSetting[]        @relation("UserAiProviderSettingsUpdated")
+  aiUsageLogs                  AiUsageLog[]               @relation("UserAiUsageLogs")
+  studioTemplates                    StudioTemplate[]                   @relation("UserStudioTemplates")
+  workshopSettingsCalibrated         WorkshopEngineeringSettings[]      @relation("UserWorkshopSettingsCalibratedBy")
   managedDepartments           Department[]               @relation("DepartmentManager")
   supervisedEmployees          Employee[]                 @relation("EmployeeSupervisor")
   uploadedAssets               Asset[]                    @relation("UploadedAssets")
@@ -141,6 +153,7 @@ model User {
   shiftHandoversIncoming       StationShiftHandover[]     @relation("ShiftHandoverIncoming")
   shiftHandoversAcknowledged   StationShiftHandover[]     @relation("ShiftHandoverAck")
   stationMemoryNotesAuthored   StationMemoryNote[]        @relation("StationMemoryAuthor")
+  assignedAfterSalesFollowUps  AfterSalesFollowUp[]       @relation("AssignedAfterSalesFollowUps")
 }
 
 model Warehouse {
@@ -487,6 +500,7 @@ model Product {
   productionOrders    ProductionOrder[]         @relation("ProductProductionOrders")
   materialIssues      ProductionMaterialIssue[] @relation("MaterialProductionIssues")
   repairItems         RepairItem[]              @relation("ProductRepairItems")
+  woodMaterialProfile WoodMaterialProfile?
 
   @@index([searchTokens], type: Gin)
   @@index([labelPrintedAt])
@@ -1272,6 +1286,7 @@ model Customer {
   repairOrders     RepairOrder[]     @relation("CustomerRepairOrders")
   productionOrders ProductionOrder[] @relation("CustomerProductionOrders")
   referredOrders   ProductionOrder[] @relation("ReferrerProductionOrders")
+  woodOrderDrafts  WoodOrderDraft[]
   /// چک‌های دستیِ خزانه که از این مشتری گرفته شده‌اند.
   treasuryCheques  Cheque[]          @relation("ChequeCounterpartyCustomer")
 
@@ -1285,16 +1300,25 @@ model Customer {
   portalOtpCode      String? // کد یکبار مصرف پیامکی ورود
   portalOtpExpiresAt DateTime? // انقضای کد OTP
   portalCanLogin     Boolean              @default(true) // وضعیت فعال بودن پرتال
+  clubStatus            String               @default("NOT_ENROLLED") // NOT_ENROLLED | ACTIVE | AT_RISK | DORMANT
+  clubJoinedAt          DateTime? // تاریخ عضویت در باشگاه مشتریان
+  lastActivityAt        DateTime? // آخرین تاریخ خرید/سفارش/نصب واقعی
+  lastFollowUpAt        DateTime? // آخرین تاریخ تماس یا پیگیری پس از فروش/باشگاه
+  lastSatisfactionScore Int? // آخرین امتیاز رضایت مشتری (۱ تا ۵)
+  dormancyMutedUntil    DateTime? // تاریخ پایان دوره تنفس پیگیری رکود
 
-  walletTransactions CustomerWalletTransaction[]
-  supportTickets     CustomerTicket[]
-  crmLeads           CrmLead[]
-  appointments       Appointment[]
+  walletTransactions  CustomerWalletTransaction[]
+  supportTickets      CustomerTicket[]
+  crmLeads            CrmLead[]
+  appointments        Appointment[]
+  afterSalesFollowUps AfterSalesFollowUp[]
 
   @@index([searchName])
   @@index([lastName])
   @@index([nationalId])
   @@index([categoryId])
+  @@index([clubStatus])
+  @@index([lastActivityAt])
 }
 
 /// دسته‌ی مشتری — مدیر تعریف می‌کند و مشتری‌ها بر اساسش دسته‌بندی و فیلتر
@@ -3372,6 +3396,7 @@ model ProductionOrder {
   engineSchemaVersion     Int?
   currentRevisionNumber   Int       @default(0)
   activeRevisionId        String?
+  sourceDraftId           String?   @unique
   estimatedMinutes        Float     @default(0) // زمان برآوردی تولید (دقیقه)
   actualMinutes           Float     @default(0) // زمان واقعی صرف‌شده (دقیقه)
   currentStationStartedAt DateTime? // زمان ورود به ایستگاه جاری
@@ -3424,6 +3449,8 @@ model ProductionOrder {
   revisions            ProductionOrderRevision[]
   defectDossiers       DefectDossier[]
   stationMemoryNotes   StationMemoryNote[]
+  convertedFromDrafts  WoodOrderDraft[]           @relation("WoodOrderDraftConvertedOrder")
+  afterSalesFollowUps  AfterSalesFollowUp[]
 
   @@index([status])
   @@index([intakeStage])
@@ -4302,7 +4329,8 @@ model InstallationOrder {
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
-  productionOrder ProductionOrder? @relation(fields: [productionOrderId], references: [id])
+  productionOrder     ProductionOrder?     @relation(fields: [productionOrderId], references: [id])
+  afterSalesFollowUps AfterSalesFollowUp[]
 
   @@index([orderNumber])
   @@index([status])
@@ -5132,12 +5160,14 @@ model ChatGroup {
   icon              String   @default("👥")
   createdById       String
   productionOrderId String?  @unique
+  projectSettings   Json?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  createdBy       User              @relation("ChatGroupsCreated", fields: [createdById], references: [id], onDelete: Cascade)
-  productionOrder ProductionOrder?  @relation("OrderChatGroup", fields: [productionOrderId], references: [id], onDelete: Cascade)
+  createdBy       User                @relation("ChatGroupsCreated", fields: [createdById], references: [id], onDelete: Cascade)
+  productionOrder ProductionOrder?    @relation("OrderChatGroup", fields: [productionOrderId], references: [id], onDelete: Cascade)
   members         ChatGroupMember[]
+  projectAssets   ProjectGroupAsset[]
 
   @@index([createdById])
 }
@@ -5152,6 +5182,27 @@ model ChatGroupMember {
 
   @@id([groupId, userId])
   @@index([userId])
+}
+
+model ProjectGroupAsset {
+  id            String   @id @default(uuid())
+  groupId       String
+  kind          String   // PHOTO | MEASUREMENT
+  title         String
+  dimensions    String?
+  notes         String?
+  attachmentId  String?
+  attachmentUrl String?
+  fileName      String?
+  mimeType      String?
+  createdById   String
+  createdAt     DateTime @default(now())
+
+  group     ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  createdBy User      @relation("ProjectGroupAssetsCreated", fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([groupId, kind, createdAt])
+  @@index([attachmentId])
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -5586,17 +5637,28 @@ model CustomerLoyaltyTier {
 }
 
 model CustomerClubSettings {
-  id                 String   @id @default("singleton")
-  scoringBasis       String   @default("COMBINED") // COMBINED (ترکیب ریال و متراژ), FINANCIAL (صرفاً ریالی), VOLUME (صرفاً متراژی)
-  pointsPerRial      Float    @default(0.0001) // هر چقدر ریال ۱ امتیاز می‌دهد (پیش‌فرض: هر ۱۰ هزار تومان = ۱ امتیاز)
-  pointsPerSheet     Int      @default(5) // امتیاز به ازای هر شیت ورق ام‌دی‌اف برش‌خورده
-  pointToRialRate    Float    @default(1000) // ارزش هر ۱ امتیاز به ریال برای نقد کردن در کیف پول (پیش‌فرض: هر ۱ امتیاز = ۱۰۰۰ ریال)
-  maxDiscountPercent Float    @default(30) // حداکثر درصد تخفیف قابل اعمال از کیف پول روی فاکتور
-  onTimePaymentBonus Int      @default(20) // امتیاز تشویقی تسویه قبل از سررسید
-  referralPoints     Int      @default(50) // امتیاز معرفی همکار یا پروژه جدید
-  isClubActive       Boolean  @default(true)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                            String   @id @default("singleton")
+  scoringBasis                  String   @default("COMBINED") // COMBINED (ترکیب ریال و متراژ), FINANCIAL (صرفاً ریالی), VOLUME (صرفاً متراژی)
+  pointsPerRial                 Float    @default(0.0001) // هر چقدر ریال ۱ امتیاز می‌دهد (پیش‌فرض: هر ۱۰ هزار تومان = ۱ امتیاز)
+  pointsPerSheet                Int      @default(5) // امتیاز به ازای هر شیت ورق ام‌دی‌اف برش‌خورده
+  pointToRialRate               Float    @default(1000) // ارزش هر ۱ امتیاز به ریال برای نقد کردن در کیف پول (پیش‌فرض: هر ۱ امتیاز = ۱۰۰۰ ریال)
+  maxDiscountPercent            Float    @default(30) // حداکثر درصد تخفیف قابل اعمال از کیف پول روی فاکتور
+  onTimePaymentBonus            Int      @default(20) // امتیاز تشویقی تسویه قبل از سررسید
+  referralPoints                Int      @default(50) // امتیاز معرفی همکار یا پروژه جدید
+  isClubActive                  Boolean  @default(true)
+  autoEnrollAfterInstall        Boolean  @default(true) // عضویت خودکار در باشگاه پس از اتمام نصب
+  sendAutoClubSms               Boolean  @default(false) // ارسال پیامک خودکار خوش‌آمدگویی و نظرسنجی پس از نصب
+  installCompletionBonus        Int      @default(30) // امتیاز هدیه عضویت/تکمیل نصب
+  surveyBonusPoints             Int      @default(15) // امتیاز هدیه ثبت نظرسنجی رضایت
+  reactivationBonusPoints       Int      @default(40) // امتیاز هدیه پیش‌فرض احیای مشتریان راکد
+  dormantWarningDaysWholesale   Int      @default(45) // آستانه هشدار بی‌خبری همکار/عمده (روز)
+  dormantCriticalDaysWholesale  Int      @default(90) // آستانه رکود بحرانی همکار/عمده (روز)
+  dormantWarningDaysRetail      Int      @default(90) // آستانه هشدار بی‌خبری مصرف‌کننده/خرده (روز)
+  dormantCriticalDaysRetail     Int      @default(180) // آستانه رکود بحرانی مصرف‌کننده/خرده (روز)
+  postInstallFollowUpDelayHours Int      @default(48) // تاخیر ایجاد پیگیری رضایت پس از نصب (ساعت)
+  reactivationCooldownDays      Int      @default(30) // دوره تنفس بین دو پیگیری مشتری راکد (روز)
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
 }
 
 model CustomerWalletTransaction {
@@ -5639,9 +5701,10 @@ model CustomerTicket {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  customer     Customer                @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  assignedUser User?                   @relation("AssignedTickets", fields: [assignedUserId], references: [id], onDelete: SetNull)
-  messages     CustomerTicketMessage[]
+  customer        Customer                @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  assignedUser    User?                   @relation("AssignedTickets", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  messages        CustomerTicketMessage[]
+  sourceFollowUps AfterSalesFollowUp[]    @relation("FollowUpAutoTicket")
 
   @@index([customerId])
   @@index([status])
@@ -5718,6 +5781,55 @@ model CrmLeadActivity {
   lead CrmLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
   @@index([leadId])
+}
+
+/// ═══════════════════════════════════════════════════════════════════════════
+/// پیگیری‌های خدمات پس از فروش، هماهنگی نصب، رضایت‌سنجی و احیای راکدها
+/// ═══════════════════════════════════════════════════════════════════════════
+
+model AfterSalesFollowUp {
+  id                    String    @id @default(uuid())
+  customerId            String
+  productionOrderId     String?
+  installationOrderId   String?
+  assignedUserId        String?
+  autoTicketId          String?
+  type                  String // INSTALL_SCHEDULING | POST_INSTALL_SATISFACTION | PERIODIC_CHECKIN | DORMANT_REACTIVATION
+  status                String    @default("PENDING") // PENDING | IN_PROGRESS | RESCHEDULED | COMPLETED | CANCELLED
+  priority              String    @default("NORMAL") // LOW | NORMAL | HIGH | URGENT
+  priorityScore         Int       @default(50)
+  dueAt                 DateTime
+  completedAt           DateTime?
+  preferredInstallDate  DateTime?
+  siteReadyStatus       String? // READY | WAITING_SITE | POSTPONED_BY_CUSTOMER
+  siteReadinessNotes    String?
+  satisfactionScore     Int? // 1..5
+  qualityScore          Int? // 1..5
+  installerScore        Int? // 1..5
+  timelinessScore       Int? // 1..5
+  wouldRecommend        Boolean?
+  feedbackComment       String?
+  dissatisfactionReason String?
+  surveySubmittedVia    String? // CRM_CALL | PUBLIC_TRACK | CLIENT_PORTAL
+  surveyBonusAwarded    Boolean   @default(false)
+  outcome               String? // SCHEDULED_INSTALL | SATISFIED | TICKET_OPENED | REACTIVATED | LEAD_CREATED | NO_ANSWER | POSTPONED | DECLINED
+  outcomeNotes          String?
+  nextFollowUpAt        DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  customer          Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  productionOrder   ProductionOrder?   @relation(fields: [productionOrderId], references: [id], onDelete: SetNull)
+  installationOrder InstallationOrder? @relation(fields: [installationOrderId], references: [id], onDelete: SetNull)
+  assignedUser      User?              @relation("AssignedAfterSalesFollowUps", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  autoTicket        CustomerTicket?    @relation("FollowUpAutoTicket", fields: [autoTicketId], references: [id], onDelete: SetNull)
+
+  @@index([customerId])
+  @@index([type, status])
+  @@index([dueAt])
+  @@index([priorityScore])
+  @@index([productionOrderId])
+  @@index([installationOrderId])
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -6320,28 +6432,246 @@ model WoodOrderDraft {
   editingBy       User?     @relation("UserWoodOrderDraftsEditing", fields: [editingById], references: [id], onDelete: SetNull)
   editingAt       DateTime?
   deletedAt       DateTime?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  isFreeEntry     Boolean          @default(false)
+  customerId      String?
+  customer        Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  revision        Int              @default(1)
+  convertedOrderId String?
+  convertedOrder  ProductionOrder? @relation("WoodOrderDraftConvertedOrder", fields: [convertedOrderId], references: [id], onDelete: SetNull)
+  convertedAt     DateTime?
+  approvalStatus         String    @default("DRAFT")
+  approvalTokenHash      String?   @unique
+  approvalTokenExpiresAt DateTime?
+  clientApprovedName     String?
+  clientApprovedAt       DateTime?
+  clientSignature        String?
+  clientNote             String?
+  managerApprovedById    String?
+  managerApprovedBy      User?     @relation("UserWoodOrderDraftsManagerApproved", fields: [managerApprovedById], references: [id], onDelete: SetNull)
+  managerApprovedAt      DateTime?
+  managerNote            String?
+  createdByAgent         Boolean   @default(false)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  aiUsageLogs     AiUsageLog[]
 
   @@index([createdById, isAutoSave, scopeKey])
   @@index([isAutoSave, deletedAt, updatedAt])
+  @@index([isFreeEntry, createdById, deletedAt])
+  @@index([customerId])
+  @@index([approvalStatus])
 }
 
 model StudioTemplate {
-  id            String   @id @default(uuid())
-  code          String   @unique
-  nameFa        String
-  descriptionFa String?
-  level         String
-  category      String
-  schemaVersion Int      @default(1)
-  payload       Json
-  ownerUserId   String?
-  ownerUser     User?    @relation("UserStudioTemplates", fields: [ownerUserId], references: [id], onDelete: SetNull)
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id              String   @id @default(uuid())
+  code            String   @unique
+  nameFa          String
+  descriptionFa   String?
+  level           String
+  category        String
+  templateType    String?
+  displayCategory String?
+  folderName      String?
+  tags            String[] @default([])
+  isExperimental  Boolean  @default(false)
+  schemaVersion   Int      @default(1)
+  payload         Json
+  ownerUserId     String?
+  ownerUser       User?    @relation("UserStudioTemplates", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   @@index([level, category, isActive])
+  @@index([displayCategory, isActive])
   @@index([ownerUserId])
+}
+
+model WoodMaterialProfile {
+  id                 String   @id @default(uuid())
+  code               String   @unique
+  nameFa             String
+  productId          String?  @unique
+  product            Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  mappingStatus      String   @default("EXPERIMENTAL")
+  materialKind       String
+  nominalThicknessMm Float
+  actualThicknessMm  Float?
+  allowedSheetSizes  Json
+  hasGrain           Boolean  @default(false)
+  defaultGrain       String   @default("NONE")
+  allowRotation      Boolean  @default(true)
+  veneerType         String?
+  colorCode          String?
+  bendable           Boolean  @default(false)
+  minBendRadiusMm    Float?
+  curveMethodLimits  Json?
+  isExperimental     Boolean  @default(true)
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([materialKind, isActive])
+  @@index([mappingStatus])
+}
+
+model WorkshopEngineeringSettings {
+  id                String    @id @default(uuid())
+  version           Int       @unique
+  isActive          Boolean   @default(false)
+  isExperimental    Boolean   @default(true)
+  calibrationStatus String    @default("DEFAULT")
+  calibratedAt      DateTime?
+  calibratedById    String?
+  calibratedBy      User?     @relation("UserWorkshopSettingsCalibratedBy", fields: [calibratedById], references: [id], onDelete: SetNull)
+  calibrationNote   String?
+  settingsJson      Json
+  updatedById       String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([isActive, version])
+}
+
+model AgentAccessToken {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation("UserAgentAccessTokens", fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  tokenHash  String    @unique
+  prefix     String
+  scopes     String[]  @default(["studio:read", "studio:write"])
+  lastUsedAt DateTime?
+  expiresAt  DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId, revokedAt])
+}
+
+model StudioAgentSession {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation("UserStudioAgentSessions", fields: [userId], references: [id], onDelete: Cascade)
+  channel   String   @default("web")
+  draftId   String?
+  messages  Json     @default("[]")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  auditLogs StudioAgentAuditLog[]
+  usageLogs AiUsageLog[]
+
+  @@index([userId, updatedAt])
+  @@index([draftId])
+}
+
+model StudioAgentAuditLog {
+  id             String              @id @default(uuid())
+  sessionId      String?
+  session        StudioAgentSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  userId         String
+  user           User                @relation("UserStudioAgentAuditLogs", fields: [userId], references: [id], onDelete: Cascade)
+  tool           String
+  input          Json
+  resultSummary  Json
+  draftId        String?
+  revisionBefore Int?
+  revisionAfter  Int?
+  createdAt      DateTime            @default(now())
+
+  @@index([userId, createdAt])
+  @@index([draftId, createdAt])
+  @@index([sessionId])
+}
+
+model TelegramAccountLink {
+  id             String   @id @default(uuid())
+  userId         String   @unique
+  user           User     @relation("UserTelegramAccountLink", fields: [userId], references: [id], onDelete: Cascade)
+  telegramUserId String   @unique
+  chatId         String
+  linkedAt       DateTime @default(now())
+}
+
+model TelegramLinkCode {
+  id        String    @id @default(uuid())
+  code      String    @unique
+  userId    String
+  user      User      @relation("UserTelegramLinkCodes", fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+model AiProviderSetting {
+  id                 String    @id @default(uuid())
+  provider           String    @default("gemini")
+  model              String    @default("gemini-3.5-flash-lite")
+  designModel        String?   @default("gemini-3.5-flash")
+  baseUrl            String?
+  apiKeyEnc          String?
+  apiKeyLast4        String?
+  webhookUrl         String?
+  webhookSecretEnc   String?
+  usdToTomanRate     Float     @default(100000)
+  monthlyBudgetToman Float?
+  isActive           Boolean   @default(true)
+  lastTestedAt       DateTime?
+  lastTestOk         Boolean?
+  lastTestMessage    String?
+  updatedById        String?
+  updatedBy          User?     @relation("UserAiProviderSettingsUpdated", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([isActive, updatedAt])
+}
+
+model AiModelPrice {
+  id             String   @id @default(uuid())
+  provider       String
+  model          String
+  displayName    String
+  inputPer1mUsd  Float
+  outputPer1mUsd Float
+  notes          String?
+  isEstimated    Boolean  @default(true)
+  updatedAt      DateTime @updatedAt
+
+  @@unique([provider, model])
+}
+
+model AiUsageLog {
+  id             String              @id @default(uuid())
+  userId         String
+  user           User                @relation("UserAiUsageLogs", fields: [userId], references: [id], onDelete: Cascade)
+  sessionId      String?
+  session        StudioAgentSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  draftId        String?
+  draft          WoodOrderDraft?     @relation(fields: [draftId], references: [id], onDelete: SetNull)
+  source         String
+  purpose        String
+  intent         String?
+  provider       String
+  model          String
+  inputTokens    Int                 @default(0)
+  outputTokens   Int                 @default(0)
+  thoughtsTokens Int                 @default(0)
+  totalTokens    Int                 @default(0)
+  costUsd        Float               @default(0)
+  costToman      Float               @default(0)
+  exchangeRate   Float               @default(100000)
+  durationMs     Int?
+  ok             Boolean             @default(true)
+  errorMessage   String?
+  createdAt      DateTime            @default(now())
+
+  @@index([userId, createdAt])
+  @@index([draftId, createdAt])
+  @@index([sessionId])
+  @@index([createdAt])
 }

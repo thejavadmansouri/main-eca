@@ -29,7 +29,12 @@ import { useAuthStore } from "@/lib/auth-store";
 import type { InventoryOperationDto, Product } from "@/lib/types";
 import { useToast } from "@/hooks/use-toast";
 import { toFa } from "@/lib/format";
+import {
+  parseStrictIntegerInput,
+  parseStrictOptionalNonNegativeNumber,
+} from "./inventory-number-input";
 import { ProductSearchSelect } from "@/components/product-search-select";
+import { LoadingState, ErrorState } from "@/components/states";
 import {
   Card,
   CardContent,
@@ -92,10 +97,11 @@ export function WmsQuickOperations({
     }
   }, [allowedOps, activeOp]);
 
-  // انبار انتخاب‌شده از کارت‌های خطی
+  // انبار انتخاب‌شده از کارت‌های خطی + محافظت در برابر پاسخ دیررس
   const [selectedWarehouseId, setSelectedWarehouseId] = React.useState<string>(
     prefilledWarehouseId || "",
   );
+  const warehouseSelectionSeqRef = React.useRef(0);
 
   // فرم‌های ورودی
   const [productId, setProductId] = React.useState<string>(
@@ -139,11 +145,15 @@ export function WmsQuickOperations({
     return general?.id ?? categories[0]?.id ?? "";
   }, [categories]);
 
-  // انتخاب پیش‌فرض اولین انبار اگر انباری انتخاب نشده باشد
+  // انتخاب پیش‌فرض اولین انبار فقط زمانی که کاربر هنوز انتخابی نکرده است
   React.useEffect(() => {
-    if (prefilledWarehouseId) {
+    if (prefilledWarehouseId && warehouseSelectionSeqRef.current === 0) {
       setSelectedWarehouseId(prefilledWarehouseId);
-    } else if (!selectedWarehouseId && warehouses.length > 0) {
+    } else if (
+      !selectedWarehouseId &&
+      warehouseSelectionSeqRef.current === 0 &&
+      warehouses.length > 0
+    ) {
       setSelectedWarehouseId(warehouses[0].id);
     }
   }, [prefilledWarehouseId, selectedWarehouseId, warehouses]);
@@ -190,6 +200,7 @@ export function WmsQuickOperations({
   };
 
   const handleSelectWarehouseCard = (whId: string) => {
+    warehouseSelectionSeqRef.current += 1;
     setSelectedWarehouseId(whId);
     const matching = allLocations.filter((l) => l.warehouseId === whId);
     setLocationId(matching[0]?.id ?? "");
@@ -212,6 +223,7 @@ export function WmsQuickOperations({
     const code = barcodeInput.trim();
     if (!code) return;
 
+    const seqAtStart = warehouseSelectionSeqRef.current;
     setBarcodeScanning(true);
     try {
       if (canResolveSale) {
@@ -228,7 +240,11 @@ export function WmsQuickOperations({
               ? String(resolved.product.salePrice)
               : "",
           );
-          if (resolved.stock && resolved.stock.length > 0) {
+          if (
+            warehouseSelectionSeqRef.current === seqAtStart &&
+            resolved.stock &&
+            resolved.stock.length > 0
+          ) {
             const firstLoc = allLocations.find(
               (l) => l.id === resolved.stock[0].locationId,
             );
@@ -257,7 +273,10 @@ export function WmsQuickOperations({
           setUnitPrice("");
           const stocks = scanned.stocks ?? [];
           const preferred = stocks.find((s) => s.quantity > 0) ?? stocks[0];
-          if (preferred?.locationId) {
+          if (
+            warehouseSelectionSeqRef.current === seqAtStart &&
+            preferred?.locationId
+          ) {
             const loc = allLocations.find((l) => l.id === preferred.locationId);
             if (loc?.warehouseId) setSelectedWarehouseId(loc.warehouseId);
             setLocationId(preferred.locationId);
@@ -366,17 +385,17 @@ export function WmsQuickOperations({
       return;
     }
 
-    const qtyNum = parseInt(quantity, 10);
-    if (isNaN(qtyNum) || qtyNum < 0 || (activeOp !== "adjust" && qtyNum <= 0)) {
+    const parsedQty = parseStrictIntegerInput(quantity, {
+      allowZero: activeOp === "adjust",
+    });
+    if (!parsedQty.ok) {
       toast({
-        title:
-          activeOp === "adjust"
-            ? "تعداد باید عدد صحیح نامنفی باشد"
-            : "تعداد باید بزرگ‌تر از صفر باشد",
+        title: parsedQty.message,
         variant: "destructive",
       });
       return;
     }
+    const qtyNum = parsedQty.value;
 
     if (activeOp === "in" && canIn) {
       if (categories.length > 0 && !categoryId) {
@@ -397,17 +416,26 @@ export function WmsQuickOperations({
         note: note || "ورودی انبار / ثبت موجودی انبار",
       };
       if (!withoutPrice && unitPrice.trim()) {
-        payload.unitPrice = Number(unitPrice);
+        const parsedPrice = parseStrictOptionalNonNegativeNumber(unitPrice);
+        if (!parsedPrice.ok) {
+          toast({ title: parsedPrice.message, variant: "destructive" });
+          return;
+        }
+        payload.unitPrice = parsedPrice.value;
       }
 
       inMut.mutate(payload as unknown as InventoryOperationDto);
     } else if (activeOp === "out" && canOut) {
-      const priceNum = unitPrice ? parseFloat(unitPrice) : undefined;
+      const parsedPrice = parseStrictOptionalNonNegativeNumber(unitPrice);
+      if (!parsedPrice.ok) {
+        toast({ title: parsedPrice.message, variant: "destructive" });
+        return;
+      }
       outMut.mutate({
         productId,
         locationId,
         quantity: qtyNum,
-        unitPrice: priceNum,
+        unitPrice: parsedPrice.value,
         note: note || "خروج سریع از انبار",
       });
     } else if (activeOp === "adjust" && canAdjust) {
@@ -449,7 +477,16 @@ export function WmsQuickOperations({
           </div>
         </CardHeader>
         <CardContent>
-          {warehouses.length === 0 ? (
+          {warehousesQ.isLoading ? (
+            <LoadingState label="در حال بارگذاری لیست انبارها..." className="py-6" />
+          ) : warehousesQ.isError ? (
+            <ErrorState
+              error={warehousesQ.error}
+              message="خطا در دریافت لیست انبارها."
+              onRetry={() => warehousesQ.refetch()}
+              className="py-6"
+            />
+          ) : warehouses.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
               <span>هنوز انباری تعریف نشده است.</span>
               <Link href="/admin/warehouses/builder">
@@ -616,18 +653,27 @@ export function WmsQuickOperations({
                     <Tag className="h-3.5 w-3.5 text-primary" />
                     دسته‌بندی کالا <span className="text-destructive">*</span>
                   </Label>
-                  <Select value={categoryId} onValueChange={setCategoryId}>
-                    <SelectTrigger id="op-category">
-                      <SelectValue placeholder="انتخاب دسته‌بندی (پیش‌فرض: عمومی)..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {categories.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.name} {c.code ? `(${c.code})` : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  {categoriesQ.isError ? (
+                    <ErrorState
+                      error={categoriesQ.error}
+                      message="خطا در دریافت دسته‌بندی‌های کالا."
+                      onRetry={() => categoriesQ.refetch()}
+                      className="py-4"
+                    />
+                  ) : (
+                    <Select value={categoryId} onValueChange={setCategoryId} disabled={categoriesQ.isLoading}>
+                      <SelectTrigger id="op-category">
+                        <SelectValue placeholder={categoriesQ.isLoading ? "در حال بارگذاری..." : "انتخاب دسته‌بندی (پیش‌فرض: عمومی)..."} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {categories.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>
+                            {c.name} {c.code ? `(${c.code})` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
                   <p className="text-[11px] text-muted-foreground">
                     ثبت دسته‌بندی هنگام ورود به انبار الزامی است؛ کالاهای بدون دسته‌بندی به صورت خودکار روی «عمومی» قرار می‌گیرند.
                   </p>
@@ -639,7 +685,16 @@ export function WmsQuickOperations({
                 <Label htmlFor="op-location">
                   موقعیت / قفسه در انبار {activeWarehouse ? `«${activeWarehouse.name}»` : ""} <span className="text-destructive">*</span>
                 </Label>
-                {warehouseLocations.length === 0 ? (
+                {locationsQ.isLoading ? (
+                  <LoadingState label="در حال بارگذاری موقعیت‌ها و قفسه‌ها..." className="py-4" />
+                ) : locationsQ.isError ? (
+                  <ErrorState
+                    error={locationsQ.error}
+                    message="خطا در دریافت موقعیت‌ها و قفسه‌های انبار."
+                    onRetry={() => locationsQ.refetch()}
+                    className="py-4"
+                  />
+                ) : warehouseLocations.length === 0 ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
                     <span>این انبار هنوز قفسه یا موقعیت ثبت‌شده‌ای ندارد.</span>
                     <Link href="/admin/warehouses/builder">
@@ -674,9 +729,9 @@ export function WmsQuickOperations({
                   </Label>
                   <Input
                     id="op-qty"
-                    type="number"
-                    min={activeOp === "adjust" ? "0" : "1"}
-                    step="1"
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
                     required
                     value={quantity}
                     onChange={(e) => setQuantity(e.target.value)}

@@ -103,6 +103,8 @@ fun VeneerStationScreen(
         }
     }
 
+    com.warehouseos.operator.ui.components.KioskPinExpiredDialog()
+
     Scaffold(
         topBar = {
             TopAppBar(

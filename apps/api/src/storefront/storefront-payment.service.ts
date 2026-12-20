@@ -164,9 +164,23 @@ export class StorefrontPaymentService {
           `خطا در اتصال به زرین‌پال برای سفارش #${order.number}: ${err instanceof Error ? err.message : '?'}`,
         );
       }
+      throw new BadRequestException({
+        error: 'GATEWAY_UNAVAILABLE',
+        message: 'اتصال به درگاه پرداخت بانکی برقرار نشد. لطفاً دقایقی دیگر دوباره تلاش کنید.',
+      });
     }
 
-    // حالت درگاه شبیه‌ساز داخلی (Sandbox / Local)
+    const allowSandbox =
+      process.env.NODE_ENV !== 'production' &&
+      process.env.STOREFRONT_ALLOW_SANDBOX === 'true';
+    if (!allowSandbox) {
+      throw new BadRequestException({
+        error: 'GATEWAY_NOT_CONFIGURED',
+        message: 'درگاه پرداخت آنلاین برای فروشگاه فعال یا پیکربندی نشده است.',
+      });
+    }
+
+    // حالت درگاه شبیه‌ساز داخلی (فقط در محیط غیرتولیدی با STOREFRONT_ALLOW_SANDBOX=true)
     const authority = `KRD-${Date.now().toString(36).toUpperCase()}-${randomBytes(4).toString('hex').toUpperCase()}`;
     const attempt = await this.prisma.paymentAttempt.create({
       data: {
@@ -264,6 +278,18 @@ export class StorefrontPaymentService {
     }
 
     let refId = `${Math.floor(10000000 + Math.random() * 89999999)}`;
+
+    if (attempt.provider === 'sandbox') {
+      const allowSandbox =
+        process.env.NODE_ENV !== 'production' &&
+        process.env.STOREFRONT_ALLOW_SANDBOX === 'true';
+      if (!allowSandbox) {
+        throw new BadRequestException({
+          error: 'SANDBOX_DISABLED',
+          message: 'درگاه آزمایشی در محیط عملیاتی غیرفعال است.',
+        });
+      }
+    }
 
     if (attempt.provider === 'zarinpal') {
       const shop = await this.catalog.settings();

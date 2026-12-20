@@ -4,6 +4,7 @@ import { forwardRef } from "react";
 
 import { Input } from "@/components/ui/input";
 import { MoneyInput } from "@/components/money-input";
+import { unitLabel } from "@/lib/currency";
 import { money, parseNum, toFa } from "@/lib/format";
 import {
   MAX_PERCENT,
@@ -102,9 +103,9 @@ export const DiscountField = forwardRef<
           type="button"
           onClick={toggle}
           disabled={disabled}
-          title={isPercent ? "تبدیل به مبلغ ریالی" : "تبدیل به درصد"}
-          aria-label={isPercent ? "حالت درصد — برای ریال کلیک کنید" : "حالت ریال — برای درصد کلیک کنید"}
-          /* عرض ثابت: وگرنه «٪» و «ریال» دو عرض متفاوت می‌سازند و ستون ناهموار می‌شود. */
+          title={isPercent ? `تبدیل به مبلغ (${unitLabel()})` : "تبدیل به درصد"}
+          aria-label={isPercent ? `حالت درصد — برای ${unitLabel()} کلیک کنید` : `حالت ${unitLabel()} — برای درصد کلیک کنید`}
+          /* عرض ثابت: وگرنه «٪» و واحد پول دو عرض متفاوت می‌سازند و ستون ناهموار می‌شود. */
           className={`${chip ? "h-6 w-8 text-[10px]" : compact ? "h-7 w-10" : "w-14"} shrink-0 rounded-md border text-xs font-medium transition-colors
                       hover:border-primary hover:text-primary focus:outline-none
                       focus:ring-2 focus:ring-primary disabled:opacity-50 ${
@@ -113,7 +114,7 @@ export const DiscountField = forwardRef<
                           : "text-muted-foreground"
                       }`}
         >
-          {isPercent ? "٪" : "ریال"}
+          {isPercent ? "٪" : unitLabel()}
         </button>
       </div>
 

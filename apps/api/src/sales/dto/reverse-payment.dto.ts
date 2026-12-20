@@ -41,4 +41,9 @@ export class ReversePaymentDto {
   @IsOptional()
   @IsString()
   idempotencyKey?: string;
+
+  /** حساب خزانهٔ مبدأ بازپرداخت (اختیاری). */
+  @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
 }

@@ -17,6 +17,7 @@ import {
   CreateClientTicketDto,
   ReplyClientTicketDto,
 } from './dto/client-portal.dto';
+import { SubmitSatisfactionDto } from '../crm/dto/after-sales.dto';
 import { Public } from '../auth/decorators/public.decorator';
 
 @Public()
@@ -108,5 +109,15 @@ export class ClientPortalController {
   ) {
     const customerId = this.extractCustomerId(authHeader);
     return this.portalService.replyClientTicket(customerId, id, dto);
+  }
+
+  @Post('orders/:orderId/satisfaction')
+  async submitOrderSatisfaction(
+    @Param('orderId') orderId: string,
+    @Body() dto: SubmitSatisfactionDto,
+    @Headers('authorization') authHeader?: string,
+  ) {
+    const customerId = this.extractCustomerId(authHeader);
+    return this.portalService.submitOrderSatisfaction(customerId, orderId, dto);
   }
 }

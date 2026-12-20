@@ -47,6 +47,13 @@ import type { Customer, EmployeeRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { CustomerPicker } from "../pos/_components/customer-picker";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import {
+  KardoKpiStrip,
+  KardoPageHeader,
+  KardoPanel,
+  KardoStatusPill,
+} from "@/components/kardo-ds";
 
 export function ReceiptsPanel({
   embedded,
@@ -55,6 +62,7 @@ export function ReceiptsPanel({
   embedded?: boolean;
   initialTab?: "receipts" | "payouts";
 } = {}) {
+  const isProposed = useKardoDesignMode() === "proposed";
   const searchParams = useSearchParams();
   const receiptId = searchParams?.get("receiptId");
   const initialCustomerId = searchParams?.get("customerId");
@@ -74,8 +82,19 @@ export function ReceiptsPanel({
   const [customer, setCustomer] = React.useState<Customer | null>(null);
   const [employee, setEmployee] = React.useState<EmployeeRow | null>(null);
   const [empSearch, setEmpSearch] = React.useState("");
+  const [custSearch, setCustSearch] = React.useState("");
+  const [methodFilter, setMethodFilter] = React.useState<string>("ALL");
   const [empDirection, setEmpDirection] = React.useState<"IN" | "OUT">("OUT");
   const [showPicker, setShowPicker] = React.useState(false);
+
+  const inlineCustomersQuery = useQuery({
+    queryKey: ["receipts-inline-customers", custSearch],
+    queryFn: () => searchCustomers(custSearch.trim(), 12),
+    enabled:
+      isProposed &&
+      (activeTab === "payouts" || partyKind === "CUSTOMER") &&
+      !customer,
+  });
 
   // پشتیبانی از لینک مستقیم ?customerId=... (مثلاً از گزارش بدهکاران)
   const initialCustomerQuery = useQuery({
@@ -150,6 +169,499 @@ export function ReceiptsPanel({
 
   const chequesOf = (r: { payments?: { method: string; cheque?: { number: string } | null }[] }) =>
     (r.payments ?? []).filter((p) => p.method === "CHEQUE" && p.cheque);
+
+  if (isProposed) {
+    const receiptRows = receiptsList.data?.data ?? [];
+    const payoutRows = payoutsList.data?.data ?? [];
+    const activeRows = activeTab === "receipts" ? receiptRows : payoutRows;
+    const filteredRows =
+      methodFilter === "ALL"
+        ? activeRows
+        : activeRows.filter((row: any) => row.method === methodFilter);
+
+    const totalSum = activeRows.reduce((s: number, r: any) => s + (r.amount ?? 0), 0);
+    const activeMode: "customer_receipt" | "customer_payout" | "employee" =
+      activeTab === "payouts"
+        ? "customer_payout"
+        : partyKind === "EMPLOYEE"
+          ? "employee"
+          : "customer_receipt";
+
+    const selectMode = (mode: "customer_receipt" | "customer_payout" | "employee") => {
+      if (mode === "customer_receipt") {
+        setActiveTab("receipts");
+        setPartyKind("CUSTOMER");
+      } else if (mode === "customer_payout") {
+        setActiveTab("payouts");
+        setPartyKind("CUSTOMER");
+      } else {
+        setActiveTab("receipts");
+        setPartyKind("EMPLOYEE");
+        setEmpDirection("OUT");
+      }
+    };
+
+    return (
+      <div className={cn("space-y-4", embedded ? "p-0" : "")}>
+        {!embedded && (
+          <KardoPageHeader
+            section="مالی و خزانه‌داری"
+            title="دریافت، پرداخت و مساعده"
+            subtitle="انتخاب یکپارچه طرف حساب (مشتری یا پرسنل)، ثبت دریافت/تسویه و مرور دفتر اسناد"
+            icon={Receipt}
+            actions={
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="tablist"
+                  aria-label="نوع سند دریافت و پرداخت"
+                  className="inline-flex items-center rounded-[8px] border border-border bg-muted p-0.5"
+                >
+                  {(
+                    [
+                      { key: "customer_receipt", label: "دریافت از مشتری" },
+                      { key: "customer_payout", label: "تسویه بستانکاری" },
+                      { key: "employee", label: "پرسنل و مساعده" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.key}
+                      type="button"
+                      role="tab"
+                      data-state={activeMode === m.key ? "active" : "inactive"}
+                      aria-selected={activeMode === m.key}
+                      onClick={() => selectMode(m.key)}
+                      className={cn(
+                        "rounded-[6px] px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap",
+                        activeMode === m.key
+                          ? "bg-card text-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <Button asChild variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+                  <Link href="/admin/treasury">
+                    <ArrowLeftRight className="size-3.5 text-primary" />
+                    انتقال حساب‌های خزانه
+                  </Link>
+                </Button>
+              </div>
+            }
+          />
+        )}
+
+        <KardoKpiStrip
+          items={[
+            {
+              id: "count",
+              label: "اسناد نمایش‌داده‌شده",
+              value: toFa(filteredRows.length),
+              unit: "سند",
+              hint: activeMode === "customer_payout" ? "پرداخت بستانکاری" : "رسیدهای ثبت‌شده",
+              icon: Receipt,
+              tone: "brand",
+            },
+            {
+              id: "sum",
+              label: "جمع مبالغ لیست",
+              value: money(totalSum),
+              hint: `واحد: ${unitLabel()}`,
+              icon: HandCoins,
+              tone: activeMode === "customer_payout" ? "warning" : "success",
+            },
+            {
+              id: "party",
+              label: "طرف حساب انتخاب‌شده",
+              value:
+                partyKind === "EMPLOYEE"
+                  ? employee
+                    ? `${employee.firstName} ${employee.lastName}`
+                    : "انتخاب نشده"
+                  : customer
+                    ? customer.fullName
+                    : "انتخاب نشده",
+              hint:
+                partyKind === "EMPLOYEE"
+                  ? employee?.jobTitle || "پرسنل فعال را از فهرست انتخاب کنید"
+                  : "برای ثبت سند از ستون راست انتخاب کنید",
+              icon: Users,
+              tone: "info",
+            },
+            {
+              id: "balance",
+              label: "وضعیت مانده مشتری",
+              value:
+                partyKind === "EMPLOYEE"
+                  ? empDirection === "OUT"
+                    ? "پرداخت / مساعده"
+                    : "دریافت از همکار"
+                  : customer
+                    ? totalDue === 0
+                      ? "تسویه"
+                      : money(Math.abs(totalDue))
+                    : "—",
+              hint:
+                customer && partyKind === "CUSTOMER"
+                  ? totalDue > 0
+                    ? "بدهکار"
+                    : totalDue < 0
+                      ? "بستانکار"
+                      : "بی‌حساب"
+                  : "پیش‌نمایش فقط‌خواندنی",
+              icon: ArrowDownLeft,
+              tone:
+                customer && partyKind === "CUSTOMER"
+                  ? totalDue > 0
+                    ? "warning"
+                    : totalDue < 0
+                      ? "success"
+                      : "neutral"
+                  : "neutral",
+            },
+          ]}
+        />
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* راست: انتخاب سریع طرف حساب و فرم عملیات (۵ ستون) */}
+          <div className="lg:col-span-5 space-y-4">
+            {activeMode === "employee" ? (
+              <>
+                <KardoPanel
+                  icon={Users}
+                  title="انتخاب پرسنل"
+                  headerAction={
+                    employee ? (
+                      <Button variant="ghost" size="sm" onClick={() => setEmployee(null)} className="h-7 text-xs">
+                        تغییر
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {employee ? (
+                    <div className="rounded-[8px] border border-border bg-muted/40 p-3 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-foreground">
+                          {employee.firstName} {employee.lastName}
+                        </span>
+                        <KardoStatusPill tone="neutral" dot={false} label={employee.personnelCode} />
+                      </div>
+                      <p className="text-xs text-muted-foreground">{employee.jobTitle}</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="relative">
+                        <Search className="size-3.5 absolute start-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          placeholder="جستجوی نام یا کد پرسنلی..."
+                          value={empSearch}
+                          onChange={(e) => setEmpSearch(e.target.value)}
+                          className="h-8 ps-8 text-xs"
+                        />
+                      </div>
+                      <div className="max-h-60 overflow-y-auto rounded-[8px] border border-border divide-y divide-border">
+                        {(employeesQuery.data ?? []).length === 0 ? (
+                          <p className="p-4 text-center text-xs text-muted-foreground">
+                            پرسنلی یافت نشد.
+                          </p>
+                        ) : (
+                          (employeesQuery.data ?? []).map((emp) => (
+                            <button
+                              key={emp.id}
+                              type="button"
+                              onClick={() => setEmployee(emp)}
+                              className="flex w-full items-center justify-between px-3 py-2 text-start text-xs hover:bg-primary/[0.05] transition-colors cursor-pointer"
+                            >
+                              <span className="font-semibold text-foreground">
+                                {emp.firstName} {emp.lastName}
+                              </span>
+                              <span className="text-[11px] text-muted-foreground font-mono">
+                                {emp.personnelCode} · {emp.jobTitle}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </KardoPanel>
+
+                {employee && (
+                  <ReceiptForm
+                    receiptKind="EMPLOYEE"
+                    employeeId={employee.id}
+                    employeeName={`${employee.firstName} ${employee.lastName}`}
+                    direction={empDirection}
+                    onDirectionChange={setEmpDirection}
+                    onDone={refresh}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <KardoPanel
+                  icon={User}
+                  title="انتخاب مشتری"
+                  headerAction={
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowPicker(true)}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      <Search className="size-3" />
+                      {customer ? "تغییر مشتری" : "انتخاب پیشرفته"}
+                    </Button>
+                  }
+                >
+                  {customer ? (
+                    <div className="rounded-[8px] border border-border bg-muted/40 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-foreground">{customer.fullName}</span>
+                        <span className="text-xs font-mono text-muted-foreground" dir="ltr">
+                          {customer.phones?.[0]?.phone ? toFa(customer.phones[0].phone) : "بدون شماره"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between border-t border-border pt-2 text-xs">
+                        <span className="text-muted-foreground">مانده حساب:</span>
+                        <KardoStatusPill
+                          tone={totalDue > 0 ? "warning" : totalDue < 0 ? "success" : "neutral"}
+                          label={
+                            totalDue === 0
+                              ? "تسویه حساب کامل"
+                              : `${money(Math.abs(totalDue))} ${totalDue > 0 ? "بدهکار" : "بستانکار"}`
+                          }
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="relative">
+                        <Search className="size-3.5 absolute start-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          placeholder="جستجوی نام یا موبایل مشتری..."
+                          value={custSearch}
+                          onChange={(e) => setCustSearch(e.target.value)}
+                          className="h-8 ps-8 text-xs"
+                        />
+                      </div>
+                      <div className="max-h-60 overflow-y-auto rounded-[8px] border border-border divide-y divide-border">
+                        {inlineCustomersQuery.isLoading ? (
+                          <p className="p-4 text-center text-xs text-muted-foreground">
+                            در حال بارگذاری مشتریان...
+                          </p>
+                        ) : (inlineCustomersQuery.data ?? []).length === 0 ? (
+                          <p className="p-4 text-center text-xs text-muted-foreground">
+                            مشتری یافت نشد — از «انتخاب پیشرفته» استفاده کنید.
+                          </p>
+                        ) : (
+                          (inlineCustomersQuery.data ?? []).map((c: any) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => setCustomer(c)}
+                              className="flex w-full items-center justify-between px-3 py-2 text-start text-xs hover:bg-primary/[0.05] transition-colors cursor-pointer"
+                            >
+                              <span className="font-semibold text-foreground truncate">
+                                {c.fullName || `${c.firstName ?? ""} ${c.lastName ?? ""}`.trim()}
+                              </span>
+                              <span className="text-[11px] font-mono text-muted-foreground" dir="ltr">
+                                {c.phones?.[0]?.phone ? toFa(c.phones[0].phone) : "—"}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </KardoPanel>
+
+                {activeTab === "receipts" && customer && totalDue > 0 && (
+                  <ReceiptForm
+                    customerId={customer.id}
+                    totalDue={totalDue}
+                    chequeRateBp={customer.chequeRateBp}
+                    chequeRateMode={customer.chequeRateMode}
+                    onDone={refresh}
+                  />
+                )}
+
+                {activeTab === "receipts" && customer && totalDue <= 0 && (
+                  <div className="rounded-[12px] border border-emerald-600/30 bg-emerald-600/10 p-4 text-center text-xs text-emerald-900 dark:text-emerald-200 space-y-2">
+                    <p>این مشتری بدهی معوق ندارد و حساب وی تسویه است.</p>
+                    {totalDue < 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => setActiveTab("payouts")}
+                      >
+                        انتقال به تسویه بستانکاری
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === "payouts" && customer && (
+                  <PayoutForm customerId={customer.id} creditBalance={credit} onDone={refresh} />
+                )}
+              </>
+            )}
+          </div>
+
+          {/* چپ: دفتر اسناد ثبت‌شده (۷ ستون) */}
+          <div className="lg:col-span-7 space-y-4">
+            {receiptId && (
+              <KardoPanel title="جزئیات تخصیص رسید" icon={Receipt}>
+                {receiptDetail.isLoading && <p className="text-xs">در حال دریافت رسید…</p>}
+                {receiptDetail.isError && <p role="alert" className="text-xs text-destructive">دریافت رسید ناموفق بود.</p>}
+                {receiptDetail.data && (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="font-bold">
+                      {receiptDetail.data.receiptKind === "EMPLOYEE"
+                        ? `${receiptDetail.data.direction === "OUT" ? "پرداخت پرسنلی" : "دریافت پرسنلی"} ${toFa(receiptDetail.data.number)}`
+                        : `تخصیص رسید ${toFa(receiptDetail.data.number)}`}{" "}
+                      · {amount(receiptDetail.data.amount)}
+                    </div>
+                    <div className="text-muted-foreground">
+                      طرف حساب: <strong className="text-foreground">{receiptDetail.data.customerName || "—"}</strong>
+                    </div>
+                  </div>
+                )}
+              </KardoPanel>
+            )}
+
+            <KardoPanel
+              noPadding
+              icon={HandCoins}
+              title={
+                activeTab === "receipts"
+                  ? partyKind === "EMPLOYEE"
+                    ? "دفتر اسناد پرسنلی"
+                    : "دفتر رسیدهای دریافت وجه"
+                  : "دفتر تسویه‌حساب بستانکاری"
+              }
+              subtitle="فیلتر سریع روش تسویه و مرور اسناد ثبت‌شده"
+              headerAction={
+                <div className="inline-flex items-center rounded-[8px] border border-border bg-card p-0.5">
+                  {(
+                    [
+                      { key: "ALL", label: "همه" },
+                      { key: "CASH", label: "نقد" },
+                      { key: "CARD", label: "کارت" },
+                      { key: "CHEQUE", label: "چک" },
+                    ] as const
+                  ).map((mf) => (
+                    <button
+                      key={mf.key}
+                      type="button"
+                      onClick={() => setMethodFilter(mf.key)}
+                      className={cn(
+                        "rounded-[6px] px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer",
+                        methodFilter === mf.key
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {mf.label}
+                    </button>
+                  ))}
+                </div>
+              }
+            >
+              {(activeTab === "receipts" ? receiptsList.isLoading : payoutsList.isLoading) ? (
+                <div className="p-4">
+                  <LoadingState />
+                </div>
+              ) : (activeTab === "receipts" ? receiptsList.isError : payoutsList.isError) ? (
+                <div className="p-4">
+                  <ErrorState
+                    onRetry={() =>
+                      activeTab === "receipts" ? receiptsList.refetch() : payoutsList.refetch()
+                    }
+                  />
+                </div>
+              ) : filteredRows.length === 0 ? (
+                <div className="py-10 px-4 text-center space-y-2">
+                  <HandCoins className="size-8 mx-auto text-muted-foreground/50" />
+                  <div className="text-sm font-bold text-foreground">
+                    {methodFilter !== "ALL"
+                      ? "سندی با این روش تسویه در لیست فعلی نیست"
+                      : "هنوز سندی در این بخش ثبت نشده است"}
+                  </div>
+                  <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                    {partyKind === "EMPLOYEE"
+                      ? "از ستون سمت راست همکار را انتخاب کنید تا اسناد مساعده و تنخواه نمایش داده شود."
+                      : "از ستون سمت راست مشتری را انتخاب کنید تا سوابق و فرم ثبت سند در دسترس قرار گیرد."}
+                  </p>
+                </div>
+              ) : (
+                <Table className="text-xs">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-20 font-mono">شماره</TableHead>
+                      <TableHead>طرف حساب</TableHead>
+                      <TableHead>روش تسویه</TableHead>
+                      <TableHead>تاریخ</TableHead>
+                      <TableHead className="text-end font-mono">مبلغ ({unitLabel()})</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredRows.map((row: any) => {
+                      const partyName = row.customer
+                        ? [row.customer.firstName, row.customer.lastName].filter(Boolean).join(" ")
+                        : row.employee
+                          ? `${row.employee.firstName} ${row.employee.lastName}`
+                          : row.customerName || "—";
+                      const isOut = activeTab === "payouts" || row.direction === "OUT";
+                      return (
+                        <TableRow key={row.id}>
+                          <TableCell className="font-mono">
+                            {activeTab === "receipts" ? (
+                              <Link className="text-primary font-semibold hover:underline" href={`/admin/receipts?receiptId=${row.id}`}>
+                                {toFa(row.number)}
+                              </Link>
+                            ) : (
+                              toFa(row.number)
+                            )}
+                          </TableCell>
+                          <TableCell className="font-semibold text-foreground">{partyName}</TableCell>
+                          <TableCell>
+                            <KardoStatusPill
+                              tone="neutral"
+                              dot={false}
+                              label={PAYMENT_LABELS[row.method] ?? row.method}
+                            />
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground font-mono">
+                            {faDate(row.createdAt)}
+                          </TableCell>
+                          <TableCell className="text-end font-bold font-mono">
+                            <Money value={isOut ? -row.amount : row.amount} tone={isOut ? "danger" : "positive"} />
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </KardoPanel>
+          </div>
+        </div>
+
+        <CustomerPicker
+          open={showPicker}
+          onPick={(c) => {
+            setCustomer(c);
+            setShowPicker(false);
+          }}
+          onClose={() => setShowPicker(false)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className={cn("space-y-5 p-4 sm:p-6", embedded ? "p-0" : "")}>

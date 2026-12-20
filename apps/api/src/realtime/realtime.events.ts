@@ -79,6 +79,7 @@ export interface RealtimeEvent {
   messageId?: string | null;
   notificationId?: string | null;
   bulletinId?: string | null;
+  userId?: string | null;
   alertKey?: string | null;
   requestId?: string | null;
   correspondenceId?: string | null;

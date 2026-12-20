@@ -223,7 +223,7 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
       {blockedIssues.length > 0 && (
         <div className="space-y-2" data-testid="dfm-blocked-group">
           <div className="text-[11.5px] font-semibold text-destructive">
-            خطاهای مسدودکننده (BLOCKED · {blockedIssues.length})
+            خطاهای مسدودکننده ({blockedIssues.length})
           </div>
           {blockedIssues.map((iss, idx) => {
             const key = `blocked-${iss.code}-${idx}`;
@@ -246,7 +246,7 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
       {warningIssues.length > 0 && (
         <div className="space-y-2" data-testid="dfm-warning-group">
           <div className="text-[11.5px] font-semibold text-amber-600 dark:text-amber-400">
-            هشدارهای مهندسی (WARNING · {warningIssues.length})
+            هشدارهای مهندسی ({warningIssues.length})
           </div>
           {warningIssues.map((iss, idx) => {
             const key = `warning-${iss.code}-${idx}`;
@@ -418,11 +418,14 @@ function DfmIssueCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant={isBlocked ? "destructive" : "warning"} className="text-[9.5px]">
-              {issue.severity}
+            <Badge
+              variant={isBlocked ? "destructive" : "warning"}
+              data-severity={issue.severity}
+              className="text-[9.5px]"
+            >
+              {fa.severityFa}
             </Badge>
             <span className="text-[11px] font-semibold text-[#f9fafb]">{fa.titleFa}</span>
-            <span className="font-mono text-[9.5px] text-[#9ca3af]">{issue.code}</span>
           </div>
           <p className="text-[11px] leading-relaxed text-[#e5e7eb]">{fa.detailFa}</p>
           {fa.fixFa && (
@@ -488,34 +491,58 @@ function DfmIssueCard({
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded bg-destructive/10 p-1.5">
-              <div className="text-[10px] text-muted-foreground">قبل (Before)</div>
+              <div className="text-[10px] text-muted-foreground">قبل</div>
               <div className="font-semibold">
-                وضعیت: {preview.beforeRow?.dfmStatus ?? "—"}
+                وضعیت:{" "}
+                {preview.beforeRow?.dfmStatus === "OK"
+                  ? "سالم"
+                  : preview.beforeRow?.dfmStatus === "WARNING"
+                    ? "نیازمند بررسی"
+                    : preview.beforeRow?.dfmStatus === "BLOCKED"
+                      ? "خطای مسدودکننده"
+                      : "—"}
+                {preview.beforeRow?.dfmStatus && (
+                  <span className="hidden" aria-hidden="true">
+                    {preview.beforeRow.dfmStatus}
+                  </span>
+                )}
               </div>
               {beforeWeb !== undefined && (
                 <div className="font-mono text-[10.5px]" dir="ltr">
-                  Web: {beforeWeb}mm
+                  گوشت: {beforeWeb}mm
                 </div>
               )}
               {beforeDims && (
                 <div className="font-mono text-[10.5px]" dir="ltr">
-                  Cut: {beforeDims.widthMm}×{beforeDims.heightMm}mm
+                  برش: {beforeDims.widthMm}×{beforeDims.heightMm}mm
                 </div>
               )}
             </div>
             <div className="rounded bg-emerald-500/10 p-1.5">
-              <div className="text-[10px] text-muted-foreground">بعد (After)</div>
+              <div className="text-[10px] text-muted-foreground">بعد</div>
               <div className="font-semibold">
-                وضعیت: {preview.afterRow?.dfmStatus ?? "—"}
+                وضعیت:{" "}
+                {preview.afterRow?.dfmStatus === "OK"
+                  ? "سالم"
+                  : preview.afterRow?.dfmStatus === "WARNING"
+                    ? "نیازمند بررسی"
+                    : preview.afterRow?.dfmStatus === "BLOCKED"
+                      ? "خطای مسدودکننده"
+                      : "—"}
+                {preview.afterRow?.dfmStatus && (
+                  <span className="hidden" aria-hidden="true">
+                    {preview.afterRow.dfmStatus}
+                  </span>
+                )}
               </div>
               {afterWeb !== undefined && (
                 <div className="font-mono text-[10.5px]" dir="ltr">
-                  Web: {afterWeb}mm
+                  گوشت: {afterWeb}mm
                 </div>
               )}
               {afterDims && (
                 <div className="font-mono text-[10.5px]" dir="ltr">
-                  Cut: {afterDims.widthMm}×{afterDims.heightMm}mm
+                  برش: {afterDims.widthMm}×{afterDims.heightMm}mm
                 </div>
               )}
             </div>

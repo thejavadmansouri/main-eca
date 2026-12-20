@@ -4,6 +4,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { jwtSecret } from './jwt-secret';
+import { getPreviewSession, isPreviewReadOnly } from '../common/preview-read-only';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -59,7 +60,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     // توکن‌های صادرشده پیش از افزوده‌شدن نشست `sid` ندارند و باید دوباره وارد شوند.
-    if (!payload?.sid || user.activeSessionId !== payload.sid) {
+    const expectedSid = isPreviewReadOnly()
+      ? getPreviewSession(user.id)
+      : user.activeSessionId;
+    if (!payload?.sid || expectedSid !== payload.sid) {
       throw new UnauthorizedException({
         error: 'SESSION_REPLACED',
         message: 'این حساب روی دستگاه دیگری وارد شده است — دوباره وارد شوید',

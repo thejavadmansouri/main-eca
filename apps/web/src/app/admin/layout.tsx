@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { ConnectionBanner } from "@/components/connection-banner";
 import { canAccessAdmin, isSalesFocused } from "@/lib/nav";
 import { CartsProvider } from "@/app/admin/pos/_lib/carts-context";
+import { FloatingStudioAgent } from "@/components/studio-agent/FloatingStudioAgent";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "kardo:sidebar-width";
 const SIDEBAR_COLLAPSED_WIDTH = 72;
@@ -235,8 +236,13 @@ export default function AdminLayout({
         toggleCollapsed();
       }
     };
+    const onFocusToggle = () => toggleCollapsed();
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("kardo:toggle-sidebar-collapse", onFocusToggle);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("kardo:toggle-sidebar-collapse", onFocusToggle);
+    };
   }, [hydrated, isPos, toggleCollapsed]);
 
   React.useEffect(() => {
@@ -276,6 +282,11 @@ export default function AdminLayout({
   const content = licensedPage(pathname,license.data?.modules) ? children :
     <p role="status" className="p-5">{license.isLoading ? "در حال بررسی مجوز…" : license.isError ? "دریافت وضعیت مجوز ناموفق بود." : "این بخش در قرارداد فعال شرکت وجود ندارد."}</p>;
   if (isPrint) return <>{content}</>;
+
+  const showFloatingStudioAgent =
+    Boolean(user) &&
+    ["ADMIN", "MANAGER", "STAFF", "SALES"].includes(String(role ?? "").toUpperCase()) &&
+    licensedPage("/admin/wood-industry", license.data?.modules);
 
   return (
     <CartsProvider>
@@ -387,6 +398,7 @@ export default function AdminLayout({
           </div>
         </main>
       </div>
+      {showFloatingStudioAgent && <FloatingStudioAgent />}
     </div>
     </CartsProvider>
   );

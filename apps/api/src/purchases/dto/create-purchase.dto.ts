@@ -91,6 +91,11 @@ export class CreatePurchaseDto {
   @IsEnum(PaymentMethod)
   payMethod?: PaymentMethod;
 
+  /** شناسه‌ی حساب خزانه/بانک مبدأ در تسویه نقدی یا کارتی (اختیاری). */
+  @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
+
   /** تخفیفِ کلِ فاکتور به ریال، جدا از تخفیف ردیف‌ها. */
   @IsOptional()
   @IsInt()

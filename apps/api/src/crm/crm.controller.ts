@@ -14,6 +14,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CrmService } from './crm.service';
 import { VoiceCrmService } from './voice-crm.service';
+import { AfterSalesService } from './after-sales.service';
 import {
   CreateCrmLeadDto,
   UpdateCrmLeadDto,
@@ -25,6 +26,12 @@ import {
   UpdateTicketDto,
   VoiceCrmIntakeDto,
 } from './dto/crm.dto';
+import {
+  CreateAfterSalesFollowUpDto,
+  RecordInstallSchedulingDto,
+  SubmitSatisfactionDto,
+  RecordReactivationOutcomeDto,
+} from './dto/after-sales.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CrmPermission } from './crm-permission.decorator';
@@ -42,6 +49,7 @@ export class CrmController {
   constructor(
     private readonly crmService: CrmService,
     private readonly voiceCrmService: VoiceCrmService,
+    private readonly afterSalesService: AfterSalesService,
   ) {}
 
   @Get('analytics')
@@ -214,5 +222,90 @@ export class CrmController {
     @Body() dto: UpdateTicketStatusDto,
   ) {
     return this.crmService.updateTicketStatus(id, dto.status);
+  }
+
+  // ───────────────────────── خدمات پس از فروش، نصب و احیای راکدها ─────────────────────────
+
+  @Get('after-sales/summary')
+  @CrmPermission('view')
+  async getAfterSalesSummary() {
+    return this.afterSalesService.getSummary();
+  }
+
+  @Get('after-sales/follow-ups')
+  @CrmPermission('view')
+  async getAfterSalesFollowUps(
+    @Query('type') type?: string,
+    @Query('status') status?: string,
+    @Query('priority') priority?: string,
+    @Query('assignedUserId') assignedUserId?: string,
+    @Query('customerId') customerId?: string,
+    @Query('search') search?: string,
+    @Query('includeCompleted') includeCompleted?: string,
+  ) {
+    return this.afterSalesService.listFollowUps({
+      type,
+      status,
+      priority,
+      assignedUserId,
+      customerId,
+      search,
+      includeCompleted: includeCompleted === '1' || includeCompleted === 'true',
+    });
+  }
+
+  @Post('after-sales/follow-ups')
+  @CrmPermission('manage')
+  async createAfterSalesFollowUp(@Body() dto: CreateAfterSalesFollowUpDto) {
+    return this.afterSalesService.createFollowUp(dto);
+  }
+
+  @Post('after-sales/follow-ups/:id/schedule-install')
+  @CrmPermission('manage')
+  async recordInstallScheduling(
+    @Param('id') id: string,
+    @Body() dto: RecordInstallSchedulingDto,
+    @CurrentUser() user: CrmOperator,
+  ) {
+    return this.afterSalesService.recordInstallScheduling(
+      id,
+      dto,
+      user?.fullName || user?.username,
+    );
+  }
+
+  @Post('after-sales/follow-ups/:id/satisfaction')
+  @CrmPermission('manage')
+  async submitAfterSalesSatisfaction(
+    @Param('id') id: string,
+    @Body() dto: SubmitSatisfactionDto,
+    @CurrentUser() user: CrmOperator,
+  ) {
+    return this.afterSalesService.submitSatisfaction(
+      id,
+      dto,
+      'CRM_CALL',
+      user?.fullName || user?.username,
+    );
+  }
+
+  @Post('after-sales/follow-ups/:id/reactivation')
+  @CrmPermission('manage')
+  async recordReactivationOutcome(
+    @Param('id') id: string,
+    @Body() dto: RecordReactivationOutcomeDto,
+    @CurrentUser() user: CrmOperator,
+  ) {
+    return this.afterSalesService.recordReactivationOutcome(
+      id,
+      dto,
+      user?.fullName || user?.username,
+    );
+  }
+
+  @Post('after-sales/scan')
+  @CrmPermission('manage')
+  async scanAfterSalesFollowUps() {
+    return this.afterSalesService.scanAndGenerateAutoFollowUps();
   }
 }

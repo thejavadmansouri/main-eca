@@ -27,4 +27,8 @@ export class AdjustInventoryDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
 }

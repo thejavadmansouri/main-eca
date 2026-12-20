@@ -76,6 +76,59 @@ export class UpdateClubSettingsDto {
 
   @IsBoolean()
   isClubActive: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  autoEnrollAfterInstall?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  sendAutoClubSms?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  installCompletionBonus?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  surveyBonusPoints?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reactivationBonusPoints?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  dormantWarningDaysWholesale?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  dormantCriticalDaysWholesale?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  dormantWarningDaysRetail?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  dormantCriticalDaysRetail?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  postInstallFollowUpDelayHours?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  reactivationCooldownDays?: number;
 }
 
 export class AdjustCustomerPointsDto {
@@ -85,4 +138,34 @@ export class AdjustCustomerPointsDto {
   @IsString()
   @IsNotEmpty()
   notes: string;
+}
+
+export class EnrollCustomerDto {
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  awardWelcomePoints?: boolean;
+}
+
+export class GrantReactivationBonusDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  points?: number;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  sendSms?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  cooldownDays?: number;
 }

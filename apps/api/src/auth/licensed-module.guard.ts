@@ -4,7 +4,7 @@ import { CompaniesService } from '../companies/companies.service';
 
 const domains: Record<string,string> = {
   vouchers:'accounting', treasury:'treasury', purchases:'purchase', suppliers:'purchase', crm:'crm', 'customer-club':'crm', appointments:'appointments',
-  hr:'hr', manufacturing:'production', 'wood-industry':'production', 'design-library':'production', 'part-catalog':'production',
+  hr:'hr', manufacturing:'production', 'wood-industry':'production', 'design-library':'production', 'part-catalog':'production', 'studio-agent':'production', mcp:'production',
   shop:'shop', 'online-orders':'shop', 'site-admin':'shop', banners:'shop', coupons:'shop', 'review-moderation':'shop',
   'shipping-zones':'shop', 'stock-notify':'shop', sync:'shop', repairs:'sales', sales:'sales',
   inventory:'inventory', 'inventory-count':'inventory', 'inventory-transfer':'inventory', 'inventory-session':'inventory',
@@ -52,7 +52,16 @@ export function routeModules(controller:string, route:string): string[] {
   if (controller === 'client-portal') return [route === 'estimate-cutting' ? 'production' : route === 'statement' ? 'accounting' : 'crm'];
   if (controller.startsWith('appointments')) return ['appointments'];
   if (controller === 'imports') return ['inventory'];
-  if (controller === 'integrations') return ['shop'];
+  if (controller === 'export') {
+    if (route === 'maintenance.xlsx') return ['production'];
+    if (route === 'inventory.xlsx' || route === 'kardex.xlsx') return ['inventory'];
+    if (route === 'invoices.xlsx') return ['sales'];
+    if (route === 'vouchers.xlsx') return ['accounting'];
+    return ['__unmapped__'];
+  }
+  if (controller === 'integrations') {
+    return route === 'bi/metrics' ? ['accounting'] : ['shop'];
+  }
   if (controller === 'backups') return [];
   return [domains[controller] ?? '__unmapped__'];
 }

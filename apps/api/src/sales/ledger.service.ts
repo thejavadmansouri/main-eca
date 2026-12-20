@@ -7,6 +7,7 @@ import { LedgerEntryType, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePersian } from '../engine/utils/persian-normalize';
+import { creditLimitViolation } from './credit-limit';
 
 /** چکی که تا این تعداد روز دیگر سررسید می‌شود، در اعلان‌ها می‌آید. */
 const CHEQUE_ALERT_DAYS = 7;
@@ -759,11 +760,10 @@ export class LedgerService {
   }
 
   /**
-   * بررسی سقف اعتبار — **هشدار می‌دهد، جلوی فروش را نمی‌گیرد.**
+   * بررسی سقف اعتبار پیش از ثبت نسیه/حساب باز (هم‌راستا با assertCreditLimit).
    *
-   * فعلاً مدیر خودش فروشنده است؛ قفل‌کردن فروش یعنی نرم‌افزار جلوی کار را
-   * بگیرد. اگر بعداً فروشنده‌ی مستقل اضافه شد، تصمیمِ «قفل یا هشدار» اینجا
-   * یک‌جا عوض می‌شود.
+   * عبور از سقف در ثبت نسیه توسط سرور رد می‌شود؛ این endpoint پیش‌نمایش
+   * همان قاعده را در اختیار کلاینت می‌گذارد تا UI پیش از ارسال قفل و اطلاع‌رسانی کند.
    */
   async creditCheck(customerId: string, additionalDebt: number) {
     const customer = await this.prisma.customer.findUnique({
@@ -775,8 +775,8 @@ export class LedgerService {
     const currentDebt = await this.balance(customerId);
     const projected = currentDebt + additionalDebt;
 
-    // سقف صفر یعنی «تعیین نشده»، نه «اعتبار ندارد».
-    const exceeded = limit > 0 && projected > limit;
+    const violation = creditLimitViolation(currentDebt, additionalDebt, limit);
+    const exceeded = violation !== null;
 
     return {
       limit,

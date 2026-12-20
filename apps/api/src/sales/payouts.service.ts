@@ -15,6 +15,7 @@ import { LedgerService } from './ledger.service';
 import { EventsGateway } from '../realtime/events.gateway';
 import { PostingService, VoucherLineInput } from '../vouchers/posting.service';
 import {
+  ledgerAccountForTreasuryType,
   recordTreasuryOutflow,
   resolveTreasuryAccount,
 } from '../treasury/treasury-payments.util';
@@ -275,12 +276,20 @@ export class PayoutsService {
             : 'تسویه‌ی بستانکاری',
       });
     }
+    const payoutTreasuryAccount =
+      input.method !== PaymentMethod.CHEQUE
+        ? await resolveTreasuryAccount(tx, input.method, input.treasuryAccountId)
+        : null;
+
     lines.push({
       account:
         input.method === PaymentMethod.CHEQUE
           ? FixedAccount.CHEQUES
-          : FixedAccount.CASH,
+          : payoutTreasuryAccount
+            ? ledgerAccountForTreasuryType(payoutTreasuryAccount.type)
+            : FixedAccount.CASH,
       amount: -input.amount,
+      treasuryAccountId: payoutTreasuryAccount?.id ?? null,
       note:
         input.method === PaymentMethod.CHEQUE
           ? 'پرداخت چکی به مشتری'
@@ -299,16 +308,13 @@ export class PayoutsService {
     });
 
     // خروج وجه از حساب خزانهٔ همان روش پرداخت.
-    if (input.method !== PaymentMethod.CHEQUE) {
-      const account = await resolveTreasuryAccount(tx, input.method);
-      if (account) {
-        await recordTreasuryOutflow(
-          tx,
-          account,
-          input.amount,
-          `پرداخت به مشتری ${payout.number}`,
-        );
-      }
+    if (payoutTreasuryAccount) {
+      await recordTreasuryOutflow(
+        tx,
+        payoutTreasuryAccount,
+        input.amount,
+        `پرداخت به مشتری ${payout.number}`,
+      );
     }
 
     return {

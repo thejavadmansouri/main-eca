@@ -344,7 +344,12 @@ function extractSurfaceElementTags(item: any, snap: any): string[] {
 
   if (snap?.consumableMeta && tags.length === 0) {
     const cm = snap.consumableMeta;
-    const label = cm.kind === "LIGHT_LINER" ? "لاینر نوری" : "نوار استیل";
+    const label =
+      cm.kind === "LIGHT_LINER"
+        ? "لاینر نوری"
+        : cm.kind === "WATERPROOF_SEAL"
+          ? "نوار آب‌بند پاخور"
+          : "نوار استیل";
     push(`${label} (${cm.linearMeters} m)`);
   }
 

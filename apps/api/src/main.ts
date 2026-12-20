@@ -81,15 +81,19 @@ async function bootstrap() {
     exposedHeaders: ['X-Refreshed-Token'],
   });
 
-  // The Windows service passes PORT, and the installer opens the firewall for
-  // that same port. Hardcoding 3000 here meant a chosen port was silently
-  // ignored and the open firewall port led nowhere.
-  const port = Number(process.env.PORT) || 3000;
-
   // Bound on every interface, not just loopback: the worker phones and the
   // seller PC reach this over the warehouse LAN.
-  await app.listen(port, '0.0.0.0');
-  console.log(`🚀 Backend NestJS listening on 0.0.0.0:${port}`);
+  // In read-only design preview mode, bind strictly to loopback 127.0.0.1.
+  const port = Number(process.env.PORT) || 3000;
+  const isPreview = process.env.KARDO_DESIGN_PREVIEW_READONLY === '1';
+  const host = isPreview ? '127.0.0.1' : '0.0.0.0';
+
+  await app.listen(port, host);
+  console.log(
+    isPreview
+      ? `🛡️ Backend NestJS (READ-ONLY DESIGN PREVIEW) listening on ${host}:${port}`
+      : `🚀 Backend NestJS listening on ${host}:${port}`,
+  );
 }
 /*
  * بدونِ catch، شکستِ listen — پورتِ اشغال، JWT_SECRET ناقص، خطای اتصال دیتابیس —

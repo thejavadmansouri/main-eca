@@ -922,13 +922,21 @@ export function SmartMaterialEstimatorDialog({
                   <span className="block text-[10px] font-sans text-muted-foreground">
                     موجودی فعلی:
                   </span>
-                  <span className="font-bold">{toFa(res.warehouseStatus.currentStockQty)} ورق</span>
+                  <span className="font-bold">
+                    {res.warehouseStatus.currentStockQty !== null
+                      ? `${toFa(res.warehouseStatus.currentStockQty)} ورق`
+                      : "ثبت نشده"}
+                  </span>
                 </div>
                 <div className="text-center px-2 py-1 rounded bg-background/60 border border-border">
                   <span className="block text-[10px] font-sans text-muted-foreground">
                     نقطه سفارش (حد کسری):
                   </span>
-                  <span className="font-bold text-amber-600">{toFa(res.warehouseStatus.minStockThreshold)} ورق</span>
+                  <span className="font-bold text-amber-600">
+                    {res.warehouseStatus.minStockThreshold !== null
+                      ? `${toFa(res.warehouseStatus.minStockThreshold)} ورق`
+                      : "تنظیم نشده"}
+                  </span>
                 </div>
                 <div className="text-center px-2 py-1 rounded bg-background/60 border border-border">
                   <span className="block text-[10px] font-sans text-muted-foreground">
@@ -936,10 +944,16 @@ export function SmartMaterialEstimatorDialog({
                   </span>
                   <span
                     className={`font-bold ${
-                      res.warehouseStatus.isBelowMinStock ? "text-rose-600" : "text-emerald-600"
+                      res.warehouseStatus.currentStockQty === null
+                        ? "text-muted-foreground"
+                        : res.warehouseStatus.isBelowMinStock
+                          ? "text-rose-600"
+                          : "text-emerald-600"
                     }`}
                   >
-                    {toFa(res.warehouseStatus.projectedStockAfterOrder)} ورق
+                    {res.warehouseStatus.projectedStockAfterOrder !== null
+                      ? `${toFa(res.warehouseStatus.projectedStockAfterOrder)} ورق`
+                      : "نامشخص"}
                   </span>
                 </div>
               </div>

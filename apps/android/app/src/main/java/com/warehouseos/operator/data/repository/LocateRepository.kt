@@ -24,27 +24,60 @@ class LocateRepository @Inject constructor(
 
         val local = runCatching { catalog.search(q) }.getOrDefault(emptyList())
         if (local.isNotEmpty()) {
-            return ApiResult.Success(enrichWithStock(local))
+            return enrichWithStock(local)
         }
 
         // کاتالوگ لوکال خالی/بی‌نتیجه — مسیر قدیمی سرور (بارکد تازه، کالای سینک‌نشده).
         return safeApiCall { api.locateProducts(q) }
     }
 
-    private suspend fun enrichWithStock(local: List<CatalogProductEntity>): List<LocateResultDto> {
+    private suspend fun enrichWithStock(local: List<CatalogProductEntity>): ApiResult<List<LocateResultDto>> {
         val top = local.take(STOCK_BATCH_LIMIT)
         val ids = top.joinToString(",") { it.id }
-        val stock = safeApiCall { api.stockBatch(ids) }
-        if (stock is ApiResult.Success && stock.data.isNotEmpty()) {
-            val byId = stock.data.associateBy { it.id }
-            return top.map { row ->
-                byId[row.id] ?: row.toLocateStub()
+        return when (val stock = safeApiCall { api.stockBatch(ids) }) {
+            is ApiResult.Success -> {
+                val byId = stock.data.associateBy { it.id }
+                ApiResult.Success(
+                    top.map { row ->
+                        byId[row.id] ?: row.toLocateStub(
+                            stockKnown = false,
+                            stockErrorMessage = "موجودی این کالا در پاسخ سرور دریافت نشد",
+                        )
+                    },
+                )
+            }
+            is ApiResult.Unauthorized -> ApiResult.Unauthorized
+            is ApiResult.ServerError -> {
+                if (stock.code == 403) {
+                    ApiResult.ServerError(403, "شما مجوز مشاهده موجودی کالاها را ندارید")
+                } else {
+                    ApiResult.Success(
+                        top.map {
+                            it.toLocateStub(
+                                stockKnown = false,
+                                stockErrorMessage = "خطا در دریافت موجودی زنده از سرور (${stock.code})",
+                            )
+                        },
+                    )
+                }
+            }
+            is ApiResult.NetworkError -> {
+                ApiResult.Success(
+                    top.map {
+                        it.toLocateStub(
+                            stockKnown = false,
+                            stockErrorMessage = "آفلاین — موجودی زنده از سرور قابل استعلام نیست",
+                        )
+                    },
+                )
             }
         }
-        return top.map { it.toLocateStub() }
     }
 
-    private fun CatalogProductEntity.toLocateStub() = LocateResultDto(
+    private fun CatalogProductEntity.toLocateStub(
+        stockKnown: Boolean = false,
+        stockErrorMessage: String? = null,
+    ) = LocateResultDto(
         id = id,
         name = name,
         sku = sku,
@@ -54,6 +87,8 @@ class LocateRepository @Inject constructor(
         vehicleModelName = vehicleModel,
         totalStock = 0,
         locations = emptyList(),
+        stockKnown = stockKnown,
+        stockErrorMessage = stockErrorMessage,
     )
 
     private companion object {

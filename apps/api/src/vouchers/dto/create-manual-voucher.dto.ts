@@ -63,3 +63,15 @@ export class CreateManualVoucherDto {
   @Type(() => CreateManualVoucherLineDto)
   lines: CreateManualVoucherLineDto[];
 }
+
+export class ReverseManualVoucherDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  idempotencyKey?: string;
+}

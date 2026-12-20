@@ -1,7 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { FixedAccount, Prisma, VoucherSourceType } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
+
+function isUniqueViolationOn(
+  err: unknown,
+  field: 'idempotencyKey' | 'reversesVoucherId',
+): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if ((err as { code?: unknown }).code !== 'P2002') return false;
+  const target = (err as { meta?: { target?: unknown } }).meta?.target;
+  if (Array.isArray(target)) return target.includes(field);
+  if (typeof target === 'string') return target.includes(field);
+  const msg = (err as { message?: unknown }).message;
+  return typeof msg === 'string' && msg.includes(field);
+}
 
 /** یک خطِ سند: حساب ثابت + مبلغ علامت‌دار (مثبت = بدهکار، منفی = بستانکار). */
 export interface VoucherLineInput {
@@ -82,17 +95,46 @@ export class PostingService {
     });
     if (existing) return existing;
 
-    const voucher = await tx.voucher.create({
-      data: {
-        sourceType: input.sourceType,
-        sourceId: input.sourceId,
-        idempotencyKey: input.idempotencyKey,
-        note: input.note ?? null,
-        userId: input.userId ?? null,
-        reversesVoucherId: input.reversesVoucherId ?? null,
-      },
-      select: { id: true, number: true },
-    });
+    const rawTx = tx as unknown as {
+      $executeRawUnsafe?: (q: string) => Promise<unknown>;
+    };
+    const hasSavepoint = typeof rawTx.$executeRawUnsafe === 'function';
+    if (hasSavepoint) {
+      await rawTx.$executeRawUnsafe!('SAVEPOINT voucher_post_sp');
+    }
+
+    let voucher: { id: string; number: number };
+    try {
+      voucher = await tx.voucher.create({
+        data: {
+          sourceType: input.sourceType,
+          sourceId: input.sourceId,
+          idempotencyKey: input.idempotencyKey,
+          note: input.note ?? null,
+          userId: input.userId ?? null,
+          reversesVoucherId: input.reversesVoucherId ?? null,
+        },
+        select: { id: true, number: true },
+      });
+      if (hasSavepoint) {
+        await rawTx.$executeRawUnsafe!('RELEASE SAVEPOINT voucher_post_sp');
+      }
+    } catch (err) {
+      if (hasSavepoint) {
+        await rawTx.$executeRawUnsafe!('ROLLBACK TO SAVEPOINT voucher_post_sp');
+      }
+      if (isUniqueViolationOn(err, 'reversesVoucherId')) {
+        throw new ConflictException('این سند قبلاً معکوس (باطل) شده است.');
+      }
+      if (isUniqueViolationOn(err, 'idempotencyKey')) {
+        const winner = await tx.voucher.findUnique({
+          where: { idempotencyKey: input.idempotencyKey },
+          select: { id: true, number: true },
+        });
+        if (winner) return winner;
+      }
+      throw err;
+    }
 
     await tx.voucherLine.createMany({
       data: input.lines.map((l) => ({
@@ -147,7 +189,20 @@ export class PostingService {
         reversesVoucher: { include: { lines: true } },
         reversedBy: { include: { lines: true } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { number: 'desc' }],
+    });
+  }
+
+  /** تمام سندهای یک منبع به ترتیب زمانی — برای منابعی با چند سند مالی. */
+  async findAllBySource(sourceType: VoucherSourceType, sourceId: string) {
+    return this.prisma.voucher.findMany({
+      where: { sourceType, sourceId },
+      include: {
+        lines: true,
+        reversesVoucher: { include: { lines: true } },
+        reversedBy: { include: { lines: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { number: 'asc' }],
     });
   }
 }

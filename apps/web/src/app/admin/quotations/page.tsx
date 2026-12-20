@@ -87,6 +87,7 @@ const STATUS_STYLE: Record<string, { label: string; className: string }> = {
 type EditLine = {
   key: string;
   productId: string;
+  locationId?: string | null;
   /** نامِ نمایشی — قابل‌ویرایش؛ خالی یعنی نامِ خودِ کالا چاپ شود. */
   productName: string;
   unit: string;
@@ -274,6 +275,7 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
       q.lines?.map((l) => ({
         key: uuid(),
         productId: l.product.id,
+        locationId: l.locationId ?? null,
         // نامِ نمایشیِ ذخیره‌شده اگر هست، وگرنه نامِ خودِ کالا.
         productName: l.label?.trim() || l.product.name,
         unit: l.product.unit ?? "عدد",
@@ -348,6 +350,7 @@ export function QuotationsPanel({ embedded }: { embedded?: boolean } = {}) {
           const name = l.productName.trim();
           return {
             productId: l.productId,
+            ...(l.locationId ? { locationId: l.locationId } : {}),
             // نامِ ویرایش‌شده اگر با نامِ خودِ کالا فرق دارد؛ خالی یعنی نامِ کالا.
             ...(name ? { label: name } : {}),
             quantity: l.quantity,

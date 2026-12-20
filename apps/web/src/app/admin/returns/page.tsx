@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/table";
 
 import { getReturns } from "@/lib/api";
+import { unitLabel } from "@/lib/currency";
 import { faDate, faTime, money, toFa, PAYMENT_LABELS } from "@/lib/format";
 
 /** برچسب روش برگشتِ وجه — CREDIT اینجا یعنی «کسر از حساب»، نه «نسیه». */
@@ -63,7 +64,7 @@ export function ReturnsPanel({ embedded }: { embedded?: boolean } = {}) {
               <TableHead className={`${NUM} w-20`}>اقلام</TableHead>
               <TableHead className="w-32">روش برگشت</TableHead>
               <TableHead>دلیل</TableHead>
-              <TableHead className={`${NUM} w-40`}>مبلغ برگشتی (ریال)</TableHead>
+              <TableHead className={`${NUM} w-40`}>مبلغ برگشتی ({unitLabel()})</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

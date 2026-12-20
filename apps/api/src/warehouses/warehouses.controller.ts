@@ -46,7 +46,7 @@ export class WarehousesController {
     return this.service.listAccess(all === 'true');
   }
 
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN)
   @Put('access/:userId')
   @UsePipes(new ValidationPipe({ whitelist: true }))
   setAccess(

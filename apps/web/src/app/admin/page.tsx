@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -61,10 +62,12 @@ import {
 } from "@/components/ui/dialog";
 
 import { unitLabel } from "@/lib/currency";
+import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { toFa, money, faDate, ROLE_LABELS } from "@/lib/format";
 import type { Role } from "@/lib/types";
 import {
+  getAdminDashboard,
   getPeriodicSales,
   getPeriodicProfit,
   getChequesReport,
@@ -78,6 +81,20 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { DashboardOnboardingBanner } from "./onboarding/_components/dashboard-onboarding-banner";
 import { LiveOpsCard } from "./_components/live-ops-card";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import {
+  KardoCodeChip,
+  KardoKpiStrip,
+  KardoPageHeader,
+  KardoPanel,
+  KardoStatusPill,
+  parseWorkshopOrderSummary,
+  type KardoKpiItem,
+} from "@/components/kardo-ds";
+
+function isForbiddenError(err: unknown): boolean {
+  return err instanceof ApiException && err.status === 403;
+}
 
 export type WidgetSize = "compact" | "wide" | "full";
 
@@ -112,23 +129,33 @@ interface Tile {
 }
 
 export default function AdminHome() {
+  const isProposed = useKardoDesignMode() === "proposed";
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
   const role = user?.role;
   const isManager = role === "ADMIN" || role === "MANAGER";
   const isSales = role === "SALES";
   const isStaff = role === "STAFF";
+  const [followTab, setFollowTab] = React.useState<"crm" | "cheques" | "shortages">("crm");
 
-  // تشخیص پیشخوان اولیه بر اساس نقش کاربر
+  // تشخیص پیشخوان اولیه بر اساس نقش و مجوزهای ساختاریافته (بدون تکیه بر رشته نام کاربری/نام کامل)
   const initialCockpit: CockpitView = React.useMemo(() => {
     if (isSales) return "SALES";
     if (isStaff) {
-      const job = (user?.fullName || "").toLowerCase();
-      if (job.includes("انبار") || user?.username.includes("driver")) return "WAREHOUSE";
+      const perms = user?.permissions ?? [];
+      const hasWarehousePerms =
+        perms.includes("inventory:manage") ||
+        perms.includes("inventory:count") ||
+        perms.includes("inbound:verify");
+      const hasWorkshopPerms =
+        perms.includes("wood:orders") ||
+        perms.includes("workshop:supervisor") ||
+        perms.includes("workshop:manage");
+      if (hasWarehousePerms && !hasWorkshopPerms) return "WAREHOUSE";
       return "SHOPFLOOR";
     }
     return "EXECUTIVE";
-  }, [isSales, isStaff, user]);
+  }, [isSales, isStaff, user?.permissions]);
 
   const [activeCockpit, setActiveCockpit] = React.useState<CockpitView>(initialCockpit);
   const [timeRange, setTimeRange] = React.useState<TimeRangeKey>("today");
@@ -137,13 +164,18 @@ export default function AdminHome() {
     setActiveCockpit(initialCockpit);
   }, [initialCockpit]);
 
-  // ── ویجت‌های شخصی‌سازی‌پذیر پیشخوان مدیریت ارشد ──
+  // ── ویجت‌های شخصی‌سازی‌پذیر پیشخوان مدیریت ارشد (ایزوله‌شده به شناسه کاربر) ──
+  const widgetPrefsKey = user?.id ? `kardo:exec-widgets-v2:${user.id}` : null;
   const [widgets, setWidgets] = React.useState<WidgetItem[]>(DEFAULT_EXECUTIVE_WIDGETS);
   const [customizerOpen, setCustomizerOpen] = React.useState(false);
 
   React.useEffect(() => {
+    if (!widgetPrefsKey) {
+      setWidgets(DEFAULT_EXECUTIVE_WIDGETS);
+      return;
+    }
     try {
-      const saved = localStorage.getItem("kardo:exec-widgets-v2");
+      const saved = localStorage.getItem(widgetPrefsKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -159,16 +191,21 @@ export default function AdminHome() {
                 : def;
             }),
           );
+          return;
         }
       }
-    } catch {}
-  }, []);
+      setWidgets(DEFAULT_EXECUTIVE_WIDGETS);
+    } catch {
+      setWidgets(DEFAULT_EXECUTIVE_WIDGETS);
+    }
+  }, [widgetPrefsKey]);
 
   const saveWidgets = (updated: WidgetItem[]) => {
     setWidgets(updated);
+    if (!widgetPrefsKey) return;
     try {
       localStorage.setItem(
-        "kardo:exec-widgets-v2",
+        widgetPrefsKey,
         JSON.stringify(
           updated.map((w) => ({
             id: w.id,
@@ -247,44 +284,52 @@ export default function AdminHome() {
     }
   }, [timeRange]);
 
-  // ۱. آمار فروش و سود (مخصوص مدیران و حسابداری)
+  // ۱. آمار فروش و سود (فقط مدیران)
   const salesQuery = useQuery({
     queryKey: ["dashboard-sales", range],
     queryFn: () => getPeriodicSales(range),
-    enabled: isManager || activeCockpit === "EXECUTIVE",
+    enabled: isManager,
   });
 
   const profitQuery = useQuery({
     queryKey: ["dashboard-profit", range],
     queryFn: () => getPeriodicProfit(range),
-    enabled: isManager || activeCockpit === "EXECUTIVE",
+    enabled: isManager,
   });
 
   const chequesQuery = useQuery({
     queryKey: ["dashboard-cheques"],
-    queryFn: () => getChequesReport({ status: "0", limit: 6 }),
-    enabled: isManager || activeCockpit === "EXECUTIVE",
+    queryFn: () => getChequesReport({ limit: 6 }),
+    enabled: isManager,
   });
 
   // ۲. لیدها و خط فروش CRM (مخصوص فروش و مدیریت)
   const leadsQuery = useQuery({
     queryKey: ["crm-leads-dashboard"],
     queryFn: () => getCrmLeads(),
-    enabled: isManager || isSales || activeCockpit === "SALES" || activeCockpit === "EXECUTIVE",
+    enabled: isManager || isSales,
   });
 
   // ۳. سفارشات تولید چوب و CNC (مخصوص کارگاه و مدیریت)
   const woodOrdersQuery = useQuery({
     queryKey: ["wood-orders-dashboard"],
     queryFn: () => getWoodOrders(),
-    enabled: isManager || isStaff || activeCockpit === "SHOPFLOOR" || activeCockpit === "EXECUTIVE",
+    enabled: isManager || isStaff,
   });
 
-  // ۴. کسری‌های انبار (مخصوص انباردار و تدارکات)
+  // ۴. کسری‌های انبار (مخصوص انباردار، پرسنل و مدیریت)
   const shortagesQuery = useQuery({
     queryKey: ["inventory-shortages-dashboard"],
     queryFn: () => getShortages({ status: "OPEN" }),
-    enabled: isManager || isStaff || activeCockpit === "WAREHOUSE" || activeCockpit === "EXECUTIVE",
+    enabled: isManager || isStaff,
+  });
+
+  // ۵. آمار لحظه‌ای عملیات روز
+  const adminDashQuery = useQuery({
+    queryKey: ["admin-dashboard"],
+    queryFn: () => getAdminDashboard(),
+    enabled: isProposed && isManager,
+    refetchInterval: 30_000,
   });
 
   const salesData = salesQuery.data?.summary;
@@ -446,6 +491,872 @@ export default function AdminHome() {
         : activeCockpit === "SHOPFLOOR"
           ? HardHat
           : Boxes;
+
+  if (isProposed) {
+    const dash = adminDashQuery.data;
+    const activeWoodList = classifiedWoodOrders.filter((w) => w.status !== "COMPLETED");
+    const marginPct = Math.round(profitData?.profitMarginPercent ?? 0);
+    const enabledWidgetIds = new Set(widgets.filter((w) => w.enabled).map((w) => w.id));
+    const isExecCockpit = activeCockpit === "EXECUTIVE";
+    const isWidgetActive = (id: WidgetItem["id"]) => !isExecCockpit || enabledWidgetIds.has(id);
+
+    const visibleFollowTabs = (
+      [
+        {
+          key: "crm" as const,
+          visible:
+            (isExecCockpit && isManager && enabledWidgetIds.has("crm")) ||
+            activeCockpit === "SALES",
+          label: leadsQuery.isLoading
+            ? "فرصت‌های CRM (…)"
+            : leadsQuery.isError
+              ? "فرصت‌های CRM (خطا)"
+              : `فرصت‌های CRM (${toFa(activeLeads.length)})`,
+        },
+        {
+          key: "cheques" as const,
+          visible: isExecCockpit && isManager && enabledWidgetIds.has("cheques"),
+          label: chequesQuery.isLoading
+            ? "چک‌ها (…)"
+            : chequesQuery.isError
+              ? "چک‌ها (خطا)"
+              : `چک‌ها (${toFa(upcomingCheques.length)})`,
+        },
+        {
+          key: "shortages" as const,
+          visible:
+            (isExecCockpit && isManager && enabledWidgetIds.has("shortages")) ||
+            activeCockpit === "SHOPFLOOR" ||
+            activeCockpit === "WAREHOUSE",
+          label: shortagesQuery.isLoading
+            ? "کسری‌ها (…)"
+            : shortagesQuery.isError
+              ? "کسری‌ها (خطا)"
+              : `کسری‌ها (${toFa(shortages.length)})`,
+        },
+      ] as const
+    ).filter((t) => t.visible);
+
+    const effectiveFollowTab = visibleFollowTabs.some((t) => t.key === followTab)
+      ? followTab
+      : (visibleFollowTabs[0]?.key ?? "crm");
+
+    const buildQueryKpi = (
+      id: string,
+      label: string,
+      query: { isLoading: boolean; isError: boolean; error: unknown; refetch: () => unknown },
+      loadingHint: string,
+      forbiddenHint: string,
+      ready: Omit<KardoKpiItem, "id" | "label">,
+    ): KardoKpiItem => {
+      if (query.isLoading) {
+        return {
+          id,
+          label,
+          value: "در حال بارگذاری…",
+          hint: loadingHint,
+          icon: ready.icon,
+          tone: "neutral",
+        };
+      }
+      if (query.isError) {
+        if (isForbiddenError(query.error)) {
+          return {
+            id,
+            label,
+            value: "عدم دسترسی (۴۰۳)",
+            hint: forbiddenHint,
+            icon: ready.icon,
+            tone: "warning",
+          };
+        }
+        return {
+          id,
+          label,
+          value: "خطا در دریافت",
+          hint: "برای تلاش مجدد کلیک کنید",
+          icon: ready.icon,
+          tone: "danger",
+          onClick: () => {
+            void query.refetch();
+          },
+        };
+      }
+      return { id, label, ...ready };
+    };
+
+    const unit = unitLabel();
+    const proposedKpis: KardoKpiItem[] = [];
+
+    if (isManager && isExecCockpit && enabledWidgetIds.has("sales")) {
+      const todaySalesHint = adminDashQuery.isLoading
+        ? "امروز: در حال بارگذاری…"
+        : adminDashQuery.isError
+          ? isForbiddenError(adminDashQuery.error)
+            ? "امروز: عدم دسترسی"
+            : "امروز: خطا در دریافت"
+          : `امروز ${money(dash?.salesToday?.total ?? 0)} ${unit}`;
+      proposedKpis.push(
+        buildQueryKpi(
+          "sales",
+          `فروش خالص (${timeRangeLabel})`,
+          salesQuery,
+          "در حال دریافت آمار فروش",
+          "مجوز مشاهده گزارش فروش ندارید",
+          {
+            value: money(salesData?.netAmount ?? 0),
+            unit,
+            hint: `${toFa(salesData?.invoiceCount ?? 0)} فاکتور · ${todaySalesHint}`,
+            icon: TrendingUp,
+            tone: "brand",
+            href: "/admin/reports",
+          },
+        ),
+      );
+    }
+
+    if (isManager && isExecCockpit && enabledWidgetIds.has("profit")) {
+      proposedKpis.push(
+        buildQueryKpi(
+          "profit",
+          `سود ناخالص (${timeRangeLabel})`,
+          profitQuery,
+          "در حال دریافت آمار سود",
+          "مجوز مشاهده گزارش سود ندارید",
+          {
+            value: money(profitData?.grossProfit ?? 0),
+            unit,
+            hint: `حاشیه: ${toFa(marginPct)}٪ · سود مدت‌دار: ${money(profitData?.financeCharge ?? 0)} ${unit}`,
+            icon: Wallet,
+            tone: (profitData?.grossProfit ?? 0) >= 0 ? "success" : "danger",
+            href: "/admin/reports",
+          },
+        ),
+      );
+    }
+
+    if (isManager && isExecCockpit && enabledWidgetIds.has("cheques")) {
+      proposedKpis.push(
+        buildQueryKpi(
+          "cheques",
+          "چک‌های صیادی در جریان",
+          chequesQuery,
+          "در حال دریافت وضعیت چک‌ها",
+          "مجوز مشاهده چک‌ها ندارید",
+          {
+            value: money(chequesData?.summary?.totalAmount ?? 0),
+            unit,
+            hint: `${toFa(chequesData?.summary?.totalCount ?? upcomingCheques.length)} فقره در جریان وصول`,
+            icon: Receipt,
+            tone: "info",
+            href: "/admin/treasury",
+          },
+        ),
+      );
+    }
+
+    if ((isManager && isExecCockpit && enabledWidgetIds.has("crm")) || activeCockpit === "SALES") {
+      proposedKpis.push(
+        buildQueryKpi(
+          "crm",
+          "خط فروش (CRM)",
+          leadsQuery,
+          "در حال دریافت فرصت‌های فروش",
+          "مجوز مشاهده CRM ندارید",
+          {
+            value: toFa(activeLeads.length),
+            unit: "فرصت فعال",
+            hint: `${toFa(urgentLeads.length)} داغ · ${money(totalHotValue)} ${unit}`,
+            icon: Sparkles,
+            tone: urgentLeads.length > 0 ? "brand" : "neutral",
+            href: "/admin/crm",
+          },
+        ),
+      );
+    }
+
+    if (
+      (isManager && isExecCockpit && enabledWidgetIds.has("wood_orders")) ||
+      activeCockpit === "SHOPFLOOR"
+    ) {
+      proposedKpis.push(
+        buildQueryKpi(
+          "workshop",
+          "سفارش‌های کارگاه چوب",
+          woodOrdersQuery,
+          "در حال دریافت سفارش‌های کارگاه",
+          "مجوز مشاهده سفارش‌های کارگاه ندارید",
+          {
+            value: toFa(dash?.ordersInProgress ?? activeWoodList.length),
+            unit: "روی خط",
+            hint: `${toFa(ordersNeedingAttention.length)} نیازمند توجه فوری`,
+            icon: Scissors,
+            tone: ordersNeedingAttention.length > 0 ? "warning" : "success",
+            href: "/admin/wood-industry",
+          },
+        ),
+      );
+    }
+
+    if (
+      (isManager && isExecCockpit && enabledWidgetIds.has("shortages")) ||
+      activeCockpit === "SHOPFLOOR" ||
+      activeCockpit === "WAREHOUSE"
+    ) {
+      proposedKpis.push(
+        buildQueryKpi(
+          "shortages",
+          "کسری و نگهداری تجهیزات",
+          shortagesQuery,
+          "در حال دریافت کسری‌های انبار",
+          "مجوز مشاهده کسری‌های انبار ندارید",
+          {
+            value: toFa(dash?.openShortages ?? shortages.length),
+            unit: "کسری باز",
+            hint: isManager
+              ? `سرویس سررسید: ${toFa(dash?.dueServiceCount ?? 0)} · خراب: ${toFa(dash?.machinesDown ?? 0)}`
+              : "اقلام نیازمند سفارش خرید",
+            icon: AlertTriangle,
+            tone:
+              (dash?.openShortages ?? shortages.length) > 0 || (dash?.machinesDown ?? 0) > 0
+                ? "danger"
+                : "success",
+            href: "/admin/shortages",
+          },
+        ),
+      );
+    }
+
+    return (
+      <div className="flex flex-col gap-3.5 font-sans text-foreground" dir="rtl">
+        <KardoPageHeader
+          section="پیشخوان مرکزی"
+          title={`پیشخوان ${user?.fullName || "مدیریت"}`}
+          icon={cockpitIcon}
+          badge={
+            <KardoStatusPill
+              tone="brand"
+              label={role ? ROLE_LABELS[role] : "مدیریت"}
+            />
+          }
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              {isManager && (
+                <div className="inline-flex items-center rounded-[8px] border border-border bg-muted p-0.5">
+                  {(
+                    [
+                      { key: "EXECUTIVE", label: "مدیریت" },
+                      { key: "SALES", label: "فروش" },
+                      { key: "SHOPFLOOR", label: "کارگاه" },
+                      { key: "WAREHOUSE", label: "انبار" },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setActiveCockpit(item.key)}
+                      className={cn(
+                        "rounded-[6px] px-2.5 py-1 text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap",
+                        activeCockpit === item.key
+                          ? "bg-card text-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {isManager && isExecCockpit && (
+                <div className="inline-flex items-center rounded-[8px] border border-border bg-muted p-0.5">
+                  {(
+                    [
+                      { key: "today", label: "امروز" },
+                      { key: "week", label: "۷ روز" },
+                      { key: "month", label: "۳۰ روز" },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setTimeRange(item.key)}
+                      className={cn(
+                        "rounded-[6px] px-2 py-1 text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap",
+                        timeRange === item.key
+                          ? "bg-card text-primary shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {isManager && isExecCockpit && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCustomizerOpen(true)}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <SlidersHorizontal className="size-3.5 text-primary" />
+                  <span className="hidden sm:inline">شخصی‌سازی</span>
+                </Button>
+              )}
+            </div>
+          }
+          primaryAction={
+            isManager || isSales ? (
+              <Button asChild size="sm" className="h-8 gap-1.5 text-xs font-semibold">
+                <Link href="/admin/pos">
+                  <ShoppingCart className="size-3.5" />
+                  <span>فاکتور فروش جدید</span>
+                </Link>
+              </Button>
+            ) : undefined
+          }
+        />
+
+        {proposedKpis.length > 0 && <KardoKpiStrip items={proposedKpis} />}
+
+        {isManager && <DashboardOnboardingBanner />}
+
+        {activeCockpit === "SALES" ? (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <KardoPanel
+                icon={Sparkles}
+                title="فرصت‌های نیازمند اقدام امروز واحد فروش"
+                subtitle="پایپ‌لاین پروژه‌ها و فرصت‌های داغ CRM"
+                headerAction={
+                  <Link
+                    href="/admin/crm"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                  >
+                    <span>کانبان CRM</span>
+                    <ChevronLeft className="size-3.5" />
+                  </Link>
+                }
+                noPadding
+              >
+                {leadsQuery.isLoading ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    در حال بارگذاری فرصت‌های فروش…
+                  </div>
+                ) : leadsQuery.isError ? (
+                  <div className="p-6 text-center space-y-2">
+                    <p className="text-xs font-bold text-rose-600">
+                      {isForbiddenError(leadsQuery.error)
+                        ? "عدم دسترسی (۴۰۳) به فرصت‌های فروش"
+                        : "خطا در دریافت فرصت‌های فروش"}
+                    </p>
+                    {!isForbiddenError(leadsQuery.error) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => leadsQuery.refetch()}
+                        className="h-7 text-xs gap-1"
+                      >
+                        <RefreshCw className="size-3" />
+                        <span>تلاش مجدد</span>
+                      </Button>
+                    )}
+                  </div>
+                ) : activeLeads.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-muted-foreground">
+                    فرصت فروش فعالی ثبت نشده است.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border">
+                    {activeLeads.slice(0, 6).map((lead: any) => (
+                      <Link
+                        key={lead.id}
+                        href="/admin/crm"
+                        className="flex items-center justify-between gap-2 px-4 py-3 text-xs hover:bg-primary/[0.03]"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-foreground truncate">
+                            {lead.title || lead.contactName || "فرصت فروش"}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {lead.contactName || "—"} · احتمال {toFa(lead.probability ?? 0)}٪
+                          </div>
+                        </div>
+                        <span className="font-mono font-bold tabular-nums text-foreground shrink-0">
+                          {money(lead.estimatedValue ?? 0)} {unit}
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </KardoPanel>
+            </div>
+            <div className="lg:col-span-5">
+              <KardoPanel
+                icon={Sparkles}
+                title="دسترسی فوری فروش"
+                subtitle="کلیدهای عددی ۱ تا ۶ روی کیبورد"
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  {currentTiles.slice(0, 6).map((t, i) => (
+                    <button
+                      key={t.href + t.title}
+                      type="button"
+                      onClick={() => router.push(t.href)}
+                      className="group flex items-center justify-between gap-2 rounded-[9px] border border-border bg-background/60 px-3 py-2.5 text-start transition-colors hover:border-primary/50 hover:bg-primary/[0.05] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <t.icon className="size-4 shrink-0 text-primary" />
+                        <span className="truncate text-xs font-semibold text-foreground">
+                          {t.title}
+                        </span>
+                      </div>
+                      <kbd className="flex size-5 shrink-0 items-center justify-center rounded border border-border bg-card text-[10.5px] font-bold tabular-nums text-muted-foreground">
+                        {toFa(i + 1)}
+                      </kbd>
+                    </button>
+                  ))}
+                </div>
+              </KardoPanel>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* راست: سفارش‌های فعال کارگاه چوب (۷ ستون) */}
+            {activeCockpit !== "WAREHOUSE" && isWidgetActive("wood_orders") && (
+              <div className="lg:col-span-7 space-y-4">
+                <KardoPanel
+                  icon={Scissors}
+                  title="سفارش‌های کارگاه چوب و تولید"
+                  subtitle="وضعیت واقعی سفارش‌ها بر خط تولید بدون متن‌های تکراری"
+                  badge={
+                    woodOrdersQuery.isLoading ? (
+                      <KardoStatusPill tone="neutral" label="در حال بارگذاری…" />
+                    ) : woodOrdersQuery.isError ? (
+                      <KardoStatusPill
+                        tone={isForbiddenError(woodOrdersQuery.error) ? "warning" : "danger"}
+                        label={isForbiddenError(woodOrdersQuery.error) ? "عدم دسترسی" : "خطا"}
+                      />
+                    ) : (
+                      <KardoStatusPill
+                        tone={ordersNeedingAttention.length > 0 ? "warning" : "success"}
+                        label={`${toFa(classifiedWoodOrders.length)} سفارش`}
+                      />
+                    )
+                  }
+                  headerAction={
+                    <Link
+                      href="/admin/wood-industry"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                    >
+                      <span>همه سفارش‌ها</span>
+                      <ChevronLeft className="size-3.5" />
+                    </Link>
+                  }
+                  noPadding
+                >
+                  {woodOrdersQuery.isLoading ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground">
+                      در حال بارگذاری سفارش‌های کارگاه…
+                    </div>
+                  ) : woodOrdersQuery.isError ? (
+                    <div className="p-6 text-center space-y-2">
+                      <p className="text-xs font-bold text-rose-600">
+                        {isForbiddenError(woodOrdersQuery.error)
+                          ? "عدم دسترسی (۴۰۳) به سفارش‌های کارگاه"
+                          : "خطا در دریافت سفارش‌های کارگاه"}
+                      </p>
+                      {!isForbiddenError(woodOrdersQuery.error) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => woodOrdersQuery.refetch()}
+                          className="h-7 text-xs gap-1"
+                        >
+                          <RefreshCw className="size-3" />
+                          <span>تلاش مجدد</span>
+                        </Button>
+                      )}
+                    </div>
+                  ) : classifiedWoodOrders.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-muted-foreground">
+                      هیچ سفارش فعالی در کارگاه ثبت نشده است.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-border">
+                      {classifiedWoodOrders.slice(0, 6).map((wo: any) => {
+                        const parsed = parseWorkshopOrderSummary(wo.notes);
+                        const pct = Math.min(100, Math.max(0, Math.round(wo.progressPercent ?? 0)));
+                        return (
+                          <Link
+                            key={wo.id}
+                            href={`/admin/wood-industry?order=${wo.id}`}
+                            className="block px-4 py-3 hover:bg-primary/[0.03] transition-colors space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <KardoCodeChip value={wo.code || wo.id} copyable={false} maxLen={12} />
+                                <span className="text-[13px] font-bold text-foreground truncate">
+                                  {wo.projectTitle || wo.customerName || "سفارش ساخت"}
+                                </span>
+                                {wo.customerName && wo.projectTitle && (
+                                  <span className="text-xs text-muted-foreground truncate hidden sm:inline">
+                                    · {wo.customerName}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <KardoStatusPill
+                                  tone={
+                                    wo.urgencyLevel === "CRITICAL"
+                                      ? "danger"
+                                      : wo.urgencyLevel === "WARNING"
+                                        ? "warning"
+                                        : "info"
+                                  }
+                                  label={wo.statusHint}
+                                />
+                                <span className="font-mono text-xs font-bold tabular-nums text-foreground">
+                                  {toFa(pct)}٪
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                              <div
+                                className={cn(
+                                  "h-full rounded-full transition-all",
+                                  wo.urgencyLevel === "CRITICAL"
+                                    ? "bg-rose-600"
+                                    : wo.urgencyLevel === "WARNING"
+                                      ? "bg-amber-600"
+                                      : "bg-primary",
+                                )}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+
+                            {(parsed.tags.length > 0 || parsed.cleanNote) && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                {parsed.tags.map((tag) => (
+                                  <span
+                                    key={`${tag.label}-${tag.value}`}
+                                    className="rounded-[5px] border border-border bg-muted/60 px-1.5 py-0.5 text-muted-foreground"
+                                  >
+                                    {tag.label}: <strong className="text-foreground">{tag.value}</strong>
+                                  </span>
+                                ))}
+                                {parsed.cleanNote && (
+                                  <span className="text-muted-foreground truncate max-w-md">
+                                    {parsed.cleanNote}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </KardoPanel>
+              </div>
+            )}
+
+            {/* چپ: دسترسی سریع عملیات + پیگیری‌های فوری */}
+            <div
+              className={cn(
+                activeCockpit !== "WAREHOUSE" && isWidgetActive("wood_orders")
+                  ? "lg:col-span-5"
+                  : "lg:col-span-12",
+                "space-y-4",
+              )}
+            >
+              {isWidgetActive("shortcuts") && (
+                <KardoPanel
+                  icon={Sparkles}
+                  title="دسترسی فوری عملیات"
+                  subtitle="کلیدهای عددی ۱ تا ۶ روی کیبورد"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    {currentTiles.slice(0, 6).map((t, i) => (
+                      <button
+                        key={t.href + t.title}
+                        type="button"
+                        onClick={() => router.push(t.href)}
+                        className="group flex items-center justify-between gap-2 rounded-[9px] border border-border bg-background/60 px-3 py-2.5 text-start transition-colors hover:border-primary/50 hover:bg-primary/[0.05] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <t.icon className="size-4 shrink-0 text-primary" />
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {t.title}
+                          </span>
+                        </div>
+                        <kbd className="flex size-5 shrink-0 items-center justify-center rounded border border-border bg-card text-[10.5px] font-bold tabular-nums text-muted-foreground">
+                          {toFa(i + 1)}
+                        </kbd>
+                      </button>
+                    ))}
+                  </div>
+                </KardoPanel>
+              )}
+
+              {visibleFollowTabs.length > 0 && (
+                <KardoPanel
+                  noPadding
+                  title={
+                    <div
+                      role="tablist"
+                      aria-label="پیگیری‌های فوری"
+                      className="inline-flex rounded-[8px] border border-border bg-muted p-0.5"
+                    >
+                      {visibleFollowTabs.map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          data-state={effectiveFollowTab === tab.key ? "active" : "inactive"}
+                          aria-selected={effectiveFollowTab === tab.key}
+                          onClick={() => setFollowTab(tab.key)}
+                          className={cn(
+                            "rounded-[6px] px-2.5 py-1 text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap",
+                            effectiveFollowTab === tab.key
+                              ? "bg-card text-foreground shadow-2xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  }
+                >
+                  {effectiveFollowTab === "crm" ? (
+                    leadsQuery.isLoading ? (
+                      <div className="p-6 text-center text-xs text-muted-foreground">
+                        در حال بارگذاری فرصت‌های فروش…
+                      </div>
+                    ) : leadsQuery.isError ? (
+                      <div className="p-6 text-center space-y-2">
+                        <p className="text-xs font-bold text-rose-600">
+                          {isForbiddenError(leadsQuery.error)
+                            ? "عدم دسترسی (۴۰۳) به فرصت‌های فروش"
+                            : "خطا در دریافت فرصت‌های فروش"}
+                        </p>
+                        {!isForbiddenError(leadsQuery.error) && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => leadsQuery.refetch()}
+                            className="h-7 text-xs gap-1"
+                          >
+                            <RefreshCw className="size-3" />
+                            <span>تلاش مجدد</span>
+                          </Button>
+                        )}
+                      </div>
+                    ) : activeLeads.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-muted-foreground">
+                        فرصت فروش فعالی ثبت نشده است.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-border">
+                        {activeLeads.slice(0, 5).map((lead: any) => (
+                          <Link
+                            key={lead.id}
+                            href="/admin/crm"
+                            className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-primary/[0.03]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-foreground truncate">
+                                {lead.title || lead.contactName || "فرصت فروش"}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                احتمال {toFa(lead.probability ?? 0)}٪
+                              </div>
+                            </div>
+                            <span className="font-mono font-bold tabular-nums text-foreground shrink-0">
+                              {money(lead.estimatedValue ?? 0)} {unit}
+                            </span>
+                          </Link>
+                        ))}
+                      </div>
+                    )
+                  ) : effectiveFollowTab === "cheques" ? (
+                    chequesQuery.isLoading ? (
+                      <div className="p-6 text-center text-xs text-muted-foreground">
+                        در حال بارگذاری چک‌های صیادی…
+                      </div>
+                    ) : chequesQuery.isError ? (
+                      <div className="p-6 text-center space-y-2">
+                        <p className="text-xs font-bold text-rose-600">
+                          {isForbiddenError(chequesQuery.error)
+                            ? "عدم دسترسی (۴۰۳) به وضعیت چک‌ها"
+                            : "خطا در دریافت وضعیت چک‌ها"}
+                        </p>
+                        {!isForbiddenError(chequesQuery.error) && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => chequesQuery.refetch()}
+                            className="h-7 text-xs gap-1"
+                          >
+                            <RefreshCw className="size-3" />
+                            <span>تلاش مجدد</span>
+                          </Button>
+                        )}
+                      </div>
+                    ) : upcomingCheques.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-muted-foreground">
+                        چک صیادی سررسید نزدیک ثبت نشده است.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-border">
+                        {upcomingCheques.slice(0, 5).map((ch: any) => (
+                          <Link
+                            key={ch.id}
+                            href="/admin/treasury"
+                            className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-primary/[0.03]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-foreground truncate">
+                                چک {toFa(ch.number)} · {ch.holderName || "—"}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground font-mono">
+                                سررسید: {faDate(ch.dueDate)}
+                              </div>
+                            </div>
+                            <span className="font-mono font-bold tabular-nums text-foreground shrink-0">
+                              {money(ch.amount ?? 0)} {unit}
+                            </span>
+                          </Link>
+                        ))}
+                      </div>
+                    )
+                  ) : shortagesQuery.isLoading ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground">
+                      در حال بارگذاری کسری‌های انبار…
+                    </div>
+                  ) : shortagesQuery.isError ? (
+                    <div className="p-6 text-center space-y-2">
+                      <p className="text-xs font-bold text-rose-600">
+                        {isForbiddenError(shortagesQuery.error)
+                          ? "عدم دسترسی (۴۰۳) به کسری‌های انبار"
+                          : "خطا در دریافت کسری‌های انبار"}
+                      </p>
+                      {!isForbiddenError(shortagesQuery.error) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => shortagesQuery.refetch()}
+                          className="h-7 text-xs gap-1"
+                        >
+                          <RefreshCw className="size-3" />
+                          <span>تلاش مجدد</span>
+                        </Button>
+                      )}
+                    </div>
+                  ) : shortages.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-emerald-700 dark:text-emerald-300">
+                      در حال حاضر کسری بحرانی در انبار وجود ندارد.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-border">
+                      {shortages.slice(0, 5).map((sh: any) => (
+                        <Link
+                          key={sh.id}
+                          href="/admin/shortages"
+                          className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-primary/[0.03]"
+                        >
+                          <span className="font-semibold text-foreground truncate">
+                            {sh.productName || sh.product?.name || "کالا"}
+                          </span>
+                          <KardoStatusPill tone="danger" label={`کسری ${toFa(sh.quantity ?? 0)}`} />
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </KardoPanel>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* دکمه چرخ‌دنده پایین داشبورد برای مدیریت و شخصی‌سازی منوی سمت راست */}
+        <div className="flex items-center justify-end pt-2 border-t border-border/50">
+          <Link
+            href="/admin/settings?tab=sidebar"
+            title="شخصی‌سازی و مدیریت منوی سمت راست"
+            aria-label="شخصی‌سازی منوی سمت راست"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground shadow-2xs transition-colors hover:border-primary/40 hover:bg-muted/60 hover:text-foreground"
+          >
+            <Settings className="size-3.5 text-primary" />
+            <span>مدیریت منوی سمت راست</span>
+          </Link>
+        </div>
+
+        {/* دیالوگ شخصی‌سازی پیشخوان مدیریت ارشد */}
+        <Dialog open={customizerOpen} onOpenChange={setCustomizerOpen}>
+          <DialogContent className="sm:max-w-xl" dir="rtl">
+            <DialogHeader className="text-right">
+              <div className="flex items-center justify-between">
+                <DialogTitle className="text-sm font-bold flex items-center gap-2">
+                  <SlidersHorizontal className="size-4 text-primary" />
+                  <span>شخصی‌سازی پیشخوان مدیریت</span>
+                </DialogTitle>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={resetWidgets}
+                  className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="size-3" />
+                  <span>پیش‌فرض</span>
+                </Button>
+              </div>
+              <DialogDescription className="text-xs text-muted-foreground text-right mt-1">
+                ویجت‌های مورد نیاز خود را فعال یا غیرفعال کنید.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2 py-2 divide-y divide-border/60">
+              {widgets.map((w) => (
+                <div key={w.id} className="pt-2 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => toggleWidget(w.id)}
+                    className="flex items-center gap-2 text-xs font-bold cursor-pointer"
+                  >
+                    <span
+                      className={cn(
+                        "size-4 rounded border flex items-center justify-center",
+                        w.enabled ? "bg-primary border-primary text-primary-foreground" : "border-border",
+                      )}
+                    >
+                      {w.enabled && <Check className="size-3" />}
+                    </span>
+                    <span>{w.title}</span>
+                  </button>
+                  <span className="text-[11px] text-muted-foreground">{w.description}</span>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end pt-2 border-t">
+              <Button size="sm" onClick={() => setCustomizerOpen(false)}>
+                بستن
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-[calc(100vh-4.5rem)] flex-col gap-4 font-sans bg-background text-foreground overflow-x-hidden" dir="rtl">
@@ -747,9 +1658,11 @@ export default function AdminHome() {
                             <TrendingUp className="size-4.5" />
                           </div>
                           <div>
-                            <span className="text-xs font-bold text-foreground block">سود ناخالص عملیاتی</span>
+                            <span className="text-xs font-bold text-foreground block">
+                              سود ناخالص ({timeRangeLabel})
+                            </span>
                             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
-                              حاشیه هدف: بالای ۲۵٪
+                              سود فروش کالا و حاشیه دوره
                             </span>
                           </div>
                         </div>
@@ -792,22 +1705,28 @@ export default function AdminHome() {
                         </div>
                       ) : profitQuery.isError ? (
                         <div className="py-4 text-center space-y-2">
-                          <p className="text-xs text-rose-500 font-bold">خطا در دریافت آمار سود</p>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => profitQuery.refetch()}
-                            className="h-7 text-xs gap-1 cursor-pointer"
-                          >
-                            <RefreshCw className="size-3" />
-                            <span>تلاش دوباره</span>
-                          </Button>
+                          <p className="text-xs text-rose-500 font-bold">
+                            {isForbiddenError(profitQuery.error)
+                              ? "عدم دسترسی (۴۰۳) به آمار سود"
+                              : "خطا در دریافت آمار سود"}
+                          </p>
+                          {!isForbiddenError(profitQuery.error) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => profitQuery.refetch()}
+                              className="h-7 text-xs gap-1 cursor-pointer"
+                            >
+                              <RefreshCw className="size-3" />
+                              <span>تلاش دوباره</span>
+                            </Button>
+                          )}
                         </div>
                       ) : (
                         <>
                           <div className="mt-3 flex items-baseline justify-between">
                             <span className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 font-mono tracking-tight">
-                              {profitData ? money(profitData.totalProfit) : "۰"}
+                              {profitData ? money(profitData.grossProfit) : "۰"}
                             </span>
                             <span className="text-xs text-muted-foreground font-bold">{unitLabel()}</span>
                           </div>
@@ -818,15 +1737,20 @@ export default function AdminHome() {
                               variant="outline"
                               className={cn(
                                 "font-mono font-bold text-xs px-2 py-0.5 border",
-                                (profitData?.profitMarginPercent || 0) >= 25
+                                (profitData?.grossProfit ?? 0) >= 0
                                   ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
-                                  : (profitData?.profitMarginPercent || 0) >= 15
-                                  ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30"
                                   : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30"
                               )}
                             >
                               {profitData ? `${toFa(profitData.profitMarginPercent.toFixed(1))}٪` : "۰٪"}
                             </Badge>
+                          </div>
+
+                          <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
+                            <span>سود مدت‌دار (تفاوت اقساط):</span>
+                            <span className="font-mono font-bold text-foreground">
+                              {profitData ? `${money(profitData.financeCharge)} ${unitLabel()}` : "۰"}
+                            </span>
                           </div>
 
                           {/* جزئیات تکمیلی در حالت پهن یا تمام‌عرض */}
@@ -962,8 +1886,8 @@ export default function AdminHome() {
                                   className="flex items-center justify-between p-1.5 rounded-lg bg-muted/30 hover:bg-muted/60 transition-colors text-xs cursor-pointer"
                                 >
                                   <div>
-                                    <span className="font-bold text-foreground">{ch.holderName || "مشتری"}</span>
-                                    <span className="text-muted-foreground text-[10px] me-1">({ch.bankName || "بانک"})</span>
+                                    <span className="font-bold text-foreground">{ch.holderName || "—"}</span>
+                                    <span className="text-muted-foreground text-[10px] me-1">({ch.bankName || "—"})</span>
                                   </div>
                                   <div className="flex items-center gap-2 font-mono">
                                     <span className="text-[11px] text-amber-600 dark:text-amber-400 font-bold">
@@ -1263,11 +2187,11 @@ export default function AdminHome() {
                                             ? "bg-emerald-500"
                                             : "bg-primary"
                                         )}
-                                        style={{ width: `${Math.min(100, Math.max(5, wo.progressPercent || 0))}%` }}
+                                        style={{ width: `${Math.min(100, Math.max(0, wo.progressPercent ?? 0))}%` }}
                                       />
                                     </div>
                                     <span className="font-mono font-bold text-xs text-foreground min-w-[32px] text-left">
-                                      {toFa(wo.progressPercent || 0)}٪
+                                      {toFa(wo.progressPercent ?? 0)}٪
                                     </span>
                                   </div>
                                 </div>
@@ -1393,7 +2317,7 @@ export default function AdminHome() {
                                   <div className="text-left font-mono text-xs">
                                     <span className="text-muted-foreground text-[10px] block">کسری درخواستی:</span>
                                     <span className="font-bold text-rose-600 dark:text-rose-400">
-                                      {toFa(s.quantity || 1)} {s.unit || "عدد/شیت"}
+                                      {toFa(s.quantity ?? 0)} {s.unit || "عدد/شیت"}
                                     </span>
                                   </div>
                                   <Badge variant="destructive" className="text-[10px] font-bold">
@@ -1575,7 +2499,7 @@ export default function AdminHome() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs font-bold text-emerald-600">
-                      {lead.estimatedValue ? `${(lead.estimatedValue / 10000000).toLocaleString("fa-IR")} م.ت` : ""}
+                      {lead.estimatedValue ? `${money(lead.estimatedValue)} ${unitLabel()}` : ""}
                     </span>
                     {lead.contactPhone && (
                       <a
@@ -1689,7 +2613,9 @@ export default function AdminHome() {
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="font-black text-sm text-foreground">کسری‌ها و نقطه سفارش</h3>
-                  <Badge variant="destructive" className="text-[10px]">{toFa(shortages.length)} قلم</Badge>
+                  {!shortagesQuery.isLoading && !shortagesQuery.isError && (
+                    <Badge variant="destructive" className="text-[10px]">{toFa(shortages.length)} قلم</Badge>
+                  )}
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5">اقلام نیازمند صدور سفارش خرید فوری</p>
               </div>
@@ -1760,6 +2686,19 @@ export default function AdminHome() {
           </div>
         </div>
       )}
+
+      {/* دکمه چرخ‌دنده پایین داشبورد برای مدیریت و شخصی‌سازی منوی سمت راست */}
+      <div className="mt-auto flex items-center justify-end pt-2 border-t border-border/50">
+        <Link
+          href="/admin/settings?tab=sidebar"
+          title="شخصی‌سازی و مدیریت منوی سمت راست"
+          aria-label="شخصی‌سازی منوی سمت راست"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground shadow-2xs transition-colors hover:border-primary/40 hover:bg-muted/60 hover:text-foreground"
+        >
+          <Settings className="size-3.5 text-primary" />
+          <span>مدیریت منوی سمت راست</span>
+        </Link>
+      </div>
 
       {/* ───────────────────────── دیالوگ شخصی‌سازی پیشخوان مدیریت ارشد ───────────────────────── */}
       <Dialog open={customizerOpen} onOpenChange={setCustomizerOpen}>

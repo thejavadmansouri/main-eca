@@ -199,6 +199,12 @@ function parseClockMinutes(timeStr?: string | null): number | null {
   return hh * 60 + mm;
 }
 
+class DeduplicatedWorkflowHit extends Error {
+  constructor(public readonly existingReq: any) {
+    super('DEDUPLICATED_WORKFLOW_HIT');
+  }
+}
+
 @Injectable()
 export class HrSummaryService {
   constructor(
@@ -211,6 +217,20 @@ export class HrSummaryService {
     return resolveEffectiveCapabilities(actor);
   }
 
+  private isUniqueConstraintError(err: unknown, field?: string): boolean {
+    const e = err as { code?: string; message?: string; meta?: { target?: unknown } } | null;
+    if (!e) return false;
+    const isUnique =
+      e.code === 'P2002' ||
+      (typeof e.message === 'string' && e.message.includes('Unique constraint failed'));
+    if (!isUnique) return false;
+    if (!field) return true;
+    const target = e.meta?.target;
+    if (Array.isArray(target)) return target.includes(field);
+    if (typeof target === 'string') return target.includes(field);
+    return e.code === 'P2002' && !target;
+  }
+
   private async runTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
     if (typeof (this.prisma as any).$transaction === 'function') {
       return (this.prisma as any).$transaction((tx: any) => fn(tx));
@@ -218,17 +238,20 @@ export class HrSummaryService {
     return fn(this.prisma);
   }
 
-  private async safeWriteAuditLog(params: {
-    userId?: string | null;
-    action: string;
-    entity: string;
-    entityId?: string | null;
-    oldData?: unknown;
-    newData?: unknown;
-  }) {
-    if (typeof (this.prisma as any).auditLog?.create !== 'function') return;
-    try {
-      await this.prisma.auditLog.create({
+  private async safeWriteAuditLog(
+    params: {
+      userId?: string | null;
+      action: string;
+      entity: string;
+      entityId?: string | null;
+      oldData?: unknown;
+      newData?: unknown;
+    },
+    client: any = this.prisma,
+  ) {
+    if (typeof client?.auditLog?.create !== 'function') return;
+    const write = () =>
+      client.auditLog.create({
         data: {
           userId: params.userId ?? null,
           action: params.action,
@@ -242,8 +265,52 @@ export class HrSummaryService {
             | undefined,
         },
       });
+    if (client !== this.prisma) {
+      await write();
+      return;
+    }
+    try {
+      await write();
     } catch {
       /* خطای ممیزی نباید عملیات اصلی را مختل کند */
+    }
+  }
+
+  private async assertPayrollPeriodOpenForAdvance(
+    client: any,
+    employeeId: string,
+    periodYear: number,
+    periodMonth: number,
+  ): Promise<void> {
+    const lockedStatuses = new Set(['FINALIZED', 'PAID', 'LOCKED']);
+    if (typeof client?.payrollPeriod?.findUnique === 'function') {
+      const period = await client.payrollPeriod.findUnique({
+        where: { year_month: { year: periodYear, month: periodMonth } },
+        select: { id: true, status: true },
+      });
+      if (
+        period &&
+        lockedStatuses.has(String(period.status || '').toUpperCase())
+      ) {
+        throw new ConflictException(
+          'دوره حقوقی انتخاب‌شده نهایی یا پرداخت شده است؛ امکان ثبت یا پرداخت مساعده روی دوره بسته‌شده وجود ندارد.',
+        );
+      }
+    }
+    if (typeof client?.payrollSlip?.findFirst === 'function') {
+      const lockedSlip = await client.payrollSlip.findFirst({
+        where: {
+          employeeId,
+          period: { year: periodYear, month: periodMonth },
+          status: { in: ['PAID', 'FINALIZED', 'LOCKED'] },
+        },
+        select: { id: true, status: true },
+      });
+      if (lockedSlip) {
+        throw new ConflictException(
+          'فیش حقوقی این پرسنل در دوره انتخاب‌شده قبلاً پرداخت یا نهایی شده است؛ امکان ثبت یا پرداخت مساعده روی دوره بسته‌شده وجود ندارد.',
+        );
+      }
     }
   }
 
@@ -406,8 +473,10 @@ export class HrSummaryService {
     maxHourlyLeaveHoursPerDay: number;
     dailyWorkHours: number;
     excludeLeaveId?: string;
+    db?: any;
   }) {
-    const overlaps = await this.prisma.employeeLeave.findMany({
+    const db = (params.db ?? this.prisma) as typeof this.prisma;
+    const overlaps = await db.employeeLeave.findMany({
       where: {
         employeeId: params.employeeId,
         status: { in: ['PENDING', 'APPROVED'] },
@@ -1142,89 +1211,223 @@ export class HrSummaryService {
     const isLongTerm =
       dto.leaveType !== 'HOURLY' && days >= policies.longTermLeaveThresholdDays;
 
-    await this.assertNoOverlappingLeave({
-      employeeId: employee.id,
-      startDate: start,
-      endDate: end,
-      leaveType: dto.leaveType,
-      hours,
-      maxHourlyLeaveHoursPerDay: policies.maxHourlyLeaveHoursPerDay,
-      dailyWorkHours: policies.dailyWorkHours,
-    });
+    const findWinningLeave = async (req: any) =>
+      req?.sourceId
+        ? await this.prisma.employeeLeave.findUnique({ where: { id: req.sourceId } })
+        : await this.prisma.employeeLeave.findUnique({ where: { adminRequestId: req.id } });
 
-    const createdLeave = await this.prisma.employeeLeave.create({
-      data: {
-        employeeId: employee.id,
-        leaveType: dto.leaveType,
-        startDate: start,
-        endDate: end,
-        hours,
-        days,
-        startTime: dto.startTime?.trim() || null,
-        endTime: dto.endTime?.trim() || null,
-        isLongTerm,
-        reason: dto.reason?.trim() || null,
-        medicalCertUrl: dto.medicalCertUrl?.trim() || null,
-        status: 'PENDING',
-      },
-    });
+    let txOutcome:
+      | {
+          leave: any;
+          adminRequest: any;
+          deduplicated: boolean;
+          usedInTxCreate: boolean;
+        }
+      | null = null;
 
-    let adminRequest: any = null;
-    let finalLeave = createdLeave;
-
-    if (this.officeAutomation) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       try {
-        const template =
-          typeof (this.prisma as any).workflowTemplate?.findFirst === 'function'
-            ? await this.prisma.workflowTemplate.findFirst({
-                where: { category: 'HR_LEAVE', isActive: true },
-                orderBy: { createdAt: 'asc' },
-                select: { id: true },
-              })
-            : null;
+        txOutcome = await this.runTx(async (tx) => {
+          if (typeof tx?.$executeRaw === 'function') {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`hr-leave:${employee.id}`}))`;
+          }
+          if (
+            idempotencyKey &&
+            typeof tx.adminRequest?.findUnique === 'function'
+          ) {
+            const existingReq = await tx.adminRequest.findUnique({
+              where: { idempotencyKey },
+            });
+            if (existingReq) {
+              if (existingReq.requesterUserId !== actor.userId) {
+                throw new ConflictException(
+                  'کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.',
+                );
+              }
+              const existingLeave = existingReq.sourceId
+                ? await tx.employeeLeave.findUnique({ where: { id: existingReq.sourceId } })
+                : await tx.employeeLeave.findUnique({ where: { adminRequestId: existingReq.id } });
+              return {
+                leave: existingLeave,
+                adminRequest: existingReq,
+                deduplicated: true,
+                usedInTxCreate: false,
+              };
+            }
+          }
 
-        const typeLabel =
-          LEAVE_TYPE_LABELS_FA[dto.leaveType] ?? 'درخواست مرخصی';
-        const fullName = `${employee.firstName} ${employee.lastName}`.trim();
-        const title = isLongTerm
-          ? `${typeLabel} بلندمدت — ${fullName}`
-          : `${typeLabel} — ${fullName}`;
-
-        adminRequest = await this.officeAutomation.createRequest(actor, {
-          templateId: template?.id,
-          category: 'HR_LEAVE',
-          title,
-          description: dto.reason?.trim() || undefined,
-          subjectEmployeeId: employee.id,
-          departmentId: employee.departmentId ?? undefined,
-          sourceType: 'employee_leave',
-          sourceId: createdLeave.id,
-          idempotencyKey: idempotencyKey ?? undefined,
-          formData: {
-            leaveId: createdLeave.id,
+          await this.assertNoOverlappingLeave({
+            employeeId: employee.id,
+            startDate: start,
+            endDate: end,
             leaveType: dto.leaveType,
-            startDate: start.toISOString(),
-            endDate: end.toISOString(),
-            days,
             hours,
-            isLongTerm,
-            startTime: dto.startTime?.trim() || null,
-            endTime: dto.endTime?.trim() || null,
-          },
-        });
+            maxHourlyLeaveHoursPerDay: policies.maxHourlyLeaveHoursPerDay,
+            dailyWorkHours: policies.dailyWorkHours,
+            db: tx,
+          });
 
-        finalLeave = await this.prisma.employeeLeave.update({
-          where: { id: createdLeave.id },
-          data: { adminRequestId: adminRequest.id },
+          const createdLeave = await tx.employeeLeave.create({
+            data: {
+              employeeId: employee.id,
+              leaveType: dto.leaveType,
+              startDate: start,
+              endDate: end,
+              hours,
+              days,
+              startTime: dto.startTime?.trim() || null,
+              endTime: dto.endTime?.trim() || null,
+              isLongTerm,
+              reason: dto.reason?.trim() || null,
+              medicalCertUrl: dto.medicalCertUrl?.trim() || null,
+              status: 'PENDING',
+            },
+          });
+
+          let adminRequest: any = null;
+          let finalLeave = createdLeave;
+          let usedInTxCreate = false;
+
+          if (this.officeAutomation) {
+            const template =
+              typeof tx.workflowTemplate?.findFirst === 'function'
+                ? await tx.workflowTemplate.findFirst({
+                    where: { category: 'HR_LEAVE', isActive: true },
+                    orderBy: { createdAt: 'asc' },
+                    select: { id: true },
+                  })
+                : null;
+
+            const typeLabel =
+              LEAVE_TYPE_LABELS_FA[dto.leaveType] ?? 'درخواست مرخصی';
+            const fullName = `${employee.firstName} ${employee.lastName}`.trim();
+            const title = isLongTerm
+              ? `${typeLabel} بلندمدت — ${fullName}`
+              : `${typeLabel} — ${fullName}`;
+
+            const reqPayload = {
+              templateId: template?.id,
+              category: 'HR_LEAVE' as const,
+              title,
+              description: dto.reason?.trim() || undefined,
+              subjectEmployeeId: employee.id,
+              departmentId: employee.departmentId ?? undefined,
+              sourceType: 'employee_leave',
+              sourceId: createdLeave.id,
+              idempotencyKey: idempotencyKey ?? undefined,
+              formData: {
+                leaveId: createdLeave.id,
+                leaveType: dto.leaveType,
+                startDate: start.toISOString(),
+                endDate: end.toISOString(),
+                days,
+                hours,
+                isLongTerm,
+                startTime: dto.startTime?.trim() || null,
+                endTime: dto.endTime?.trim() || null,
+              },
+            };
+
+            if (typeof this.officeAutomation.createRequestInTx === 'function') {
+              usedInTxCreate = true;
+              adminRequest = await this.officeAutomation.createRequestInTx(
+                tx,
+                actor,
+                reqPayload,
+                attempt,
+              );
+            } else {
+              adminRequest = await this.officeAutomation.createRequest(
+                actor,
+                reqPayload,
+              );
+            }
+
+            if (
+              adminRequest?.deduplicated ||
+              (adminRequest?.sourceId && adminRequest.sourceId !== createdLeave.id)
+            ) {
+              throw new DeduplicatedWorkflowHit(adminRequest);
+            }
+
+            finalLeave = await tx.employeeLeave.update({
+              where: { id: createdLeave.id },
+              data: { adminRequestId: adminRequest.id },
+            });
+          }
+
+          return {
+            leave: finalLeave,
+            adminRequest,
+            deduplicated: false,
+            usedInTxCreate,
+          };
         });
+        break;
       } catch (err) {
-        if (typeof (this.prisma as any).employeeLeave?.delete === 'function') {
-          await this.prisma.employeeLeave
-            .delete({ where: { id: createdLeave.id } })
-            .catch(() => undefined);
+        if (err instanceof DeduplicatedWorkflowHit) {
+          const winningReq = err.existingReq;
+          if (winningReq.requesterUserId && winningReq.requesterUserId !== actor.userId) {
+            throw new ConflictException(
+              'کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.',
+            );
+          }
+          const winningLeave = await findWinningLeave(winningReq);
+          return {
+            leave: winningLeave,
+            adminRequest: winningReq,
+            deduplicated: true,
+          };
+        }
+        if (
+          idempotencyKey &&
+          this.isUniqueConstraintError(err, 'idempotencyKey') &&
+          typeof (this.prisma as any).adminRequest?.findUnique === 'function'
+        ) {
+          const winningReq = await this.prisma.adminRequest.findUnique({
+            where: { idempotencyKey },
+          });
+          if (winningReq) {
+            if (winningReq.requesterUserId !== actor.userId) {
+              throw new ConflictException(
+                'کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.',
+              );
+            }
+            const winningLeave = await findWinningLeave(winningReq);
+            return {
+              leave: winningLeave,
+              adminRequest: winningReq,
+              deduplicated: true,
+            };
+          }
+        }
+        if (this.isUniqueConstraintError(err, 'requestNumber') && attempt < 11) {
+          continue;
         }
         throw err;
       }
+    }
+
+    if (!txOutcome) {
+      throw new ConflictException(
+        'تولید شماره درخواست مرخصی به دلیل هم‌زمانی ممکن نشد؛ لطفاً دوباره تلاش کنید.',
+      );
+    }
+    if (txOutcome.deduplicated) {
+      return {
+        leave: txOutcome.leave,
+        adminRequest: txOutcome.adminRequest,
+        deduplicated: true,
+      };
+    }
+
+    const { leave: finalLeave, adminRequest, usedInTxCreate } = txOutcome;
+    if (
+      usedInTxCreate &&
+      adminRequest &&
+      typeof this.officeAutomation?.emitCreateRequestEffects === 'function'
+    ) {
+      await this.officeAutomation.emitCreateRequestEffects(actor, adminRequest);
     }
 
     await this.safeWriteAuditLog({
@@ -1484,9 +1687,16 @@ export class HrSummaryService {
       }
     }
 
-    const amount = Number(dto.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    const rawAmount = Number(dto.amount);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
       throw new BadRequestException('مبلغ مساعده باید بیشتر از صفر باشد.');
+    }
+    if (Math.abs(rawAmount - Math.round(rawAmount)) > 1e-6) {
+      throw new BadRequestException('مبلغ مساعده باید عدد صحیح (به ریال) باشد.');
+    }
+    const amount = Math.round(rawAmount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      throw new BadRequestException('مبلغ مساعده نامعتبر است.');
     }
 
     const employee = await this.resolveTargetEmployee(
@@ -1495,70 +1705,216 @@ export class HrSummaryService {
       true,
     );
 
-    // همیشه در وضعیت PENDING ساخته می‌شود (رفع باگ تأیید خودکار برای hr:view)
-    const createdAdvance = await this.prisma.salaryAdvance.create({
-      data: {
-        employeeId: employee.id,
-        amount,
-        periodYear: Number(dto.periodYear),
-        periodMonth: Number(dto.periodMonth),
-        reason: dto.reason?.trim() || null,
-        paymentMethod: dto.paymentMethod ?? 'TRANSFER',
-        status: 'PENDING',
-        approvedById: null,
-        approvedAt: null,
-        paidDate: null,
-        paidById: null,
-      },
-    });
+    const findWinningAdvance = async (req: any) =>
+      req?.sourceId
+        ? await this.prisma.salaryAdvance.findUnique({ where: { id: req.sourceId } })
+        : await this.prisma.salaryAdvance.findUnique({ where: { adminRequestId: req.id } });
 
-    let adminRequest: any = null;
-    let finalAdvance = createdAdvance;
+    let txOutcome:
+      | {
+          advance: any;
+          adminRequest: any;
+          deduplicated: boolean;
+          usedInTxCreate: boolean;
+        }
+      | null = null;
 
-    if (this.officeAutomation) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       try {
-        const template =
-          typeof (this.prisma as any).workflowTemplate?.findFirst === 'function'
-            ? await this.prisma.workflowTemplate.findFirst({
-                where: { category: 'HR_ADVANCE', isActive: true },
-                orderBy: { createdAt: 'asc' },
-                select: { id: true },
-              })
-            : null;
+        txOutcome = await this.runTx(async (tx) => {
+          if (
+            idempotencyKey &&
+            typeof tx?.$executeRaw === 'function' &&
+            typeof this.officeAutomation?.createRequestInTx === 'function'
+          ) {
+            const year = getYear(new Date());
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`office:req:${year}`}))`;
+          }
+          if (
+            idempotencyKey &&
+            typeof tx.adminRequest?.findUnique === 'function'
+          ) {
+            const existingReq = await tx.adminRequest.findUnique({
+              where: { idempotencyKey },
+            });
+            if (existingReq) {
+              if (existingReq.requesterUserId !== actor.userId) {
+                throw new ConflictException(
+                  'کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.',
+                );
+              }
+              const existingAdvance = existingReq.sourceId
+                ? await tx.salaryAdvance.findUnique({ where: { id: existingReq.sourceId } })
+                : await tx.salaryAdvance.findUnique({ where: { adminRequestId: existingReq.id } });
+              return {
+                advance: existingAdvance,
+                adminRequest: existingReq,
+                deduplicated: true,
+                usedInTxCreate: false,
+              };
+            }
+          }
 
-        const fullName = `${employee.firstName} ${employee.lastName}`.trim();
-        adminRequest = await this.officeAutomation.createRequest(actor, {
-          templateId: template?.id,
-          category: 'HR_ADVANCE',
-          title: `درخواست مساعده — ${fullName}`,
-          description: dto.reason?.trim() || undefined,
-          subjectEmployeeId: employee.id,
-          departmentId: employee.departmentId ?? undefined,
-          sourceType: 'salary_advance',
-          sourceId: createdAdvance.id,
-          idempotencyKey: idempotencyKey ?? undefined,
-          formData: {
-            advanceId: createdAdvance.id,
-            amount,
-            currency: 'RIAL',
-            periodYear: Number(dto.periodYear),
-            periodMonth: Number(dto.periodMonth),
-            paymentMethod: dto.paymentMethod ?? 'TRANSFER',
-          },
-        });
+          // گارد بسته/پرداخت‌شدن فیش یا دوره حقوقی پیش از ثبت مساعده جدید (06.05-F08)
+          await this.assertPayrollPeriodOpenForAdvance(
+            tx,
+            employee.id,
+            Number(dto.periodYear),
+            Number(dto.periodMonth),
+          );
 
-        finalAdvance = await this.prisma.salaryAdvance.update({
-          where: { id: createdAdvance.id },
-          data: { adminRequestId: adminRequest.id },
+          // همیشه در وضعیت PENDING ساخته می‌شود (رفع باگ تأیید خودکار برای hr:view)
+          const createdAdvance = await tx.salaryAdvance.create({
+            data: {
+              employeeId: employee.id,
+              amount,
+              periodYear: Number(dto.periodYear),
+              periodMonth: Number(dto.periodMonth),
+              reason: dto.reason?.trim() || null,
+              paymentMethod: dto.paymentMethod ?? 'TRANSFER',
+              status: 'PENDING',
+              approvedById: null,
+              approvedAt: null,
+              paidDate: null,
+              paidById: null,
+            },
+          });
+
+          let adminRequest: any = null;
+          let finalAdvance = createdAdvance;
+          let usedInTxCreate = false;
+
+          if (this.officeAutomation) {
+            const template =
+              typeof tx.workflowTemplate?.findFirst === 'function'
+                ? await tx.workflowTemplate.findFirst({
+                    where: { category: 'HR_ADVANCE', isActive: true },
+                    orderBy: { createdAt: 'asc' },
+                    select: { id: true },
+                  })
+                : null;
+
+            const fullName = `${employee.firstName} ${employee.lastName}`.trim();
+            const reqPayload = {
+              templateId: template?.id,
+              category: 'HR_ADVANCE' as const,
+              title: `درخواست مساعده — ${fullName}`,
+              description: dto.reason?.trim() || undefined,
+              subjectEmployeeId: employee.id,
+              departmentId: employee.departmentId ?? undefined,
+              sourceType: 'salary_advance',
+              sourceId: createdAdvance.id,
+              idempotencyKey: idempotencyKey ?? undefined,
+              formData: {
+                advanceId: createdAdvance.id,
+                amount,
+                currency: 'RIAL',
+                periodYear: Number(dto.periodYear),
+                periodMonth: Number(dto.periodMonth),
+                paymentMethod: dto.paymentMethod ?? 'TRANSFER',
+              },
+            };
+
+            if (typeof this.officeAutomation.createRequestInTx === 'function') {
+              usedInTxCreate = true;
+              adminRequest = await this.officeAutomation.createRequestInTx(
+                tx,
+                actor,
+                reqPayload,
+                attempt,
+              );
+            } else {
+              adminRequest = await this.officeAutomation.createRequest(
+                actor,
+                reqPayload,
+              );
+            }
+
+            if (
+              adminRequest?.deduplicated ||
+              (adminRequest?.sourceId && adminRequest.sourceId !== createdAdvance.id)
+            ) {
+              throw new DeduplicatedWorkflowHit(adminRequest);
+            }
+
+            finalAdvance = await tx.salaryAdvance.update({
+              where: { id: createdAdvance.id },
+              data: { adminRequestId: adminRequest.id },
+            });
+          }
+
+          return {
+            advance: finalAdvance,
+            adminRequest,
+            deduplicated: false,
+            usedInTxCreate,
+          };
         });
+        break;
       } catch (err) {
-        if (typeof (this.prisma as any).salaryAdvance?.delete === 'function') {
-          await this.prisma.salaryAdvance
-            .delete({ where: { id: createdAdvance.id } })
-            .catch(() => undefined);
+        if (err instanceof DeduplicatedWorkflowHit) {
+          const winningReq = err.existingReq;
+          if (winningReq.requesterUserId && winningReq.requesterUserId !== actor.userId) {
+            throw new ConflictException(
+              'کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.',
+            );
+          }
+          const winningAdvance = await findWinningAdvance(winningReq);
+          return {
+            advance: winningAdvance,
+            adminRequest: winningReq,
+            deduplicated: true,
+          };
+        }
+        if (
+          idempotencyKey &&
+          this.isUniqueConstraintError(err, 'idempotencyKey') &&
+          typeof (this.prisma as any).adminRequest?.findUnique === 'function'
+        ) {
+          const winningReq = await this.prisma.adminRequest.findUnique({
+            where: { idempotencyKey },
+          });
+          if (winningReq) {
+            if (winningReq.requesterUserId !== actor.userId) {
+              throw new ConflictException(
+                'کلید یکتای ارسال قبلاً توسط کاربر دیگری استفاده شده است.',
+              );
+            }
+            const winningAdvance = await findWinningAdvance(winningReq);
+            return {
+              advance: winningAdvance,
+              adminRequest: winningReq,
+              deduplicated: true,
+            };
+          }
+        }
+        if (this.isUniqueConstraintError(err, 'requestNumber') && attempt < 11) {
+          continue;
         }
         throw err;
       }
+    }
+
+    if (!txOutcome) {
+      throw new ConflictException(
+        'تولید شماره درخواست مساعده به دلیل هم‌زمانی ممکن نشد؛ لطفاً دوباره تلاش کنید.',
+      );
+    }
+    if (txOutcome.deduplicated) {
+      return {
+        advance: txOutcome.advance,
+        adminRequest: txOutcome.adminRequest,
+        deduplicated: true,
+      };
+    }
+
+    const { advance: finalAdvance, adminRequest, usedInTxCreate } = txOutcome;
+    if (
+      usedInTxCreate &&
+      adminRequest &&
+      typeof this.officeAutomation?.emitCreateRequestEffects === 'function'
+    ) {
+      await this.officeAutomation.emitCreateRequestEffects(actor, adminRequest);
     }
 
     await this.safeWriteAuditLog({
@@ -1757,18 +2113,51 @@ export class HrSummaryService {
       );
     }
 
+    const idempotencyKey = dto.idempotencyKey?.trim() || null;
     const paidDate = dto.paidDate
       ? this.parseBoundaryDate(dto.paidDate, 'start', 'تاریخ پرداخت')
       : new Date();
 
-    const updated = await this.runTx(async (tx) => {
-      const advance = await tx.salaryAdvance.findUnique({
+    const outcome = await this.runTx(async (tx) => {
+      if (typeof tx?.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`hr:advance:pay:${advanceId}`}))`;
+      }
+
+      const advance: any = await tx.salaryAdvance.findUnique({
         where: { id: advanceId },
+        include: { employee: { select: { userId: true } } },
       });
       if (!advance) {
         throw new NotFoundException('رکورد مساعده یافت نشد.');
       }
+      // مسدودسازی خودپرداختی (06.05-F05): متقاضی حتی با مجوز خزانه مجاز به ثبت پرداخت مساعده خود نیست
+      if (advance.employee?.userId && advance.employee.userId === actor.userId) {
+        throw new ForbiddenException(
+          'امکان ثبت پرداخت برای درخواست مساعده خودتان وجود ندارد.',
+        );
+      }
       if (advance.status === 'PAID' || advance.status === 'DEDUCTED') {
+        if (idempotencyKey && typeof tx?.auditLog?.findFirst === 'function') {
+          const paidAudit = await tx.auditLog.findFirst({
+            where: {
+              entity: 'SalaryAdvance',
+              entityId: advanceId,
+              action: 'HR_ADVANCE_PAID',
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+          const recordedKey = (
+            paidAudit?.newData as Record<string, unknown> | null
+          )?.idempotencyKey;
+          if (recordedKey === idempotencyKey) {
+            if (paidAudit?.userId && paidAudit.userId !== actor.userId) {
+              throw new ConflictException(
+                'کلید یکتای پرداخت قبلاً توسط کاربر دیگری استفاده شده است.',
+              );
+            }
+            return { record: advance, deduplicated: true, auditedInTx: true };
+          }
+        }
         throw new ConflictException(
           'این مساعده پیش‌تر پرداخت یا از فیش حقوقی کسر شده است.',
         );
@@ -1779,6 +2168,14 @@ export class HrSummaryService {
         );
       }
 
+      // گارد بسته/پرداخت‌شدن فیش یا دوره حقوقی پیش از ثبت پرداخت مساعده (06.05-F08)
+      await this.assertPayrollPeriodOpenForAdvance(
+        tx,
+        advance.employeeId,
+        advance.periodYear,
+        advance.periodMonth,
+      );
+
       const nextData = {
         status: 'PAID',
         paidDate,
@@ -1788,6 +2185,7 @@ export class HrSummaryService {
         managerNotes: dto.managerNotes?.trim() || advance.managerNotes || null,
       };
 
+      let updatedRecord: any;
       if (typeof tx.salaryAdvance?.updateMany === 'function') {
         const res = await tx.salaryAdvance.updateMany({
           where: { id: advanceId, status: 'APPROVED' },
@@ -1798,29 +2196,68 @@ export class HrSummaryService {
             'وضعیت این مساعده هم‌زمان تغییر کرده است؛ پرداخت تکرار نشد.',
           );
         }
-        return tx.salaryAdvance.findUnique({ where: { id: advanceId } });
+        updatedRecord = await tx.salaryAdvance.findUnique({
+          where: { id: advanceId },
+        });
+      } else {
+        updatedRecord = await tx.salaryAdvance.update({
+          where: { id: advanceId },
+          data: nextData,
+        });
       }
 
-      return tx.salaryAdvance.update({
-        where: { id: advanceId },
-        data: nextData,
-      });
+      const auditPayload = {
+        userId: actor.userId,
+        action: 'HR_ADVANCE_PAID',
+        entity: 'SalaryAdvance',
+        entityId: advanceId,
+        oldData: { status: 'APPROVED' },
+        newData: {
+          status: 'PAID',
+          paidDate: paidDate.toISOString(),
+          paidById: actor.userId,
+          trackingCode: updatedRecord?.trackingCode ?? dto.trackingCode ?? null,
+          paymentMethod:
+            updatedRecord?.paymentMethod ?? dto.paymentMethod ?? 'TRANSFER',
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      };
+
+      let auditedInTx = false;
+      if (typeof tx?.auditLog?.create === 'function') {
+        await this.safeWriteAuditLog(auditPayload, tx);
+        auditedInTx = true;
+      }
+
+      return { record: updatedRecord, deduplicated: false, auditedInTx };
     });
 
-    await this.safeWriteAuditLog({
-      userId: actor.userId,
-      action: 'HR_ADVANCE_PAID',
-      entity: 'SalaryAdvance',
-      entityId: advanceId,
-      oldData: { status: 'APPROVED' },
-      newData: {
-        status: 'PAID',
-        paidDate: paidDate.toISOString(),
-        paidById: actor.userId,
-        trackingCode: updated?.trackingCode ?? dto.trackingCode ?? null,
-        paymentMethod: updated?.paymentMethod ?? dto.paymentMethod ?? 'TRANSFER',
-      },
-    });
+    if (outcome.deduplicated) {
+      return {
+        ...outcome.record,
+        deduplicated: true,
+      };
+    }
+
+    const updated = outcome.record;
+    if (!outcome.auditedInTx) {
+      await this.safeWriteAuditLog({
+        userId: actor.userId,
+        action: 'HR_ADVANCE_PAID',
+        entity: 'SalaryAdvance',
+        entityId: advanceId,
+        oldData: { status: 'APPROVED' },
+        newData: {
+          status: 'PAID',
+          paidDate: paidDate.toISOString(),
+          paidById: actor.userId,
+          trackingCode: updated?.trackingCode ?? dto.trackingCode ?? null,
+          paymentMethod:
+            updated?.paymentMethod ?? dto.paymentMethod ?? 'TRANSFER',
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      });
+    }
 
     this.events?.broadcast({
       type: 'hr.advance.changed',
@@ -1869,38 +2306,46 @@ export class HrSummaryService {
             )
           : 0;
 
-    const record = await this.prisma.employeeAttendance.upsert({
-      where: {
-        employeeId_workDate: {
+    const attendanceData = {
+      status: dto.status,
+      checkInAt,
+      checkOutAt,
+      workedMinutes: computedWorkedMinutes,
+      delayMinutes: dto.delayMinutes ?? 0,
+      overtimeMinutes: dto.overtimeMinutes ?? 0,
+      source: dto.source ?? 'MANUAL',
+      notes: dto.notes?.trim() || null,
+      recordedById: actor.userId,
+    };
+
+    let record: any;
+    try {
+      record = await this.prisma.employeeAttendance.upsert({
+        where: {
+          employeeId_workDate: {
+            employeeId: dto.employeeId,
+            workDate,
+          },
+        },
+        create: {
           employeeId: dto.employeeId,
           workDate,
+          ...attendanceData,
         },
-      },
-      create: {
-        employeeId: dto.employeeId,
-        workDate,
-        status: dto.status,
-        checkInAt,
-        checkOutAt,
-        workedMinutes: computedWorkedMinutes,
-        delayMinutes: dto.delayMinutes ?? 0,
-        overtimeMinutes: dto.overtimeMinutes ?? 0,
-        source: dto.source ?? 'MANUAL',
-        notes: dto.notes?.trim() || null,
-        recordedById: actor.userId,
-      },
-      update: {
-        status: dto.status,
-        checkInAt,
-        checkOutAt,
-        workedMinutes: computedWorkedMinutes,
-        delayMinutes: dto.delayMinutes ?? 0,
-        overtimeMinutes: dto.overtimeMinutes ?? 0,
-        source: dto.source ?? 'MANUAL',
-        notes: dto.notes?.trim() || null,
-        recordedById: actor.userId,
-      },
-    });
+        update: attendanceData,
+      });
+    } catch (err) {
+      if (!this.isUniqueConstraintError(err)) throw err;
+      record = await this.prisma.employeeAttendance.update({
+        where: {
+          employeeId_workDate: {
+            employeeId: dto.employeeId,
+            workDate,
+          },
+        },
+        data: attendanceData,
+      });
+    }
 
     await this.safeWriteAuditLog({
       userId: actor.userId,
@@ -1982,6 +2427,64 @@ export class HrSummaryService {
         items.length === 0
           ? 'رکورد حضور و غیاب رسمی در این بازه ثبت نشده است.'
           : undefined,
+    };
+  }
+
+  async listAllAttendance(params: {
+    date?: string;
+    from?: string;
+    to?: string;
+    departmentId?: string;
+  }) {
+    const dateFilter: Prisma.DateTimeFilter = {};
+    if (params.date) {
+      dateFilter.gte = this.parseBoundaryDate(params.date, 'start', 'تاریخ');
+      dateFilter.lte = this.parseBoundaryDate(params.date, 'end', 'تاریخ');
+    } else {
+      if (params.from) {
+        dateFilter.gte = this.parseBoundaryDate(
+          params.from,
+          'start',
+          'تاریخ شروع بازه',
+        );
+      }
+      if (params.to) {
+        dateFilter.lte = this.parseBoundaryDate(
+          params.to,
+          'end',
+          'تاریخ پایان بازه',
+        );
+      }
+      if (
+        dateFilter.gte &&
+        dateFilter.lte &&
+        (dateFilter.lte as Date).getTime() < (dateFilter.gte as Date).getTime()
+      ) {
+        throw new BadRequestException(
+          'تاریخ پایان بازه نمی‌تواند قبل از تاریخ شروع باشد.',
+        );
+      }
+    }
+
+    const where: Prisma.EmployeeAttendanceWhereInput = {};
+    if (params.date || params.from || params.to) {
+      where.workDate = dateFilter;
+    }
+    if (params.departmentId) {
+      where.employee = { departmentId: params.departmentId };
+    }
+
+    const items = await this.prisma.employeeAttendance.findMany({
+      where,
+      orderBy: { workDate: 'desc' },
+      include: {
+        recordedBy: { select: { id: true, fullName: true } },
+      },
+    });
+
+    return {
+      items,
+      total: items.length,
     };
   }
 

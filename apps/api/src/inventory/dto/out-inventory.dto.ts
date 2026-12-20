@@ -27,4 +27,8 @@ export class OutInventoryDto {
   @IsString()
   @IsOptional()
   userId?: string;
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
 }

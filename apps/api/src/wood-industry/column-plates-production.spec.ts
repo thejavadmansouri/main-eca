@@ -254,6 +254,13 @@ function createPlatesPrisma() {
     productionOrderOperation: { create: jest.fn(async () => ({})), createMany: jest.fn(async () => ({ count: 0 })), findMany: jest.fn(async () => []) },
     productionMaterialIssue: { findMany: jest.fn(async () => []) },
     workshopShortage: { findMany: jest.fn(async () => []), deleteMany: jest.fn(async () => ({ count: 0 })) },
+    workshopServiceRate: {
+      findMany: jest.fn(async () => [
+        { name: 'RAW_SHEET_SQM', unit: 'مترمربع', amount: 1400000 },
+        { name: 'PVC_EDGE_METER', unit: 'متر', amount: 65000 },
+        { name: 'GLUE_KG', unit: 'کیلوگرم', amount: 450000 },
+      ]),
+    },
     $executeRaw: jest.fn(async () => 1),
     $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
       const sql = strings.join(' ');
@@ -435,7 +442,12 @@ describe('Deliverable 3 — Column Plates Production, Routing, Costing & Offcut 
 
     await service.compileAndSyncStudioOrder(
       'ord-plates-compile',
-      { studioDraft: draft as any, acknowledgeDfmWarnings: true },
+      {
+        studioDraft: draft as any,
+        expectedRevision: 0,
+        acknowledgeDfmWarnings: true,
+        allowExperimentalMaterials: true,
+      },
       { userId: 'u-1', role: Role.ADMIN },
     );
 

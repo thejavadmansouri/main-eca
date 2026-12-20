@@ -106,17 +106,23 @@ export function CheckoutFlow({
   /** بعض مسیرها مثل تبدیل برگه‌ی سفید، مشتری را اجباری می‌کنند. */
   requireCustomer?: boolean;
 }) {
-  const [step, setStep] = useState<Step>("customer");
+  const [step, setStep] = useState<Step>(() =>
+    open && customer ? "payment" : "customer",
+  );
   /* سه فیلدِ مشتری — همان شکلِ فرمِ «مشتری جدید» در صفحه‌ی مشتریان. */
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
   const [debounced, setDebounced] = useState("");
   const [highlight, setHighlight] = useState(0);
-  const [method, setMethod] = useState<PaymentMethod>("CARD");
-  const [received, setReceived] = useState(0);
+  const [method, setMethod] = useState<PaymentMethod>(() =>
+    open ? readFastMethod() : "CARD",
+  );
+  const [received, setReceived] = useState(() => (open ? total : 0));
   /** مهلت حساب‌باز — مثل F7؛ با انتخاب CREDIT از مهلت مشتری پر می‌شود. */
-  const [creditDays, setCreditDays] = useState<number | null>(null);
+  const [creditDays, setCreditDays] = useState<number | null>(() =>
+    open && readFastMethod() === "CREDIT" ? (customer?.creditDays ?? 0) : null,
+  );
   const [customDue, setCustomDue] = useState("");
 
   const searchRef = useRef<HTMLInputElement>(null);
@@ -213,17 +219,6 @@ export function CheckoutFlow({
     return () => clearTimeout(t);
   }, [open, step, method]);
 
-  /** حساب‌باز بدون مشتری معنا ندارد — سرور هم ردش می‌کند. */
-  const creditNeedsCustomer = method === "CREDIT" && !customer;
-  const change = method === "CASH" ? Math.max(0, received - total) : 0;
-  const shortPaid = method === "CASH" && received < total;
-  const canSubmit =
-    !pending &&
-    !creditNeedsCustomer &&
-    !shortPaid &&
-    lineCount > 0 &&
-    (!requireCustomer || !!customer);
-
   /*
    * هشدار اعتبار — فقط وقتی واقعاً حساب‌باز انتخاب شده.
    *
@@ -235,6 +230,20 @@ export function CheckoutFlow({
     queryFn: () => creditCheck(customer!.id, total),
     enabled: open && step === "payment" && method === "CREDIT" && !!customer?.id,
   });
+
+  /** حساب‌باز بدون مشتری معنا ندارد — سرور هم ردش می‌کند. */
+  const creditNeedsCustomer = method === "CREDIT" && !customer;
+  const creditExceeded =
+    method === "CREDIT" && !!customer?.id && Boolean(credit.data?.exceeded);
+  const change = method === "CASH" ? Math.max(0, received - total) : 0;
+  const shortPaid = method === "CASH" && received < total;
+  const canSubmit =
+    !pending &&
+    !creditNeedsCustomer &&
+    !creditExceeded &&
+    !shortPaid &&
+    lineCount > 0 &&
+    (!requireCustomer || !!customer);
 
   /** شماره‌ی تلفنِ نرمال‌شده (۰۹۱۲…). ارقام فارسی هم پذیرفته می‌شود. */
   const normalizedPhone = useMemo(() => {
@@ -345,8 +354,9 @@ export function CheckoutFlow({
           return;
         }
 
-        // فیلد خالی → واقعاً فروش گذری است.
-        setStep("payment");
+        // فیلد خالی → فقط وقتی مشتری اجباری نیست به فروش گذری برو.
+        if (!requireCustomer || customer) setStep("payment");
+        else toast.info("انتخاب مشتری برای این مسیر الزامی است");
       }
       return;
     }
@@ -371,7 +381,9 @@ export function CheckoutFlow({
       if (!typing && !onButton) {
         e.preventDefault();
         // نقدِ دقیق به «دریافتی» کاری ندارد — shortPaid اینجا معنا ندارد.
-        if (!pending && lineCount > 0) submitCashExact();
+        if (!pending && lineCount > 0 && (!requireCustomer || !!customer)) {
+          submitCashExact();
+        }
         return;
       }
     }
@@ -537,7 +549,9 @@ export function CheckoutFlow({
                     ? list.length
                       ? "انتخاب و ادامه"
                       : "ثبت مشتری و ادامه"
-                    : "بدون مشتری، ادامه",
+                    : requireCustomer && !customer
+                      ? "انتخاب یا ثبت مشتری"
+                      : "بدون مشتری، ادامه",
                 ],
                 ["↑↓", "جابه‌جایی در نتایج"],
                 ["Esc", "بازگشت به سبد"],
@@ -628,10 +642,15 @@ export function CheckoutFlow({
                   hint="سررسید از همین انتخاب روی فاکتور نوشته می‌شود (معوقات از لحظه‌ی بردن جنس)."
                 />
 
-                {credit.data?.exceeded && (
-                  <p className="rounded-md bg-amber-600/10 px-3 py-2 text-sm text-amber-600 dark:bg-amber-600/10 dark:text-amber-400">
-                    این فروش {rial(credit.data.exceededBy)} از سقف اعتبار مشتری
-                    عبور می‌کند. ثبت می‌شود، ولی حواستان باشد.
+                {creditExceeded && (
+                  <p
+                    role="alert"
+                    className="rounded-md bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive"
+                  >
+                    سقف اعتبار مشتری تکمیل است: این فروش{" "}
+                    {rial(credit.data!.exceededBy)} از سقف اعتبار (
+                    {rial(credit.data!.limit)}) بیشتر است و ثبت نسیه امکان‌پذیر
+                    نیست.
                   </p>
                 )}
 

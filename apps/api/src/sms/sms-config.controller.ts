@@ -26,6 +26,35 @@ export const SUPPORTED_SMS_PROVIDERS = [
 
 export type SupportedSmsProvider = (typeof SUPPORTED_SMS_PROVIDERS)[number];
 
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host === '::1' ||
+    host === '::' ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('fe80:')
+  ) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [, aStr, bStr] = ipv4Match;
+    const a = Number(aStr);
+    const b = Number(bStr);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
 function normalizeProvider(raw: unknown): SupportedSmsProvider | null {
   if (typeof raw !== 'string') return null;
   const val = raw.trim().toLowerCase();
@@ -97,13 +126,19 @@ export class SmsConfigController {
       throw new BadRequestException('کد الگو (Pattern) معتبر نیست.');
     }
     if (apiUrl) {
+      let parsed: URL;
       try {
-        const parsed = new URL(apiUrl);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          throw new Error('invalid protocol');
-        }
+        parsed = new URL(apiUrl);
       } catch {
         throw new BadRequestException('آدرس وب‌سرویس (API URL) معتبر نیست.');
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new BadRequestException('آدرس وب‌سرویس (API URL) معتبر نیست.');
+      }
+      if (isPrivateOrLocalHostname(parsed.hostname)) {
+        throw new BadRequestException(
+          'آدرس‌های داخلی یا لوکال‌هوشت برای وب‌سرویس پیامک مجاز نیستند.',
+        );
       }
     }
     if (replacementKey && !/^[a-zA-Z0-9._~:/+=-]{1,512}$/.test(replacementKey)) {
@@ -239,7 +274,7 @@ export class SmsConfigController {
     const message =
       String(body?.message ?? '').trim() ||
       'پیامک آزمایشی سامانه کاردو (Warehouse OS)';
-    const res = await this.sender.sendText(phone.replace(/[\s-]/g, ''), message);
+    const res = await this.sender.sendText(phone.replace(/[\s-]/g, ''), message, false);
     return {
       ok: res.ok,
       provider: res.provider,

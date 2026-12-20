@@ -1,51 +1,59 @@
 import type * as React from 'react';
 
 /**
- * Shared neutral-gray AutoCAD / Photoshop CAD palette for the Door & Facade Studio.
- * Designed for crisp readability on neutral charcoal gray surfaces with high-contrast labels.
+ * Shared monochrome neutral-charcoal AutoCAD / Photoshop / 3D-CAD palette
+ * for the Kardo Door & Facade Studio.
+ * Disciplined single primary accent (#2f7fe0 / #5ca7f8) with semantic colors
+ * reserved strictly for engineering DFM signals and actual material RAL swatches.
  */
 export const CAD_CSS_VARS = {
-  '--background': '#1c1e22',
-  '--foreground': '#f3f4f6',
-  '--card': '#2a2d34',
-  '--card-foreground': '#f3f4f6',
-  '--popover': '#24262b',
-  '--popover-foreground': '#f3f4f6',
-  '--secondary': '#32363f',
-  '--secondary-foreground': '#f3f4f6',
-  '--muted': '#32363f',
-  '--muted-foreground': '#c4c9d4',
-  '--accent': '#383c46',
+  '--background': '#18191c',
+  '--foreground': '#e8e9ec',
+  '--card': '#28292d',
+  '--card-foreground': '#e8e9ec',
+  '--popover': '#242529',
+  '--popover-foreground': '#e8e9ec',
+  '--secondary': '#303237',
+  '--secondary-foreground': '#e8e9ec',
+  '--muted': '#303237',
+  '--muted-foreground': '#b2b5bd',
+  '--accent': '#3b3e46',
   '--accent-foreground': '#ffffff',
-  '--border': '#40444e',
-  '--input': '#454a54',
-  '--separator': '#3a3d45',
-  '--separator-strong': '#4b505c',
-  '--primary': '#38bdf8',
-  '--primary-foreground': '#0f172a',
-  '--ring': '#38bdf8',
+  '--border': '#3c3e45',
+  '--input': '#4a4d55',
+  '--separator': '#141517',
+  '--separator-strong': '#4a4d55',
+  '--primary': '#2f7fe0',
+  '--primary-foreground': '#ffffff',
+  '--ring': '#2f7fe0',
 } as React.CSSProperties;
 
 export const CAD_THEME = {
-  shellBg: 'bg-[#1e1f23] text-[#f3f4f6]',
-  ribbonBg: 'bg-[#25272c] border-[#3a3d45] text-[#f3f4f6]',
-  optionBarBg: 'bg-[#2a2d33] border-[#3d414a] text-[#e5e7eb]',
-  panelBg: 'bg-[#24262b] border-[#3a3d45] text-[#f3f4f6]',
-  cardBg: 'bg-[#2c2f36] border-[#40444e] text-[#f3f4f6]',
-  inputBg: 'bg-[#1c1e22] border-[#454a54] text-[#f9fafb] placeholder:text-[#8b929e] focus:border-[#38bdf8]',
-  toolBtnIdle: 'border-transparent bg-transparent text-[#c8cdd6] hover:bg-[#343841] hover:text-white',
-  toolBtnActive: 'border-[#38bdf8]/60 bg-[#0284c7]/25 text-[#7dd3fc] shadow-xs',
-  pillIdle: 'border-[#40444e] bg-[#2e3138] text-[#d1d5db] hover:bg-[#383c45] hover:text-white',
-  pillActive: 'border-[#38bdf8] bg-[#0284c7] text-white font-semibold shadow-xs',
-  canvasSurface: '#1c1e22',
-  canvasGridMinor: '#262930',
-  canvasGridMajor: '#31353f',
-  canvasStrokeMain: '#e5e7eb',
-  canvasStrokeAccent: '#38bdf8',
-  canvasStrokeWarn: '#fbbf24',
-  canvasStrokeDanger: '#fb7185',
-  canvasStrokeOk: '#34d399',
-  textPrimary: 'text-[#f3f4f6]',
-  textSecondary: 'text-[#c4c9d4]',
-  textMuted: 'text-[#9ca3af]',
+  shellBg: 'bg-[#18191c] text-[#e8e9ec]',
+  ribbonBg: 'bg-[#303237] border-[#141517] text-[#e8e9ec]',
+  optionBarBg: 'bg-[#28292d] border-[#141517] text-[#e8e9ec]',
+  panelBg: 'bg-[#28292d] border-[#141517] text-[#e8e9ec]',
+  panelHeaderBg: 'bg-[#36383e] border-[#141517] text-[#e8e9ec]',
+  cardBg: 'bg-[#232428] border-[#3c3e45] text-[#e8e9ec]',
+  inputBg:
+    'bg-[#1d1e21] border-[#4a4d55] text-[#f3f4f6] placeholder:text-[#7d818b] focus:border-[#2f7fe0]',
+  toolBtnIdle:
+    'border-transparent bg-transparent text-[#b2b5bd] hover:bg-[#3d4047] hover:text-white',
+  toolBtnActive: 'border-[#2f7fe0] bg-[#114c86] text-white shadow-xs',
+  pillIdle:
+    'border-[#4a4d55] bg-[#36383e] text-[#d4d6dc] hover:bg-[#43464e] hover:text-white',
+  pillActive: 'border-[#2f7fe0] bg-[#114c86] text-white font-semibold shadow-xs',
+  primaryCta:
+    'border-[#2f7fe0] bg-[#1f6fd0] text-white font-semibold hover:bg-[#297ee6]',
+  canvasSurface: '#18191c',
+  canvasGridMinor: '#212327',
+  canvasGridMajor: '#2a2d33',
+  canvasStrokeMain: '#e8e9ec',
+  canvasStrokeAccent: '#5ca7f8',
+  canvasStrokeWarn: '#d89b38',
+  canvasStrokeDanger: '#dc5b5b',
+  canvasStrokeOk: '#5bb872',
+  textPrimary: 'text-[#e8e9ec]',
+  textSecondary: 'text-[#b2b5bd]',
+  textMuted: 'text-[#7d818b]',
 } as const;

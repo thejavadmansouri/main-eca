@@ -18,6 +18,8 @@ export const VENEER_STOCK_KINDS = [
 
 export const VENEER_GRAIN_DIRECTIONS = ['LENGTHWISE', 'NONE'] as const;
 
+export const VENEER_PRESS_STATIONS = ['VACUUM', 'VENEER_PRESS'] as const;
+
 export class CreateVeneerStockDto {
   @IsOptional()
   @IsString()
@@ -226,6 +228,23 @@ export class PlanVeneerLayoutDto {
   @IsOptional()
   @IsBoolean()
   allowGrainRotation?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @IsIn(VENEER_PRESS_STATIONS)
+  stationCode?: 'VACUUM' | 'VENEER_PRESS';
+
+  @IsOptional()
+  @IsString()
+  colorCode?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  filterByStation?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  filterByColor?: boolean;
 }
 
 export class ConsumeVeneerStockDto {

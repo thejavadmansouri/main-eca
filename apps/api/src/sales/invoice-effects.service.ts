@@ -102,7 +102,9 @@ export class InvoiceEffectsService {
         _sum: { quantity: true },
       }),
       this.prisma.saleCorrectionLine.findMany({
-        where: { saleLogId: { in: saleLogIds } },
+        // قلم تازه‌ی اصلاحیه خودش InventoryLog با action='SALE' دارد؛
+        // شمارش آن اینجا مقدار را دو برابر می‌کرد.
+        where: { saleLogId: { in: saleLogIds }, isNewLine: false },
         orderBy: { createdAt: 'asc' },
         select: {
           saleLogId: true,

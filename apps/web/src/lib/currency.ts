@@ -30,8 +30,8 @@ const LABELS: Record<CurrencyUnit, string> = {
  * باشد نه یک عددِ ده‌برابرشده روی صفحه.
  */
 let config: { stored: CurrencyUnit; panel: CurrencyUnit } = {
-  stored: "TOMAN",
-  panel: "TOMAN",
+  stored: "RIAL",
+  panel: "RIAL",
 };
 
 /** یک بار موقع بالا آمدن پنل، از `/shop-settings`. */

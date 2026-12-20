@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/page-header";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ErrorState } from "@/components/states";
 import { getDrivers, createDriver, updateDriver, deleteDriver } from "@/lib/api";
 import { faDate, toFa } from "@/lib/format";
 import type { DriverRow, CreateDriverInput } from "@/lib/types";
@@ -71,7 +72,7 @@ export default function DriversManagementPage() {
   const [vehicleType, setVehicleType] = React.useState(VEHICLE_TYPES[1]);
   const [notes, setNotes] = React.useState("");
 
-  const { data: drivers = [], isLoading } = useQuery({
+  const { data: drivers = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ["drivers", search],
     queryFn: () => getDrivers(search),
   });
@@ -169,7 +170,9 @@ export default function DriversManagementPage() {
 
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>کل ناوگان فعال:</span>
-          <strong className="text-foreground">{toFa(drivers.length)} راننده</strong>
+          <strong className="text-foreground">
+            {isLoading || isError ? "—" : `${toFa(drivers.length)} راننده`}
+          </strong>
         </div>
       </div>
 
@@ -178,6 +181,12 @@ export default function DriversManagementPage() {
         <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
           در حال بارگذاری لیست رانندگان...
         </div>
+      ) : isError ? (
+        <ErrorState
+          message="خطا در دریافت لیست رانندگان ناوگان"
+          error={error}
+          onRetry={() => refetch()}
+        />
       ) : drivers.length === 0 ? (
         <Card className="flex flex-col items-center justify-center p-12 text-center text-muted-foreground">
           <Truck className="mb-3 h-12 w-12 opacity-30" />

@@ -38,7 +38,7 @@ import { ProfileLeavesTab } from "./profile-leaves-tab";
 import { ProfileAdvancesTab } from "./profile-advances-tab";
 import { EmployeeSummaryCard } from "../hr/employee-summary-card";
 
-import { getEmployeeSummary, getMyProfile, updateUserPassword, uploadMyAvatar, deleteMyAvatar } from "@/lib/api";
+import { getEmployeeSummary, getMyProfile, changeMyPassword, uploadMyAvatar, deleteMyAvatar } from "@/lib/api";
 import { ProfileAvatar, ProfileAvatarDialog } from "@/components/profile-avatar";
 import { useAuthStore } from "@/lib/auth-store";
 import { amount, faDate, money, toFa, ROLE_LABELS } from "@/lib/format";
@@ -76,6 +76,7 @@ export default function UserProfilePage() {
   const [avatarDialogOpen, setAvatarDialogOpen] = React.useState(false);
 
   // فرم تغییر رمز عبور
+  const [currentPassword, setCurrentPassword] = React.useState("");
   const [newPassword, setNewPassword] = React.useState("");
   const [confirmPassword, setConfirmPassword] = React.useState("");
 
@@ -134,9 +135,11 @@ export default function UserProfilePage() {
   });
 
   const changePasswordMutation = useMutation({
-    mutationFn: (pwd: string) => updateUserPassword(profileQ.data!.id, { password: pwd }),
+    mutationFn: (payload: { currentPassword: string; newPassword: string }) =>
+      changeMyPassword(payload),
     onSuccess: () => {
       toast({ title: "رمز عبور با موفقیت به‌روزرسانی شد" });
+      setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
     },
@@ -147,15 +150,19 @@ export default function UserProfilePage() {
 
   const handlePasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currentPassword) {
+      toast({ variant: "destructive", title: "خطا", description: "وارد کردن رمز عبور فعلی الزامی است." });
+      return;
+    }
     if (!newPassword || newPassword.length < 6) {
-      toast({ variant: "destructive", title: "خطا", description: "رمز عبور باید حداقل ۶ کاراکتر باشد." });
+      toast({ variant: "destructive", title: "خطا", description: "رمز عبور جدید باید حداقل ۶ کاراکتر باشد." });
       return;
     }
     if (newPassword !== confirmPassword) {
       toast({ variant: "destructive", title: "خطا", description: "تکرار رمز عبور با رمز عبور جدید همخوانی ندارد." });
       return;
     }
-    changePasswordMutation.mutate(newPassword);
+    changePasswordMutation.mutate({ currentPassword, newPassword });
   };
 
   const data = profileQ.data;
@@ -720,6 +727,19 @@ export default function UserProfilePage() {
               <CardContent className="p-4">
                 <form autoComplete="off" onSubmit={handlePasswordSubmit} className="flex flex-col gap-3.5">
                   <div className="flex flex-col gap-1.5">
+                    <Label className="text-xs font-bold text-foreground">رمز عبور فعلی</Label>
+                    <Input
+                      type="password"
+                      dir="ltr"
+                      autoComplete="current-password"
+                      className="font-mono text-left h-9 text-xs"
+                      placeholder="••••••••"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
                     <Label className="text-xs font-bold text-foreground">رمز عبور جدید</Label>
                     <Input
                       type="password"
@@ -747,7 +767,7 @@ export default function UserProfilePage() {
 
                   <Button
                     type="submit"
-                    disabled={changePasswordMutation.isPending || !newPassword}
+                    disabled={changePasswordMutation.isPending || !currentPassword || !newPassword}
                     className="mt-2 h-9 text-xs gap-1.5 bg-primary text-primary-foreground font-bold"
                   >
                     <Save className="size-3.5" />

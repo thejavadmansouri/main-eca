@@ -69,13 +69,29 @@ export class WorkshopPackingService {
           }
           const at = normalizeStationCode(String(piece?.currentStationCode || row.currentStationCode || ''));
           const history = piece?.completedStations ?? row.completedStations;
-          const defect = ['REWORK', 'DEFECT_REPORTED'].includes(String(piece?.status ?? row.status));
+          const defect = ['REWORK', 'DEFECT_REPORTED', 'MANAGER_REVIEW'].includes(String(piece?.status ?? row.status));
           let reason = '';
           if (defect) reason = 'نیازمند رفع نقص';
           else if (at !== last || (pieces.length && !piece)) reason = 'هنوز به ایستگاه آخر تحویل نشده';
           else if (route.includes('QC_PACK') && last !== 'QC_PACK' && !(Array.isArray(history) && history.some(code => normalizeStationCode(String(code)) === 'QC_PACK'))) reason = 'تأیید کنترل کیفیت ثبت نشده';
           else if (!checked.has(row.id + '-' + index)) reason = 'بسته‌بندی تأیید نشده';
           if (reason) pending.push({ name: row.partName, index, station: stations.find(s => normalizeStationCode(s.code) === at)?.name || at, reason });
+        }
+      }
+      if (typeof (tx as any).defectDossier?.count === 'function') {
+        const openDossiers = await (tx as any).defectDossier.count({
+          where: {
+            productionOrderId: id,
+            status: { in: ['REPORTED', 'UNDER_REVIEW', 'CONFIRMED'] },
+          },
+        });
+        if (openDossiers > 0) {
+          pending.push({
+            name: 'پرونده خرابی باز',
+            index: 1,
+            station: 'کنترل کیفیت',
+            reason: 'پرونده خرابی باز/تأییدنشده در سفارش وجود دارد',
+          });
         }
       }
       if (pending.length) return { completed: false, pending };

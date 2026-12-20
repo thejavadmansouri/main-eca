@@ -72,6 +72,8 @@ import {
   getChatAttachmentBlobUrl,
   downloadChatAttachment,
   isProtectedChatAttachmentUrl,
+  listDefaultChatChannels,
+  updateDefaultChatChannel,
   listChatGroups,
   createChatGroup,
   updateChatGroup,
@@ -122,7 +124,6 @@ import {
 } from "./chat-composer-helpers";
 import { ChatReferenceCard, getReferenceEntityMeta } from "./chat-reference-card";
 import { ProjectGroupInfoPanel } from "./project-group-info-panel";
-import { canAccessAdmin } from "@/lib/nav";
 import { useAuthStore } from "@/lib/auth-store";
 import { faTime, faDate, toFa, ROLE_LABELS } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -301,7 +302,9 @@ function ChatPageContent() {
   const summaryPollMs = useFallbackPoll(20_000);
 
   // ناوبری و حالت‌های نمایش
-  const [conversationFilter, setConversationFilter] = React.useState<"ALL" | "CHANNELS" | "DIRECT">("ALL");
+  const [conversationFilter, setConversationFilter] = React.useState<"DIRECT" | "GENERAL" | "PROJECTS">(
+    () => (directParam ? "DIRECT" : "GENERAL"),
+  );
   const [activeTab, setActiveTab] = React.useState<"channel" | "direct">(() =>
     directParam ? "direct" : "channel"
   );
@@ -521,7 +524,9 @@ function ChatPageContent() {
   // مدال ساخت / ویرایش گروه کاری
   const [newGroupModalOpen, setNewGroupModalOpen] = React.useState(false);
   const [editingGroupId, setEditingGroupId] = React.useState<string | null>(null);
+  const [editingDefaultChannelId, setEditingDefaultChannelId] = React.useState<string | null>(null);
   const [isProjectInfoExpanded, setIsProjectInfoExpanded] = React.useState(false);
+  const isCurrentUserManager = ["ADMIN", "MANAGER"].includes(String(currentUser?.role || ""));
   const [newGroupForm, setNewGroupForm] = React.useState({
     name: "",
     desc: "",
@@ -722,15 +727,26 @@ function ChatPageContent() {
     queryFn: listChatGroups,
   });
 
+  // گروه‌های عمومی پیش‌فرض (با امکان ویرایش نام، شرح و آیکون در سرور)
+  const defaultChannelsQ = useQuery({
+    queryKey: ["chat-default-channels", currentUser?.id],
+    queryFn: () =>
+      typeof listDefaultChatChannels === "function"
+        ? listDefaultChatChannels()
+        : Promise.resolve([]),
+    retry: false,
+  });
+
   // همگام‌سازی query params (?channel= و ?direct=) برای دیپ‌لینک از زنگوله پیام‌رسان
   React.useEffect(() => {
     if (channelParam) {
       setSelectedChannel(channelParam);
       setActiveTab("channel");
       setMobileShowChat(true);
-      setConversationFilter((prev) => (prev === "DIRECT" ? "ALL" : prev));
+      const matchedGroup = (chatGroupsQ.data ?? []).find((g) => g.channelId === channelParam);
+      setConversationFilter(matchedGroup?.productionOrderId ? "PROJECTS" : "GENERAL");
     }
-  }, [channelParam]);
+  }, [channelParam, chatGroupsQ.data]);
 
   React.useEffect(() => {
     if (!directParam || !usersQ.data) return;
@@ -739,13 +755,28 @@ function ChatPageContent() {
       setSelectedUser(match);
       setActiveTab("direct");
       setMobileShowChat(true);
+      setConversationFilter("DIRECT");
     }
   }, [directParam, usersQ.data, currentUser?.id]);
 
   // ترکیب کانال‌های پیش‌فرض و گروه‌های دیتابیسی سرور
+  const resolvedDefaultChannels: ChannelItem[] = React.useMemo(() => {
+    const overrideMap = new Map((defaultChannelsQ.data ?? []).map((c) => [c.id, c]));
+    return DEFAULT_CHANNELS.map((c) => {
+      const ov = overrideMap.get(c.id);
+      return {
+        id: c.id,
+        name: ov?.name || c.name,
+        desc: ov?.description || undefined,
+        icon: ov?.icon || c.icon,
+        isDefault: true,
+      };
+    });
+  }, [defaultChannelsQ.data]);
+
   const allChannels: ChannelItem[] = React.useMemo(
     () => [
-      ...DEFAULT_CHANNELS,
+      ...resolvedDefaultChannels,
       ...(chatGroupsQ.data ?? []).map((g) => ({
         id: g.channelId,
         name: g.name,
@@ -755,7 +786,16 @@ function ChatPageContent() {
         group: g,
       })),
     ],
-    [chatGroupsQ.data],
+    [resolvedDefaultChannels, chatGroupsQ.data],
+  );
+
+  const generalChannels = React.useMemo(
+    () => allChannels.filter((ch) => !ch.group?.productionOrderId),
+    [allChannels],
+  );
+  const projectChannels = React.useMemo(
+    () => allChannels.filter((ch) => Boolean(ch.group?.productionOrderId)),
+    [allChannels],
   );
 
   // پیام‌های کانال جاری (فقط هنگام قطع WebSocket به polling بازمی‌گردد)
@@ -890,6 +930,18 @@ function ChatPageContent() {
     () => new Map((unreadSummaryQ.data?.direct ?? []).map((d) => [d.userId, d.unread])),
     [unreadSummaryQ.data],
   );
+  const generalUnreadCount = React.useMemo(
+    () => generalChannels.reduce((sum, ch) => sum + (unreadChannels.get(ch.id) ?? 0), 0),
+    [generalChannels, unreadChannels],
+  );
+  const projectUnreadCount = React.useMemo(
+    () => projectChannels.reduce((sum, ch) => sum + (unreadChannels.get(ch.id) ?? 0), 0),
+    [projectChannels, unreadChannels],
+  );
+  const directUnreadCount = React.useMemo(
+    () => otherUsers.reduce((sum, u) => sum + (unreadDirect.get(u.id) ?? 0), 0),
+    [otherUsers, unreadDirect],
+  );
   const mutedConversationSet = React.useMemo(() => {
     const set = new Set<string>();
     for (const c of unreadSummaryQ.data?.channels ?? []) {
@@ -921,6 +973,9 @@ function ChatPageContent() {
   const invalidateActiveMessages = React.useCallback(() => {
     if (activeTab === "channel") {
       queryClient.invalidateQueries({ queryKey: ["channel-messages", currentUser?.id, selectedChannel] });
+      if (selectedChannel.startsWith("group:")) {
+        queryClient.invalidateQueries({ queryKey: ["project-group-info"] });
+      }
     } else if (selectedUser?.id) {
       queryClient.invalidateQueries({ queryKey: ["direct-messages", currentUser?.id, selectedUser.id] });
     }
@@ -1392,6 +1447,13 @@ function ChatPageContent() {
     | { kind: "staff"; key: string; user: any }
     | { kind: "reference"; key: string; reference: ChatReferenceItem };
 
+  const isActiveProjectGroup = React.useMemo(
+    () =>
+      activeTab === "channel" &&
+      Boolean(allChannels.find((c) => c.id === selectedChannel)?.group?.productionOrderId),
+    [activeTab, allChannels, selectedChannel],
+  );
+
   const popoverItems: PopoverEntry[] = React.useMemo(() => {
     if (!activeTrigger) return [];
     if (activeTrigger.trigger === "/") {
@@ -1402,11 +1464,14 @@ function ChatPageContent() {
       }));
     }
 
-    const refItems = (referencesQ.data ?? []).map((reference) => ({
-      kind: "reference" as const,
-      key: `ref:${referenceKey(reference)}`,
-      reference,
-    }));
+    const blockedInProjectGroup = new Set(["sale_invoice", "customer", "crm_lead", "online_order"]);
+    const refItems = (referencesQ.data ?? [])
+      .filter((reference) => !isActiveProjectGroup || !blockedInProjectGroup.has(reference.entityType))
+      .map((reference) => ({
+        kind: "reference" as const,
+        key: `ref:${referenceKey(reference)}`,
+        reference,
+      }));
 
     if (activeTrigger.trigger === "#") {
       return refItems;
@@ -1433,7 +1498,7 @@ function ChatPageContent() {
 
     const matchingRefs = pickerScope === "staff" ? [] : refItems;
     return [...matchingStaff, ...matchingRefs];
-  }, [activeTrigger, referencesQ.data, otherUsers, pickerScope]);
+  }, [activeTrigger, referencesQ.data, otherUsers, pickerScope, isActiveProjectGroup]);
 
   const handleSelectSlashCommand = React.useCallback(
     (cmd: SlashCommandItem) => {
@@ -1716,6 +1781,7 @@ function ChatPageContent() {
       setSelectedChannel(created.channelId);
       setActiveTab("channel");
       setMobileShowChat(true);
+      setConversationFilter(created.productionOrderId ? "PROJECTS" : "GENERAL");
       toast({
         title: "گروه کاری ایجاد شد",
         description: `گروه «${created.name}» با موفقیت ذخیره شد.`,
@@ -1736,6 +1802,7 @@ function ChatPageContent() {
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
       queryClient.invalidateQueries({ queryKey: ["chat-unread-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["project-group-info"] });
       setNewGroupModalOpen(false);
       setEditingGroupId(null);
       setNewGroupForm({ name: "", desc: "", icon: "🔨", selectedUserIds: [] });
@@ -1748,6 +1815,34 @@ function ChatPageContent() {
       toast({
         title: "خطا در ویرایش گروه",
         description: err?.message || "ویرایش گروه انجام نشد.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const updateDefaultChannelMut = useMutation({
+    mutationFn: ({
+      channelId,
+      dto,
+    }: {
+      channelId: string;
+      dto: Parameters<typeof updateDefaultChatChannel>[1];
+    }) => updateDefaultChatChannel(channelId, dto),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["chat-default-channels"] });
+      queryClient.invalidateQueries({ queryKey: ["chat-unread-summary"] });
+      setNewGroupModalOpen(false);
+      setEditingDefaultChannelId(null);
+      setNewGroupForm({ name: "", desc: "", icon: "🔨", selectedUserIds: [] });
+      toast({
+        title: "گروه عمومی ویرایش شد",
+        description: `تغییرات گروه «${updated.name}» ثبت شد.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "خطا در ویرایش گروه عمومی",
+        description: err?.message || "ویرایش گروه عمومی انجام نشد.",
         variant: "destructive",
       });
     },
@@ -1789,11 +1884,13 @@ function ChatPageContent() {
 
   const openCreateGroupModal = () => {
     setEditingGroupId(null);
+    setEditingDefaultChannelId(null);
     setNewGroupForm({ name: "", desc: "", icon: "🔨", selectedUserIds: [] });
     setNewGroupModalOpen(true);
   };
 
   const openEditGroupModal = (group: ChatGroupRow) => {
+    setEditingDefaultChannelId(null);
     setEditingGroupId(group.id);
     setNewGroupForm({
       name: group.name,
@@ -1804,9 +1901,32 @@ function ChatPageContent() {
     setNewGroupModalOpen(true);
   };
 
+  const openEditDefaultChannelModal = (ch: ChannelItem) => {
+    setEditingGroupId(null);
+    setEditingDefaultChannelId(ch.id);
+    setNewGroupForm({
+      name: ch.name,
+      desc: ch.desc || "",
+      icon: ch.icon || "📢",
+      selectedUserIds: [],
+    });
+    setNewGroupModalOpen(true);
+  };
+
   const handleSaveGroup = () => {
     if (!newGroupForm.name.trim()) {
       toast({ title: "نام گروه را وارد کنید", variant: "destructive" });
+      return;
+    }
+    if (editingDefaultChannelId) {
+      updateDefaultChannelMut.mutate({
+        channelId: editingDefaultChannelId,
+        dto: {
+          name: newGroupForm.name.trim(),
+          description: newGroupForm.desc.trim(),
+          icon: newGroupForm.icon,
+        },
+      });
       return;
     }
     const payload = {
@@ -2049,8 +2169,9 @@ function ChatPageContent() {
   );
 
   const normalizedChannelQuery = channelSearch.trim().toLowerCase();
+  const activeChannelPool = conversationFilter === "PROJECTS" ? projectChannels : generalChannels;
   const filteredChannels = normalizedChannelQuery
-    ? allChannels.filter(
+    ? activeChannelPool.filter(
         (ch) =>
           ch.name.toLowerCase().includes(normalizedChannelQuery) ||
           (ch.desc && ch.desc.toLowerCase().includes(normalizedChannelQuery)) ||
@@ -2058,7 +2179,50 @@ function ChatPageContent() {
             ch.group.productionOrderCode.toLowerCase().includes(normalizedChannelQuery)) ||
           ch.id.toLowerCase().includes(normalizedChannelQuery),
       )
-    : allChannels;
+    : activeChannelPool;
+
+  const renderCollapsedChannelButton = (ch: ChannelItem) => {
+    const isSelected = activeTab === "channel" && selectedChannel === ch.id;
+    const unread = unreadChannels.get(ch.id) ?? 0;
+    const tooltipLabel = unread > 0 ? `${ch.name} (${toFa(unread)} خوانده‌نشده)` : ch.name;
+
+    return (
+      <Tooltip key={ch.id}>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedChannel(ch.id);
+              setActiveTab("channel");
+              setMobileShowChat(true);
+            }}
+            aria-label={ch.name}
+            aria-current={isSelected ? "true" : undefined}
+            title={tooltipLabel}
+            className={cn(
+              "relative flex size-10 shrink-0 items-center justify-center rounded-[10px] text-base transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]",
+              isSelected
+                ? "bg-primary/15 ring-1 ring-primary/40 shadow-xs"
+                : "hover:bg-[var(--fill-quaternary)]",
+            )}
+          >
+            <span>{ch.icon}</span>
+            {unread > 0 && (
+              <span
+                data-testid={`chat-collapsed-channel-badge-${ch.id}`}
+                className="absolute -top-1 -start-1 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-black leading-none text-white tabular-nums shadow-xs ring-1 ring-card"
+              >
+                {toFa(unread > 99 ? "99+" : unread)}
+              </span>
+            )}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="left" sideOffset={8}>
+          {tooltipLabel}
+        </TooltipContent>
+      </Tooltip>
+    );
+  };
 
   return (
     <div
@@ -2154,56 +2318,97 @@ function ChatPageContent() {
             </div>
           )}
 
-          {/* فیلترهای سه‌گانه: همه، گروه‌ها، همکاران */}
+          {/* فیلترهای سه‌گانه: همکاران، گروه عمومی، گروه هر پروژه */}
           {!sidebarCollapsed && (
             <div className="p-2 border-b border-border/60 bg-muted/20 shrink-0">
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-card border border-border/60">
+              <div
+                role="tablist"
+                aria-label="دسته‌بندی گفتگوها"
+                data-testid="chat-category-tabs"
+                className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-card border border-border/60"
+              >
                 <button
-                  onClick={() => {
-                    setConversationFilter("ALL");
-                    setActiveTab("channel");
-                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={conversationFilter === "DIRECT"}
+                  data-testid="chat-category-direct"
+                  onClick={() => setConversationFilter("DIRECT")}
                   className={cn(
-                    "flex-1 py-1 rounded-lg text-xs font-bold transition-all text-center",
-                    conversationFilter === "ALL"
-                      ? "bg-primary text-primary-foreground shadow-2xs"
-                      : "text-muted-foreground hover:bg-muted"
-                  )}
-                >
-                  همه
-                </button>
-                <button
-                  onClick={() => {
-                    setConversationFilter("CHANNELS");
-                    setActiveTab("channel");
-                  }}
-                  className={cn(
-                    "flex-1 py-1 rounded-lg text-xs font-bold transition-all text-center flex items-center justify-center gap-1",
-                    conversationFilter === "CHANNELS"
-                      ? "bg-primary text-primary-foreground shadow-2xs"
-                      : "text-muted-foreground hover:bg-muted"
-                  )}
-                >
-                  <Hash className="size-3" />
-                  کانال‌ها ({toFa(allChannels.length)})
-                </button>
-                <button
-                  onClick={() => {
-                    setConversationFilter("DIRECT");
-                    setActiveTab("direct");
-                    if (!selectedUser && otherUsers.length > 0) {
-                      setSelectedUser(otherUsers[0]);
-                    }
-                  }}
-                  className={cn(
-                    "flex-1 py-1 rounded-lg text-xs font-bold transition-all text-center flex items-center justify-center gap-1",
+                    "relative flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[11px] font-bold transition-all min-w-0 cursor-pointer",
                     conversationFilter === "DIRECT"
                       ? "bg-primary text-primary-foreground shadow-2xs"
-                      : "text-muted-foreground hover:bg-muted"
+                      : "text-muted-foreground hover:bg-muted",
                   )}
                 >
-                  <Users className="size-3" />
-                  همکاران ({toFa(otherUsers.length)})
+                  <Users className="size-3 shrink-0" />
+                  <span className="truncate">همکاران</span>
+                  <span className="text-[10px] opacity-80 tabular-nums">({toFa(otherUsers.length)})</span>
+                  {directUnreadCount > 0 && (
+                    <span
+                      data-testid="chat-category-direct-unread"
+                      className="shrink-0 rounded-full bg-rose-600 px-1 text-[9px] font-black leading-4 text-white tabular-nums"
+                    >
+                      {toFa(directUnreadCount > 99 ? "99+" : directUnreadCount)}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={conversationFilter === "GENERAL"}
+                  data-testid="chat-category-general"
+                  onClick={() => {
+                    setConversationFilter("GENERAL");
+                    setChannelSearch("");
+                    setShowChannelSearch(false);
+                  }}
+                  className={cn(
+                    "relative flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[11px] font-bold transition-all min-w-0 cursor-pointer",
+                    conversationFilter === "GENERAL"
+                      ? "bg-primary text-primary-foreground shadow-2xs"
+                      : "text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  <Hash className="size-3 shrink-0" />
+                  <span className="truncate">گروه عمومی</span>
+                  <span className="text-[10px] opacity-80 tabular-nums">({toFa(generalChannels.length)})</span>
+                  {generalUnreadCount > 0 && (
+                    <span
+                      data-testid="chat-category-general-unread"
+                      className="shrink-0 rounded-full bg-rose-600 px-1 text-[9px] font-black leading-4 text-white tabular-nums"
+                    >
+                      {toFa(generalUnreadCount > 99 ? "99+" : generalUnreadCount)}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={conversationFilter === "PROJECTS"}
+                  data-testid="chat-category-projects"
+                  onClick={() => {
+                    setConversationFilter("PROJECTS");
+                    setChannelSearch("");
+                    setShowChannelSearch(false);
+                  }}
+                  className={cn(
+                    "relative flex items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[11px] font-bold transition-all min-w-0 cursor-pointer",
+                    conversationFilter === "PROJECTS"
+                      ? "bg-primary text-primary-foreground shadow-2xs"
+                      : "text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  <FolderKanban className="size-3 shrink-0" />
+                  <span className="truncate">گروه پروژه</span>
+                  <span className="text-[10px] opacity-80 tabular-nums">({toFa(projectChannels.length)})</span>
+                  {projectUnreadCount > 0 && (
+                    <span
+                      data-testid="chat-category-projects-unread"
+                      className="shrink-0 rounded-full bg-rose-600 px-1 text-[9px] font-black leading-4 text-white tabular-nums"
+                    >
+                      {toFa(projectUnreadCount > 99 ? "99+" : projectUnreadCount)}
+                    </span>
+                  )}
                 </button>
               </div>
             </div>
@@ -2212,119 +2417,87 @@ function ChatPageContent() {
           {/* فهرست پیمایشی گفتگوها */}
           {sidebarCollapsed ? (
             <div className="min-h-0 flex-1 overflow-y-auto p-2 flex flex-col items-center gap-1.5">
-              {(conversationFilter === "ALL" || conversationFilter === "CHANNELS") &&
-                allChannels.map((ch) => {
-                  const isSelected = activeTab === "channel" && selectedChannel === ch.id;
-                  const unread = unreadChannels.get(ch.id) ?? 0;
-                  const tooltipLabel = unread > 0 ? `${ch.name} (${toFa(unread)} خوانده‌نشده)` : ch.name;
+              {generalChannels.map(renderCollapsedChannelButton)}
 
-                  return (
-                    <Tooltip key={ch.id}>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedChannel(ch.id);
-                            setActiveTab("channel");
-                            setMobileShowChat(true);
-                          }}
-                          aria-label={ch.name}
-                          aria-current={isSelected ? "true" : undefined}
-                          title={tooltipLabel}
-                          className={cn(
-                            "relative flex size-10 shrink-0 items-center justify-center rounded-[10px] text-base transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]",
-                            isSelected
-                              ? "bg-primary/15 ring-1 ring-primary/40 shadow-xs"
-                              : "hover:bg-[var(--fill-quaternary)]",
-                          )}
-                        >
-                          <span>{ch.icon}</span>
-                          {unread > 0 && (
-                            <span
-                              data-testid={`chat-collapsed-channel-badge-${ch.id}`}
-                              className="absolute -top-1 -start-1 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-black leading-none text-white tabular-nums shadow-xs ring-1 ring-card"
-                            >
-                              {toFa(unread > 99 ? "99+" : unread)}
-                            </span>
-                          )}
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="left" sideOffset={8}>
-                        {tooltipLabel}
-                      </TooltipContent>
-                    </Tooltip>
-                  );
-                })}
+              {projectChannels.length > 0 && (
+                <>
+                  <div className="my-1 h-px w-8 shrink-0 bg-border/80" />
+                  {projectChannels.map(renderCollapsedChannelButton)}
+                </>
+              )}
 
-              {conversationFilter === "ALL" && otherUsers.length > 0 && (
+              {otherUsers.length > 0 && (
                 <div className="my-1 h-px w-8 shrink-0 bg-border/80" />
               )}
 
-              {(conversationFilter === "ALL" || conversationFilter === "DIRECT") &&
-                otherUsers.map((u) => {
-                  const isSelected = activeTab === "direct" && selectedUser?.id === u.id;
-                  const unread = unreadDirect.get(u.id) ?? 0;
-                  const roleLabel = ROLE_LABELS[u.role] || u.role;
-                  const tooltipLabel =
-                    unread > 0
-                      ? `${u.fullName} • ${roleLabel} (${toFa(unread)} خوانده‌نشده)`
-                      : `${u.fullName} • ${roleLabel}`;
+              {otherUsers.map((u) => {
+                const isSelected = activeTab === "direct" && selectedUser?.id === u.id;
+                const unread = unreadDirect.get(u.id) ?? 0;
+                const roleLabel = ROLE_LABELS[u.role] || u.role;
+                const tooltipLabel =
+                  unread > 0
+                    ? `${u.fullName} • ${roleLabel} (${toFa(unread)} خوانده‌نشده)`
+                    : `${u.fullName} • ${roleLabel}`;
 
-                  return (
-                    <Tooltip key={u.id}>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedUser(u);
-                            setActiveTab("direct");
-                            setMobileShowChat(true);
-                          }}
-                          aria-label={u.fullName}
-                          aria-current={isSelected ? "true" : undefined}
-                          title={tooltipLabel}
-                          className={cn(
-                            "relative flex size-10 shrink-0 items-center justify-center rounded-[10px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]",
-                            isSelected
-                              ? "bg-primary/15 ring-1 ring-primary/40 shadow-xs"
-                              : "hover:bg-[var(--fill-quaternary)]",
-                          )}
-                        >
-                          <div className="relative">
-                            <ProfileAvatar
-                              assetId={u.avatarAssetId}
-                              name={u.fullName}
-                              className="size-8 border border-primary/20 shadow-2xs"
-                              fallbackClassName="text-xs font-bold"
-                            />
-                            <span className="absolute bottom-0 right-0 size-2 rounded-full bg-emerald-500 ring-2 ring-card" />
-                          </div>
-                          {unread > 0 && (
-                            <span
-                              data-testid={`chat-collapsed-user-badge-${u.id}`}
-                              className="absolute -top-1 -start-1 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-black leading-none text-white tabular-nums shadow-xs ring-1 ring-card"
-                            >
-                              {toFa(unread > 99 ? "99+" : unread)}
-                            </span>
-                          )}
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="left" sideOffset={8}>
-                        {tooltipLabel}
-                      </TooltipContent>
-                    </Tooltip>
-                  );
-                })}
+                return (
+                  <Tooltip key={u.id}>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedUser(u);
+                          setActiveTab("direct");
+                          setMobileShowChat(true);
+                        }}
+                        aria-label={u.fullName}
+                        aria-current={isSelected ? "true" : undefined}
+                        title={tooltipLabel}
+                        className={cn(
+                          "relative flex size-10 shrink-0 items-center justify-center rounded-[10px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]",
+                          isSelected
+                            ? "bg-primary/15 ring-1 ring-primary/40 shadow-xs"
+                            : "hover:bg-[var(--fill-quaternary)]",
+                        )}
+                      >
+                        <div className="relative">
+                          <ProfileAvatar
+                            assetId={u.avatarAssetId}
+                            name={u.fullName}
+                            className="size-8 border border-primary/20 shadow-2xs"
+                            fallbackClassName="text-xs font-bold"
+                          />
+                          <span className="absolute bottom-0 right-0 size-2 rounded-full bg-emerald-500 ring-2 ring-card" />
+                        </div>
+                        {unread > 0 && (
+                          <span
+                            data-testid={`chat-collapsed-user-badge-${u.id}`}
+                            className="absolute -top-1 -start-1 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-black leading-none text-white tabular-nums shadow-xs ring-1 ring-card"
+                          >
+                            {toFa(unread > 99 ? "99+" : unread)}
+                          </span>
+                        )}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="left" sideOffset={8}>
+                      {tooltipLabel}
+                    </TooltipContent>
+                  </Tooltip>
+                );
+              })}
             </div>
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-2.5">
-              {/* بخش کانال‌ها و گروه‌ها */}
-              {(conversationFilter === "ALL" || conversationFilter === "CHANNELS") && (
+              {/* بخش گروه عمومی یا گروه هر پروژه */}
+              {(conversationFilter === "GENERAL" || conversationFilter === "PROJECTS") && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between px-2 py-1 text-[11px] font-bold text-muted-foreground">
                     <span className="flex items-center gap-1">
-                      <Hash className="size-3 text-primary" />
-                      کانال‌ها و گروه‌ها
+                      {conversationFilter === "PROJECTS" ? (
+                        <FolderKanban className="size-3 text-primary" />
+                      ) : (
+                        <Hash className="size-3 text-primary" />
+                      )}
+                      {conversationFilter === "PROJECTS" ? "گروه هر پروژه" : "گروه‌های عمومی"}
                     </span>
                     <button
                       type="button"
@@ -2337,8 +2510,16 @@ function ChatPageContent() {
                           return next;
                         });
                       }}
-                      aria-label="جستجو در کانال‌ها و گروه‌ها"
-                      title="جستجو در کانال‌ها و گروه‌ها"
+                      aria-label={
+                        conversationFilter === "PROJECTS"
+                          ? "جستجو در گروه‌های پروژه"
+                          : "جستجو در گروه‌های عمومی"
+                      }
+                      title={
+                        conversationFilter === "PROJECTS"
+                          ? "جستجو در گروه‌های پروژه"
+                          : "جستجو در گروه‌های عمومی"
+                      }
                       className={cn(
                         "p-1 rounded-md transition-colors cursor-pointer",
                         showChannelSearch || channelSearch
@@ -2364,7 +2545,11 @@ function ChatPageContent() {
                             setShowChannelSearch(false);
                           }
                         }}
-                        placeholder="جستجوی کانال یا گروه..."
+                        placeholder={
+                          conversationFilter === "PROJECTS"
+                            ? "جستجوی نام پروژه یا کد سفارش..."
+                            : "جستجوی کانال یا گروه عمومی..."
+                        }
                         className="h-7 ps-7 pe-6 text-[11px] bg-muted/40 border-border/60 rounded-lg"
                       />
                       {channelSearch && (
@@ -2384,13 +2569,20 @@ function ChatPageContent() {
                   )}
 
                   {filteredChannels.length === 0 ? (
-                    <p className="px-2 py-2 text-[11px] text-muted-foreground text-center">
-                      گروه یا کانالی یافت نشد.
+                    <p className="px-2 py-4 text-[11px] text-muted-foreground text-center">
+                      {conversationFilter === "PROJECTS"
+                        ? normalizedChannelQuery
+                          ? "گروه پروژه‌ای یافت نشد."
+                          : "هنوز گروه پروژه‌ای ایجاد نشده است."
+                        : "گروه یا کانالی یافت نشد."}
                     </p>
                   ) : (
                     filteredChannels.map((ch) => {
                     const isSelected = activeTab === "channel" && selectedChannel === ch.id;
                     const unread = unreadChannels.get(ch.id) ?? 0;
+                    const subLabel =
+                      ch.desc ||
+                      (ch.group?.productionOrderCode ? `کد سفارش: ${ch.group.productionOrderCode}` : undefined);
 
                     return (
                       <button
@@ -2439,9 +2631,9 @@ function ChatPageContent() {
                               )}
                             </div>
                           </div>
-                          {ch.desc && (
+                          {subLabel && (
                             <span className="text-[10px] text-muted-foreground font-normal truncate mt-0.5">
-                              {ch.desc}
+                              {subLabel}
                             </span>
                           )}
                         </div>
@@ -2453,7 +2645,7 @@ function ChatPageContent() {
               )}
 
               {/* بخش همکاران و پیام مستقیم */}
-              {(conversationFilter === "ALL" || conversationFilter === "DIRECT") && (
+              {conversationFilter === "DIRECT" && (
                 <div className="space-y-1 pt-1">
                   <div className="px-2 py-1 flex items-center justify-between text-[11px] font-bold text-muted-foreground">
                     <span className="flex items-center gap-1">
@@ -2473,7 +2665,12 @@ function ChatPageContent() {
                     />
                   </div>
 
-                  {filteredUsers.map((u) => {
+                  {filteredUsers.length === 0 ? (
+                    <p className="px-2 py-4 text-[11px] text-muted-foreground text-center">
+                      همکاری یافت نشد.
+                    </p>
+                  ) : (
+                    filteredUsers.map((u) => {
                     const isSelected = activeTab === "direct" && selectedUser?.id === u.id;
                     const unread = unreadDirect.get(u.id) ?? 0;
 
@@ -2514,7 +2711,8 @@ function ChatPageContent() {
                         )}
                       </button>
                     );
-                  })}
+                    })
+                  )}
                 </div>
               )}
             </div>
@@ -2556,7 +2754,7 @@ function ChatPageContent() {
               <div className="flex items-center gap-2 text-[11px] text-muted-foreground min-w-0">
                 <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
                 <span className="truncate font-medium">
-                  {toFa(allChannels.length)} کانال · {toFa(otherUsers.length)} همکار
+                  {toFa(generalChannels.length)} عمومی · {toFa(projectChannels.length)} پروژه · {toFa(otherUsers.length)} همکار
                 </span>
               </div>
             )}
@@ -2712,8 +2910,22 @@ function ChatPageContent() {
                 <span className="hidden sm:inline">اطلاعات پروژه</span>
               </button>
             )}
+            {activeTab === "channel" && currentChannelObj?.isDefault && isCurrentUserManager && (
+              <button
+                type="button"
+                data-testid="chat-edit-default-channel-btn"
+                onClick={() => openEditDefaultChannelModal(currentChannelObj)}
+                title="ویرایش گروه عمومی"
+                aria-label="ویرایش گروه عمومی"
+                className="p-1.5 rounded-lg border border-border bg-card text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+              >
+                <Pencil className="size-3.5" />
+              </button>
+            )}
             {activeTab === "channel" && currentChannelObj?.group && (
-              (currentChannelObj.group.canManage ?? currentChannelObj.group.isCreator) ? (
+              (currentChannelObj.group.productionOrderId
+                ? Boolean(currentChannelObj.group.canManage) && isCurrentUserManager
+                : (currentChannelObj.group.canManage ?? currentChannelObj.group.isCreator)) ? (
                 <>
                   <button
                     type="button"
@@ -2889,7 +3101,10 @@ function ChatPageContent() {
             groupId={currentChannelObj.group.id}
             expanded={isProjectInfoExpanded}
             onToggleExpanded={() => setIsProjectInfoExpanded((v) => !v)}
-            canAccessOrderPage={canAccessAdmin(currentUser)}
+            canAccessOrderPage={isCurrentUserManager}
+            onOpenEditGroup={() =>
+              currentChannelObj?.group && openEditGroupModal(currentChannelObj.group)
+            }
           />
         )}
 
@@ -3935,12 +4150,17 @@ function ChatPageContent() {
             <div className="flex items-center justify-between border-b border-border/80 pb-3">
               <h3 className="font-bold text-base text-foreground flex items-center gap-2">
                 <Users className="size-5 text-primary" />
-                {editingGroupId ? "ویرایش گروه / کانال کاری" : "ساخت گروه / کانال کاری جدید"}
+                {editingDefaultChannelId
+                  ? "ویرایش گروه عمومی"
+                  : editingGroupId
+                    ? "ویرایش گروه / کانال کاری"
+                    : "ساخت گروه / کانال کاری جدید"}
               </h3>
               <button
                 onClick={() => {
                   setNewGroupModalOpen(false);
                   setEditingGroupId(null);
+                  setEditingDefaultChannelId(null);
                 }}
                 className="text-muted-foreground hover:text-foreground text-sm p-1"
               >
@@ -3972,7 +4192,7 @@ function ChatPageContent() {
               <div>
                 <label className="text-foreground block mb-1 font-bold">انتخاب نشان / آیکون گروه:</label>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {["🔨", "📐", "🎨", "🚚", "💼", "📢", "⚙️", "🏢"].map((ico) => (
+                  {["📢", "🔨", "💼", "📦", "📐", "🎨", "🚚", "⚙️", "🏢", "👥"].map((ico) => (
                     <button
                       key={ico}
                       type="button"
@@ -3990,60 +4210,66 @@ function ChatPageContent() {
                 </div>
               </div>
 
-              <div>
-                <label className="text-foreground block mb-1 font-bold">
-                  {editingGroupId ? "مدیریت اعضای گروه:" : "افزودن اعضای اولیه به گروه:"}
-                </label>
-                <div className="max-h-40 overflow-y-auto space-y-1 p-2 rounded-xl border border-border/80 bg-muted/20">
-                  {(() => {
-                    const editingGrp = editingGroupId
-                      ? (chatGroupsQ.data || []).find((g) => g.id === editingGroupId)
-                      : null;
-                    const knownIds = new Set(otherUsers.map((u) => u.id));
-                    const extraExistingMembers = (editingGrp?.members || [])
-                      .filter((m) => m.id !== currentUser?.id && !knownIds.has(m.id))
-                      .map((m) => ({ ...m, isInactive: true }));
-                    const list = [
-                      ...otherUsers.map((u) => ({ ...u, isInactive: false })),
-                      ...extraExistingMembers,
-                    ];
-                    return list.map((u) => {
-                      const isSelected = newGroupForm.selectedUserIds.includes(u.id);
-                      return (
-                        <label
-                          key={u.id}
-                          className="flex items-center justify-between p-1.5 rounded-lg hover:bg-card cursor-pointer transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            <Checkbox
-                              checked={isSelected}
-                              onCheckedChange={() => {
-                                const updated = isSelected
-                                  ? newGroupForm.selectedUserIds.filter((id) => id !== u.id)
-                                  : [...newGroupForm.selectedUserIds, u.id];
-                                setNewGroupForm({ ...newGroupForm, selectedUserIds: updated });
-                              }}
-                            />
-                            <ProfileAvatar
-                              assetId={u.avatarAssetId}
-                              name={u.fullName}
-                              className="size-6 shrink-0"
-                              fallbackClassName="text-[10px]"
-                            />
-                            <span className="text-xs text-foreground font-medium">
-                              {u.fullName}
-                              {u.isInactive && (
-                                <span className="ms-1 text-[10px] text-amber-600">(غیرفعال)</span>
-                              )}
-                            </span>
-                          </div>
-                          <span className="text-[10px] text-muted-foreground">{ROLE_LABELS[u.role] || u.role}</span>
-                        </label>
-                      );
-                    });
-                  })()}
+              {editingDefaultChannelId ? (
+                <div className="rounded-xl border border-border/80 bg-muted/20 p-3 text-[11px] text-muted-foreground leading-relaxed">
+                  این گروه عمومی به‌صورت پیش‌فرض برای همهٔ پرسنل فعال است و اعضای آن به‌طور خودکار هماهنگ می‌شوند.
                 </div>
-              </div>
+              ) : (
+                <div>
+                  <label className="text-foreground block mb-1 font-bold">
+                    {editingGroupId ? "مدیریت اعضای گروه:" : "افزودن اعضای اولیه به گروه:"}
+                  </label>
+                  <div className="max-h-40 overflow-y-auto space-y-1 p-2 rounded-xl border border-border/80 bg-muted/20">
+                    {(() => {
+                      const editingGrp = editingGroupId
+                        ? (chatGroupsQ.data || []).find((g) => g.id === editingGroupId)
+                        : null;
+                      const knownIds = new Set(otherUsers.map((u) => u.id));
+                      const extraExistingMembers = (editingGrp?.members || [])
+                        .filter((m) => m.id !== currentUser?.id && !knownIds.has(m.id))
+                        .map((m) => ({ ...m, isInactive: true }));
+                      const list = [
+                        ...otherUsers.map((u) => ({ ...u, isInactive: false })),
+                        ...extraExistingMembers,
+                      ];
+                      return list.map((u) => {
+                        const isSelected = newGroupForm.selectedUserIds.includes(u.id);
+                        return (
+                          <label
+                            key={u.id}
+                            className="flex items-center justify-between p-1.5 rounded-lg hover:bg-card cursor-pointer transition-colors"
+                          >
+                            <div className="flex items-center gap-2">
+                              <Checkbox
+                                checked={isSelected}
+                                onCheckedChange={() => {
+                                  const updated = isSelected
+                                    ? newGroupForm.selectedUserIds.filter((id) => id !== u.id)
+                                    : [...newGroupForm.selectedUserIds, u.id];
+                                  setNewGroupForm({ ...newGroupForm, selectedUserIds: updated });
+                                }}
+                              />
+                              <ProfileAvatar
+                                assetId={u.avatarAssetId}
+                                name={u.fullName}
+                                className="size-6 shrink-0"
+                                fallbackClassName="text-[10px]"
+                              />
+                              <span className="text-xs text-foreground font-medium">
+                                {u.fullName}
+                                {u.isInactive && (
+                                  <span className="ms-1 text-[10px] text-amber-600">(غیرفعال)</span>
+                                )}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-muted-foreground">{ROLE_LABELS[u.role] || u.role}</span>
+                          </label>
+                        );
+                      });
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-border/80">
@@ -4053,6 +4279,7 @@ function ChatPageContent() {
                 onClick={() => {
                   setNewGroupModalOpen(false);
                   setEditingGroupId(null);
+                  setEditingDefaultChannelId(null);
                 }}
                 className="rounded-xl"
               >
@@ -4061,10 +4288,14 @@ function ChatPageContent() {
               <Button
                 size="sm"
                 onClick={handleSaveGroup}
-                disabled={createGroupMut.isPending || updateGroupMut.isPending}
+                disabled={
+                  createGroupMut.isPending ||
+                  updateGroupMut.isPending ||
+                  updateDefaultChannelMut.isPending
+                }
                 className="bg-primary text-primary-foreground font-bold rounded-xl"
               >
-                {editingGroupId ? "ذخیره تغییرات" : "تأیید و ساخت گروه"}
+                {editingGroupId || editingDefaultChannelId ? "ذخیره تغییرات" : "تأیید و ساخت گروه"}
               </Button>
             </div>
           </div>

@@ -15,8 +15,13 @@ export default function ArshamComparePage() {
   return (
     <div dir="rtl" className="space-y-6 p-4">
       <div>
-        <h1 className="text-xl font-black">مقایسهٔ کاتالوگ تصویری آرشام دکور</h1>
-        <p className="text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-black">مقایسهٔ کاتالوگ تصویری آرشام دکور</h1>
+          <Badge variant="outline" className="text-[11px] border-amber-500/40 bg-amber-500/10 text-amber-700">
+            مرجع ایستا — کاتالوگ طراحی (نه آمار زنده تولید)
+          </Badge>
+        </div>
+        <p className="text-xs text-muted-foreground mt-1">
           «عکس آشپزخانه (مرجع) ← پیش‌نمایش تک‌درب کاردو (هندسه)». تصاویر بازسازی‌شده با برچسب مشخص‌اند.
         </p>
       </div>

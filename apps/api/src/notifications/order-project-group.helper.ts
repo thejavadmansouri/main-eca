@@ -54,6 +54,58 @@ const PRIORITY_LABELS: Record<number, string> = {
   3: 'اضطراری',
 };
 
+export interface ProjectGroupSettings {
+  showProductionProgress: boolean;
+  showMeasurements: boolean;
+  showProjectPhotos: boolean;
+  showOrderNotes: boolean;
+  showCustomerName: boolean;
+  showCustomerPhoneToManagers: boolean;
+  showDeliveryInfo: boolean;
+  allowMemberUploads: boolean;
+}
+
+export const DEFAULT_PROJECT_GROUP_SETTINGS: ProjectGroupSettings = {
+  showProductionProgress: true,
+  showMeasurements: true,
+  showProjectPhotos: true,
+  showOrderNotes: true,
+  showCustomerName: true,
+  showCustomerPhoneToManagers: true,
+  showDeliveryInfo: false,
+  allowMemberUploads: true,
+};
+
+export function normalizeProjectGroupSettings(raw?: unknown): ProjectGroupSettings {
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const boolOr = (key: keyof ProjectGroupSettings) =>
+    typeof src[key] === 'boolean' ? (src[key] as boolean) : DEFAULT_PROJECT_GROUP_SETTINGS[key];
+  return {
+    showProductionProgress: boolOr('showProductionProgress'),
+    showMeasurements: boolOr('showMeasurements'),
+    showProjectPhotos: boolOr('showProjectPhotos'),
+    showOrderNotes: boolOr('showOrderNotes'),
+    showCustomerName: boolOr('showCustomerName'),
+    showCustomerPhoneToManagers: boolOr('showCustomerPhoneToManagers'),
+    showDeliveryInfo: boolOr('showDeliveryInfo'),
+    allowMemberUploads: boolOr('allowMemberUploads'),
+  };
+}
+
+export const PROJECT_GROUP_BLOCKED_REFERENCE_TYPES = new Set([
+  'sale_invoice',
+  'customer',
+  'crm_lead',
+  'online_order',
+]);
+
+export function isProjectGroupManagerRole(role?: string | null): boolean {
+  return ['ADMIN', 'MANAGER'].includes(String(role || '').toUpperCase());
+}
+
 export interface OrderChatGroupNamingInput {
   code: string;
   projectTitle?: string | null;
@@ -151,11 +203,10 @@ export function buildOrderChatGroupName(order: OrderChatGroupNamingInput): strin
 }
 
 /**
- * خلاصهٔ کوتاه برای زیرعنوان گروه کاری (حداکثر ۳۰۰ کاراکتر).
+ * خلاصهٔ کوتاه و صرفاً تولیدی برای زیرعنوان گروه پروژه (حداکثر ۳۰۰ کاراکتر، بدون شماره و مبلغ).
  */
 export function buildOrderChatGroupDescription(order: OrderChatGroupNamingInput): string {
   const parts: string[] = [`سفارش ${order.code}`];
-  if (order.customerName?.trim()) parts.push(`مشتری: ${order.customerName.trim()}`);
   if (order.product?.name?.trim()) {
     const qty = order.targetQuantity ? ` (${formatQty(order.targetQuantity)})` : '';
     parts.push(`${order.product.name.trim()}${qty}`);
@@ -193,7 +244,7 @@ export function resolveStationDisplayName(code: string, workstationName?: string
 }
 
 /**
- * ساخت پیام آغازین شامل اطلاعات کامل اجرایی پروژه بدون نمایش ارقام محرمانه مالی/قیمتی.
+ * ساخت پیام آغازین شامل روند تولید و لیست اندازه‌ها بدون اطلاعات مالی، شماره تلفن مشتری یا میزان متریال مصرفی.
  */
 export function formatProjectBriefMessage(dossier: ProjectBriefDossierInput): string {
   const lines: string[] = [];
@@ -212,21 +263,6 @@ export function formatProjectBriefMessage(dossier: ProjectBriefDossierInput): st
   if (due) specParts.push(`موعد تحویل: ${due}`);
   else if (est) specParts.push(`تحویل برآوردی: ${est}`);
   if (specParts.length) lines.push(`📋 مشخصات: ${specParts.join(' | ')}`);
-
-  const customerParts: string[] = [];
-  if (dossier.customerName?.trim()) customerParts.push(`سفارش‌دهنده: ${dossier.customerName.trim()}`);
-  if (dossier.customerPhone?.trim()) customerParts.push(`تلفن: ${dossier.customerPhone.trim()}`);
-  if (dossier.endClientName?.trim()) customerParts.push(`کارفرمای نهایی: ${dossier.endClientName.trim()}`);
-  if (customerParts.length) lines.push(`👤 مشتری: ${customerParts.join(' | ')}`);
-
-  const destLabel =
-    (dossier.deliveryDestination && DELIVERY_DESTINATION_LABELS[dossier.deliveryDestination]) ||
-    dossier.deliveryDestination ||
-    '';
-  const deliveryParts: string[] = [];
-  if (destLabel) deliveryParts.push(destLabel);
-  if (dossier.deliveryAddress?.trim()) deliveryParts.push(`نشانی: ${dossier.deliveryAddress.trim()}`);
-  if (deliveryParts.length) lines.push(`📍 تحویل: ${deliveryParts.join(' — ')}`);
 
   if (dossier.routeNames?.length) {
     lines.push(`🏭 مسیر تولید: ${dossier.routeNames.join(' ← ')}`);
@@ -250,12 +286,7 @@ export function formatProjectBriefMessage(dossier: ProjectBriefDossierInput): st
     ];
     if ((dossier.cncCount ?? 0) > 0) cutBits.push(`CNC: ${dossier.cncCount} ردیف`);
     if ((dossier.edgeBandedCount ?? 0) > 0) cutBits.push(`نوار لبه: ${dossier.edgeBandedCount} ردیف`);
-    if (dossier.materialTypes?.length) {
-      const sample = dossier.materialTypes.slice(0, 4).join('، ');
-      const extra = dossier.materialTypes.length > 4 ? ` و ${dossier.materialTypes.length - 4} مورد دیگر` : '';
-      cutBits.push(`ورق‌ها: ${sample}${extra}`);
-    }
-    lines.push(`🪚 لیست برش: ${cutBits.join(' | ')}`);
+    lines.push(`📐 لیست اندازه‌ها و برش: ${cutBits.join(' | ')}`);
   }
 
   if (dossier.profiles?.length) {
@@ -267,25 +298,66 @@ export function formatProjectBriefMessage(dossier: ProjectBriefDossierInput): st
     lines.push(`🪟 پروفیل و شیشه: ${profileText}${more}`);
   }
 
-  if (dossier.bomMaterials?.length) {
-    const bomText = dossier.bomMaterials
-      .slice(0, 6)
-      .map((m) => `${m.materialName}: ${formatQty(m.plannedQuantity)} ${m.unit || ''}`.trim())
-      .join('، ');
-    const more = dossier.bomMaterials.length > 6 ? ` (+${dossier.bomMaterials.length - 6} قلم)` : '';
-    lines.push(`📦 اقلام فرمول ساخت: ${bomText}${more}`);
-  }
-
-  if (dossier.assignedInstaller?.trim()) {
-    const phone = dossier.installerPhone?.trim() ? ` (${dossier.installerPhone.trim()})` : '';
-    lines.push(`👷 نصاب مسئول: ${dossier.assignedInstaller.trim()}${phone}`);
-  }
-
   if (dossier.notes?.trim()) {
     const cleanNotes = dossier.notes.trim().slice(0, 600);
-    lines.push(`📝 توضیحات سفارش:\n${cleanNotes}`);
+    lines.push(`📝 توضیحات فنی سفارش:\n${cleanNotes}`);
   }
 
-  lines.push('ℹ️ تمام جزئیات کامل پروژه در پنل «اطلاعات پروژه» بالای همین گروه در دسترس است.');
+  lines.push('ℹ️ روند تولید، لیست اندازه‌ها و عکس‌های پروژه در پنل «اطلاعات پروژه» بالای همین گروه در دسترس است.');
   return lines.join('\n');
+}
+
+export interface SanitizedStageUpdate {
+  id: string;
+  stationCode: string;
+  title: string;
+  notes: string | null;
+  photos: string[];
+  photosCount: number;
+  operatorName: string | null;
+  createdAt: Date | string;
+}
+
+/**
+ * پالایش گزارش‌های مراحل تولید برای گروه پروژه:
+ * حذف امضای کارفرما از گالری و حذف مقادیر متریال مصرفی (متر روکش، گرم رنگ و ...).
+ */
+export function sanitizeStageUpdateForProjectGroup(u: {
+  id: string;
+  stationCode: string;
+  title: string;
+  notes?: string | null;
+  photos?: string[] | null;
+  operatorName?: string | null;
+  createdAt: Date | string;
+}): SanitizedStageUpdate {
+  const rawTitle = String(u.title || '').trim();
+  const isSignatureUpdate = rawTitle.includes('امضای رضایت');
+  const rawPhotos = Array.isArray(u.photos) ? u.photos.filter((p) => typeof p === 'string' && p.trim()) : [];
+  const photos = isSignatureUpdate ? [] : rawPhotos;
+
+  let title = rawTitle;
+  let notes = u.notes ?? null;
+
+  if (title.startsWith('مصرف روکش')) {
+    const stripped = title.replace(/^مصرف روکش\s*/u, '').replace(/\s*\([^)]*متر[^)]*\)\s*$/u, '').trim();
+    title = stripped ? `اجرای روکش ${stripped}` : 'اجرای روکش در ایستگاه';
+    notes = null;
+  } else if (
+    notes &&
+    (/وزن کل\s*[\d,.\u06F0-\u06F9]+\s*گرم/u.test(notes) || /بچ رنگ/u.test(notes))
+  ) {
+    notes = 'آماده‌سازی و ترکیب رنگ در ایستگاه انجام شد.';
+  }
+
+  return {
+    id: u.id,
+    stationCode: u.stationCode,
+    title,
+    notes,
+    photos,
+    photosCount: photos.length,
+    operatorName: u.operatorName ?? null,
+    createdAt: u.createdAt,
+  };
 }

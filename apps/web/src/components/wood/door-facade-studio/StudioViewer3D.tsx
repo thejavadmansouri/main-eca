@@ -11,6 +11,7 @@ import {
   EyeOff,
   Focus,
   Layers,
+  Link2,
   Maximize2,
   Pencil,
   RotateCcw,
@@ -19,7 +20,25 @@ import {
   Wrench,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useStudioStore } from './studio-store';
+import { CadTip } from './StudioTooltip';
+import type { ParametricAssemblySpec } from '@warehouse-os/wood-engine';
+import {
+  countHiddenSceneItems,
+  findParametricPartForKey,
+  isRowHiddenInScene,
+  isScenePartHidden,
+} from './scene-visibility';
+import {
+  deriveFaceIdFrom3DPartKey,
+  format3DPartLabelFa,
+  isPlate3DPartKey,
+} from './scene-part-labels';
+import { extractLiveCollisions } from './pair-relation-helpers';
+import {
+  resolveAnchorPartRefFromState,
+  useStudioStore,
+  type StudioPartRef,
+} from './studio-store';
 import {
   applySceneDisplayMode,
   buildStudioScene,
@@ -123,41 +142,6 @@ function probeWebGLSupport(canvas: HTMLCanvasElement): boolean {
   }
 }
 
-function isPlate3DPartKey(partKey: string): boolean {
-  return (
-    partKey === 'top-cap' ||
-    partKey === 'bottom-cap' ||
-    partKey === 'bulkhead' ||
-    partKey.startsWith('bulkhead-') ||
-    partKey.startsWith('bh-')
-  );
-}
-
-function deriveFaceIdFrom3DPartKey(partKey: string): string | null {
-  if (isPlate3DPartKey(partKey)) return partKey;
-  const numMatch = /^(?:stave|face)-(\d+)$/.exec(partKey);
-  if (numMatch) return `face-${numMatch[1]}`;
-  if (partKey.startsWith('stave-')) return partKey.slice('stave-'.length);
-  if (partKey.startsWith('flat-')) return partKey.slice('flat-'.length);
-  const sm = /^strip-(.+)$/.exec(partKey);
-  if (sm) return sm[1]!;
-  return null;
-}
-
-function format3DPartLabelFa(partKey: string, faceId: string | null, zMm?: number): string {
-  if (partKey === 'top-cap') return 'سقف / درپوش بالای ستون';
-  if (partKey === 'bottom-cap') return 'کف / درپوش پایین ستون';
-  if (isPlate3DPartKey(partKey)) {
-    return typeof zMm === 'number'
-      ? `قید داخلی (${partKey}) — ارتفاع ${Math.round(zMm)}mm`
-      : `قید داخلی (${partKey})`;
-  }
-  const faceIdxMatch = /^face-(\d+)$/.exec(faceId ?? '');
-  if (faceIdxMatch) return `ضلع ${Number(faceIdxMatch[1]) + 1} (${faceId})`;
-  if (faceId) return `بخش ${faceId}`;
-  return `قطعه ${partKey}`;
-}
-
 export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.Element {
   const compiledPlan = useStudioStore(s => s.compiledPlan);
   const draft = useStudioStore(s => s.draft);
@@ -176,21 +160,54 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
   const [pickedPart, setPickedPart] = React.useState<{
     rowId: string;
     partKey: string;
+    partId: string | null;
     faceId: string | null;
     isPlate: boolean;
     labelFa: string;
   } | null>(null);
-  const [hiddenPartKeys, setHiddenPartKeys] = React.useState<Set<string>>(() => new Set());
-  const [isolatedPartKey, setIsolatedPartKey] = React.useState<string | null>(null);
   const [xrayBody, setXrayBody] = React.useState<boolean>(false);
   const [webglUnavailable, setWebglUnavailable] = React.useState<boolean>(false);
+
+  // Eye state lives in the draft (survives 2D/3D switches, reloads and saves);
+  // isolation lives in the store (survives 2D/3D switches, not saved).
+  const sceneIsolation = useStudioStore(s => s.sceneIsolation);
+  const setSceneIsolation = useStudioStore(s => s.setSceneIsolation);
+  const toggleScenePartHidden = useStudioStore(s => s.toggleScenePartHidden);
+  const showAllInScene = useStudioStore(s => s.showAllInScene);
+  const setRowHiddenInScene = useStudioStore(s => s.setRowHiddenInScene);
+  const isolatedPartKey = sceneIsolation?.partKey ?? null;
+  const isolatedRowId = sceneIsolation?.rowId ?? null;
+  const hiddenSceneCount = React.useMemo(() => countHiddenSceneItems(draft), [draft]);
+
+  const selectedPartPair = useStudioStore(s => s.selectedPartPair);
+  const selectedParts = useStudioStore(s => s.selectedParts);
+  const pairAnchorPart = useStudioStore(s => s.pairAnchorPart);
+  const showLiveCollisions = useStudioStore(s => s.showLiveCollisions);
+  const setShowLiveCollisions = useStudioStore(s => s.setShowLiveCollisions);
+  const startPairConnectFromPart = useStudioStore(s => s.startPairConnectFromPart);
+
+  const liveCollisions = React.useMemo(
+    () => extractLiveCollisions(compiledPlan, draft),
+    [compiledPlan, draft],
+  );
+  const pairPartA = selectedParts[0] ?? selectedPartPair?.[0] ?? pairAnchorPart;
+  const pairPartB = selectedParts[1] ?? selectedPartPair?.[1] ?? null;
+  const pairOtherParts = React.useMemo(
+    () => (selectedParts.length > 2 ? selectedParts.slice(2) : null),
+    [selectedParts],
+  );
+  const collidingPartIds = showLiveCollisions ? liveCollisions.partIds : null;
 
   React.useEffect(() => {
     setCurveOrientationOverride(null);
     setPickedPart(null);
-    setHiddenPartKeys(new Set());
-    setIsolatedPartKey(null);
   }, [activeRowId]);
+
+  React.useEffect(() => {
+    if (sceneIsolation && activeRowId && sceneIsolation.rowId !== activeRowId) {
+      setSceneIsolation(null);
+    }
+  }, [activeRowId, sceneIsolation, setSceneIsolation]);
 
   const activeCompiledRow = React.useMemo(
     () =>
@@ -245,16 +262,24 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
   const displayStateRef = React.useRef({
     displayMode,
     explosionPct,
-    hiddenPartKeys,
     isolatedPartKey,
+    isolatedRowId,
     xrayBody,
+    pairPartA,
+    pairPartB,
+    pairOtherParts,
+    collidingPartIds,
   });
   displayStateRef.current = {
     displayMode,
     explosionPct,
-    hiddenPartKeys,
     isolatedPartKey,
+    isolatedRowId,
     xrayBody,
+    pairPartA,
+    pairPartB,
+    pairOtherParts,
+    collidingPartIds,
   };
 
   const persistCameraPose = React.useCallback((ctxKey: string) => {
@@ -300,7 +325,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     let targetObj: THREE.Object3D | null = null;
     built.rootGroup.traverse(obj => {
       if (targetObj) return;
-      if (obj.userData?.partKey === pickedPart.partKey) {
+      if (obj.userData?.partKey === pickedPart.partKey && obj.userData?.studioRowId === pickedPart.rowId) {
         targetObj = obj;
       }
     });
@@ -348,9 +373,13 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
 
     const dState = displayStateRef.current;
     applySceneDisplayMode(builtScene.rootGroup, dState.displayMode, dState.explosionPct, {
-      hiddenPartKeys: dState.hiddenPartKeys,
       isolatedPartKey: dState.isolatedPartKey,
+      isolatedRowId: dState.isolatedRowId,
       xrayBody: dState.xrayBody,
+      pairPartA: dState.pairPartA,
+      pairPartB: dState.pairPartB,
+      pairOtherParts: dState.pairOtherParts,
+      collidingPartIds: dState.collidingPartIds,
     });
 
     const camera = cameraRef.current;
@@ -401,14 +430,18 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     const built = builtSceneRef.current;
     if (!built) return;
     applySceneDisplayMode(built.rootGroup, displayMode, explosionPct, {
-      hiddenPartKeys,
       isolatedPartKey,
+      isolatedRowId,
       xrayBody,
+      pairPartA,
+      pairPartB,
+      pairOtherParts,
+      collidingPartIds,
     });
     if (rendererRef.current && cameraRef.current) {
       rendererRef.current.render(built.scene, cameraRef.current);
     }
-  }, [displayMode, explosionPct, hiddenPartKeys, isolatedPartKey, xrayBody]);
+  }, [displayMode, explosionPct, isolatedPartKey, isolatedRowId, xrayBody, pairPartA, pairPartB, pairOtherParts, collidingPartIds]);
 
   // Initialize WebGLRenderer, PerspectiveCamera, OrbitControls, ResizeObserver & RAF loop
   React.useEffect(() => {
@@ -460,8 +493,8 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     if (builtSceneRef.current) {
       const dState = displayStateRef.current;
       applySceneDisplayMode(builtSceneRef.current.rootGroup, dState.displayMode, dState.explosionPct, {
-        hiddenPartKeys: dState.hiddenPartKeys,
         isolatedPartKey: dState.isolatedPartKey,
+        isolatedRowId: dState.isolatedRowId,
         xrayBody: dState.xrayBody,
       });
       const ctxKey = cameraContextKeyRef.current;
@@ -544,15 +577,64 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         if (obj?.userData?.studioRowId && obj.userData?.partKey) {
           const rId = String(obj.userData.studioRowId);
           const pKey = String(obj.userData.partKey);
+          const partId = typeof obj.userData.partId === 'string' ? obj.userData.partId : null;
           if (obj.userData.partKind === 'SUB_ASSEMBLY') continue;
           const isPlate = Boolean(obj.userData.isColumnPlate) || isPlate3DPartKey(pKey);
-          const faceId = deriveFaceIdFrom3DPartKey(pKey);
           const plateZMm =
             typeof obj.userData.plateZMm === 'number' ? obj.userData.plateZMm : undefined;
-          const labelFa = format3DPartLabelFa(pKey, faceId, plateZMm);
+          const curState = useStudioStore.getState();
+          const prevAnchor = resolveAnchorPartRefFromState(curState);
+          const hitRow = curState.draft.rows.find(r => r.studioRowId === rId);
+          let faceId: string | null;
+          let labelFa: string;
+          let resolvedPartId: string | null = partId;
+          let refKind: StudioPartRef['kind'] = 'STANDALONE_ROW';
+          if (hitRow?.kind === 'PARAMETRIC_ASSEMBLY') {
+            const pPart = findParametricPartForKey(
+              hitRow.spec as unknown as ParametricAssemblySpec,
+              pKey,
+              partId,
+            );
+            faceId = pPart ? `part:${pPart.partId}:FRONT` : null;
+            labelFa = pPart?.label || format3DPartLabelFa(pKey, faceId, plateZMm);
+            resolvedPartId = pPart?.partId ?? partId;
+            refKind = 'PARAMETRIC_PART';
+          } else {
+            faceId = deriveFaceIdFrom3DPartKey(pKey);
+            const bomItem = curState.compiledPlan.rows
+              .find(r => r.studioRowId === rId)
+              ?.bomItems.find(b => (partId && b.partId === partId) || b.partKey === pKey);
+            labelFa = bomItem?.partName || format3DPartLabelFa(pKey, faceId, plateZMm);
+            if (hitRow?.kind === 'COLUMN' && !isPlate) {
+              refKind = 'COLUMN_STAVE';
+              resolvedPartId = faceId;
+            } else if (hitRow?.kind === 'COMPOSITE_PROJECT') {
+              refKind = 'COMPOSITE_SUBITEM';
+              resolvedPartId = faceId;
+            } else {
+              refKind = 'STANDALONE_ROW';
+              resolvedPartId = rId;
+            }
+          }
+
+          const hitRef: StudioPartRef = {
+            rowId: rId,
+            partKey: pKey,
+            partId: resolvedPartId,
+            faceId,
+            labelFa,
+            kind: refKind,
+          };
+
+          if (ev.ctrlKey || ev.metaKey || curState.activeTool === 'pair_connect') {
+            curState.selectPartForPairing(hitRef, prevAnchor);
+            setPickedPart({ rowId: rId, partKey: pKey, partId, faceId, isPlate, labelFa });
+            break;
+          }
+
           setActiveRow(rId);
           if (faceId) setActiveFace(faceId);
-          setPickedPart({ rowId: rId, partKey: pKey, faceId, isPlate, labelFa });
+          setPickedPart({ rowId: rId, partKey: pKey, partId, faceId, isPlate, labelFa });
           break;
         }
       }
@@ -598,85 +680,91 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       data-camera-preset={cameraPreset}
       data-active-face-id={activeFaceId ?? ''}
       className={cn(
-        'flex h-full min-h-[380px] flex-col overflow-hidden rounded-lg border border-[#3a3d45] bg-[#1e1f23] text-[#f3f4f6]',
+        'flex h-full min-h-[340px] flex-col overflow-hidden border border-[#141517] bg-[#18191c] text-[#e1e3e8]',
         className,
       )}
     >
-      {/* 3D Viewer Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3a3d45] bg-[#25272c] px-3 py-1.5">
-        {/* Display Modes */}
+      {/* 3D Viewer Monochrome CAD HUD Toolbar */}
+      <div className="flex min-h-[26px] flex-wrap items-center justify-between gap-1 border-b border-[#141517] bg-[#212226] px-2 py-0.5 text-[9.5px]">
+        {/* Display Modes (Icon-First + Hover Tooltip) */}
         <div
           role="tablist"
           aria-label="حالت نمایش سه‌بعدی"
-          className="inline-flex flex-wrap items-center gap-1"
+          className="inline-flex flex-wrap items-center gap-0.5"
         >
           {DISPLAY_MODE_TABS.map(tab => {
             const active = displayMode === tab.id;
             return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`viewer3d-mode-${tab.id}`}
-                onClick={() => setDisplayMode(tab.id)}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors',
-                  active
-                    ? 'border-[#38bdf8] bg-[#0284c7] text-white shadow-xs'
-                    : 'border-[#454a54] bg-[#2e3138] text-[#d1d5db] hover:bg-[#383c45] hover:text-white',
-                )}
-              >
-                {tab.icon}
-                <span>{tab.labelFa}</span>
-              </button>
+              <CadTip key={tab.id} label={tab.labelFa} side="bottom">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-label={tab.labelFa}
+                  aria-selected={active}
+                  data-testid={`viewer3d-mode-${tab.id}`}
+                  onClick={() => setDisplayMode(tab.id)}
+                  className={cn(
+                    'inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border text-[9.5px] font-medium transition-colors',
+                    active
+                      ? 'border-[#2f7fe0] bg-[#114c86] text-white'
+                      : 'border-[#3c3e45] bg-[#28292d] text-[#9fa5b0] hover:bg-[#36383e] hover:text-[#e1e3e8]',
+                  )}
+                >
+                  {tab.icon}
+                </button>
+              </CadTip>
             );
           })}
         </div>
 
         {/* Scope Toggle + Quick Cameras */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1">
           <div
             role="group"
             aria-label="محدوده نمایش سه‌بعدی"
-            className="inline-flex overflow-hidden rounded border border-[#454a54] bg-[#1c1e22]"
+            className="inline-flex h-[22px] overflow-hidden rounded-[2px] border border-[#3c3e45] bg-[#1d1e21]"
           >
-            <button
-              type="button"
-              aria-pressed={scope === 'active_row'}
-              data-testid="viewer3d-scope-active"
-              onClick={() => setScope('active_row')}
-              className={cn(
-                'px-2 py-1 text-[11px] font-medium transition-colors',
-                scope === 'active_row'
-                  ? 'bg-[#0284c7] text-white'
-                  : 'text-[#d1d5db] hover:bg-[#343841]',
-              )}
-            >
-              ردیف فعال
-            </button>
-            <button
-              type="button"
-              aria-pressed={scope === 'whole_order'}
-              data-testid="viewer3d-scope-order"
-              onClick={() => setScope('whole_order')}
-              className={cn(
-                'inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium transition-colors',
-                scope === 'whole_order'
-                  ? 'bg-[#0284c7] text-white'
-                  : 'text-[#d1d5db] hover:bg-[#343841]',
-              )}
-            >
-              <Layers className="h-3 w-3" />
-              کل سفارش
-            </button>
+            <CadTip label="فقط ردیف فعال" side="bottom">
+              <button
+                type="button"
+                aria-label="ردیف فعال"
+                aria-pressed={scope === 'active_row'}
+                data-testid="viewer3d-scope-active"
+                onClick={() => setScope('active_row')}
+                className={cn(
+                  'inline-flex h-[22px] w-[22px] items-center justify-center transition-colors',
+                  scope === 'active_row'
+                    ? 'bg-[#114c86] text-white'
+                    : 'text-[#9fa5b0] hover:bg-[#36383e] hover:text-[#e1e3e8]',
+                )}
+              >
+                <Box className="h-3 w-3" />
+              </button>
+            </CadTip>
+            <CadTip label="کل سفارش هم‌زمان" side="bottom">
+              <button
+                type="button"
+                aria-label="کل سفارش"
+                aria-pressed={scope === 'whole_order'}
+                data-testid="viewer3d-scope-order"
+                onClick={() => setScope('whole_order')}
+                className={cn(
+                  'inline-flex h-[22px] w-[22px] items-center justify-center border-r border-[#2e3036] transition-colors',
+                  scope === 'whole_order'
+                    ? 'bg-[#114c86] text-white'
+                    : 'text-[#9fa5b0] hover:bg-[#36383e] hover:text-[#e1e3e8]',
+                )}
+              >
+                <Layers className="h-3 w-3" />
+              </button>
+            </CadTip>
           </div>
 
           {hasCurveInView && (
             <div
               role="group"
               aria-label="جهت قرارگیری هلال سه‌بعدی"
-              className="inline-flex overflow-hidden rounded border border-[#454a54] bg-[#1c1e22]"
+              className="inline-flex h-[22px] overflow-hidden rounded-[2px] border border-[#3c3e45] bg-[#1d1e21]"
             >
               <button
                 type="button"
@@ -684,10 +772,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
                 data-testid="viewer3d-curve-orient-vertical"
                 onClick={() => setCurveOrientationOverride('vertical_arch')}
                 className={cn(
-                  'px-2 py-1 text-[11px] font-medium transition-colors',
+                  'h-[22px] px-1.5 text-[9px] font-medium transition-colors',
                   effectiveCurveOrientation === 'vertical_arch'
-                    ? 'bg-[#0284c7] text-white'
-                    : 'text-[#d1d5db] hover:bg-[#343841]',
+                    ? 'bg-[#114c86] text-white'
+                    : 'text-[#9fa5b0] hover:bg-[#36383e]',
                 )}
               >
                 طاق عمودی
@@ -698,10 +786,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
                 data-testid="viewer3d-curve-orient-horizontal"
                 onClick={() => setCurveOrientationOverride('horizontal')}
                 className={cn(
-                  'px-2 py-1 text-[11px] font-medium transition-colors',
+                  'h-[22px] px-1.5 text-[9px] font-medium transition-colors',
                   effectiveCurveOrientation === 'horizontal'
-                    ? 'bg-[#0284c7] text-white'
-                    : 'text-[#d1d5db] hover:bg-[#343841]',
+                    ? 'bg-[#114c86] text-white'
+                    : 'text-[#9fa5b0] hover:bg-[#36383e]',
                 )}
               >
                 قوس افقی
@@ -709,74 +797,100 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             </div>
           )}
 
+          <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
+
           <div
             role="group"
             aria-label="دوربین‌های سریع سه‌بعدی"
-            className="inline-flex flex-wrap items-center gap-1"
+            className="inline-flex flex-wrap items-center gap-0.5"
           >
-            <Camera className="h-3.5 w-3.5 text-[#9ca3af]" />
+            <Camera className="h-3 w-3 text-[#8d939e]" />
             {CAMERA_PRESETS.map(preset => (
-              <button
-                key={preset.id}
-                type="button"
-                aria-pressed={cameraPreset === preset.id}
-                data-testid={`viewer3d-camera-${preset.id}`}
-                onClick={() => applyCameraPreset(preset.id)}
-                className={cn(
-                  'rounded border px-2 py-1 text-[11px] font-medium transition-colors',
-                  cameraPreset === preset.id
-                    ? 'border-emerald-500 bg-emerald-600/25 text-emerald-300'
-                    : 'border-[#454a54] bg-[#2e3138] text-[#d1d5db] hover:bg-[#383c45]',
-                )}
-              >
-                {preset.labelFa}
-              </button>
+              <CadTip key={preset.id} label={`دوربین ${preset.labelFa}`} side="bottom">
+                <button
+                  type="button"
+                  aria-pressed={cameraPreset === preset.id}
+                  data-testid={`viewer3d-camera-${preset.id}`}
+                  onClick={() => applyCameraPreset(preset.id)}
+                  className={cn(
+                    'h-[22px] rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors',
+                    cameraPreset === preset.id
+                      ? 'border-[#2f7fe0] bg-[#114c86] text-white'
+                      : 'border-[#3c3e45] bg-[#28292d] text-[#9fa5b0] hover:bg-[#36383e] hover:text-[#e1e3e8]',
+                  )}
+                >
+                  {preset.labelFa}
+                </button>
+              </CadTip>
             ))}
-            <button
-              type="button"
-              data-testid="viewer3d-reset-camera"
-              title="بازنشانی دید و فوکوس روی کل قطعه"
-              onClick={() => applyCameraPreset(cameraPreset)}
-              className="inline-flex items-center gap-1 rounded border border-[#454a54] bg-[#1c1e22] px-2 py-1 text-[11px] font-medium text-[#7dd3fc] hover:border-[#38bdf8] hover:bg-[#2e3138]"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>دید کلی</span>
-            </button>
+            <CadTip label="بازنشانی دید و فوکوس روی کل قطعه" side="bottom">
+              <button
+                type="button"
+                data-testid="viewer3d-reset-camera"
+                aria-label="بازنشانی دید کلی"
+                onClick={() => applyCameraPreset(cameraPreset)}
+                className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] text-[#d9dde4] hover:border-[#4a4d55] hover:bg-[#36383e]"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+            </CadTip>
           </div>
 
           {hasColumnInView && (
-            <button
-              type="button"
-              aria-pressed={xrayBody}
-              data-testid="viewer3d-xray-body"
-              onClick={() => setXrayBody(prev => !prev)}
-              title="شفاف‌سازی بدنه برای دیدن قیدها و اتصالات داخلی (فقط نمایشی)"
-              className={cn(
-                'inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors',
-                xrayBody
-                  ? 'border-[#38bdf8] bg-[#0284c7]/25 text-[#7dd3fc]'
-                  : 'border-[#454a54] bg-[#2e3138] text-[#d1d5db] hover:bg-[#383c45]',
-              )}
-            >
-              <ScanEye className="h-3.5 w-3.5" />
-              <span>شفافیت بدنه</span>
-            </button>
+            <CadTip label="شفاف‌سازی بدنه برای دیدن قیدهای داخلی" side="bottom">
+              <button
+                type="button"
+                aria-pressed={xrayBody}
+                data-testid="viewer3d-xray-body"
+                aria-label="شفافیت بدنه"
+                onClick={() => setXrayBody(prev => !prev)}
+                className={cn(
+                  'inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border transition-colors',
+                  xrayBody
+                    ? 'border-[#2f7fe0] bg-[#114c86] text-white'
+                    : 'border-[#3c3e45] bg-[#28292d] text-[#9fa5b0] hover:bg-[#36383e]',
+                )}
+              >
+                <ScanEye className="h-3 w-3" />
+              </button>
+            </CadTip>
           )}
 
-          {(hiddenPartKeys.size > 0 || isolatedPartKey !== null) && (
+          {(hiddenSceneCount > 0 || isolatedPartKey !== null) && (
+            <CadTip label="نمایش دوباره همه ردیف‌ها و قطعات مخفی" side="bottom">
+              <button
+                type="button"
+                data-testid="viewer3d-show-all-parts"
+                aria-label="نمایش همه قطعات مخفی"
+                onClick={() => showAllInScene()}
+                className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#d89b38]/50 bg-[#d89b38]/10 px-1.5 text-[9px] font-medium text-[#d89b38] hover:bg-[#d89b38]/20"
+              >
+                <Eye className="h-3 w-3" />
+                {hiddenSceneCount > 0 && <span className="font-mono">{hiddenSceneCount}</span>}
+              </button>
+            </CadTip>
+          )}
+
+          <CadTip label="نمایش یا مخفی‌سازی هشدار تداخل فیزیکی قطعات" side="bottom">
             <button
               type="button"
-              data-testid="viewer3d-show-all-parts"
-              onClick={() => {
-                setHiddenPartKeys(new Set());
-                setIsolatedPartKey(null);
-              }}
-              className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+              data-testid="viewer3d-collisions-toggle"
+              aria-label="تداخل فیزیکی قطعات"
+              aria-pressed={showLiveCollisions}
+              onClick={() => setShowLiveCollisions(!showLiveCollisions)}
+              className={cn(
+                'inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors',
+                liveCollisions.items.length > 0 && showLiveCollisions
+                  ? 'border-[#dc5b5b]/60 bg-[#dc5b5b]/15 text-[#fca5a5]'
+                  : showLiveCollisions
+                    ? 'border-[#3c3e45] bg-[#28292d] text-[#9fa5b0] hover:bg-[#36383e]'
+                    : 'border-[#3c3e45] bg-[#1d1e21] text-[#6d737f]',
+              )}
             >
-              <RotateCcw className="h-3 w-3" />
-              <span>نمایش همه (فقط نمایشی)</span>
+              <AlertTriangle className="h-3 w-3" />
+              <span className="font-mono">{liveCollisions.items.length}</span>
             </button>
-          )}
+          </CadTip>
         </div>
       </div>
 
@@ -784,10 +898,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       {displayMode === 'exploded' && (
         <div
           data-testid="viewer3d-explosion-bar"
-          className="flex items-center gap-3 border-b border-[#3a3d45] bg-[#24262b] px-3 py-1.5 text-xs"
+          className="flex items-center gap-2 border-b border-[#141517] bg-[#28292d] px-2.5 py-1 text-[10.5px]"
         >
-          <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
-          <label htmlFor="viewer3d-explosion-slider" className="text-[#e5e7eb]">
+          <SlidersHorizontal className="h-3 w-3 text-[#9fa5b0]" />
+          <label htmlFor="viewer3d-explosion-slider" className="text-[#d9dde4]">
             میزان انفجار قطعات:
           </label>
           <input
@@ -799,11 +913,11 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             step={1}
             value={explosionPct}
             onChange={e => setExplosionPct(Number(e.target.value))}
-            className="h-1.5 flex-1 cursor-pointer accent-amber-500"
+            className="h-1 flex-1 cursor-pointer accent-[#2f7fe0]"
           />
           <span
             data-testid="viewer3d-explosion-value"
-            className="w-11 text-left font-mono text-[11px] font-semibold text-amber-300"
+            className="w-10 text-left font-mono text-[10.5px] font-semibold text-[#e1e3e8]"
           >
             {explosionPct}%
           </span>
@@ -815,9 +929,88 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         data-ctx-surface="canvas-3d"
         data-ctx-row-id={pickedPart?.rowId ?? activeRowId ?? undefined}
         data-ctx-face-id={pickedPart?.faceId ?? activeFaceId ?? undefined}
-        className="relative min-h-[280px] flex-1"
+        className="relative min-h-[260px] flex-1"
       >
         <div ref={containerRef} className="h-full w-full" />
+
+        {/* AutoCAD Interactive Monochrome ViewCube HUD */}
+        <div
+          data-testid="viewer3d-viewcube"
+          aria-label="مکعب جهت‌یابی دوربین سه‌بعدی"
+          className="pointer-events-auto absolute top-2 left-2 z-10 select-none rounded-[2px] border border-[#3c3e45]/80 bg-[#212226]/85 p-1 backdrop-blur-xs"
+        >
+          <svg viewBox="0 0 84 80" className="h-[62px] w-[66px]">
+            {/* Top face */}
+            <polygon
+              data-testid="viewcube-face-top"
+              points="42,8 70,22 42,36 14,22"
+              onClick={() => applyCameraPreset('top')}
+              className={cn(
+                'cursor-pointer transition-colors',
+                cameraPreset === 'top'
+                  ? 'fill-[#114c86] stroke-[#5ca7f8]'
+                  : 'fill-[#303237] stroke-[#4a4d55] hover:fill-[#3b3e46]',
+              )}
+              strokeWidth="1"
+            />
+            <text x="42" y="24" textAnchor="middle" className="pointer-events-none fill-[#d9dde4] text-[7px] font-medium">
+              بالا
+            </text>
+            {/* Front face (left prism face) */}
+            <polygon
+              data-testid="viewcube-face-front"
+              points="14,22 42,36 42,64 14,50"
+              onClick={() => applyCameraPreset('front')}
+              className={cn(
+                'cursor-pointer transition-colors',
+                cameraPreset === 'front'
+                  ? 'fill-[#114c86] stroke-[#5ca7f8]'
+                  : 'fill-[#28292d] stroke-[#4a4d55] hover:fill-[#36383e]',
+              )}
+              strokeWidth="1"
+            />
+            <text x="28" y="45" textAnchor="middle" className="pointer-events-none fill-[#e1e3e8] text-[7px] font-medium">
+              جلو
+            </text>
+            {/* Right/Back face */}
+            <polygon
+              data-testid="viewcube-face-back"
+              points="70,22 42,36 42,64 70,50"
+              onClick={() => applyCameraPreset('back')}
+              className={cn(
+                'cursor-pointer transition-colors',
+                cameraPreset === 'back'
+                  ? 'fill-[#114c86] stroke-[#5ca7f8]'
+                  : 'fill-[#212226] stroke-[#4a4d55] hover:fill-[#303237]',
+              )}
+              strokeWidth="1"
+            />
+            <text x="56" y="45" textAnchor="middle" className="pointer-events-none fill-[#9fa5b0] text-[7px] font-medium">
+              پشت
+            </text>
+            {/* Center Isometric corner dot */}
+            <circle
+              data-testid="viewcube-face-isometric"
+              cx="42"
+              cy="36"
+              r="4.2"
+              onClick={() => applyCameraPreset('isometric')}
+              className={cn(
+                'cursor-pointer transition-colors',
+                cameraPreset === 'isometric'
+                  ? 'fill-[#2f7fe0] stroke-white'
+                  : 'fill-[#3c3e45] stroke-[#8d939e] hover:fill-[#2f7fe0]',
+              )}
+              strokeWidth="1"
+            >
+              <title>نمای ایزومتریک (ISO)</title>
+            </circle>
+            {/* Compass letters */}
+            <text x="42" y="75" textAnchor="middle" className="pointer-events-none fill-[#6d737f] font-mono text-[6.5px]">
+              ISO · X Y Z
+            </text>
+          </svg>
+        </div>
 
         {pickedPart && (
           <div
@@ -852,19 +1045,62 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             <button
               type="button"
               data-testid="viewer3d-hide-picked"
-              title="مخفی کردن فقط در پیش‌نمایش (بدون حذف از تولید)"
-              onClick={() => {
-                setHiddenPartKeys(prev => {
-                  const next = new Set(prev);
-                  if (next.has(pickedPart.partKey)) next.delete(pickedPart.partKey);
-                  else next.add(pickedPart.partKey);
-                  return next;
-                });
-              }}
+              title="مخفی کردن در نمای ۲D و ۳D (لیست برش و قیمت تغییری نمی‌کند)"
+              onClick={() => toggleScenePartHidden(pickedPart.rowId, pickedPart.partKey, pickedPart.partId)}
               className="inline-flex items-center gap-1 rounded border border-[#454a54] bg-[#2e3138] px-1.5 py-0.5 text-[10.5px] text-[#e5e7eb] hover:bg-[#383c45]"
             >
               <EyeOff className="h-3 w-3" />
-              <span>{hiddenPartKeys.has(pickedPart.partKey) ? 'نمایش' : 'مخفی نمایشی'}</span>
+              <span>
+                {isScenePartHidden(
+                  draft,
+                  draft.rows.find(r => r.studioRowId === pickedPart.rowId),
+                  pickedPart.partKey,
+                  pickedPart.partId,
+                )
+                  ? 'نمایش'
+                  : 'مخفی کردن'}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="viewer3d-start-pair-btn"
+              title="انتخاب قطعه دوم و تنظیم اتصال بین دو قطعه (یا Ctrl + Click)"
+              onClick={() => {
+                const hitRow = draft.rows.find(r => r.studioRowId === pickedPart.rowId);
+                let kind: StudioPartRef['kind'] = 'STANDALONE_ROW';
+                let pId: string | null = pickedPart.partId;
+                if (hitRow?.kind === 'PARAMETRIC_ASSEMBLY') {
+                  kind = 'PARAMETRIC_PART';
+                  pId =
+                    pickedPart.partId ??
+                    findParametricPartForKey(
+                      hitRow.spec as unknown as ParametricAssemblySpec,
+                      pickedPart.partKey,
+                      null,
+                    )?.partId ??
+                    null;
+                } else if (hitRow?.kind === 'COLUMN' && !pickedPart.isPlate) {
+                  kind = 'COLUMN_STAVE';
+                  pId = pickedPart.faceId;
+                } else if (hitRow?.kind === 'COMPOSITE_PROJECT') {
+                  kind = 'COMPOSITE_SUBITEM';
+                  pId = pickedPart.faceId;
+                } else {
+                  pId = pickedPart.rowId;
+                }
+                startPairConnectFromPart({
+                  rowId: pickedPart.rowId,
+                  partKey: pickedPart.partKey,
+                  partId: pId,
+                  faceId: pickedPart.faceId,
+                  labelFa: pickedPart.labelFa,
+                  kind,
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded border border-[#2f7fe0]/50 bg-[#114c86]/40 px-1.5 py-0.5 text-[10.5px] text-[#e1e3e8] hover:bg-[#114c86]"
+            >
+              <Link2 className="h-3 w-3" />
+              <span>اتصال به...</span>
             </button>
             <button
               type="button"
@@ -876,28 +1112,66 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
               <Focus className="h-3 w-3" />
               <span>تمرکز روی قطعه</span>
             </button>
-            <button
-              type="button"
-              data-testid="viewer3d-isolate-picked"
-              aria-pressed={isolatedPartKey === pickedPart.partKey}
-              title="نمایش تکی فقط این قطعه در نمای سه‌بعدی"
-              onClick={() =>
-                setIsolatedPartKey(prev =>
-                  prev === pickedPart.partKey ? null : pickedPart.partKey,
-                )
-              }
-              className={cn(
-                'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px]',
-                isolatedPartKey === pickedPart.partKey
-                  ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                  : 'border-[#454a54] bg-[#2e3138] text-[#e5e7eb] hover:bg-[#383c45]',
-              )}
-            >
-              <Focus className="h-3 w-3" />
-              <span>فقط همین قطعه</span>
-            </button>
+            {(() => {
+              const isPickedIsolated =
+                isolatedPartKey === pickedPart.partKey && isolatedRowId === pickedPart.rowId;
+              return (
+                <button
+                  type="button"
+                  data-testid="viewer3d-isolate-picked"
+                  aria-pressed={isPickedIsolated}
+                  title="نمایش تکی فقط این قطعه در نمای سه‌بعدی"
+                  onClick={() =>
+                    setSceneIsolation(
+                      isPickedIsolated ? null : { rowId: pickedPart.rowId, partKey: pickedPart.partKey },
+                    )
+                  }
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px]',
+                    isPickedIsolated
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-[#454a54] bg-[#2e3138] text-[#e5e7eb] hover:bg-[#383c45]',
+                  )}
+                >
+                  <Focus className="h-3 w-3" />
+                  <span>فقط همین قطعه</span>
+                </button>
+              );
+            })()}
           </div>
         )}
+
+        {(() => {
+          const effectiveActiveDraftRow =
+            (activeRowId ? draft.rows.find(r => r.studioRowId === activeRowId) : undefined) ??
+            draft.rows[0];
+          if (
+            !hasRows ||
+            scope !== 'active_row' ||
+            !effectiveActiveDraftRow ||
+            !isRowHiddenInScene(draft, effectiveActiveDraftRow)
+          ) {
+            return null;
+          }
+          return (
+            <div
+              data-testid="viewer3d-active-row-hidden"
+              className="absolute inset-0 z-[5] flex flex-col items-center justify-center gap-2 bg-[#1e1f23]/85 p-6 text-center"
+            >
+              <EyeOff className="h-7 w-7 text-amber-300" />
+              <p className="text-sm font-semibold text-[#f3f4f6]">این ردیف در نمایش مخفی است</p>
+              <p className="text-xs text-[#9ca3af]">مخفی‌سازی فقط روی نما اثر دارد؛ لیست برش و قیمت تغییری نکرده است.</p>
+              <button
+                type="button"
+                data-testid="viewer3d-unhide-active-row"
+                onClick={() => setRowHiddenInScene(effectiveActiveDraftRow.studioRowId, false)}
+                className="mt-1 rounded border border-[#38bdf8] bg-[#0284c7] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0ea5e9]"
+              >
+                نمایش این ردیف
+              </button>
+            </div>
+          );
+        })()}
 
         {!hasRows && (
           <div

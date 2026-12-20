@@ -1,10 +1,22 @@
 "use client";
 
 import * as React from "react";
+import { ChevronDown, MoreHorizontal } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
 import {
   COMMAND_GROUPS,
+  COMMANDS,
   GROUP_COLOR,
   commandsOf,
   type CommandId,
@@ -79,6 +91,7 @@ export function DocumentShell({
   keysEnabled = true,
   children,
 }: DocumentShellProps) {
+  const isProposed = useKardoDesignMode() === "proposed";
   /*
    * فرمان‌ها در یک ref آینه می‌شوند تا شنونده‌ی کلید فقط یک بار بسته شود.
    * بدون این، هر رندرِ صفحه‌ی فروش (که با هر حرفِ تایپ‌شده اتفاق می‌افتد)
@@ -125,44 +138,201 @@ export function DocumentShell({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/*
-        وضعیتِ سند روی همان سطرِ آیکن‌ها می‌نشیند، نه سطرِ جدا.
-        دو نوارِ جدا ۲۲ پیکسل بیشتر می‌گرفتند — روی صفحه‌ی فروش یعنی نیم ردیف
-        کالا، و هیچ‌کدام آن‌قدر محتوا نداشتند که سطرِ خودشان را پر کنند.
-      */}
-      <div
-        className={cn(
-          "flex shrink-0 items-center gap-3 border-b",
-          tone === "warning" && "border-warning/60 bg-warning/15",
-        )}
-      >
-        <CommandBar commands={commands} />
-
+      {isProposed ? (
+        <ProposedDocumentBar
+          title={title}
+          number={number}
+          state={state}
+          tone={tone}
+          commands={commands}
+          status={status}
+        />
+      ) : (
         <div
           className={cn(
-            "flex items-center gap-3 overflow-x-auto whitespace-nowrap pe-3 text-xs",
-            tone === "warning" ? "text-warning" : "text-muted-foreground",
+            "flex shrink-0 items-center gap-3 border-b",
+            tone === "warning" && "border-warning/60 bg-warning/15",
           )}
         >
-          <span className={cn("font-bold", tone === "normal" && "text-foreground")}>
-            {title}
-          </span>
-          {number ? (
-            <span>
-              شماره:{" "}
-              <b className={cn("tabular-nums", tone === "normal" && "text-foreground")}>
-                {number}
-              </b>
+          <CommandBar commands={commands} />
+
+          <div
+            className={cn(
+              "flex items-center gap-3 overflow-x-auto whitespace-nowrap pe-3 text-xs",
+              tone === "warning" ? "text-warning" : "text-muted-foreground",
+            )}
+          >
+            <span className={cn("font-bold", tone === "normal" && "text-foreground")}>
+              {title}
             </span>
-          ) : null}
-          {state ? <span>{state}</span> : null}
-          {status}
+            {number ? (
+              <span>
+                شماره:{" "}
+                <b className={cn("tabular-nums", tone === "normal" && "text-foreground")}>
+                  {number}
+                </b>
+              </span>
+            ) : null}
+            {state ? <span>{state}</span> : null}
+            {status}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
 
       {keystrip}
+    </div>
+  );
+}
+
+const PRIMARY_POS_COMMAND_IDS: CommandId[] = [
+  "new",
+  "find",
+  "party",
+  "quotes",
+  "quickReturn",
+  "print",
+  "help",
+];
+
+function ProposedDocumentBar({
+  title,
+  number,
+  state,
+  tone,
+  commands,
+  status,
+}: {
+  title: string;
+  number?: string | null;
+  state?: string | null;
+  tone: "normal" | "warning";
+  commands: CommandMap;
+  status?: React.ReactNode;
+}) {
+  const primarySpecs = PRIMARY_POS_COMMAND_IDS.map((id) =>
+    COMMANDS.find((c) => c.id === id),
+  ).filter((c): c is CommandSpec => !!c);
+
+  const primarySet = new Set<CommandId>(PRIMARY_POS_COMMAND_IDS);
+  const overflowGroups = COMMAND_GROUPS.map((group) => ({
+    group,
+    items: commandsOf(group).filter((spec) => !primarySet.has(spec.id) && commands[spec.id]),
+  })).filter((g) => g.items.length > 0);
+
+  return (
+    <div
+      dir="rtl"
+      className={cn(
+        "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5",
+        tone === "warning" ? "bg-amber-500/12 border-amber-500/40" : "bg-card",
+      )}
+    >
+      {/* راست: عنوان سند + وضعیت + انبار */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+        <span className="rounded-[6px] bg-primary/12 px-2 py-0.5 font-bold text-[#0B5550] dark:text-[#5EEAD4]">
+          {title}
+        </span>
+        {number ? (
+          <span className="font-mono font-bold tabular-nums text-foreground">
+            #{number}
+          </span>
+        ) : null}
+        {state ? (
+          <span className="text-[11.5px] text-muted-foreground truncate max-w-[260px]">
+            {state}
+          </span>
+        ) : null}
+        {status ? (
+          <div className="hidden xl:flex items-center gap-2.5 border-s border-border ps-2.5 text-[11.5px] text-muted-foreground">
+            {status}
+          </div>
+        ) : null}
+      </div>
+
+      {/* چپ: فرمان‌های کلیدی با برچسب واضح + منوی کشویی سایر عملیات */}
+      <div
+        role="toolbar"
+        aria-label="فرمان‌های سند"
+        className="flex flex-wrap items-center gap-1"
+      >
+        {primarySpecs.map((spec) => {
+          const binding = commands[spec.id];
+          const off = !binding || binding.disabled || binding.pending;
+          const Icon = spec.icon;
+          const label = binding?.label ?? spec.label;
+          return (
+            <Button
+              key={spec.id}
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={off}
+              onClick={() => binding?.run()}
+              title={`${label} — ${spec.keyLabel}`}
+              className="h-7 gap-1.5 rounded-[7px] px-2 text-[11.5px] font-medium text-foreground/90 hover:bg-primary/10 hover:text-primary disabled:opacity-35"
+            >
+              <Icon className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">{label}</span>
+              <kbd className="hidden md:inline rounded border border-border bg-muted px-1 py-0 text-[9.5px] font-mono text-muted-foreground">
+                {spec.keyLabel}
+              </kbd>
+            </Button>
+          );
+        })}
+
+        {overflowGroups.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 rounded-[7px] px-2.5 text-[11.5px] font-semibold"
+              >
+                <MoreHorizontal className="size-3.5" />
+                <span>سایر عملیات</span>
+                <ChevronDown className="size-3 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60 p-1.5 text-xs">
+              {overflowGroups.map((g, gi) => (
+                <React.Fragment key={g.group}>
+                  {gi > 0 && <DropdownMenuSeparator />}
+                  <DropdownMenuLabel className="px-2 py-1 text-[10.5px] font-bold text-muted-foreground">
+                    {g.group}
+                  </DropdownMenuLabel>
+                  {g.items.map((spec) => {
+                    const binding = commands[spec.id];
+                    const off = !binding || binding.disabled || binding.pending;
+                    const Icon = spec.icon;
+                    return (
+                      <DropdownMenuItem
+                        key={spec.id}
+                        disabled={off}
+                        onClick={() => binding?.run()}
+                        className={cn(
+                          "flex items-center justify-between gap-2 rounded-[6px] cursor-pointer",
+                          spec.destructive && "text-destructive focus:text-destructive",
+                        )}
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <Icon className="size-3.5" />
+                          <span>{binding?.label ?? spec.label}</span>
+                        </span>
+                        <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          {spec.keyLabel}
+                        </kbd>
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
     </div>
   );
 }

@@ -349,7 +349,7 @@ class ChatThreadViewModel @Inject constructor(
 
     fun sendMessage() {
         val state = _uiState.value
-        if (state.isSending || state.isRecordingVoice) return
+        if (state.isUnauthorized || state.isSending || state.isRecordingVoice) return
         if (state.draftText.isBlank() && state.pendingAttachments.isEmpty()) return
 
         val textToSend = state.draftText

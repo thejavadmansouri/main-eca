@@ -2,6 +2,7 @@ import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiException } from "@/lib/api-error-messages";
 import { StationTabletView } from "./StationTabletView";
 
 const mocks = vi.hoisted(() => ({
@@ -1148,5 +1149,38 @@ describe("StationTabletView 3-State Piece Colors (White/Green/Red) & Rich CNC De
     // Clicking Edit unlocks the form
     fireEvent.click(within(lockedView).getByRole("button", { name: /ویرایش بررسی ورودی/ }));
     expect(await screen.findByRole("button", { name: /بله، کل سفارش مورد تأیید است/ })).toBeTruthy();
+  });
+
+  it("05.04-F05: shows distinct 500 server error with Retry button instead of empty queue state, and triggers refetch on retry", async () => {
+    mocks.getStationQueue
+      .mockRejectedValueOnce(new ApiException(500, { error: "INTERNAL", message: "خطای داخلی سرور" }))
+      .mockResolvedValueOnce({ orders: [] });
+
+    renderWithQuery(<StationTabletView initialStationCode="SAW" />);
+
+    const alertBox = await screen.findByRole("alert");
+    expect(alertBox.textContent).toContain("دریافت صف ایستگاه ناموفق بود");
+    expect(screen.queryByText("سفارشی در صف این ایستگاه نیست.")).toBeNull();
+
+    const retryBtn = screen.getByRole("button", { name: /تلاش مجدد/ });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(mocks.getStationQueue).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByText("سفارشی در صف این ایستگاه نیست.")).toBeTruthy();
+  });
+
+  it("05.04-F05: shows distinct 403 forbidden error message with Retry button and never empty queue text", async () => {
+    mocks.getStationQueue.mockRejectedValueOnce(
+      new ApiException(403, { error: "FORBIDDEN", message: "دسترسی به صف این ایستگاه مجاز نیست." }),
+    );
+
+    renderWithQuery(<StationTabletView initialStationCode="SAW" />);
+
+    const alertBox = await screen.findByRole("alert");
+    expect(alertBox.textContent).toContain("دسترسی");
+    expect(screen.getByRole("button", { name: /تلاش مجدد/ })).toBeTruthy();
+    expect(screen.queryByText("سفارشی در صف این ایستگاه نیست.")).toBeNull();
   });
 });

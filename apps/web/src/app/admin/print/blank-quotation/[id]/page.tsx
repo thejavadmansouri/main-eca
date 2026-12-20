@@ -6,6 +6,7 @@ import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getBlankQuotation } from "@/lib/api";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
 import { faDate } from "@/lib/format";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -83,6 +84,7 @@ export default function BlankQuotationPrintPage({
             type="button"
             onClick={() => {
               const q = blank.data;
+              const u = unitLabel();
               void exportStructuredExcel({
                 filename: `پیش-فاکتور-سفید-${q.number}`,
                 sheetName: "برگه سفید",
@@ -97,8 +99,8 @@ export default function BlankQuotationPrintPage({
                   { header: "کالای متصل", key: "product", width: 24 },
                   { header: "تعداد", key: "qty", width: 12 },
                   { header: "واحد", key: "unit", width: 10 },
-                  { header: "قیمت واحد (تومان)", key: "unitPrice", width: 18 },
-                  { header: "مبلغ (تومان)", key: "total", width: 20 },
+                  { header: `قیمت واحد (${u})`, key: "unitPrice", width: 18 },
+                  { header: `مبلغ (${u})`, key: "total", width: 20 },
                 ],
                 rows: (q.lines ?? []).map((l, i) => ({
                   idx: i + 1,
@@ -106,8 +108,8 @@ export default function BlankQuotationPrintPage({
                   product: l.product?.name ?? "—",
                   qty: l.quantity,
                   unit: l.product?.unit ?? "",
-                  unitPrice: l.finalPrice ?? "",
-                  total: l.finalPrice === null ? "" : l.finalPrice * l.quantity,
+                  unitPrice: l.finalPrice === null ? "" : toDisplay(l.finalPrice),
+                  total: l.finalPrice === null ? "" : toDisplay(l.finalPrice * l.quantity),
                 })),
               });
             }}

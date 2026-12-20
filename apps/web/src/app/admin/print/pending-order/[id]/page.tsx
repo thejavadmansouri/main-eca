@@ -6,6 +6,7 @@ import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { getWoodOrder } from "@/lib/api";
+import { toDisplay, unitLabel } from "@/lib/currency";
 import { exportStructuredExcel, sanitizeExportFilename } from "@/lib/document-export";
 import type { PaperSize } from "../../_components/print-styles";
 import {
@@ -124,9 +125,10 @@ export default function PendingOrderPrintPage({
                             : "—",
                         qty: p.count ?? 1,
                         unit: "قطعه",
-                        unitPrice: p.price ?? "",
-                        totalPrice: p.price ? p.price * (p.count ?? 1) : "",
+                        unitPrice: p.price ? toDisplay(p.price) : "",
+                        totalPrice: p.price ? toDisplay(p.price * (p.count ?? 1)) : "",
                       }));
+              const u = unitLabel();
               void exportStructuredExcel({
                 filename: `خلاصه-سفارش-${order.code}`,
                 sheetName: "خلاصه سفارش",
@@ -142,8 +144,8 @@ export default function PendingOrderPrintPage({
                   { header: "ابعاد", key: "dimensions", width: 18 },
                   { header: "تعداد", key: "qty", width: 10 },
                   { header: "واحد", key: "unit", width: 10 },
-                  { header: "فی واحد (تومان)", key: "unitPrice", width: 16 },
-                  { header: "مبلغ کل (تومان)", key: "totalPrice", width: 18 },
+                  { header: `فی واحد (${u})`, key: "unitPrice", width: 16 },
+                  { header: `مبلغ کل (${u})`, key: "totalPrice", width: 18 },
                 ],
                 rows: exportRows,
               });

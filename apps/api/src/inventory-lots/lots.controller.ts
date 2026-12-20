@@ -64,16 +64,21 @@ export class LotsController {
     return this.service.create(dto);
   }
 
-  /** بچ‌های نزدیک انقضا — برای هشدار داشبورد */
+  /** بچ‌های نزدیک انقضا — برای هشدار داشبورد و مدیریت بچ‌ها */
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Get('expiring')
-  expiring(@Query('days') days?: string) {
-    return this.service.expiring(days ? Number(days) : 30);
+  expiring(
+    @Query('days') days?: string,
+    @Query('includeNoExpiry') includeNoExpiry?: string,
+  ) {
+    const parsedDays = days ? Number(days) : 30;
+    const includeAll = includeNoExpiry === 'true' || includeNoExpiry === '1';
+    return this.service.expiring(parsedDays, includeAll);
   }
 
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   @Get()
   byProduct(@Query('productId') productId?: string) {
-    return this.service.byProduct(productId ?? '');
+    return this.service.byProduct(productId);
   }
 }

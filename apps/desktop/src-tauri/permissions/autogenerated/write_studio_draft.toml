@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-write-studio-draft"
+description = "Enables the write_studio_draft command without any pre-configured scope."
+commands.allow = ["write_studio_draft"]
+
+[[permission]]
+identifier = "deny-write-studio-draft"
+description = "Denies the write_studio_draft command without any pre-configured scope."
+commands.deny = ["write_studio_draft"]

@@ -61,15 +61,24 @@ export function EmptyState({
 
 export function ErrorState({
   message = "خطا در بارگذاری اطلاعات",
+  error,
   onRetry,
   className,
 }: {
   message?: string;
+  error?: unknown;
   onRetry?: () => void;
   className?: string;
 }) {
+  const status = (error as { status?: number } | null)?.status;
+  const isForbidden = status === 403;
+  const resolvedMessage = isForbidden
+    ? "شما مجوز مشاهده این بخش را ندارید."
+    : message;
+
   return (
     <div
+      role="alert"
       className={cn(
         "flex flex-col items-center justify-center gap-3 rounded-[18px] border border-destructive/25 bg-[var(--apple-red-tint)] py-12 text-center",
         className
@@ -78,8 +87,8 @@ export function ErrorState({
       <div className="rounded-full bg-destructive/10 p-4">
         <AlertTriangle className="h-8 w-8 text-destructive" />
       </div>
-      <p className="max-w-md text-sm text-destructive">{message}</p>
-      {onRetry ? (
+      <p className="max-w-md text-sm text-destructive">{resolvedMessage}</p>
+      {onRetry && !isForbidden ? (
         <Button variant="outline" size="sm" onClick={onRetry}>
           تلاش مجدد
         </Button>

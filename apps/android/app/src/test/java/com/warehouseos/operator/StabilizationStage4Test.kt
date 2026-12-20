@@ -105,6 +105,8 @@ class StabilizationStage4Test {
     fun tearDown() {
         runCatching { client.dispatcher.cancelAll() }
         runCatching { server.shutdown() }
+        runCatching { client.dispatcher.executorService.shutdown() }
+        runCatching { client.dispatcher.executorService.awaitTermination(2, TimeUnit.SECONDS) }
         runCatching { client.connectionPool.evictAll() }
         Dispatchers.resetMain()
         tempDir.deleteRecursively()
@@ -610,6 +612,59 @@ class StabilizationStage4Test {
             vm.decide("r-hr", "APPROVE", "موافقت شد", expectedVersion = 1)
             withTimeout(3_000) { vm.uiState.first { !it.isSubmitting && it.statusBanner.orEmpty().contains("پرونده پرسنلی") } }
             assertTrue(capturedBodies.any { it.first == "POST /office/requests/r-hr/decide" })
+            assertFalse(vm.uiState.value.isSyncWarning)
+            withTimeout(3_000) { vm.uiState.first { !it.isLoading } }
+            Unit
+        }
+
+    // ── STAB-37: نمایش هشدار صریح در صورت hrSynced=false روی درخواست HR نهایی‌شده ──
+    @Test
+    fun `STAB-37 OfficeKartablViewModel surfaces explicit warning when finalized HR decision returns hrSynced false`() =
+        runBlocking {
+            val kartablWithHrAdvance = """
+                {
+                  "pendingApprovals": [
+                    {
+                      "stepId": "st-hr-1",
+                      "stepOrder": 1,
+                      "stepTitle": "تأیید مدیر مالی",
+                      "request": {
+                        "id": "r-adv-nosync",
+                        "requestNumber": "REQ-1405-0088",
+                        "title": "درخواست مساعده — علی",
+                        "category": "HR_ADVANCE",
+                        "status": "PENDING",
+                        "version": 1,
+                        "sourceType": "salary_advance",
+                        "sourceId": "adv-88"
+                      }
+                    }
+                  ],
+                  "openReferrals": [],
+                  "myActiveRequests": [],
+                  "counts": {"pendingApprovals": 1}
+                }
+            """.trimIndent()
+
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    return when {
+                        path == "/office/kartabl" -> MockResponse().setBody(kartablWithHrAdvance)
+                        path == "/office/templates" -> MockResponse().setBody("""{"items":[],"canManage":false}""")
+                        request.method == "POST" && path == "/office/requests/r-adv-nosync/decide" ->
+                            MockResponse().setBody("""{"id":"r-adv-nosync","status":"APPROVED","version":2,"currentStepOrder":1,"hrSynced":false}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+
+            val vm = OfficeKartablViewModel(OfficeRepository(api))
+            withTimeout(3_000) { vm.uiState.first { !it.isLoading && it.pendingApprovals.size == 1 } }
+
+            vm.decide("r-adv-nosync", "APPROVE", "تأیید شد", expectedVersion = 1)
+            withTimeout(3_000) { vm.uiState.first { !it.isSubmitting && it.isSyncWarning } }
+            assertTrue(vm.uiState.value.statusBanner.orEmpty().contains("همگام‌سازی خودکار"))
             withTimeout(3_000) { vm.uiState.first { !it.isLoading } }
             Unit
         }

@@ -1,6 +1,7 @@
 import { DefectDossierService } from './wood-industry/defect-dossier.service';
 import { QualityKpiService } from './wood-industry/quality-kpi.service';
 import { ManagerUnifiedService } from './dashboard/manager-unified.service';
+import { PrismaService } from './prisma/prisma.service';
 
 describe('Stage 5D — Defect summary aggregation & Availability clipping (STAB-65, STAB-66)', () => {
   describe('STAB-65: DefectDossierService.listDefects full-dataset summary excluding DISMISSED', () => {
@@ -167,7 +168,8 @@ describe('Stage 5D — Defect summary aggregation & Availability clipping (STAB-
       };
       prisma.employeeLeave.findMany.mockResolvedValue([tenDayLeave]);
 
-      const service = new ManagerUnifiedService(prisma as any, undefined, new QualityKpiService(prisma as any));
+      const typedPrisma = prisma as unknown as PrismaService;
+      const service = new ManagerUnifiedService(typedPrisma, new QualityKpiService(typedPrisma));
       const actor = { userId: 'mgr-1', role: 'MANAGER' as const, permissions: ['hr:view', 'reports:view'] };
 
       const oneDayReport = await service.getUnifiedOperationalReport(actor, {
@@ -224,7 +226,8 @@ describe('Stage 5D — Defect summary aggregation & Availability clipping (STAB-
         },
       ]);
 
-      const service = new ManagerUnifiedService(prisma as any, undefined, new QualityKpiService(prisma as any));
+      const typedPrisma = prisma as unknown as PrismaService;
+      const service = new ManagerUnifiedService(typedPrisma, new QualityKpiService(typedPrisma));
       const report = await service.getUnifiedOperationalReport(
         { userId: 'mgr-1', role: 'MANAGER', permissions: ['hr:view'] },
         { from: '2026-04-01T00:00:00.000Z', to: '2026-04-10T23:59:59.999Z' },

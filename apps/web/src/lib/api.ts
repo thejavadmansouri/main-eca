@@ -2,7 +2,14 @@
 // هیچ‌جای کامپوننت نباید مستقیم fetch صدا بزند؛ همه‌چیز از همین فایل رد می‌شود.
 import { useAuthStore } from "./auth-store";
 import { useConnectionStore } from "./connection-store";
-import { useKioskOperatorStore } from "./kiosk-operator-store";
+import {
+  isKioskStationLocked,
+  MISSING_OPERATOR_IDENTITY_MESSAGE,
+  ScanClientPreconditionError,
+  useKioskOperatorStore,
+  verifyWorkshopScanSessionBinding,
+  type WorkshopScanSessionBinding,
+} from "./kiosk-operator-store";
 import { ApiException } from "./api-error-messages";
 import type { ApiErrorBody } from "./types";
 import * as T from "./types";
@@ -241,7 +248,12 @@ export async function apiFetch<R>(
   path: string,
   init: ApiRequestInit = {},
 ): Promise<R> {
-  const { token, user } = useAuthStore.getState();
+  const reqAuthState = useAuthStore.getState();
+  const { token, user } = reqAuthState;
+  const reqToken = token ?? null;
+  const reqUserId = user?.id ?? null;
+  const reqAuthEpoch = reqAuthState.sessionEpoch ?? 0;
+
   const headers: Record<string, string> = {
     ...((init.headers as Record<string, string>) ?? {}),
   };
@@ -256,17 +268,19 @@ export async function apiFetch<R>(
     method !== "GET" &&
     method !== "HEAD" &&
     method !== "OPTIONS";
+  let reqOperatorToken: string | null = headers["X-Operator-Token"] ?? null;
   if (!isAuthManagementRoute) {
     const kioskStore = useKioskOperatorStore.getState();
-    const operatorToken = kioskStore.getValidToken(user?.id ?? null);
+    const operatorToken = kioskStore.getValidToken(reqUserId);
     if (operatorToken && !headers["X-Operator-Token"]) {
       headers["X-Operator-Token"] = operatorToken;
+      reqOperatorToken = operatorToken;
       if (isWorkshopMutation) {
         headers["X-Kiosk-Operator-Required"] = "1";
       }
     } else if (
       isWorkshopMutation &&
-      kioskStore.isSessionExpired(user?.id ?? null)
+      kioskStore.isSessionExpired(reqUserId)
     ) {
       // انقضای توکن اپراتور وسط شیفت: عملیات کارگاهی هرگز نباید بی‌صدا به نام ایستگاه ارسال شود (STAB-28 Addendum).
       throw new ApiException(401, {
@@ -274,18 +288,45 @@ export async function apiFetch<R>(
         message:
           "اعتبار پین اپراتور ایستگاه به پایان رسیده است — برای ثبت عملیات دوباره پین وارد کنید.",
       });
+    } else if (
+      isWorkshopMutation &&
+      !headers["X-Operator-Token"] &&
+      ((user as { isSharedKiosk?: boolean } | null | undefined)?.isSharedKiosk === true ||
+        isKioskStationLocked(reqUserId))
+    ) {
+      throw new ApiException(401, {
+        error: "OPERATOR_IDENTITY_REQUIRED",
+        message: MISSING_OPERATOR_IDENTITY_MESSAGE,
+      });
     }
   }
+  const reqKioskState = useKioskOperatorStore.getState();
+  const reqKioskEpoch = reqKioskState.sessionEpoch ?? 0;
+  const reqKioskStationUserId = reqKioskState.stationUserId ?? null;
   try {
     return await rawFetch<R>(path, { ...init, headers });
   } catch (e) {
     if (e instanceof ApiException && e.status === 401) {
+      const curAuthState = useAuthStore.getState();
+      const isSameAuthSession =
+        (curAuthState.token ?? null) === reqToken &&
+        (curAuthState.user?.id ?? null) === reqUserId &&
+        (curAuthState.sessionEpoch ?? 0) === reqAuthEpoch;
+
       // خطای توکن اپراتور کیوسک: نوبت اپراتور در حالت منقضی/نیازمند تأیید مجدد قرار می‌گیرد و نشست اصلی تبلت حفظ می‌شود.
       if (
         e.code === "INVALID_OPERATOR_TOKEN" ||
         e.code === "OPERATOR_TOKEN_EXPIRED"
       ) {
-        useKioskOperatorStore.getState().markExpired(user?.id ?? null);
+        const curKioskState = useKioskOperatorStore.getState();
+        const isSameKioskSession =
+          isSameAuthSession &&
+          (curKioskState.operatorToken ?? null) === reqOperatorToken &&
+          (curKioskState.stationUserId ?? null) === reqKioskStationUserId &&
+          (curKioskState.sessionEpoch ?? 0) === reqKioskEpoch;
+        if (isSameKioskSession) {
+          curKioskState.markExpired(reqUserId);
+        }
         throw e;
       }
       // خطای پین اشتباه کیوسک (یا 401 غیر از SESSION_REPLACED روی مسیر verify-pin):
@@ -298,6 +339,7 @@ export async function apiFetch<R>(
         throw e;
       }
       if (
+        isSameAuthSession &&
         typeof window !== "undefined" &&
         !window.location.pathname.startsWith("/login")
       ) {
@@ -1105,12 +1147,13 @@ export function generateLocationTree(
 // ۶.۷. موجودی
 // =====================================================
 
-// طبق بخش ۶.۷ — GET /inventory/current-stock?page=&limit=&warehouseId=&search=
+// طبق بخش ۶.۷ — GET /inventory/current-stock?page=&limit=&warehouseId=&search=&stockFilter=
 export function getCurrentStock(
   page = 1,
   limit = 50,
   warehouseId?: string,
   search?: string,
+  stockFilter?: "all" | "low" | "zero" | "negative",
 ): Promise<T.CurrentStockResponse> {
   const qs = new URLSearchParams({
     page: String(page),
@@ -1118,6 +1161,7 @@ export function getCurrentStock(
   });
   if (warehouseId && warehouseId !== "ALL") qs.set("warehouseId", warehouseId);
   if (search && search.trim()) qs.set("search", search.trim());
+  if (stockFilter && stockFilter !== "all") qs.set("stockFilter", stockFilter);
   return apiFetch<T.CurrentStockResponse>(
     `/inventory/current-stock?${qs.toString()}`,
   );
@@ -1299,6 +1343,11 @@ export function addInventoryCountItem(
   });
 }
 
+// طبق بخش ۶.۹ — GET /inventory-count
+export function getInventoryCounts(): Promise<T.InventoryCount[]> {
+  return apiFetch<T.InventoryCount[]>("/inventory-count");
+}
+
 // طبق بخش ۶.۹ — GET /inventory-count/:id
 export function getInventoryCount(id: string): Promise<T.InventoryCount> {
   return apiFetch<T.InventoryCount>(
@@ -1315,10 +1364,11 @@ export function finishInventoryCount(id: string): Promise<unknown> {
 }
 
 // طبق بخش ۶.۹ — POST /inventory-count/:id/apply
-export function applyInventoryCount(id: string): Promise<unknown> {
-  return apiFetch<unknown>(`/inventory-count/${encodeURIComponent(id)}/apply`, {
-    method: "POST",
-  });
+export function applyInventoryCount(id: string): Promise<T.InventoryCountApplyResultItem[]> {
+  return apiFetch<T.InventoryCountApplyResultItem[]>(
+    `/inventory-count/${encodeURIComponent(id)}/apply`,
+    { method: "POST" },
+  );
 }
 
 // =====================================================
@@ -1360,6 +1410,20 @@ export function updateUserPassword(
     method: "PATCH",
     body: dto,
   });
+}
+
+// PATCH /users/me/password — تغییر رمز عبور کاربر جاری
+export function changeMyPassword(dto: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ id: string; username: string; fullName: string }> {
+  return apiFetch<{ id: string; username: string; fullName: string }>(
+    "/users/me/password",
+    {
+      method: "PATCH",
+      body: dto,
+    },
+  );
 }
 
 // طبق بخش ۶.۱۰ — PATCH /users/:id/site-access
@@ -1414,6 +1478,28 @@ export function deleteMyAvatar(): Promise<{ avatarAssetId: null }> {
   });
 }
 
+/** خواندن پیکربندی شخصی‌سازی‌شده منوی سمت راست کاربر جاری */
+export function getMySidebarConfig(): Promise<{
+  config: Record<string, unknown> | null;
+}> {
+  return apiFetch<{ config: Record<string, unknown> | null }>(
+    "/users/me/sidebar-config",
+  );
+}
+
+/** ذخیره یا بازنشانی پیکربندی شخصی‌سازی‌شده منوی سمت راست کاربر جاری */
+export function saveMySidebarConfig(
+  config: Record<string, unknown> | null,
+): Promise<{ config: Record<string, unknown> | null }> {
+  return apiFetch<{ config: Record<string, unknown> | null }>(
+    "/users/me/sidebar-config",
+    {
+      method: "PUT",
+      body: { config },
+    },
+  );
+}
+
 // =====================================================
 // ۶.۱۲. کاتالوگ قطعات
 // =====================================================
@@ -1462,24 +1548,36 @@ export function deletePartCatalog(id: string): Promise<void> {
 // =====================================================
 
 // طبق بخش ۶.۱۱ — POST /imports/upload (multipart، فیلد file)
-export function uploadImport(file: File): Promise<T.ImportUploadResponse> {
+export async function uploadImport(
+  file: File,
+): Promise<T.ImportUploadResponse> {
   const fd = new FormData();
   fd.append("file", file);
-  return apiFetch<T.ImportUploadResponse>("/imports/upload", {
-    method: "POST",
-    body: fd,
-  });
+  const raw = await apiFetch<T.ImportUploadResponse & { importId?: string }>(
+    "/imports/upload",
+    {
+      method: "POST",
+      body: fd,
+    },
+  );
+  return {
+    ...raw,
+    id: raw.id ?? raw.importId ?? "",
+  };
 }
 
 // طبق بخش ۶.۱۱ — POST /imports/:id/confirm
 export function confirmImport(
   id: string,
   dto: T.ImportConfirmDto,
-): Promise<unknown> {
-  return apiFetch<unknown>(`/imports/${encodeURIComponent(id)}/confirm`, {
-    method: "POST",
-    body: dto,
-  });
+): Promise<T.ImportConfirmResponse> {
+  return apiFetch<T.ImportConfirmResponse>(
+    `/imports/${encodeURIComponent(id)}/confirm`,
+    {
+      method: "POST",
+      body: dto,
+    },
+  );
 }
 
 // =====================================================
@@ -1981,6 +2079,10 @@ export function getCustomer(id: string): Promise<T.Customer> {
 
 export function getShopSettings(): Promise<T.ShopSettings> {
   return apiFetch<T.ShopSettings>("/shop-settings");
+}
+
+export function getAdminShopSettings(): Promise<T.ShopSettings> {
+  return apiFetch<T.ShopSettings>("/shop-settings/admin");
 }
 
 export function updateShopSettings(
@@ -3430,6 +3532,7 @@ export function updateQuotation(
     validForMinutes?: number;
     lines: {
       productId: string;
+      locationId?: string | null;
       /** نامِ نمایشیِ قابل‌ویرایش — خالی یعنی نامِ خودِ کالا. */
       label?: string;
       quantity: number;
@@ -4779,11 +4882,16 @@ export function addWoodProfile(body: {
   });
 }
 
-export function processShopFloorScan(body: {
-  barcode: string;
-  stationCode: string;
-  operatorName: string;
-}): Promise<{
+export function processShopFloorScan(
+  body: {
+    barcode: string;
+    stationCode: string;
+    operatorName?: string;
+  },
+  options?: {
+    sessionBinding?: WorkshopScanSessionBinding;
+  },
+): Promise<{
   type: string;
   message: string;
   part?: any;
@@ -4794,6 +4902,27 @@ export function processShopFloorScan(body: {
   orderCode?: string;
   isSuccess: boolean;
 }> {
+  if (options?.sessionBinding) {
+    const authState = useAuthStore.getState();
+    const kioskState = useKioskOperatorStore.getState();
+    const verification = verifyWorkshopScanSessionBinding({
+      binding: options.sessionBinding,
+      authState,
+      kioskState,
+    });
+    if (!verification.ok) {
+      if (verification.shouldMarkExpired) {
+        kioskState.markExpired(authState.user?.id ?? null);
+      }
+      return Promise.reject(
+        new ScanClientPreconditionError(
+          verification.code,
+          verification.message,
+          verification.code === "OPERATOR_TOKEN_EXPIRED" ? 401 : undefined,
+        ),
+      );
+    }
+  }
   return apiFetch('/wood-industry/scan', {
     method: 'POST',
     body,
@@ -5684,6 +5813,16 @@ export function uploadToolImage(id: string, file: File): Promise<unknown> {
   });
 }
 
+// POST /uploads/workshop-qc/image — بارگذاری تصویر مستندات کنترل کیفی / پرونده خرابی
+export function uploadWorkshopQcImage(file: File): Promise<{ id: string; url?: string; path?: string }> {
+  const fd = new FormData();
+  fd.append("file", file);
+  return apiFetch<{ id: string; url?: string; path?: string }>("/uploads/workshop-qc/image", {
+    method: "POST",
+    body: fd,
+  });
+}
+
 // ── تحویل / پس‌گرفتن ابزار (Check-out / Check-in) ──
 export function assignTool(
   id: string,
@@ -5911,8 +6050,17 @@ export function createLot(body: T.CreateLotDto): Promise<T.InventoryLotRow> {
   return apiFetch<T.InventoryLotRow>("/inventory-lots", { method: "POST", body });
 }
 
-export function getExpiringLots(days?: number): Promise<T.InventoryLotRow[]> {
-  return apiFetch<T.InventoryLotRow[]>(`/inventory-lots/expiring${days ? `?days=${days}` : ""}`);
+export function getExpiringLots(
+  days?: number,
+  includeNoExpiry?: boolean,
+): Promise<T.InventoryLotRow[]> {
+  const qs = new URLSearchParams();
+  if (days !== undefined) qs.set("days", String(days));
+  if (includeNoExpiry) qs.set("includeNoExpiry", "1");
+  const suffix = qs.toString();
+  return apiFetch<T.InventoryLotRow[]>(
+    `/inventory-lots/expiring${suffix ? `?${suffix}` : ""}`,
+  );
 }
 
 export function getProductLots(productId: string): Promise<T.InventoryLotRow[]> {
@@ -6166,12 +6314,16 @@ export function returnSayadCheque(id: string): Promise<T.SayadChequeRow> {
 export function updateChequeSayadStatus(
   id: string,
   sayadStatus: string,
+  sayadId?: string,
 ): Promise<T.SayadChequeRow> {
   return apiFetch<T.SayadChequeRow>(
     `/treasury/cheques/${encodeURIComponent(id)}/sayad-status`,
     {
       method: 'PATCH',
-      body: { sayadStatus },
+      body: {
+        sayadStatus,
+        ...(sayadId?.trim() ? { sayadId: sayadId.trim() } : {}),
+      },
     },
   );
 }
@@ -7433,6 +7585,51 @@ export function createEmployeeProfileRecord(
   });
 }
 
+export function deleteEmployeeProfileRecord(recordId: string): Promise<{ deleted: boolean }> {
+  return apiFetch<{ deleted: boolean }>(`/hr/records/${encodeURIComponent(recordId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function getDailyAttendance(params?: {
+  date?: string;
+  from?: string;
+  to?: string;
+  departmentId?: string;
+}): Promise<{ items: T.EmployeeAttendanceRow[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.date) qs.set('date', params.date);
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  if (params?.departmentId) qs.set('departmentId', params.departmentId);
+  const q = qs.toString();
+  return apiFetch<{ items: T.EmployeeAttendanceRow[]; total: number }>(
+    `/hr/attendance${q ? `?${q}` : ''}`,
+  );
+}
+
+export function getEmployeeAttendance(
+  employeeId: string,
+  params?: { from?: string; to?: string },
+): Promise<T.EmployeeAttendanceResponse> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  const q = qs.toString();
+  return apiFetch<T.EmployeeAttendanceResponse>(
+    `/hr/employees/${encodeURIComponent(employeeId)}/attendance${q ? `?${q}` : ''}`,
+  );
+}
+
+export function upsertEmployeeAttendance(
+  body: T.UpsertAttendanceDto,
+): Promise<T.EmployeeAttendanceRow> {
+  return apiFetch<T.EmployeeAttendanceRow>('/hr/attendance', {
+    method: 'PUT',
+    body,
+  });
+}
+
 export function submitLeaveWithWorkflow(body: {
   employeeId?: string;
   leaveType: string;
@@ -7629,6 +7826,43 @@ export interface ChatGroupMemberInfo {
   avatarAssetId?: string | null;
 }
 
+export interface ProjectGroupSettings {
+  showProductionProgress: boolean;
+  showMeasurements: boolean;
+  showProjectPhotos: boolean;
+  showOrderNotes: boolean;
+  showCustomerName: boolean;
+  showCustomerPhoneToManagers: boolean;
+  showDeliveryInfo: boolean;
+  allowMemberUploads: boolean;
+}
+
+export interface ProjectGroupPhotoItem {
+  id: string;
+  assetId: string | null;
+  source: 'GROUP' | 'STAGE' | 'POST';
+  title: string;
+  notes?: string | null;
+  url: string;
+  stationCode?: string | null;
+  uploaderName?: string | null;
+  createdAt: string;
+  canDelete: boolean;
+}
+
+export interface ProjectGroupMeasurementItem {
+  id: string;
+  title: string;
+  dimensions?: string | null;
+  notes?: string | null;
+  attachmentUrl?: string | null;
+  fileName?: string | null;
+  mimeType?: string | null;
+  createdByName?: string | null;
+  createdAt: string;
+  canDelete: boolean;
+}
+
 export interface ChatGroupRow {
   id: string;
   channelId: string;
@@ -7640,6 +7874,7 @@ export interface ChatGroupRow {
   productionOrderId?: string | null;
   productionOrderCode?: string | null;
   productionOrderStatus?: string | null;
+  projectSettings?: ProjectGroupSettings | null;
   createdAt: string;
   updatedAt: string;
   isCreator: boolean;
@@ -7663,6 +7898,12 @@ export interface ProjectGroupInfoResponse {
       avatarAssetId?: string | null;
     }>;
   };
+  viewer: {
+    isManager: boolean;
+    canManage: boolean;
+    canUploadAssets: boolean;
+  };
+  settings: ProjectGroupSettings;
   order: {
     id: string;
     code: string;
@@ -7690,7 +7931,6 @@ export interface ProjectGroupInfoResponse {
     assignedInstaller?: string | null;
     installerPhone?: string | null;
     notes?: string | null;
-    trackingToken?: string | null;
   };
   route: Array<{
     stationCode: string;
@@ -7704,7 +7944,6 @@ export interface ProjectGroupInfoResponse {
     totalPieces: number;
     cncCount: number;
     edgeBandedCount: number;
-    materialsSummary: string[];
     items: Array<{
       id: string;
       partName: string;
@@ -7728,13 +7967,8 @@ export interface ProjectGroupInfoResponse {
     status?: string | null;
     notes?: string | null;
   }>;
-  bomMaterials: Array<{
-    materialId: string;
-    materialName: string;
-    sku?: string | null;
-    unit: string;
-    plannedQuantity: number;
-  }>;
+  measurements: ProjectGroupMeasurementItem[];
+  photos: ProjectGroupPhotoItem[];
   collaborators: Array<{
     id: string;
     stationCode: string;
@@ -7748,10 +7982,32 @@ export interface ProjectGroupInfoResponse {
     stationCode: string;
     title: string;
     notes?: string | null;
+    photos?: string[];
     photosCount: number;
     operatorName?: string | null;
     createdAt: string;
   }>;
+}
+
+export interface DefaultChatChannelRow {
+  id: string;
+  name: string;
+  description: string | null;
+  icon: string;
+}
+
+export function listDefaultChatChannels(): Promise<DefaultChatChannelRow[]> {
+  return apiFetch<DefaultChatChannelRow[]>('/notifications/default-channels');
+}
+
+export function updateDefaultChatChannel(
+  channelId: string,
+  dto: { name?: string; description?: string; icon?: string },
+): Promise<DefaultChatChannelRow> {
+  return apiFetch<DefaultChatChannelRow>(
+    `/notifications/default-channels/${encodeURIComponent(channelId)}`,
+    { method: 'PATCH', body: dto },
+  );
 }
 
 export function listChatGroups(): Promise<ChatGroupRow[]> {
@@ -7761,6 +8017,42 @@ export function listChatGroups(): Promise<ChatGroupRow[]> {
 export function getProjectGroupInfo(groupId: string): Promise<ProjectGroupInfoResponse> {
   return apiFetch<ProjectGroupInfoResponse>(
     `/notifications/groups/${encodeURIComponent(groupId)}/project-info`,
+  );
+}
+
+export function updateProjectGroupSettings(
+  groupId: string,
+  dto: Partial<ProjectGroupSettings>,
+): Promise<{ groupId: string; settings: ProjectGroupSettings }> {
+  return apiFetch<{ groupId: string; settings: ProjectGroupSettings }>(
+    `/notifications/groups/${encodeURIComponent(groupId)}/project-settings`,
+    { method: 'PATCH', body: dto },
+  );
+}
+
+export function createProjectGroupAsset(
+  groupId: string,
+  dto: {
+    kind: 'PHOTO' | 'MEASUREMENT';
+    title: string;
+    dimensions?: string;
+    notes?: string;
+    attachmentUrl?: string;
+  },
+): Promise<ProjectGroupMeasurementItem> {
+  return apiFetch<ProjectGroupMeasurementItem>(
+    `/notifications/groups/${encodeURIComponent(groupId)}/project-assets`,
+    { method: 'POST', body: dto },
+  );
+}
+
+export function deleteProjectGroupAsset(
+  groupId: string,
+  assetId: string,
+): Promise<{ success: boolean }> {
+  return apiFetch<{ success: boolean }>(
+    `/notifications/groups/${encodeURIComponent(groupId)}/project-assets/${encodeURIComponent(assetId)}`,
+    { method: 'DELETE' },
   );
 }
 
@@ -7977,6 +8269,29 @@ export function getStageUpdates(orderId: string): Promise<T.ProductionStageUpdat
 
 export function getPublicTracking(token: string): Promise<any> {
   return rawFetch(`/wood-industry/public/track/${encodeURIComponent(token)}`);
+}
+
+export function submitPublicOrderSatisfaction(
+  token: string,
+  body: {
+    satisfactionScore: number;
+    qualityScore?: number;
+    installerScore?: number;
+    timelinessScore?: number;
+    wouldRecommend?: boolean;
+    feedbackComment?: string;
+    dissatisfactionReason?: string;
+  },
+): Promise<{
+  followUp: T.AfterSalesFollowUpRow;
+  ticketCreated: boolean;
+  ticketNumber: string | null;
+  pointsAwarded: number;
+}> {
+  return rawFetch(`/wood-industry/public/track/${encodeURIComponent(token)}/satisfaction`, {
+    method: 'POST',
+    body,
+  });
 }
 
 export function sendTrackingLinkSms(orderId: string, mobile?: string): Promise<{
@@ -8282,6 +8597,62 @@ export function adjustCustomerPoints(
   );
 }
 
+export function getClubMembers(filters?: {
+  dormancy?: string;
+  search?: string;
+  onlyClubMembers?: boolean;
+  sortBy?: 'priority' | 'inactivity' | 'points' | 'spend';
+  page?: number;
+  pageSize?: number;
+}): Promise<T.CustomerClubMembersResponse> {
+  const query = new URLSearchParams();
+  if (filters?.dormancy) query.set('dormancy', filters.dormancy);
+  if (filters?.search) query.set('search', filters.search);
+  if (filters?.onlyClubMembers !== undefined) {
+    query.set('onlyClubMembers', filters.onlyClubMembers ? 'true' : 'false');
+  }
+  if (filters?.sortBy) query.set('sortBy', filters.sortBy);
+  if (filters?.page) query.set('page', String(filters.page));
+  if (filters?.pageSize) query.set('pageSize', String(filters.pageSize));
+  const qs = query.toString();
+  return apiFetch<T.CustomerClubMembersResponse>(`/customer-club/members${qs ? `?${qs}` : ''}`);
+}
+
+export function getDormantPriorityQueue(limit = 50): Promise<T.CustomerClubMembersResponse> {
+  return apiFetch<T.CustomerClubMembersResponse>(`/customer-club/dormant-priority?limit=${limit}`);
+}
+
+export function enrollCustomerInClub(
+  customerId: string,
+  body?: { notes?: string; awardWelcomePoints?: boolean },
+): Promise<T.CustomerClubProfile> {
+  return apiFetch<T.CustomerClubProfile>(
+    `/customer-club/customers/${encodeURIComponent(customerId)}/enroll`,
+    { method: 'POST', body: body ?? {} },
+  );
+}
+
+export function grantReactivationBonus(
+  customerId: string,
+  body?: { points?: number; notes?: string; sendSms?: boolean; cooldownDays?: number },
+): Promise<{
+  success: boolean;
+  pointsAwarded: number;
+  newPoints: number;
+  walletBalanceRials: number;
+  dormancyMutedUntil: string;
+  smsQueued: boolean;
+}> {
+  return apiFetch(
+    `/customer-club/customers/${encodeURIComponent(customerId)}/reactivation-bonus`,
+    { method: 'POST', body: body ?? {} },
+  );
+}
+
+export function backfillInstalledToClub(): Promise<{ scanned: number; newlyEnrolled: number }> {
+  return apiFetch('/customer-club/backfill-installed', { method: 'POST' });
+}
+
 // ───────────────────────── مدیریت ارتباط با مشتریان (CRM) ─────────────────────────
 export function getCrmLeads(filters?: {
   stage?: string;
@@ -8523,6 +8894,121 @@ export function updateCrmTicketStatus(
   });
 }
 
+// ───────────────────────── خدمات پس از فروش، هماهنگی نصب و احیای راکدها ─────────────────────────
+export function getAfterSalesSummary(): Promise<T.AfterSalesSummary> {
+  return apiFetch<T.AfterSalesSummary>('/crm/after-sales/summary');
+}
+
+export function getAfterSalesFollowUps(filters?: {
+  type?: string;
+  status?: string;
+  priority?: string;
+  customerId?: string;
+  search?: string;
+  includeCompleted?: boolean;
+}): Promise<T.AfterSalesFollowUpRow[]> {
+  const query = new URLSearchParams();
+  if (filters?.type) query.set('type', filters.type);
+  if (filters?.status) query.set('status', filters.status);
+  if (filters?.priority) query.set('priority', filters.priority);
+  if (filters?.customerId) query.set('customerId', filters.customerId);
+  if (filters?.search) query.set('search', filters.search);
+  if (filters?.includeCompleted) query.set('includeCompleted', '1');
+  const qs = query.toString();
+  return apiFetch<T.AfterSalesFollowUpRow[]>(`/crm/after-sales/follow-ups${qs ? `?${qs}` : ''}`);
+}
+
+export function createAfterSalesFollowUp(body: {
+  customerId: string;
+  type: T.AfterSalesFollowUpRow['type'];
+  productionOrderId?: string;
+  installationOrderId?: string;
+  dueAt?: string;
+  priority?: string;
+  outcomeNotes?: string;
+}): Promise<T.AfterSalesFollowUpRow> {
+  return apiFetch<T.AfterSalesFollowUpRow>('/crm/after-sales/follow-ups', {
+    method: 'POST',
+    body,
+  });
+}
+
+export function recordInstallScheduling(
+  id: string,
+  body: {
+    preferredInstallDate?: string;
+    siteReadyStatus: 'READY' | 'WAITING_SITE' | 'POSTPONED_BY_CUSTOMER';
+    siteReadinessNotes?: string;
+    nextFollowUpAt?: string;
+    createInstallationOrder?: boolean;
+    projectAddress?: string;
+    installerLead?: string;
+    driverName?: string;
+    contactPhone?: string;
+  },
+): Promise<T.AfterSalesFollowUpRow> {
+  return apiFetch<T.AfterSalesFollowUpRow>(
+    `/crm/after-sales/follow-ups/${encodeURIComponent(id)}/schedule-install`,
+    { method: 'POST', body },
+  );
+}
+
+export function submitAfterSalesSatisfaction(
+  id: string,
+  body: {
+    satisfactionScore: number;
+    qualityScore?: number;
+    installerScore?: number;
+    timelinessScore?: number;
+    wouldRecommend?: boolean;
+    feedbackComment?: string;
+    dissatisfactionReason?: string;
+    schedulePeriodicCheckInDays?: number;
+  },
+): Promise<{
+  followUp: T.AfterSalesFollowUpRow;
+  ticketCreated: boolean;
+  ticketNumber: string | null;
+  pointsAwarded: number;
+}> {
+  return apiFetch(
+    `/crm/after-sales/follow-ups/${encodeURIComponent(id)}/satisfaction`,
+    { method: 'POST', body },
+  );
+}
+
+export function recordReactivationOutcome(
+  id: string,
+  body: {
+    outcome: 'REACTIVATED' | 'LEAD_CREATED' | 'NO_ANSWER' | 'POSTPONED' | 'DECLINED';
+    outcomeNotes?: string;
+    nextFollowUpAt?: string;
+    grantClubBonus?: boolean;
+    bonusPoints?: number;
+    sendSms?: boolean;
+    createLead?: boolean;
+    leadTitle?: string;
+    estimatedValue?: number;
+  },
+): Promise<{
+  followUp: T.AfterSalesFollowUpRow;
+  bonusAwarded: number;
+  smsQueued: boolean;
+  createdLeadId: string | null;
+}> {
+  return apiFetch(
+    `/crm/after-sales/follow-ups/${encodeURIComponent(id)}/reactivation`,
+    { method: 'POST', body },
+  );
+}
+
+export function scanAfterSalesFollowUps(): Promise<{
+  createdInstallScheduling: number;
+  createdDormantReactivation: number;
+}> {
+  return apiFetch('/crm/after-sales/scan', { method: 'POST' });
+}
+
 // ───────────────────────── پنل سلف‌سرویس مشتریان (Customer Self-Service Portal) ─────────────────────────
 const PORTAL_TOKEN_KEY = 'kardo_portal_token';
 
@@ -8633,6 +9119,29 @@ export function replyPortalTicket(
   );
 }
 
+export function submitPortalOrderSatisfaction(
+  orderId: string,
+  body: {
+    satisfactionScore: number;
+    qualityScore?: number;
+    installerScore?: number;
+    timelinessScore?: number;
+    wouldRecommend?: boolean;
+    feedbackComment?: string;
+    dissatisfactionReason?: string;
+  },
+): Promise<{
+  followUp: T.AfterSalesFollowUpRow;
+  ticketCreated: boolean;
+  ticketNumber: string | null;
+  pointsAwarded: number;
+}> {
+  return portalFetch(`/client-portal/orders/${encodeURIComponent(orderId)}/satisfaction`, {
+    method: 'POST',
+    body,
+  });
+}
+
 // ───────────────────────── پورتال طراحان آنلاین و تایید ایستگاه کارگاهی ─────────────────────────
 export function createDesignerOrder(body: {
   designerName?: string;
@@ -8722,6 +9231,10 @@ export function planVeneerRollLayout(body: {
   partGapMm?: number;
   maxBedLengthMm?: number;
   allowGrainRotation?: boolean;
+  stationCode?: "VACUUM" | "VENEER_PRESS";
+  colorCode?: string;
+  filterByStation?: boolean;
+  filterByColor?: boolean;
 }): Promise<T.VeneerLayoutPlanResult> {
   return apiFetch<T.VeneerLayoutPlanResult>("/wood-industry/veneer/plan-layout", { method: "POST", body });
 }
@@ -8735,6 +9248,7 @@ export function consumeVeneerStock(body: {
   partsCount?: number;
   netPiecesAreaSqM?: number;
   layoutSnapshot?: unknown;
+  operatorName?: string;
   notes?: string;
   autoPrintLabel?: boolean;
 }): Promise<T.VeneerConsumptionLogRow> {
@@ -8764,7 +9278,14 @@ export function getWorkshopControlCenter(): Promise<{
     totalActiveQcCount: number;
     pendingLeavesCount: number;
     pendingAdvancesCount: number;
+    awaitingPayoutAdvancesCount?: number;
     totalActionableCount: number;
+  };
+  capabilities?: {
+    canViewHr: boolean;
+    canApproveHr: boolean;
+    canPayTreasury: boolean;
+    hrAccessDenied: boolean;
   };
   qcItems: Array<{
     handoverLogId: string;
@@ -8879,11 +9400,20 @@ export function clearWoodOrderAutoSaveDraft(
 
 export function updateWoodOrderDraftMeta(
   id: string,
-  body: { title?: string; handoverNote?: string },
+  body: { title?: string; handoverNote?: string; expectedRevision?: number },
 ): Promise<T.WoodOrderDraftSummary> {
   return apiFetch<T.WoodOrderDraftSummary>(
     `/wood-industry/order-drafts/${encodeURIComponent(id)}/meta`,
-    { method: "PATCH", body },
+    {
+      method: "PATCH",
+      body: {
+        ...body,
+        expectedRevision:
+          typeof body.expectedRevision === "number" && body.expectedRevision >= 1
+            ? body.expectedRevision
+            : 1,
+      },
+    },
   );
 }
 
@@ -8922,7 +9452,10 @@ export function bulkRestoreWoodOrderDrafts(
   );
 }
 
-export function lockWoodOrderDraft(id: string): Promise<{
+export function lockWoodOrderDraft(
+  id: string,
+  body?: { force?: boolean },
+): Promise<{
   draft: T.WoodOrderDraftSummary;
   conflictEditor: T.WoodOrderDraftAuthor | null;
 }> {
@@ -8931,7 +9464,7 @@ export function lockWoodOrderDraft(id: string): Promise<{
     conflictEditor: T.WoodOrderDraftAuthor | null;
   }>(`/wood-industry/order-drafts/${encodeURIComponent(id)}/lock`, {
     method: "POST",
-    body: {},
+    body: body ?? {},
   });
 }
 
@@ -9036,5 +9569,57 @@ export function deleteStudioRow(
   return apiFetch<any>(
     `/wood-industry/orders/${encodeURIComponent(orderId)}/studio-rows/${encodeURIComponent(studioRowId)}${query}`,
     { method: "DELETE" },
+  );
+}
+
+export interface CustomFieldSchemaRow {
+  id: string;
+  entityType: string;
+  name: string;
+  label: string;
+  type: string;
+  options: string[];
+  isRequired: boolean;
+  order: number;
+}
+
+export function getCustomFieldSchema(
+  entityType: string,
+): Promise<CustomFieldSchemaRow[]> {
+  return apiFetch<CustomFieldSchemaRow[]>(
+    `/custom-fields/schema/${encodeURIComponent(entityType)}`,
+  );
+}
+
+export function createCustomField(dto: {
+  entityType: string;
+  name: string;
+  label: string;
+  type?: string;
+  options?: string[];
+  isRequired?: boolean;
+  order?: number;
+}): Promise<CustomFieldSchemaRow> {
+  return apiFetch<CustomFieldSchemaRow>("/custom-fields/schema", {
+    method: "POST",
+    body: dto,
+  });
+}
+
+export function updateCustomField(
+  id: string,
+  dto: Partial<{
+    label: string;
+    options: string[];
+    isRequired: boolean;
+    order: number;
+  }>,
+): Promise<CustomFieldSchemaRow> {
+  return apiFetch<CustomFieldSchemaRow>(
+    `/custom-fields/schema/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: dto,
+    },
   );
 }

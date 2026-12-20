@@ -373,25 +373,37 @@ const ACTION_COLUMN_TITLES = new Set([
   "چاپ",
 ]);
 
-/**
- * استخراج خودکار جداول قابل‌مشاهده در بخش فعلی و تولید فایل اکسل راست‌به‌چپ (.xlsx)
- * خروجی: تعداد ردیف‌های صادرشده (۰ یعنی جدولی با داده در صفحه یافت نشد)
- */
-export async function exportVisibleTablesToExcel(
-  container: HTMLElement | null,
-  opts: { title: string; subtitle?: string; filename?: string },
-): Promise<number> {
-  if (typeof document === "undefined") return 0;
-  const target =
+function resolvePrintableContainer(container?: HTMLElement | null): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  return (
     container ??
     document.querySelector<HTMLElement>('[data-section-printable="true"]') ??
-    document.querySelector<HTMLElement>("main");
-  if (!target) return 0;
+    document.querySelector<HTMLElement>("main")
+  );
+}
+
+/**
+ * بررسی وجود جدول یا فرم داده‌ای قابل استخراج به اکسل در نمای فعلی صفحه
+ */
+export function hasVisibleDataTable(container?: HTMLElement | null): boolean {
+  const target = resolvePrintableContainer(container);
+  if (!target) return false;
+  return Array.from(target.querySelectorAll("table")).some(
+    (tbl) => tbl.querySelectorAll("tbody tr").length > 0,
+  );
+}
+
+function extractMainVisibleTable(container?: HTMLElement | null): {
+  columns: StructuredExcelColumn[];
+  rows: Array<Record<string, string | number>>;
+} | null {
+  const target = resolvePrintableContainer(container);
+  if (!target) return null;
 
   const tables = Array.from(target.querySelectorAll("table")).filter(
     (tbl) => tbl.querySelectorAll("tbody tr").length > 0,
   );
-  if (tables.length === 0) return 0;
+  if (tables.length === 0) return null;
 
   // بزرگ‌ترین جدول داده‌ای صفحه را به عنوان جدول اصلی گزارش انتخاب می‌کنیم
   const mainTable = tables.sort(
@@ -429,7 +441,7 @@ export async function exportVisibleTablesToExcel(
     });
   }
 
-  if (columns.length === 0) return 0;
+  if (columns.length === 0) return null;
 
   const rows: Array<Record<string, string | number>> = [];
   for (const tr of bodyRows) {
@@ -450,7 +462,20 @@ export async function exportVisibleTablesToExcel(
     }
   }
 
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) return null;
+  return { columns, rows };
+}
+
+/**
+ * استخراج خودکار جداول قابل‌مشاهده در بخش فعلی و تولید فایل اکسل راست‌به‌چپ (.xlsx)
+ * خروجی: تعداد ردیف‌های صادرشده (۰ یعنی جدولی با داده در صفحه یافت نشد)
+ */
+export async function exportVisibleTablesToExcel(
+  container: HTMLElement | null,
+  opts: { title: string; subtitle?: string; filename?: string },
+): Promise<number> {
+  const extracted = extractMainVisibleTable(container);
+  if (!extracted) return 0;
 
   await exportStructuredExcel({
     filename: opts.filename || `کاردو-${opts.title}`,
@@ -458,9 +483,30 @@ export async function exportVisibleTablesToExcel(
     title: opts.title,
     subtitle: opts.subtitle,
     meta: [["تاریخ استخراج", formatNowJalaliTimestamp()]],
-    columns,
-    rows,
+    columns: extracted.columns,
+    rows: extracted.rows,
   });
 
-  return rows.length;
+  return extracted.rows.length;
+}
+
+/**
+ * کپی مستقیم داده‌های جدول قابل‌مشاهده به کلیپ‌بورد (با فرمت Tab-Separated برای چسباندن در اکسل)
+ */
+export async function copyVisibleTableToClipboard(
+  container?: HTMLElement | null,
+): Promise<number> {
+  const extracted = extractMainVisibleTable(container);
+  if (!extracted || typeof navigator === "undefined" || !navigator.clipboard) {
+    return 0;
+  }
+
+  const headerLine = extracted.columns.map((c) => c.header).join("\t");
+  const dataLines = extracted.rows.map((row) =>
+    extracted.columns
+      .map((c) => String(row[c.key] ?? "").replace(/\t|\r?\n/g, " "))
+      .join("\t"),
+  );
+  await navigator.clipboard.writeText([headerLine, ...dataLines].join("\n"));
+  return extracted.rows.length;
 }

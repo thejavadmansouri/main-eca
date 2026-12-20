@@ -787,7 +787,10 @@ export default function WoodIndustryPage() {
     if (!draftApi.updateMeta) return;
     setPendingMetaDraftId(draft.id);
     try {
-      const updated = await draftApi.updateMeta(draft.id, patch);
+      const updated = await draftApi.updateMeta(draft.id, {
+        ...patch,
+        ...(typeof draft.revision === "number" ? { expectedRevision: draft.revision } : {}),
+      });
       await queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
       toast({
         title: "مشخصات پیش‌نویس ذخیره شد",

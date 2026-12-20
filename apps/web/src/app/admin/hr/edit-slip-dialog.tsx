@@ -25,8 +25,9 @@ import {
 import { updatePayrollSlip, getPayrollSetting } from "@/lib/api";
 import type { PayrollSlipRow } from "@/lib/types";
 import { FALLBACK_PAYROLL_RATES, computeIncomeTax } from "@/lib/payroll";
-import { unitLabel } from "@/lib/currency";
-import { money, toFa } from "@/lib/format";
+import { convert, currencyConfig, unitLabel } from "@/lib/currency";
+import { formatNumberFa, toFa } from "@/lib/format";
+import { toJalali } from "@/lib/jalali";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,7 +53,7 @@ export function EditSlipDialog({
   slip,
   open,
   onOpenChange,
-  periodYear = 1405,
+  periodYear = toJalali(new Date()).jy,
 }: EditSlipDialogProps) {
   if (!open || !slip || !slip.employee) return null;
 
@@ -71,7 +72,7 @@ function EditSlipDialogInner({
   slip,
   open,
   onOpenChange,
-  periodYear = 1405,
+  periodYear = toJalali(new Date()).jy,
 }: {
   slip: PayrollSlipRow;
   open: boolean;
@@ -80,6 +81,9 @@ function EditSlipDialogInner({
 }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const panelUnit = currencyConfig().panel;
+  const formatHrRial = (rialValue: number) =>
+    formatNumberFa(Math.round(convert(rialValue, "RIAL", panelUnit)));
 
   const [workingDays, setWorkingDays] = React.useState<number>(slip.workingDays ?? 30);
   const [overtimeHours, setOvertimeHours] = React.useState<number>(slip.overtimeHours ?? 0);
@@ -269,7 +273,7 @@ function EditSlipDialogInner({
     onSuccess: () => {
       toast({
         title: "فیش حقوقی با موفقیت به‌روزرسانی شد",
-        description: `خالص پرداختی ${money(liveNetPayable)} ${unitLabel()} مجدداً محاسبه و اعمال گردید.`,
+        description: `خالص پرداختی ${formatHrRial(liveNetPayable)} ${unitLabel(panelUnit)} مجدداً محاسبه و اعمال گردید.`,
       });
       queryClient.invalidateQueries({ queryKey: ["payroll-slips"] });
       queryClient.invalidateQueries({ queryKey: ["payroll-periods"] });
@@ -412,9 +416,10 @@ function EditSlipDialogInner({
 
             <div>
               <label className="font-bold text-foreground block mb-1">
-                پاداش بهره‌وری، کارایی کارگاه و کارانه ({unitLabel()}):
+                پاداش بهره‌وری، کارایی کارگاه و کارانه ({unitLabel(panelUnit)}):
               </label>
               <MoneyInput
+                rialDisplayUnit={panelUnit}
                 value={bonusAndPerks}
                 onChange={(n) => setBonusAndPerks(Math.max(0, n))}
                 className="h-8.5 font-mono text-xs font-bold"
@@ -424,9 +429,10 @@ function EditSlipDialogInner({
 
             <div>
               <label className="font-semibold text-muted-foreground block mb-1">
-                حق مأموریت، ایاب و ذهاب و غذا ({unitLabel()}):
+                حق مأموریت، ایاب و ذهاب و غذا ({unitLabel(panelUnit)}):
               </label>
               <MoneyInput
+                rialDisplayUnit={panelUnit}
                 value={missionAllowance}
                 onChange={(n) => setMissionAllowance(Math.max(0, n))}
                 className="h-8.5 font-mono text-xs"
@@ -474,9 +480,10 @@ function EditSlipDialogInner({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="font-bold text-foreground block mb-1">
-                  کسر وام و مساعده ({unitLabel()}):
+                  کسر وام و مساعده ({unitLabel(panelUnit)}):
                 </label>
                 <MoneyInput
+                  rialDisplayUnit={panelUnit}
                   value={loanDeductions}
                   onChange={(n) => setLoanDeductions(Math.max(0, n))}
                   className="h-8.5 font-mono text-xs"
@@ -486,9 +493,10 @@ function EditSlipDialogInner({
 
               <div>
                 <label className="font-bold text-foreground block mb-1">
-                  بیمه تکمیلی و سایر کسورات ({unitLabel()}):
+                  بیمه تکمیلی و سایر کسورات ({unitLabel(panelUnit)}):
                 </label>
                 <MoneyInput
+                  rialDisplayUnit={panelUnit}
                   value={otherDeductions}
                   onChange={(n) => setOtherDeductions(Math.max(0, n))}
                   className="h-8.5 font-mono text-xs"
@@ -536,7 +544,7 @@ function EditSlipDialogInner({
               پیش‌نمایش زنده محاسبات قانونی (قانون کار و تأمین اجتماعی {toFa(periodYear)})
             </span>
             <span className="text-[11px] text-muted-foreground font-mono">
-              معافیت مالیاتی ماده ۸۴: {money(rates.taxExemptionMonthly)} {unitLabel()}
+              معافیت مالیاتی ماده ۸۴: {formatHrRial(rates.taxExemptionMonthly)} {unitLabel(panelUnit)}
             </span>
           </div>
 
@@ -551,7 +559,7 @@ function EditSlipDialogInner({
               <span className="text-muted-foreground font-sans block text-[10px]">
                 دستمزد پایه کارکرد ({toFa(payableDays)} روز):
               </span>
-              <strong className="text-foreground">{money(baseSalaryEarned)}</strong>
+              <strong className="text-foreground">{formatHrRial(baseSalaryEarned)}</strong>
             </div>
 
             <div className="p-2 rounded-lg bg-card border border-border/60">
@@ -559,7 +567,7 @@ function EditSlipDialogInner({
                 حق مسکن و بن خواربار {toFa(periodYear)}:
               </span>
               <strong className="text-foreground">
-                {money(housingAllowance + groceryAllowance)}
+                {formatHrRial(housingAllowance + groceryAllowance)}
               </strong>
             </div>
 
@@ -568,7 +576,7 @@ function EditSlipDialogInner({
                 حق اولاد و عائله‌مندی (معاف بیمه):
               </span>
               <strong className="text-foreground">
-                {money(childAllowance + maritalAllowance)}
+                {formatHrRial(childAllowance + maritalAllowance)}
               </strong>
             </div>
 
@@ -577,7 +585,7 @@ function EditSlipDialogInner({
                 اضافه‌کاری و پاداش کارگاه:
               </span>
               <strong className="text-foreground">
-                {money(overtimePay + totalBonusAndPerks)}
+                {formatHrRial(overtimePay + totalBonusAndPerks)}
               </strong>
             </div>
 
@@ -586,7 +594,7 @@ function EditSlipDialogInner({
                 جمع ناخالص حقوق و مزایا:
               </span>
               <strong className="text-foreground font-black text-xs">
-                {money(liveTotalGross)}
+                {formatHrRial(liveTotalGross)}
               </strong>
             </div>
 
@@ -595,7 +603,7 @@ function EditSlipDialogInner({
                 بیمه تأمین اجتماعی سهم کارمند ({toFa(workerInsPct)}٪):
               </span>
               <strong className="text-rose-700 dark:text-rose-300 font-black">
-                {money(liveWorkerInsurance)}
+                {formatHrRial(liveWorkerInsurance)}
               </strong>
             </div>
 
@@ -604,7 +612,7 @@ function EditSlipDialogInner({
                 مالیات بر درآمد حقوق:
               </span>
               <strong className="text-rose-700 dark:text-rose-300 font-black">
-                {money(liveIncomeTax)}
+                {formatHrRial(liveIncomeTax)}
               </strong>
             </div>
 
@@ -613,7 +621,7 @@ function EditSlipDialogInner({
                 بیمه سهم کارفرما ({toFa(employerInsPct)}٪):
               </span>
               <strong className="text-blue-700 dark:text-blue-300 font-black">
-                {money(liveEmployerInsurance)}
+                {formatHrRial(liveEmployerInsurance)}
               </strong>
             </div>
           </div>
@@ -629,7 +637,7 @@ function EditSlipDialogInner({
               </span>
             </div>
             <div className="text-xl font-black font-mono text-emerald-700 dark:text-emerald-300">
-              {money(liveNetPayable)} {unitLabel()}
+              {formatHrRial(liveNetPayable)} {unitLabel(panelUnit)}
             </div>
           </div>
         </div>

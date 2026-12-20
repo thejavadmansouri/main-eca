@@ -1,10 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MoneyInput } from "@/components/money-input";
 import { Button } from "@/components/ui/button";
+import { creditCheck } from "@/lib/api";
 import { rial, PAYMENT_LABELS } from "@/lib/format";
 import type { PaymentInput, PaymentMethod } from "@/lib/types";
 
@@ -25,24 +27,30 @@ export function PaymentDialog({
   open,
   total,
   hasCustomer,
+  customerId,
   customerCreditDays,
   customerChequeRateBp,
   customerChequeRateMode,
+  pending = false,
   onConfirm,
   onClose,
 }: {
   open: boolean;
   total: number;
   hasCustomer: boolean;
+  customerId?: string | null;
   /** مهلت پیش‌فرضِ خودِ مشتری — برای چیپ‌ها و پیش‌فرض. */
   customerCreditDays?: number | null;
   customerChequeRateBp?: number;
   customerChequeRateMode?: "FLAT" | "MONTHLY";
+  pending?: boolean;
   /** `dueDate` فقط وقتی مهلت/سررسیدِ نسیه صراحتاً انتخاب شده باشد پر می‌شود. */
   onConfirm: (payments: PaymentInput[], dueDate?: string) => void;
   onClose: () => void;
 }) {
-  const [rows, setRows] = useState<PaymentInput[]>([]);
+  const [rows, setRows] = useState<PaymentInput[]>(() =>
+    open ? [{ method: "CASH", amount: total }] : [],
+  );
   const [creditDays, setCreditDays] = useState<number | null>(null);
   const [customDue, setCustomDue] = useState("");
 
@@ -66,8 +74,16 @@ export function PaymentDialog({
     .reduce((s, r) => s + (r.amount || 0), 0);
   const remaining = total - paid - credit;
 
+  const creditQuery = useQuery({
+    queryKey: ["credit-check", customerId, credit],
+    queryFn: () => creditCheck(customerId!, credit),
+    enabled: open && credit > 0 && !!customerId,
+  });
+
   const overpaid = paid > total;
   const needsCustomer = credit > 0 && !hasCustomer;
+  const creditExceeded =
+    credit > 0 && !!customerId && Boolean(creditQuery.data?.exceeded);
   const hasChosenTerm = creditDays !== null || customDue !== "";
   const dueDate = useMemo(
     () => computeCreditDueDate(creditDays, customDue, customerCreditDays),
@@ -76,7 +92,9 @@ export function PaymentDialog({
   const chequeMissing = rows.some(
     (r) => r.method === "CHEQUE" && (!r.cheque?.number?.trim() || !r.cheque?.dueDate)
   );
-  const invalid = overpaid || needsCustomer || chequeMissing || remaining !== 0;
+  const invalid =
+    overpaid || needsCustomer || creditExceeded || chequeMissing || remaining !== 0;
+  const submitDisabled = invalid || pending;
 
   const patch = (i: number, p: Partial<PaymentInput>) =>
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...p } : r)));
@@ -203,6 +221,27 @@ export function PaymentDialog({
               برای فروش نسیه ابتدا مشتری را انتخاب کنید (F4).
             </p>
           )}
+          {creditExceeded && (
+            <p
+              role="alert"
+              className="rounded-md bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive"
+            >
+              سقف اعتبار مشتری تکمیل است: این بخش نسیه{" "}
+              {rial(creditQuery.data!.exceededBy)} از سقف اعتبار (
+              {rial(creditQuery.data!.limit)}) بیشتر است و ثبت نسیه امکان‌پذیر نیست.
+            </p>
+          )}
+          {!creditExceeded &&
+            credit > 0 &&
+            creditQuery.data &&
+            creditQuery.data.available !== null && (
+              <p className="text-xs text-muted-foreground">
+                اعتبار باقی‌مانده پس از این فروش:{" "}
+                <span className="tabular-nums">
+                  {rial(creditQuery.data.available - credit)}
+                </span>
+              </p>
+            )}
           {chequeMissing && (
             <p className="text-sm text-destructive">
               شماره چک و تاریخ سررسید الزامی است.
@@ -211,15 +250,16 @@ export function PaymentDialog({
 
           <Button
             className="h-11 w-full"
-            disabled={invalid}
-            onClick={() =>
+            disabled={submitDisabled}
+            onClick={() => {
+              if (submitDisabled) return;
               onConfirm(
                 rows.filter((r) => r.amount > 0),
-                credit > 0 && hasChosenTerm ? dueDate.toISOString() : undefined
-              )
-            }
+                credit > 0 && hasChosenTerm ? dueDate.toISOString() : undefined,
+              );
+            }}
           >
-            تأیید پرداخت
+            {pending ? "در حال ثبت…" : "تأیید پرداخت"}
           </Button>
         </div>
       </DialogContent>

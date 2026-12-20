@@ -335,7 +335,9 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
           <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={withPageReset((e: React.ChangeEvent<HTMLInputElement>) =>
+              setQ(e.target.value),
+            )}
             placeholder="نام مشتری، شماره فاکتور یا تلفن…"
             className="h-8 ps-9 text-sm"
           />
@@ -370,11 +372,11 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
 
         <button
           type="button"
-          onClick={() => {
+          onClick={withPageReset(() => {
             const t = todayIso();
             setFrom(t);
             setTo(t);
-          }}
+          })}
           className="h-8 rounded-md border bg-background px-3 text-sm font-medium"
         >
           امروز
@@ -425,12 +427,12 @@ export function InvoicesPanel({ embedded }: { embedded?: boolean } = {}) {
               ]
             : []),
         ]}
-        onClearAll={() => {
+        onClearAll={withPageReset(() => {
           setHasDue(false);
           setFrom("");
           setTo("");
           setStatus("");
-        }}
+        })}
       />
       {(pendingWorkshopOrders.length > 0 || wonOrNegotiationLeads.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-2.5 py-1.5 text-xs">

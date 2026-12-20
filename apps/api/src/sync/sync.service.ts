@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -112,6 +112,15 @@ export class SyncService {
    * کالا اشاره دارد — یعنی نابودیِ سابقه‌ی سفارش‌های قبلیِ مشتری.
    */
   async applyCatalog(dto: SyncCatalogDto) {
+    const appRole = (process.env.APP_ROLE ?? 'warehouse').trim().toLowerCase();
+    const syncRole = (process.env.SYNC_ROLE ?? '').trim().toLowerCase();
+    if (appRole !== 'site' || syncRole !== 'site') {
+      throw new ForbiddenException({
+        error: 'SYNC_WAREHOUSE_FORBIDDEN',
+        message: 'اجرای همگام‌سازی کاتالوگ روی سرور انبار مجاز نیست.',
+      });
+    }
+
     const locationId = await this.siteLocationId();
 
     const brands = await this.lookup(

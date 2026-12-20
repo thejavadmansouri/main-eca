@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 // Vocabulary for new snapshots. Sorting legacy workflows belongs to the host app.
 export const STATION_CODES = [
-  'SAW', 'VENEER_PRESS', 'EDGE', 'CNC', 'DRILL', 'MITER', 'SANDING', 'GLUE',
+  'SAW', 'PLANER', 'MOLDER', 'VENEER_PRESS', 'EDGE', 'CNC', 'DRILL', 'MITER', 'SANDING', 'GLUE',
   'VACUUM', 'TRIM', 'PAINT', 'GLASS', 'ASSM', 'QC_PACK', 'LOAD', 'INST',
 ] as const;
 export const VENEER_STATION_CODES = ['VENEER_PRESS', 'VACUUM'] as const;

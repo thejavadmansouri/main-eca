@@ -36,13 +36,15 @@ interface JobCostingDialogProps {
 }
 
 export function JobCostingDialog({ orderId, onClose }: JobCostingDialogProps) {
-  const { data: costing, isLoading } = useQuery({
+  const { data: costing, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["order-costing", orderId],
     queryFn: () => (orderId ? getOrderCosting(orderId) : null),
     enabled: !!orderId,
   });
 
   if (!orderId) return null;
+
+  const errorStatus = (error as any)?.status;
 
   return (
     <Dialog open={!!orderId} onOpenChange={(open) => !open && onClose()}>
@@ -67,7 +69,7 @@ export function JobCostingDialog({ orderId, onClose }: JobCostingDialogProps) {
                     برآورد هزینه تولید سفارش
                   </DialogTitle>
                   <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                    برآورد بر پایه لیست برش، رنگ مصرفی و نرخ‌های ثابت مواد، دستمزد و ماشین‌آلات است.
+                    محاسبه بر پایه لیست برش، مصرف واقعی و نرخ‌های مصوب ثبت‌شده در دیتابیس است.
                   </DialogDescription>
                 </div>
               </div>
@@ -77,10 +79,35 @@ export function JobCostingDialog({ orderId, onClose }: JobCostingDialogProps) {
 
         {isLoading ? (
           <div className="py-12 text-center text-xs text-muted-foreground">در حال دریافت برآورد هزینه…</div>
+        ) : isError ? (
+          <div role="alert" className="py-10 text-center text-xs space-y-2">
+            <p className="font-bold text-rose-600">
+              {errorStatus === 403
+                ? "شما مجوز مشاهده آنالیز بهای تمام‌شده را ندارید."
+                : "خطا در دریافت برآورد هزینه سفارش از سرور."}
+            </p>
+            {errorStatus !== 403 && (
+              <Button variant="outline" size="sm" onClick={() => refetch()}>
+                تلاش مجدد
+              </Button>
+            )}
+          </div>
         ) : !costing ? (
-          <div role="alert" className="py-12 text-center text-xs">دریافت برآورد هزینه سفارش ممکن نشد.</div>
+          <div role="alert" className="py-12 text-center text-xs">هنوز اطلاعات هزینه‌ای برای این سفارش ثبت نشده است.</div>
         ) : (
           <div className="space-y-4 py-1 text-xs">
+            {costing.costStatus && costing.costStatus !== "COMPLETE" && (
+              <div role="alert" className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 space-y-1">
+                <div className="font-bold">
+                  {costing.costStatus === "NO_RATES"
+                    ? "نرخ‌های هزینه در تنظیمات کارگاه ثبت نشده است — محاسبه انجام نشد."
+                    : "محاسبه هزینه ناقص است؛ برخی نرخ‌های زیر ثبت نشده‌اند:"}
+                </div>
+                {costing.missingCostItems && costing.missingCostItems.length > 0 && (
+                  <div className="text-[11px]">{costing.missingCostItems.join("، ")}</div>
+                )}
+              </div>
+            )}
             {/* سربرگ مشخصات پروژه */}
             <div className="p-3 bg-muted/40 rounded-xl border border-border flex items-center justify-between">
               <div>
@@ -115,7 +142,13 @@ export function JobCostingDialog({ orderId, onClose }: JobCostingDialogProps) {
               <div className="p-3 rounded-xl bg-card border border-border">
                 <div className="text-[10px] text-muted-foreground">سود ناخالص برآوردی</div>
                 <div className="text-base font-black mt-0.5 font-mono flex items-center justify-between">
-                  <span>{costing.grossProfit === null ? "نامشخص" : money(costing.grossProfit)}</span>
+                  <span>
+                    {costing.grossProfit !== null
+                      ? money(costing.grossProfit)
+                      : costing.revenue === null
+                        ? "قرارداد ثبت نشده"
+                        : "ناقص (نرخ‌ها کامل نیست)"}
+                  </span>
                   {costing.profitMarginPercent !== null && (
                     <Badge variant="outline">{toFa(costing.profitMarginPercent)}٪</Badge>
                   )}
@@ -199,6 +232,19 @@ export function JobCostingDialog({ orderId, onClose }: JobCostingDialogProps) {
                   </div>
                   <strong className="font-mono">{money(costing.breakdown.directLaborCost)}</strong>
                 </div>
+
+                {/* هزینه خرابی‌های تأییدشده */}
+                {(costing.breakdown.confirmedDefectCost ?? 0) > 0 && (
+                  <div className="p-2.5 flex items-center justify-between bg-rose-500/5 hover:bg-rose-500/10">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-rose-700 dark:text-rose-400">
+                        هزینه خرابی و دوباره‌کاری تأییدشده
+                      </div>
+                      <div className="text-[10px] text-muted-foreground">مبتنی بر پرونده‌های خرابی تأییدشده سفارش</div>
+                    </div>
+                    <strong className="font-mono text-rose-600">{money(costing.breakdown.confirmedDefectCost ?? 0)}</strong>
+                  </div>
+                )}
 
                 {/* استهلاک و سربار */}
                 <div className="p-2.5 flex items-center justify-between hover:bg-muted/30">

@@ -478,6 +478,173 @@ describe("Workshop shop-floor tablet & tabs features", () => {
     });
   });
 
+  it("renders multi-bed VACUUM layout map in StationTabletView, auto-fills suggested meters, and submits layoutSnapshot", async () => {
+    const roll = {
+      id: "roll-vac-1",
+      barcode: "VNR-SM101-99",
+      name: "رول ممبران سفید",
+      stockKind: "PVC_MEMBRANE_ROLL",
+      colorCode: "SM-101",
+      colorName: "سفید سوپرمات",
+      widthMm: 1400,
+      initialLengthMm: 50000,
+      remainingLengthMm: 22000,
+      thicknessMm: 0.4,
+      grainDirection: "LENGTHWISE",
+      unitPricePerSqM: 320000,
+      lowStockThresholdMm: 5000,
+      status: "AVAILABLE",
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    mocks.listVeneerStock.mockResolvedValue([roll]);
+    mocks.planVeneerRollLayout.mockResolvedValue({
+      productionOrderId: "ord-100",
+      veneerStock: roll,
+      stockKind: "PVC_MEMBRANE_ROLL",
+      rollWidthMm: 1400,
+      usableWidthMm: 1370,
+      remainingLengthMm: 22000,
+      requiredLengthMm: 3420,
+      requiredMeters: 3.42,
+      remainingAfterMm: 18580,
+      isEnoughInRoll: true,
+      shortageMm: 0,
+      leavesNeeded: null,
+      edgeAllowanceMm: 30,
+      partGapMm: 50,
+      maxBedLengthMm: 2800,
+      placedPiecesCount: 4,
+      totalPiecesRequested: 4,
+      unplacedParts: [],
+      netPiecesAreaSqM: 2.4,
+      grossRollAreaSqM: 4.788,
+      wastePercent: 49.9,
+      estimatedCostRials: 1532160,
+      bedsCount: 2,
+      beds: [
+        {
+          bedIndex: 1,
+          widthMm: 1400,
+          usedLengthMm: 2200,
+          piecesCount: 2,
+          placements: [
+            {
+              partId: "part-1",
+              partName: "درب ممبران بالا",
+              pieceIndex: 1,
+              bedIndex: 1,
+              xMm: 15,
+              yMm: 0,
+              yInBedMm: 0,
+              placedWidthMm: 560,
+              placedLengthMm: 760,
+              rawWidthMm: 500,
+              rawHeightMm: 700,
+              rawLengthMm: 700,
+              rotated: false,
+            } as any,
+          ],
+        },
+        {
+          bedIndex: 2,
+          widthMm: 1400,
+          usedLengthMm: 1220,
+          piecesCount: 2,
+          placements: [
+            {
+              partId: "part-2",
+              partName: "کشو ممبران پایین",
+              pieceIndex: 1,
+              bedIndex: 2,
+              xMm: 15,
+              yMm: 2250,
+              yInBedMm: 0,
+              placedWidthMm: 460,
+              placedLengthMm: 360,
+              rawWidthMm: 400,
+              rawLengthMm: 300,
+              rotated: false,
+            },
+          ],
+        },
+      ],
+      sameColorAlternatives: [],
+      filteringSummary: {
+        targetStation: "VACUUM",
+        targetColorCode: "SM-101",
+        targetColorName: "سفید سوپرمات",
+        totalOrderRows: 5,
+        includedRows: 2,
+        excludedByStationCount: 2,
+        excludedByColorCount: 1,
+        untaggedColorRows: 0,
+        excludedParts: [],
+      },
+    });
+    mocks.consumeVeneerStock.mockResolvedValue({
+      id: "log-vac-1",
+      veneerStockId: "roll-vac-1",
+      productionOrderId: "ord-100",
+      operatorName: "اپراتور کارگاه",
+      usedLengthMm: 3420,
+      remainingAfterMm: 18580,
+      partsCount: 4,
+      netPiecesAreaSqM: 2.4,
+      grossConsumedAreaSqM: 4.788,
+      wastePercent: 49.9,
+      costAmount: 1532160,
+      createdAt: "2026-01-01T00:00:00Z",
+      autoLabelPrinted: true,
+      labelPrintError: null,
+    });
+
+    renderWithQuery(<StationTabletView initialStationCode="VACUUM" initialOrderId="ord-100" />);
+
+    const panel = await screen.findByTestId("station-veneer-meters-panel");
+
+    await waitFor(() => {
+      expect(mocks.planVeneerRollLayout).toHaveBeenCalledWith(
+        expect.objectContaining({
+          veneerStockId: "roll-vac-1",
+          productionOrderId: "ord-100",
+          stationCode: "VACUUM",
+        }),
+      );
+    });
+
+    const layoutSection = await within(panel).findByTestId("station-vacuum-layout-section");
+    expect(within(layoutSection).getByText(/فیلتر خودکار قطعات فعال است/)).toBeTruthy();
+    expect(within(layoutSection).getByRole("img", { name: "نقشه میز وکیوم ۱" })).toBeTruthy();
+    expect(within(layoutSection).getAllByText(/درب ممبران بالا/).length).toBeGreaterThan(0);
+
+    // جابه‌جایی به میز وکیوم ۲ نقشه میز دوم را نشان می‌دهد
+    fireEvent.click(within(layoutSection).getByRole("button", { name: /میز وکیوم ۲/ }));
+    expect(within(layoutSection).getByRole("img", { name: "نقشه میز وکیوم ۲" })).toBeTruthy();
+    expect(within(layoutSection).getAllByText(/کشو ممبران پایین/).length).toBeGreaterThan(0);
+
+    // متراژ پیشنهادی (3.42) خودکار در فیلد کسر قرار می‌گیرد
+    const metersInput = within(panel).getByLabelText("متراژ مصرف‌شده (متر):") as HTMLInputElement;
+    await waitFor(() => {
+      expect(metersInput.value).toBe("3.42");
+    });
+
+    fireEvent.click(within(panel).getByRole("button", { name: /ثبت کسر/ }));
+
+    await waitFor(() => {
+      expect(mocks.consumeVeneerStock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          veneerStockId: "roll-vac-1",
+          productionOrderId: "ord-100",
+          usedLengthMm: 3420,
+          partsCount: 4,
+          netPiecesAreaSqM: 2.4,
+          layoutSnapshot: { beds: expect.any(Array) },
+          autoPrintLabel: true,
+        }),
+      );
+    });
+  });
+
   it("renders VeneerRollsTab with meters columns (initial/consumed/remnant) and auto-print switch", async () => {
     mocks.listVeneerStock.mockResolvedValue([
       {

@@ -814,7 +814,7 @@ describe('Stage 2.0 Real Isolated PostgreSQL Integration & Parity (S1â€“S8, D1â€
     await expect(
       service.compileAndSyncStudioOrder(
         ordSeam.id,
-        { studioDraft: blockedSeamDraft as any },
+        { studioDraft: blockedSeamDraft as any, expectedRevision: 0 },
         { userId: 'u-1', role: 'MANAGER' },
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -844,7 +844,7 @@ describe('Stage 2.0 Real Isolated PostgreSQL Integration & Parity (S1â€“S8, D1â€
     await expect(
       service.compileAndSyncStudioOrder(
         ordNeg.id,
-        { studioDraft: blockedNegDraft as any },
+        { studioDraft: blockedNegDraft as any, expectedRevision: 0 },
         { userId: 'u-1', role: 'MANAGER' },
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -860,7 +860,7 @@ describe('Stage 2.0 Real Isolated PostgreSQL Integration & Parity (S1â€“S8, D1â€
     const warnDraft: StudioDraft = {
       draftVersion: 2,
       workshopStandards: initialWorkshopStandards(), // DEFAULT -> WARNING
-      projectDefaults: { materialId: 'white_16', thicknessMm: 16 },
+      projectDefaults: { materialId: 'raw_mdf_16', thicknessMm: 16 },
       rows: [
         {
           studioRowId: 'Row-Warn-1',
@@ -874,7 +874,7 @@ describe('Stage 2.0 Real Isolated PostgreSQL Integration & Parity (S1â€“S8, D1â€
     await expect(
       service.compileAndSyncStudioOrder(
         order.id,
-        { studioDraft: warnDraft as any },
+        { studioDraft: warnDraft as any, expectedRevision: 0, allowExperimentalMaterials: true },
         { userId: 'mgr-1', role: 'MANAGER' },
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -882,7 +882,12 @@ describe('Stage 2.0 Real Isolated PostgreSQL Integration & Parity (S1â€“S8, D1â€
     await expect(
       service.compileAndSyncStudioOrder(
         order.id,
-        { studioDraft: warnDraft as any, acknowledgeDfmWarnings: true },
+        {
+          studioDraft: warnDraft as any,
+          expectedRevision: 0,
+          acknowledgeDfmWarnings: true,
+          allowExperimentalMaterials: true,
+        },
         { userId: 'staff-1', role: 'STAFF' },
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
@@ -891,8 +896,10 @@ describe('Stage 2.0 Real Isolated PostgreSQL Integration & Parity (S1â€“S8, D1â€
       order.id,
       {
         studioDraft: warnDraft as any,
+        expectedRevision: 0,
         acknowledgeDfmWarnings: true,
         warningAcknowledgmentNote: 'Workshop calibration verified verbally',
+        allowExperimentalMaterials: true,
       },
       { userId: 'mgr-1', role: 'MANAGER' },
     );

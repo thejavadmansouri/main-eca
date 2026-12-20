@@ -10,9 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { createCorrection, getCorrectableLines } from "@/lib/api";
+import { fromDisplay, toDisplay } from "@/lib/currency";
 import { money, rial, toFa, faToEn } from "@/lib/format";
 import { ApiException } from "@/lib/api-error-messages";
 import { cn } from "@/lib/utils";
+import { uuid } from "@/lib/uuid";
 import { EditDiffSummary, type EditDiffRow } from "./edit-diff-summary";
 import { SummaryChip } from "./summary-chip";
 
@@ -121,7 +123,7 @@ export function CorrectionDialog({
   const submit = useMutation({
     mutationFn: () =>
       createCorrection({
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: uuid(),
         invoiceId: invoiceId!,
         reason: reason.trim(),
         note: note.trim() || undefined,
@@ -275,7 +277,7 @@ export function CorrectionDialog({
                                     [l.saleLogId]: e.target.value,
                                   }))
                                 }
-                                placeholder={toFa(l.oldUnitPrice)}
+                                placeholder={toFa(toDisplay(l.oldUnitPrice))}
                                 title={`فعلی: ${money(l.oldUnitPrice)} — خالی یعنی بدونِ تغییر`}
                                 className={cn(
                                   "h-8 px-1 text-center text-xs tabular-nums ltr",
@@ -453,7 +455,7 @@ function parseNew(
       : current?.oldQuantity ?? 0;
   const p =
     pRaw !== undefined && pRaw !== ""
-      ? Number(faToEn(pRaw).replace(/[^\d]/g, "")) || 0
+      ? fromDisplay(Number(faToEn(pRaw).replace(/[^\d]/g, "")) || 0)
       : current?.oldUnitPrice ?? 0;
   return { qty: q, price: p };
 }

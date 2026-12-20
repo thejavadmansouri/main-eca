@@ -91,7 +91,8 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             fixedAccount: FixedAccount.CUSTOMERS,
             nature: 'DEBIT',
             category: 'BALANCE_SHEET',
-            description: 'مطالبات از مشتریان بابت فروش نسیه کالا و خدمات',
+            description:
+              'مطالبات ثبت‌شده در اسناد مالی از مشتریان بابت فروش نسیه، دریافت‌ها و برگشت‌ها (ردیف‌های افتتاحیه و تعدیل دستیِ دفتر مشتری بدون سند مالی در این سرفصل ثبت نمی‌شوند)',
           },
           {
             moeinCode: '10302',
@@ -116,7 +117,7 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             nature: 'DEBIT',
             category: 'BALANCE_SHEET',
             description:
-              'موجودی فیزیکی کالاهای انبار با ارزش تاریخی میانگین توزین‌شده',
+              'ارزش موجودی کالای انبار بر مبنای آخرین قیمت خرید ثبت‌شده در سیستم',
           },
         ],
       },
@@ -281,7 +282,7 @@ export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
             nature: 'DEBIT',
             category: 'PROFIT_AND_LOSS',
             description:
-              'ارزش تاریخی کالاهای خارج‌شده از انبار بر اساس FIFO یا میانگین موزون',
+              'بهای تمام‌شده کالاهای خارج‌شده از انبار بر مبنای آخرین قیمت خرید ثبت‌شده در زمان ثبت سند',
           },
         ],
       },

@@ -158,6 +158,15 @@ export function formatNumberFa(n?: number | string | null): string {
   return toFa(num.toLocaleString("en-US")).replace(/,/g, "٬");
 }
 
+/**
+ * نمایش مبلغ از پیش‌محاسبه‌شده به تومان (بدون تبدیل مجدد واحد دیتابیس — مناسب هزینه‌های AI).
+ */
+export function formatToman(n?: number | null): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return "—";
+  if (n > 0 && n < 1) return "کمتر از ۱ تومان";
+  return `${formatNumberFa(Math.round(n))} تومان`;
+}
+
 const ONES = ["", "یک", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه"];
 const TEENS = ["ده", "یازده", "دوازده", "سیزده", "چهارده", "پانزده", "شانزده", "هفده", "هجده", "نوزده"];
 const TENS = ["", "", "بیست", "سی", "چهل", "پنجاه", "شصت", "هفتاد", "هشتاد", "نود"];

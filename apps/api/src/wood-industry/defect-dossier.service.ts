@@ -792,35 +792,74 @@ export class DefectDossierService {
       dto.status === 'RESOLVED' || dto.status === 'CLOSED'
         ? existing.resolvedAt ?? now
         : null;
-    const nextVersion = (existing.version ?? 1) + 1;
-
     const updated = await this.runTx(async (tx) => {
-      const saved = await tx.defectDossier.update({
-        where: { id },
-        data: {
-          status: dto.status,
-          rootCause: dto.rootCause,
-          attributionStatus: effectiveAttributionStatus,
-          originStationCode: nextOriginStationCode,
-          reworkTargetStationCode: nextReworkTargetStationCode,
-          reviewerUserId,
-          responsibleUserId: finalResponsibleUserId,
-          disposition: nextDisposition,
-          evidencePhotos: mergedEvidencePhotos,
-          evidenceSummary: nextEvidenceSummary,
-          hasEvidence: nextHasEvidence,
-          resolutionNote: nextResolutionNote,
-          reworkMinutes,
-          materialScrapCost,
-          reworkLaborCost,
-          overheadCost,
-          totalDefectCost,
-          reviewedAt: now,
-          resolvedAt: nextResolvedAt,
-          version: nextVersion,
-        },
-        include: DOSSIER_DETAIL_INCLUDE,
-      });
+      let currentVersion = existing.version ?? 1;
+      if (typeof (tx as any).$queryRaw === 'function') {
+        const lockedRows = await (tx as any).$queryRaw<
+          Array<{ id: string; version: number }>
+        >`
+          SELECT "id", "version" FROM "DefectDossier" WHERE "id" = ${id} FOR UPDATE
+        `;
+        if (lockedRows?.[0]?.version !== undefined) {
+          currentVersion = lockedRows[0].version;
+        }
+      }
+      if (
+        dto.expectedVersion !== undefined &&
+        dto.expectedVersion !== null &&
+        currentVersion !== dto.expectedVersion
+      ) {
+        throw new ConflictException(
+          'نسخه پرونده خرابی تغییر کرده است. لطفاً آخرین وضعیت پرونده را بازخوانی کرده و دوباره اقدام کنید.',
+        );
+      }
+      const nextVersion = currentVersion + 1;
+
+      const updateData = {
+        status: dto.status,
+        rootCause: dto.rootCause,
+        attributionStatus: effectiveAttributionStatus,
+        originStationCode: nextOriginStationCode,
+        reworkTargetStationCode: nextReworkTargetStationCode,
+        reviewerUserId,
+        responsibleUserId: finalResponsibleUserId,
+        disposition: nextDisposition,
+        evidencePhotos: mergedEvidencePhotos,
+        evidenceSummary: nextEvidenceSummary,
+        hasEvidence: nextHasEvidence,
+        resolutionNote: nextResolutionNote,
+        reworkMinutes,
+        materialScrapCost,
+        reworkLaborCost,
+        overheadCost,
+        totalDefectCost,
+        reviewedAt: now,
+        resolvedAt: nextResolvedAt,
+        version: nextVersion,
+      };
+
+      let saved: any;
+      if (typeof (tx.defectDossier as any).updateMany === 'function') {
+        const claimed = await (tx.defectDossier as any).updateMany({
+          where: { id, version: currentVersion },
+          data: updateData,
+        });
+        if (claimed.count === 0) {
+          throw new ConflictException(
+            'نسخه پرونده خرابی هم‌زمان تغییر کرده است. لطفاً آخرین وضعیت را بازخوانی کنید.',
+          );
+        }
+        saved = await tx.defectDossier.findUnique({
+          where: { id },
+          include: DOSSIER_DETAIL_INCLUDE,
+        });
+      } else {
+        saved = await tx.defectDossier.update({
+          where: { id },
+          data: updateData,
+          include: DOSSIER_DETAIL_INCLUDE,
+        });
+      }
 
       const createdEvent = await tx.defectDossierEvent.create({
         data: {
@@ -840,7 +879,7 @@ export class DefectDossierService {
             null,
           meta: {
             previousAttributionStatus: existing.attributionStatus,
-            newAttributionStatus: dto.attributionStatus,
+            newAttributionStatus: effectiveAttributionStatus,
             previousOriginStationCode: existing.originStationCode ?? null,
             newOriginStationCode: nextOriginStationCode,
             reworkTargetStationCode: nextReworkTargetStationCode,
@@ -851,7 +890,7 @@ export class DefectDossierService {
             reworkLaborCost,
             overheadCost,
             totalDefectCost,
-            version: nextVersion,
+            version: saved?.version ?? nextVersion,
           } as Prisma.InputJsonValue,
         },
         include: {
@@ -888,11 +927,11 @@ export class DefectDossierService {
       newData: {
         status: dto.status,
         rootCause: dto.rootCause,
-        attributionStatus: dto.attributionStatus,
+        attributionStatus: effectiveAttributionStatus,
         responsibleUserId: finalResponsibleUserId,
         originStationCode: nextOriginStationCode,
         totalDefectCost,
-        version: nextVersion,
+        version: updated.version,
       },
     });
 

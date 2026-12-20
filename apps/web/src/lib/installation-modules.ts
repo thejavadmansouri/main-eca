@@ -6,7 +6,7 @@ import type { NavItem, NavSection } from "./nav";
 
 const pages: Record<string,string[]> = {
   inventory:["inventory","inventory-transfer","inventory-count","locations","location-types","labels","shortages","logistics","voice-input","product-requests","review","imports"],
-  production:["wood-industry","manufacturing","shop-floor","orders","part-catalog","arsham-compare","machines"],
+  production:["wood-industry","manufacturing","shop-floor","orders","part-catalog","arsham-compare","machines","control-center"],
   accounting:["vouchers","bi"], treasury:["treasury","payouts","receipts"], purchase:["purchases","suppliers"],
   sales:["invoices","pos","quotations","returns","documents","pricing"], shop:["online-orders","integrations"],
   crm:["crm","customer-club"], hr:["hr"], appointments:["appointments"],

@@ -241,4 +241,122 @@ describe('InventoryOperationService (#40 ADJUST lock & #42 TRANSFER validation)'
     expect(withoutPrice.inventoryLogId).toBe('log-1');
     expect(broadcast).toHaveBeenCalledTimes(2);
   });
+
+  it('03.05-F01: zeroOutNegatives locks negative Inventory rows via SELECT ... FOR UPDATE before updating and writing ADJUST', async () => {
+    const ops: string[] = [];
+    const logs: any[] = [];
+    const tx: any = {
+      location: { findUnique: jest.fn().mockResolvedValue({ warehouseId: 'w1' }) },
+      $queryRaw: jest.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        expect(sql).toContain('FOR UPDATE OF i');
+        expect(sql).toContain('ORDER BY i."locationId" ASC');
+        ops.push('SELECT_NEG_FOR_UPDATE');
+        return [{ locationId: 'sys-unreg', quantity: -7 }];
+      }),
+      inventory: {
+        update: jest.fn().mockImplementation(async () => {
+          ops.push('ZERO_UPDATE');
+          return { productId: 'p1', locationId: 'sys-unreg', quantity: 0 };
+        }),
+        upsert: jest.fn().mockImplementation(async () => {
+          ops.push('IN_UPSERT');
+          return { id: 'inv-1', productId: 'p1', locationId: 'loc-1', quantity: 10 };
+        }),
+      },
+      inventoryLog: {
+        create: jest.fn().mockImplementation(async ({ data }: any) => {
+          ops.push(`LOG_${data.action}`);
+          logs.push(data);
+          return { id: `log-${logs.length}`, ...data };
+        }),
+      },
+    };
+    const prisma: any = {
+      $transaction: jest.fn((fn: any) => fn(tx)),
+    };
+    const service = new InventoryOperationService(prisma, { broadcast: jest.fn() } as any);
+
+    await service.execute({
+      type: 'IN',
+      productId: 'p1',
+      locationId: 'loc-1',
+      quantity: 10,
+      source: 'MANUAL',
+    });
+
+    expect(ops).toEqual([
+      'SELECT_NEG_FOR_UPDATE',
+      'ZERO_UPDATE',
+      'LOG_ADJUST',
+      'IN_UPSERT',
+      'LOG_IN',
+    ]);
+    expect(logs[0]).toMatchObject({
+      action: 'ADJUST',
+      locationId: 'sys-unreg',
+      quantity: 7,
+      unitPrice: null,
+    });
+    expect(logs[1]).toMatchObject({
+      action: 'IN',
+      locationId: 'loc-1',
+      quantity: 10,
+    });
+  });
+
+  it('03.05-F05: execute(dto, tx) accepts external tx for WOOD_SHORTAGE_PROCUREMENT, preserves unitPrice, clears negatives, and rejects fractional quantities', async () => {
+    const logs: any[] = [];
+    const externalTx: any = {
+      location: { findUnique: jest.fn().mockResolvedValue({ warehouseId: 'w1' }) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      inventory: {
+        upsert: jest.fn().mockResolvedValue({ id: 'inv-w', productId: 'p1', locationId: 'loc-1', quantity: 5 }),
+      },
+      inventoryLog: {
+        create: jest.fn().mockImplementation(async ({ data }: any) => {
+          logs.push(data);
+          return { id: 'log-w', ...data };
+        }),
+      },
+    };
+    const prisma: any = { $transaction: jest.fn() };
+    const broadcast = jest.fn();
+    const service = new InventoryOperationService(prisma, { broadcast } as any);
+
+    await expect(
+      service.execute(
+        {
+          type: 'IN',
+          productId: 'p1',
+          locationId: 'loc-1',
+          quantity: 2.5,
+          source: 'WOOD_SHORTAGE_PROCUREMENT',
+        },
+        externalTx,
+      ),
+    ).rejects.toMatchObject({ response: { error: 'INVALID_QUANTITY' } });
+
+    await service.execute(
+      {
+        type: 'IN',
+        productId: 'p1',
+        locationId: 'loc-1',
+        quantity: 5,
+        unitPrice: 185000,
+        source: 'WOOD_SHORTAGE_PROCUREMENT',
+        note: 'تأمین کسری سفارش W-1',
+      },
+      externalTx,
+    );
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(logs[0]).toMatchObject({
+      action: 'IN',
+      source: 'WOOD_SHORTAGE_PROCUREMENT',
+      quantity: 5,
+      unitPrice: 185000,
+    });
+  });
 });

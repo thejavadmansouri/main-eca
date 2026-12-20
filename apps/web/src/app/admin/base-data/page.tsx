@@ -28,18 +28,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-import { getCategories, createCategory, updateCategory, deleteCategory } from "@/lib/api";
+import { getCategories, createCategory, updateCategory, deleteCategory, getCustomFieldSchema, createCustomField, type CustomFieldSchemaRow } from "@/lib/api";
 import type { Category } from "@/lib/types";
 import { BrandsPanel } from "../brands/page";
-
-// مشخصات فنی پیش‌فرض کارگاه چوب و مصنوعات
-const DEFAULT_ATTRIBUTES = [
-  { id: "thickness", name: "ضخامت ورق", unit: "میلی‌متر", values: ["۱۶", "۱۸", "۲۵", "۳۲"] },
-  { id: "core_material", name: "جنس مغزی", unit: "نوع", values: ["MDF خام", "نئوپان", "پلای‌وود", "PVC ضدآب"] },
-  { id: "coating", name: "نوع روکش", unit: "سطح", values: ["ملامینه مات", "های‌گلاس", "پلی‌گلاس", "روکش طبیعی چوب"] },
-  { id: "edge_banding", name: "نوار لبه (پی‌وی‌سی)", unit: "میلی‌متر", values: ["۱ میل", "۲ میل", "همرنگ"] },
-  { id: "color", name: "کد رنگ / طرح", unit: "کد", values: ["سفید صابونی", "طرح چوب گردو", "طرح بتن", "مشکی مات"] },
-];
 
 function CategoriesPanel() {
   const qc = useQueryClient();
@@ -230,42 +221,149 @@ function CategoriesPanel() {
 }
 
 function AttributesPanel() {
+  const qc = useQueryClient();
+  const { data: fields = [], isLoading, isError, error, refetch } = useQuery<CustomFieldSchemaRow[]>({
+    queryKey: ["custom-fields-schema", "PRODUCT"],
+    queryFn: () => getCustomFieldSchema("PRODUCT"),
+  });
+
+  const [openAdd, setOpenAdd] = React.useState(false);
+  const [label, setLabel] = React.useState("");
+  const [name, setName] = React.useState("");
+  const [optionsText, setOptionsText] = React.useState("");
+
+  const addMutation = useMutation({
+    mutationFn: () =>
+      createCustomField({
+        entityType: "PRODUCT",
+        name: name.trim(),
+        label: label.trim(),
+        type: optionsText.trim() ? "SELECT" : "TEXT",
+        options: optionsText
+          .split(/[،,]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        order: fields.length,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["custom-fields-schema", "PRODUCT"] });
+      toast.success("ویژگی فنی در دیتابیس ثبت شد.");
+      setOpenAdd(false);
+      setLabel("");
+      setName("");
+      setOptionsText("");
+    },
+    onError: (err: any) => {
+      toast.error(err?.message || "ثبت ویژگی ناموفق بود.");
+    },
+  });
+
+  const errStatus = (error as any)?.status;
+
   return (
     <Card className="border shadow-xs">
-      <CardHeader className="border-b bg-muted/20 pb-3">
-        <CardTitle className="text-sm font-bold">ویژگی‌ها و مشخصات فنی استاندارد کارگاه</CardTitle>
-        <CardDescription className="text-xs">
-          مشخصات فنی متریال و محصولات برای فیلترینگ و صدور دستور کار تولید
-        </CardDescription>
+      <CardHeader className="border-b bg-muted/20 pb-3 flex flex-row items-center justify-between gap-3">
+        <div>
+          <CardTitle className="text-sm font-bold">ویژگی‌ها و مشخصات فنی استاندارد کارگاه</CardTitle>
+          <CardDescription className="text-xs">
+            فیلدهای اختصاصی ثبت‌شده در سرویس CustomFields برای کالاها و تولید
+          </CardDescription>
+        </div>
+        <Button size="sm" className="gap-1.5 text-xs" onClick={() => setOpenAdd(true)}>
+          <Plus className="size-3.5" />
+          ویژگی جدید
+        </Button>
       </CardHeader>
       <CardContent className="p-0">
-        <Table className="text-xs">
-          <TableHeader className="bg-muted/40">
-            <TableRow>
-              <TableHead className="font-bold">عنوان ویژگی</TableHead>
-              <TableHead className="w-28 font-bold">واحد سنجش</TableHead>
-              <TableHead className="font-bold">مقادیر متداول</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {DEFAULT_ATTRIBUTES.map((attr) => (
-              <TableRow key={attr.id} className="hover:bg-muted/20">
-                <TableCell className="font-semibold text-foreground">{attr.name}</TableCell>
-                <TableCell className="text-muted-foreground">{attr.unit}</TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-1.5">
-                    {attr.values.map((v) => (
-                      <Badge key={v} variant="secondary" className="text-[10px] bg-muted/60">
-                        {v}
-                      </Badge>
-                    ))}
-                  </div>
-                </TableCell>
+        {isLoading ? (
+          <div className="p-6 text-center text-xs text-muted-foreground">در حال بارگذاری مشخصات فنی از سرور…</div>
+        ) : isError ? (
+          <div role="alert" className="p-6 text-center text-xs space-y-2">
+            <p className="text-rose-600 font-bold">
+              {errStatus === 403
+                ? "شما مجوز مشاهده فیلدهای اختصاصی را ندارید."
+                : "خطا در دریافت فیلدهای اختصاصی از سرور."}
+            </p>
+            {errStatus !== 403 && (
+              <Button variant="outline" size="sm" onClick={() => refetch()}>
+                تلاش مجدد
+              </Button>
+            )}
+          </div>
+        ) : fields.length === 0 ? (
+          <div className="p-8 text-center text-xs text-muted-foreground">
+            هنوز هیچ ویژگی اختصاصی در دیتابیس ثبت نشده است.
+          </div>
+        ) : (
+          <Table className="text-xs">
+            <TableHeader className="bg-muted/40">
+              <TableRow>
+                <TableHead className="font-bold">عنوان ویژگی</TableHead>
+                <TableHead className="w-36 font-bold">کلید سیستم / نوع</TableHead>
+                <TableHead className="font-bold">مقادیر مجاز / گزینه‌ها</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {fields.map((attr) => (
+                <TableRow key={attr.id} className="hover:bg-muted/20">
+                  <TableCell className="font-semibold text-foreground">{attr.label}</TableCell>
+                  <TableCell className="text-muted-foreground font-mono text-[11px]">
+                    {attr.name} ({attr.type})
+                  </TableCell>
+                  <TableCell>
+                    {attr.options && attr.options.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {attr.options.map((v) => (
+                          <Badge key={v} variant="secondary" className="text-[10px] bg-muted/60">
+                            {v}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">ورودی متنی آزاد</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
       </CardContent>
+
+      <Dialog open={openAdd} onOpenChange={setOpenAdd}>
+        <DialogContent className="dir-rtl max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold">افزودن ویژگی فنی کالا</DialogTitle>
+            <DialogDescription className="text-xs">
+              این ویژگی در جدول CustomField ذخیره می‌شود.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2 text-xs">
+            <div className="space-y-1">
+              <label className="font-bold">عنوان فارسی ویژگی</label>
+              <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="مثلاً ضخامت ورق (میلی‌متر)" />
+            </div>
+            <div className="space-y-1">
+              <label className="font-bold">نام کلید لاتین</label>
+              <Input dir="ltr" value={name} onChange={(e) => setName(e.target.value)} placeholder="thickness_mm" />
+            </div>
+            <div className="space-y-1">
+              <label className="font-bold">گزینه‌ها (اختیاری، با کاما جدا کنید)</label>
+              <Input value={optionsText} onChange={(e) => setOptionsText(e.target.value)} placeholder="16, 18, 25" />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setOpenAdd(false)}>انصراف</Button>
+            <Button
+              size="sm"
+              disabled={!label.trim() || !name.trim() || addMutation.isPending}
+              onClick={() => addMutation.mutate()}
+            >
+              {addMutation.isPending ? "در حال ذخیره..." : "ثبت ویژگی"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

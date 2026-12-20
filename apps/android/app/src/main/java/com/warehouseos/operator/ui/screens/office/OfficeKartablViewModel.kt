@@ -31,6 +31,7 @@ data class OfficeKartablUiState(
     val error: String? = null,
     val isSubmitting: Boolean = false,
     val statusBanner: String? = null,
+    val isSyncWarning: Boolean = false,
     val pendingApprovals: List<OfficePendingApprovalDto> = emptyList(),
     val openReferrals: List<OfficeReferralDto> = emptyList(),
     val myRequests: List<OfficeMyRequestDto> = emptyList(),
@@ -73,7 +74,7 @@ class OfficeKartablViewModel private constructor(
     }
 
     fun selectTab(tab: OfficeKartablTab) {
-        _uiState.update { it.copy(activeTab = tab, statusBanner = null) }
+        _uiState.update { it.copy(activeTab = tab, statusBanner = null, isSyncWarning = false) }
     }
 
     fun refresh() {
@@ -173,17 +174,24 @@ class OfficeKartablViewModel private constructor(
     }
 
     fun decide(requestId: String, action: String, comment: String?, expectedVersion: Int) {
+        val targetSourceType = _uiState.value.pendingApprovals
+            .firstOrNull { it.request.id == requestId }
+            ?.request
+            ?.sourceType
         viewModelScope.launch {
-            _uiState.update { it.copy(isSubmitting = true, statusBanner = null) }
+            _uiState.update { it.copy(isSubmitting = true, statusBanner = null, isSyncWarning = false) }
             when (val res = repository.decideRequest(requestId, action, comment, expectedVersion)) {
                 is ApiResult.Success -> {
-                    val banner = if (res.data.hrSynced) {
-                        "تصمیم ثبت و با پرونده پرسنلی همگام شد."
-                    } else {
-                        "تصمیم مرحله با موفقیت ثبت شد."
+                    val isHrSource = targetSourceType == "employee_leave" || targetSourceType == "salary_advance"
+                    val isFinalized = res.data.status == "APPROVED" || res.data.status == "REJECTED"
+                    val syncFailed = isHrSource && isFinalized && !res.data.hrSynced
+                    val banner = when {
+                        res.data.hrSynced -> "تصمیم ثبت و با پرونده پرسنلی همگام شد."
+                        syncFailed -> "تصمیم کارتابل ثبت شد، اما همگام‌سازی خودکار با پرونده پرسنلی انجام نشد — لطفاً وضعیت HR را بررسی کنید."
+                        else -> "تصمیم مرحله با موفقیت ثبت شد."
                     }
                     _uiState.update {
-                        it.copy(isSubmitting = false, statusBanner = banner)
+                        it.copy(isSubmitting = false, statusBanner = banner, isSyncWarning = syncFailed)
                     }
                     refresh()
                 }

@@ -52,7 +52,16 @@ vi.mock("@/lib/realtime-store", () => ({
     selector({ status: "up" }),
 }));
 
+vi.mock("@/lib/api", () => ({
+  getMySidebarConfig: vi.fn().mockResolvedValue({ config: null }),
+  saveMySidebarConfig: vi.fn().mockResolvedValue({ config: null }),
+}));
+
 import { AdminSidebar } from "./admin-sidebar";
+import {
+  createEmptySidebarCustomization,
+  writeSidebarCustomization,
+} from "@/lib/sidebar-config";
 
 afterEach(() => {
   cleanup();
@@ -196,5 +205,48 @@ describe("AdminSidebar (R1/R3/R4 navigation invariants)", () => {
     fireEvent.click(screen.getByRole("button", { name: /فقط اعلان‌دارها/ }));
     expect(screen.queryByRole("button", { name: /مالی و خزانه‌داری/ })).toBeNull();
     expect(screen.getByRole("button", { name: /کارگاه و تولید/ })).toBeTruthy();
+  });
+
+  it("applies per-user sidebar customization (hide/rename/custom section) and exposes the settings gear button", () => {
+    navMocks.pathname = "/admin/wood-industry";
+    navMocks.tab = null;
+
+    writeSidebarCustomization(
+      "u1",
+      {
+        ...createEmptySidebarCustomization(),
+        hiddenSections: ["hr"],
+        hiddenItems: ["/admin/wood-industry?tab=tools"],
+        sectionTitles: { workshop: "تولید اختصاصی من" },
+        itemTitles: { "/admin/wood-industry": "پروژه‌های فوری چوب" },
+        customSections: [
+          { id: "custom:fav", title: "میانبرهای روزمره", icon: "star", color: "blue" },
+        ],
+        itemSectionOverrides: { "/admin/crm": "custom:fav" },
+      },
+      false,
+    );
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <AdminSidebar collapsed={false} />
+      </QueryClientProvider>,
+    );
+
+    // دکمه چرخ‌دنده شخصی‌سازی منو در پایین سایدبار
+    const gearLink = screen.getByTestId("sidebar-customize-button");
+    expect(gearLink.getAttribute("href")).toBe("/admin/settings?tab=sidebar");
+
+    // بخش مخفی‌شده دیگر در سایدبار نیست
+    expect(screen.queryByRole("button", { name: /منابع انسانی/ })).toBeNull();
+    // بخش و زیرمنوی تغییرنام‌یافته با نام جدید دیده می‌شود
+    expect(screen.getByText("تولید اختصاصی من")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "پروژه‌های فوری چوب" })).toBeTruthy();
+    // زیرمنوی حذف‌شده در سایدبار دیده نمی‌شود
+    expect(screen.queryByRole("link", { name: "ابزارآلات و دارایی‌ها" })).toBeNull();
+    // گروه سفارشی کاربر نمایش داده می‌شود و آیتم منتقل‌شده داخلش است
+    fireEvent.click(screen.getByRole("button", { name: /میانبرهای روزمره/ }));
+    expect(screen.getByRole("link", { name: "فرصت‌های فروش و پیگیری مشتری" })).toBeTruthy();
   });
 });

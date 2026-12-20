@@ -295,4 +295,9 @@ export class MarkAdvancePaidDto {
   @IsString()
   @MaxLength(1000)
   managerNotes?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  idempotencyKey?: string;
 }

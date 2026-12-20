@@ -40,6 +40,7 @@ import {
   CreateBulletinDto,
   CreateChatGroupDto,
   CreateNotificationDto,
+  CreateProjectGroupAssetDto,
   DismissSidebarAlertsDto,
   GlobalAlertHideDto,
   GlobalAlertRestoreDto,
@@ -53,6 +54,8 @@ import {
   UpdateBulletinDto,
   UpdateChatGroupDto,
   UpdateConversationMuteDto,
+  UpdateDefaultChatChannelDto,
+  UpdateProjectGroupSettingsDto,
   UpdateUserNotificationPreferenceDto,
 } from './dto/notification.dto';
 import {
@@ -67,12 +70,16 @@ import {
   resolveEffectiveWorkstationTeamMembers,
 } from '../wood-industry/workstation-team.store';
 import {
+  PROJECT_GROUP_BLOCKED_REFERENCE_TYPES,
   PROJECT_GROUP_ICON,
   buildOrderChatGroupDescription,
   buildOrderChatGroupName,
   formatProjectBriefMessage,
+  isProjectGroupManagerRole,
+  normalizeProjectGroupSettings,
   normalizeStationAliasSet,
   resolveStationDisplayName,
+  sanitizeStageUpdateForProjectGroup,
 } from './order-project-group.helper';
 
 /**
@@ -89,6 +96,8 @@ export const DEFAULT_CHAT_CHANNELS = [
 ] as const;
 
 const DEFAULT_CHANNEL_IDS = new Set<string>(DEFAULT_CHAT_CHANNELS.map((c) => c.id));
+const DEFAULT_CHAT_CHANNELS_ENTITY_TYPE = 'SYSTEM_SETTING';
+const DEFAULT_CHAT_CHANNELS_SETTING_KEY = 'chat.default-channels.v1';
 export const GROUP_CHANNEL_PREFIX = 'group:';
 export const DM_CHANNEL_PREFIX = 'dm:';
 const SIDEBAR_CACHE_TTL_MS = 5_000;
@@ -376,11 +385,35 @@ export class NotificationsService {
 
   /** تعداد اعلان‌های خوانده‌نشده کاربر (شامل ابلاغ‌های منتشرشدهٔ خوانده‌نشده یا در انتظار تأیید مطالعه) */
   async getUnreadCount(userId: string) {
+    let pref: { inAppEnabled?: boolean; mutedTypes?: string[] } | null = null;
+    if (typeof this.prisma.userNotificationPreference?.findUnique === 'function') {
+      pref = await this.prisma.userNotificationPreference.findUnique({
+        where: { userId },
+        select: { inAppEnabled: true, mutedTypes: true },
+      });
+    }
+
+    if (pref?.inAppEnabled === false) {
+      return {
+        count: 0,
+        staffCount: 0,
+        bulletinCount: 0,
+      };
+    }
+
+    const mutedTypes = Array.isArray(pref?.mutedTypes)
+      ? pref.mutedTypes.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+      : [];
+
     const [staffCount, actionableBulletins] = await Promise.all([
       this.prisma.staffNotification.count({
-        where: { recipientId: userId, isRead: false },
+        where: {
+          recipientId: userId,
+          isRead: false,
+          ...(mutedTypes.length > 0 ? { type: { notIn: mutedTypes } } : {}),
+        },
       }),
-      this.getActionableBulletinRecipients(userId),
+      this.getActionableBulletinRecipients(userId, mutedTypes),
     ]);
     return {
       count: staffCount + actionableBulletins.length,
@@ -833,12 +866,36 @@ export class NotificationsService {
   private sanitizeMessageAttachmentsForViewer(
     attachments: any,
     viewerActor: ChatActor | null,
+    isProjectGroup = false,
   ): any {
-    if (!Array.isArray(attachments) || !attachments.length || !viewerActor) {
+    if (!Array.isArray(attachments) || !attachments.length) {
       return attachments;
     }
     return attachments.map((att) => {
       if (!att || att.type !== 'reference' || !att.entityType) return att;
+
+      if (isProjectGroup && PROJECT_GROUP_BLOCKED_REFERENCE_TYPES.has(att.entityType)) {
+        const isManager = isProjectGroupManagerRole(viewerActor?.role);
+        if (att.entityType === 'sale_invoice' || !isManager) {
+          return {
+            type: 'reference',
+            entityType: att.entityType,
+            entityId: att.entityId,
+            code: att.code || 'ارجاع',
+            name:
+              att.entityType === 'sale_invoice'
+                ? 'اطلاعات مالی در گروه پروژه مخفی است'
+                : 'اطلاعات تماس مشتری فقط برای مدیریت قابل مشاهده است',
+            status: 'محدودشده',
+            url: '',
+            canOpen: false,
+            redacted: true,
+          };
+        }
+      }
+
+      if (!viewerActor) return att;
+
       const access = this.getReferenceAccessLevel(
         viewerActor,
         att.entityType as ChatReferenceEntityType,
@@ -871,11 +928,13 @@ export class NotificationsService {
     viewerId: string,
     messages: any[],
     actor?: Partial<ChatActor>,
+    options?: { isProjectGroup?: boolean },
   ) {
     if (!messages.length) return [];
     const messageIds = messages.map((m) => m?.id).filter(Boolean) as string[];
     if (!messageIds.length) return messages;
 
+    const isProjectGroup = Boolean(options?.isProjectGroup);
     const hasReferences = messages.some(
       (m) =>
         Array.isArray(m?.attachments) &&
@@ -884,7 +943,7 @@ export class NotificationsService {
     const viewerActor = hasReferences
       ? actor && (actor.role !== undefined || actor.permissions !== undefined)
         ? await this.resolveChatActor(viewerId, actor)
-        : actor
+        : actor || isProjectGroup
           ? await this.resolveChatActor(viewerId, actor)
           : null
       : null;
@@ -935,8 +994,14 @@ export class NotificationsService {
 
     return messages.map((m) => ({
       ...m,
-      ...(Array.isArray(m.attachments) && viewerActor
-        ? { attachments: this.sanitizeMessageAttachmentsForViewer(m.attachments, viewerActor) }
+      ...(Array.isArray(m.attachments) && (viewerActor || isProjectGroup)
+        ? {
+            attachments: this.sanitizeMessageAttachmentsForViewer(
+              m.attachments,
+              viewerActor,
+              isProjectGroup,
+            ),
+          }
         : {}),
       reactions: reactionsByMsg.get(m.id) ?? [],
       isPinned: pinnedSet.has(m.id),
@@ -981,6 +1046,7 @@ export class NotificationsService {
 
     let channelId: string | null = null;
     let groupChannelId: string | null = null;
+    let isProjectGroup = false;
     if (dto.recipientId) {
       const recipient = await this.prisma.user.findUnique({
         where: { id: dto.recipientId },
@@ -993,6 +1059,25 @@ export class NotificationsService {
       const resolved = await this.resolveChannel(senderId, dto.channelId);
       channelId = resolved.channelId;
       groupChannelId = resolved.groupChannelId;
+      if (groupChannelId && typeof this.prisma.chatGroup?.findUnique === 'function') {
+        const grp = await this.prisma.chatGroup.findUnique({
+          where: { id: groupChannelId },
+          select: { productionOrderId: true },
+        });
+        isProjectGroup = Boolean(grp?.productionOrderId);
+        if (
+          isProjectGroup &&
+          attachments.some(
+            (att: any) =>
+              att?.type === 'reference' &&
+              PROJECT_GROUP_BLOCKED_REFERENCE_TYPES.has(att.entityType),
+          )
+        ) {
+          throw new BadRequestException(
+            'ارسال فاکتور، اطلاعات مالی یا اطلاعات تماس مشتری در گروه پروژه مجاز نیست.',
+          );
+        }
+      }
     }
 
     const replyToId = dto.replyToId?.trim() || null;
@@ -1080,7 +1165,9 @@ export class NotificationsService {
       this.invalidateSidebarCache();
     }
 
-    const [enriched] = await this.enrichMessagesForViewer(senderId, [message], actor);
+    const [enriched] = await this.enrichMessagesForViewer(senderId, [message], actor, {
+      isProjectGroup,
+    });
     return enriched ?? message;
   }
 
@@ -1892,6 +1979,18 @@ export class NotificationsService {
         }
       }
 
+      if (!allowed && typeof (this.prisma as any).projectGroupAsset?.findMany === 'function') {
+        const assetRows = await (this.prisma as any).projectGroupAsset.findMany({
+          where: {
+            OR: [{ attachmentId: att.id }, { attachmentUrl }],
+          },
+          select: { groupId: true },
+        });
+        for (const a of assetRows ?? []) {
+          if (a?.groupId) groupIds.push(a.groupId);
+        }
+      }
+
       if (!allowed && groupIds.length > 0) {
         const membership = await this.prisma.chatGroupMember.findFirst({
           where: { userId, groupId: { in: groupIds } },
@@ -1957,7 +2056,15 @@ export class NotificationsService {
         data: { lastDeliveredAt: new Date() },
       });
     }
-    return this.enrichMessagesForViewer(userId, rows, actor);
+    let isProjectGroup = false;
+    if (resolved.groupChannelId && typeof this.prisma.chatGroup?.findUnique === 'function') {
+      const grp = await this.prisma.chatGroup.findUnique({
+        where: { id: resolved.groupChannelId },
+        select: { productionOrderId: true },
+      });
+      isProjectGroup = Boolean(grp?.productionOrderId);
+    }
+    return this.enrichMessagesForViewer(userId, rows, actor, { isProjectGroup });
   }
 
   /** دریافت پیام‌های گفتگوی خصوصی بین دو کاربر */
@@ -2308,6 +2415,145 @@ export class NotificationsService {
   // ─────────────────────────── گروه‌های کاری ───────────────────────────
 
   /** گروه‌هایی که کاربر عضو آن‌هاست (شامل گروه‌هایی که خودش ساخته). */
+  private async getDefaultChatChannels(): Promise<
+    Array<{ id: string; name: string; description: string | null; icon: string }>
+  > {
+    const overrides = new Map<
+      string,
+      { name?: string; description?: string | null; icon?: string }
+    >();
+    if (this.prisma?.customField?.findUnique) {
+      const field = await this.prisma.customField.findUnique({
+        where: {
+          entityType_name: {
+            entityType: DEFAULT_CHAT_CHANNELS_ENTITY_TYPE,
+            name: DEFAULT_CHAT_CHANNELS_SETTING_KEY,
+          },
+        },
+        include: { values: true },
+      });
+      if (field && Array.isArray(field.values)) {
+        for (const row of field.values) {
+          try {
+            const parsed = JSON.parse(row.value);
+            if (parsed && typeof parsed === 'object') {
+              overrides.set(row.entityId, parsed);
+            }
+          } catch {
+            /* ignore malformed JSON override */
+          }
+        }
+      }
+    }
+
+    return DEFAULT_CHAT_CHANNELS.map((c) => {
+      const ov = overrides.get(c.id);
+      return {
+        id: c.id,
+        name: typeof ov?.name === 'string' && ov.name.trim() ? ov.name.trim() : c.name,
+        description:
+          typeof ov?.description === 'string' && ov.description.trim()
+            ? ov.description.trim()
+            : null,
+        icon: typeof ov?.icon === 'string' && ov.icon.trim() ? ov.icon.trim() : c.icon,
+      };
+    });
+  }
+
+  async listDefaultChatChannels() {
+    return this.getDefaultChatChannels();
+  }
+
+  async updateDefaultChatChannel(
+    userId: string,
+    channelId: string,
+    dto: UpdateDefaultChatChannelDto,
+    userRole?: string,
+  ) {
+    const id = String(channelId || '').trim();
+    if (!DEFAULT_CHANNEL_IDS.has(id)) {
+      throw new NotFoundException('گروه عمومی مورد نظر یافت نشد.');
+    }
+    if (!isProjectGroupManagerRole(userRole)) {
+      throw new ForbiddenException('فقط مدیر سیستم می‌تواند گروه‌های عمومی را ویرایش کند.');
+    }
+
+    const currentList = await this.getDefaultChatChannels();
+    const current = currentList.find((c) => c.id === id)!;
+    const nextName = dto.name !== undefined ? dto.name.trim() : current.name;
+    if (!nextName) {
+      throw new BadRequestException('نام گروه نمی‌تواند خالی باشد.');
+    }
+    const nextDescription =
+      dto.description !== undefined ? dto.description.trim() || null : current.description;
+    const nextIcon = dto.icon !== undefined ? dto.icon.trim() || current.icon : current.icon;
+
+    if (this.prisma?.customField?.upsert && this.prisma?.customFieldValue?.upsert) {
+      const field = await this.prisma.customField.upsert({
+        where: {
+          entityType_name: {
+            entityType: DEFAULT_CHAT_CHANNELS_ENTITY_TYPE,
+            name: DEFAULT_CHAT_CHANNELS_SETTING_KEY,
+          },
+        },
+        create: {
+          entityType: DEFAULT_CHAT_CHANNELS_ENTITY_TYPE,
+          name: DEFAULT_CHAT_CHANNELS_SETTING_KEY,
+          label: 'تنظیمات گروه‌های عمومی پیام‌رسان',
+          type: 'TEXT',
+          options: [],
+          isRequired: false,
+          order: 0,
+        },
+        update: {},
+        select: { id: true },
+      });
+
+      await this.prisma.customFieldValue.upsert({
+        where: {
+          customFieldId_entityId: {
+            customFieldId: field.id,
+            entityId: id,
+          },
+        },
+        create: {
+          customFieldId: field.id,
+          entityId: id,
+          value: JSON.stringify({
+            name: nextName,
+            description: nextDescription,
+            icon: nextIcon,
+          }),
+        },
+        update: {
+          value: JSON.stringify({
+            name: nextName,
+            description: nextDescription,
+            icon: nextIcon,
+          }),
+        },
+      });
+    }
+
+    await this.writeChatAudit(userId, 'CHAT_DEFAULT_CHANNEL_UPDATED', 'ChatDefaultChannel', id, {
+      name: nextName,
+      description: nextDescription,
+      icon: nextIcon,
+    });
+    this.events?.broadcast({
+      type: 'chat.message',
+      channelId: id,
+    });
+    this.invalidateSidebarCache();
+
+    return {
+      id,
+      name: nextName,
+      description: nextDescription,
+      icon: nextIcon,
+    };
+  }
+
   async listChatGroups(userId: string, userRole?: string) {
     const groups = await this.prisma.chatGroup.findMany({
       where: { members: { some: { userId } } },
@@ -2343,6 +2589,7 @@ export class NotificationsService {
       icon: string;
       createdById: string;
       productionOrderId?: string | null;
+      projectSettings?: unknown;
       productionOrder?: {
         id: string;
         code: string;
@@ -2363,10 +2610,12 @@ export class NotificationsService {
     userRole?: string,
   ) {
     const isCreator = g.createdById === userId;
-    const isManagerMember =
-      Boolean(g.productionOrderId) &&
-      ['ADMIN', 'MANAGER'].includes(String(userRole || '')) &&
-      g.members.some((m) => m.user.id === userId);
+    const isProjectGroup = Boolean(g.productionOrderId);
+    const isManager = isProjectGroupManagerRole(userRole);
+    const isMember = g.members.some((m) => m.user.id === userId);
+    const canManage = isProjectGroup
+      ? isManager && isMember
+      : isCreator || (isManager && isMember);
     return {
       id: g.id,
       channelId: `${GROUP_CHANNEL_PREFIX}${g.id}`,
@@ -2378,10 +2627,11 @@ export class NotificationsService {
       productionOrderId: g.productionOrderId ?? null,
       productionOrderCode: g.productionOrder?.code ?? null,
       productionOrderStatus: g.productionOrder?.status ?? null,
+      projectSettings: isProjectGroup ? normalizeProjectGroupSettings(g.projectSettings) : null,
       createdAt: g.createdAt,
       updatedAt: g.updatedAt,
       isCreator,
-      canManage: isCreator || isManagerMember,
+      canManage,
       memberCount: g.members.length,
       members: g.members.map((m) => ({
         ...m.user,
@@ -2439,17 +2689,28 @@ export class NotificationsService {
       select: { id: true, createdById: true, productionOrderId: true },
     });
     if (!group) throw new NotFoundException('گروه کاری یافت نشد.');
-    const isManager = ['ADMIN', 'MANAGER'].includes(String(userRole || ''));
-    if (group.createdById !== userId) {
-      if (!group.productionOrderId || !isManager) {
-        throw new ForbiddenException('فقط سازندهٔ گروه می‌تواند آن را ویرایش کند.');
+    const isManager = isProjectGroupManagerRole(userRole);
+    if (group.productionOrderId) {
+      if (!isManager) {
+        throw new ForbiddenException('فقط مدیر سیستم می‌تواند گروه پروژه را مدیریت کند.');
       }
       const membership = await this.prisma.chatGroupMember.findUnique({
         where: { groupId_userId: { groupId, userId } },
         select: { groupId: true },
       });
       if (!membership) {
-        throw new ForbiddenException('فقط سازنده یا مدیر عضو گروه می‌تواند آن را ویرایش کند.');
+        throw new ForbiddenException('فقط مدیر عضو گروه پروژه می‌تواند آن را ویرایش کند.');
+      }
+    } else if (group.createdById !== userId) {
+      if (!isManager) {
+        throw new ForbiddenException('فقط سازندهٔ گروه یا مدیر عضو می‌تواند آن را ویرایش کند.');
+      }
+      const membership = await this.prisma.chatGroupMember.findUnique({
+        where: { groupId_userId: { groupId, userId } },
+        select: { groupId: true },
+      });
+      if (!membership) {
+        throw new ForbiddenException('فقط سازندهٔ گروه یا مدیر عضو می‌تواند آن را ویرایش کند.');
       }
     }
 
@@ -2546,17 +2807,28 @@ export class NotificationsService {
       select: { id: true, createdById: true, productionOrderId: true },
     });
     if (!group) throw new NotFoundException('گروه کاری یافت نشد.');
-    const isManager = ['ADMIN', 'MANAGER'].includes(String(userRole || ''));
-    if (group.createdById !== userId) {
-      if (!group.productionOrderId || !isManager) {
-        throw new ForbiddenException('فقط سازندهٔ گروه می‌تواند آن را حذف کند.');
+    const isManager = isProjectGroupManagerRole(userRole);
+    if (group.productionOrderId) {
+      if (!isManager) {
+        throw new ForbiddenException('فقط مدیر سیستم می‌تواند گروه پروژه را حذف کند.');
       }
       const membership = await this.prisma.chatGroupMember.findUnique({
         where: { groupId_userId: { groupId, userId } },
         select: { groupId: true },
       });
       if (!membership) {
-        throw new ForbiddenException('فقط سازنده یا مدیر عضو گروه می‌تواند آن را حذف کند.');
+        throw new ForbiddenException('فقط مدیر عضو گروه پروژه می‌تواند آن را حذف کند.');
+      }
+    } else if (group.createdById !== userId) {
+      if (!isManager) {
+        throw new ForbiddenException('فقط سازندهٔ گروه یا مدیر عضو می‌تواند آن را حذف کند.');
+      }
+      const membership = await this.prisma.chatGroupMember.findUnique({
+        where: { groupId_userId: { groupId, userId } },
+        select: { groupId: true },
+      });
+      if (!membership) {
+        throw new ForbiddenException('فقط سازندهٔ گروه یا مدیر عضو می‌تواند آن را حذف کند.');
       }
     }
     const channelId = `${GROUP_CHANNEL_PREFIX}${groupId}`;
@@ -2916,17 +3188,6 @@ export class NotificationsService {
       where: { id: orderId },
       include: {
         product: { select: { id: true, name: true, sku: true } },
-        bom: {
-          select: {
-            id: true,
-            quantity: true,
-            items: {
-              include: {
-                material: { select: { id: true, name: true, unit: true, sku: true } },
-              },
-            },
-          },
-        },
         cuttingListItems: {
           orderBy: { createdAt: 'asc' },
           select: {
@@ -2959,11 +3220,12 @@ export class NotificationsService {
         })
       : [];
     const activeIds = activeUsers.map((u) => u.id);
+    const managerUser = activeUsers.find((u) => isProjectGroupManagerRole(u.role));
     const creatorId =
-      options?.actorUserId && activeIds.includes(options.actorUserId)
+      managerUser?.id ||
+      (options?.actorUserId && activeIds.includes(options.actorUserId)
         ? options.actorUserId
-        : activeUsers.find((u) => u.role === 'ADMIN' || u.role === 'MANAGER')?.id ||
-          activeIds[0];
+        : activeIds[0]);
 
     if (!creatorId) {
       throw new BadRequestException('کاربر فعالی برای ایجاد گروه پروژه یافت نشد.');
@@ -3035,16 +3297,6 @@ export class NotificationsService {
       totalPieces = order.lastPieceNumber;
     }
 
-    const bomScale =
-      order.bom?.quantity && order.bom.quantity > 0
-        ? (order.targetQuantity || 1) / order.bom.quantity
-        : order.targetQuantity || 1;
-    const bomMaterials = (order.bom?.items ?? []).map((item) => ({
-      materialName: item.material?.name || 'متریال',
-      plannedQuantity: Math.round(item.quantity * bomScale * 100) / 100,
-      unit: item.unit || item.material?.unit || 'عدد',
-    }));
-
     const briefContent = formatProjectBriefMessage({
       code: order.code,
       projectTitle: order.projectTitle,
@@ -3055,10 +3307,7 @@ export class NotificationsService {
       estimatedCompletionDate: order.estimatedCompletionDate,
       customerType: order.customerType,
       customerName: order.customerName,
-      customerPhone: order.customerPhone,
       endClientName: order.endClientName,
-      deliveryDestination: order.deliveryDestination,
-      deliveryAddress: order.deliveryAddress,
       hardwareScope: order.hardwareScope,
       requiredServices: order.requiredServices,
       routeNames,
@@ -3066,11 +3315,7 @@ export class NotificationsService {
       totalPieces,
       cncCount,
       edgeBandedCount,
-      materialTypes: Array.from(materialSet),
       profiles,
-      bomMaterials,
-      assignedInstaller: order.assignedInstaller,
-      installerPhone: order.installerPhone,
       notes: order.notes,
     });
 
@@ -3233,9 +3478,10 @@ export class NotificationsService {
 
   /**
    * پرونده زنده و غیرمحرمانه پروژه برای نمایش داخل پنل «اطلاعات پروژه» گروه.
-   * فقط اعضای همان گروه مجاز به مشاهده هستند و هیچ اطلاعات قیمت/بهای تمام‌شده ارسال نمی‌شود.
+   * فقط اعضای همان گروه مجاز به مشاهده هستند؛ هیچ مبلغ مالی، فاکتور یا مقدار متریال مصرفی ارسال نمی‌شود
+   * و شماره تماس مشتری منحصراً برای مدیریت (ADMIN / MANAGER) قابل رؤیت است.
    */
-  async getProjectGroupInfo(userId: string, groupId: string) {
+  async getProjectGroupInfo(userId: string, groupId: string, userRole?: string) {
     const membership = await this.prisma.chatGroupMember.findUnique({
       where: { groupId_userId: { groupId, userId } },
       select: { groupId: true },
@@ -3268,6 +3514,17 @@ export class NotificationsService {
       throw new NotFoundException('این گروه به سفارشی متصل نیست.');
     }
 
+    let resolvedRole = userRole ?? group.members.find((m) => m.user.id === userId)?.user.role ?? null;
+    if (!resolvedRole && typeof this.prisma.user?.findUnique === 'function') {
+      const dbUser = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { role: true },
+      });
+      resolvedRole = dbUser?.role ?? null;
+    }
+    const isManager = isProjectGroupManagerRole(resolvedRole);
+    const settings = normalizeProjectGroupSettings((group as any).projectSettings);
+
     const order = await this.prisma.productionOrder.findUnique({
       where: { id: group.productionOrderId },
       select: {
@@ -3298,22 +3555,7 @@ export class NotificationsService {
         assignedInstaller: true,
         installerPhone: true,
         notes: true,
-        trackingToken: true,
         product: { select: { id: true, name: true, sku: true } },
-        bom: {
-          select: {
-            id: true,
-            quantity: true,
-            items: {
-              select: {
-                materialId: true,
-                quantity: true,
-                unit: true,
-                material: { select: { id: true, name: true, sku: true, unit: true } },
-              },
-            },
-          },
-        },
         cuttingListItems: {
           orderBy: { createdAt: 'asc' },
           select: {
@@ -3335,7 +3577,7 @@ export class NotificationsService {
         },
         stageUpdates: {
           orderBy: { createdAt: 'desc' },
-          take: 10,
+          take: 20,
           select: {
             id: true,
             stationCode: true,
@@ -3343,6 +3585,19 @@ export class NotificationsService {
             notes: true,
             photos: true,
             operatorName: true,
+            createdAt: true,
+          },
+        },
+        posts: {
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            title: true,
+            description: true,
+            installerName: true,
+            category: true,
+            photos: true,
             createdAt: true,
           },
         },
@@ -3378,19 +3633,22 @@ export class NotificationsService {
     const currentNorm = normalizeStationCode(order.currentStage);
     const normalizedRoute = (order.customRoute ?? []).map((c) => normalizeStationCode(c));
     const currentIdx = normalizedRoute.indexOf(currentNorm);
-    const route = (order.customRoute ?? []).map((code, idx) => {
-      const norm = normalizeStationCode(code);
-      const ws = stationByNorm.get(norm);
-      return {
-        stationCode: norm || code,
-        stationName: resolveStationDisplayName(code, ws?.name),
-        isCurrent: order.status !== 'COMPLETED' && norm === currentNorm,
-        isCompleted: order.status === 'COMPLETED' || (currentIdx !== -1 && idx < currentIdx),
-        assignedUserName: ws?.assignedUserName ?? null,
-      };
-    });
+    const route = settings.showProductionProgress
+      ? (order.customRoute ?? []).map((code, idx) => {
+          const norm = normalizeStationCode(code);
+          const ws = stationByNorm.get(norm);
+          return {
+            stationCode: norm || code,
+            stationName: resolveStationDisplayName(code, ws?.name),
+            isCurrent: order.status !== 'COMPLETED' && norm === currentNorm,
+            isCompleted: order.status === 'COMPLETED' || (currentIdx !== -1 && idx < currentIdx),
+            assignedUserName: ws?.assignedUserName ?? null,
+          };
+        })
+      : [];
 
     const profiles =
+      settings.showMeasurements &&
       typeof (this.prisma as any).woodOrderProfile?.findMany === 'function'
         ? await (this.prisma as any).woodOrderProfile.findMany({
             where: { productionOrderId: order.id },
@@ -3411,45 +3669,121 @@ export class NotificationsService {
     let totalPieces = 0;
     let cncCount = 0;
     let edgeBandedCount = 0;
-    const materialsSet = new Set<string>();
-    const cuttingItems = (order.cuttingListItems ?? []).map((item) => {
-      const qty = Math.max(1, Number(item.quantity) || 1);
-      totalPieces += qty;
-      if (item.materialType?.trim()) materialsSet.add(item.materialType.trim());
-      const resolved = resolvePieceRoute(order.customRoute, item);
-      if (resolved.cnc.requiresCnc) cncCount += 1;
-      if (resolved.hasEdgeBanding) edgeBandedCount += 1;
-      const edges = [item.edgeL1, item.edgeL2, item.edgeW1, item.edgeW2].filter(
-        (e) => e && String(e).trim() && !['none', '0', '-', 'ندارد'].includes(String(e).trim().toLowerCase()),
-      );
-      return {
-        id: item.id,
-        partName: item.partName,
-        materialType: item.materialType,
-        dimensions: `${item.lengthMm}×${item.widthMm}`,
-        thicknessMm: item.thicknessMm,
-        quantity: qty,
-        edgeBanding: edges.length ? edges.join(' / ') : null,
-        requiresCnc: resolved.cnc.requiresCnc,
-        currentStationCode: item.currentStationCode,
-        status: item.status,
-      };
-    });
-    if ((order.lastPieceNumber ?? 0) > totalPieces) {
+    const cuttingItems = settings.showMeasurements
+      ? (order.cuttingListItems ?? []).map((item) => {
+          const qty = Math.max(1, Number(item.quantity) || 1);
+          totalPieces += qty;
+          const resolved = resolvePieceRoute(order.customRoute, item);
+          if (resolved.cnc.requiresCnc) cncCount += 1;
+          if (resolved.hasEdgeBanding) edgeBandedCount += 1;
+          const edges = [item.edgeL1, item.edgeL2, item.edgeW1, item.edgeW2].filter(
+            (e) =>
+              e &&
+              String(e).trim() &&
+              !['none', '0', '-', 'ندارد'].includes(String(e).trim().toLowerCase()),
+          );
+          return {
+            id: item.id,
+            partName: item.partName,
+            materialType: item.materialType,
+            dimensions: `${item.lengthMm}×${item.widthMm}`,
+            thicknessMm: item.thicknessMm,
+            quantity: qty,
+            edgeBanding: edges.length ? edges.join(' / ') : null,
+            requiresCnc: resolved.cnc.requiresCnc,
+            currentStationCode: item.currentStationCode,
+            status: item.status,
+          };
+        })
+      : [];
+    if (settings.showMeasurements && (order.lastPieceNumber ?? 0) > totalPieces) {
       totalPieces = order.lastPieceNumber;
     }
 
-    const bomScale =
-      order.bom?.quantity && order.bom.quantity > 0
-        ? (order.targetQuantity || 1) / order.bom.quantity
-        : order.targetQuantity || 1;
-    const bomMaterials = (order.bom?.items ?? []).map((item) => ({
-      materialId: item.materialId,
-      materialName: item.material?.name || 'متریال',
-      sku: item.material?.sku || null,
-      unit: item.unit || item.material?.unit || 'عدد',
-      plannedQuantity: Math.round(item.quantity * bomScale * 100) / 100,
-    }));
+    const rawGroupAssets: any[] =
+      typeof (this.prisma as any).projectGroupAsset?.findMany === 'function'
+        ? await (this.prisma as any).projectGroupAsset.findMany({
+            where: { groupId },
+            orderBy: { createdAt: 'desc' },
+            include: {
+              createdBy: { select: { id: true, fullName: true, role: true } },
+            },
+          })
+        : [];
+
+    const sanitizedUpdates = (order.stageUpdates ?? []).map((u) =>
+      sanitizeStageUpdateForProjectGroup(u),
+    );
+
+    const customMeasurements = settings.showMeasurements
+      ? rawGroupAssets
+          .filter((a) => a.kind === 'MEASUREMENT')
+          .map((a) => ({
+            id: a.id,
+            title: a.title,
+            dimensions: a.dimensions ?? null,
+            notes: a.notes ?? null,
+            attachmentUrl: a.attachmentUrl ?? null,
+            fileName: a.fileName ?? null,
+            mimeType: a.mimeType ?? null,
+            createdByName: a.createdBy?.fullName ?? null,
+            createdAt: a.createdAt,
+            canDelete: isManager,
+          }))
+      : [];
+
+    const groupPhotoItems = settings.showProjectPhotos
+      ? rawGroupAssets
+          .filter((a) => a.kind === 'PHOTO' && a.attachmentUrl)
+          .map((a) => ({
+            id: `asset:${a.id}`,
+            assetId: a.id,
+            source: 'GROUP' as const,
+            title: a.title,
+            notes: a.notes ?? null,
+            url: String(a.attachmentUrl),
+            stationCode: null as string | null,
+            uploaderName: a.createdBy?.fullName ?? null,
+            createdAt: a.createdAt,
+            canDelete: isManager,
+          }))
+      : [];
+
+    const stagePhotoItems = settings.showProjectPhotos
+      ? sanitizedUpdates.flatMap((u) =>
+          u.photos.map((url, idx) => ({
+            id: `stage:${u.id}:${idx}`,
+            assetId: null as string | null,
+            source: 'STAGE' as const,
+            title: u.title,
+            notes: u.notes,
+            url,
+            stationCode: u.stationCode,
+            uploaderName: u.operatorName,
+            createdAt: u.createdAt,
+            canDelete: false,
+          })),
+        )
+      : [];
+
+    const postPhotoItems = settings.showProjectPhotos
+      ? ((order as any).posts ?? []).flatMap((p: any) =>
+          (Array.isArray(p.photos) ? p.photos : [])
+            .filter((url: unknown) => typeof url === 'string' && url.trim())
+            .map((url: string, idx: number) => ({
+              id: `post:${p.id}:${idx}`,
+              assetId: null as string | null,
+              source: 'POST' as const,
+              title: p.title,
+              notes: p.description ?? null,
+              url,
+              stationCode: p.category ?? null,
+              uploaderName: p.installerName ?? null,
+              createdAt: p.createdAt,
+              canDelete: false,
+            })),
+        )
+      : [];
 
     return {
       group: {
@@ -3466,6 +3800,12 @@ export class NotificationsService {
           avatarAssetId: m.user.avatarAssetId ?? null,
         })),
       },
+      viewer: {
+        isManager,
+        canManage: isManager,
+        canUploadAssets: isManager || settings.allowMemberUploads,
+      },
+      settings,
       order: {
         id: order.id,
         code: order.code,
@@ -3483,17 +3823,18 @@ export class NotificationsService {
         isPaused: order.isPaused,
         pauseReason: order.pauseReason,
         customerType: order.customerType,
-        customerName: order.customerName,
-        customerPhone: order.customerPhone,
-        endClientName: order.endClientName,
-        deliveryDestination: order.deliveryDestination,
-        deliveryAddress: order.deliveryAddress,
+        customerName: settings.showCustomerName ? order.customerName : null,
+        customerPhone:
+          isManager && settings.showCustomerPhoneToManagers ? order.customerPhone : null,
+        endClientName: settings.showCustomerName ? order.endClientName : null,
+        deliveryDestination: settings.showDeliveryInfo ? order.deliveryDestination : null,
+        deliveryAddress: settings.showDeliveryInfo ? order.deliveryAddress : null,
         hardwareScope: order.hardwareScope,
         requiredServices: order.requiredServices ?? [],
-        assignedInstaller: order.assignedInstaller,
-        installerPhone: order.installerPhone,
-        notes: order.notes,
-        trackingToken: order.trackingToken,
+        assignedInstaller: settings.showDeliveryInfo ? order.assignedInstaller : null,
+        installerPhone:
+          settings.showDeliveryInfo && isManager ? order.installerPhone : null,
+        notes: settings.showOrderNotes ? order.notes : null,
       },
       route,
       cuttingList: {
@@ -3501,22 +3842,293 @@ export class NotificationsService {
         totalPieces,
         cncCount,
         edgeBandedCount,
-        materialsSummary: Array.from(materialsSet),
         items: cuttingItems,
       },
       profiles,
-      bomMaterials,
+      measurements: customMeasurements,
+      photos: [...groupPhotoItems, ...stagePhotoItems, ...postPhotoItems],
       collaborators: order.stationCollaborators ?? [],
-      recentUpdates: (order.stageUpdates ?? []).map((u) => ({
-        id: u.id,
-        stationCode: u.stationCode,
-        title: u.title,
-        notes: u.notes,
-        photosCount: Array.isArray(u.photos) ? u.photos.length : 0,
-        operatorName: u.operatorName,
-        createdAt: u.createdAt,
-      })),
+      recentUpdates: settings.showProductionProgress ? sanitizedUpdates : [],
     };
+  }
+
+  /**
+   * به‌روزرسانی تنظیمات نمایش و مجوزهای گروه پروژه — فقط برای مدیریت (ADMIN / MANAGER).
+   */
+  async updateProjectGroupSettings(
+    userId: string,
+    groupId: string,
+    dto: UpdateProjectGroupSettingsDto,
+    userRole?: string,
+  ) {
+    const resolvedRole =
+      userRole ??
+      (typeof this.prisma.user?.findUnique === 'function'
+        ? (
+            await this.prisma.user.findUnique({
+              where: { id: userId },
+              select: { role: true },
+            })
+          )?.role
+        : null);
+    if (!isProjectGroupManagerRole(resolvedRole)) {
+      throw new ForbiddenException('فقط مدیر سیستم مجاز به مدیریت تنظیمات گروه پروژه است.');
+    }
+
+    const group = await this.prisma.chatGroup.findUnique({
+      where: { id: groupId },
+      select: {
+        id: true,
+        productionOrderId: true,
+        projectSettings: true,
+        members: { select: { userId: true } },
+      },
+    });
+    if (!group || !group.productionOrderId) {
+      throw new NotFoundException('گروه پروژه یافت نشد.');
+    }
+    const isMember = group.members.some((m) => m.userId === userId);
+    if (!isMember) {
+      throw new ForbiddenException('فقط مدیر عضو گروه می‌تواند تنظیمات گروه پروژه را تغییر دهد.');
+    }
+
+    const current = normalizeProjectGroupSettings(group.projectSettings);
+    const nextSettings = normalizeProjectGroupSettings({
+      ...current,
+      ...(dto.showProductionProgress !== undefined
+        ? { showProductionProgress: dto.showProductionProgress }
+        : {}),
+      ...(dto.showMeasurements !== undefined ? { showMeasurements: dto.showMeasurements } : {}),
+      ...(dto.showProjectPhotos !== undefined
+        ? { showProjectPhotos: dto.showProjectPhotos }
+        : {}),
+      ...(dto.showOrderNotes !== undefined ? { showOrderNotes: dto.showOrderNotes } : {}),
+      ...(dto.showCustomerName !== undefined ? { showCustomerName: dto.showCustomerName } : {}),
+      ...(dto.showCustomerPhoneToManagers !== undefined
+        ? { showCustomerPhoneToManagers: dto.showCustomerPhoneToManagers }
+        : {}),
+      ...(dto.showDeliveryInfo !== undefined ? { showDeliveryInfo: dto.showDeliveryInfo } : {}),
+      ...(dto.allowMemberUploads !== undefined
+        ? { allowMemberUploads: dto.allowMemberUploads }
+        : {}),
+    });
+
+    await this.prisma.chatGroup.update({
+      where: { id: groupId },
+      data: { projectSettings: nextSettings as any },
+    });
+
+    await this.writeChatAudit(
+      userId,
+      'PROJECT_GROUP_SETTINGS_UPDATED',
+      'ChatGroup',
+      groupId,
+      nextSettings as any,
+      current as any,
+    );
+
+    const memberIds = group.members.map((m) => m.userId);
+    this.events?.sendToUsers(memberIds, {
+      type: 'chat.message',
+      channelId: `${GROUP_CHANNEL_PREFIX}${groupId}`,
+    });
+
+    return { groupId, settings: nextSettings };
+  }
+
+  /**
+   * افزودن عکس پروژه یا ردیف/فایل لیست اندازه به گروه پروژه.
+   */
+  async createProjectGroupAsset(
+    userId: string,
+    groupId: string,
+    dto: CreateProjectGroupAssetDto,
+    userRole?: string,
+  ) {
+    const membership = await this.prisma.chatGroupMember.findUnique({
+      where: { groupId_userId: { groupId, userId } },
+      select: { groupId: true },
+    });
+    if (!membership) {
+      throw new NotFoundException('گروه کاری یافت نشد یا شما عضو آن نیستید.');
+    }
+
+    const group = await this.prisma.chatGroup.findUnique({
+      where: { id: groupId },
+      select: {
+        id: true,
+        productionOrderId: true,
+        projectSettings: true,
+        members: { select: { userId: true } },
+      },
+    });
+    if (!group || !group.productionOrderId) {
+      throw new NotFoundException('این گروه به سفارشی متصل نیست.');
+    }
+
+    const resolvedRole =
+      userRole ??
+      (typeof this.prisma.user?.findUnique === 'function'
+        ? (
+            await this.prisma.user.findUnique({
+              where: { id: userId },
+              select: { role: true },
+            })
+          )?.role
+        : null);
+    const isManager = isProjectGroupManagerRole(resolvedRole);
+    const settings = normalizeProjectGroupSettings(group.projectSettings);
+    if (!isManager && !settings.allowMemberUploads) {
+      throw new ForbiddenException('افزودن عکس یا لیست اندازه در این گروه فقط توسط مدیر مجاز است.');
+    }
+
+    const trimmedUrl = dto.attachmentUrl?.trim() || '';
+    let attachmentId: string | null = null;
+    let attachmentUrl: string | null = null;
+    let fileName: string | null = null;
+    let mimeType: string | null = null;
+
+    if (trimmedUrl) {
+      const lower = trimmedUrl.toLowerCase();
+      if (
+        lower.startsWith('data:') ||
+        lower.startsWith('blob:') ||
+        lower.startsWith('javascript:') ||
+        lower.startsWith('vbscript:')
+      ) {
+        throw new BadRequestException(
+          'ارسال فایل به‌صورت data/blob مجاز نیست؛ فایل را ابتدا آپلود کنید.',
+        );
+      }
+      const parsedId = chatAttachmentIdFromUrl(trimmedUrl);
+      if (!parsedId) {
+        throw new BadRequestException('آدرس فایل پیوست معتبر نیست.');
+      }
+      const stored = await this.prisma.chatAttachment.findFirst({
+        where: { id: parsedId, uploaderId: userId },
+        select: { id: true, kind: true, fileName: true, mimeType: true },
+      });
+      if (!stored) {
+        throw new BadRequestException('فایل پیوست یافت نشد یا متعلق به شما نیست.');
+      }
+      if (dto.kind === 'PHOTO' && stored.kind !== 'image') {
+        throw new BadRequestException('برای بخش عکس‌های پروژه فقط فایل تصویر مجاز است.');
+      }
+      attachmentId = stored.id;
+      attachmentUrl = `/notifications/messages/attachments/${stored.id}`;
+      fileName = stored.fileName;
+      mimeType = stored.mimeType;
+    } else if (dto.kind === 'PHOTO') {
+      throw new BadRequestException('برای ثبت عکس پروژه، آپلود تصویر الزامی است.');
+    }
+
+    const created = await (this.prisma as any).projectGroupAsset.create({
+      data: {
+        groupId,
+        kind: dto.kind,
+        title: dto.title.trim(),
+        dimensions: dto.dimensions?.trim() || null,
+        notes: dto.notes?.trim() || null,
+        attachmentId,
+        attachmentUrl,
+        fileName,
+        mimeType,
+        createdById: userId,
+      },
+      include: {
+        createdBy: { select: { id: true, fullName: true } },
+      },
+    });
+
+    await this.writeChatAudit(userId, 'PROJECT_GROUP_ASSET_ADDED', 'ProjectGroupAsset', created.id, {
+      groupId,
+      kind: created.kind,
+      title: created.title,
+    });
+
+    const memberIds = group.members.map((m) => m.userId);
+    this.events?.sendToUsers(memberIds, {
+      type: 'chat.message',
+      channelId: `${GROUP_CHANNEL_PREFIX}${groupId}`,
+    });
+
+    return {
+      id: created.id,
+      kind: created.kind,
+      title: created.title,
+      dimensions: created.dimensions,
+      notes: created.notes,
+      attachmentUrl: created.attachmentUrl,
+      fileName: created.fileName,
+      mimeType: created.mimeType,
+      createdByName: created.createdBy?.fullName ?? null,
+      createdAt: created.createdAt,
+      canDelete: isManager,
+    };
+  }
+
+  /**
+   * حذف عکس یا ردیف اندازه ثبت‌شده در گروه پروژه — فقط برای مدیریت (ADMIN / MANAGER).
+   */
+  async deleteProjectGroupAsset(
+    userId: string,
+    groupId: string,
+    assetId: string,
+    userRole?: string,
+  ) {
+    const resolvedRole =
+      userRole ??
+      (typeof this.prisma.user?.findUnique === 'function'
+        ? (
+            await this.prisma.user.findUnique({
+              where: { id: userId },
+              select: { role: true },
+            })
+          )?.role
+        : null);
+    if (!isProjectGroupManagerRole(resolvedRole)) {
+      throw new ForbiddenException('حذف عکس‌ها و اندازه‌های گروه پروژه فقط توسط مدیر مجاز است.');
+    }
+
+    const membership = await this.prisma.chatGroupMember.findUnique({
+      where: { groupId_userId: { groupId, userId } },
+      select: { groupId: true },
+    });
+    if (!membership) {
+      throw new ForbiddenException('فقط مدیر عضو گروه می‌تواند آیتم‌های پروژه را حذف کند.');
+    }
+
+    const existing = await (this.prisma as any).projectGroupAsset.findFirst({
+      where: { id: assetId, groupId },
+      select: { id: true, kind: true, title: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('آیتم مورد نظر در این گروه پروژه یافت نشد.');
+    }
+
+    await (this.prisma as any).projectGroupAsset.delete({
+      where: { id: assetId },
+    });
+
+    await this.writeChatAudit(userId, 'PROJECT_GROUP_ASSET_DELETED', 'ProjectGroupAsset', assetId, {
+      groupId,
+      kind: existing.kind,
+      title: existing.title,
+    });
+
+    const members = await this.prisma.chatGroupMember.findMany({
+      where: { groupId },
+      select: { userId: true },
+    });
+    this.events?.sendToUsers(
+      members.map((m) => m.userId),
+      {
+        type: 'chat.message',
+        channelId: `${GROUP_CHANNEL_PREFIX}${groupId}`,
+      },
+    );
+
+    return { success: true };
   }
 
   /**
@@ -3563,11 +4175,12 @@ export class NotificationsService {
       description: m.group.description,
       since: cursorMap.get(`${GROUP_CHANNEL_PREFIX}${m.group.id}`) ?? m.joinedAt,
     }));
-    const defaultChannels = DEFAULT_CHAT_CHANNELS.map((c) => ({
+    const resolvedDefaults = await this.getDefaultChatChannels();
+    const defaultChannels = resolvedDefaults.map((c) => ({
       channelId: c.id,
       name: c.name,
       icon: c.icon,
-      description: null as string | null,
+      description: c.description,
       since: cursorMap.get(c.id) ?? baseline,
     }));
     const channelMeta = [...defaultChannels, ...groupChannels];
@@ -6740,6 +7353,11 @@ export class NotificationsService {
         readVersion: nextReadVersion,
       },
     });
+    this.invalidateSidebarCache(actor.userId);
+    this.events?.sendToUsers([actor.userId], {
+      type: 'notification.created',
+      bulletinId: id,
+    });
 
     return {
       read: true,
@@ -6779,6 +7397,11 @@ export class NotificationsService {
         acknowledgedAt: now,
         acknowledgedVersion: Math.max(recipient.acknowledgedVersion, nextVersion),
       },
+    });
+    this.invalidateSidebarCache(actor.userId);
+    this.events?.sendToUsers([actor.userId], {
+      type: 'notification.created',
+      bulletinId: id,
     });
 
     return {

@@ -572,11 +572,11 @@ export function kardoAiProcessOrder(
     }
   }
 
-  // افزودن مونتاژ و کنترل کیفی به انتهای روت
+  // برآورد شمار قطعات مراحل انتهایی بر پایه شمار قطعات واقعی سفارش
   activeStationCodesSet.add('ASSM');
   activeStationCodesSet.add('QC_PACK');
-  stationCounts['ASSM'] = Math.round(stationCounts['SAW'] * 0.9);
-  stationCounts['QC_PACK'] = stationCounts['SAW'];
+  stationCounts['ASSM'] = stationCounts['ASSM'] ?? rawParts.reduce((s, p) => s + (Number(p.count || p.quantity) || 1), 0);
+  stationCounts['QC_PACK'] = stationCounts['QC_PACK'] ?? stationCounts['SAW'] ?? stationCounts['ASSM'];
 
   const orderedStationKeys = [
     'SAW',
@@ -626,11 +626,15 @@ export function kardoAiProcessOrder(
   // ۶. پکیج یراق‌آلات
   const hardwareList = calculateHardwarePackage(rawParts);
 
+  const maxPartHeight = rawParts.reduce((m, p) => Math.max(m, Number(p.length || p.height) || 0), 0);
+  const maxPartWidth = rawParts.reduce((m, p) => Math.max(m, Number(p.width) || 0), 0);
+  const firstMaterial = rawParts.find((p) => p.material);
+
   return {
     orderId: order.id,
     orderCode: order.code || order.id,
-    customerName: order.customerName || 'مشتری کاردو',
-    projectTitle: order.projectTitle || order.productName || 'پروژه کابینت آشپزخانه',
+    customerName: order.customerName || 'مشتری ثبت‌نشده',
+    projectTitle: order.projectTitle || order.productName || 'پروژه کارگاهی',
     totalParts: nestingResult.grandTotalParts,
     totalSheets: nestingResult.grandTotalSheets,
     overallEfficiency: nestingResult.overallEfficiency,
@@ -644,11 +648,11 @@ export function kardoAiProcessOrder(
     reusedOffcutsCount: nestingResult.grandReusedOffcuts,
     partsWithWorkflow,
     blueprintSpecs: {
-      unitType: order.productName || 'یونیت استاندارد زمینی / هوایی',
-      dimensions: { width: 900, height: 720, depth: 550 },
-      materialCarcass: 'ام‌دی‌اف سفید صابونی ۱۶ میل',
-      materialFront: 'هایگلاس سفید یا ام‌دی‌اف روکش چوب',
-      doorStyle: 'شیکر / فلت با لولای آرام‌بند',
+      unitType: order.productName || 'مشخص نشده',
+      dimensions: { width: maxPartWidth, height: maxPartHeight, depth: 0 },
+      materialCarcass: firstMaterial?.material || 'ثبت نشده',
+      materialFront: 'مطابق لیست برش',
+      doorStyle: 'مطابق نقشه و یراق سفارش',
     },
   };
 }

@@ -97,6 +97,15 @@ class VeneerStationViewModel @Inject constructor(
 
                 val rollChanged = cur.selectedRollId.isNotBlank() && rollId != cur.selectedRollId
                 val orderChanged = cur.selectedOrderId.isNotBlank() && orderId != cur.selectedOrderId
+                val loadError = listOf(stockRes, summaryRes, ordersRes).firstNotNullOfOrNull { res ->
+                    when (res) {
+                        is ApiResult.Unauthorized -> "نشست کاربری منقضی شده است"
+                        is ApiResult.ServerError ->
+                            if (res.code == 403) "شما مجوز دسترسی به ایستگاه روکش را ندارید" else res.message
+                        is ApiResult.NetworkError -> "اتصال به سرور کارگاه برقرار نشد"
+                        is ApiResult.Success -> null
+                    }
+                }
                 cur.copy(
                     isLoading = false,
                     rolls = rolls,
@@ -108,7 +117,7 @@ class VeneerStationViewModel @Inject constructor(
                     selectedOrderId = orderId,
                     plan = if (rollChanged || orderChanged) null else cur.plan,
                     draftRequestId = if (rollChanged || orderChanged) UUID.randomUUID().toString() else cur.draftRequestId,
-                    error = if (stockRes is ApiResult.NetworkError) "اتصال به سرور برقرار نشد" else null,
+                    error = loadError,
                 )
             }
 

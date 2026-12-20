@@ -29,6 +29,7 @@ import { INT4_MAX } from '../common/money';
 import { computeChequeCharge, MAX_CHARGE_RATIO } from '../common/cheque-charge';
 import { inLockOrder } from '../common/lock-order';
 import { LedgerService } from './ledger.service';
+import { ensureOpenAccountInTx } from './open-accounts.service';
 import { lineBalances } from './line-balance';
 import { creditLimitViolation } from './credit-limit';
 import { effectiveTotal, refundFor } from './return-pricing';
@@ -161,6 +162,8 @@ export class SalesService {
   async createInvoice(
     dto: CreateInvoiceDto,
     userId?: string,
+    txClient?: undefined,
+    role?: Role,
   ): Promise<Awaited<ReturnType<SalesService['findOne']>>>;
 
   /** داخلِ تراکنشِ بیرونی (سبدِ خالص): فقط `invoice.id` برمی‌گردد. */
@@ -168,12 +171,14 @@ export class SalesService {
     dto: CreateInvoiceDto,
     userId: string | undefined,
     txClient: Prisma.TransactionClient,
+    role?: Role,
   ): Promise<string>;
 
   async createInvoice(
     dto: CreateInvoiceDto,
     userId?: string,
     txClient?: Prisma.TransactionClient,
+    role?: Role,
   ): Promise<any> {
     // ---- بررسی‌های ارزان، پیش از باز کردن تراکنش ----
 
@@ -387,7 +392,47 @@ export class SalesService {
      * روی حساب باز هیچ پرداختی ثبت نمی‌شود — مشتری جنس را می‌برد و پول در
      * تسویه می‌آید؛ پس کلِ مبلغ همان لحظه بدهیِ حساب می‌شود.
      */
-    const payments = dto.accountId
+    if (dto.openOnAccount && !dto.accountId) {
+      if (!dto.customerId && !dto.customer) {
+        throw new BadRequestException({
+          error: 'CUSTOMER_REQUIRED_FOR_CREDIT',
+          message: 'برای فروش نسیه ثبت مشتری الزامی است',
+        });
+      }
+      if (
+        dto.payments?.some(
+          (p) => p.method !== PaymentMethod.CREDIT && p.amount > 0,
+        )
+      ) {
+        throw new BadRequestException({
+          error: 'OPEN_ACCOUNT_NO_DIRECT_PAYMENT',
+          message: 'روی حساب باز پرداخت مستقیم ثبت نمی‌شود',
+        });
+      }
+    }
+
+    const isOpenAccount = Boolean(dto.accountId || dto.openOnAccount);
+
+    if (
+      dto.openOnAccount &&
+      !dto.accountId &&
+      dto.payments?.some((p) => p.method === PaymentMethod.CREDIT)
+    ) {
+      const creditSum = dto.payments
+        .filter((p) => p.method === PaymentMethod.CREDIT)
+        .reduce((sum, p) => sum + p.amount, 0);
+      if (creditSum !== total) {
+        throw new BadRequestException({
+          error: 'CREDIT_AMOUNT_MISMATCH',
+          creditAmount: creditSum,
+          dueAmount: total,
+          total,
+          message: 'جمع مبالغ نسیه با ماندهٔ فاکتور برابر نیست',
+        });
+      }
+    }
+
+    const payments = isOpenAccount
       ? []
       : dto.payments && dto.payments.length > 0
         ? dto.payments
@@ -473,8 +518,26 @@ export class SalesService {
 
     const dueAmount = total - paidAmount;
 
+    // اگر سطر نسیه (CREDIT) در پرداخت‌ها ارسال شده، جمع سطرهای نسیه باید دقیقاً
+    // با ماندهٔ فاکتور (dueAmount) برابر باشد (02.05-F04).
+    const hasCreditRow = priced.some((p) => p.method === PaymentMethod.CREDIT);
+    if (hasCreditRow) {
+      const creditAmount = priced
+        .filter((p) => p.method === PaymentMethod.CREDIT)
+        .reduce((sum, p) => sum + p.amount, 0);
+      if (creditAmount !== dueAmount) {
+        throw new BadRequestException({
+          error: 'CREDIT_AMOUNT_MISMATCH',
+          creditAmount,
+          dueAmount,
+          total,
+          message: 'جمع مبالغ نسیه با ماندهٔ فاکتور برابر نیست',
+        });
+      }
+    }
+
     // نسیه بدون مشتری قابل پیگیری نیست. حساب باز از خودِ حساب مشتری دارد.
-    if (!dto.accountId && dueAmount > 0 && !dto.customerId && !dto.customer) {
+    if (!isOpenAccount && dueAmount > 0 && !dto.customerId && !dto.customer) {
       throw new BadRequestException({
         error: 'CUSTOMER_REQUIRED_FOR_CREDIT',
         message: 'برای فروش نسیه ثبت مشتری الزامی است',
@@ -500,6 +563,7 @@ export class SalesService {
     // ---- تراکنش ----
 
     try {
+      let openAccountCreatedForCustomer: string | null = null;
       const runSaleTx = async (tx: Prisma.TransactionClient) => {
         // روی حساب باز مشتری از خودِ حساب می‌آید — ساختِ مشتریِ inline معنا ندارد.
         const customerId = dto.accountId
@@ -527,6 +591,13 @@ export class SalesService {
         // سقف اعتبار پس از مشخص‌شدنِ مشتری و پیش از ثبتِ فاکتور.
         await this.assertCreditLimit(tx, customerId, dueAmount);
 
+        let resolvedAccountId = dto.accountId ?? null;
+        if (!resolvedAccountId && dto.openOnAccount && customerId) {
+          const ensured = await ensureOpenAccountInTx(tx, customerId);
+          resolvedAccountId = ensured.id;
+          if (ensured.created) openAccountCreatedForCustomer = customerId;
+        }
+
         const invoice = await tx.saleInvoice.create({
           data: {
             idempotencyKey: dto.idempotencyKey,
@@ -543,10 +614,10 @@ export class SalesService {
             profit,
             note: dto.note ?? null,
             // روی حساب باز فاکتور OPEN (جاری) ثبت می‌شود؛ در تسویه نهایی می‌شود.
-            status: dto.accountId
+            status: resolvedAccountId
               ? InvoiceStatus.OPEN
               : InvoiceStatus.CONFIRMED,
-            accountId: dto.accountId ?? null,
+            accountId: resolvedAccountId,
           },
         });
 
@@ -564,7 +635,7 @@ export class SalesService {
             amount: dueAmount,
             invoiceId: invoice.id,
             userId: userId ?? null,
-            note: dto.accountId
+            note: resolvedAccountId
               ? `فاکتور ${invoice.number} (حساب باز)`
               : `فاکتور ${invoice.number}`,
           });
@@ -637,8 +708,8 @@ export class SalesService {
           }
         }
 
-        // قیمتی که فروشنده زده، قیمت همان کالا در سیستم می‌شود.
-        await this.learnPricesFromSale(tx, dto);
+        // قیمتی که فروشنده زده فقط برای کالای بی‌قیمت یا توسط ADMIN/MANAGER به کاتالوگ می‌رود.
+        await this.learnPricesFromSale(tx, dto, role);
 
         // `priced` نه `payments`: مبلغِ چک اینجا پایه + سود است، یعنی همان عددی
         // که روی کاغذ نوشته می‌شود و بانک پاس می‌کند.
@@ -779,7 +850,7 @@ export class SalesService {
             account: FixedAccount.CUSTOMERS,
             amount: dueAmount,
             customerId,
-            note: dto.accountId ? 'حساب باز' : 'نسیه',
+            note: resolvedAccountId ? 'حساب باز' : 'نسیه',
           });
         }
         voucherLines.push({ account: FixedAccount.SALES, amount: -gross });
@@ -818,6 +889,13 @@ export class SalesService {
         : await this.prisma.$transaction(runSaleTx);
 
       if (txClient) return invoiceId;
+
+      if (openAccountCreatedForCustomer) {
+        this.realtime.broadcast({
+          type: 'open-account.created',
+          customerId: openAccountCreatedForCustomer,
+        });
+      }
 
       // تراکنش commit شد → همان لحظه اعلان کن. فروش هم موجودی را کم کرده، پس
       // stock.changed هم می‌فرستیم تا لیست موجودی/گزارش‌ها هم زنده شوند.
@@ -991,6 +1069,7 @@ export class SalesService {
           },
           userId,
           tx,
+          role,
         );
 
         // ۳) خالص ≥ ۰: برگشتِ بیشتر از خریدِ نو یعنی باید به مشتری پول پس
@@ -1197,6 +1276,11 @@ export class SalesService {
       );
       const gross = cancelled.subtotal + lineDiscounts;
       const discounts = lineDiscounts + cancelled.discount;
+      const alreadyReturnedCredit =
+        gross -
+        discounts +
+        cancelled.financeCharge -
+        (cancelled.dueAmount + cancelled.paidAmount);
 
       const prices = await this.posting.latestPurchasePrices(
         tx,
@@ -1243,6 +1327,13 @@ export class SalesService {
           amount: -cancelled.paidAmount,
           customerId: cancelled.customerId ?? null,
           note: 'وجهِ گرفته‌شده — بازپرداخت در فاز ۲',
+        });
+      }
+      if (alreadyReturnedCredit !== 0) {
+        voucherLines.push({
+          account: FixedAccount.SALES_RETURN,
+          amount: -alreadyReturnedCredit,
+          note: 'تسویه برگشت از فروش قبلی',
         });
       }
       if (cogsRemaining > 0) {
@@ -1413,22 +1504,29 @@ export class SalesService {
     }
 
     if (q.q) {
-      const asNumber = Number(q.q);
-      // اگر ورودی رقمی ندارد، شرطِ شماره حذف شود؛ وگرنه contains:'' همه را
-      // برمی‌گرداند و جست‌وجوی اسم بی‌اثر می‌شود.
-      const digits = normalizePersian(q.q).replace(/\D/g, '');
-      where.OR = [
-        { customer: { searchName: { contains: normalizePersian(q.q) } } },
-        { customer: { lastName: { contains: q.q, mode: 'insensitive' } } },
-        ...(digits
-          ? [
-              {
-                customer: { phones: { some: { phone: { contains: digits } } } },
-              },
-            ]
-          : []),
-        ...(Number.isInteger(asNumber) ? [{ number: asNumber }] : []),
-      ];
+      const normalizedQ = normalizePersian(q.q);
+      if (normalizedQ) {
+        const asNumber = /^\d+$/.test(normalizedQ) ? Number(normalizedQ) : NaN;
+        // اگر ورودی رقمی ندارد، شرطِ شماره حذف شود؛ وگرنه contains:'' همه را
+        // برمی‌گرداند و جست‌وجوی اسم بی‌اثر می‌شود.
+        const digits = normalizedQ.replace(/\D/g, '');
+        where.OR = [
+          { customer: { searchName: { contains: normalizedQ } } },
+          { customer: { lastName: { contains: q.q.trim(), mode: 'insensitive' } } },
+          ...(digits
+            ? [
+                {
+                  customer: { phones: { some: { phone: { contains: digits } } } },
+                },
+              ]
+            : []),
+          ...(Number.isSafeInteger(asNumber) &&
+          asNumber >= 1 &&
+          asNumber <= 2_147_483_647
+            ? [{ number: asNumber }]
+            : []),
+        ];
+      }
     }
 
     /*
@@ -1678,6 +1776,7 @@ export class SalesService {
   private async learnPricesFromSale(
     tx: Prisma.TransactionClient,
     dto: CreateInvoiceDto,
+    role?: Role,
   ) {
     // قیمت صفر یعنی «هنوز وارد نشده»، نه «مجانی» — یاد گرفته نمی‌شود.
     const priced = dto.lines.filter((l) => l.unitPrice > 0);
@@ -1710,12 +1809,24 @@ export class SalesService {
       }
     }
 
+    /*
+     * کنترل دسترسی تغییر قیمت کاتالوگ (02.05-F05):
+     * هم‌راستا با ProductsController (@Roles ADMIN/MANAGER) و UI صندوق (canManagePrice)،
+     * بازنویسی قیمت مصوب موجود فقط برای ADMIN و MANAGER مجاز است.
+     * نقش SALES همچنان می‌تواند روی همان فاکتور قیمت توافقی بزند و فقط برای
+     * کالاهایی که هنوز هیچ قیمت فروش مصوبی ندارند قیمت اولیه ثبت می‌شود.
+     */
+    const canOverwriteApproved = role === Role.ADMIN || role === Role.MANAGER;
+
     const rows = [...wanted.entries()]
       // قیمتی که عوض نشده ردیف تازه نمی‌سازد، وگرنه تاریخچه با هر فروش شلوغ می‌شود.
-      .filter(
-        ([productId, salePrice]) =>
-          latest.get(productId)?.salePrice !== salePrice,
-      )
+      .filter(([productId, salePrice]) => {
+        const prev = latest.get(productId);
+        if (prev?.salePrice === salePrice) return false;
+        const hasApprovedPrice = prev?.salePrice != null && prev.salePrice > 0;
+        if (hasApprovedPrice && !canOverwriteApproved) return false;
+        return true;
+      })
       .map(([productId, salePrice]) => ({
         productId,
         salePrice,

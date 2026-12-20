@@ -942,7 +942,7 @@ describe('StudioTemplates (Wave 1 Milestone 2.1B)', () => {
 
       const compileResult: any = await service.compileAndSyncStudioOrder(
         'ord-snap-1',
-        { studioDraft: studioDraft as any },
+        { studioDraft: studioDraft as any, expectedRevision: 0, allowExperimentalMaterials: true },
         manager,
       );
 

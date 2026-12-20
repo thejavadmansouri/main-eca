@@ -23,6 +23,7 @@ import { buildOffcutLabelData } from "@/lib/piece-label";
 import { OffcutLabel50 } from "@/components/wood/labels/OffcutLabel50";
 import { print50x50LabelsElement } from "@/components/wood/labels/print-50x50";
 import { money, toFa } from "@/lib/format";
+import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -69,7 +70,7 @@ export function OffcutsTab() {
   const [notes, setNotes] = React.useState("");
 
   // Queries
-  const { data: offcuts = [], isLoading, refetch } = useQuery({
+  const { data: offcuts = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ["wood-offcuts"],
     queryFn: () => getOffcuts(),
   });
@@ -195,6 +196,12 @@ export function OffcutsTab() {
       {/* گرید قطعات پرتی */}
       {isLoading ? (
         <div className="py-12 text-center text-xs text-muted-foreground">در حال فراخوانی اطلاعات انبار پرتی...</div>
+      ) : isError ? (
+        <ErrorState
+          message="خطا در دریافت لیست انبار پرتی"
+          error={error}
+          onRetry={() => refetch()}
+        />
       ) : filteredOffcuts.length === 0 ? (
         <Card className="p-8 text-center text-xs text-muted-foreground border-dashed">
           هیچ قطعه پرتی ثبت نشده است. هنگام کاتینگ هر تکه بالای ۳۰×۶۰ سانت را ثبت کنید تا با بارکد زرد ذخیره شود.

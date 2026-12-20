@@ -933,20 +933,18 @@ export default function EmployeeProfilePage() {
           فعالیت‌های انبار و مأموریت‌ها
         </button>
         <button className={cn("kardo-pill-tab rounded-lg px-3 py-2 text-sm", activeTab === "workshop" && "bg-primary text-primary-foreground")} onClick={() => setActiveTab("workshop")}>عملکرد کارگاهی</button>
-        {isProposed && (
-          <button
-            className={cn(
-              "kardo-pill-tab flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
-              activeTab === "attendance"
-                ? "bg-primary text-primary-foreground shadow-xs"
-                : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-            onClick={() => setActiveTab("attendance")}
-          >
-            <KeyRound className="size-3.5" />
-            حضور و غیاب و کیوسک
-          </button>
-        )}
+        <button
+          className={cn(
+            "kardo-pill-tab flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
+            activeTab === "attendance"
+              ? "bg-primary text-primary-foreground shadow-xs"
+              : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+          onClick={() => setActiveTab("attendance")}
+        >
+          <KeyRound className="size-3.5" />
+          حضور و غیاب و رمز کارگاه
+        </button>
         {capabilities.data?.canViewDocuments && (
           <button
             onClick={() => setActiveTab("documents")}
@@ -964,7 +962,7 @@ export default function EmployeeProfilePage() {
         )}
       </div>
 
-      {isProposed && activeTab === "attendance" && (
+      {activeTab === "attendance" && (
         <HrKioskAttendancePanel
           employee={employee}
           canManagePin={canManageHr}
@@ -1221,7 +1219,7 @@ export default function EmployeeProfilePage() {
               </div>
               <div className="flex items-center justify-between py-1 border-b border-border/40">
                 <span className="text-muted-foreground">نام بانک عامل:</span>
-                <span className="font-semibold text-foreground">{employee.bankAccount || "بانک ملی ایران"}</span>
+                <span className="font-semibold text-foreground">{employee.bankAccount || "ثبت نشده"}</span>
               </div>
               <div className="py-1">
                 <span className="text-muted-foreground block mb-1">شماره شبا (IBAN):</span>

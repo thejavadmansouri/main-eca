@@ -150,4 +150,37 @@ describe('PostingService', () => {
       }),
     );
   });
+
+  it('01.01-F05: خطای هم‌زمانی P2002 روی idempotencyKey سند برنده را برمی‌گرداند بدون ساخت خطوط تکراری', async () => {
+    const p2002 = Object.assign(new Error('Unique constraint failed'), {
+      code: 'P2002',
+      meta: { target: ['idempotencyKey'] },
+    });
+    TX.voucher.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'v-winner', number: 88 });
+    TX.voucher.create.mockRejectedValueOnce(p2002);
+
+    const res = await service.post(TX, balanced());
+
+    expect(res).toEqual({ id: 'v-winner', number: 88 });
+    expect(TX.voucherLine.createMany).not.toHaveBeenCalled();
+  });
+
+  it('01.01-F10: خطای هم‌زمانی P2002 روی reversesVoucherId به عنوان خطای تعارض (Conflict) رد می‌شود', async () => {
+    const p2002Reversal = Object.assign(new Error('Unique constraint failed'), {
+      code: 'P2002',
+      meta: { target: ['reversesVoucherId'] },
+    });
+    TX.voucher.findUnique.mockResolvedValueOnce(null);
+    TX.voucher.create.mockRejectedValueOnce(p2002Reversal);
+
+    await expect(
+      service.post(TX, {
+        ...balanced(),
+        idempotencyKey: 'rev-key-2',
+        reversesVoucherId: 'v-orig-1',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
 });

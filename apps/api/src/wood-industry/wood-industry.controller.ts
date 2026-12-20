@@ -3,6 +3,7 @@ import { EventsGateway } from '../realtime/events.gateway';
 import { FinishPackingDto } from './dto/wood-industry.dto';
 import { WorkshopPackingService } from './workshop-packing.service';
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -87,8 +88,11 @@ import {
   SaveLockedNestingPlanDto,
   SaveWoodOrderDraftDto,
   UpdateWoodOrderDraftMetaDto,
+  LockWoodOrderDraftDto,
   DuplicateWoodOrderDraftDto,
   BulkWoodOrderDraftIdsDto,
+  AssignCustomerToDraftDto,
+  ConvertDraftToOrderDto,
   AnalyzeDesignPhotoDto,
   CheckOrderMaterialsStockDto,
   ProcureOrderShortagesDto,
@@ -100,6 +104,14 @@ import {
   ListStudioTemplatesQueryDto,
   CreateStudioTemplateDto,
   UpdateStudioTemplateDto,
+  ListWoodMaterialsQueryDto,
+  CreateWoodMaterialDto,
+  UpdateWoodMaterialDto,
+  ResolveWoodMaterialsDto,
+  UpdateWorkshopEngineeringSettingsDto,
+  CalibrateWorkshopEngineeringSettingsDto,
+  PreviewStandardsUpgradeDto,
+  StudioCompilePreviewDto,
 } from './dto/wood-industry.dto';
 import { DesignPhotoAnalyzerService } from './design-photo-analyzer.service';
 import { WoodIndustryService } from './wood-industry.service';
@@ -136,11 +148,13 @@ import {
 import { DefectDossierService } from './defect-dossier.service';
 import { StationMemoryService } from './station-memory.service';
 import { QualityKpiService } from './quality-kpi.service';
+import { AfterSalesService } from '../crm/after-sales.service';
+import { SubmitSatisfactionDto } from '../crm/dto/after-sales.dto';
 
 @Controller('wood-industry')
 @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
 export class WoodIndustryController {
-  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService, private readonly collaborations: WorkshopCollaborationService, private readonly workshopPaint: WorkshopPaintService, private readonly workshopVeneer: WorkshopVeneerService, @Optional() private readonly designPhotoAnalyzer?: DesignPhotoAnalyzerService, @Optional() private readonly defectDossiers?: DefectDossierService, @Optional() private readonly stationMemory?: StationMemoryService, @Optional() private readonly qualityKpis?: QualityKpiService) {}
+  constructor(private readonly woodService: WoodIndustryService, private readonly sheetReceipts: SheetReceiptsService, private readonly sheetDeliveries: WorkshopSheetDeliveriesService, private readonly packing: WorkshopPackingService, private readonly tracking: WorkshopTrackingService, private readonly events: EventsGateway, private readonly reminders: MaintenanceReminderService, private readonly collaborations: WorkshopCollaborationService, private readonly workshopPaint: WorkshopPaintService, private readonly workshopVeneer: WorkshopVeneerService, @Optional() private readonly designPhotoAnalyzer?: DesignPhotoAnalyzerService, @Optional() private readonly defectDossiers?: DefectDossierService, @Optional() private readonly stationMemory?: StationMemoryService, @Optional() private readonly qualityKpis?: QualityKpiService, @Optional() private readonly afterSales?: AfterSalesService) {}
 
   private async publishWorkshopChange<T>(operation: Promise<T>) {
     const result = await operation;
@@ -156,6 +170,48 @@ export class WoodIndustryController {
     return userId;
   }
 
+  private resolveAuthenticatedScanOperatorName(req?: any): string {
+    if (req?.kioskOperator) {
+      const kioskName =
+        String(req.kioskOperator.fullName ?? '').trim() ||
+        String(req.kioskOperator.personnelCode ?? '').trim();
+      if (kioskName) {
+        return kioskName;
+      }
+      throw new BadRequestException({
+        error: 'OPERATOR_IDENTITY_REQUIRED',
+        message:
+          'هویت اپراتور معتبر برای ثبت اسکن مشخص نیست. لطفاً با حساب کاربری معتبر یا پین اپراتور وارد شوید.',
+      });
+    }
+
+    const kioskRequired = String(
+      req?.headers?.['x-kiosk-operator-required'] ?? '',
+    )
+      .trim()
+      .toLowerCase();
+    if (kioskRequired === '1' || kioskRequired === 'true') {
+      throw new UnauthorizedException({
+        error: 'OPERATOR_TOKEN_EXPIRED',
+        message:
+          'اعتبار پین اپراتور ایستگاه به پایان رسیده است — برای ثبت عملیات دوباره پین وارد کنید.',
+      });
+    }
+
+    const userName =
+      String(req?.user?.fullName ?? '').trim() ||
+      String(req?.user?.username ?? '').trim();
+    if (userName) {
+      return userName;
+    }
+
+    throw new BadRequestException({
+      error: 'OPERATOR_IDENTITY_REQUIRED',
+      message:
+        'هویت اپراتور معتبر برای ثبت اسکن مشخص نیست. لطفاً با حساب کاربری معتبر یا پین اپراتور وارد شوید.',
+    });
+  }
+
   // ───────────────────────── پیش‌نویس‌های ویزارد ثبت سفارش ─────────────────────────
   @Get('order-drafts')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
@@ -163,12 +219,20 @@ export class WoodIndustryController {
     @Req() req: any,
     @Query('mineOnly') mineOnly?: string,
     @Query('scopeKey') scopeKey?: string,
+    @Query('isFreeEntry') isFreeEntry?: string,
   ) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.listOrderDrafts(userId, {
-      mineOnly: mineOnly === 'true' || mineOnly === '1',
-      scopeKey: scopeKey?.trim() || undefined,
-    });
+    return this.woodService.listOrderDrafts(
+      userId,
+      {
+        mineOnly: mineOnly === 'true' || mineOnly === '1',
+        scopeKey: scopeKey?.trim() || undefined,
+        ...(isFreeEntry !== undefined
+          ? { isFreeEntry: isFreeEntry === 'true' || isFreeEntry === '1' }
+          : {}),
+      },
+      req?.user,
+    );
   }
 
   @Put('order-drafts/autosave')
@@ -189,21 +253,21 @@ export class WoodIndustryController {
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   bulkDeleteOrderDrafts(@Req() req: any, @Body() dto: BulkWoodOrderDraftIdsDto) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.bulkDeleteOrderDrafts(dto.ids, userId);
+    return this.woodService.bulkDeleteOrderDrafts(dto.ids, userId, req?.user);
   }
 
   @Post('order-drafts/bulk-restore')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   bulkRestoreOrderDrafts(@Req() req: any, @Body() dto: BulkWoodOrderDraftIdsDto) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.bulkRestoreOrderDrafts(dto.ids, userId);
+    return this.woodService.bulkRestoreOrderDrafts(dto.ids, userId, req?.user);
   }
 
   @Get('order-drafts/:id')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   getOrderDraftById(@Param('id') id: string, @Req() req: any) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.getOrderDraftById(id, userId);
+    return this.woodService.getOrderDraftById(id, userId, req?.user);
   }
 
   @Post('order-drafts')
@@ -221,7 +285,7 @@ export class WoodIndustryController {
     @Body() dto: SaveWoodOrderDraftDto,
   ) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.updateOrderDraft(id, userId, dto);
+    return this.woodService.updateOrderDraft(id, userId, dto, req?.user);
   }
 
   @Patch('order-drafts/:id/meta')
@@ -232,7 +296,31 @@ export class WoodIndustryController {
     @Body() dto: UpdateWoodOrderDraftMetaDto,
   ) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.updateOrderDraftMeta(id, userId, dto);
+    return this.woodService.updateOrderDraftMeta(id, userId, dto, req?.user);
+  }
+
+  @Post('order-drafts/:id/assign-customer')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  assignCustomerToOrderDraft(
+    @Param('id') id: string,
+    @Req() req: any,
+    @Body() dto: AssignCustomerToDraftDto,
+  ) {
+    const userId = this.extractActorUserId(req);
+    return this.woodService.assignCustomerToOrderDraft(id, userId, dto, req?.user);
+  }
+
+  @Post('order-drafts/:id/convert-to-order')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  convertOrderDraftToOrder(
+    @Param('id') id: string,
+    @Req() req: any,
+    @Body() dto: ConvertDraftToOrderDto,
+  ) {
+    const userId = this.extractActorUserId(req);
+    return this.publishWorkshopChange(
+      this.woodService.convertOrderDraftToOrder(id, userId, dto, req?.user),
+    );
   }
 
   @Post('order-drafts/:id/duplicate')
@@ -243,21 +331,25 @@ export class WoodIndustryController {
     @Body() dto: DuplicateWoodOrderDraftDto,
   ) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.duplicateOrderDraft(id, userId, dto);
+    return this.woodService.duplicateOrderDraft(id, userId, dto, req?.user);
   }
 
   @Post('order-drafts/:id/restore')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   restoreOrderDraft(@Param('id') id: string, @Req() req: any) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.restoreOrderDraft(id, userId);
+    return this.woodService.restoreOrderDraft(id, userId, req?.user);
   }
 
   @Post('order-drafts/:id/lock')
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
-  lockOrderDraft(@Param('id') id: string, @Req() req: any) {
+  lockOrderDraft(
+    @Param('id') id: string,
+    @Req() req: any,
+    @Body() dto?: LockWoodOrderDraftDto,
+  ) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.lockOrderDraft(id, userId);
+    return this.woodService.lockOrderDraft(id, userId, req?.user, dto);
   }
 
   @Delete('order-drafts/:id/lock')
@@ -271,7 +363,7 @@ export class WoodIndustryController {
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   deleteOrderDraft(@Param('id') id: string, @Req() req: any) {
     const userId = this.extractActorUserId(req);
-    return this.woodService.deleteOrderDraft(id, userId);
+    return this.woodService.deleteOrderDraft(id, userId, req?.user);
   }
 
   @Get('service-rates')
@@ -426,8 +518,15 @@ export class WoodIndustryController {
     @Body() dto: { operatorName?: string },
     @Req() req?: any,
   ) {
-    const operatorName = req?.kioskOperator?.fullName || dto?.operatorName;
-    return this.woodService.acceptStationWork(id, operatorName);
+    const operatorName =
+      req?.kioskOperator?.fullName ||
+      req?.kioskOperator?.personnelCode ||
+      req?.user?.fullName ||
+      req?.user?.username ||
+      dto?.operatorName;
+    return this.publishWorkshopChange(
+      this.woodService.acceptStationWork(id, operatorName, req?.user),
+    );
   }
 
   @Get('orders/:id/station-batch-review')
@@ -444,8 +543,11 @@ export class WoodIndustryController {
     @Body() dto: StationBatchReviewDto,
     @Req() req: any,
   ) {
-    const effectiveDto = req?.kioskOperator?.fullName
-      ? { ...dto, operatorName: req.kioskOperator.fullName }
+    const kioskOperatorName =
+      String(req?.kioskOperator?.fullName ?? '').trim() ||
+      String(req?.kioskOperator?.personnelCode ?? '').trim();
+    const effectiveDto = kioskOperatorName
+      ? { ...dto, operatorName: kioskOperatorName }
       : dto;
     return this.publishWorkshopChange(
       this.woodService.processStationBatchReview(id, effectiveDto, req?.user),
@@ -564,6 +666,18 @@ export class WoodIndustryController {
     return this.woodService.getPublicTracking(token);
   }
 
+  @Public()
+  @Post('public/track/:token/satisfaction')
+  async submitPublicSatisfaction(
+    @Param('token') token: string,
+    @Body() dto: SubmitSatisfactionDto,
+  ) {
+    if (!this.afterSales) {
+      throw new BadRequestException('سرویس ثبت رضایت در حال حاضر در دسترس نیست.');
+    }
+    return this.afterSales.submitPublicSatisfactionByToken(token, dto);
+  }
+
   @Get('formulas/:id/stock')
   checkFormulaStock(@Param('id') id: string, @Query('quantity') quantity: string, @Query('warehouseId') warehouseId?: string) {
     return this.woodService.checkBomStock(id, Number(quantity), warehouseId);
@@ -651,10 +765,10 @@ export class WoodIndustryController {
   // ───────────────────────── اسکن بارکد کارگاهی (Scan Monitor) ─────────────────────────
   @Post('scan')
   async processShopFloorScan(@Body() dto: ProcessScanDto, @Req() req?: any) {
-    const effectiveDto = req?.kioskOperator?.fullName
-      ? { ...dto, operatorName: req.kioskOperator.fullName }
-      : dto;
-    return this.publishWorkshopChange(this.woodService.processShopFloorScan(effectiveDto));
+    const operatorName = this.resolveAuthenticatedScanOperatorName(req);
+    return this.publishWorkshopChange(
+      this.woodService.processShopFloorScan({ ...dto, operatorName }, req?.user),
+    );
   }
 
   @Get('scans/recent')
@@ -1247,6 +1361,7 @@ export class WoodIndustryController {
 
   // ───────────────────────── بهای تمام‌شده و سود واقعی سفارش ─────────────────────────
   @Get('orders/:id/costing')
+  @Roles(Role.ADMIN, Role.MANAGER)
   async getOrderCosting(@Param('id') id: string) {
     return this.woodService.getOrderCosting(id);
   }
@@ -1345,22 +1460,27 @@ export class WoodIndustryController {
   }
 
   @Post('orders/:id/compile-studio-draft')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   async compileStudioDraft(
     @Param('id') id: string,
     @Body() dto: CompileStudioDraftDto,
-    @Req() req?: any,
+    @Req() req: any,
   ) {
+    this.extractActorUserId(req);
     return this.publishWorkshopChange(
       this.woodService.compileAndSyncStudioOrder(id, dto, req?.user),
     );
   }
 
   @Get('orders/:id/revisions')
-  async listOrderRevisions(@Param('id') id: string) {
-    return this.woodService.listOrderRevisions(id);
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async listOrderRevisions(@Param('id') id: string, @Req() req: any) {
+    this.extractActorUserId(req);
+    return this.woodService.listOrderRevisions(id, req?.user);
   }
 
   @Delete('orders/:id/studio-rows/:studioRowId')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
   async deleteStudioRow(
     @Param('id') id: string,
     @Param('studioRowId') studioRowId: string,
@@ -1369,6 +1489,7 @@ export class WoodIndustryController {
     @Query('reason') reason?: string,
     @Req() req?: any,
   ) {
+    this.extractActorUserId(req);
     const parsedExpected =
       expectedRevision !== undefined && expectedRevision.trim() !== ''
         ? Number(expectedRevision)
@@ -1390,8 +1511,10 @@ export class WoodIndustryController {
   }
 
   @Get('orders/:id/engine-snapshot')
-  async getOrderEngineSnapshot(@Param('id') id: string) {
-    return this.woodService.getOrderEngineSnapshot(id);
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async getOrderEngineSnapshot(@Param('id') id: string, @Req() req: any) {
+    this.extractActorUserId(req);
+    return this.woodService.getOrderEngineSnapshot(id, req?.user);
   }
 
   // ───────────────────────── قالب‌ها و پیش‌تنظیم‌های ۳ سطحی استودیو ─────────────────────────
@@ -1437,6 +1560,103 @@ export class WoodIndustryController {
     return this.publishWorkshopChange(
       this.woodService.deleteStudioTemplate(id, req?.user),
     );
+  }
+
+  @Post('studio-templates/seed-kardo-samples')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async seedKardoBuiltInSamples(@Req() req: any) {
+    this.extractActorUserId(req);
+    return this.publishWorkshopChange(
+      this.woodService.ensureKardoBuiltInSampleTemplates(),
+    );
+  }
+
+  // ───────────────────────── بانک متریال (WoodMaterialProfile) ─────────────────────────
+  @Get('materials')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async listWoodMaterials(@Query() query: ListWoodMaterialsQueryDto) {
+    return this.woodService.listWoodMaterials(query);
+  }
+
+  @Post('materials')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async createWoodMaterial(@Body() dto: CreateWoodMaterialDto, @Req() req: any) {
+    this.extractActorUserId(req);
+    return this.publishWorkshopChange(
+      this.woodService.createWoodMaterialProfile(dto, req?.user),
+    );
+  }
+
+  @Patch('materials/:id')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async updateWoodMaterial(
+    @Param('id') id: string,
+    @Body() dto: UpdateWoodMaterialDto,
+    @Req() req: any,
+  ) {
+    this.extractActorUserId(req);
+    return this.publishWorkshopChange(
+      this.woodService.updateWoodMaterialProfile(id, dto, req?.user),
+    );
+  }
+
+  @Post('materials/resolve')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async resolveWoodMaterials(@Body() dto: ResolveWoodMaterialsDto) {
+    return this.woodService.resolveWoodMaterials(dto);
+  }
+
+  @Post('materials/seed-defaults')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async seedDefaultWoodMaterials(@Req() req: any) {
+    this.extractActorUserId(req);
+    return this.publishWorkshopChange(
+      this.woodService.ensureDefaultExperimentalMaterials(),
+    );
+  }
+
+  // ───────────────────────── تنظیمات مهندسی کارگاه و کالیبراسیون ─────────────────────────
+  @Get('engineering-settings')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async getWorkshopEngineeringSettings() {
+    return this.woodService.getWorkshopEngineeringSettings();
+  }
+
+  @Put('engineering-settings')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async updateWorkshopEngineeringSettings(
+    @Body() dto: UpdateWorkshopEngineeringSettingsDto,
+    @Req() req: any,
+  ) {
+    this.extractActorUserId(req);
+    return this.publishWorkshopChange(
+      this.woodService.updateWorkshopEngineeringSettings(dto, req?.user),
+    );
+  }
+
+  @Post('engineering-settings/calibrate')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async calibrateWorkshopEngineeringSettings(
+    @Body() dto: CalibrateWorkshopEngineeringSettingsDto,
+    @Req() req: any,
+  ) {
+    this.extractActorUserId(req);
+    return this.publishWorkshopChange(
+      this.woodService.calibrateWorkshopEngineeringSettings(dto, req?.user),
+    );
+  }
+
+  @Post('engineering-settings/preview-upgrade')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async previewEngineeringSettingsUpgrade(@Body() dto: PreviewStandardsUpgradeDto) {
+    return this.woodService.previewEngineeringSettingsUpgrade(dto);
+  }
+
+  // ───────────────────────── کامپایل سرور استودیو ─────────────────────────
+  @Post('studio-compile')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.SALES)
+  async compileStudioDraftPreview(@Body() dto: StudioCompilePreviewDto) {
+    return this.woodService.compileStudioDraftPreview(dto);
   }
 
   // ───────────────────────── صدور و چاپ مجدد برچسب هر نسخهٔ فیزیکی ─────────────────────────
@@ -1596,8 +1816,8 @@ export class WoodIndustryController {
   // ───────────────────────── مرکز کنترل یکپارچه مدیریت (کنترل کیفی، مرخصی و مساعده) ─────────────────────────
   @Get('control-center')
   @Roles(Role.ADMIN, Role.MANAGER)
-  async getWorkshopControlCenter() {
-    return this.woodService.getWorkshopControlCenter();
+  async getWorkshopControlCenter(@Req() req: any) {
+    return this.woodService.getWorkshopControlCenter(req?.user);
   }
 
   @Post('control-center/qc/:logId/resolve')

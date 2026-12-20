@@ -105,7 +105,11 @@ test('thickness evidence, roles and DFM severity are validated at runtime', () =
 test('explicit route sequence is retained and TRIM must precede QC', () => {
   const stations = ['CNC', 'ASSM', 'VENEER_PRESS', 'TRIM', 'QC_PACK'];
   assert.ok(engine.STATION_CODES.indexOf('TRIM') < engine.STATION_CODES.indexOf('QC_PACK'));
-  assert.equal(engine.STATION_CODES.length, 16);
+  assert.ok(engine.STATION_CODES.includes('PLANER'));
+  assert.ok(engine.STATION_CODES.includes('MOLDER'));
+  assert.ok(engine.STATION_CODES.indexOf('SAW') < engine.STATION_CODES.indexOf('PLANER'));
+  assert.ok(engine.STATION_CODES.indexOf('PLANER') < engine.STATION_CODES.indexOf('MOLDER'));
+  assert.equal(engine.STATION_CODES.length, 18);
   for (const profile of ['POLYURETHANE_PAINT', 'NATURAL_VENEER_FLAT', 'NATURAL_VENEER_CURVED', 'PVC_MEMBRANE']) {
     assert.deepEqual(engine.routeSchema.parse({ profile, preserveExplicitOrder: true, stations }).stations, stations);
     const preset = engine.ROUTE_PROFILES[profile];

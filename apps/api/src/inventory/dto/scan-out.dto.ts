@@ -18,4 +18,8 @@ export class ScanOutDto {
   @IsOptional()
   @IsString()
   userId?: string;
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
 }

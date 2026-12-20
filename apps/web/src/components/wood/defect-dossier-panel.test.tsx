@@ -426,6 +426,270 @@ describe("DefectDossierPanel (Phase 7: No-Blame Initial Report & Evidence-Gated 
       );
     });
   });
+
+  it("STAB-64 / S6-QC (report): keeps list and summary counters synced across failing refetch, delayed stale paginated refetch, and out-of-order refresh", async () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    const delayedStaleRefetch = createDeferred<DefectDossierListResponse>();
+    const lateFilterLoad = createDeferred<DefectDossierListResponse>();
+    let fetchCall = 0;
+
+    const onFetchDefects = vi.fn().mockImplementation(async (filters) => {
+      fetchCall += 1;
+      // ۱. بارگذاری اولیه (صفحه‌بندی: total = 5 با ۱ آیتم در صفحه)
+      if (fetchCall === 1) {
+        return {
+          items: [sampleReviewedDossier],
+          total: 5,
+          summary: {
+            totalCost: 2_500_000,
+            openCount: 1,
+            noIndividualFaultCount: 1,
+          },
+        } satisfies DefectDossierListResponse;
+      }
+      // ۲. واکشی ناموفق پس از ثبت اول
+      if (fetchCall === 2) {
+        throw new Error("وقفه شبکه در بازخوانی");
+      }
+      // ۳. واکشی هم‌زمان قبلی (تغییر فیلتر) که دیرتر از ثبت دوم برمی‌گردد
+      if (filters.status === "REPORTED" && fetchCall === 3) {
+        return await lateFilterLoad.promise;
+      }
+      // ۴. واکشی دیررس و قدیمی پس از ثبت دوم (هنوز پرونده جدید را ندارد و total=5 است)
+      return await delayedStaleRefetch.promise;
+    });
+
+    const newDossier1: DefectDossierItem = {
+      ...sampleReportedDossier,
+      id: "dos-new-1",
+      dossierNumber: "DEF-1405-0010",
+      totalDefectCost: 0,
+      version: 1,
+    };
+    const newDossier2: DefectDossierItem = {
+      ...sampleReportedDossier,
+      id: "dos-new-2",
+      dossierNumber: "DEF-1405-0011",
+      totalDefectCost: 0,
+      version: 1,
+    };
+    const onReportDefect = vi
+      .fn()
+      .mockResolvedValueOnce(newDossier1)
+      .mockResolvedValueOnce(newDossier2);
+
+    render(
+      <DefectDossierPanel
+        productionOrderId="ord-1"
+        onFetchDefects={onFetchDefects}
+        onReportDefect={onReportDefect}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("defect-card-dos-2")).toBeTruthy();
+    });
+    const kpiCard = (label: string) =>
+      screen.getByText(label).closest("div")!.parentElement!;
+
+    expect(kpiCard("کل پرونده‌ها").textContent).toContain("۵ پرونده");
+    expect(kpiCard("پرونده‌های باز").textContent).toContain("۱ مورد");
+
+    // الف) ثبت اول + خطای واکشی -> شمارنده‌ها و کارت باید حفظ شوند
+    fireEvent.click(screen.getAllByRole("button", { name: /ثبت گزارش خرابی جدید/ })[0]);
+    const form1 = await screen.findByTestId("report-defect-form");
+    fireEvent.change(within(form1).getByLabelText(/شرح مشاهده‌شده/), {
+      target: { value: "گزارش اول با خطای بازخوانی" },
+    });
+    fireEvent.click(within(form1).getByRole("button", { name: "ثبت گزارش اولیه" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("defect-card-dos-new-1")).toBeTruthy();
+    });
+    expect(kpiCard("کل پرونده‌ها").textContent).toContain("۶ پرونده");
+    expect(kpiCard("پرونده‌های باز").textContent).toContain("۲ مورد");
+
+    // ب) تغییر فیلتر که در پس‌زمینه معلق می‌ماند، سپس ثبت دوم پیش از بازگشت آن
+    fireEvent.change(screen.getByLabelText("فیلتر وضعیت پرونده"), {
+      target: { value: "REPORTED" },
+    });
+    await waitFor(() => {
+      expect(onFetchDefects).toHaveBeenCalledTimes(3);
+    });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /ثبت گزارش خرابی جدید/ })[0]);
+    const form2 = await screen.findByTestId("report-defect-form");
+    fireEvent.change(within(form2).getByLabelText(/شرح مشاهده‌شده/), {
+      target: { value: "گزارش دوم هم‌زمان با واکشی معلق" },
+    });
+    fireEvent.click(within(form2).getByRole("button", { name: "ثبت گزارش اولیه" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("defect-card-dos-new-2")).toBeTruthy();
+    });
+
+    // بازگشت دیررس واکشی فیلتر قبلی و واکشی قدیمی سرور نباید رکورد جدید یا شمارنده را برگرداند
+    lateFilterLoad.resolve({
+      items: [],
+      total: 0,
+      summary: { totalCost: 0, openCount: 0, noIndividualFaultCount: 0 },
+    });
+    delayedStaleRefetch.resolve({
+      items: [sampleReviewedDossier],
+      total: 5,
+      summary: { totalCost: 2_500_000, openCount: 1, noIndividualFaultCount: 1 },
+    });
+
+    await waitFor(() => {
+      expect(onFetchDefects).toHaveBeenCalledTimes(4);
+    });
+    expect(screen.getByTestId("defect-card-dos-new-2")).toBeTruthy();
+    expect(kpiCard("کل پرونده‌ها").textContent).toContain("۶ پرونده");
+    expect(kpiCard("پرونده‌های باز").textContent).toContain("۲ مورد");
+  });
+
+  it("STAB-64 / S6-QC (review): updates summary counters immediately and stays synced across failing, delayed stale, and successful refetches", async () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    const delayedStaleAfterFirstReview = createDeferred<DefectDossierListResponse>();
+    let fetchCount = 0;
+
+    const reviewedV2: DefectDossierItem = {
+      ...sampleReportedDossier,
+      status: "RESOLVED",
+      rootCause: "MACHINE",
+      attributionStatus: "NO_INDIVIDUAL_FAULT",
+      responsibleUserId: null,
+      responsible: null,
+      evidenceSummary: "لقی ریل برش",
+      hasEvidence: true,
+      materialScrapCost: 1_500_000,
+      reworkLaborCost: 500_000,
+      overheadCost: 500_000,
+      totalDefectCost: 2_500_000,
+      reviewedAt: "2026-04-15T11:00:00.000Z",
+      version: 2,
+    };
+
+    const revisedV3: DefectDossierItem = {
+      ...reviewedV2,
+      status: "CLOSED",
+      totalDefectCost: 3_200_000,
+      version: 3,
+    };
+
+    const onFetchDefects = vi.fn().mockImplementation(async () => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return {
+          items: [sampleReportedDossier],
+          total: 1,
+          summary: {
+            totalCost: 0,
+            openCount: 1,
+            noIndividualFaultCount: 0,
+          },
+        } satisfies DefectDossierListResponse;
+      }
+      if (fetchCount === 2) {
+        return await delayedStaleAfterFirstReview.promise;
+      }
+      if (fetchCount === 3) {
+        throw new Error("خطای موقت بازخوانی پس از اصلاح");
+      }
+      return {
+        items: [revisedV3],
+        total: 1,
+        summary: {
+          totalCost: 3_200_000,
+          openCount: 0,
+          noIndividualFaultCount: 1,
+        },
+      } satisfies DefectDossierListResponse;
+    });
+
+    const onReviewDefect = vi
+      .fn()
+      .mockResolvedValueOnce(reviewedV2)
+      .mockResolvedValueOnce(revisedV3);
+
+    render(
+      <DefectDossierPanel
+        productionOrderId="ord-1"
+        canSupervise={true}
+        onFetchDefects={onFetchDefects}
+        onReviewDefect={onReviewDefect}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "بررسی پرونده" })).toBeTruthy();
+    });
+    const kpiCard = (label: string) =>
+      screen.getByText(label).closest("div")!.parentElement!;
+
+    expect(kpiCard("پرونده‌های باز").textContent).toContain("۱ مورد");
+    expect(kpiCard("علل غیرفردی (دستگاه/متریال/...)").textContent).toContain("۰ مورد");
+
+    // ۱. بررسی سرپرست با واکشی دیررس و قدیمی (نسخه ۱)
+    fireEvent.click(screen.getByRole("button", { name: "بررسی پرونده" }));
+    const form1 = await screen.findByTestId("review-defect-form");
+    fireEvent.change(within(form1).getByLabelText(/وضعیت پرونده/), {
+      target: { value: "RESOLVED" },
+    });
+    fireEvent.change(within(form1).getByLabelText(/علت ریشه‌ای/), {
+      target: { value: "MACHINE" },
+    });
+    fireEvent.click(within(form1).getByRole("button", { name: "ثبت تصمیم بررسی" }));
+
+    await waitFor(() => {
+      expect(kpiCard("پرونده‌های باز").textContent).toContain("۰ مورد");
+    });
+    expect(kpiCard("علل غیرفردی (دستگاه/متریال/...)").textContent).toContain("۱ مورد");
+    expect(kpiCard("برآورد کل هزینه خرابی").textContent).toContain("۲٬۵۰۰٬۰۰۰");
+
+    delayedStaleAfterFirstReview.resolve({
+      items: [sampleReportedDossier],
+      total: 1,
+      summary: { totalCost: 0, openCount: 1, noIndividualFaultCount: 0 },
+    });
+
+    await waitFor(() => {
+      expect(onFetchDefects).toHaveBeenCalledTimes(2);
+    });
+    expect(kpiCard("پرونده‌های باز").textContent).toContain("۰ مورد");
+    expect(kpiCard("علل غیرفردی (دستگاه/متریال/...)").textContent).toContain("۱ مورد");
+    expect(kpiCard("برآورد کل هزینه خرابی").textContent).toContain("۲٬۵۰۰٬۰۰۰");
+
+    // ۲. اصلاح تصمیم با واکشی خطادار -> مقادیر جدید نسخه ۳ حفظ می‌شوند
+    fireEvent.click(screen.getByRole("button", { name: "اصلاح تصمیم" }));
+    const form2 = await screen.findByTestId("review-defect-form");
+    fireEvent.change(within(form2).getByLabelText(/وضعیت پرونده/), {
+      target: { value: "CLOSED" },
+    });
+    fireEvent.click(within(form2).getByRole("button", { name: "ثبت اصلاح تصمیم" }));
+
+    await waitFor(() => {
+      expect(kpiCard("برآورد کل هزینه خرابی").textContent).toContain("۳٬۲۰۰٬۰۰۰");
+    });
+    expect(kpiCard("پرونده‌های باز").textContent).toContain("۰ مورد");
+    expect(kpiCard("علل غیرفردی (دستگاه/متریال/...)").textContent).toContain("۱ مورد");
+  });
 });
 
 describe("StationMemoryPanel (Shift Handovers & Searchable Station Memory)", () => {

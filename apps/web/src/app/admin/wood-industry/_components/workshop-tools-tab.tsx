@@ -49,6 +49,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { ErrorState } from "@/components/states";
 import type { CreateWorkshopToolDto, WorkshopToolRow } from "@/lib/types";
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
@@ -83,7 +84,7 @@ export function WorkshopToolsTab() {
   const [notes, setNotes] = React.useState("");
 
   // Queries
-  const { data: tools = [], isLoading, refetch } = useQuery({
+  const { data: tools = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ["workshop-tools"],
     queryFn: () => getWorkshopTools(),
   });
@@ -175,22 +176,22 @@ export function WorkshopToolsTab() {
             کل ابزارها و تیغه‌های فعال
           </div>
           <div className="text-2xl font-black text-blue-700 dark:text-blue-400 mt-1">
-            {toFa(tools.length)} <span className="text-xs font-normal">ابزار صنعتی</span>
+            {isLoading || isError ? "—" : <>{toFa(tools.length)} <span className="text-xs font-normal">ابزار صنعتی</span></>}
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">
             پایش آنلاین متراژ برش و ساعت اسپیندل
           </div>
         </Card>
 
-        <Card className={`p-3.5 border transition-all ${criticalTools.length > 0 ? "bg-red-500/10 border-red-500/30" : "bg-emerald-500/5 border-emerald-500/20"}`}>
-          <div className={`text-[11px] font-semibold ${criticalTools.length > 0 ? "text-red-700 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"}`}>
+        <Card className={`p-3.5 border transition-all ${isLoading || isError ? "border-border bg-muted/20" : criticalTools.length > 0 ? "bg-red-500/10 border-red-500/30" : "bg-emerald-500/5 border-emerald-500/20"}`}>
+          <div className={`text-[11px] font-semibold ${isLoading || isError ? "text-muted-foreground" : criticalTools.length > 0 ? "text-red-700 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"}`}>
             هشدار استهلاک و تیزکاری فوری
           </div>
-          <div className={`text-2xl font-black mt-1 ${criticalTools.length > 0 ? "text-red-700 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"}`}>
-            {toFa(criticalTools.length)} <span className="text-xs font-normal">تیغه نیازمند تیزکاری</span>
+          <div className={`text-2xl font-black mt-1 ${isLoading || isError ? "text-muted-foreground" : criticalTools.length > 0 ? "text-red-700 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"}`}>
+            {isLoading || isError ? "—" : <>{toFa(criticalTools.length)} <span className="text-xs font-normal">تیغه نیازمند تیزکاری</span></>}
           </div>
           <div className="text-[11px] text-muted-foreground mt-0.5">
-            {criticalTools.length > 0 ? "خطر لب‌پریدگی روکش هایگلاس" : "تمام تیغه‌ها در محدوده استاندارد برش هستند"}
+            {isLoading || isError ? "وضعیت در دسترس نیست" : criticalTools.length > 0 ? "خطر لب‌پریدگی روکش هایگلاس" : "تمام تیغه‌ها در محدوده استاندارد برش هستند"}
           </div>
         </Card>
 
@@ -245,6 +246,12 @@ export function WorkshopToolsTab() {
       {/* لیست کارت‌های ابزارآلات کارگاهی */}
       {isLoading ? (
         <div className="py-12 text-center text-xs text-muted-foreground">در حال خواندن کارنامه ابزارآلات...</div>
+      ) : isError ? (
+        <ErrorState
+          message="خطا در دریافت اطلاعات ابزارآلات کارگاهی"
+          error={error}
+          onRetry={() => refetch()}
+        />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {filteredTools.map((tool) => {

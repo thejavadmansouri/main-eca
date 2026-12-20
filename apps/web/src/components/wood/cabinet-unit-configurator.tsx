@@ -16,6 +16,10 @@ import {
   Split,
   Wrench,
 } from "lucide-react";
+import {
+  type CabinetCalcSettings,
+  defaultCabinetCalcSettings,
+} from "@warehouse-os/wood-engine";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -155,6 +159,7 @@ export interface CabinetUnitConfiguratorProps {
   doorMaterial?: string;
   bodyMaterial?: string;
   hardwareScope?: "WORKSHOP" | "ON_SITE" | "INSTALLER" | "NONE";
+  cabinetCalc?: CabinetCalcSettings;
   className?: string;
 }
 
@@ -163,21 +168,63 @@ export function CabinetUnitConfigurator({
   doorMaterial = "MDF ۱۶ میل فرامید کتان",
   bodyMaterial = "ملامینه سفید صابونی ۱۶ میل",
   hardwareScope = "WORKSHOP",
+  cabinetCalc,
   className,
 }: CabinetUnitConfiguratorProps) {
+  const activeCalc = cabinetCalc ?? defaultCabinetCalcSettings();
   const hideHardware = hardwareScope === "NONE";
+  const getFamilyDefaultDims = (type: CabinetUnitType) => {
+    const fam = UNIT_FAMILIES.find((f) => f.type === type) ?? UNIT_FAMILIES[0];
+    if (!cabinetCalc) return fam.defaultDims;
+    if (type === "BASE") {
+      return {
+        width: fam.defaultDims.width,
+        height: activeCalc.units.baseHeightMm,
+        depth: activeCalc.units.baseDepthMm,
+      };
+    }
+    if (type === "WALL") {
+      return {
+        width: fam.defaultDims.width,
+        height: activeCalc.units.wallHeightMm,
+        depth: activeCalc.units.wallDepthMm,
+      };
+    }
+    if (type === "TALL") {
+      return {
+        width: fam.defaultDims.width,
+        height: activeCalc.units.tallHeightMm,
+        depth: activeCalc.units.tallDepthMm,
+      };
+    }
+    if (type === "SINK") {
+      return {
+        width: fam.defaultDims.width,
+        height: activeCalc.units.baseHeightMm,
+        depth: activeCalc.units.baseDepthMm,
+      };
+    }
+    return fam.defaultDims;
+  };
   // ۱. انتخاب نوع یونیت
   const [selectedType, setSelectedType] = React.useState<CabinetUnitType>("BASE");
   const currentFamily = UNIT_FAMILIES.find((f) => f.type === selectedType) ?? UNIT_FAMILIES[0];
 
   // ۲. ابعاد پارامتریک میلی‌متری
-  const [widthMm, setWidthMm] = React.useState<number>(currentFamily.defaultDims.width);
-  const [heightMm, setHeightMm] = React.useState<number>(currentFamily.defaultDims.height);
-  const [depthMm, setDepthMm] = React.useState<number>(currentFamily.defaultDims.depth);
+  const initialDims = getFamilyDefaultDims(selectedType);
+  const [widthMm, setWidthMm] = React.useState<number>(initialDims.width);
+  const [heightMm, setHeightMm] = React.useState<number>(initialDims.height);
+  const [depthMm, setDepthMm] = React.useState<number>(initialDims.depth);
   const [rightArmWidthMm, setRightArmWidthMm] = React.useState<number>(900);
-  const [carcassThicknessMm, setCarcassThicknessMm] = React.useState<number>(18);
-  const [frontThicknessMm, setFrontThicknessMm] = React.useState<number>(18);
-  const [backThicknessMm, setBackThicknessMm] = React.useState<number>(3);
+  const [carcassThicknessMm, setCarcassThicknessMm] = React.useState<number>(
+    cabinetCalc ? activeCalc.units.boardThicknessMm : 18,
+  );
+  const [frontThicknessMm, setFrontThicknessMm] = React.useState<number>(
+    cabinetCalc ? activeCalc.units.boardThicknessMm : 18,
+  );
+  const [backThicknessMm, setBackThicknessMm] = React.useState<number>(
+    cabinetCalc ? activeCalc.carcass.backThicknessMm : 3,
+  );
   const [backMode, setBackMode] = React.useState<string>("GROOVED_3MM");
   const [mountMode, setMountMode] = React.useState<"OVERLAY" | "INSET">("OVERLAY");
 
@@ -244,9 +291,10 @@ export function CabinetUnitConfigurator({
   const handleFamilyChange = (type: CabinetUnitType) => {
     setSelectedType(type);
     const fam = UNIT_FAMILIES.find((f) => f.type === type) ?? UNIT_FAMILIES[0];
-    setWidthMm(fam.defaultDims.width);
-    setHeightMm(fam.defaultDims.height);
-    setDepthMm(fam.defaultDims.depth);
+    const dims = getFamilyDefaultDims(type);
+    setWidthMm(dims.width);
+    setHeightMm(dims.height);
+    setDepthMm(dims.depth);
     setUnitLabel(fam.nameFa);
     if (type === "CORNER") {
       setRightArmWidthMm(900);
@@ -311,7 +359,14 @@ export function CabinetUnitConfigurator({
       unitName: unitLabel,
       doorMaterial,
       bodyMaterial,
-      core: selectedType === "SINK" || /pvc|فومیزه/i.test(bodyMaterial) ? "PVC" : "MDF",
+      core:
+        selectedType === "SINK"
+          ? cabinetCalc
+            ? activeCalc.accessoriesAndLighting.sinkDefaultMaterial
+            : "PVC"
+          : /pvc|فومیزه/i.test(bodyMaterial)
+            ? "PVC"
+            : "MDF",
       ...(selectedPlusChoobDoor
         ? {
             doorModelCode: selectedPlusChoobDoor.code,

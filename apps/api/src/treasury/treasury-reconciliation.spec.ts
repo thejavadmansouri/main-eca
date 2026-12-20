@@ -83,6 +83,7 @@ describe('TreasuryService + ReconciliationService integration (#52, #58)', () =>
         }),
       },
       treasuryTransaction: {
+        findMany: jest.fn(async () => []),
         create: jest.fn(async ({ data }: any) => {
           const row = { id: `tr-${seq++}`, ...data };
           state.transactions.push(row);
@@ -98,7 +99,12 @@ describe('TreasuryService + ReconciliationService integration (#52, #58)', () =>
           if (where?.sourceType) {
             return state.vouchers.filter((v) => v.sourceType === where.sourceType);
           }
-          return state.vouchers.map((v) => ({ sourceType: v.sourceType }));
+          return state.vouchers.map((v) => ({
+            id: v.id,
+            sourceType: v.sourceType,
+            sourceId: v.sourceId,
+            reversesVoucherId: null,
+          }));
         }),
         create: jest.fn(async ({ data }: any) => {
           const v = {
@@ -221,7 +227,7 @@ describe('TreasuryService + ReconciliationService integration (#52, #58)', () =>
     // فاکتور فروش + سند فروش + سند سپردن قبلی چک فروش:
     // فاکتور: CHEQUES +18m / SALES -18m؛ سپردن: BANK +18m / CHEQUES -18m
     prisma.saleInvoice.findMany.mockResolvedValue([
-      { status: 'CONFIRMED', subtotal: 18_000_000, discount: 0, financeCharge: 0, lines: [] },
+      { id: 'inv-1', status: 'CONFIRMED', subtotal: 18_000_000, discount: 0, financeCharge: 0, lines: [] },
     ]);
     state.vouchers.push(
       {

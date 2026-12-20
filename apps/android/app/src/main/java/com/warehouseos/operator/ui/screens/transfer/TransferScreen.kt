@@ -107,6 +107,7 @@ fun TransferScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(260.dp),
+                        resetKey = Triple(state.step, state.loading, state.error),
                         onBarcodeDetected = submit,
                     )
                 } else {

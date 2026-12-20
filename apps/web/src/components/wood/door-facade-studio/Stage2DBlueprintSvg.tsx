@@ -4,19 +4,30 @@ import * as React from 'react';
 import {
   type CompiledStudioRow,
   type DfmIssue,
+  type EdgeCode,
   type FaceCanvas,
   type FaceZone,
+  type ParametricAssemblySpec,
   type ResolvedFaceCanvas,
   type ResolvedFaceZone,
   resolveZoneLock,
   solveFaceCanvas,
+  solveFaceFeatures,
+  solvePositiveVolumes,
   type StaveSpec,
   type StudioColumnRowSpec,
+  type StudioCompositeProjectSpec,
   type StudioCurveArchRowSpec,
   type StudioFlatPanelSpec,
   type StudioRow,
 } from '@warehouse-os/wood-engine';
 import { cn } from '@/lib/utils';
+import { formatDfmIssueFa } from './dfm-messages-fa';
+import {
+  isParametricPartHiddenInScene,
+  isRowHiddenInScene,
+  isScenePartHidden,
+} from './scene-visibility';
 import { normalizeNumericText } from './StudioNumberInput';
 import {
   resolveEffectiveDoorVisuals,
@@ -26,7 +37,19 @@ import {
   Stage2DSurfaceObjectsBar,
   Stage2DSurfaceObjectsSvgLayer,
 } from './Stage2DSurfaceObjectsOverlay';
-import { type StudioDisplayUnit, useStudioStore } from './studio-store';
+import {
+  PARAMETRIC_FACE_KEYS,
+  resolveParametricFaceKey,
+} from './scene-part-labels';
+import {
+  isPartOrLayerLocked,
+  parseSubPartFaceAddress,
+  resolveRowFaceCanvas,
+  resolveRowFaceFeatures,
+  resolveRowPositiveVolumes,
+  type StudioDisplayUnit,
+  useStudioStore,
+} from './studio-store';
 
 export interface Stage2DBlueprintSvgProps {
   row: StudioRow | null;
@@ -139,6 +162,9 @@ export function extractRawFaceCanvas(row: StudioRow, activeFaceId: string | null
     }
     return colSpec?.faces?.[0] ?? null;
   }
+  if (row.kind === 'COMPOSITE_PROJECT' || row.kind === 'PARAMETRIC_ASSEMBLY') {
+    return resolveRowFaceCanvas(row, activeFaceId);
+  }
   return null;
 }
 
@@ -230,9 +256,13 @@ export function Stage2DBlueprintSvg({
   );
   const row = storeRow ?? rowProp;
   const compiledRow = storeCompiledRow ?? compiledRowProp;
+  const draft = useStudioStore(s => s.draft);
   const updateRow = useStudioStore(s => s.updateRow);
   const updateFaceCanvas = useStudioStore(s => s.updateFaceCanvas);
   const updateDirectMargins = useStudioStore(s => s.updateDirectMargins);
+  const notifyLockBlocked = useStudioStore(s => s.notifyLockBlocked);
+  const activeEdgeCode = useStudioStore(s => s.activeEdgeCode);
+  const setActiveEdge = useStudioStore(s => s.setActiveEdge);
   const showGrid = useStudioStore(s => s.showGrid);
   const projectDefaults = useStudioStore(s => s.draft.projectDefaults);
   const svgRef = React.useRef<SVGSVGElement | null>(null);
@@ -256,13 +286,29 @@ export function Stage2DBlueprintSvg({
     innerSpanMm: number;
   } | null>(null);
 
-  // Pick primary BOM component (matching activeFaceId if column)
+  // Pick primary BOM component (matching activeFaceId / composite subItem / parametric part)
   const targetBom = React.useMemo(() => {
     if (!compiledRow) return null;
     const components = compiledRow.bomItems.filter(b => b.partKind === 'COMPONENT');
     if (activeFaceId) {
+      const addr = parseSubPartFaceAddress(activeFaceId);
       const byFace = components.find(b => b.faceId === activeFaceId);
       if (byFace) return byFace;
+      if (addr.subItemId) {
+        const bySub = components.find(
+          b =>
+            b.partKey === `sub-${addr.subItemId}` ||
+            b.partKey.startsWith(`${addr.subItemId}-`) ||
+            (addr.faceKey ? b.faceId === addr.faceKey && b.partKey.startsWith(`${addr.subItemId}-`) : false),
+        );
+        if (bySub) return bySub;
+      }
+      if (addr.partId) {
+        const byPart = components.find(
+          b => b.partId.includes(addr.partId!) || b.partKey === addr.partId,
+        );
+        if (byPart) return byPart;
+      }
     }
     return components[0] ?? compiledRow.bomItems[0] ?? null;
   }, [compiledRow, activeFaceId]);
@@ -272,9 +318,30 @@ export function Stage2DBlueprintSvg({
     if (activeFaceId) {
       const matched = compiledRow.resolvedFaceCanvases.find(c => c.faceId === activeFaceId);
       if (matched) return matched;
-      if (targetBom && targetBom.faceId === activeFaceId) {
-        const byPart = compiledRow.resolvedFaceCanvases.find(c => c.partId === targetBom.partId);
-        if (byPart) return byPart;
+      if (row?.kind === 'COMPOSITE_PROJECT' || row?.kind === 'PARAMETRIC_ASSEMBLY') {
+        const addr = parseSubPartFaceAddress(activeFaceId);
+        if (addr.subItemId) {
+          const bySub = compiledRow.resolvedFaceCanvases.find(
+            c =>
+              c.faceId === addr.subItemId ||
+              (addr.faceKey ? c.faceId === addr.faceKey && Boolean(c.partId?.includes(addr.subItemId!)) : false) ||
+              Boolean(c.partId?.includes(addr.subItemId!)),
+          );
+          if (bySub) return bySub;
+        }
+        if (addr.partId) {
+          const byPart = compiledRow.resolvedFaceCanvases.find(
+            c => Boolean(c.partId?.includes(addr.partId!)) && (!addr.faceKey || c.faceId === addr.faceKey),
+          );
+          if (byPart) return byPart;
+        }
+        if (targetBom) {
+          const byBomPart = compiledRow.resolvedFaceCanvases.find(c => c.partId === targetBom.partId);
+          if (byBomPart) return byBomPart;
+        }
+      } else if (targetBom && targetBom.faceId === activeFaceId) {
+        const byBomPart = compiledRow.resolvedFaceCanvases.find(c => c.partId === targetBom.partId);
+        if (byBomPart) return byBomPart;
       }
       return null;
     }
@@ -283,7 +350,7 @@ export function Stage2DBlueprintSvg({
       if (matched) return matched;
     }
     return compiledRow.resolvedFaceCanvases[0] ?? null;
-  }, [compiledRow, activeFaceId, targetBom]);
+  }, [compiledRow, activeFaceId, targetBom, row?.kind]);
 
   const rawCanvas = React.useMemo(
     () => (row ? extractRawFaceCanvas(row, activeFaceId ?? resolvedCanvasFromEngine?.faceId ?? null) : null),
@@ -306,6 +373,23 @@ export function Stage2DBlueprintSvg({
     if (row?.kind === 'FLAT_PANEL') {
       const sp = row.spec as StudioFlatPanelSpec;
       return { widthMm: sp.widthMm ?? 400, heightMm: sp.heightMm ?? 700 };
+    }
+    if (row?.kind === 'COMPOSITE_PROJECT') {
+      const proj = row.spec as unknown as StudioCompositeProjectSpec;
+      const addr = parseSubPartFaceAddress(activeFaceId);
+      const sub = proj.subItems?.find(s => s.subItemId === (addr.subItemId ?? activeFaceId)) ?? proj.subItems?.[0];
+      if (sub?.kind === 'FLAT_PANEL') {
+        const sp = sub.spec as unknown as StudioFlatPanelSpec;
+        return { widthMm: sp.widthMm ?? 400, heightMm: sp.heightMm ?? 700 };
+      }
+    }
+    if (row?.kind === 'PARAMETRIC_ASSEMBLY') {
+      const asm = row.spec as unknown as ParametricAssemblySpec;
+      const addr = parseSubPartFaceAddress(activeFaceId);
+      const part = asm.parts?.find(p => p.partId === (addr.partId ?? activeFaceId)) ?? asm.parts?.[0];
+      if (part) {
+        return { widthMm: part.dimsMm.widthMm, heightMm: part.dimsMm.heightMm };
+      }
     }
     if (row?.kind === 'COLUMN') {
       const colSp = (row.spec as StudioColumnRowSpec).columnSpec as
@@ -335,6 +419,61 @@ export function Stage2DBlueprintSvg({
     return solved.status !== 'BLOCKED' ? solved : null;
   }, [resolvedCanvasFromEngine, doorVisuals.fallbackCanvas, finishedDims]);
 
+  const faceFeaturesList = React.useMemo(
+    () =>
+      row
+        ? resolveRowFaceFeatures(row, activeFaceId ?? resolvedCanvasFromEngine?.faceId ?? null).filter(
+            f => !(f as { hidden?: boolean }).hidden,
+          )
+        : [],
+    [row, activeFaceId, resolvedCanvasFromEngine],
+  );
+
+  const solvedFaceFeatures = React.useMemo(() => {
+    if (faceFeaturesList.length === 0) return null;
+    const thicknessMm = targetBom?.thicknessMm ?? projectDefaults.thicknessMm ?? 18;
+    return solveFaceFeatures({
+      panelWidthMm: finishedDims.widthMm,
+      panelHeightMm: finishedDims.heightMm,
+      panelThicknessMm: thicknessMm,
+      features: faceFeaturesList,
+    });
+  }, [faceFeaturesList, finishedDims, targetBom?.thicknessMm, projectDefaults.thicknessMm]);
+
+  const positiveVolumesList = React.useMemo(
+    () =>
+      row
+        ? resolveRowPositiveVolumes(row, activeFaceId ?? resolvedCanvasFromEngine?.faceId ?? null).filter(
+            v => !v.hidden,
+          )
+        : [],
+    [row, activeFaceId, resolvedCanvasFromEngine],
+  );
+
+  const solvedPositiveVolumes = React.useMemo(() => {
+    if (positiveVolumesList.length === 0) return null;
+    const thicknessMm = targetBom?.thicknessMm ?? projectDefaults.thicknessMm ?? 18;
+    return solvePositiveVolumes({
+      panelWidthMm: finishedDims.widthMm,
+      panelHeightMm: finishedDims.heightMm,
+      panelThicknessMm: thicknessMm,
+      volumes: positiveVolumesList,
+    });
+  }, [positiveVolumesList, finishedDims, targetBom?.thicknessMm, projectDefaults.thicknessMm]);
+
+  // Eye (display only): hide the drawn part when its row, layer or own eye is off.
+  const isDrawnPartHiddenInScene = React.useMemo(() => {
+    if (!row) return false;
+    if (isRowHiddenInScene(draft, row)) return true;
+    if (row.kind === 'PARAMETRIC_ASSEMBLY') {
+      const asm = row.spec as unknown as ParametricAssemblySpec;
+      const addr = parseSubPartFaceAddress(activeFaceId);
+      const part = asm.parts?.find(p => p.partId === addr.partId) ?? asm.parts?.[0];
+      return isParametricPartHiddenInScene(draft, row, part);
+    }
+    return isScenePartHidden(draft, row, targetBom?.partKey ?? null, targetBom?.partId ?? null);
+  }, [draft, row, activeFaceId, targetBom?.partKey, targetBom?.partId]);
+
   if (!row || !compiledRow) {
     return (
       <div
@@ -356,6 +495,25 @@ export function Stage2DBlueprintSvg({
   const effectiveRawCanvas = dragCanvasState
     ? dragCanvasState.previewCanvas
     : (rawCanvas ?? doorVisuals.fallbackCanvas);
+  const isTargetFaceLocked = React.useMemo(
+    () => isPartOrLayerLocked(draft, row.studioRowId, activeFaceId ?? effectiveCanvas?.faceId ?? null),
+    [draft, row.studioRowId, activeFaceId, effectiveCanvas?.faceId],
+  );
+
+  if (isDrawnPartHiddenInScene) {
+    return (
+      <div
+        data-testid="stage2d-blueprint-hidden"
+        className={cn(
+          'flex h-72 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-amber-500/40 bg-[#1c1e22] text-xs text-[#c4c9d4]',
+          className,
+        )}
+      >
+        <span className="font-semibold text-amber-200">این قطعه در نمایش مخفی است</span>
+        <span className="text-[#9ca3af]">برای دیدن دوباره، چشم همین قطعه یا لایه‌اش را روشن کنید.</span>
+      </div>
+    );
+  }
 
   // SVG layout math (pure viewport scaling of engine-computed mm rects)
   const viewW = 680;
@@ -456,6 +614,10 @@ export function Stage2DBlueprintSvg({
     const parsed = cleaned ? Number(cleaned) : NaN;
     setEditingField(null);
     if (!Number.isFinite(parsed) || parsed <= 0) return;
+    if (isTargetFaceLocked) {
+      notifyLockBlocked();
+      return;
+    }
     const nextMm = displayUnit === 'cm' ? Math.round(parsed * 10 * 10) / 10 : Math.round(parsed * 10) / 10;
 
     if (row.kind === 'FLAT_PANEL') {
@@ -544,6 +706,11 @@ export function Stage2DBlueprintSvg({
 
   const handleSvgPointerUp = () => {
     if (!dragCanvasState) return;
+    if (isTargetFaceLocked) {
+      notifyLockBlocked();
+      setDragCanvasState(null);
+      return;
+    }
     const solved = solveFaceCanvas(dragCanvasState.previewCanvas, finishedDims);
     if (solved.status !== 'BLOCKED') {
       updateFaceCanvas(
@@ -782,7 +949,19 @@ export function Stage2DBlueprintSvg({
           {renderProfileDetail()}
           {/* Zone profile label pill */}
           {(() => {
-            const pillText = `${z.profile}${z.depthMm !== undefined && z.depthMm > 0 ? ` (${z.depthMm}mm)` : ''}`;
+            const profileLabelsFa: Record<string, string> = {
+              FLAT: 'تخت',
+              SHAKER: 'شیکر',
+              GLASS: 'شیشه‌خور',
+              DOUBLE_FRAME: 'دوقاب',
+              FLUTED: 'شیاردار',
+              HORIZONTAL_GROOVE: 'شیار افقی',
+              ARCH: 'قوس‌دار',
+              STEEL_STRIP: 'نوار استیل',
+              LIGHT_LINER: 'لاینر نوری',
+            };
+            const profileLabelFa = profileLabelsFa[z.profile] ?? z.profile;
+            const pillText = `${profileLabelFa}${z.depthMm !== undefined && z.depthMm > 0 ? ` (${z.depthMm}mm)` : ''}`;
             const pillW = Math.min(zw - 10, Math.max(58, pillText.length * 4.8 + 12));
             const pillY = zh <= 58 ? zy + zh / 2 - 6.5 : zy + zh - 17;
             if (zw <= 76 || zh <= 36) return null;
@@ -815,16 +994,17 @@ export function Stage2DBlueprintSvg({
               <rect
                 x={zx + 4}
                 y={zy + 4}
-                width={52}
+                width={54}
                 height={15}
                 rx={3}
                 fill="#111317"
                 stroke="#454a54"
                 opacity={0.92}
               />
-              <text x={zx + 30} y={zy + 14.5} textAnchor="middle" fontSize={8.5} fill="#7dd3fc">
-                🔒 {z.lockMode === 'FIXED_MM' ? 'FIXED_MM' : 'FIXED_%'}
+              <text x={zx + 31} y={zy + 14.5} textAnchor="middle" fontSize={8.5} fill="#7dd3fc">
+                🔒 {z.lockMode === 'FIXED_MM' ? 'قفل mm' : 'قفل ٪'}
               </text>
+              <text display="none">{z.lockMode}</text>
             </g>
           )}
         </g>,
@@ -856,6 +1036,19 @@ export function Stage2DBlueprintSvg({
               مدل: {doorVisuals.matchedDoor.code} — {doorVisuals.matchedDoor.titleFa}
             </span>
           )}
+          {row.kind === 'PARAMETRIC_ASSEMBLY' &&
+            (() => {
+              const fKey = resolveParametricFaceKey(parseSubPartFaceAddress(activeFaceId).faceKey);
+              const meta = PARAMETRIC_FACE_KEYS.find(f => f.key === fKey) ?? PARAMETRIC_FACE_KEYS[0]!;
+              return (
+                <span
+                  data-testid="blueprint-parametric-face-badge"
+                  className="rounded border border-[#2dd4bf]/40 bg-[#0f766e]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#5eead4]"
+                >
+                  وجه: {meta.labelFa} ({meta.shortFa})
+                </span>
+              );
+            })()}
           {(() => {
             const miterVis = resolveRowOrFaceMiterVisuals(row, activeFaceId, projectDefaults);
             if (!miterVis.enabled) return null;
@@ -869,9 +1062,16 @@ export function Stage2DBlueprintSvg({
             );
           })()}
         </div>
-        {liveCanvasSolve?.status === 'BLOCKED' && (
-          <span data-testid="blueprint-live-drag-error" className="rounded bg-rose-950/60 px-2 py-0.5 font-medium text-rose-300">
-            {liveCanvasSolve.issues[0]?.message}
+        {liveCanvasSolve?.status === 'BLOCKED' && liveCanvasSolve.issues[0] && (
+          <span
+            data-testid="blueprint-live-drag-error"
+            data-issue-code={liveCanvasSolve.issues[0].code}
+            className="rounded bg-rose-950/60 px-2 py-0.5 font-medium text-rose-300"
+          >
+            {(() => {
+              const fa = formatDfmIssueFa(liveCanvasSolve.issues[0]);
+              return `${fa.titleFa}: ${fa.detailFa}`;
+            })()}
           </span>
         )}
       </div>
@@ -908,6 +1108,46 @@ export function Stage2DBlueprintSvg({
             >
               <span className="font-sans">{label}:</span>
               <span>{cmVal} cm</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Shared Edge Selector Bar (L1 / L2 / W1 / W2) */}
+      <div
+        data-testid="blueprint-edge-bar"
+        className="flex flex-wrap items-center gap-1.5 text-[10.5px]"
+        dir="rtl"
+      >
+        <span className="text-[#9ca3af]">لبه‌ها (کلیک برای تنظیم نوار/ویژگی):</span>
+        {(
+          [
+            ['L1', 'L1 (چپ)'],
+            ['L2', 'L2 (راست)'],
+            ['W1', 'W1 (بالا)'],
+            ['W2', 'W2 (پایین)'],
+          ] as const
+        ).map(([code, label]) => {
+          const isSelected = activeEdgeCode === code;
+          const bandMm = targetBom?.edgeBandsMm?.[code];
+          return (
+            <button
+              key={code}
+              type="button"
+              data-testid={`blueprint-edge-btn-${code}`}
+              aria-pressed={isSelected}
+              onClick={() => setActiveEdge(isSelected ? null : code)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded border px-2 py-0.5 transition',
+                isSelected
+                  ? 'border-[#38bdf8] bg-[#0284c7] text-white'
+                  : 'border-[#454a54] bg-[#25272c] text-[#e5e7eb] hover:border-[#38bdf8]',
+              )}
+            >
+              <span>{label}</span>
+              {typeof bandMm === 'number' && bandMm > 0 && (
+                <span className="font-mono text-[9.5px] opacity-85">{bandMm}mm</span>
+              )}
             </button>
           );
         })}
@@ -965,6 +1205,36 @@ export function Stage2DBlueprintSvg({
             stroke={hasHingeGrooveIssue?.severity === 'BLOCKED' ? '#fb7185' : '#cbd5e1'}
             strokeWidth={2}
           />
+
+          {/* Clickable 4-Edge Hit Lines (rendered before margin handles so handles stay on top) */}
+          {(
+            [
+              { code: 'L1' as EdgeCode, x1: finX, y1: finY, x2: finX, y2: finY + finPxH },
+              { code: 'L2' as EdgeCode, x1: finX + finPxW, y1: finY, x2: finX + finPxW, y2: finY + finPxH },
+              { code: 'W1' as EdgeCode, x1: finX, y1: finY, x2: finX + finPxW, y2: finY },
+              { code: 'W2' as EdgeCode, x1: finX, y1: finY + finPxH, x2: finX + finPxW, y2: finY + finPxH },
+            ] as const
+          ).map(edge => {
+            const isSelected = activeEdgeCode === edge.code;
+            return (
+              <line
+                key={edge.code}
+                data-testid={`blueprint-edge-${edge.code}`}
+                x1={edge.x1}
+                y1={edge.y1}
+                x2={edge.x2}
+                y2={edge.y2}
+                stroke={isSelected ? '#38bdf8' : 'transparent'}
+                strokeWidth={isSelected ? 4 : 8}
+                strokeLinecap="round"
+                onClick={e => {
+                  e.stopPropagation();
+                  setActiveEdge(isSelected ? null : edge.code);
+                }}
+                className="cursor-pointer"
+              />
+            );
+          })}
 
           {/* Miter Bevel 45° Edge Graphics */}
           {(() => {
@@ -1178,6 +1448,10 @@ export function Stage2DBlueprintSvg({
                     onPointerDown={e => {
                       if (!effectiveRawCanvas) return;
                       e.stopPropagation();
+                      if (isTargetFaceLocked) {
+                        notifyLockBlocked();
+                        return;
+                      }
                       const pt = getSvgPoint(svgRef.current, e.clientX, e.clientY, viewW, viewH);
                       setDragCanvasState({
                         kind: 'divider',
@@ -1221,6 +1495,10 @@ export function Stage2DBlueprintSvg({
                     className="cursor-ns-resize"
                     onPointerDown={e => {
                       e.stopPropagation();
+                      if (isTargetFaceLocked) {
+                        notifyLockBlocked();
+                        return;
+                      }
                       const pt = getSvgPoint(svgRef.current, e.clientX, e.clientY, viewW, viewH);
                       setDragCanvasState({
                         kind: 'margin-top',
@@ -1260,6 +1538,10 @@ export function Stage2DBlueprintSvg({
                     className="cursor-ns-resize"
                     onPointerDown={e => {
                       e.stopPropagation();
+                      if (isTargetFaceLocked) {
+                        notifyLockBlocked();
+                        return;
+                      }
                       const pt = getSvgPoint(svgRef.current, e.clientX, e.clientY, viewW, viewH);
                       setDragCanvasState({
                         kind: 'margin-bottom',
@@ -1285,6 +1567,10 @@ export function Stage2DBlueprintSvg({
                     className="cursor-ew-resize"
                     onPointerDown={e => {
                       e.stopPropagation();
+                      if (isTargetFaceLocked) {
+                        notifyLockBlocked();
+                        return;
+                      }
                       const pt = getSvgPoint(svgRef.current, e.clientX, e.clientY, viewW, viewH);
                       setDragCanvasState({
                         kind: 'margin-left',
@@ -1310,6 +1596,10 @@ export function Stage2DBlueprintSvg({
                     className="cursor-ew-resize"
                     onPointerDown={e => {
                       e.stopPropagation();
+                      if (isTargetFaceLocked) {
+                        notifyLockBlocked();
+                        return;
+                      }
                       const pt = getSvgPoint(svgRef.current, e.clientX, e.clientY, viewW, viewH);
                       setDragCanvasState({
                         kind: 'margin-right',
@@ -1328,7 +1618,10 @@ export function Stage2DBlueprintSvg({
           )}
 
           {/* Drag & Drop Surface Objects Overlay (LIGHT_LINER, STEEL_STRIP, CNC_GROOVE, FLUTED) */}
-          {(row.kind === 'FLAT_PANEL' || row.kind === 'COLUMN') && (
+          {(row.kind === 'FLAT_PANEL' ||
+            row.kind === 'COLUMN' ||
+            row.kind === 'COMPOSITE_PROJECT' ||
+            row.kind === 'PARAMETRIC_ASSEMBLY') && (
             <Stage2DSurfaceObjectsSvgLayer
               row={row}
               faceId={activeFaceId ?? resolvedCanvasFromEngine?.faceId ?? null}
@@ -1343,6 +1636,144 @@ export function Stage2DBlueprintSvg({
               selectedObjectId={selectedSurfaceObjId}
               onSelectObject={setSelectedSurfaceObjId}
             />
+          )}
+
+          {/* Face Features (Holes, Rect Cutouts, Windows, Corner Modifiers, Polygons) */}
+          {solvedFaceFeatures && (
+            <g data-testid="blueprint-face-features-layer">
+              {solvedFaceFeatures.outerContour.length >= 3 && (
+                <polygon
+                  data-testid="blueprint-features-outer-contour"
+                  points={solvedFaceFeatures.outerContour
+                    .map(
+                      pt =>
+                        `${finX + pt.xMm * scale},${finY + (finishedDims.heightMm - pt.yMm) * scale}`,
+                    )
+                    .join(' ')}
+                  fill="none"
+                  stroke="#2dd4bf"
+                  strokeWidth={1.6}
+                />
+              )}
+              {solvedFaceFeatures.rectOpenings.map(ro => {
+                const rx = finX + ro.minXMm * scale;
+                const ry = finY + (finishedDims.heightMm - ro.maxYMm) * scale;
+                const rw = ro.widthMm * scale;
+                const rh = ro.heightMm * scale;
+                const isWin = ro.kind === 'WINDOW_OPENING';
+                return (
+                  <g key={ro.id} data-testid={`blueprint-feature-rect-${ro.id}`}>
+                    <rect
+                      x={rx}
+                      y={ry}
+                      width={rw}
+                      height={rh}
+                      rx={ro.cornerRadiusMm * scale}
+                      fill={isWin ? 'rgba(56, 189, 248, 0.22)' : 'rgba(15, 23, 42, 0.88)'}
+                      stroke={isWin ? '#38bdf8' : '#f43f5e'}
+                      strokeWidth={1.4}
+                      strokeDasharray={ro.through ? undefined : '4 2'}
+                    />
+                    {isWin && (
+                      <line
+                        x1={rx + 4}
+                        y1={ry + rh - 4}
+                        x2={rx + rw - 4}
+                        y2={ry + 4}
+                        stroke="#7dd3fc"
+                        strokeOpacity={0.5}
+                        strokeWidth={1}
+                      />
+                    )}
+                  </g>
+                );
+              })}
+              {solvedFaceFeatures.holes.map(h => {
+                const cx = finX + h.centerXMm * scale;
+                const cy = finY + (finishedDims.heightMm - h.centerYMm) * scale;
+                const r = Math.max(2, h.radiusMm * scale);
+                return (
+                  <circle
+                    key={h.id}
+                    data-testid={`blueprint-feature-hole-${h.id}`}
+                    cx={cx}
+                    cy={cy}
+                    r={r}
+                    fill="rgba(15, 23, 42, 0.9)"
+                    stroke="#f43f5e"
+                    strokeWidth={1.4}
+                    strokeDasharray={h.through ? undefined : '3 2'}
+                  />
+                );
+              })}
+              {solvedFaceFeatures.polygons.map(poly => (
+                <polygon
+                  key={poly.id}
+                  data-testid={`blueprint-feature-poly-${poly.id}`}
+                  points={poly.vertices
+                    .map(
+                      pt =>
+                        `${finX + pt.xMm * scale},${finY + (finishedDims.heightMm - pt.yMm) * scale}`,
+                    )
+                    .join(' ')}
+                  fill="rgba(15, 23, 42, 0.85)"
+                  stroke="#fbbf24"
+                  strokeWidth={1.4}
+                />
+              ))}
+            </g>
+          )}
+
+          {/* Positive Volumes (+Z Raised Pads, Applied Moldings, Positive Slats) */}
+          {solvedPositiveVolumes && solvedPositiveVolumes.regions.length > 0 && (
+            <g data-testid="stage2d-positive-volumes">
+              {solvedPositiveVolumes.regions.map(reg => {
+                if (reg.hidden) return null;
+                const rx = finX + reg.minXMm * scale;
+                const ry = finY + (finishedDims.heightMm - reg.maxYMm) * scale;
+                const rw = Math.max(2, reg.widthMm * scale);
+                const rh = Math.max(2, reg.heightMm * scale);
+                const showLabel = rw >= 34 && rh >= 18 && reg.subKey !== 'left' && reg.subKey !== 'right';
+                return (
+                  <g
+                    key={`${reg.opId}-${reg.subKey}`}
+                    data-testid={`blueprint-positive-${reg.opId}-${reg.subKey}`}
+                  >
+                    <rect
+                      x={rx}
+                      y={ry}
+                      width={rw}
+                      height={rh}
+                      rx={reg.cornerRadiusMm * scale}
+                      fill="rgba(16, 185, 129, 0.16)"
+                      stroke="#10b981"
+                      strokeWidth={1.5}
+                      strokeDasharray={reg.face === 'BACK' ? '4 2' : undefined}
+                    />
+                    {reg.mountMethod === 'MITER_BOX' && rw >= 16 && rh >= 16 && (
+                      <g stroke="#34d399" strokeOpacity={0.65} strokeWidth={1}>
+                        <line x1={rx} y1={ry} x2={rx + 6} y2={ry + 6} />
+                        <line x1={rx + rw} y1={ry} x2={rx + rw - 6} y2={ry + 6} />
+                        <line x1={rx} y1={ry + rh} x2={rx + 6} y2={ry + rh - 6} />
+                        <line x1={rx + rw} y1={ry + rh} x2={rx + rw - 6} y2={ry + rh - 6} />
+                      </g>
+                    )}
+                    {showLabel && (
+                      <text
+                        x={rx + rw / 2}
+                        y={ry + rh / 2 + 3}
+                        textAnchor="middle"
+                        fontSize={9}
+                        fontWeight={600}
+                        fill="#6ee7b7"
+                      >
+                        +{reg.thicknessMm}mm
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </g>
           )}
 
           {/* Hinge Cups (35mm circles) */}
@@ -1560,7 +1991,10 @@ export function Stage2DBlueprintSvg({
       </div>
 
       {/* Surface Objects Palette & Coordinate Inspector */}
-      {(row.kind === 'FLAT_PANEL' || row.kind === 'COLUMN') && (
+      {(row.kind === 'FLAT_PANEL' ||
+        row.kind === 'COLUMN' ||
+        row.kind === 'COMPOSITE_PROJECT' ||
+        row.kind === 'PARAMETRIC_ASSEMBLY') && (
         <Stage2DSurfaceObjectsBar
           row={row}
           faceId={activeFaceId ?? resolvedCanvasFromEngine?.faceId ?? null}

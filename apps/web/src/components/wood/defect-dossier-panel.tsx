@@ -33,7 +33,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, uploadWorkshopQcImage } from "@/lib/api";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { faDateTime, formatNumberFa, toFa } from "@/lib/format";
@@ -531,6 +531,7 @@ export function DefectDossierPanel({
   );
   const [reportDescription, setReportDescription] = React.useState("");
   const [reportPhotosText, setReportPhotosText] = React.useState("");
+  const [uploadingPhoto, setUploadingPhoto] = React.useState(false);
   const [reportSubmitting, setReportSubmitting] = React.useState(false);
   const [reportError, setReportError] = React.useState<string | null>(null);
 
@@ -595,7 +596,113 @@ export function DefectDossierPanel({
     reviewReworkStation,
   ]);
 
+  const fetchSeqRef = React.useRef(0);
+  const listStateRef = React.useRef<{
+    items: DefectDossierItem[];
+    total: number | null;
+    summary: DefectDossierListResponse["summary"];
+  }>({ items: [], total: null, summary: null });
+
+  const commitListState = React.useCallback(
+    (
+      nextItems: DefectDossierItem[],
+      nextTotal: number | null,
+      nextSummary: DefectDossierListResponse["summary"],
+    ) => {
+      listStateRef.current = {
+        items: nextItems,
+        total: nextTotal,
+        summary: nextSummary,
+      };
+      setItems(nextItems);
+      setTotal(nextTotal);
+      setSummary(nextSummary);
+    },
+    [],
+  );
+
+  const mergeWithMutationResult = React.useCallback(
+    (
+      baseList: DefectDossierItem[],
+      baseTotal: number | null,
+      baseSummary: DefectDossierListResponse["summary"],
+      mutated: DefectDossierItem,
+    ): {
+      nextItems: DefectDossierItem[];
+      nextTotal: number;
+      nextSummary: NonNullable<DefectDossierListResponse["summary"]>;
+    } => {
+      const isOpen = (status: string) =>
+        status === "REPORTED" ||
+        status === "UNDER_REVIEW" ||
+        status === "CONFIRMED";
+      const existing = baseList.find((i) => i.id === mutated.id);
+      const mergedItem =
+        existing && (existing.version ?? 0) > (mutated.version ?? 0)
+          ? existing
+          : mutated;
+      const nextItems = existing
+        ? baseList.map((item) => (item.id === mutated.id ? mergedItem : item))
+        : [mergedItem, ...baseList];
+
+      const nextTotal = existing
+        ? typeof baseTotal === "number"
+          ? Math.max(nextItems.length, baseTotal)
+          : nextItems.length
+        : typeof baseTotal === "number"
+          ? Math.max(nextItems.length, baseTotal + 1)
+          : nextItems.length;
+
+      let nextSummary: NonNullable<DefectDossierListResponse["summary"]>;
+      if (baseSummary && nextTotal > nextItems.length) {
+        const costDelta =
+          (Number(mergedItem.totalDefectCost) || 0) -
+          (existing ? Number(existing.totalDefectCost) || 0 : 0);
+        const openDelta =
+          (isOpen(mergedItem.status) ? 1 : 0) -
+          (existing && isOpen(existing.status) ? 1 : 0);
+        const confirmedDelta =
+          (mergedItem.attributionStatus === "CONFIRMED" ? 1 : 0) -
+          (existing?.attributionStatus === "CONFIRMED" ? 1 : 0);
+        const noFaultDelta =
+          (mergedItem.attributionStatus === "NO_INDIVIDUAL_FAULT" ? 1 : 0) -
+          (existing?.attributionStatus === "NO_INDIVIDUAL_FAULT" ? 1 : 0);
+        nextSummary = {
+          costCurrency: baseSummary.costCurrency,
+          totalCost: Math.max(0, (Number(baseSummary.totalCost) || 0) + costDelta),
+          openCount: Math.max(0, (Number(baseSummary.openCount) || 0) + openDelta),
+          confirmedAttributionCount: Math.max(
+            0,
+            (Number(baseSummary.confirmedAttributionCount) || 0) + confirmedDelta,
+          ),
+          noIndividualFaultCount: Math.max(
+            0,
+            (Number(baseSummary.noIndividualFaultCount) || 0) + noFaultDelta,
+          ),
+        };
+      } else {
+        nextSummary = {
+          costCurrency: baseSummary?.costCurrency,
+          totalCost: nextItems.reduce(
+            (sum, d) => sum + (Number(d.totalDefectCost) || 0),
+            0,
+          ),
+          openCount: nextItems.filter((d) => isOpen(d.status)).length,
+          confirmedAttributionCount: nextItems.filter(
+            (d) => d.attributionStatus === "CONFIRMED",
+          ).length,
+          noIndividualFaultCount: nextItems.filter(
+            (d) => d.attributionStatus === "NO_INDIVIDUAL_FAULT",
+          ).length,
+        };
+      }
+      return { nextItems, nextTotal, nextSummary };
+    },
+    [],
+  );
+
   const loadDefects = React.useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     setUnauthorized(false);
@@ -607,20 +714,24 @@ export function DefectDossierPanel({
         rootCause: causeFilter || undefined,
         search: searchTerm.trim() || undefined,
       });
-      setItems(Array.isArray(res?.items) ? res.items : []);
-      setTotal(typeof res?.total === "number" ? res.total : null);
-      setSummary(res?.summary ?? null);
+      if (seq !== fetchSeqRef.current) return null;
+      const fetched = Array.isArray(res?.items) ? res.items : [];
+      const nextTotal = typeof res?.total === "number" ? res.total : fetched.length;
+      commitListState(fetched, nextTotal, res?.summary ?? null);
+      return fetched;
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return null;
       if (isForbiddenError(err)) {
         setUnauthorized(true);
       } else {
         setErrorMsg(getErrorMessage(err));
       }
-      setItems([]);
-      setTotal(null);
-      setSummary(null);
+      commitListState([], null, null);
+      return null;
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [
     fetchDefectsFn,
@@ -629,6 +740,7 @@ export function DefectDossierPanel({
     statusFilter,
     causeFilter,
     searchTerm,
+    commitListState,
   ]);
 
   React.useEffect(() => {
@@ -686,10 +798,49 @@ export function DefectDossierPanel({
         description: trimmedDesc,
         evidencePhotos: photos.length > 0 ? photos : undefined,
       });
-      setItems((prev) => [created, ...prev]);
-      setTotal((prev) => (prev !== null ? prev + 1 : 1));
+      const mutationSeq = ++fetchSeqRef.current;
+      const cur = listStateRef.current;
+      const optimistic = mergeWithMutationResult(
+        cur.items,
+        cur.total,
+        cur.summary,
+        created,
+      );
+      setLoading(false);
+      setErrorMsg(null);
+      setUnauthorized(false);
+      commitListState(
+        optimistic.nextItems,
+        optimistic.nextTotal,
+        optimistic.nextSummary,
+      );
       setReportOpen(false);
-      await loadDefects();
+      // بازخوانی آرام از سرور با حفظ رکورد ثبت‌شده (جلوگیری از بازنویسی توسط پاسخ قدیمی/شبیه‌ساز)
+      try {
+        const res = await fetchDefectsFn({
+          productionOrderId,
+          discoveryStationCode: discoveryFilter || undefined,
+          status: statusFilter || undefined,
+          rootCause: causeFilter || undefined,
+          search: searchTerm.trim() || undefined,
+        });
+        if (mutationSeq !== fetchSeqRef.current) return;
+        const fetched = Array.isArray(res?.items) ? res.items : [];
+        const serverHasCreated = fetched.some((i) => i.id === created.id);
+        const merged = mergeWithMutationResult(
+          fetched,
+          typeof res?.total === "number" ? res.total : fetched.length,
+          res?.summary ?? null,
+          created,
+        );
+        commitListState(
+          merged.nextItems,
+          merged.nextTotal,
+          serverHasCreated && res?.summary ? res.summary : merged.nextSummary,
+        );
+      } catch {
+        /* لیست خوش‌بینانه حفظ می‌شود */
+      }
     } catch (err) {
       setReportError(getErrorMessage(err));
     } finally {
@@ -824,11 +975,50 @@ export function DefectDossierPanel({
         note: reviewNote.trim() || undefined,
       });
 
-      setItems((prev) =>
-        prev.map((item) => (item.id === updated.id ? updated : item)),
+      const mutationSeq = ++fetchSeqRef.current;
+      const cur = listStateRef.current;
+      const optimistic = mergeWithMutationResult(
+        cur.items,
+        cur.total,
+        cur.summary,
+        updated,
+      );
+      setLoading(false);
+      setErrorMsg(null);
+      setUnauthorized(false);
+      commitListState(
+        optimistic.nextItems,
+        optimistic.nextTotal,
+        optimistic.nextSummary,
       );
       setReviewTarget(null);
-      await loadDefects();
+      try {
+        const res = await fetchDefectsFn({
+          productionOrderId,
+          discoveryStationCode: discoveryFilter || undefined,
+          status: statusFilter || undefined,
+          rootCause: causeFilter || undefined,
+          search: searchTerm.trim() || undefined,
+        });
+        if (mutationSeq !== fetchSeqRef.current) return;
+        const fetched = Array.isArray(res?.items) ? res.items : [];
+        const serverItem = fetched.find((i) => i.id === updated.id);
+        const serverUpToDate =
+          serverItem && (serverItem.version ?? 0) >= (updated.version ?? 0);
+        const merged = mergeWithMutationResult(
+          fetched,
+          typeof res?.total === "number" ? res.total : fetched.length,
+          res?.summary ?? null,
+          updated,
+        );
+        commitListState(
+          merged.nextItems,
+          merged.nextTotal,
+          serverUpToDate && res?.summary ? res.summary : merged.nextSummary,
+        );
+      } catch {
+        /* وضعیت تأییدشده حفظ می‌شود */
+      }
     } catch (err) {
       setReviewError(getErrorMessage(err));
     } finally {
@@ -1489,13 +1679,46 @@ export function DefectDossierPanel({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="defect-photos">
-                لینک تصاویر مستندات (اختیاری — با کاما یا خط جدید جدا کنید)
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="defect-photos">
+                  تصاویر مستندات (بارگذاری فایل یا لینک اختیاری)
+                </Label>
+                <label className="cursor-pointer text-[11px] font-bold text-primary hover:underline">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={uploadingPhoto}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      setUploadingPhoto(true);
+                      setReportError(null);
+                      try {
+                        const uploaded = await uploadWorkshopQcImage(file);
+                        const nextUrl =
+                          uploaded?.url ||
+                          (uploaded?.id ? `/uploads/photo/${uploaded.id}` : "");
+                        if (nextUrl) {
+                          setReportPhotosText((prev) =>
+                            prev.trim() ? `${prev.trim()}\n${nextUrl}` : nextUrl,
+                          );
+                        }
+                      } catch (err) {
+                        setReportError(getErrorMessage(err));
+                      } finally {
+                        setUploadingPhoto(false);
+                      }
+                    }}
+                  />
+                  {uploadingPhoto ? "در حال آپلود..." : "+ بارگذاری تصویر از دستگاه"}
+                </label>
+              </div>
               <Input
                 id="defect-photos"
                 dir="ltr"
-                placeholder="https://..."
+                placeholder="/uploads/photo/... یا https://..."
                 value={reportPhotosText}
                 onChange={(e) => setReportPhotosText(e.target.value)}
               />

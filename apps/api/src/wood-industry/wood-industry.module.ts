@@ -8,6 +8,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { SmsModule } from '../sms/sms.module';
+import { CustomerClubModule } from '../customer-club/customer-club.module';
+import { CrmModule } from '../crm/crm.module';
 import { WoodIndustryController } from './wood-industry.controller';
 import { WoodIndustryService } from './wood-industry.service';
 import { WorkshopSheetDeliveriesService } from './workshop-sheet-deliveries.service';
@@ -22,7 +24,7 @@ import { StationMemoryService } from './station-memory.service';
 import { QualityKpiService } from './quality-kpi.service';
 
 @Module({
-  imports: [PrismaModule, InventoryOperationModule, RealtimeModule, SmsModule, LabelsModule, NotificationsModule],
+  imports: [PrismaModule, InventoryOperationModule, RealtimeModule, SmsModule, LabelsModule, NotificationsModule, CustomerClubModule, CrmModule],
   controllers: [WoodIndustryController],
   providers: [
     WoodIndustryService,

@@ -5,14 +5,17 @@ import type {
   CanonicalOrderPlan,
   CompiledStudioRow,
   CurveDevelopmentSnapshot,
+  FaceFeatureOp,
   GrainAxis3D,
   IndependentAccessory,
   JointAnchor3D,
   JointKind3D,
+  ParametricAssemblySpec,
   RectFilletedSolveResult,
   RectFilletedSpec,
   ResolvedFaceCanvas,
   ResolvedFaceZone,
+  SolvedFaceFeaturesResult,
   StaveSurfaceSpec,
   StudioColumnRowSpec,
   StudioCompositeProjectSpec,
@@ -23,6 +26,8 @@ import type {
 import {
   buildRectFilletedColumnPlacements3D,
   solveFaceCanvas,
+  solveFaceFeatures,
+  solvePositiveVolumes,
   solveRectFilleted,
   solveSurfaceSpec,
 } from '@warehouse-os/wood-engine';
@@ -32,16 +37,31 @@ import {
   type EffectiveMiterVisuals,
 } from './catalog-model-canvas';
 import { findStandardColor } from '@/lib/ral-colors';
+import { isRowHiddenInScene, isScenePartHidden } from './scene-visibility';
+import { ROW_ISOLATION_PART_KEY } from './scene-part-labels';
 
 export type Viewer3DDisplayMode = 'finished' | 'engineering' | 'exploded';
 export type Viewer3DRowScope = 'active_row' | 'whole_order';
 export type Viewer3DCameraPreset = 'front' | 'back' | 'isometric' | 'top';
 export type Viewer3DCurveOrientation = 'horizontal' | 'vertical_arch';
 
+export interface ScenePairPartMatch {
+  rowId: string;
+  partKey: string;
+  partId: string | null;
+  faceId: string | null;
+}
+
 export interface SceneVisibilityOptions {
   hiddenPartKeys?: ReadonlySet<string>;
   isolatedPartKey?: string | null;
+  /** When set, isolation only keeps `isolatedPartKey` inside this row (other rows hidden). */
+  isolatedRowId?: string | null;
   xrayBody?: boolean;
+  pairPartA?: ScenePairPartMatch | null;
+  pairPartB?: ScenePairPartMatch | null;
+  pairOtherParts?: ReadonlyArray<ScenePairPartMatch> | null;
+  collidingPartIds?: ReadonlySet<string> | null;
 }
 
 export interface StudioSceneBuildOptions {
@@ -258,6 +278,193 @@ export function buildPolygonPlateGeometry(
     curveSegments: 1,
   });
   geom.translate(0, 0, -safeDepth / 2);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function sampleArchCurvePoints(opts: {
+  chordMm: number;
+  sagittaMm: number;
+  archShape?: string;
+  segments?: number;
+}): Array<{ x: number; y: number }> {
+  const segs = Math.max(12, opts.segments ?? 24);
+  const chord = Math.max(40, opts.chordMm);
+  const sag = Math.max(10, opts.sagittaMm);
+  const pts: Array<{ x: number; y: number }> = [];
+  if (opts.archShape === 'LEFT_ASYMMETRIC' || opts.archShape === 'RIGHT_ASYMMETRIC') {
+    const peakBias = opts.archShape === 'LEFT_ASYMMETRIC' ? 0.34 : 0.66;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const x = -chord / 2 + t * chord;
+      const shifted = t <= peakBias
+        ? (t / peakBias) * 0.5
+        : 0.5 + ((t - peakBias) / (1 - peakBias)) * 0.5;
+      const y = sag * Math.sin(shifted * Math.PI);
+      pts.push({ x, y });
+    }
+    return pts;
+  }
+  const r = (chord * chord) / (8 * sag) + sag / 2;
+  const halfAngle = Math.asin(Math.min(1, chord / (2 * r)));
+  const yCenter = sag - r;
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const theta = -halfAngle + t * (2 * halfAngle);
+    const x = r * Math.sin(theta);
+    const y = yCenter + r * Math.cos(theta);
+    pts.push({ x, y: Math.max(0, y) });
+  }
+  return pts;
+}
+
+function buildArchFasciaGeometry(opts: {
+  widthMm: number;
+  heightMm: number;
+  thicknessMm: number;
+  chordMm: number;
+  sagittaMm: number;
+  archShape?: string;
+}): THREE.BufferGeometry {
+  const halfW = opts.widthMm / 2;
+  const halfH = opts.heightMm / 2;
+  const chord = Math.min(opts.widthMm - 4, Math.max(40, opts.chordMm));
+  const sag = Math.min(opts.heightMm - 20, Math.max(10, opts.sagittaMm));
+  const archPts = sampleArchCurvePoints({ chordMm: chord, sagittaMm: sag, archShape: opts.archShape, segments: 24 });
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfW, -halfH);
+  if (chord / 2 < halfW - 1) {
+    shape.lineTo(-chord / 2, -halfH);
+  }
+  for (const pt of archPts) {
+    shape.lineTo(pt.x, -halfH + pt.y);
+  }
+  if (chord / 2 < halfW - 1) {
+    shape.lineTo(halfW, -halfH);
+  }
+  shape.lineTo(halfW, halfH);
+  shape.lineTo(-halfW, halfH);
+  shape.closePath();
+
+  const safeDepth = Math.max(1, opts.thicknessMm);
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth: safeDepth,
+    bevelEnabled: false,
+    curveSegments: 16,
+  });
+  geom.translate(0, 0, -safeDepth / 2);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function buildArchSoffitGeometry(opts: {
+  chordMm: number;
+  sagittaMm: number;
+  depthMm: number;
+  thicknessMm: number;
+  archShape?: string;
+}): THREE.BufferGeometry {
+  const pts = sampleArchCurvePoints({
+    chordMm: opts.chordMm,
+    sagittaMm: opts.sagittaMm,
+    archShape: opts.archShape,
+    segments: 24,
+  });
+  const halfD = opts.depthMm / 2;
+  const t = Math.max(2, opts.thicknessMm);
+  const yOffset = -opts.sagittaMm / 2;
+
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const prev = pts[Math.max(0, i - 1)]!;
+    const next = pts[Math.min(pts.length - 1, i + 1)]!;
+    const tx = next.x - prev.x;
+    const ty = next.y - prev.y;
+    const len = Math.hypot(tx, ty) || 1;
+    // Outward normal (upward into fascia)
+    const nx = -ty / len;
+    const ny = tx / len;
+    const xIn = p.x;
+    const yIn = p.y + yOffset;
+    const xOut = p.x + nx * t;
+    const yOut = p.y + ny * t + yOffset;
+    positions.push(xIn, yIn, halfD, xIn, yIn, -halfD, xOut, yOut, halfD, xOut, yOut, -halfD);
+  }
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = i * 4;
+    const b = (i + 1) * 4;
+    indices.push(a, b, a + 1, b, b + 1, a + 1);
+    indices.push(a + 2, a + 3, b + 2, b + 2, a + 3, b + 3);
+    indices.push(a, a + 2, b, b, a + 2, b + 2);
+    indices.push(a + 1, b + 1, a + 3, b + 1, b + 3, a + 3);
+  }
+  indices.push(0, 1, 2, 2, 1, 3);
+  const last = (pts.length - 1) * 4;
+  indices.push(last, last + 2, last + 1, last + 2, last + 3, last + 1);
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function buildParametricCurvedWallGeometry(opts: {
+  radiusMm: number;
+  sweepDeg: number;
+  heightMm: number;
+  thicknessMm: number;
+  depthMm: number;
+  side: 'LEFT' | 'RIGHT';
+}): THREE.BufferGeometry {
+  const segCount = 20;
+  const rOuter = Math.max(20, opts.radiusMm);
+  const t = Math.max(4, Math.min(rOuter - 4, opts.thicknessMm));
+  const rInner = rOuter - t;
+  const sweepRad = (Math.min(180, Math.max(30, opts.sweepDeg)) * Math.PI) / 180;
+  const halfH = opts.heightMm / 2;
+  const halfD = opts.depthMm / 2;
+  const isLeft = opts.side === 'LEFT';
+  const signX = isLeft ? 1 : -1;
+
+  // Build plan profile in XZ around local center (0, 0), height along Y:
+  // Front-outer edge starts at rear (z = -halfD, x = -signX * rOuter/2), goes straight forward to z = halfD - rOuter,
+  // then sweeps an arc curving inward to (x = +signX * rOuter/2, z = halfD)
+  const centerArcX = signX * (rOuter / 2);
+  const centerArcZ = halfD - rOuter;
+  const outerPts: Array<{ x: number; z: number }> = [{ x: -signX * (rOuter / 2), z: -halfD }];
+  const innerPts: Array<{ x: number; z: number }> = [{ x: -signX * (rOuter / 2) + signX * t, z: -halfD }];
+
+  for (let i = 0; i <= segCount; i++) {
+    const theta = (i / segCount) * sweepRad;
+    const ox = centerArcX - signX * rOuter * Math.cos(theta);
+    const oz = centerArcZ + rOuter * Math.sin(theta);
+    const ix = centerArcX - signX * rInner * Math.cos(theta);
+    const iz = centerArcZ + rInner * Math.sin(theta);
+    outerPts.push({ x: ox, z: oz });
+    innerPts.push({ x: ix, z: iz });
+  }
+
+  const shape = new THREE.Shape();
+  shape.moveTo(outerPts[0]!.x, -outerPts[0]!.z);
+  for (let i = 1; i < outerPts.length; i++) {
+    shape.lineTo(outerPts[i]!.x, -outerPts[i]!.z);
+  }
+  for (let i = innerPts.length - 1; i >= 0; i--) {
+    shape.lineTo(innerPts[i]!.x, -innerPts[i]!.z);
+  }
+  shape.closePath();
+
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(10, opts.heightMm),
+    bevelEnabled: false,
+    curveSegments: 1,
+  });
+  geom.translate(0, 0, -halfH);
+  geom.rotateX(Math.PI / 2);
   geom.computeVertexNormals();
   return geom;
 }
@@ -833,6 +1040,18 @@ function buildPlacementNode(
   const seamMeta = bomItem?.seamPartitionMeta;
   const curveSnap: CurveDevelopmentSnapshot | undefined = compiledRow.curveDevelopments[0];
   const draftRow = draft?.rows.find(r => r.studioRowId === compiledRow.studioRowId) ?? null;
+  const matchedParametricPartPre = resolveParametricPartForPlacement(
+    draftRow,
+    placement.partId,
+    placement.partKey,
+  );
+  const partMeta = (matchedParametricPartPre?.metadata ?? {}) as Record<string, unknown>;
+  const archContourMeta = partMeta.archContour as
+    | { chordMm?: number; sagittaMm?: number; archShape?: string }
+    | undefined;
+  const archGeomMeta = partMeta.archGeometry as
+    | { chordMm?: number; sagittaMm?: number; archShape?: string }
+    | undefined;
   const rectFilletedSolved = resolveRectFilletedForRow(draftRow, placement.partId);
   const matchedFilletedArc =
     rectFilletedSolved?.curvedArcs.find(a => a.arcId === placement.partKey) ?? null;
@@ -939,8 +1158,75 @@ function buildPlacementNode(
       curvatureDirection,
       arcSign,
     });
+  } else if (archContourMeta && archContourMeta.chordMm && archContourMeta.sagittaMm) {
+    geometry = buildArchFasciaGeometry({
+      widthMm,
+      heightMm,
+      thicknessMm: depthMm,
+      chordMm: archContourMeta.chordMm,
+      sagittaMm: archContourMeta.sagittaMm,
+      archShape: archContourMeta.archShape,
+    });
+  } else if (partMeta.archSoffit === true && archGeomMeta?.chordMm && archGeomMeta?.sagittaMm) {
+    geometry = buildArchSoffitGeometry({
+      chordMm: archGeomMeta.chordMm,
+      sagittaMm: archGeomMeta.sagittaMm,
+      depthMm: Number(partMeta.soffitDepthMm ?? depthMm),
+      thicknessMm: heightMm,
+      archShape: archGeomMeta.archShape,
+    });
+  } else if (
+    partMeta.wallKind === 'CURVED' &&
+    matchedParametricPartPre?.orientation === 'VERTICAL_SIDE' &&
+    typeof partMeta.radiusMm === 'number'
+  ) {
+    geometry = buildParametricCurvedWallGeometry({
+      radiusMm: partMeta.radiusMm,
+      sweepDeg: typeof partMeta.curveSweepDeg === 'number' ? partMeta.curveSweepDeg : 90,
+      heightMm,
+      thicknessMm: widthMm,
+      depthMm,
+      side: partMeta.side === 'RIGHT' ? 'RIGHT' : 'LEFT',
+    });
   } else {
-    geometry = new THREE.BoxGeometry(widthMm, heightMm, depthMm);
+    const derivedFeatFaceId =
+      bomItem?.faceId ??
+      (placement.partKey.startsWith('stave-')
+        ? placement.partKey.slice('stave-'.length)
+        : placement.partKey.startsWith('strip-')
+          ? placement.partKey.slice('strip-'.length)
+          : 'face-main');
+    const faceFeaturesList = extractRowOrFaceFeatures(
+      draftRow,
+      derivedFeatFaceId,
+      placement.partId,
+      placement.partKey,
+    );
+    if (faceFeaturesList.length > 0 && placement.partKind === 'COMPONENT' && !isColumnPlate) {
+      if (matchedParametricPartPre?.orientation === 'HORIZONTAL_BOARD') {
+        const solved = solveFaceFeatures({
+          panelWidthMm: widthMm,
+          panelHeightMm: depthMm,
+          panelThicknessMm: heightMm,
+          features: faceFeaturesList,
+        });
+        geometry = buildExtrudedPanelGeometryWithFeatures(widthMm, depthMm, heightMm, solved);
+        geometry.rotateX(-Math.PI / 2);
+        group.userData.solvedFaceFeatures = solved;
+        group.userData.solvedFeaturesHorizontal = true;
+      } else {
+        const solved = solveFaceFeatures({
+          panelWidthMm: widthMm,
+          panelHeightMm: heightMm,
+          panelThicknessMm: depthMm,
+          features: faceFeaturesList,
+        });
+        geometry = buildExtrudedPanelGeometryWithFeatures(widthMm, heightMm, depthMm, solved);
+        group.userData.solvedFaceFeatures = solved;
+      }
+    } else {
+      geometry = new THREE.BoxGeometry(widthMm, heightMm, depthMm);
+    }
   }
 
   const doorVisuals = resolveEffectiveDoorVisuals(draftRow, draft?.projectDefaults);
@@ -1085,7 +1371,43 @@ function buildPlacementNode(
     addJointAnchorsToGroup(group, placement.jointAnchors, placement.dimsMm, originOffset);
   }
 
-  // Phase 5: 3D Surface Elements (LIGHT_LINER / STEEL_STRIP / FLUTED / CNC_GROOVE) & Independent Accessories
+  // Phase 5: 3D Surface Elements (LIGHT_LINER / STEEL_STRIP / FLUTED / KAF_TARASH / CNC_GROOVE) & Independent Accessories
+  const matchedParametricAssembly = resolveParametricAssemblyForPlacement(
+    draftRow,
+    placement.partId,
+  );
+  const matchedParametricPart = matchedParametricPartPre;
+
+  if (matchedParametricPart?.semanticRole === 'STEMWARE_RACK' && matchedParametricAssembly) {
+    const asm = matchedParametricAssembly;
+    const rackId = matchedParametricPart.partKey.replace(/^stemware-/, '');
+    const rawRacks = (
+      asm.furnitureConfig as
+        | {
+            stemwareRacks?: Array<{
+              id: string;
+              railCount?: number;
+              pitchMm?: number;
+              slotWidthMm?: number;
+            }>;
+          }
+        | undefined
+    )?.stemwareRacks;
+    const rackCfg = Array.isArray(rawRacks) ? rawRacks.find(r => r.id === rackId) : undefined;
+    addStemwareRailsToGroup(
+      group,
+      widthMm,
+      heightMm,
+      depthMm,
+      {
+        railCount: rackCfg?.railCount,
+        pitchMm: rackCfg?.pitchMm,
+        slotWidthMm: rackCfg?.slotWidthMm,
+      },
+      originOffset,
+    );
+  }
+
   const faceIdForSurface =
     bomItem?.faceId ??
     (placement.partKey.startsWith('stave-')
@@ -1093,9 +1415,72 @@ function buildPlacementNode(
       : placement.partKey.startsWith('strip-')
         ? placement.partKey.slice('strip-'.length)
         : derivedFaceIdForHighlight ?? 'face-main');
-  const surfaceSpec = extractRowOrFaceSurface(draftRow, faceIdForSurface);
-  if (surfaceSpec && placement.partKind === 'COMPONENT' && !isColumnPlate) {
-    addSurfaceFeatures3D(group, surfaceSpec, placement.dimsMm, originOffset, faceIdForSurface);
+  const surfaceEntries = extractRowOrFaceSurfaceEntries(
+    draftRow,
+    faceIdForSurface,
+    placement.partId,
+    placement.partKey,
+  );
+  if (surfaceEntries.length > 0 && placement.partKind === 'COMPONENT' && !isColumnPlate) {
+    for (const entry of surfaceEntries) {
+      if (matchedParametricPart?.orientation === 'HORIZONTAL_BOARD') {
+        const boardFaceGroup = new THREE.Group();
+        boardFaceGroup.name = `face-surface-${entry.faceKey.toLowerCase()}`;
+        boardFaceGroup.position.copy(originOffset);
+        boardFaceGroup.rotation.x = entry.faceKey === 'BOTTOM' ? Math.PI / 2 : -Math.PI / 2;
+        addSurfaceFeatures3D(
+          boardFaceGroup,
+          entry.surface,
+          { widthMm, heightMm: depthMm, depthMm: heightMm },
+          new THREE.Vector3(0, 0, 0),
+          entry.faceId,
+          'FRONT',
+        );
+        group.add(boardFaceGroup);
+      } else if (matchedParametricPart?.orientation === 'VERTICAL_SIDE') {
+        const sideFaceGroup = new THREE.Group();
+        sideFaceGroup.name = `face-surface-${entry.faceKey.toLowerCase()}`;
+        sideFaceGroup.position.copy(originOffset);
+        sideFaceGroup.rotation.order = 'XYZ';
+        sideFaceGroup.rotation.set(0, Math.PI / 2, Math.PI / 2);
+        addSurfaceFeatures3D(
+          sideFaceGroup,
+          entry.surface,
+          { widthMm: heightMm, heightMm: depthMm, depthMm: widthMm },
+          new THREE.Vector3(0, 0, 0),
+          entry.faceId,
+          entry.faceKey,
+        );
+        group.add(sideFaceGroup);
+      } else {
+        addSurfaceFeatures3D(
+          group,
+          entry.surface,
+          placement.dimsMm,
+          originOffset,
+          entry.faceId,
+          entry.faceKey,
+        );
+      }
+    }
+  }
+
+  const solvedFeat = group.userData.solvedFaceFeatures as SolvedFaceFeaturesResult | undefined;
+  if (solvedFeat) {
+    if (group.userData.solvedFeaturesHorizontal) {
+      const horizOverlayGroup = new THREE.Group();
+      horizOverlayGroup.position.copy(originOffset);
+      horizOverlayGroup.rotation.x = -Math.PI / 2;
+      addFaceFeatureOverlays3D(
+        horizOverlayGroup,
+        solvedFeat,
+        { widthMm, heightMm: depthMm, depthMm: heightMm },
+        new THREE.Vector3(0, 0, 0),
+      );
+      group.add(horizOverlayGroup);
+    } else {
+      addFaceFeatureOverlays3D(group, solvedFeat, placement.dimsMm, originOffset);
+    }
   }
 
   // Engineering normal & grain indicators
@@ -1132,34 +1517,484 @@ function resolveRectFilletedForRow(
   return null;
 }
 
-function extractRowOrFaceSurface(
+type SurfaceFaceKey3D = 'FRONT' | 'BACK' | 'BOTTOM' | 'INNER';
+
+interface SurfaceEntry3D {
+  faceKey: SurfaceFaceKey3D;
+  faceId: string;
+  surface: StaveSurfaceSpec;
+}
+
+function resolveParametricPart(
+  asm: ParametricAssemblySpec,
+  faceId: string,
+  placementPartId?: string,
+  placementPartKey?: string,
+) {
+  return asm.parts?.find(
+    p =>
+      (placementPartKey ? p.partKey === placementPartKey : false) ||
+      (placementPartId ? placementPartId.endsWith(`/${p.partId}`) : false) ||
+      p.partId === faceId ||
+      p.partKey === faceId ||
+      Object.values(p.faces ?? {}).some(f => f?.faceId === faceId),
+  );
+}
+
+function resolveParametricAssemblyForPlacement(
+  draftRow: StudioRow | null,
+  placementPartId?: string,
+): ParametricAssemblySpec | null {
+  if (!draftRow) return null;
+  if (draftRow.kind === 'PARAMETRIC_ASSEMBLY') {
+    return draftRow.spec as unknown as ParametricAssemblySpec;
+  }
+  if (draftRow.kind === 'COMPOSITE_PROJECT' && placementPartId) {
+    const proj = draftRow.spec as StudioCompositeProjectSpec;
+    const seg = placementPartId.split('/')[1] ?? '';
+    for (const sub of proj.subItems ?? []) {
+      if (sub.kind === 'PARAMETRIC_ASSEMBLY' && seg === encodeURIComponent(`${draftRow.studioRowId}__${sub.subItemId}`)) {
+        return sub.spec as unknown as ParametricAssemblySpec;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveParametricPartForPlacement(
+  draftRow: StudioRow | null,
+  placementPartId?: string,
+  placementPartKey?: string,
+) {
+  const asm = resolveParametricAssemblyForPlacement(draftRow, placementPartId);
+  if (!asm) return undefined;
+  return asm.parts?.find(
+    p =>
+      (placementPartKey ? p.partKey === placementPartKey : false) ||
+      (placementPartId ? placementPartId.endsWith(`/${p.partId}`) : false),
+  );
+}
+
+function extractRowOrFaceSurfaceEntries(
   draftRow: StudioRow | null,
   faceId: string,
-): StaveSurfaceSpec | null {
-  if (!draftRow) return null;
+  placementPartId?: string,
+  placementPartKey?: string,
+): SurfaceEntry3D[] {
+  if (!draftRow) return [];
   if (draftRow.kind === 'FLAT_PANEL') {
-    return (draftRow.spec as StudioFlatPanelSpec)?.surface ?? null;
+    const surf = (draftRow.spec as StudioFlatPanelSpec)?.surface ?? null;
+    return surf ? [{ faceKey: 'FRONT', faceId, surface: surf }] : [];
   }
   if (draftRow.kind === 'COLUMN') {
     const sp = draftRow.spec as StudioColumnRowSpec & {
       staveOverrides?: Record<string, { surface?: StaveSurfaceSpec }>;
     };
     if (sp.staveOverrides?.[faceId]?.surface) {
-      return sp.staveOverrides[faceId]!.surface!;
+      return [{ faceKey: 'FRONT', faceId, surface: sp.staveOverrides[faceId]!.surface! }];
     }
     const cs = sp.columnSpec as {
       staves?: Array<{ id: string; surface?: StaveSurfaceSpec }>;
     } | undefined;
     const matched = cs?.staves?.find(s => s.id === faceId);
-    if (matched?.surface) return matched.surface;
+    return matched?.surface ? [{ faceKey: 'FRONT', faceId, surface: matched.surface }] : [];
   }
-  return null;
+  if (draftRow.kind === 'COMPOSITE_PROJECT' && placementPartId) {
+    const proj = draftRow.spec as StudioCompositeProjectSpec;
+    const seg = placementPartId.split('/')[1] ?? '';
+    for (const sub of proj.subItems ?? []) {
+      if (seg === encodeURIComponent(`${draftRow.studioRowId}__${sub.subItemId}`)) {
+        if (sub.kind === 'PARAMETRIC_ASSEMBLY') {
+          const asm = sub.spec as unknown as ParametricAssemblySpec;
+          const part = resolveParametricPart(asm, faceId, placementPartId, placementPartKey);
+          if (!part?.faces) return [];
+          const entries: SurfaceEntry3D[] = [];
+          for (const fk of ['FRONT', 'BACK', 'BOTTOM', 'TOP', 'INNER'] as const) {
+            const f = part.faces[fk];
+            if (f?.surface) {
+              entries.push({
+                faceKey: fk === 'TOP' ? 'FRONT' : fk,
+                faceId: f.faceId ?? `${part.partId}-${fk.toLowerCase()}`,
+                surface: f.surface as StaveSurfaceSpec,
+              });
+            }
+          }
+          return entries;
+        }
+        const subSurface = (sub.spec as { surface?: StaveSurfaceSpec })?.surface;
+        if (subSurface) {
+          return [{ faceKey: 'FRONT', faceId, surface: subSurface }];
+        }
+        const subColSpec = (
+          sub.spec as {
+            staveOverrides?: Record<string, { surface?: StaveSurfaceSpec }>;
+            columnSpec?: { staves?: Array<{ id: string; surface?: StaveSurfaceSpec }> };
+          }
+        );
+        if (subColSpec?.staveOverrides?.[faceId]?.surface) {
+          return [{ faceKey: 'FRONT', faceId, surface: subColSpec.staveOverrides[faceId]!.surface! }];
+        }
+        const matchedStave = subColSpec?.columnSpec?.staves?.find(s => s.id === faceId);
+        if (matchedStave?.surface) {
+          return [{ faceKey: 'FRONT', faceId, surface: matchedStave.surface }];
+        }
+      }
+    }
+    return [];
+  }
+  if (draftRow.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = draftRow.spec as unknown as ParametricAssemblySpec;
+    const part = resolveParametricPart(asm, faceId, placementPartId, placementPartKey);
+    if (!part?.faces) return [];
+    const entries: SurfaceEntry3D[] = [];
+    for (const fk of ['FRONT', 'BACK', 'BOTTOM', 'TOP', 'INNER'] as const) {
+      const f = part.faces[fk];
+      if (f?.surface) {
+        entries.push({
+          faceKey: fk === 'TOP' ? 'FRONT' : fk,
+          faceId: f.faceId ?? `${part.partId}-${fk.toLowerCase()}`,
+          surface: f.surface as StaveSurfaceSpec,
+        });
+      }
+    }
+    return entries;
+  }
+  return [];
+}
+
+function extractRowOrFaceFeatures(
+  draftRow: StudioRow | null,
+  faceId: string,
+  placementPartId?: string,
+  placementPartKey?: string,
+): FaceFeatureOp[] {
+  const onlyVisible = (list: readonly FaceFeatureOp[]): FaceFeatureOp[] =>
+    list.filter(f => !(f as { hidden?: boolean }).hidden);
+  if (!draftRow) return [];
+  if (draftRow.kind === 'FLAT_PANEL') {
+    const surf = (draftRow.spec as StudioFlatPanelSpec)?.surface as
+      | (StaveSurfaceSpec & { faceFeatures?: FaceFeatureOp[] })
+      | undefined;
+    return Array.isArray(surf?.faceFeatures) ? onlyVisible(surf.faceFeatures) : [];
+  }
+  if (draftRow.kind === 'COLUMN') {
+    const entries = extractRowOrFaceSurfaceEntries(draftRow, faceId, placementPartId, placementPartKey);
+    const surf = entries[0]?.surface as (StaveSurfaceSpec & { faceFeatures?: FaceFeatureOp[] }) | undefined;
+    return Array.isArray(surf?.faceFeatures) ? onlyVisible(surf.faceFeatures) : [];
+  }
+  if (draftRow.kind === 'PARAMETRIC_ASSEMBLY') {
+    const asm = draftRow.spec as unknown as ParametricAssemblySpec;
+    const part = resolveParametricPart(asm, faceId, placementPartId, placementPartKey);
+    if (!part) return [];
+    const collected: FaceFeatureOp[] = [];
+    for (const fk of ['FRONT', 'BACK', 'BOTTOM', 'TOP', 'INNER'] as const) {
+      const faceSpec = part.faces?.[fk];
+      if (!faceSpec) continue;
+      if (Array.isArray(faceSpec.features) && faceSpec.features.length > 0) {
+        collected.push(...onlyVisible(faceSpec.features as unknown as FaceFeatureOp[]));
+      } else {
+        const surfF = (faceSpec.surface as { faceFeatures?: FaceFeatureOp[] } | undefined)?.faceFeatures;
+        if (Array.isArray(surfF) && surfF.length > 0) {
+          collected.push(...onlyVisible(surfF));
+        }
+      }
+    }
+    return collected;
+  }
+  if (draftRow.kind === 'COMPOSITE_PROJECT' && placementPartId) {
+    const proj = draftRow.spec as StudioCompositeProjectSpec;
+    const seg = placementPartId.split('/')[1] ?? '';
+    for (const sub of proj.subItems ?? []) {
+      if (seg === encodeURIComponent(`${draftRow.studioRowId}__${sub.subItemId}`)) {
+        if (sub.kind === 'PARAMETRIC_ASSEMBLY') {
+          const asm = sub.spec as unknown as ParametricAssemblySpec;
+          const part = resolveParametricPart(asm, faceId, placementPartId, placementPartKey);
+          if (!part) return [];
+          const collected: FaceFeatureOp[] = [];
+          for (const fk of ['FRONT', 'BACK', 'BOTTOM', 'TOP', 'INNER'] as const) {
+            const faceSpec = part.faces?.[fk];
+            if (!faceSpec) continue;
+            if (Array.isArray(faceSpec.features) && faceSpec.features.length > 0) {
+              collected.push(...onlyVisible(faceSpec.features as unknown as FaceFeatureOp[]));
+            } else {
+              const surfF = (faceSpec.surface as { faceFeatures?: FaceFeatureOp[] } | undefined)?.faceFeatures;
+              if (Array.isArray(surfF) && surfF.length > 0) {
+                collected.push(...onlyVisible(surfF));
+              }
+            }
+          }
+          return collected;
+        }
+        const surf = (sub.spec as { surface?: { faceFeatures?: FaceFeatureOp[] } })?.surface;
+        if (Array.isArray(surf?.faceFeatures)) return onlyVisible(surf.faceFeatures);
+      }
+    }
+  }
+  return [];
+}
+
+function createRoundedRectHolePath(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  cornerRadiusMm = 0,
+): THREE.Path {
+  const path = new THREE.Path();
+  const w = Math.abs(x1 - x0);
+  const h = Math.abs(y1 - y0);
+  const r = Math.max(0, Math.min(cornerRadiusMm, w / 2 - 0.01, h / 2 - 0.01));
+  if (r <= 0.05) {
+    path.moveTo(x0, y0);
+    path.lineTo(x0, y1);
+    path.lineTo(x1, y1);
+    path.lineTo(x1, y0);
+    path.closePath();
+    return path;
+  }
+  // Clockwise winding to match THREE.Shape.holes convention
+  path.moveTo(x0, y0 + r);
+  path.lineTo(x0, y1 - r);
+  path.absarc(x0 + r, y1 - r, r, Math.PI, Math.PI / 2, true);
+  path.lineTo(x1 - r, y1);
+  path.absarc(x1 - r, y1 - r, r, Math.PI / 2, 0, true);
+  path.lineTo(x1, y0 + r);
+  path.absarc(x1 - r, y0 + r, r, 0, -Math.PI / 2, true);
+  path.lineTo(x0 + r, y0);
+  path.absarc(x0 + r, y0 + r, r, -Math.PI / 2, -Math.PI, true);
+  path.closePath();
+  return path;
+}
+
+function createRoundedRectShape(
+  widthMm: number,
+  heightMm: number,
+  cornerRadiusMm = 0,
+): THREE.Shape {
+  const shape = new THREE.Shape();
+  const halfW = widthMm / 2;
+  const halfH = heightMm / 2;
+  const r = Math.max(0, Math.min(cornerRadiusMm, widthMm / 2 - 0.01, heightMm / 2 - 0.01));
+  if (r <= 0.05) {
+    shape.moveTo(-halfW, -halfH);
+    shape.lineTo(halfW, -halfH);
+    shape.lineTo(halfW, halfH);
+    shape.lineTo(-halfW, halfH);
+    shape.closePath();
+    return shape;
+  }
+  // Counter-clockwise outer shape centered at (0, 0)
+  shape.moveTo(-halfW + r, -halfH);
+  shape.lineTo(halfW - r, -halfH);
+  shape.absarc(halfW - r, -halfH + r, r, -Math.PI / 2, 0, false);
+  shape.lineTo(halfW, halfH - r);
+  shape.absarc(halfW - r, halfH - r, r, 0, Math.PI / 2, false);
+  shape.lineTo(-halfW + r, halfH);
+  shape.absarc(-halfW + r, halfH - r, r, Math.PI / 2, Math.PI, false);
+  shape.lineTo(-halfW, -halfH + r);
+  shape.absarc(-halfW + r, -halfH + r, r, Math.PI, Math.PI * 1.5, false);
+  shape.closePath();
+  return shape;
+}
+
+function buildExtrudedPanelGeometryWithFeatures(
+  widthMm: number,
+  heightMm: number,
+  depthMm: number,
+  solved: SolvedFaceFeaturesResult,
+): THREE.BufferGeometry {
+  const halfW = widthMm / 2;
+  const halfH = heightMm / 2;
+  const contour = solved.outerContour;
+  const shape = new THREE.Shape();
+  if (contour.length >= 3) {
+    shape.moveTo(contour[0]!.xMm - halfW, contour[0]!.yMm - halfH);
+    for (let i = 1; i < contour.length; i++) {
+      shape.lineTo(contour[i]!.xMm - halfW, contour[i]!.yMm - halfH);
+    }
+    shape.closePath();
+  } else {
+    shape.moveTo(-halfW, -halfH);
+    shape.lineTo(halfW, -halfH);
+    shape.lineTo(halfW, halfH);
+    shape.lineTo(-halfW, halfH);
+    shape.closePath();
+  }
+
+  for (const h of solved.holes) {
+    if (!h.through) continue;
+    const holePath = new THREE.Path();
+    holePath.absarc(h.centerXMm - halfW, h.centerYMm - halfH, h.radiusMm, 0, Math.PI * 2, true);
+    shape.holes.push(holePath);
+  }
+
+  for (const ro of solved.rectOpenings) {
+    if (!ro.through) continue;
+    const x0 = ro.minXMm - halfW;
+    const x1 = ro.maxXMm - halfW;
+    const y0 = ro.minYMm - halfH;
+    const y1 = ro.maxYMm - halfH;
+    shape.holes.push(createRoundedRectHolePath(x0, y0, x1, y1, ro.cornerRadiusMm ?? 0));
+  }
+
+  for (const poly of solved.polygons) {
+    if (!poly.through || poly.vertices.length < 3) continue;
+    const pp = new THREE.Path();
+    pp.moveTo(poly.vertices[0]!.xMm - halfW, poly.vertices[0]!.yMm - halfH);
+    for (let i = 1; i < poly.vertices.length; i++) {
+      pp.lineTo(poly.vertices[i]!.xMm - halfW, poly.vertices[i]!.yMm - halfH);
+    }
+    pp.closePath();
+    shape.holes.push(pp);
+  }
+
+  const extrudeGeom = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(1, depthMm),
+    bevelEnabled: false,
+    curveSegments: 16,
+  });
+  extrudeGeom.translate(0, 0, -Math.max(1, depthMm) / 2);
+  return extrudeGeom;
+}
+
+function addFaceFeatureOverlays3D(
+  group: THREE.Group,
+  solved: SolvedFaceFeaturesResult,
+  dimsMm: { widthMm: number; heightMm: number; depthMm: number },
+  originOffset: THREE.Vector3,
+): void {
+  const halfW = dimsMm.widthMm / 2;
+  const halfH = dimsMm.heightMm / 2;
+  const frontZ = originOffset.z + dimsMm.depthMm / 2;
+  const backZ = originOffset.z - dimsMm.depthMm / 2;
+
+  // Translucent glass pane inside WINDOW_OPENING (supports cornerRadiusMm)
+  for (const ro of solved.rectOpenings) {
+    const rMm = ro.cornerRadiusMm ?? 0;
+    if (ro.kind === 'WINDOW_OPENING' && ro.through) {
+      const glassW = Math.max(4, ro.widthMm - 4);
+      const glassH = Math.max(4, ro.heightMm - 4);
+      const glassR = Math.max(0, rMm - 2);
+      const glassGeom =
+        glassR > 0.05
+          ? new THREE.ExtrudeGeometry(createRoundedRectShape(glassW, glassH, glassR), {
+              depth: 4,
+              bevelEnabled: false,
+              curveSegments: 12,
+            }).translate(0, 0, -2)
+          : new THREE.BoxGeometry(glassW, glassH, 4);
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: 0xbae6fd,
+        transparent: true,
+        opacity: 0.38,
+        roughness: 0.15,
+        metalness: 0.1,
+      });
+      const glassMesh = new THREE.Mesh(glassGeom, glassMat);
+      glassMesh.name = `window-glass-${ro.id}`;
+      glassMesh.userData = { featureId: ro.id, kind: 'WINDOW_OPENING', cornerRadiusMm: rMm };
+      glassMesh.position.set(
+        originOffset.x + (ro.minXMm + ro.widthMm / 2 - halfW),
+        originOffset.y + (ro.minYMm + ro.heightMm / 2 - halfH),
+        originOffset.z,
+      );
+      group.add(glassMesh);
+    } else if (!ro.through) {
+      const pocketDepth = Math.min(dimsMm.depthMm - 1, Math.max(1, ro.depthMm));
+      const pocketGeom =
+        rMm > 0.05
+          ? new THREE.ExtrudeGeometry(createRoundedRectShape(ro.widthMm, ro.heightMm, rMm), {
+              depth: pocketDepth,
+              bevelEnabled: false,
+              curveSegments: 12,
+            }).translate(0, 0, -pocketDepth / 2)
+          : new THREE.BoxGeometry(ro.widthMm, ro.heightMm, pocketDepth);
+      const pocketMesh = new THREE.Mesh(
+        pocketGeom,
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 }),
+      );
+      pocketMesh.name = `rect-pocket-${ro.id}`;
+      pocketMesh.userData = { featureId: ro.id, kind: ro.kind, cornerRadiusMm: rMm };
+      const zPos = ro.face === 'BACK' ? backZ + pocketDepth / 2 - 0.2 : frontZ - pocketDepth / 2 + 0.2;
+      pocketMesh.position.set(
+        originOffset.x + (ro.minXMm + ro.widthMm / 2 - halfW),
+        originOffset.y + (ro.minYMm + ro.heightMm / 2 - halfH),
+        zPos,
+      );
+      group.add(pocketMesh);
+    }
+  }
+
+  for (const h of solved.holes) {
+    if (h.through) continue;
+    const pocketDepth = Math.min(dimsMm.depthMm - 1, Math.max(1, h.depthMm));
+    const cylGeom = new THREE.CylinderGeometry(h.radiusMm, h.radiusMm, pocketDepth, 20);
+    cylGeom.rotateX(Math.PI / 2);
+    const cylMesh = new THREE.Mesh(
+      cylGeom,
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 }),
+    );
+    const zPos = h.face === 'BACK' ? backZ + pocketDepth / 2 - 0.2 : frontZ - pocketDepth / 2 + 0.2;
+    cylMesh.position.set(
+      originOffset.x + (h.centerXMm - halfW),
+      originOffset.y + (h.centerYMm - halfH),
+      zPos,
+    );
+    group.add(cylMesh);
+  }
+}
+
+function addStemwareRailsToGroup(
+  targetGroup: THREE.Group,
+  accW: number,
+  accH: number,
+  accD: number,
+  opts: { railCount?: number; pitchMm?: number; slotWidthMm?: number },
+  originOffset: THREE.Vector3 = new THREE.Vector3(0, 0, 0),
+): number {
+  const railCount = Math.max(1, Math.round(opts.railCount ?? 4));
+  const rawSlotW = typeof opts.slotWidthMm === 'number' && opts.slotWidthMm > 0 ? opts.slotWidthMm : 22;
+  const railW = Math.max(6, Math.min(28, rawSlotW * 0.55));
+  const usableSpan = Math.max(0, accW - railW - 8);
+  const desiredSpan =
+    typeof opts.pitchMm === 'number' && opts.pitchMm > 0
+      ? (railCount - 1) * opts.pitchMm
+      : accW * ((railCount - 1) / (railCount + 1));
+  const effectiveSpan = railCount === 1 ? 0 : Math.min(desiredSpan, usableSpan);
+  const startX = -effectiveSpan / 2;
+  const stepX = railCount === 1 ? 0 : effectiveSpan / (railCount - 1);
+  const railMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.8 });
+  const railH = Math.max(12, accH * 0.55);
+  const railD = Math.max(20, accD * 0.85);
+  for (let i = 0; i < railCount; i++) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(railW, railH, railD), railMat);
+    rail.name = `stemware-rail-${i + 1}`;
+    rail.userData = {
+      isStemwareRail: true,
+      railIndex: i,
+      railCount,
+      pitchMm: opts.pitchMm ?? stepX,
+      slotWidthMm: rawSlotW,
+    };
+    rail.position.set(
+      originOffset.x + (railCount === 1 ? 0 : startX + i * stepX),
+      originOffset.y - accH * 0.35,
+      originOffset.z,
+    );
+    targetGroup.add(rail);
+  }
+  return railCount;
 }
 
 function buildAccessoryMeshGroup3D(acc: IndependentAccessory): THREE.Group {
   const accGroup = new THREE.Group();
   accGroup.name = `accessory-${acc.id}`;
-  accGroup.userData = { accessoryId: acc.id, accessoryKind: acc.kind, mode: acc.mode };
+  accGroup.userData = {
+    accessoryId: acc.id,
+    accessoryKind: acc.kind,
+    mode: acc.mode,
+    ...(acc.kind === 'STEMWARE_RACK' ? { railCount: Math.max(1, Math.round(acc.railCount ?? 4)) } : {}),
+  };
 
   const accW = acc.widthMm ?? 320;
   const accH = acc.heightMm ?? 32;
@@ -1171,16 +2006,11 @@ function buildAccessoryMeshGroup3D(acc: IndependentAccessory): THREE.Group {
       new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.7 }),
     );
     accGroup.add(base);
-    const slotCount = 4;
-    const stepX = accW / (slotCount + 1);
-    for (let i = 1; i <= slotCount; i++) {
-      const rail = new THREE.Mesh(
-        new THREE.BoxGeometry(10, Math.max(12, accH * 0.55), accD * 0.85),
-        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.8 }),
-      );
-      rail.position.set(-accW / 2 + i * stepX, -accH * 0.35, 0);
-      accGroup.add(rail);
-    }
+    addStemwareRailsToGroup(accGroup, accW, accH, accD, {
+      railCount: acc.railCount,
+      pitchMm: acc.pitchMm,
+      slotWidthMm: acc.slotWidthMm,
+    });
   } else if (acc.kind === 'CAPITAL') {
     const lowerCrown = new THREE.Mesh(
       new THREE.BoxGeometry(accW, accH * 0.5, accD),
@@ -1209,18 +2039,41 @@ function addSurfaceFeatures3D(
   dimsMm: { widthMm: number; heightMm: number; depthMm: number },
   originOffset: THREE.Vector3,
   faceId: string,
+  faceKey: SurfaceFaceKey3D = 'FRONT',
 ): void {
+  const visibleSurface: StaveSurfaceSpec = {
+    ...surface,
+    ...(surface.machiningOperations
+      ? {
+          machiningOperations: surface.machiningOperations.filter(
+            op => !(op as { hidden?: boolean }).hidden,
+          ),
+        }
+      : {}),
+    ...(surface.surfaceElements
+      ? {
+          surfaceElements: surface.surfaceElements.filter(
+            el => !(el as { hidden?: boolean }).hidden,
+          ),
+        }
+      : {}),
+  };
+
   const solved = solveSurfaceSpec({
     faceId,
     panelWidthMm: dimsMm.widthMm,
     panelHeightMm: dimsMm.heightMm,
     panelThicknessMm: dimsMm.depthMm,
-    surface,
+    surface: visibleSurface,
   });
 
-  const frontZ = originOffset.z + dimsMm.depthMm / 2;
+  const isBackFace = faceKey === 'BACK';
+  const surfaceDir = isBackFace ? -1 : 1;
+  const surfaceZ = originOffset.z + surfaceDir * (dimsMm.depthMm / 2);
+  const stripZ = surfaceZ + surfaceDir * 0.8;
+  const reliefZ = surfaceZ + surfaceDir * 0.3;
   const elementMetaById = new Map(
-    (surface.surfaceElements ?? []).map(el => [el.id, el]),
+    (visibleSurface.surfaceElements ?? []).map(el => [el.id, el]),
   );
 
   for (const strip of solved.linearStrips) {
@@ -1250,26 +2103,57 @@ function addSurfaceFeatures3D(
     mesh.position.set(
       originOffset.x - dimsMm.widthMm / 2 + strip.rect.xMm + w / 2,
       originOffset.y + dimsMm.heightMm / 2 - (strip.rect.yMm + h / 2),
-      frontZ + 0.8,
+      stripZ,
     );
-    mesh.userData = { surfaceElementId: strip.id, surfaceKind: rawEl.kind };
+    mesh.userData = { surfaceElementId: strip.id, surfaceKind: rawEl.kind, faceKey };
     group.add(mesh);
   }
 
+  let fluteMat: THREE.MeshStandardMaterial | null = null;
+  let kafMat: THREE.MeshStandardMaterial | null = null;
+  let kafEdgeMat: THREE.LineBasicMaterial | null = null;
+  let grooveMat: THREE.MeshStandardMaterial | null = null;
+  let slotMat: THREE.MeshStandardMaterial | null = null;
+
   for (const op of solved.cncOps) {
-    const positions = Array.isArray(op.groovePositionsMm)
-      ? (op.groovePositionsMm as number[])
-      : null;
-    if (op.kind === 'FLUTED' && positions && positions.length > 0) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0x334155 });
+    const positions = Array.isArray(op.grooveOffsetsMm)
+      ? (op.grooveOffsetsMm as number[])
+      : Array.isArray(op.groovePositionsMm)
+        ? (op.groovePositionsMm as number[])
+        : null;
+    if ((op.type === 'FLUTED_GROOVES' || op.kind === 'FLUTED') && positions && positions.length > 0) {
+      fluteMat ??= new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85, metalness: 0.05 });
+      const opId = String(op.opId ?? op.id ?? 'fluted');
       const isHoriz = op.orientation === 'HORIZONTAL';
-      const gLen = typeof op.grooveLengthMm === 'number' ? op.grooveLengthMm : dimsMm.heightMm * 0.7;
-      const gWidth = typeof op.grooveWidthMm === 'number' ? op.grooveWidthMm : 6;
-      const spanStart = typeof op.grooveSpanStartMm === 'number' ? op.grooveSpanStartMm : 40;
-      for (const pos of positions) {
-        const gw = isHoriz ? gLen : Math.max(2, gWidth);
-        const gh = isHoriz ? Math.max(2, gWidth) : gLen;
-        const fluteMesh = new THREE.Mesh(new THREE.BoxGeometry(gw, gh, 1.5), mat);
+      const gLen =
+        typeof op.grooveLengthMm === 'number'
+          ? op.grooveLengthMm
+          : isHoriz
+            ? typeof op.widthMm === 'number'
+              ? op.widthMm
+              : dimsMm.widthMm * 0.7
+            : typeof op.heightMm === 'number'
+              ? op.heightMm
+              : dimsMm.heightMm * 0.7;
+      const gWidth = typeof op.grooveWidthMm === 'number' ? Math.max(1.5, op.grooveWidthMm) : 6;
+      const gDepth = typeof op.depthMm === 'number' ? Math.max(1, op.depthMm) : 2;
+      const spanStart = isHoriz
+        ? typeof op.xMm === 'number'
+          ? op.xMm
+          : typeof op.grooveSpanStartMm === 'number'
+            ? op.grooveSpanStartMm
+            : 40
+        : typeof op.yMm === 'number'
+          ? op.yMm
+          : typeof op.grooveSpanStartMm === 'number'
+            ? op.grooveSpanStartMm
+            : 40;
+      const gw = isHoriz ? Math.max(2, gLen) : gWidth;
+      const gh = isHoriz ? gWidth : Math.max(2, gLen);
+      for (let idx = 0; idx < positions.length; idx++) {
+        const pos = positions[idx]!;
+        const fluteMesh = new THREE.Mesh(new THREE.BoxGeometry(gw, gh, 1.5), fluteMat);
+        fluteMesh.name = `fluted-${opId}-${idx}`;
         fluteMesh.position.set(
           isHoriz
             ? originOffset.x - dimsMm.widthMm / 2 + spanStart + gw / 2
@@ -1277,15 +2161,145 @@ function addSurfaceFeatures3D(
           isHoriz
             ? originOffset.y + dimsMm.heightMm / 2 - pos
             : originOffset.y + dimsMm.heightMm / 2 - (spanStart + gh / 2),
-          frontZ + 0.3,
+          reliefZ,
         );
-        fluteMesh.userData = { machiningOpId: String(op.id ?? 'fluted'), kind: 'FLUTED' };
+        fluteMesh.userData = {
+          machiningOpId: opId,
+          kind: 'FLUTED',
+          grooveIndex: idx,
+          grooveOffsetMm: pos,
+          depthMm: gDepth,
+          faceKey,
+        };
         group.add(fluteMesh);
+      }
+    } else if (
+      op.type === 'FLUTED_PERIMETER_FRAME' &&
+      typeof op.xMm === 'number' &&
+      typeof op.yMm === 'number' &&
+      typeof op.widthMm === 'number' &&
+      typeof op.heightMm === 'number' &&
+      op.widthMm > 0 &&
+      op.heightMm > 0
+    ) {
+      const x0 = originOffset.x - dimsMm.widthMm / 2 + op.xMm;
+      const x1 = x0 + op.widthMm;
+      const y0 = originOffset.y + dimsMm.heightMm / 2 - op.yMm;
+      const y1 = y0 - op.heightMm;
+      const framePts = [
+        new THREE.Vector3(x0, y0, reliefZ + surfaceDir * 0.2),
+        new THREE.Vector3(x1, y0, reliefZ + surfaceDir * 0.2),
+        new THREE.Vector3(x1, y1, reliefZ + surfaceDir * 0.2),
+        new THREE.Vector3(x0, y1, reliefZ + surfaceDir * 0.2),
+      ];
+      const frameLoop = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints(framePts),
+        new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.75 }),
+      );
+      const frameOpId = String(op.opId ?? 'fluted-frame');
+      frameLoop.name = `fluted-frame-${frameOpId}`;
+      frameLoop.userData = { machiningOpId: frameOpId, kind: 'FLUTED_PERIMETER_FRAME', faceKey };
+      group.add(frameLoop);
+    } else if (op.type === 'KAF_TARASH_POCKETS' && Array.isArray(op.pockets)) {
+      kafMat ??= new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88, metalness: 0.04 });
+      kafEdgeMat ??= new THREE.LineBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.7 });
+      const opId = String(op.opId ?? 'kaf-tarash');
+      const depthMm = typeof op.depthMm === 'number' ? op.depthMm : 4;
+      const pocketZThick = Math.min(2, Math.max(0.8, depthMm * 0.25));
+      const pockets = op.pockets as Array<{ xMm: number; yMm: number; widthMm: number; heightMm: number }>;
+      for (let idx = 0; idx < pockets.length; idx++) {
+        const p = pockets[idx]!;
+        if (!(p.widthMm > 0 && p.heightMm > 0)) continue;
+        const pocketGeom = new THREE.BoxGeometry(p.widthMm, p.heightMm, pocketZThick);
+        const pocketMesh = new THREE.Mesh(pocketGeom, kafMat);
+        pocketMesh.name = `kaf-tarash-${opId}-${idx}`;
+        const cx = originOffset.x - dimsMm.widthMm / 2 + p.xMm + p.widthMm / 2;
+        const cy = originOffset.y + dimsMm.heightMm / 2 - (p.yMm + p.heightMm / 2);
+        pocketMesh.position.set(cx, cy, surfaceZ + surfaceDir * (pocketZThick * 0.25));
+        pocketMesh.userData = {
+          machiningOpId: opId,
+          kind: 'KAF_TARASH',
+          pocketIndex: idx,
+          depthMm,
+          rect: { xMm: p.xMm, yMm: p.yMm, widthMm: p.widthMm, heightMm: p.heightMm },
+          faceKey,
+        };
+        const edgeOutline = new THREE.LineSegments(new THREE.EdgesGeometry(pocketGeom), kafEdgeMat);
+        edgeOutline.position.copy(pocketMesh.position);
+        group.add(pocketMesh, edgeOutline);
+      }
+    } else if (
+      op.type === 'CNC_GROOVE' &&
+      typeof op.xMm === 'number' &&
+      typeof op.yMm === 'number' &&
+      typeof op.widthMm === 'number' &&
+      typeof op.heightMm === 'number' &&
+      op.widthMm > 0 &&
+      op.heightMm > 0
+    ) {
+      grooveMat ??= new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85, metalness: 0.05 });
+      const opId = String(op.opId ?? 'cnc-groove');
+      const depthMm = typeof op.depthMm === 'number' ? op.depthMm : 5;
+      const gw = Math.max(1.5, op.widthMm);
+      const gh = Math.max(1.5, op.heightMm);
+      const grooveMesh = new THREE.Mesh(new THREE.BoxGeometry(gw, gh, 1.6), grooveMat);
+      grooveMesh.name = `cnc-groove-${opId}`;
+      grooveMesh.position.set(
+        originOffset.x - dimsMm.widthMm / 2 + op.xMm + op.widthMm / 2,
+        originOffset.y + dimsMm.heightMm / 2 - (op.yMm + op.heightMm / 2),
+        reliefZ,
+      );
+      grooveMesh.userData = {
+        machiningOpId: opId,
+        kind: 'CNC_GROOVE',
+        depthMm,
+        rect: { xMm: op.xMm, yMm: op.yMm, widthMm: op.widthMm, heightMm: op.heightMm },
+        faceKey,
+      };
+      group.add(grooveMesh);
+    } else if (op.type === 'STEMWARE_RACK_SLOTS') {
+      slotMat ??= new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.1 });
+      const accId = String(op.accessoryId ?? 'stemware');
+      const railCount = Math.max(1, Math.round(typeof op.railCount === 'number' ? op.railCount : 1));
+      const pitchMm = typeof op.pitchMm === 'number' ? op.pitchMm : 60;
+      const slotW = Math.min(dimsMm.widthMm, typeof op.slotWidthMm === 'number' ? op.slotWidthMm : dimsMm.widthMm);
+      const slotH = 18;
+      const slotX = typeof op.xMm === 'number' ? op.xMm : 0;
+      const slotY =
+        typeof op.yMm === 'number'
+          ? op.yMm
+          : typeof op.offsetYMm === 'number'
+            ? op.offsetYMm
+            : op.position === 'BOTTOM'
+              ? Math.max(0, dimsMm.heightMm - slotH)
+              : 0;
+      const clampedY = Math.max(0, Math.min(dimsMm.heightMm - slotH, slotY));
+      for (let r = 0; r < railCount; r++) {
+        const clampedX = Math.max(0, Math.min(dimsMm.widthMm - slotW, slotX + r * pitchMm));
+        const slotMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.max(4, slotW), Math.min(dimsMm.heightMm, slotH), 1.6),
+          slotMat,
+        );
+        slotMesh.name = `stemware-slot-${accId}-${r}`;
+        slotMesh.position.set(
+          originOffset.x - dimsMm.widthMm / 2 + clampedX + slotW / 2,
+          originOffset.y + dimsMm.heightMm / 2 - (clampedY + slotH / 2),
+          reliefZ,
+        );
+        slotMesh.userData = {
+          machiningOpId: accId,
+          kind: 'STEMWARE_RACK_SLOTS',
+          railIndex: r,
+          railCount,
+          faceKey,
+        };
+        group.add(slotMesh);
       }
     }
   }
 
   for (const acc of surface.independentAccessories ?? []) {
+    if (acc.mode === 'MACHINING_ONLY') continue;
     const accGroup = buildAccessoryMeshGroup3D(acc);
     const accH = acc.heightMm ?? 32;
     const accD = acc.depthMm ?? 180;
@@ -1298,9 +2312,56 @@ function addSurfaceFeatures3D(
     accGroup.position.set(
       originOffset.x,
       originOffset.y - dimsMm.heightMm / 2 + offsetYMm + accH / 2,
-      frontZ + accD / 2,
+      surfaceZ + surfaceDir * (accD / 2),
     );
     group.add(accGroup);
+  }
+
+  // Positive Volumes (+Z Protrusions: RAISED_PAD, APPLIED_MOLDING, POSITIVE_SLATS)
+  const visiblePositiveVols = (surface.positiveVolumes ?? []).filter(pv => !pv.hidden);
+  if (visiblePositiveVols.length > 0) {
+    const solvedPos = solvePositiveVolumes({
+      panelWidthMm: dimsMm.widthMm,
+      panelHeightMm: dimsMm.heightMm,
+      panelThicknessMm: dimsMm.depthMm,
+      volumes: visiblePositiveVols,
+    });
+    const posMat = new THREE.MeshStandardMaterial({
+      color: 0xd9b98b,
+      roughness: 0.45,
+      metalness: 0.05,
+    });
+    const posEdgeMat = new THREE.LineBasicMaterial({ color: 0x10b981 });
+    for (const reg of solvedPos.regions) {
+      if (reg.hidden) continue;
+      const pvDir = reg.face === 'BACK' ? -surfaceDir : surfaceDir;
+      const pvBaseZ = originOffset.z + pvDir * (dimsMm.depthMm / 2);
+      const pvZ = pvBaseZ + pvDir * (reg.thicknessMm / 2);
+      const geom =
+        reg.cornerRadiusMm > 0.05
+          ? new THREE.ExtrudeGeometry(
+              createRoundedRectShape(reg.widthMm, reg.heightMm, reg.cornerRadiusMm),
+              { depth: reg.thicknessMm, bevelEnabled: false, curveSegments: 12 },
+            ).translate(0, 0, -reg.thicknessMm / 2)
+          : new THREE.BoxGeometry(reg.widthMm, reg.heightMm, reg.thicknessMm);
+      const pvMesh = new THREE.Mesh(geom, posMat);
+      pvMesh.name = `positive-vol-${reg.opId}-${reg.subKey}`;
+      pvMesh.position.set(
+        originOffset.x + (reg.minXMm + reg.widthMm / 2 - dimsMm.widthMm / 2),
+        originOffset.y + (reg.minYMm + reg.heightMm / 2 - dimsMm.heightMm / 2),
+        pvZ,
+      );
+      pvMesh.userData = {
+        positiveVolumeId: reg.opId,
+        positiveVolumeKind: reg.kind,
+        thicknessMm: reg.thicknessMm,
+        face: reg.face,
+        ...(reg.mountMethod ? { mountMethod: reg.mountMethod } : {}),
+      };
+      const outline = new THREE.LineSegments(new THREE.EdgesGeometry(geom), posEdgeMat);
+      pvMesh.add(outline);
+      group.add(pvMesh);
+    }
   }
 }
 
@@ -1327,6 +2388,117 @@ export function buildRowGroup3D(
   }
 
   const draftRow = draft?.rows.find(r => r.studioRowId === compiledRow.studioRowId) ?? null;
+
+  // Phase 13: Extrude real 2D cross-section profiles into 3D sticks with semantic explosion vectors
+  if (draftRow?.kind === 'LINEAR_TRIM' && compiledRow.linearTrim) {
+    const solvedTrim = compiledRow.linearTrim;
+    const secParts = solvedTrim.crossSection2D.parts;
+    const sticks = solvedTrim.sticks.length > 0 ? solvedTrim.sticks : [];
+    const totalLen = Math.max(
+      10,
+      sticks.reduce((sum, s) => sum + s.finishedLengthMm * s.quantity, 0),
+    );
+    let cursorX = -totalLen / 2;
+
+    const ROLE_HEX: Record<string, number> = {
+      VISIBLE_FACADE: 0xd99e5c,
+      LAMINATION_CORE: 0xb46630,
+      HIDDEN_SUBSTRUCTURE: 0x64748b,
+      LINER: 0x38bdf8,
+    };
+
+    const EXPLOSION_BY_SEC_KEY: Record<string, { dx: number; dy: number; dz: number }> = {
+      'top-cap': { dx: 0, dy: 80, dz: 30 },
+      'under-crown': { dx: 0, dy: -60, dz: 15 },
+      backer: { dx: 0, dy: 0, dz: -70 },
+      'liner-channel': { dx: 0, dy: -45, dz: 20 },
+      'front-return-lip': { dx: 0, dy: -35, dz: 55 },
+      'main-body': { dx: 0, dy: 0, dz: 0 },
+      'cover-panel': { dx: 0, dy: 0, dz: 0 },
+    };
+
+    for (const stick of sticks) {
+      for (let q = 0; q < stick.quantity; q++) {
+        const stickLen = Math.max(10, stick.finishedLengthMm);
+        const stickCenterX = cursorX + stickLen / 2;
+        cursorX += stickLen + 8;
+
+        for (const secPart of secParts) {
+          if (secPart.polygon.length < 3) continue;
+          const bomRole =
+            secPart.partKey === 'top-cap'
+              ? `${stick.stickKey}-topcap`
+              : secPart.partKey === 'backer'
+                ? `${stick.stickKey}-backer`
+                : secPart.partKey === 'under-crown'
+                  ? `${stick.stickKey}-undercrown`
+                  : secPart.partKey === 'front-return-lip'
+                    ? `${stick.stickKey}-front-return`
+                    : `${stick.stickKey}-body`;
+          const matchingPl = compiledRow.placements3D.find(
+            p => p.partKind === 'COMPONENT' && p.partKey.startsWith(bomRole),
+          );
+          const partKey = matchingPl?.partKey ?? `${stick.stickKey}-${secPart.partKey}`;
+          const partIdStr = matchingPl?.partId ?? `${compiledRow.studioRowId}/${partKey}`;
+
+          if (isScenePartHidden(draft, draftRow, partKey, partIdStr)) {
+            continue;
+          }
+
+          const shape = new THREE.Shape();
+          shape.moveTo(secPart.polygon[0]!.xMm, secPart.polygon[0]!.yMm);
+          for (let i = 1; i < secPart.polygon.length; i++) {
+            shape.lineTo(secPart.polygon[i]!.xMm, secPart.polygon[i]!.yMm);
+          }
+          shape.closePath();
+
+          const geom = new THREE.ExtrudeGeometry(shape, {
+            depth: stickLen,
+            bevelEnabled: false,
+            curveSegments: 6,
+          });
+          geom.translate(0, 0, -stickLen / 2);
+
+          const isLiner = secPart.role === 'LINER';
+          const mat = new THREE.MeshStandardMaterial({
+            color: ROLE_HEX[secPart.role] ?? 0xd99e5c,
+            roughness: isLiner ? 0.25 : 0.65,
+            metalness: isLiner ? 0.35 : 0.05,
+            ...(isLiner ? { emissive: 0x0284c7, emissiveIntensity: 0.45 } : {}),
+          });
+
+          const mesh = new THREE.Mesh(geom, mat);
+          mesh.rotation.y = -Math.PI / 2;
+          mesh.position.set(stickCenterX, 0, 0);
+          mesh.name = `trim-${partKey}-${q}`;
+          const ev = EXPLOSION_BY_SEC_KEY[secPart.partKey] ?? { dx: 0, dy: 0, dz: 0 };
+          mesh.userData = {
+            studioRowId: compiledRow.studioRowId,
+            partKey,
+            partId: partIdStr,
+            partKind: 'COMPONENT',
+            isPrimaryMesh: true,
+            basePosition: { x: stickCenterX, y: 0, z: 0 },
+            explosionVector: ev,
+          };
+
+          const edgeGeom = new THREE.EdgesGeometry(geom, 24);
+          const edgeMat = new THREE.LineBasicMaterial({
+            color: 0x334155,
+            transparent: true,
+            opacity: 0.4,
+          });
+          const edges = new THREE.LineSegments(edgeGeom, edgeMat);
+          edges.userData = { isEdgeOutline: true };
+          mesh.add(edges);
+
+          rowGroup.add(mesh);
+        }
+      }
+    }
+
+    return rowGroup;
+  }
 
   // Fallback for RECT_FILLETED COLUMN rows if studio-draft hasn't produced placements3D yet
   let placements = compiledRow.placements3D;
@@ -1360,6 +2532,14 @@ export function buildRowGroup3D(
   }
 
   for (const placement of placements) {
+    // Eye (display-only): parametric part / layer eye, or `row.hiddenPartKeys` for other rows.
+    if (
+      draftRow &&
+      placement.partKind !== 'SUB_ASSEMBLY' &&
+      isScenePartHidden(draft, draftRow, placement.partKey, placement.partId)
+    ) {
+      continue;
+    }
     if (draftRow?.kind === 'COMPOSITE_PROJECT') {
       const partRowSegment = placement.partId.split('/')[1];
       if (partRowSegment && excludedFilletedRowSegments.has(partRowSegment)) {
@@ -1425,6 +2605,12 @@ export function buildRowGroup3D(
             subGroup.position.set(tx, ty, tz);
             subGroup.rotation.y = ry;
             for (const p of subPlacements) {
+              if (
+                p.partKind !== 'SUB_ASSEMBLY' &&
+                isScenePartHidden(draft, draftRow, p.partKey, p.partId)
+              ) {
+                continue;
+              }
               const matchedArc = solved.curvedArcs.find(a => a.arcId === p.partKey);
               if (matchedArc) {
                 const arcMesh = new THREE.Mesh(
@@ -1443,6 +2629,8 @@ export function buildRowGroup3D(
                 );
                 arcMesh.name = `${p.partKey}-mesh`;
                 arcMesh.userData = {
+                  studioRowId: draftRow.studioRowId,
+                  partKind: 'COMPONENT',
                   isPrimaryMesh: true,
                   isCurvedArc: true,
                   partKey: p.partKey,
@@ -1463,6 +2651,8 @@ export function buildRowGroup3D(
                 );
                 boxMesh.name = `${p.partKey}-mesh`;
                 boxMesh.userData = {
+                  studioRowId: draftRow.studioRowId,
+                  partKind: 'COMPONENT',
                   isPrimaryMesh: true,
                   partKey: p.partKey,
                   materialRole: p.materialRole,
@@ -1489,11 +2679,26 @@ export function buildRowGroup3D(
             depthMm: rawAcc.depthMm ?? 200,
             heightMm: accH,
             offsetYMm: rawAcc.offsetYMm ?? 0,
+            ...(rawAcc.railCount !== undefined ? { railCount: rawAcc.railCount } : {}),
+            ...(rawAcc.pitchMm !== undefined ? { pitchMm: rawAcc.pitchMm } : {}),
+            ...(rawAcc.slotWidthMm !== undefined ? { slotWidthMm: rawAcc.slotWidthMm } : {}),
+            ...(rawAcc.slotDepthMm !== undefined ? { slotDepthMm: rawAcc.slotDepthMm } : {}),
           };
+          const accPlacementKey = `sub-${sub.subItemId}`;
+          const accNodeKey = `accessory-${acc.id}`;
+          if (
+            isScenePartHidden(draft, draftRow, accPlacementKey) ||
+            isScenePartHidden(draft, draftRow, accNodeKey)
+          ) {
+            continue;
+          }
           const accMesh = buildAccessoryMeshGroup3D(acc);
           accMesh.name = `accessory-${acc.id}${unitSuffix}`;
           accMesh.userData = {
             ...accMesh.userData,
+            studioRowId: draftRow.studioRowId,
+            partKind: 'COMPONENT',
+            partKey: accNodeKey,
             unitIndex: q,
           };
           accMesh.position.set(tx, ty + accH / 2, tz);
@@ -1507,6 +2712,36 @@ export function buildRowGroup3D(
   return rowGroup;
 }
 
+function matchesPairRef(
+  compUd: Record<string, unknown>,
+  ref: ScenePairPartMatch | null | undefined,
+): boolean {
+  if (!ref) return false;
+  if (compUd.studioRowId !== ref.rowId) return false;
+  if (ref.partId && compUd.partId === ref.partId) return true;
+  if (typeof compUd.partKey === 'string' && compUd.partKey === ref.partKey) return true;
+  if (ref.faceId) {
+    if (compUd.activeFaceId === ref.faceId) return true;
+    if (compUd.partKey === `stave-${ref.faceId}` || compUd.partKey === `strip-${ref.faceId}`) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveComponentHighlightRole(
+  compUd: Record<string, unknown>,
+  visibility?: SceneVisibilityOptions,
+): 'collision' | 'pairA' | 'pairB' | 'pairOther' | null {
+  if (typeof compUd.partId === 'string' && visibility?.collidingPartIds?.has(compUd.partId)) {
+    return 'collision';
+  }
+  if (matchesPairRef(compUd, visibility?.pairPartA)) return 'pairA';
+  if (matchesPairRef(compUd, visibility?.pairPartB)) return 'pairB';
+  if (visibility?.pairOtherParts?.some(other => matchesPairRef(compUd, other))) return 'pairOther';
+  return null;
+}
+
 export function applySceneDisplayMode(
   root: THREE.Object3D,
   displayMode: Viewer3DDisplayMode,
@@ -1518,18 +2753,30 @@ export function applySceneDisplayMode(
   const isEngineering = displayMode === 'engineering';
   const hiddenSet = visibility?.hiddenPartKeys;
   const isolatedKey = visibility?.isolatedPartKey ?? null;
+  const isolatedRowId = visibility?.isolatedRowId ?? null;
   const xrayBody = Boolean(visibility?.xrayBody);
+
+  const componentRoleMap = new Map<
+    THREE.Object3D,
+    'collision' | 'pairA' | 'pairB' | 'pairOther' | null
+  >();
 
   root.traverse(obj => {
     const ud = obj.userData;
     if (!ud) return;
 
     if (ud.partKind === 'COMPONENT' && typeof ud.partKey === 'string') {
-      const hiddenByFilter = Boolean(
-        (isolatedKey && ud.partKey !== isolatedKey) ||
-          hiddenSet?.has(ud.partKey),
+      // ROW_ISOLATION_PART_KEY ('*') keeps every part of `isolatedRowId`.
+      const outsideIsolation = Boolean(
+        isolatedKey &&
+          ((isolatedKey !== ROW_ISOLATION_PART_KEY && ud.partKey !== isolatedKey) ||
+            (isolatedRowId !== null &&
+              typeof ud.studioRowId === 'string' &&
+              ud.studioRowId !== isolatedRowId)),
       );
+      const hiddenByFilter = outsideIsolation || Boolean(hiddenSet?.has(ud.partKey));
       obj.visible = !hiddenByFilter;
+      componentRoleMap.set(obj, resolveComponentHighlightRole(ud, visibility));
     }
 
     if (ud.basePosition && ud.explosionVector) {
@@ -1548,6 +2795,35 @@ export function applySceneDisplayMode(
 
     if (ud.isPrimaryMesh && (obj as THREE.Mesh).material) {
       const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+      if (ud.baseEmissiveHex === undefined) {
+        ud.baseEmissiveHex = mat.emissive.getHex();
+        ud.baseEmissiveIntensity = mat.emissiveIntensity;
+      }
+      let role: 'collision' | 'pairA' | 'pairB' | 'pairOther' | null = null;
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (componentRoleMap.has(cur)) {
+          role = componentRoleMap.get(cur) ?? null;
+          break;
+        }
+        cur = cur.parent;
+      }
+      if (role === 'collision') {
+        mat.emissive.setHex(0xdc5b5b);
+        mat.emissiveIntensity = 0.45;
+      } else if (role === 'pairA') {
+        mat.emissive.setHex(0x2f7fe0);
+        mat.emissiveIntensity = 0.42;
+      } else if (role === 'pairB') {
+        mat.emissive.setHex(0x0d9488);
+        mat.emissiveIntensity = 0.42;
+      } else if (role === 'pairOther') {
+        mat.emissive.setHex(0x6366f1);
+        mat.emissiveIntensity = 0.36;
+      } else {
+        mat.emissive.setHex(Number(ud.baseEmissiveHex) || 0x000000);
+        mat.emissiveIntensity = Number(ud.baseEmissiveIntensity) || 0;
+      }
       const xrayThisMesh = xrayBody && Boolean(ud.isColumnBodyStave) && !isEngineering;
       mat.wireframe = isEngineering;
       mat.transparent = isEngineering || xrayThisMesh;
@@ -1558,9 +2834,32 @@ export function applySceneDisplayMode(
 
     if (ud.isEdgeOutline && (obj as THREE.LineSegments).material) {
       const mat = (obj as THREE.LineSegments).material as THREE.LineBasicMaterial;
+      let role: 'collision' | 'pairA' | 'pairB' | 'pairOther' | null = null;
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (componentRoleMap.has(cur)) {
+          role = componentRoleMap.get(cur) ?? null;
+          break;
+        }
+        cur = cur.parent;
+      }
       const activeSt = Boolean(ud.isActiveStave);
-      mat.opacity = isEngineering || activeSt ? 0.95 : 0.4;
-      mat.color.setHex(isEngineering || activeSt ? 0x38bdf8 : 0x334155);
+      if (role === 'collision') {
+        mat.opacity = 0.95;
+        mat.color.setHex(0xdc5b5b);
+      } else if (role === 'pairA') {
+        mat.opacity = 0.95;
+        mat.color.setHex(0x5ca7f8);
+      } else if (role === 'pairB') {
+        mat.opacity = 0.95;
+        mat.color.setHex(0x2dd4bf);
+      } else if (role === 'pairOther') {
+        mat.opacity = 0.95;
+        mat.color.setHex(0x818cf8);
+      } else {
+        mat.opacity = isEngineering || activeSt ? 0.95 : 0.4;
+        mat.color.setHex(isEngineering || activeSt ? 0x38bdf8 : 0x334155);
+      }
       mat.needsUpdate = true;
     }
   });
@@ -1611,6 +2910,11 @@ export function buildStudioScene(
 
   for (let i = 0; i < targetRows.length; i++) {
     const compiledRow = targetRows[i]!;
+    // Row eye / row layer eye hides the whole row in 3D (display only).
+    const draftRowForEye = options.draft?.rows.find(r => r.studioRowId === compiledRow.studioRowId);
+    if (draftRowForEye && isRowHiddenInScene(options.draft, draftRowForEye)) {
+      continue;
+    }
     const rowGroup = buildRowGroup3D(compiledRow, options.draft, options.activeFaceId);
     const synthesizedCount =
       compiledRow.placements3D.length > 0 ? compiledRow.placements3D.length : rowGroup.children.length;

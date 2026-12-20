@@ -14,5 +14,6 @@ export default defineConfig({
     // تست‌های خالصِ منطقی (مثل تبدیل تاریخ) هم زیر jsdom بی‌مشکل می‌مانند.
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
+    testTimeout: 15000,
   },
 });

@@ -3,6 +3,7 @@ import { dimensionsSchema, identifier, nonNegativeMm, positiveMm } from '../vali
 import { seamPolicySchema } from '../manufacturing/seam-placement.js';
 import { skinSchema } from '../manufacturing/layer-development.js';
 import type { DfmIssue } from '../validation/dfm.js';
+import { cabinetCalcSettingsSchema } from './cabinet-calc.js';
 
 export const verificationStatusSchema = z.enum(['DEFAULT', 'WORKSHOP_VERIFIED', 'MATERIAL_VERIFIED']);
 export type VerificationStatus = z.infer<typeof verificationStatusSchema>;
@@ -101,9 +102,19 @@ export const workshopStandardsV1Schema = z.strictObject({
 });
 export type WorkshopStandardsV1 = z.infer<typeof workshopStandardsV1Schema>;
 
-const limitDimensionsV2Schema = z.strictObject({
+export const limitDimensionsV2Schema = z.strictObject({
   widthMm: positiveMm,
   heightMm: positiveMm,
+  labelFa: z.string().trim().min(1).optional(),
+  isDefault: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  allowRotation: z.boolean().optional(),
+  oversizePerSideMm: nonNegativeMm.optional(),
+  minWidthMm: nonNegativeMm.optional(),
+  minHeightMm: nonNegativeMm.optional(),
+  maxThicknessMm: positiveMm.optional(),
+  supportedOps: z.array(identifier).optional(),
+  note: z.string().trim().max(300).optional(),
   verificationStatus: verificationStatusSchema.optional(),
   trimMm: nonNegativeMm.optional(),
   trimStartMm: nonNegativeMm.optional(),
@@ -116,6 +127,7 @@ const limitDimensionsV2Schema = z.strictObject({
   materialIds: z.array(identifier).optional(),
   methodLimits: z.partialRecord(concreteCurveMethodSchema, curveMethodLimitSchema).optional(),
 });
+export type CncOrSheetLimit = z.infer<typeof limitDimensionsV2Schema>;
 
 const materialLimitV2Schema = z.strictObject({
   minRadiusMm: positiveMm,
@@ -128,6 +140,81 @@ const materialLimitV2Schema = z.strictObject({
   allowedGrain: z.enum(['NONE', 'LENGTHWISE', 'WIDTHWISE', 'ANY']).optional(),
   methodLimits: z.partialRecord(concreteCurveMethodSchema, curveMethodLimitSchema).optional(),
 });
+
+export const vacuumBedLimitSchema = z.strictObject({
+  widthMm: positiveMm,
+  heightMm: positiveMm,
+  labelFa: z.string().trim().min(1).optional(),
+  isDefault: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  minWidthMm: nonNegativeMm.optional(),
+  minHeightMm: nonNegativeMm.optional(),
+  maxThicknessMm: positiveMm.optional(),
+  maxDrawDepthMm: positiveMm.optional(),
+  note: z.string().trim().max(300).optional(),
+  verificationStatus: verificationStatusSchema.optional(),
+  oversizePerSideMm: nonNegativeMm.optional(),
+  allowRotation: z.boolean().optional(),
+});
+export type VacuumBedLimit = z.infer<typeof vacuumBedLimitSchema>;
+
+export const veneerPressLimitSchema = z.strictObject({
+  widthMm: positiveMm,
+  heightMm: positiveMm,
+  labelFa: z.string().trim().min(1).optional(),
+  oversizePerSideMm: nonNegativeMm.optional(),
+  allowRotation: z.boolean().optional(),
+  isDefault: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  minWidthMm: nonNegativeMm.optional(),
+  minHeightMm: nonNegativeMm.optional(),
+  maxThicknessMm: positiveMm.optional(),
+  pressType: z.enum(['HOT', 'COLD', 'BOTH']).optional(),
+  doubleSidedCapable: z.boolean().optional(),
+  verificationStatus: verificationStatusSchema.optional(),
+  note: z.string().trim().max(300).optional(),
+});
+export type VeneerPressLimit = z.infer<typeof veneerPressLimitSchema>;
+
+export const paintBoothLimitSchema = z.strictObject({
+  widthMm: positiveMm,
+  heightMm: positiveMm,
+  labelFa: z.string().trim().min(1).optional(),
+  oversizePerSideMm: nonNegativeMm.optional(),
+  allowRotation: z.boolean().optional(),
+  isDefault: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  minWidthMm: nonNegativeMm.optional(),
+  minHeightMm: nonNegativeMm.optional(),
+  maxThicknessMm: positiveMm.optional(),
+  maxHeightClearanceMm: positiveMm.optional(),
+  finishTypes: z.array(identifier).optional(),
+  verificationStatus: verificationStatusSchema.optional(),
+  note: z.string().trim().max(300).optional(),
+});
+export type PaintBoothLimit = z.infer<typeof paintBoothLimitSchema>;
+
+export const sawLimitsSchema = z.strictObject({
+  maxCutLengthMm: positiveMm.optional(),
+  maxCutWidthMm: positiveMm.optional(),
+  sawKerfMm: positiveMm.optional(),
+  trimPerSideMm: nonNegativeMm.optional(),
+  maxStackThicknessMm: positiveMm.optional(),
+  minStripWidthMm: positiveMm.optional(),
+  note: z.string().trim().max(300).optional(),
+});
+export type SawLimits = z.infer<typeof sawLimitsSchema>;
+
+export const edgeBanderLimitsSchema = z.strictObject({
+  minWidthMm: nonNegativeMm.optional(),
+  minLengthMm: nonNegativeMm.optional(),
+  minThicknessMm: positiveMm.optional(),
+  maxThicknessMm: positiveMm.optional(),
+  maxTapeThicknessMm: positiveMm.optional(),
+  overhangPerSideMm: nonNegativeMm.optional(),
+  note: z.string().trim().max(300).optional(),
+});
+export type EdgeBanderLimits = z.infer<typeof edgeBanderLimitsSchema>;
 
 export const workshopStandardsSchema = z.strictObject({
   ribSpacingMm: positiveMm,
@@ -146,8 +233,29 @@ export const workshopStandardsSchema = z.strictObject({
   seams: seamPolicySchema,
   sheetLimits: z.record(identifier, limitDimensionsV2Schema),
   cncBedLimits: z.record(identifier, limitDimensionsV2Schema),
+  vacuumBedLimits: z.record(identifier, vacuumBedLimitSchema).optional(),
+  vacuumOversizePerSideMm: nonNegativeMm.optional(),
+  vacuumAllowRotation: z.boolean().optional(),
+  veneerPressLimits: z.record(identifier, veneerPressLimitSchema).optional(),
+  paintBoothLimits: z.record(identifier, paintBoothLimitSchema).optional(),
+  sawLimits: sawLimitsSchema.optional(),
+  edgeBanderLimits: edgeBanderLimitsSchema.optional(),
   materialLimits: z.record(identifier, materialLimitV2Schema),
+  molderPlanerLimits: z
+    .strictObject({
+      minFeedLengthMm: positiveMm.default(400),
+      maxWidthMm: positiveMm.default(220),
+      maxThicknessMm: positiveMm.default(80),
+      defaultStockStickLengthMm: positiveMm.default(3000),
+      planerAllowanceThicknessMm: nonNegativeMm.default(3),
+      planerAllowanceWidthMm: nonNegativeMm.default(4),
+    })
+    .optional(),
+  supportedCncExportOps: z.array(identifier).optional(),
   calibration: calibrationSchema.optional(),
+  cabinetCalc: cabinetCalcSettingsSchema.optional(),
+  isExperimental: z.boolean().optional(),
+  standardsVersion: z.number().int().positive().optional(),
 });
 export type WorkshopStandards = z.infer<typeof workshopStandardsSchema>;
 

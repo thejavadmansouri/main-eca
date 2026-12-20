@@ -356,4 +356,283 @@ describe('WorkshopVeneerService (Phase 4 Membrane & Veneer Warehouse)', () => {
     expect(skippedRes.labelPrintError).toBeNull();
     expect(labelsService.printWorkshopLabelDirect).not.toHaveBeenCalled();
   });
+
+  it('filters order cuttingListItems by target station (VACUUM vs VENEER_PRESS) and excludes carcass/paint parts', async () => {
+    const { service, prisma } = createService();
+    prisma.veneerStockItem.findUnique.mockResolvedValue({
+      id: 'roll-pvc',
+      barcode: 'VNR-PVC-1',
+      name: 'ممبران سفید',
+      stockKind: 'PVC_MEMBRANE_ROLL',
+      colorCode: 'SM-101',
+      colorName: 'سفید سوپرمات',
+      widthMm: 1400,
+      remainingLengthMm: 30000,
+      grainDirection: 'NONE',
+      unitPricePerSqM: 320000,
+    });
+
+    prisma.cuttingListItem.findMany.mockResolvedValue([
+      {
+        id: 'p-vac',
+        partName: 'درب ممبران کلاسیک',
+        materialType: 'MDF خام ۱۸',
+        lengthMm: 700,
+        widthMm: 500,
+        thicknessMm: 18,
+        quantity: 2,
+        grainDirection: 'NONE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'CNC', 'SANDING', 'GLUE', 'VACUUM', 'ASSM', 'QC_PACK'] },
+          material: { coatingType: 'PVC_MEMBRANE', realSampleCode: 'SM-101' },
+        },
+        productionOrder: { customRoute: ['SAW', 'VENEER_PRESS', 'EDGE', 'CNC', 'GLUE', 'VACUUM', 'PAINT', 'ASSM', 'QC_PACK'] },
+      },
+      {
+        id: 'p-body',
+        partName: 'دیواره بدنه',
+        materialType: 'MDF خام ۱۶',
+        lengthMm: 720,
+        widthMm: 560,
+        thicknessMm: 16,
+        quantity: 4,
+        grainDirection: 'NONE',
+        edgeL1: '2mm',
+        designSnapshot: {
+          route: { stations: ['SAW', 'EDGE', 'ASSM', 'QC_PACK'] },
+        },
+        productionOrder: { customRoute: ['SAW', 'VENEER_PRESS', 'EDGE', 'CNC', 'GLUE', 'VACUUM', 'PAINT', 'ASSM', 'QC_PACK'] },
+      },
+      {
+        id: 'p-veneer',
+        partName: 'پنل روکش چوب',
+        materialType: 'روکش بلوط',
+        lengthMm: 800,
+        widthMm: 450,
+        thicknessMm: 18,
+        quantity: 2,
+        grainDirection: 'LENGTHWISE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'VENEER_PRESS', 'SANDING', 'ASSM', 'QC_PACK'] },
+          material: { coatingType: 'WOOD_VENEER' },
+        },
+        productionOrder: { customRoute: ['SAW', 'VENEER_PRESS', 'EDGE', 'CNC', 'GLUE', 'VACUUM', 'PAINT', 'ASSM', 'QC_PACK'] },
+      },
+      {
+        id: 'p-paint',
+        partName: 'درب رنگ پلی‌اورتان',
+        materialType: 'MDF خام ۱۸',
+        lengthMm: 700,
+        widthMm: 400,
+        thicknessMm: 18,
+        quantity: 2,
+        grainDirection: 'NONE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'CNC', 'SANDING', 'PAINT', 'ASSM', 'QC_PACK'] },
+        },
+        productionOrder: { customRoute: ['SAW', 'VENEER_PRESS', 'EDGE', 'CNC', 'GLUE', 'VACUUM', 'PAINT', 'ASSM', 'QC_PACK'] },
+      },
+    ]);
+
+    const vacuumPlan = await service.planVeneerRollLayout({
+      veneerStockId: 'roll-pvc',
+      productionOrderId: 'ord-mixed-1',
+    });
+
+    expect(vacuumPlan.placedPiecesCount).toBe(2);
+    expect(vacuumPlan.totalPiecesRequested).toBe(2);
+    expect(vacuumPlan.filteringSummary).toMatchObject({
+      targetStation: 'VACUUM',
+      totalOrderRows: 4,
+      includedRows: 1,
+      excludedByStationCount: 3,
+      excludedByColorCount: 0,
+    });
+
+    // Now test FLEECE_VENEER_ROLL -> automatically targets VENEER_PRESS and includes only p-veneer
+    prisma.veneerStockItem.findUnique.mockResolvedValueOnce({
+      id: 'roll-fleece',
+      barcode: 'VNR-FLC-1',
+      name: 'فلیس بلوط',
+      stockKind: 'FLEECE_VENEER_ROLL',
+      colorCode: 'OAK-01',
+      widthMm: 1250,
+      remainingLengthMm: 30000,
+      grainDirection: 'LENGTHWISE',
+    });
+
+    const pressPlan = await service.planVeneerRollLayout({
+      veneerStockId: 'roll-fleece',
+      productionOrderId: 'ord-mixed-1',
+      filterByColor: false,
+    });
+
+    expect(pressPlan.placedPiecesCount).toBe(2);
+    expect(pressPlan.filteringSummary).toMatchObject({
+      targetStation: 'VENEER_PRESS',
+      includedRows: 1,
+      excludedByStationCount: 3,
+    });
+  });
+
+  it('filters order parts by roll colorCode while preserving untagged raw MDF parts and returning zero-meter plan on full mismatch', async () => {
+    const { service, prisma } = createService();
+    prisma.veneerStockItem.findUnique.mockResolvedValue({
+      id: 'roll-sm101',
+      barcode: 'VNR-SM101',
+      name: 'ممبران سفید سوپرمات',
+      stockKind: 'PVC_MEMBRANE_ROLL',
+      colorCode: 'SM-101',
+      colorName: 'سفید سوپرمات',
+      widthMm: 1400,
+      remainingLengthMm: 40000,
+      grainDirection: 'NONE',
+    });
+
+    prisma.cuttingListItem.findMany.mockResolvedValue([
+      {
+        id: 'p-match',
+        partName: 'درب سفید',
+        materialType: 'MDF خام ۱۸',
+        lengthMm: 700,
+        widthMm: 500,
+        thicknessMm: 18,
+        quantity: 2,
+        grainDirection: 'NONE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+          material: { coatingType: 'PVC_MEMBRANE', realSampleCode: 'sm 101' },
+        },
+        productionOrder: { customRoute: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+      },
+      {
+        id: 'p-untagged',
+        partName: 'تاج خام بدون کد رنگ',
+        materialType: 'MDF خام ۱۸ میل',
+        lengthMm: 1200,
+        widthMm: 120,
+        thicknessMm: 18,
+        quantity: 1,
+        grainDirection: 'NONE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+          material: { coatingType: 'PVC_MEMBRANE' },
+        },
+        productionOrder: { customRoute: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+      },
+      {
+        id: 'p-other-color',
+        partName: 'درب طوسی بتنی',
+        materialType: 'ممبران GR-7035',
+        lengthMm: 700,
+        widthMm: 500,
+        thicknessMm: 18,
+        quantity: 3,
+        grainDirection: 'NONE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+          material: { coatingType: 'PVC_MEMBRANE', realSampleCode: 'GR-7035' },
+        },
+        productionOrder: { customRoute: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+      },
+    ]);
+
+    const filteredPlan = await service.planVeneerRollLayout({
+      veneerStockId: 'roll-sm101',
+      productionOrderId: 'ord-color-1',
+    });
+
+    expect(filteredPlan.placedPiecesCount).toBe(3);
+    expect(filteredPlan.filteringSummary).toMatchObject({
+      targetColorCode: 'SM-101',
+      includedRows: 2,
+      excludedByColorCount: 1,
+      untaggedColorRows: 1,
+    });
+
+    // When filtering by a third color that matches none of the tagged parts and there are no untagged parts:
+    prisma.cuttingListItem.findMany.mockResolvedValueOnce([
+      {
+        id: 'p-other-only',
+        partName: 'درب طوسی بتنی',
+        materialType: 'ممبران GR-7035',
+        lengthMm: 700,
+        widthMm: 500,
+        thicknessMm: 18,
+        quantity: 2,
+        grainDirection: 'NONE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+          material: { coatingType: 'PVC_MEMBRANE', realSampleCode: 'GR-7035' },
+        },
+        productionOrder: { customRoute: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+      },
+    ]);
+
+    const zeroPlan = await service.planVeneerRollLayout({
+      veneerStockId: 'roll-sm101',
+      productionOrderId: 'ord-color-2',
+    });
+
+    expect(zeroPlan.placedPiecesCount).toBe(0);
+    expect(zeroPlan.requiredLengthMm).toBe(0);
+    expect(zeroPlan.requiredMeters).toBe(0);
+    expect(zeroPlan.beds).toHaveLength(0);
+    expect(zeroPlan.filteringSummary?.excludedByColorCount).toBe(1);
+
+    // Override filterByColor: false includes the mismatched color part
+    prisma.cuttingListItem.findMany.mockResolvedValueOnce([
+      {
+        id: 'p-other-only',
+        partName: 'درب طوسی بتنی',
+        materialType: 'ممبران GR-7035',
+        lengthMm: 700,
+        widthMm: 500,
+        thicknessMm: 18,
+        quantity: 2,
+        grainDirection: 'NONE',
+        designSnapshot: {
+          route: { stations: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+          material: { coatingType: 'PVC_MEMBRANE', realSampleCode: 'GR-7035' },
+        },
+        productionOrder: { customRoute: ['SAW', 'CNC', 'GLUE', 'VACUUM', 'QC_PACK'] },
+      },
+    ]);
+
+    const overridePlan = await service.planVeneerRollLayout({
+      veneerStockId: 'roll-sm101',
+      productionOrderId: 'ord-color-2',
+      filterByColor: false,
+    });
+
+    expect(overridePlan.placedPiecesCount).toBe(2);
+    expect(overridePlan.requiredLengthMm).toBeGreaterThan(0);
+  });
+
+  it('throws ConflictException when concurrent consumeVeneer leaves insufficient remainingLengthMm', async () => {
+    const { service, prisma } = createService();
+    prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 'roll-1' }]);
+    prisma.veneerStockItem.findUnique.mockResolvedValue({
+      id: 'roll-1',
+      barcode: 'VNR-2612-1001',
+      name: 'ممبران سفید',
+      stockKind: 'PVC_MEMBRANE_ROLL',
+      widthMm: 1400,
+      lengthMm: 10000,
+      remainingLengthMm: 2000,
+      leafCount: 1,
+      remainingLeaves: 1,
+      status: 'AVAILABLE',
+      unitPricePerSqM: 300000,
+    });
+    prisma.veneerStockItem.updateMany = jest.fn().mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.consumeVeneer({
+        veneerStockId: 'roll-1',
+        usedLengthMm: 1500,
+      } as any),
+    ).rejects.toThrow(/هم‌زمان|کافی/);
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+  });
 });

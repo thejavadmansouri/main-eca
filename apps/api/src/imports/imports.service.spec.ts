@@ -167,4 +167,67 @@ describe('ImportsService (Bug 10 — Persian digits, thousand separators, barcod
       service.confirmImport(preview.importId, { createMissingEntities: true }),
     ).rejects.toBeInstanceOf(ConflictException);
   });
+
+  it('skips zero-only ProductPrice rows and records initial inventory + log when location and positive quantity exist', async () => {
+    const createdInventory: any[] = [];
+    const createdLogs: any[] = [];
+    const { service, prisma, createdProducts } = makeService();
+    prisma.location = {
+      findFirst: jest.fn().mockResolvedValue({ id: 'loc-default' }),
+    };
+    prisma.inventory = {
+      create: jest.fn(async ({ data }: any) => {
+        createdInventory.push(data);
+        return { id: 'inv-1', ...data };
+      }),
+    };
+    prisma.inventoryLog = {
+      create: jest.fn(async ({ data }: any) => {
+        createdLogs.push(data);
+        return { id: 'log-1', ...data };
+      }),
+    };
+
+    const buffer = makeBuffer([
+      {
+        productName: 'پیچ ام‌دی‌اف بدون قیمت',
+        quantity: '12',
+      },
+      {
+        productName: 'لولا قیمت‌دار',
+        purchasePrice: '250,000',
+        salePrice: '320,000',
+        quantity: '0',
+      },
+    ]);
+
+    const preview = await service.parseAndPreview({
+      originalname: 'stock.xlsx',
+      buffer,
+    } as any);
+    const confirmRes = await service.confirmImport(preview.importId, {
+      createMissingEntities: true,
+    });
+
+    expect(confirmRes.createdProducts).toBe(2);
+    expect(createdProducts[0].prices).toBeUndefined();
+    expect(createdProducts[1].prices).toEqual({
+      create: {
+        purchasePrice: 250_000,
+        salePrice: 320_000,
+        wholesalePrice: 0,
+      },
+    });
+    expect(createdInventory).toEqual([
+      { productId: 'p-1', locationId: 'loc-default', quantity: 12 },
+    ]);
+    expect(createdLogs).toEqual([
+      expect.objectContaining({
+        productId: 'p-1',
+        locationId: 'loc-default',
+        quantity: 12,
+        action: 'IN',
+      }),
+    ]);
+  });
 });

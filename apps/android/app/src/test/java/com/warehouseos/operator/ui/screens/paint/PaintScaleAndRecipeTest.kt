@@ -106,10 +106,12 @@ class PaintScaleAndRecipeTest {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         val server = MockWebServer()
         server.start()
+        val client = okhttp3.OkHttpClient.Builder().build()
         try {
             val json = Json { ignoreUnknownKeys = true; explicitNulls = false; isLenient = true }
             val api = Retrofit.Builder()
                 .baseUrl(server.url("/"))
+                .client(client)
                 .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
                 .build()
                 .create(ApiService::class.java)
@@ -164,7 +166,16 @@ class PaintScaleAndRecipeTest {
             assertTrue(batchBodies[0].contains("\"requestId\":\"$initialDraftId\""))
             assertTrue(batchBodies[1].contains("\"requestId\":\"$initialDraftId\""))
         } finally {
-            server.shutdown()
+            runCatching { client.dispatcher.cancelAll() }
+            runCatching { server.shutdown() }
+            runCatching { client.dispatcher.executorService.shutdown() }
+            runCatching {
+                client.dispatcher.executorService.awaitTermination(
+                    2,
+                    java.util.concurrent.TimeUnit.SECONDS,
+                )
+            }
+            runCatching { client.connectionPool.evictAll() }
             Dispatchers.resetMain()
         }
     }

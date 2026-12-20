@@ -27,6 +27,19 @@
 
 ## Unreleased
 
+### دستیار هوشمند: کلید از پنل، پاسخ سریع رایگان، و گزارش هزینه به تومان (2026-12-17)
+- افزودن مدیریت گرافیکی کلید API و مدل هوش مصنوعی در پنل تنظیمات (رمزنگاری AES-256-GCM، نمایش ۴ رقم آخر، تست اتصال زنده، دریافت لیست مدل‌ها، نرخ دلار به تومان، سقف بودجه ماهانه و جدول قابل ویرایش تعرفه مدل‌ها)
+- رفع سازگاری Gemini 3.x (`x-goog-api-key`، حفظ `thoughtSignature` و `functionCall.id` در چرخه ابزار و محاسبه `thoughtsTokenCount`) و تنظیم مدل‌های پیش‌فرض `gemini-3.5-flash-lite` (عمومی) و `gemini-3.5-flash` (طراحی دقیق)
+- افزودن موتور قطعی ۱۱ سوال آماده فارسی بدون مصرف API (`QuickIntentRouterService`) با کنترل دسترسی نقش و تبدیل خودکار مبالغ به تومان
+- غنی‌سازی کانتکست حالت طراحی (`mode='design'`) با اسنپ‌شات فشرده پیش‌نویس و ردیف‌های انتخاب‌شده + فرم «توضیح پروژه» (`[PROJECT_BRIEF]`)
+- افزودن ثبت کامل مصرف و هزینه API (`AiUsageLog`)، برچسب هزینه تومانی زیر هر پیام، هزینه کل هر طراحی در استودیو و صفحه گزارش `/admin/settings/ai-usage`
+
+### Kardo Studio Agent, Floating Chat & Universal MCP Server (2026-12-17)
+
+- افزودن پکیج `@warehouse-os/studio-agent-core` و پل `stdio` (`packages/kardo-studio-mcp`) برای طراحی و ویرایش درب و نما روی `WoodOrderDraft` بدون دسترسی خودکار به خط تولید.
+- پیاده‌سازی ماژول `StudioAgentModule` در `apps/api`: چت SSE (`/studio-agent/chat`) با ارائه‌دهنده قابل تعویض (OpenAI، OpenAI-compatible، Gemini، Anthropic، Webhook)، سرور استاندارد MCP (`/mcp`) با توکن `kardo_pat_...`، و زیرساخت غیرفعال ربات تلگرام.
+- پیاده‌سازی چت‌باکس شناور (`Ctrl+/`), همگام‌سازی زنده استودیو (`?draftId=`), گیت تأیید کارفرما (`/portal/studio-approval/[token]`) و تأیید/قفل مدیر در استودیو، صفحه تنظیمات و مستندات جامع در `docs/studio-agent/`.
+
 ### Shelf roll labels: real PDF like 100200_big (2026-10-10)
 
 - تحقیق TSPL/TTP-244 + هندسهٔ `100200_big` در `docs/label-printing.md`.

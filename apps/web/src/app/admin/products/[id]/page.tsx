@@ -25,9 +25,13 @@ import {
   Ruler,
   Layers,
   Palette,
+  CalendarClock,
 } from "lucide-react";
 
-import { getProduct, uploadProductImage, assetUrl } from "@/lib/api";
+import { getProduct, getProductLots, uploadProductImage, assetUrl } from "@/lib/api";
+import { useKardoDesignMode } from "@/components/design-preview/use-kardo-design-mode";
+import { KardoCodeChip, KardoStatusPill } from "@/components/kardo-ds";
+import { faDate, toFa } from "@/lib/format";
 import { ApiException } from "@/lib/api-error-messages";
 import { useAuthStore } from "@/lib/auth-store";
 import { useToast } from "@/hooks/use-toast";
@@ -86,10 +90,15 @@ function InfoRow({ icon: Icon, label, value, mono }: InfoRowProps) {
 }
 
 export default function ProductDetailPage() {
+  const isProposed = useKardoDesignMode() === "proposed";
   const params = useParams<{ id: string }>();
   const id = params?.id;
   const user = useAuthStore((s) => s.user);
   const canEdit = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const canViewStock =
+    user?.role === "ADMIN" || user?.role === "MANAGER" || user?.role === "SALES";
+  const canViewKardex = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const canViewPrices = user?.role === "ADMIN" || user?.role === "MANAGER";
 
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -98,6 +107,12 @@ export default function ProductDetailPage() {
   const productQ = useQuery({
     queryKey: ["product", id],
     queryFn: () => getProduct(id as string),
+    enabled: !!id,
+  });
+
+  const lotsQ = useQuery({
+    queryKey: ["inventory-lots", "product", id],
+    queryFn: () => getProductLots(id as string),
     enabled: !!id,
   });
 
@@ -192,6 +207,7 @@ export default function ProductDetailPage() {
       <div className="flex flex-col gap-6">
         <PageHeader title="جزئیات محصول" icon={Package} />
         <ErrorState
+          error={err}
           message={
             err instanceof ApiException
               ? err.message
@@ -211,12 +227,14 @@ export default function ProductDetailPage() {
         icon={Package}
         actions={
           <div className="no-print flex items-center gap-2">
-            <Button asChild variant="outline" size="sm">
-              <Link href={`/admin/inventory?tab=kardex&productId=${encodeURIComponent(product.id)}`}>
-                <History className="h-4 w-4" />
-                کاردکس کالا
-              </Link>
-            </Button>
+            {canViewKardex ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/admin/inventory?tab=kardex&productId=${encodeURIComponent(product.id)}`}>
+                  <History className="h-4 w-4" />
+                  کاردکس کالا
+                </Link>
+              </Button>
+            ) : null}
             <Button
               variant="outline"
               size="sm"
@@ -246,25 +264,31 @@ export default function ProductDetailPage() {
       <Tabs defaultValue="info" className="print:hidden">
         <TabsList>
           <TabsTrigger value="info">مشخصات</TabsTrigger>
-          <TabsTrigger value="stock">موجودی</TabsTrigger>
-          <TabsTrigger value="kardex">کاردکس</TabsTrigger>
-          <TabsTrigger value="prices">قیمت‌ها</TabsTrigger>
+          {canViewStock ? <TabsTrigger value="stock">موجودی</TabsTrigger> : null}
+          {canViewKardex ? <TabsTrigger value="kardex">کاردکس</TabsTrigger> : null}
+          {canViewPrices ? <TabsTrigger value="prices">قیمت‌ها</TabsTrigger> : null}
         </TabsList>
 
-        <TabsContent value="stock" className="mt-4">
-          <ProductStock productId={product.id} />
-        </TabsContent>
+        {canViewStock ? (
+          <TabsContent value="stock" className="mt-4">
+            <ProductStock productId={product.id} />
+          </TabsContent>
+        ) : null}
 
-        <TabsContent value="kardex" className="mt-4">
-          <div className="mb-4">
-            <ProductPriceStrip productId={product.id} />
-          </div>
-          <ProductKardex productId={product.id} canEdit={canEdit} />
-        </TabsContent>
+        {canViewKardex ? (
+          <TabsContent value="kardex" className="mt-4">
+            <div className="mb-4">
+              <ProductPriceStrip productId={product.id} />
+            </div>
+            <ProductKardex productId={product.id} canEdit={canEdit} />
+          </TabsContent>
+        ) : null}
 
-        <TabsContent value="prices" className="mt-4">
-          <ProductPrices productId={product.id} />
-        </TabsContent>
+        {canViewPrices ? (
+          <TabsContent value="prices" className="mt-4">
+            <ProductPrices productId={product.id} />
+          </TabsContent>
+        ) : null}
 
         <TabsContent value="info" className="mt-4">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3 print:hidden">
@@ -575,6 +599,63 @@ export default function ProductDetailPage() {
 
           {/* بارکدها — چسباندنِ بارکدِ خودِ جنس، تا کالا بدون چاپ برچسب اسکن شود. */}
           <ProductBarcodes product={product} />
+
+          <Card className="shadow-sm">
+              <CardHeader className="flex-row items-center justify-between space-y-0">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <CalendarClock className="h-4 w-4 text-primary" />
+                  بچ‌ها و تاریخ انقضا
+                </CardTitle>
+                <Link
+                  href="/admin/inventory?tab=lots"
+                  className="text-xs font-medium text-primary hover:underline"
+                >
+                  مدیریت بچ‌ها
+                </Link>
+              </CardHeader>
+              <CardContent>
+                {lotsQ.isLoading ? (
+                  <p className="text-xs text-muted-foreground">در حال بارگذاری بچ‌ها...</p>
+                ) : lotsQ.isError ? (
+                  <ErrorState
+                    error={lotsQ.error}
+                    message="خطا در دریافت بچ‌های کالا."
+                    onRetry={() => lotsQ.refetch()}
+                  />
+                ) : (lotsQ.data ?? []).length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    بچ یا تاریخ انقضایی برای این کالا ثبت نشده است.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(lotsQ.data ?? []).map((lot) => (
+                      <div
+                        key={lot.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <KardoCodeChip value={lot.lotNumber} maxLen={16} />
+                          <span className="text-muted-foreground">
+                            {lot.location?.name ?? "بدون قفسه"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold tabular-nums">
+                            {toFa(lot.quantity)} {product.unit}
+                          </span>
+                          {lot.expiryDate && (
+                            <KardoStatusPill
+                              tone={new Date(lot.expiryDate).getTime() < Date.now() ? "danger" : "info"}
+                              label={`انقضا: ${faDate(lot.expiryDate)}`}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
         </div>
       </div>
 

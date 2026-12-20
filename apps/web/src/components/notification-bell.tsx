@@ -51,6 +51,7 @@ import { getSidebarTargetOptions } from "@/lib/nav";
 import { useSidebarNotifications } from "@/hooks/use-sidebar-notifications";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
+import { useFallbackPoll } from "@/lib/use-live-events";
 import { SendNotificationDialog } from "./send-notification-dialog";
 
 function playNotificationChime() {
@@ -90,12 +91,14 @@ export function NotificationBell() {
 
   const sidebarNotifs = useSidebarNotifications();
 
+  const fallbackPoll = useFallbackPoll(30_000);
+
   // اعلان‌های اختصاصی کاربر
   const myNotifs = useQuery({
     queryKey: ["my-notifications", user?.id],
     enabled: !!user?.id,
     queryFn: getMyNotifications,
-    refetchInterval: 30_000,
+    refetchInterval: fallbackPoll,
     retry: false,
   });
 
@@ -104,7 +107,7 @@ export function NotificationBell() {
     queryKey: ["unread-notifications-count", user?.id],
     enabled: !!user?.id,
     queryFn: getUnreadNotificationsCount,
-    refetchInterval: 30_000,
+    refetchInterval: fallbackPoll,
     retry: false,
   });
 
@@ -127,7 +130,7 @@ export function NotificationBell() {
     queryKey: ["notification-bulletins-bell", user?.id],
     enabled: !!user?.id && inAppEnabled,
     queryFn: () => listNotificationBulletins({ status: "PUBLISHED", limit: 15 }),
-    refetchInterval: 30_000,
+    refetchInterval: fallbackPoll,
     retry: false,
   });
 
@@ -296,6 +299,7 @@ export function NotificationBell() {
       toast({ title: "پاک کردن اعلان‌ها ناموفق بود", description: e?.message, variant: "destructive" }),
   });
 
+  const bellHasError = Boolean(myNotifs.isError || unreadQ.isError || bulletinsBellQ.isError);
   const totalBadgeCount = serverUnread + sectionSystemTotal;
   const hasBadge = totalBadgeCount > 0;
 
@@ -379,6 +383,18 @@ export function NotificationBell() {
           </div>
 
           <div className="overflow-y-auto max-h-[380px] divide-y divide-border/50 text-xs">
+            {bellHasError && (
+              <div className="p-2.5 bg-destructive/10 text-destructive flex items-center justify-between gap-2 text-[11px] font-medium">
+                <span>خطا در دریافت برخی اعلان‌ها از سرور.</span>
+                <button
+                  type="button"
+                  onClick={() => invalidateAll()}
+                  className="underline font-bold shrink-0"
+                >
+                  تلاش مجدد
+                </button>
+              </div>
+            )}
             {!inAppEnabled && (
               <div className="p-4 text-center text-muted-foreground flex flex-col items-center gap-1.5 bg-muted/20">
                 <VolumeX className="size-5 text-muted-foreground" />

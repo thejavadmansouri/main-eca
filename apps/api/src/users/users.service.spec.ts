@@ -1,4 +1,6 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import * as argon2 from 'argon2';
 import { UsersService } from './users.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionRevocationRegistry } from '../realtime/session-revocation.service';
@@ -17,6 +19,8 @@ describe('UsersService', () => {
     auditLog: {
       create: jest.Mock;
     };
+    $queryRaw: jest.Mock;
+    $executeRaw: jest.Mock;
   };
 
   beforeEach(async () => {
@@ -30,6 +34,8 @@ describe('UsersService', () => {
       auditLog: {
         create: jest.fn().mockResolvedValue({ id: 'audit-1' }),
       },
+      $queryRaw: jest.fn(),
+      $executeRaw: jest.fn(),
     };
     revocation = new SessionRevocationRegistry();
     revokeSpy = jest.fn();
@@ -144,5 +150,77 @@ describe('UsersService', () => {
     expect(res.capabilities.canSuperviseWorkshop).toBe(true);
     expect(res.capabilities.canApproveHr).toBe(true);
     expect(res.capabilities.canManageTreasury).toBe(false);
+  });
+
+  it('rejects changeOwnPassword when currentPassword does not match', async () => {
+    const oldHash = await argon2.hash('OldPass123');
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'u-staff',
+      username: 'staff1',
+      fullName: 'کاربر تست',
+      password: oldHash,
+      isActive: true,
+    });
+
+    await expect(
+      service.changeOwnPassword('u-staff', 'WrongPass', 'NewPass123'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('updates hashed password and logs audit on valid changeOwnPassword', async () => {
+    const oldHash = await argon2.hash('OldPass123');
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'u-staff',
+      username: 'staff1',
+      fullName: 'کاربر تست',
+      password: oldHash,
+      isActive: true,
+    });
+    prisma.user.update.mockResolvedValue({
+      id: 'u-staff',
+      username: 'staff1',
+      fullName: 'کاربر تست',
+    });
+
+    const result = await service.changeOwnPassword(
+      'u-staff',
+      'OldPass123',
+      'NewPass123',
+    );
+
+    expect(result).toEqual({
+      id: 'u-staff',
+      username: 'staff1',
+      fullName: 'کاربر تست',
+    });
+    const updateArg = prisma.user.update.mock.calls[0][0];
+    expect(await argon2.verify(updateArg.data.password, 'NewPass123')).toBe(
+      true,
+    );
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 'u-staff',
+          action: 'USER_OWN_PASSWORD_CHANGED',
+          entityId: 'u-staff',
+        }),
+      }),
+    );
+  });
+
+  it('reads, saves, and rejects oversized per-user sidebarConfig', async () => {
+    const sample = { version: 1, hiddenSections: ['hr'], hiddenItems: ['/admin/pos'] };
+    prisma.$queryRaw.mockResolvedValue([{ sidebarConfig: sample }]);
+    expect(await service.getMySidebarConfig('u-1')).toEqual({ config: sample });
+
+    prisma.$executeRaw.mockResolvedValue(1);
+    expect(await service.saveMySidebarConfig('u-1', sample)).toEqual({ config: sample });
+    expect(await service.saveMySidebarConfig('u-1', null)).toEqual({ config: null });
+
+    const huge = { padding: 'x'.repeat(110_000) };
+    await expect(service.saveMySidebarConfig('u-1', huge)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 });

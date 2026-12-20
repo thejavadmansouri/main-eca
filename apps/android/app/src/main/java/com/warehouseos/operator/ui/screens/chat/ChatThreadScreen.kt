@@ -433,6 +433,7 @@ fun ChatThreadScreen(
             }
 
             // نوار ورودی پیام لمسی (دوربین + گالری + ویس + متن + ارسال)
+            val composerEnabled = !state.isUnauthorized
             Surface(
                 tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth(),
@@ -446,12 +447,14 @@ fun ChatThreadScreen(
                 ) {
                     IconButton(
                         onClick = { viewModel.openCamera() },
+                        enabled = composerEnabled,
                         modifier = Modifier.size(44.dp),
                     ) {
                         Icon(Icons.Filled.PhotoCamera, contentDescription = "عکس با دوربین")
                     }
                     IconButton(
                         onClick = { galleryLauncher.launch("image/*") },
+                        enabled = composerEnabled,
                         modifier = Modifier.size(44.dp),
                     ) {
                         Icon(Icons.Filled.Image, contentDescription = "انتخاب تصویر")
@@ -464,6 +467,7 @@ fun ChatThreadScreen(
                                 micPerm.launchPermissionRequest()
                             }
                         },
+                        enabled = composerEnabled,
                         modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
@@ -476,13 +480,17 @@ fun ChatThreadScreen(
                     OutlinedTextField(
                         value = state.draftText,
                         onValueChange = viewModel::updateDraft,
-                        placeholder = { Text("پیام بنویسید...") },
+                        enabled = composerEnabled,
+                        placeholder = {
+                            Text(if (composerEnabled) "پیام بنویسید..." else "امکان ارسال پیام وجود ندارد")
+                        },
                         maxLines = 3,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f),
                     )
 
-                    val canSend = !state.isSending &&
+                    val canSend = composerEnabled &&
+                        !state.isSending &&
                         !state.isRecordingVoice &&
                         (state.draftText.isNotBlank() || state.pendingAttachments.isNotEmpty())
                     IconButton(
@@ -1047,8 +1055,17 @@ private fun PendingAttachmentChip(
     }
 }
 
-private fun formatIsoTimeFa(iso: String?): String {
+internal fun formatIsoTimeFa(iso: String?): String {
     if (iso.isNullOrBlank()) return ""
+    val tehranZone = java.time.ZoneId.of("Asia/Tehran")
+    val formatted = runCatching {
+        java.time.Instant.parse(iso.trim()).atZone(tehranZone)
+    }.recoverCatching {
+        java.time.OffsetDateTime.parse(iso.trim()).atZoneSameInstant(tehranZone)
+    }.map { zdt ->
+        String.format(java.util.Locale.US, "%02d:%02d", zdt.hour, zdt.minute)
+    }.getOrNull()
+    if (formatted != null) return faNum(formatted)
     val tIdx = iso.indexOf('T')
     if (tIdx < 0 || iso.length < tIdx + 6) return ""
     return faNum(iso.substring(tIdx + 1, tIdx + 6))

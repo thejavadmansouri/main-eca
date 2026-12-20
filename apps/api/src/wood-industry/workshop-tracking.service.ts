@@ -20,6 +20,13 @@ type Operator = {
   username?: string;
   fullName?: string;
   role?: string;
+  kioskOperator?: {
+    employeeId?: string;
+    linkedUserId?: string | null;
+    stationUserId?: string;
+    personnelCode?: string;
+    fullName?: string;
+  };
 };
 
 const isManager = (user?: Operator) =>
@@ -30,11 +37,27 @@ export class WorkshopTrackingService {
   constructor(private readonly prisma: PrismaService) {}
 
   private actorId(user?: Operator) {
+    if (user?.kioskOperator) {
+      return user.kioskOperator.linkedUserId ?? null;
+    }
     return user?.userId ?? user?.id ?? null;
   }
 
-  private actorName(user?: Operator, fallback = 'اپراتور کارگاه') {
-    return user?.fullName || user?.username || fallback;
+  private actorName(user?: Operator) {
+    const kioskName =
+      String(user?.kioskOperator?.fullName ?? '').trim() ||
+      String(user?.kioskOperator?.personnelCode ?? '').trim();
+    if (kioskName) return kioskName;
+    const userName =
+      String(user?.fullName ?? '').trim() ||
+      String(user?.username ?? '').trim();
+    if (userName) return userName;
+    const id = this.actorId(user);
+    if (id) return id;
+    throw new BadRequestException({
+      error: 'OPERATOR_IDENTITY_REQUIRED',
+      message: 'هویت اپراتور تأییدشده برای ثبت عملیات کارگاه الزامی است.',
+    });
   }
 
   private assertStartReplay(replay: any, expected: any) {
@@ -318,13 +341,28 @@ export class WorkshopTrackingService {
           );
         }
 
+        const verifiedKioskName =
+          String(user?.kioskOperator?.fullName ?? '').trim() ||
+          String(user?.kioskOperator?.personnelCode ?? '').trim();
+        const verifiedUserName =
+          String(user?.fullName ?? '').trim() ||
+          String(user?.username ?? '').trim();
+        const printedBy =
+          verifiedKioskName ||
+          verifiedUserName ||
+          dto.printedBy?.trim() ||
+          this.actorName(user);
+
         replayScope = {
           partId,
           pieceIndex,
           action: dto.action || null,
           reason: dto.reason || null,
           notes: dto.notes || null,
-          printedBy: dto.printedBy || null,
+          printedBy:
+            verifiedKioskName || verifiedUserName
+              ? printedBy
+              : dto.printedBy || null,
           userId: this.actorId(user),
         };
 
@@ -342,7 +380,6 @@ export class WorkshopTrackingService {
           replay?.action ||
           dto.action ||
           (previous > 0 ? 'REPRINT' : 'ISSUE');
-        const printedBy = dto.printedBy || this.actorName(user, 'اپراتور چاپ لیبل');
 
         const pieceBarcode = resolvePieceBarcode(part, pieceIndex);
         const orderPieceSeq = resolveOrderPieceSeq(

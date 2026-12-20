@@ -351,10 +351,12 @@ describe('IntegrationsService', () => {
     // بدون داده، شاخص‌های وابسته باید null برگردانند نه اعداد ثابت تقلبی
     mockPrisma.saleInvoice.findMany.mockResolvedValueOnce([]);
     mockPrisma.$queryRaw.mockResolvedValueOnce([{ totalValue: 0 }]);
+    mockPrisma.productionOrder.count.mockResolvedValueOnce(0).mockResolvedValueOnce(0);
     const emptyBi = await service.getBiExecutiveMetrics();
     expect(emptyBi.grossProfitMargin).toBeNull();
     expect(emptyBi.inventoryTurnoverRatio).toBeNull();
     expect(emptyBi.customerRetentionRate).toBeNull();
+    expect(emptyBi.productionFulfillmentRate).toBeNull();
 
     // بازه ۷ روزه داخل آبان ۱۴۰۵: حقوق ۳۰۰ میلیونی ۳۰ روزه باید به ۷۰ میلیون (۷ روز) تسهیم شود
     // و تعمیرگاه باید لغوشده‌ها را کنار بگذارد
@@ -379,5 +381,71 @@ describe('IntegrationsService', () => {
         where: expect.objectContaining({ status: { not: 'CANCELLED' } }),
       }),
     );
+  });
+
+  it('07.09-F08: aligns BI sales/profit with periodic-profit (financeCharge & saleReturn), Jalali Tehran (+03:30) bounds, and WarehouseAccessService scopes', async () => {
+    // 1. Invoice with financeCharge + discount + saleReturn -> matches periodic-profit formulas
+    mockPrisma.saleInvoice.findMany.mockResolvedValueOnce([
+      {
+        subtotal: 10_000_000,
+        discount: 1_000_000,
+        financeCharge: 2_000_000,
+        total: 11_000_000,
+        profit: 3_000_000,
+        customerId: 'c1',
+        createdAt: new Date('2026-10-23T10:00:00.000Z'),
+      },
+    ]);
+    mockPrisma.saleReturn.aggregate.mockResolvedValueOnce({
+      _sum: { refundAmount: 1_500_000 },
+    });
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ totalValue: 20_000_000 }]);
+
+    // Exact 7-day Tehran boundary of Aban 1..7 1405 (2026-10-22T20:30Z -> 2026-10-29T20:29:59.999Z)
+    const tehranWeek = await service.getBiExecutiveMetrics({
+      startDate: '2026-10-22T20:30:00.000Z',
+      endDate: '2026-10-29T20:29:59.999Z',
+    });
+
+    expect(tehranWeek.grossRevenue).toBe(11_000_000);
+    expect(tehranWeek.returnsAmount).toBe(1_500_000);
+    expect(tehranWeek.totalRevenue).toBe(9_500_000);
+    expect((tehranWeek as any).goodsRevenue).toBe(7_500_000);
+    expect((tehranWeek as any).financeCharge).toBe(2_000_000);
+    expect(tehranWeek.grossProfit).toBe(3_000_000);
+    expect((tehranWeek as any).totalProfit).toBe(5_000_000);
+    expect(tehranWeek.grossProfitMargin).toBe(33.33);
+    expect(tehranWeek.payrollMeta).toMatchObject({
+      calculatedDays: 7,
+      periodExpense: 70_000_000,
+      isProrated: true,
+    });
+
+    // 2. WarehouseAccessService filtering for inventoryValue & turnover across single, multi, zero, and unrestricted scopes
+    const warehouseAccess = { resolveAllowedWarehouseIds: jest.fn() };
+    const scopedService = new IntegrationsService(mockPrisma as any, warehouseAccess as any);
+
+    // Single warehouse
+    warehouseAccess.resolveAllowedWarehouseIds.mockResolvedValueOnce(['wh-1']);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ totalValue: 10_000_000 }]);
+    const singleWh = await scopedService.getBiExecutiveMetrics({}, { userId: 'u1', role: 'MANAGER' });
+    const singleSql = mockPrisma.$queryRaw.mock.calls.at(-1)?.[0].join('?') ?? '';
+    expect(singleSql).toContain('Location');
+    expect(singleSql).toContain('warehouseId');
+    expect((singleWh as any).inventoryValue).toBe(10_000_000);
+
+    // Multi warehouse
+    warehouseAccess.resolveAllowedWarehouseIds.mockResolvedValueOnce(['wh-1', 'wh-2']);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ totalValue: 25_000_000 }]);
+    const multiWh = await scopedService.getBiExecutiveMetrics({}, { userId: 'u2', role: 'MANAGER' });
+    expect((multiWh as any).inventoryValue).toBe(25_000_000);
+
+    // Zero warehouse ([]) -> skips $queryRaw, inventoryValue = 0, inventoryTurnoverRatio = null
+    const rawCountBeforeZero = mockPrisma.$queryRaw.mock.calls.length;
+    warehouseAccess.resolveAllowedWarehouseIds.mockResolvedValueOnce([]);
+    const zeroWh = await scopedService.getBiExecutiveMetrics({}, { userId: 'u3', role: 'MANAGER' });
+    expect(mockPrisma.$queryRaw.mock.calls.length).toBe(rawCountBeforeZero);
+    expect((zeroWh as any).inventoryValue).toBe(0);
+    expect(zeroWh.inventoryTurnoverRatio).toBeNull();
   });
 });

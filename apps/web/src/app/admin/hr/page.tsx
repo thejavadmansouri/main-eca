@@ -12,6 +12,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronRight,
+  ClipboardCheck,
   Coins,
   CreditCard,
   Download,
@@ -98,6 +99,7 @@ import { EditSlipDialog } from "./edit-slip-dialog";
 import { PayrollSettingsDialog } from "./payroll-settings-dialog";
 import { LeavesTab } from "./leaves-tab";
 import { AdvancesTab } from "./advances-tab";
+import { AttendanceTab } from "./attendance-tab";
 import { RulingTypesSettingsTab } from "./ruling-types-settings-tab";
 
 const DECREE_TYPE_LABELS: Record<string, string> = {
@@ -138,9 +140,23 @@ export default function HrPage() {
 
   const canAccessHr = canViewHr || canViewPayroll;
 
+  const canManageHr = React.useMemo(() => {
+    if (!user) return false;
+    if (user.role === "ADMIN") return true;
+    const perms = user.permissions ?? [];
+    return perms.includes("*") || perms.includes("hr:manage");
+  }, [user]);
+
+  const canApproveHr = React.useMemo(() => {
+    if (!user) return false;
+    if (user.role === "ADMIN") return true;
+    const perms = user.permissions ?? [];
+    return perms.includes("*") || perms.includes("hr:manage") || perms.includes("hr:approve");
+  }, [user]);
+
   const allowedTabs = React.useMemo(() => {
     const tabs: string[] = [];
-    if (canViewHr) tabs.push("employees", "decrees", "departments");
+    if (canViewHr) tabs.push("employees", "attendance", "decrees", "departments");
     if (canViewPayroll) tabs.push("payroll");
     if (canViewHr) tabs.push("leaves", "advances", "settings");
     return tabs;
@@ -728,6 +744,19 @@ export default function HrPage() {
                 <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
                   {toFa(employees.length)}
                 </Badge>
+              </button>
+
+              <button
+                onClick={() => setActiveTab("attendance")}
+                className={cn(
+                  "kardo-pill-tab whitespace-nowrap",
+                  activeTab === "attendance"
+                    ? "bg-card text-foreground shadow-xs border-border font-bold"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <ClipboardCheck className="size-3.5 text-teal-600" />
+                حضور و غیاب و رمز کارگاه
               </button>
 
               <button
@@ -1526,6 +1555,16 @@ export default function HrPage() {
             </div>
           </Card>
         </div>
+      )}
+
+      {/* ───────────────────────── TAB 1.5: حضور و غیاب و رمز تبلت کارگاه ───────────────────────── */}
+      {canViewHr && activeTab === "attendance" && (
+        <AttendanceTab
+          employees={allEmployees}
+          departments={departments}
+          canManagePin={canManageHr}
+          canApproveAttendance={canApproveHr}
+        />
       )}
 
       {/* ───────────────────────── TAB 5: مدیریت مرخصی‌ها و کاردکس ───────────────────────── */}

@@ -134,6 +134,8 @@ class TransferViewModel @Inject constructor(
         val product = _uiState.value.selectedProduct ?: return
         val qty = _uiState.value.quantity
         if (qty < 1) return
+        lastFailedStep = TransferStep.REVIEW
+        lastFailedBarcode = null
         _uiState.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             when (val r = repo.transfer(product.id, from, to, qty)) {
@@ -162,6 +164,10 @@ class TransferViewModel @Inject constructor(
 
     fun onRetry() {
         val step = lastFailedStep ?: return
+        if (step == TransferStep.REVIEW) {
+            onSubmit()
+            return
+        }
         val barcode = lastFailedBarcode ?: return
         when (step) {
             TransferStep.SOURCE -> onSourceBarcode(barcode)

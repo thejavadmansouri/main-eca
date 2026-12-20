@@ -11,6 +11,8 @@ import {
   getTreasuryAccounts,
   getWarehouses,
 } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
+import { hasPermission } from "@/lib/permissions";
 
 const labels = {
   loading: "در حال بررسی",
@@ -26,6 +28,11 @@ function checkState(query: { isError: boolean; isPending: boolean }, hasRecord: 
 }
 
 export function DashboardOnboardingBanner() {
+  const canViewTreasury = useAuthStore(
+    (s) =>
+      s.hasRole("ADMIN") ||
+      (s.user ? hasPermission(s.user, "treasury:view") : s.hasRole("MANAGER")),
+  );
   const shop = useQuery({
     queryKey: ["shop-settings"],
     queryFn: getShopSettings,
@@ -37,6 +44,7 @@ export function DashboardOnboardingBanner() {
   const accounts = useQuery({
     queryKey: ["treasury-accounts"],
     queryFn: getTreasuryAccounts,
+    enabled: canViewTreasury,
   });
   const warehouses = useQuery({
     queryKey: ["warehouses"],
@@ -80,7 +88,10 @@ export function DashboardOnboardingBanner() {
     },
   ];
 
-  const allReady = checks.every((c) => c.state === "present");
+  const visibleChecks = canViewTreasury
+    ? checks
+    : checks.filter((c) => c.id !== "accounts");
+  const allReady = visibleChecks.every((c) => c.state === "present");
   if (allReady) return null;
 
   return (

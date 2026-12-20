@@ -18,7 +18,9 @@ import {
   ArrayMinSize,
   ArrayMaxSize,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { ValidateIf } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { CALIBRATION_KEYS } from '@warehouse-os/wood-engine';
 
 export class WorkshopServiceRateDto {
   @IsString() @Matches(/\S/) @MaxLength(120)
@@ -288,14 +290,18 @@ export class AddProfileGlassDto {
 }
 
 export class ProcessScanDto {
+  @IsOptional()
+  @IsString()
+  requestId?: string;
   @IsString()
   barcode: string;
 
   @IsString()
   stationCode: string; // SAW, EDGE, CNC, ASSM, PACK
 
+  @IsOptional()
   @IsString()
-  operatorName: string;
+  operatorName?: string;
 }
 
 export class CreateInstallationDto {
@@ -2228,6 +2234,9 @@ export class UpdateOrderRouteDto {
 }
 
 export class StationHandoverDto {
+  @IsOptional()
+  @IsString()
+  requestId?: string;
   @IsString()
   productionOrderId: string;
 
@@ -2298,6 +2307,9 @@ export class StationBatchReviewPieceDto {
 }
 
 export class StationBatchReviewDto {
+  @IsOptional()
+  @IsString()
+  requestId?: string;
   @IsString()
   @IsNotEmpty()
   currentStationCode: string;
@@ -2939,11 +2951,28 @@ export class SaveWoodOrderDraftDto {
   @IsOptional()
   @IsInt()
   engineSchemaVersion?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isFreeEntry?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(80)
+  customerId?: string | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  expectedRevision?: number;
 }
 
 export class UpdateWoodOrderDraftMetaDto {
   @IsOptional()
   @IsString()
+  @Matches(/\S/, { message: 'عنوان پروژه نمی‌تواند خالی باشد.' })
   @MaxLength(200)
   title?: string;
 
@@ -2951,6 +2980,132 @@ export class UpdateWoodOrderDraftMetaDto {
   @IsString()
   @MaxLength(500)
   handoverNote?: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  expectedRevision!: number;
+}
+
+export class LockWoodOrderDraftDto {
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
+}
+
+export class AssignNewCustomerInputDto {
+  @IsString()
+  @Matches(/\S/, { message: 'نام مشتری الزامی است.' })
+  @MaxLength(200)
+  fullName!: string;
+
+  @IsString()
+  @Matches(/\S/, { message: 'شماره تماس مشتری الزامی است.' })
+  @MaxLength(60)
+  phone!: string;
+}
+
+export class AssignCustomerToDraftDto {
+  @ValidateIf((obj) => !obj.newCustomer || obj.customerId !== undefined)
+  @IsString()
+  @Matches(/\S/, { message: 'شناسه مشتری الزامی است.' })
+  @MaxLength(80)
+  customerId?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AssignNewCustomerInputDto)
+  newCustomer?: AssignNewCustomerInputDto;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  expectedRevision!: number;
+}
+
+export class ConvertDraftToOrderDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  idempotencyKey?: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  expectedRevision!: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  customerId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  customerName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  customerPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  projectTitle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  projectOrigin?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  referrerId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  referrerName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  referrerPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  deliveryDestination?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  deliveryAddress?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  warehouseId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  acknowledgeDfmWarnings?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  warningAcknowledgmentNote?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  allowExperimentalMaterials?: boolean;
 }
 
 export class DuplicateWoodOrderDraftDto {
@@ -3086,11 +3241,10 @@ export class CompileStudioDraftDto {
   @MaxLength(120)
   idempotencyKey?: string;
 
-  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  expectedRevision?: number;
+  expectedRevision!: number;
 
   @IsOptional()
   @IsBoolean()
@@ -3100,6 +3254,10 @@ export class CompileStudioDraftDto {
   @IsString()
   @MaxLength(500)
   warningAcknowledgmentNote?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  allowExperimentalMaterials?: boolean;
 
   @IsOptional()
   @IsString()
@@ -3136,6 +3294,10 @@ export class ExpandPhase1SpecDto {
   @IsString()
   @MaxLength(500)
   warningAcknowledgmentNote?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  allowExperimentalMaterials?: boolean;
 
   @IsOptional()
   @Type(() => Number)
@@ -3266,6 +3428,8 @@ export const STUDIO_TEMPLATE_CATEGORIES = [
   'CURVE_PRESET',
   'OPTION_BUNDLE',
   'COMPOSITE_PROJECT',
+  'PARAMETRIC_ASSEMBLY',
+  'TRIM_STYLE',
 ] as const;
 export type StudioTemplateCategory = (typeof STUDIO_TEMPLATE_CATEGORIES)[number];
 
@@ -3277,6 +3441,32 @@ export class ListStudioTemplatesQueryDto {
   @IsOptional()
   @IsIn(STUDIO_TEMPLATE_CATEGORIES)
   category?: StudioTemplateCategory;
+
+  @IsOptional()
+  @IsIn(STUDIO_TEMPLATE_CATEGORIES)
+  templateType?: StudioTemplateCategory;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  displayCategory?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  folderName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  tag?: string;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined ? undefined : value === true || value === 'true' || value === '1',
+  )
+  @IsBoolean()
+  includeExperimental?: boolean;
 
   @IsOptional()
   @IsString()
@@ -3307,6 +3497,29 @@ export class CreateStudioTemplateDto {
   category!: StudioTemplateCategory;
 
   @IsOptional()
+  @IsIn(STUDIO_TEMPLATE_CATEGORIES)
+  templateType?: StudioTemplateCategory;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  displayCategory?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  folderName?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  isExperimental?: boolean;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -3333,6 +3546,31 @@ export class UpdateStudioTemplateDto {
   descriptionFa?: string | null;
 
   @IsOptional()
+  @IsIn(STUDIO_TEMPLATE_CATEGORIES)
+  templateType?: StudioTemplateCategory;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(80)
+  displayCategory?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(120)
+  folderName?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  isExperimental?: boolean;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -3345,4 +3583,348 @@ export class UpdateStudioTemplateDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+}
+
+// ───────────────────────── بانک متریال (WoodMaterialProfile) ─────────────────────────
+export const WOOD_MATERIAL_KINDS = [
+  'MDF',
+  'PARTICLEBOARD',
+  'PLYWOOD',
+  'HDF',
+  'SOLID_WOOD',
+  'PVC_FOAM',
+  'GLASS',
+  'METAL_PROFILE',
+  'OTHER',
+] as const;
+
+export const WOOD_MATERIAL_MAPPING_STATUSES = [
+  'MAPPED',
+  'EXPERIMENTAL',
+  'NEEDS_MAPPING',
+] as const;
+
+export class ListWoodMaterialsQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+
+  @IsOptional()
+  @IsIn(WOOD_MATERIAL_KINDS)
+  materialKind?: (typeof WOOD_MATERIAL_KINDS)[number];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.1)
+  thicknessMm?: number;
+
+  @IsOptional()
+  @IsIn(WOOD_MATERIAL_MAPPING_STATUSES)
+  mappingStatus?: (typeof WOOD_MATERIAL_MAPPING_STATUSES)[number];
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined ? undefined : value === true || value === 'true' || value === '1',
+  )
+  @IsBoolean()
+  includeExperimental?: boolean;
+}
+
+export class WoodMaterialSheetSizeDto {
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  widthMm!: number;
+
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  heightMm!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  trimMm?: number;
+}
+
+export class CreateWoodMaterialDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(80)
+  code!: string;
+
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(160)
+  nameFa!: string;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(80)
+  productId?: string | null;
+
+  @IsOptional()
+  @IsIn(WOOD_MATERIAL_MAPPING_STATUSES)
+  mappingStatus?: (typeof WOOD_MATERIAL_MAPPING_STATUSES)[number];
+
+  @IsIn(WOOD_MATERIAL_KINDS)
+  materialKind!: (typeof WOOD_MATERIAL_KINDS)[number];
+
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  nominalThicknessMm!: number;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  actualThicknessMm?: number | null;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => WoodMaterialSheetSizeDto)
+  allowedSheetSizes!: WoodMaterialSheetSizeDto[];
+
+  @IsOptional()
+  @IsBoolean()
+  hasGrain?: boolean;
+
+  @IsOptional()
+  @IsIn(['NONE', 'LENGTHWISE', 'WIDTHWISE'])
+  defaultGrain?: 'NONE' | 'LENGTHWISE' | 'WIDTHWISE';
+
+  @IsOptional()
+  @IsBoolean()
+  allowRotation?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(80)
+  veneerType?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  colorCode?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  bendable?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  minBendRadiusMm?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsObject()
+  curveMethodLimits?: Record<string, unknown> | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isExperimental?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateWoodMaterialDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(160)
+  nameFa?: string;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(80)
+  productId?: string | null;
+
+  @IsOptional()
+  @IsIn(WOOD_MATERIAL_MAPPING_STATUSES)
+  mappingStatus?: (typeof WOOD_MATERIAL_MAPPING_STATUSES)[number];
+
+  @IsOptional()
+  @IsIn(WOOD_MATERIAL_KINDS)
+  materialKind?: (typeof WOOD_MATERIAL_KINDS)[number];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  nominalThicknessMm?: number;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  actualThicknessMm?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => WoodMaterialSheetSizeDto)
+  allowedSheetSizes?: WoodMaterialSheetSizeDto[];
+
+  @IsOptional()
+  @IsBoolean()
+  hasGrain?: boolean;
+
+  @IsOptional()
+  @IsIn(['NONE', 'LENGTHWISE', 'WIDTHWISE'])
+  defaultGrain?: 'NONE' | 'LENGTHWISE' | 'WIDTHWISE';
+
+  @IsOptional()
+  @IsBoolean()
+  allowRotation?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(80)
+  veneerType?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsString()
+  @MaxLength(40)
+  colorCode?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  bendable?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  minBendRadiusMm?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_obj, value) => value !== null)
+  @IsObject()
+  curveMethodLimits?: Record<string, unknown> | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isExperimental?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class ResolveWoodMaterialsDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  materialId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  materialIds?: string[];
+}
+
+// ───────────────────────── تنظیمات مهندسی کارگاه و کالیبراسیون ─────────────────────────
+export class UpdateWorkshopEngineeringSettingsDto {
+  @IsObject()
+  settingsJson!: Record<string, unknown>;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  expectedVersion!: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isExperimental?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class CalibrateWorkshopEngineeringSettingsDto {
+  @IsIn(['WORKSHOP_VERIFIED', 'MATERIAL_VERIFIED'])
+  calibrationStatus!: 'WORKSHOP_VERIFIED' | 'MATERIAL_VERIFIED';
+
+  @IsString()
+  @Matches(/\S/, { message: 'توضیح کالیبراسیون الزامی است.' })
+  @MaxLength(500)
+  calibrationNote!: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  version?: number;
+
+  @IsOptional()
+  @IsIn(['all', ...CALIBRATION_KEYS])
+  target?: 'all' | (typeof CALIBRATION_KEYS)[number];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  caliperReadingMm?: number;
+}
+
+export class PreviewStandardsUpgradeDto {
+  @IsObject()
+  studioDraft!: Record<string, unknown>;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  targetVersion?: number;
+
+  @IsOptional()
+  @IsObject()
+  targetStandards?: Record<string, unknown>;
+}
+
+// ───────────────────────── پیش‌نمایش و کامپایل استودیو در سرور ─────────────────────────
+export class StudioCompilePreviewDto {
+  @IsObject()
+  studioDraft!: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  orderId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  revision?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  useActiveWorkshopSettings?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  experimentalRatePerSqM?: number;
 }

@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { ChequeFields } from "@/components/cheque-fields";
 import { MoneyInput } from "@/components/money-input";
+import { unitLabel } from "@/lib/currency";
 import { money, PAYMENT_LABELS, toFa } from "@/lib/format";
 import type { ChequeInput } from "@/lib/types";
 
@@ -127,8 +128,15 @@ export function AdjustSettlementDialog({
         );
       return;
     }
-    // ۱..۴ روش را عوض می‌کند — خانه‌ی دیگری برای تایپ نیست.
-    if (e.key >= "1" && e.key <= "4") {
+    // ۱..۴ روش را عوض می‌کند — وقتی فوکوس داخل فیلد عددی/متنی است نباید جلوی تایپ را بگیرد.
+    const tgt = e.target as HTMLElement | null;
+    const isInputTarget =
+      !!tgt &&
+      (tgt.tagName === "INPUT" ||
+        tgt.tagName === "TEXTAREA" ||
+        tgt.tagName === "SELECT" ||
+        tgt.isContentEditable);
+    if (!isInputTarget && e.key >= "1" && e.key <= "4") {
       const picked = methods[Number(e.key) - 1];
       if (picked) {
         e.preventDefault();
@@ -179,12 +187,12 @@ export function AdjustSettlementDialog({
             اختلافِ نهاییِ عملیات
           </div>
           <div className="mx-auto mt-2 flex max-w-56 items-center gap-2">
-            <MoneyInput
-              value={editedAmount}
-              onChange={(n) => setEditedAmount(Math.max(0, n))}
-              className="h-10 text-center text-xl font-bold"
-            />
-            <span className="text-xs text-muted-foreground">ریال</span>
+              <MoneyInput
+                value={editedAmount}
+                onChange={(n) => setEditedAmount(Math.max(0, n))}
+                className="h-10 text-center text-xl font-bold"
+              />
+              <span className="text-xs text-muted-foreground">{unitLabel()}</span>
           </div>
           {manualDelta !== 0 && (
             <div className="mt-1 text-[11px] text-muted-foreground">

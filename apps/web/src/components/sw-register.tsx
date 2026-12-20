@@ -7,6 +7,9 @@ import { useEffect } from "react";
 // در public است و توسط Next سرو می‌شود.
 export function ServiceWorkerRegister() {
   useEffect(() => {
+    if (process.env.NEXT_PUBLIC_KARDO_DESIGN_PREVIEW === "1") {
+      return;
+    }
     if (
       typeof window === "undefined" ||
       !("serviceWorker" in navigator)

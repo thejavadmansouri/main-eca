@@ -21,6 +21,7 @@ import com.warehouseos.operator.data.remote.dto.StationHandoverRequest
 import com.warehouseos.operator.data.remote.dto.StationHandoverResponse
 import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
+import com.warehouseos.operator.data.remote.dto.StationPartDto
 import com.warehouseos.operator.data.remote.dto.StationQueueResponseDto
 import com.warehouseos.operator.data.remote.dto.UpdateCollaborationSharesRequest
 import com.warehouseos.operator.data.remote.dto.UploadedEvidencePhotoDto
@@ -171,6 +172,8 @@ class WorkshopCollaborationRepository @Inject constructor(
         defectReason: String? = null,
         defectNotes: String? = null,
         photoUrl: String? = null,
+        autoRoute: Boolean? = null,
+        requestId: String? = null,
     ): ApiResult<StationHandoverResponse> =
         safeApiCall {
             api.stationHandover(
@@ -185,6 +188,8 @@ class WorkshopCollaborationRepository @Inject constructor(
                     defectReason = defectReason,
                     defectNotes = defectNotes,
                     photoUrl = photoUrl,
+                    autoRoute = autoRoute,
+                    requestId = requestId,
                 ),
             )
         }
@@ -260,6 +265,43 @@ class WorkshopCollaborationRepository @Inject constructor(
             val raw = order.customRoute.map(::normalizeCode).ifEmpty { DEFAULT_PIPELINE }
             val hasVeneer = raw.contains("VENEER_PRESS") || raw.contains("VACUUM")
             return if (hasVeneer) raw.filter { it != "PAINT" } else raw
+        }
+
+        fun hasEdgeBanding(part: StationPartDto): Boolean {
+            part.hasEdgeBanding?.let { return it }
+            return listOf(part.edgeL1, part.edgeL2, part.edgeW1, part.edgeW2).any { edge ->
+                val clean = edge?.trim().orEmpty()
+                clean.isNotEmpty() && !clean.equals("ندارد", ignoreCase = true) && clean != "-" && clean != "0"
+            }
+        }
+
+        private fun effectiveRouteForPiece(order: StationOrderDto, part: StationPartDto): List<String> {
+            val custom = part.customWorkflowSteps.map(::normalizeCode).filter { it.isNotBlank() }
+            if (custom.isNotEmpty()) return custom
+            var route = effectiveRouteFor(order)
+            if (!hasEdgeBanding(part)) {
+                route = route.filter { it != "EDGE" }
+            }
+            if (part.requiresCnc == false) {
+                route = route.filter { it != "CNC" }
+            }
+            return route.ifEmpty { listOf("SAW", "QC_PACK") }
+        }
+
+        /** ایستگاه بعدی قطعه با درنظر گرفتن مسیر اختصاصی/نوار لبه و CNC */
+        fun nextStationFor(
+            order: StationOrderDto,
+            part: StationPartDto,
+            currentStationCode: String,
+        ): String {
+            val current = normalizeCode(currentStationCode)
+            val route = effectiveRouteForPiece(order, part)
+            val idx = route.indexOf(current)
+            return when {
+                idx >= 0 && idx + 1 < route.size -> route[idx + 1]
+                current != "QC_PACK" -> "QC_PACK"
+                else -> "INST"
+            }
         }
 
         /** ایستگاه بعدی در مسیر سفارش را پیدا می‌کند تا تحویل قطعه با یک تپ انجام شود. */

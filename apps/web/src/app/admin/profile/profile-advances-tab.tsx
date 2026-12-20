@@ -17,8 +17,15 @@ import {
 
 import { getSalaryAdvances, submitAdvanceWithWorkflow } from "@/lib/api";
 import { EmployeeRow, SalaryAdvanceRow } from "@/lib/types";
-import { unitLabel } from "@/lib/currency";
-import { faDate, money, toFa } from "@/lib/format";
+import { convert, currencyConfig, unitLabel } from "@/lib/currency";
+import { faDate, formatNumberFa, toFa } from "@/lib/format";
+import { toJalali } from "@/lib/jalali";
+import {
+  buildAdvanceFingerprint,
+  clearAdvanceIdempotencyKey,
+  getOrCreateAdvanceIdempotencyKey,
+  isDeterministicAdvanceError,
+} from "@/app/admin/hr/advance-idempotency";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -60,20 +67,20 @@ const PERSIAN_MONTHS = [
 export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null }) {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const panelUnit = currencyConfig().panel;
+  const formatAdvanceMoney = (rialValue: number) =>
+    formatNumberFa(Math.round(convert(rialValue, "RIAL", panelUnit)));
 
+  const currentJalali = React.useMemo(() => toJalali(new Date()), []);
   const [isOpenModal, setIsOpenModal] = React.useState(false);
   const [amountValue, setAmountValue] = React.useState<number>(0);
-  const [periodYear, setPeriodYear] = React.useState<number>(1405);
-  const [periodMonth, setPeriodMonth] = React.useState<number>(8);
+  const [periodYear, setPeriodYear] = React.useState<number>(currentJalali.jy);
+  const [periodMonth, setPeriodMonth] = React.useState<number>(currentJalali.jm);
   const [reason, setReason] = React.useState("");
   const [paymentMethod, setPaymentMethod] = React.useState("CARD");
-  const nextIdempotencyKey = () =>
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `adv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const [idempotencyKey, setIdempotencyKey] = React.useState<string>(nextIdempotencyKey);
 
   const employeeId = employee?.id;
+  const idempotencyScope = `profile:${employeeId ?? "self"}`;
 
   const advancesQ = useQuery({
     queryKey: ["profile-advances", employeeId],
@@ -84,6 +91,7 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
   const createMutation = useMutation({
     mutationFn: submitAdvanceWithWorkflow,
     onSuccess: () => {
+      clearAdvanceIdempotencyKey(idempotencyScope);
       toast({
         title: "درخواست مساعده ثبت شد",
         description: "تقاضای شما در کارتابل اداری ثبت و جهت تایید ارجاع گردید.",
@@ -95,6 +103,9 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
       qc.invalidateQueries({ queryKey: ["office-kartabl"] });
     },
     onError: (err: any) => {
+      if (isDeterministicAdvanceError(err)) {
+        clearAdvanceIdempotencyKey(idempotencyScope);
+      }
       toast({
         variant: "destructive",
         title: "خطا در ثبت مساعده",
@@ -107,7 +118,6 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
     setAmountValue(0);
     setReason("");
     setPaymentMethod("CARD");
-    setIdempotencyKey(nextIdempotencyKey());
   }
 
   function handleSubmit() {
@@ -125,12 +135,22 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
       return;
     }
 
+    const fingerprint = buildAdvanceFingerprint({
+      employeeId,
+      amountRial: amountValue,
+      periodYear,
+      periodMonth,
+      paymentMethod,
+      reason,
+    });
+    const idempotencyKey = getOrCreateAdvanceIdempotencyKey(idempotencyScope, fingerprint);
+
     createMutation.mutate({
       employeeId,
       amount: amountValue,
       periodYear,
       periodMonth,
-      reason: reason || undefined,
+      reason: reason.trim() || undefined,
       paymentMethod,
       idempotencyKey,
     });
@@ -164,14 +184,20 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
         <CardContent className="p-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-center">
             <div className="p-3 rounded-xl bg-background border border-border/60">
-              <p className="text-[11px] text-muted-foreground font-medium">سقف مجاز ماهانه</p>
+              <p className="text-[11px] text-muted-foreground font-medium">مسیر بررسی و پرداخت</p>
               <p className="text-sm font-black text-foreground mt-1">
-                تا ۵۰٪ دستمزد پایه ماهانه
+                کارتابل تأیید اداری و پرداخت خزانه
               </p>
             </div>
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800">
               <p className="text-[11px] font-medium">تعداد کل درخواست‌ها</p>
-              <p className="text-lg font-black mt-1">{toFa(advances.length)}</p>
+              <p className="text-lg font-black mt-1">
+                {advancesQ.isLoading
+                  ? "..."
+                  : advancesQ.isError
+                  ? "—"
+                  : toFa(advances.length)}
+              </p>
             </div>
           </div>
         </CardContent>
@@ -186,7 +212,41 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
           </CardTitle>
         </CardHeader>
         <CardContent className="p-4">
-          {advances.length === 0 ? (
+          {advancesQ.isLoading ? (
+            <div className="py-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-2">
+              <Loader2 className="size-6 animate-spin text-primary" />
+              <p className="text-xs">در حال دریافت سوابق مساعده...</p>
+            </div>
+          ) : advancesQ.isError ? (
+            (advancesQ.error as { status?: number } | null)?.status === 403 ? (
+              <div
+                data-testid="profile-advances-forbidden-state"
+                className="py-10 text-center text-amber-700 flex flex-col items-center justify-center gap-2"
+              >
+                <AlertCircle className="size-6" />
+                <p className="text-xs font-bold">شما مجوز مشاهده سوابق مساعده را ندارید.</p>
+              </div>
+            ) : (
+              <div
+                data-testid="profile-advances-error-state"
+                className="py-10 text-center text-destructive flex flex-col items-center justify-center gap-3"
+              >
+                <AlertCircle className="size-6" />
+                <p className="text-xs font-bold">
+                  {(advancesQ.error as { message?: string } | null)?.message ||
+                    "خطا در دریافت سوابق مساعده"}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void advancesQ.refetch()}
+                >
+                  تلاش مجدد
+                </Button>
+              </div>
+            )
+          ) : advances.length === 0 ? (
             <div className="py-12 text-center text-muted-foreground flex flex-col items-center justify-center gap-2">
               <Coins className="size-8 text-muted-foreground/30" />
               <p className="text-xs">تاکنون درخواست مساعده‌ای ثبت نکرده‌اید.</p>
@@ -204,7 +264,7 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-black text-foreground font-mono">
-                          {money(adv.amount)} {unitLabel()}
+                          {formatAdvanceMoney(adv.amount)} {unitLabel(panelUnit)}
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground font-mono">
@@ -244,8 +304,9 @@ export function ProfileAdvancesTab({ employee }: { employee?: EmployeeRow | null
 
           <div className="space-y-4 py-2 text-start">
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold">مبلغ مساعده ({unitLabel()}):</Label>
+              <Label className="text-xs font-bold">مبلغ مساعده ({unitLabel(panelUnit)}):</Label>
               <MoneyInput
+                rialDisplayUnit={panelUnit}
                 placeholder="۰"
                 value={amountValue}
                 onChange={(n) => setAmountValue(Math.max(0, n))}

@@ -1,0 +1,435 @@
+/*
+ * ═══════════════════════════════════════════════════════════════════════════
+ * Kardo Design System v2 — Scoped Live Preview Layer
+ * ═══════════════════════════════════════════════════════════════════════════
+ * تمام قوانین این فایل فقط زمانی فعال می‌شوند که صفتِ
+ * `html[data-kardo-ds="proposed"]` روی ریشه نشسته باشد.
+ * در حالت `current` یا اجرای عادی برنامه (`:3001`) هیچ استایلی تغییر نمی‌کند.
+ * همچنین داخل `@media print` تمام تنظیمات چاپِ فاکتور و برچسب دست‌نخورده می‌ماند.
+ */
+
+@media screen {
+  html[data-kardo-ds="proposed"] {
+    /* ── Brand & Primary (WCAG 2.2 AA: #0F766E روی سفید = 5.45:1) ── */
+    --kardo-brand-turquoise: #0f766e;
+    --kardo-brand-turquoise-hover: #0d645e;
+    --kardo-brand-turquoise-bright: #14b8a6;
+    --kardo-brand-turquoise-tint: rgba(15, 118, 110, 0.1);
+    --kardo-brand-turquoise-ink: #0b5550;
+
+    /* هم‌راستاسازی توکن‌های میراثی اپل با هویت فیروزه‌ای کاردو */
+    --apple-blue: #0f766e;
+    --apple-blue-hover: #0d645e;
+    --apple-blue-tint: rgba(15, 118, 110, 0.1);
+    --apple-green: #15803d;
+    --apple-green-bright: #16a34a;
+    --apple-green-tint: rgba(21, 128, 61, 0.11);
+    --apple-red: #c81e1e;
+    --apple-red-bright: #dc2626;
+    --apple-red-tint: rgba(200, 30, 30, 0.1);
+    --apple-orange: #b45309;
+    --apple-orange-bright: #d97706;
+    --apple-orange-tint: rgba(180, 83, 9, 0.11);
+    --apple-purple: #6d28d9;
+    --apple-purple-tint: rgba(109, 40, 217, 0.1);
+    --apple-teal: #0f766e;
+
+    /* ── سطوح، متن و خطوط موییِ مهندسی‌شده ── */
+    --background: #f4f6f8;
+    --foreground: #0f172a;
+
+    --card: #ffffff;
+    --card-foreground: #0f172a;
+
+    --popover: #ffffff;
+    --popover-foreground: #0f172a;
+
+    --primary: #0f766e;
+    --primary-foreground: #ffffff;
+
+    --secondary: #e9eef3;
+    --secondary-foreground: #0f172a;
+
+    --muted: #eef2f6;
+    --muted-foreground: #475569;
+
+    --accent: rgba(15, 118, 110, 0.1);
+    --accent-foreground: #0b5550;
+
+    --destructive: #c81e1e;
+    --destructive-foreground: #ffffff;
+
+    --success: #15803d;
+    --success-foreground: #ffffff;
+    --warning: #b45309;
+    --warning-foreground: #ffffff;
+    --info: #0369a1;
+    --info-foreground: #ffffff;
+
+    --border: #dce3ea;
+    --input: #cbd5e1;
+    --separator: #e2e8f0;
+    --separator-strong: #cbd5e1;
+    --fill-quaternary: rgba(15, 23, 42, 0.045);
+    --ring: #0f766e;
+
+    --sidebar: #f8fafc;
+    --sidebar-foreground: #0f172a;
+    --sidebar-primary: #0f766e;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: rgba(15, 118, 110, 0.1);
+    --sidebar-accent-foreground: #0b5550;
+    --sidebar-border: #e2e8f0;
+    --sidebar-ring: #0f766e;
+
+    --chart-1: #0f766e;
+    --chart-2: #15803d;
+    --chart-3: #b45309;
+    --chart-4: #0369a1;
+    --chart-5: #6d28d9;
+
+    /* هندسه و تراکم سازمانی کاردو */
+    --radius: 0.75rem;
+    --kardo-table-head: #eef3f7;
+    --kardo-surface-subtle: #f8fafc;
+
+    /* ته‌رنگ‌های کنترل‌شدهٔ ستون‌های فاکتور فروش */
+    --grid-cream: #fffdf4;
+    --grid-mint: #effbf3;
+    --grid-pink: #fff1f7;
+
+    --shadow-2xs: 0 1px 1px rgb(15 23 42 / 0.03);
+    --shadow-xs: 0 1px 2px rgb(15 23 42 / 0.045), 0 0 0 1px rgb(15 23 42 / 0.03);
+    --shadow-sm: 0 3px 10px rgb(15 23 42 / 0.06), 0 0 0 1px rgb(15 23 42 / 0.04);
+    --shadow-md: 0 10px 28px rgb(15 23 42 / 0.09), 0 0 0 1px rgb(15 23 42 / 0.05);
+  }
+
+  html[data-kardo-ds="proposed"].dark {
+    --kardo-brand-turquoise: #2dd4bf;
+    --kardo-brand-turquoise-hover: #5eead4;
+    --kardo-brand-turquoise-bright: #5eead4;
+    --kardo-brand-turquoise-tint: rgba(45, 212, 191, 0.16);
+    --kardo-brand-turquoise-ink: #5eead4;
+
+    --apple-blue: #2dd4bf;
+    --apple-blue-hover: #5eead4;
+    --apple-blue-tint: rgba(45, 212, 191, 0.16);
+    --apple-green: #4ade80;
+    --apple-green-bright: #22c55e;
+    --apple-green-tint: rgba(74, 222, 128, 0.15);
+    --apple-red: #f87171;
+    --apple-red-bright: #ef4444;
+    --apple-red-tint: rgba(248, 113, 113, 0.16);
+    --apple-orange: #fbbf24;
+    --apple-orange-bright: #f59e0b;
+    --apple-orange-tint: rgba(251, 191, 36, 0.16);
+    --apple-purple: #c084fc;
+    --apple-purple-tint: rgba(192, 132, 252, 0.16);
+    --apple-teal: #2dd4bf;
+
+    --background: #0e1114;
+    --foreground: #f1f5f9;
+
+    --card: #151a1f;
+    --card-foreground: #f1f5f9;
+
+    --popover: #1b2229;
+    --popover-foreground: #f1f5f9;
+
+    --primary: #2dd4bf;
+    --primary-foreground: #042422;
+
+    --secondary: #1e262e;
+    --secondary-foreground: #f1f5f9;
+
+    --muted: #1a2128;
+    --muted-foreground: #94a3b8;
+
+    --accent: rgba(45, 212, 191, 0.16);
+    --accent-foreground: #5eead4;
+
+    --destructive: #f87171;
+    --destructive-foreground: #2b0707;
+
+    --success: #4ade80;
+    --success-foreground: #052e16;
+    --warning: #fbbf24;
+    --warning-foreground: #271a00;
+    --info: #38bdf8;
+    --info-foreground: #082f49;
+
+    --border: rgba(148, 163, 184, 0.2);
+    --input: rgba(148, 163, 184, 0.28);
+    --separator: rgba(148, 163, 184, 0.16);
+    --separator-strong: rgba(148, 163, 184, 0.3);
+    --fill-quaternary: rgba(148, 163, 184, 0.09);
+    --ring: #2dd4bf;
+
+    --sidebar: #11161b;
+    --sidebar-foreground: #f1f5f9;
+    --sidebar-primary: #2dd4bf;
+    --sidebar-primary-foreground: #042422;
+    --sidebar-accent: rgba(45, 212, 191, 0.16);
+    --sidebar-accent-foreground: #5eead4;
+    --sidebar-border: rgba(148, 163, 184, 0.16);
+    --sidebar-ring: #2dd4bf;
+
+    --chart-1: #2dd4bf;
+    --chart-2: #4ade80;
+    --chart-3: #fbbf24;
+    --chart-4: #38bdf8;
+    --chart-5: #c084fc;
+
+    --kardo-table-head: #1b2229;
+    --kardo-surface-subtle: #11161b;
+
+    --grid-cream: oklch(0.24 0.012 95);
+    --grid-mint: oklch(0.24 0.025 155);
+    --grid-pink: oklch(0.24 0.026 330);
+  }
+
+  html[data-kardo-ds="proposed"][data-contrast="high"]:not(.dark) {
+    --foreground: #020617;
+    --muted-foreground: #334155;
+    --border: #94a3b8;
+    --input: #64748b;
+    --separator: #cbd5e1;
+    --separator-strong: #64748b;
+    --kardo-brand-turquoise: #0b5d56;
+    --primary: #0b5d56;
+    --ring: #0b5d56;
+  }
+
+  html[data-kardo-ds="proposed"][data-contrast="high"].dark {
+    --foreground: #ffffff;
+    --muted-foreground: #cbd5e1;
+    --border: rgba(226, 232, 240, 0.38);
+    --input: rgba(226, 232, 240, 0.45);
+    --separator-strong: rgba(226, 232, 240, 0.42);
+  }
+
+  /* ── ایزوله‌سازی Bidi برای بارکد، کد کالا و مبالغ LTR درون RTL ── */
+  html[data-kardo-ds="proposed"] .nums-en,
+  html[data-kardo-ds="proposed"] code,
+  html[data-kardo-ds="proposed"] [data-bidi="ltr"] {
+    direction: ltr;
+    unicode-bidi: isolate;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── دکمه‌ها و کنترل‌های فرم: هندسهٔ تیز و حرفه‌ای ۸px به جای قرصیِ یکدست ── */
+  html[data-kardo-ds="proposed"] [data-slot="button"] {
+    border-radius: 0.5rem;
+    font-weight: 500;
+  }
+  html[data-kardo-ds="proposed"] [data-slot="button"].size-7,
+  html[data-kardo-ds="proposed"] [data-slot="button"].size-8,
+  html[data-kardo-ds="proposed"] [data-slot="button"].size-9 {
+    border-radius: 0.5rem;
+  }
+  html[data-kardo-ds="proposed"] [data-slot="button"].bg-primary:hover {
+    background-color: var(--kardo-brand-turquoise-hover);
+    color: var(--primary-foreground);
+  }
+
+  html[data-kardo-ds="proposed"] [data-slot="input"],
+  html[data-kardo-ds="proposed"] [data-slot="select-trigger"],
+  html[data-kardo-ds="proposed"] [data-slot="textarea"] {
+    border-radius: 0.5rem;
+    border-color: var(--input);
+  }
+  html[data-kardo-ds="proposed"] [data-slot="input"]:focus-visible,
+  html[data-kardo-ds="proposed"] [data-slot="select-trigger"]:focus-visible,
+  html[data-kardo-ds="proposed"] [data-slot="textarea"]:focus-visible {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px var(--kardo-brand-turquoise-tint);
+  }
+
+  /* ── کارت‌ها ── */
+  html[data-kardo-ds="proposed"] [data-slot="card"],
+  html[data-kardo-ds="proposed"] .apple-surface,
+  html[data-kardo-ds="proposed"] .kardo-card,
+  html[data-kardo-ds="proposed"] .apple-group {
+    border-radius: 0.75rem;
+    border-color: var(--border);
+    box-shadow: var(--shadow-xs);
+  }
+
+  /* ── برچسب‌های وضعیت (Badge) ── */
+  html[data-kardo-ds="proposed"] [data-slot="badge"] {
+    border-radius: 0.375rem;
+    font-weight: 600;
+  }
+
+  /* ── نوار بالای پنل (Topbar) ── */
+  html[data-kardo-ds="proposed"] header.sticky {
+    background-color: color-mix(in srgb, var(--card) 92%, transparent);
+    border-bottom-color: var(--border);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  @media (min-width: 640px) {
+    html[data-kardo-ds="proposed"] header.sticky {
+      height: 3rem;
+      min-height: 3rem;
+    }
+  }
+
+  /* ── سایدبار ناوبری ── */
+  html[data-kardo-ds="proposed"] aside {
+    background-color: var(--sidebar);
+    border-color: var(--sidebar-border);
+  }
+  html[data-kardo-ds="proposed"] aside a[aria-current="page"] {
+    background-color: var(--kardo-brand-turquoise-tint) !important;
+    color: var(--kardo-brand-turquoise-ink) !important;
+    font-weight: 600;
+    box-shadow: inset -3px 0 0 0 var(--kardo-brand-turquoise);
+  }
+  html[data-kardo-ds="proposed"] aside a[aria-current="page"] svg {
+    color: var(--kardo-brand-turquoise) !important;
+  }
+  html[data-kardo-ds="proposed"] aside [data-testid^="nav-badge-"].bg-\[\#0066d6\],
+  html[data-kardo-ds="proposed"] aside [data-testid^="section-badge-"].bg-\[\#0066d6\] {
+    background-color: var(--kardo-brand-turquoise);
+    color: var(--primary-foreground);
+  }
+
+  /* ── سربرگ یکپارچهٔ بخش (PageHeader) ── */
+  html[data-kardo-ds="proposed"] [data-page-header="true"] {
+    border-radius: 0.75rem;
+    border-color: var(--border);
+    border-inline-start: 3px solid var(--kardo-brand-turquoise);
+    background-color: var(--card);
+    padding: 0.75rem 1rem;
+    box-shadow: var(--shadow-xs);
+    backdrop-filter: none;
+  }
+  @media (min-width: 640px) {
+    html[data-kardo-ds="proposed"] [data-page-header="true"] {
+      padding: 0.875rem 1.25rem;
+    }
+  }
+  html[data-kardo-ds="proposed"] [data-page-header="true"] h1 {
+    font-size: 1.125rem;
+    letter-spacing: -0.015em;
+  }
+  html[data-kardo-ds="proposed"] [data-page-header="true"] [role="toolbar"] {
+    border-radius: 0.5rem;
+    background-color: var(--kardo-surface-subtle);
+    border-color: var(--border);
+  }
+
+  /* ── تب‌های سگمنتی ── */
+  html[data-kardo-ds="proposed"] [data-slot="tabs-list"] {
+    border-radius: 0.625rem;
+    background-color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 3px;
+    height: auto;
+    min-height: 2.375rem;
+  }
+  html[data-kardo-ds="proposed"] [data-slot="tabs-trigger"] {
+    border-radius: 0.4375rem;
+    font-size: 0.8125rem;
+    padding: 0.375rem 0.75rem;
+  }
+  /* خنثی‌سازی هایلایتِ گمراه‌کنندهٔ تب‌های غیرفعال (مثل تب کاردکس پیش از انتخاب) */
+  html[data-kardo-ds="proposed"] [data-slot="tabs-trigger"][data-state="inactive"] {
+    background-color: transparent !important;
+    border-color: transparent !important;
+    color: var(--muted-foreground) !important;
+    box-shadow: none !important;
+  }
+  html[data-kardo-ds="proposed"] [data-slot="tabs-trigger"][data-state="inactive"]:hover {
+    background-color: var(--fill-quaternary) !important;
+    color: var(--foreground) !important;
+  }
+  html[data-kardo-ds="proposed"] [data-slot="tabs-trigger"][data-state="active"] {
+    background-color: var(--card) !important;
+    color: var(--foreground) !important;
+    border-color: var(--border) !important;
+    box-shadow: var(--shadow-2xs), inset 0 -2px 0 0 var(--kardo-brand-turquoise) !important;
+  }
+
+  /* ── جداول عملیاتی متراکم (Dense Enterprise Tables) ── */
+  html[data-kardo-ds="proposed"] [data-slot="table-container"] {
+    border-radius: 0.75rem;
+    border: 1px solid var(--border);
+    background-color: var(--card);
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  /* جلوگیری از دو لایه border در جاهایی که Table خودش داخل Wrapper قرار دارد */
+  html[data-kardo-ds="proposed"] .rounded-md.border > [data-slot="table-container"],
+  html[data-kardo-ds="proposed"] .rounded-xl.border > [data-slot="table-container"],
+  html[data-kardo-ds="proposed"] .kardo-table-wrapper > [data-slot="table-container"],
+  html[data-kardo-ds="proposed"] .apple-table-wrapper > [data-slot="table-container"],
+  html[data-kardo-ds="proposed"] [data-slot="card"] [data-slot="table-container"] {
+    border: 0;
+    border-radius: 0;
+  }
+  html[data-kardo-ds="proposed"] [data-slot="table-head"] {
+    background-color: var(--kardo-table-head);
+    height: 2.375rem;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--muted-foreground);
+    border-bottom: 1px solid var(--border);
+  }
+  html[data-kardo-ds="proposed"] [data-slot="table-cell"] {
+    padding-top: 0.5625rem;
+    padding-bottom: 0.5625rem;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+  }
+  /* اصلاح فاصلهٔ چک‌باکس در RTL */
+  html[data-kardo-ds="proposed"] [data-slot="table-head"]:has([role="checkbox"]),
+  html[data-kardo-ds="proposed"] [data-slot="table-cell"]:has([role="checkbox"]) {
+    padding-inline-end: 0.25rem;
+    padding-inline-start: 0.75rem;
+  }
+  html[data-kardo-ds="proposed"] [data-slot="table-row"]:hover {
+    background-color: var(--kardo-brand-turquoise-tint);
+  }
+
+  /* ── نوار شاخص‌های کلیدی (KPI Strip) ── */
+  html[data-kardo-ds="proposed"] .apple-kpi {
+    border-radius: 0.75rem;
+    border-color: var(--border);
+    box-shadow: var(--shadow-xs);
+  }
+  html[data-kardo-ds="proposed"] .apple-kpi-cell {
+    position: relative;
+  }
+  html[data-kardo-ds="proposed"] .apple-kpi-value {
+    font-size: 1.1875rem;
+    letter-spacing: -0.015em;
+  }
+
+  /* ── نمای کارگاه / اپراتور لمسی (/admin/shop-floor) ── */
+  html[data-kardo-ds="proposed"] .rounded-\[16px\].border.bg-white {
+    border-radius: 0.75rem;
+    border-color: var(--border);
+    background-color: var(--card);
+    color: var(--card-foreground);
+  }
+  @media (max-width: 640px) {
+    html[data-kardo-ds="proposed"] button,
+    html[data-kardo-ds="proposed"] [role="tab"] {
+      min-height: 2.5rem;
+    }
+  }
+
+  /* ── احترام به تنظیم کاهش حرکت (Reduced Motion) ── */
+  @media (prefers-reduced-motion: reduce) {
+    html[data-kardo-ds="proposed"] *,
+    html[data-kardo-ds="proposed"] *::before,
+    html[data-kardo-ds="proposed"] *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

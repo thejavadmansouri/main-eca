@@ -1,13 +1,27 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { startOfTehranDay } from '../common/tehran-day';
+import {
+  WarehouseAccessActor,
+  WarehouseAccessService,
+} from '../warehouses/warehouse-access.service';
 
 /** داشبورد مدیریتی زنده — یک endpoint که همه‌ی KPIهای حیاتی را یک‌جا می‌دهد. */
 @Injectable()
 export class DashboardService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly warehouseAccess?: WarehouseAccessService,
+  ) {}
 
   private isMachinePlanDue(
-    plan: { intervalType: string; intervalAmount: number; lastDoneAt?: Date | null; lastDoneUsage?: number | null },
+    plan: {
+      intervalType: string;
+      intervalAmount: number;
+      lastDoneAt?: Date | null;
+      lastDoneUsage?: number | null;
+      createdAt?: Date | null;
+    },
     currentUsage: number,
     now: Date,
   ): boolean {
@@ -15,18 +29,37 @@ export class DashboardService {
       const base = plan.lastDoneUsage ?? 0;
       return Math.max(0, currentUsage - base) >= plan.intervalAmount;
     }
-    const base =
-      (plan.lastDoneAt ? new Date(plan.lastDoneAt) : null)?.getTime() ??
-      now.getTime();
-    return now.getTime() - base >= plan.intervalAmount * 86_400_000;
+    const baseDate = plan.lastDoneAt ?? plan.createdAt;
+    if (!baseDate) return false;
+    return now.getTime() - new Date(baseDate).getTime() >= plan.intervalAmount * 86_400_000;
   }
 
-  async adminDashboard() {
+  async adminDashboard(actor?: WarehouseAccessActor | null) {
     const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayStart = startOfTehranDay(now);
+    const allowedWarehouseIds = this.warehouseAccess
+      ? await this.warehouseAccess.resolveAllowedWarehouseIds(actor)
+      : null;
+
+    const warehouseFilter =
+      allowedWarehouseIds !== null ? { warehouseId: { in: allowedWarehouseIds } } : {};
+    const expiringLotsWhere = {
+      quantity: { gt: 0 },
+      expiryDate: { not: null, lte: new Date(now.getTime() + 30 * 86_400_000) },
+      product: { isActive: true, deletedAt: null },
+      ...(allowedWarehouseIds !== null
+        ? {
+            OR: [
+              { warehouseId: { in: allowedWarehouseIds } },
+              { warehouseId: null, location: { warehouseId: { in: allowedWarehouseIds } } },
+            ],
+          }
+        : {}),
+    };
 
     const [
       salesToday,
+      returnsToday,
       ordersInProgress,
       machinesDown,
       openWorkOrders,
@@ -34,17 +67,24 @@ export class DashboardService {
       dueMachinePlans,
       dueToolPlans,
       expiringLots,
+      expiringLotsCount,
       lowStock,
     ] = await Promise.all([
       this.prisma.saleInvoice.aggregate({
-        where: { createdAt: { gte: todayStart }, status: { not: 'CANCELLED' } },
+        where: { createdAt: { gte: todayStart }, status: { not: 'CANCELLED' }, ...warehouseFilter },
         _count: { id: true },
-        _sum: { total: true },
+        _sum: { subtotal: true, discount: true, financeCharge: true, total: true },
       }),
+      typeof (this.prisma as any).saleReturn?.aggregate === 'function'
+        ? this.prisma.saleReturn.aggregate({
+            where: { createdAt: { gte: todayStart }, ...warehouseFilter },
+            _sum: { refundAmount: true },
+          })
+        : Promise.resolve({ _sum: { refundAmount: 0 } }),
       this.prisma.productionOrder.count({ where: { status: 'IN_PROGRESS' } }),
       this.prisma.machine.count({ where: { status: { in: ['DOWN', 'MAINTENANCE'] } } }),
       this.prisma.machineWorkOrder.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS', 'BLOCKED'] } } }),
-      this.prisma.productShortage.count({ where: { status: 'OPEN' } }),
+      this.prisma.productShortage.count({ where: { status: 'OPEN', ...warehouseFilter } }),
       this.prisma.machineServicePlan.findMany({
         where: { active: true },
         include: { machine: { select: { id: true, code: true, name: true, currentUsage: true } } },
@@ -54,12 +94,15 @@ export class DashboardService {
         include: { tool: { select: { id: true, code: true, name: true, currentUsage: true } } },
       }),
       this.prisma.inventoryLot.findMany({
-        where: { expiryDate: { not: null, lte: new Date(now.getTime() + 30 * 86_400_000) } },
+        where: expiringLotsWhere,
         orderBy: { expiryDate: 'asc' },
         take: 10,
         include: { product: { select: { id: true, name: true } } },
       }),
-      this.lowStockCount(),
+      typeof (this.prisma as any).inventoryLot?.count === 'function'
+        ? this.prisma.inventoryLot.count({ where: expiringLotsWhere })
+        : Promise.resolve(0),
+      this.lowStockCount(allowedWarehouseIds),
     ]);
 
     const dueMachines = dueMachinePlans.filter((p) =>
@@ -67,11 +110,22 @@ export class DashboardService {
     );
     const dueTools = dueToolPlans.filter((p) => this.isMachinePlanDue(p, p.tool.currentUsage, now));
 
+    const grossToday =
+      salesToday._sum?.subtotal !== undefined && salesToday._sum?.discount !== undefined
+        ? (salesToday._sum.subtotal ?? 0) -
+          (salesToday._sum.discount ?? 0) +
+          (salesToday._sum.financeCharge ?? 0)
+        : (salesToday._sum?.total ?? 0);
+    const returnsAmountToday = returnsToday?._sum?.refundAmount ?? 0;
+    const netToday = grossToday - returnsAmountToday;
+
     return {
       at: now.toISOString(),
       salesToday: {
         count: salesToday._count?.id ?? 0,
-        total: salesToday._sum?.total ?? 0,
+        total: netToday,
+        grossTotal: grossToday,
+        returnsTotal: returnsAmountToday,
       },
       ordersInProgress,
       machinesDown,
@@ -94,6 +148,7 @@ export class DashboardService {
           link: `/admin/wood-industry/tools/${p.tool.id}`,
         })),
       ],
+      expiringLotsCount: Math.max(expiringLotsCount, expiringLots.length),
       expiringLots: expiringLots.map((lot) => ({
         id: lot.id,
         productName: lot.product.name,
@@ -106,16 +161,21 @@ export class DashboardService {
   }
 
   /** کالاهایی که موجودی کلشان زیر حداقل است */
-  private async lowStockCount() {
+  private async lowStockCount(allowedWarehouseIds: string[] | null = null) {
     const products = await this.prisma.product.findMany({
-      where: { isActive: true, minStock: { gt: 0 } },
+      where: { isActive: true, deletedAt: null, minStock: { gt: 0 } },
       select: { id: true, minStock: true },
     });
     if (products.length === 0) return 0;
 
     const groups = await this.prisma.inventory.groupBy({
       by: ['productId'],
-      where: { productId: { in: products.map((p) => p.id) } },
+      where: {
+        productId: { in: products.map((p) => p.id) },
+        ...(allowedWarehouseIds !== null
+          ? { location: { warehouseId: { in: allowedWarehouseIds } } }
+          : {}),
+      },
       _sum: { quantity: true },
     });
     const stockMap = new Map(groups.map((g) => [g.productId, g._sum.quantity ?? 0]));

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { toFa } from "@/lib/format";
-
+import { useAuthStore } from "@/lib/auth-store";
 import { uuid } from "@/lib/uuid";
 import type { Customer } from "@/lib/types";
 
@@ -207,29 +207,51 @@ const EMPTY_CART_PATCH: Partial<Cart> = {
 const MAX_CARTS = 10;
 
 export function useCarts() {
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+  const userIdRef = useRef<string | null>(userId);
+  // eslint-disable-next-line react-hooks/refs -- آینهٔ همزمان کاربر جاری برای ذخیره کلید یکتا
+  userIdRef.current = userId;
+
   const [carts, setCarts] = useState<Cart[]>(() => [emptyCart(1)]);
   const [activeId, setActiveId] = useState<string>("");
   const nextLabel = useRef(2);
 
   /*
-   * برگرداندنِ سبدِ جلسه‌ی قبل.
+   * برگرداندنِ سبدِ جلسه‌ی قبل — به‌تفکیک `userId` (02.05-F06).
    *
    * عمداً در effect است نه initializer: خواندنِ localStorage داخل initializer
-   * اولین رندرِ سرور و کلاینت را ناهمخوان می‌کند (هیدریشن می‌شکند). بعد از
-   * mount خوانده می‌شود؛ یک رندرِ اضافه بهای ناچیزی برای سبدی است که با قطعِ
-   * برق نمی‌سوزد.
+   * اولین رندرِ سرور و کلاینت را ناهمخوان می‌کند (هیدریشن می‌شکند). با تغییر
+   * کاربر یا خروج نیز سبدهای حافظه ریست می‌شوند و فقط سبدِ همان کاربر
+   * بازیابی می‌شود.
    */
   const restoredRef = useRef(false);
+  const loadedForUserRef = useRef<string | null | undefined>(undefined);
+  const [hydratedUserId, setHydratedUserId] = useState<
+    string | null | undefined
+  >(undefined);
+
+  /*
+   * کلید یکتای ثبت، به‌ازای هر تب.
+   *
+   * ref است نه state: مقدارش باید همان لحظه‌ی داخلِ mutationFn خوانده و نوشته
+   * شود. اگر state بود، بستارِ کهنه کلید قبلی را می‌دید و تلاش دوباره یک
+   * فاکتور تکراری می‌ساخت — دقیقاً همان چیزی که این کلید جلویش را می‌گیرد.
+   * همچنین کنار سبدها در localStorage ماندگار می‌شود تا با رفرش مرورگر در
+   * میانه ثبت فاکتور هم کلید حفظ شود (02.05-F01).
+   */
+  const idem = useRef<Record<string, string | null>>({});
 
   useEffect(() => {
-    const saved = loadSavedCarts();
+    const switchingUser =
+      loadedForUserRef.current !== undefined &&
+      loadedForUserRef.current !== userId;
+
+    loadedForUserRef.current = userId;
+    restoredRef.current = false;
+
+    const saved = loadSavedCarts(undefined, userId);
     if (saved) {
-      /*
-       * برگرداندنِ وضعیتِ ذخیره‌شده فقط بعد از mount ممکن است: داخلِ
-       * initializer، رندرِ سرور و کلاینت ناهمخوان می‌شد (هیدریشن می‌شکست).
-       * setState داخلِ effect اینجا عمدی است — sync با یک سیستمِ بیرونی
-       * (localStorage)، همان کاری که effect برایش ساخته شده.
-       */
+      idem.current = { ...(saved.idempotencyKeys ?? {}) };
       // eslint-disable-next-line react-hooks/set-state-in-effect -- بازگرداندنِ ذخیره‌ی بیرونی فقط بعد از mount ممکن است
       setCarts(saved.carts);
       if (saved.activeId) setActiveId(saved.activeId);
@@ -239,36 +261,36 @@ export function useCarts() {
       // شماره‌ی تبِ بعدی از بالاترین شماره‌ی بازگردانده ادامه یابد — وگرنه دو
       // تب با یک شماره روی نوار می‌نشینند.
       nextLabel.current = Math.max(1, ...saved.carts.map((c) => c.label)) + 1;
+    } else if (switchingUser) {
+      idem.current = {};
+      nextLabel.current = 2;
+      const fresh = emptyCart(1);
+      setCarts([fresh]);
+      setActiveId(fresh.id);
     }
     restoredRef.current = true;
-  }, []);
-
-  /*
-   * کلید یکتای ثبت، به‌ازای هر تب.
-   *
-   * ref است نه state: مقدارش باید همان لحظه‌ی داخلِ mutationFn خوانده و نوشته
-   * شود. اگر state بود، بستارِ کهنه کلید قبلی را می‌دید و تلاش دوباره یک
-   * فاکتور تکراری می‌ساخت — دقیقاً همان چیزی که این کلید جلویش را می‌گیرد.
-   */
-  const idem = useRef<Record<string, string | null>>({});
+    setHydratedUserId(userId);
+  }, [userId]);
 
   // اولین رندر: هنوز id نداریم چون در initializer ساخته شده.
   const current = carts.find((c) => c.id === activeId) ?? carts[0];
 
   /*
-   * ذخیره‌ی هر تغییر — ولی فقط بعد از اولین برگرداندن. بدون این نگهبان، اولین
-   * رندرِ خالی همان لحظه داده‌ی جلسه‌ی قبل را پاک می‌کرد.
-   *
-   * تبِ فعال از state خوانده می‌شود نه از activeRef: خواندنِ ref داخلِ effect
-   * نوشتنِ آن در رندر را برای کامپایلرِ React «تغییرِ مقدارِ مصرف‌شده در
-   * effect» می‌کند — همان که قبلاً بی‌صدا بود. `current.id` همان مقدار است،
-   * از منبعِ درست. اینجا بعد از تعریفِ `current` است، نه قبلش — آرایه‌ی
-   * وابستگی موقعِ ساختنِ effect ارزیابی می‌شود.
+   * ذخیره‌ی هر تغییر — ولی فقط پس از همگام‌سازی کامل `hydratedUserId === userId`.
+   * بدون این نگهبان، در رندر اول یا لحظه تغییر کاربر، اثر ذخیره ممکن است
+   * سبدِ پیش‌فرض یا سبدِ کاربر قبلی را در کلیدِ کاربر جدید بنویسد.
    */
   useEffect(() => {
-    if (!restoredRef.current) return;
-    saveCarts(carts, current.id);
-  }, [carts, current.id]);
+    if (
+      !restoredRef.current ||
+      hydratedUserId !== userId ||
+      loadedForUserRef.current !== userId ||
+      !userId
+    ) {
+      return;
+    }
+    saveCarts(carts, current.id, undefined, idem.current, userId);
+  }, [carts, current.id, userId, hydratedUserId]);
 
   /*
    * تبِ فعال در یک ref هم نگه داشته می‌شود تا همه‌ی توابع زیر **هویت ثابت**
@@ -312,13 +334,44 @@ export function useCarts() {
 
   const ensureIdem = useCallback(() => {
     const id = activeRef.current;
-    if (!idem.current[id]) idem.current[id] = uuid();
+    if (!idem.current[id]) {
+      idem.current[id] = uuid();
+      if (
+        restoredRef.current &&
+        loadedForUserRef.current === userIdRef.current &&
+        userIdRef.current
+      ) {
+        saveCarts(
+          cartsRef.current,
+          activeRef.current,
+          undefined,
+          idem.current,
+          userIdRef.current,
+        );
+      }
+    }
     return idem.current[id]!;
   }, []);
 
   /** سبد عوض شد ⇒ این دیگر همان فاکتور نیست ⇒ کلید باطل. */
   const invalidateIdem = useCallback(() => {
-    idem.current[activeRef.current] = null;
+    const id = activeRef.current;
+    if (idem.current[id]) {
+      idem.current[id] = null;
+      if (
+        restoredRef.current &&
+        loadedForUserRef.current === userIdRef.current &&
+        userIdRef.current
+      ) {
+        saveCarts(
+          cartsRef.current,
+          activeRef.current,
+          undefined,
+          idem.current,
+          userIdRef.current,
+        );
+      }
+    }
   }, []);
 
   const addCart = useCallback((opts?: { ephemeral?: boolean }) => {

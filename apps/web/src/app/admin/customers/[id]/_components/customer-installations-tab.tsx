@@ -303,7 +303,7 @@ export function CustomerInstallationsTab({ customerId, customerName }: CustomerI
                 customerId,
                 customerName,
                 projectAddress: newAddress,
-                contactPhone: newPhone || "09120000000",
+                contactPhone: newPhone.trim() || "",
                 installerLead: newInstaller,
                 driverName: newDriver,
                 scheduledDate: newScheduledDate,

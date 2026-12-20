@@ -1860,7 +1860,10 @@ export default function ManufacturingPage() {
           if (typeof fn !== "function") return;
           setPendingMetaDraftId(draft.id);
           try {
-            const updated = await fn(draft.id, patch);
+            const updated = await fn(draft.id, {
+              ...patch,
+              ...(typeof draft.revision === "number" ? { expectedRevision: draft.revision } : {}),
+            });
             await queryClient.invalidateQueries({ queryKey: ["wood-order-drafts"] });
             toast({ title: "مشخصات پیش‌نویس ذخیره شد", description: updated.title });
           } catch (err: any) {

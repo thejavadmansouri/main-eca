@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LoadingState, ErrorState } from "@/components/states";
-import { getProductKardex } from "@/lib/api";
+import { getLocations, getProductKardex, getWarehouses } from "@/lib/api";
 import { money, qty, faDate, formatDateTime, toFa } from "@/lib/format";
 import {
   PRESETS,
@@ -66,9 +66,29 @@ export function ProductKardex({
 }) {
   const [preset, setPreset] = React.useState<PresetRange | "all">("all");
   const [action, setAction] = React.useState<InventoryAction | "">("");
+  const [warehouseId, setWarehouseId] = React.useState<string>("");
+  const [locationId, setLocationId] = React.useState<string>("");
   const [page, setPage] = React.useState(1);
 
-  React.useEffect(() => setPage(1), [preset, action]);
+  React.useEffect(() => setPage(1), [preset, action, warehouseId, locationId]);
+
+  const warehousesQ = useQuery({
+    queryKey: ["warehouses", "kardex-filter"],
+    queryFn: () => getWarehouses(),
+    staleTime: 120_000,
+  });
+
+  const locationsQ = useQuery({
+    queryKey: ["locations", "kardex-filter"],
+    queryFn: () => getLocations(),
+    staleTime: 120_000,
+  });
+
+  const availableLocations = React.useMemo(() => {
+    const locs = locationsQ.data ?? [];
+    if (!warehouseId) return locs;
+    return locs.filter((l) => l.warehouseId === warehouseId);
+  }, [locationsQ.data, warehouseId]);
 
   const dates = React.useMemo(
     () => (preset === "all" ? {} : presetDates(preset)),
@@ -77,11 +97,13 @@ export function ProductKardex({
   const limit = 20;
 
   const q = useQuery({
-    queryKey: ["kardex", productId, dates, action, page],
+    queryKey: ["kardex", productId, dates, action, warehouseId, locationId, page],
     queryFn: () =>
       getProductKardex(productId, {
         ...dates,
         action: action || undefined,
+        warehouseId: warehouseId || undefined,
+        locationId: locationId || undefined,
         page,
         limit,
       }),
@@ -123,14 +145,22 @@ export function ProductKardex({
           کاردکس (گردش کالا)
         </CardTitle>
         <div className="flex items-center gap-2">
-          {q.data ? (
+          {q.isLoading ? (
+            <Badge variant="secondary">در حال بارگذاری...</Badge>
+          ) : !q.isError && q.data ? (
             <Badge variant="secondary" className="tabular-nums">
               موجودی فعلی: {qty(q.data.currentStock)}
+              {q.data.product?.unit ? ` ${q.data.product.unit}` : ""}
             </Badge>
           ) : null}
           <ExportButton
             endpoint={`/inventory/kardex/${productId}`}
-            params={{ ...dates, action: action || undefined }}
+            params={{
+              ...dates,
+              action: action || undefined,
+              warehouseId: warehouseId || undefined,
+              locationId: locationId || undefined,
+            }}
             fileName="کاردکس"
           />
         </div>
@@ -169,12 +199,70 @@ export function ProductKardex({
               </option>
             ))}
           </select>
+          <select
+            value={warehouseId}
+            onChange={(e) => {
+              setWarehouseId(e.target.value);
+              setLocationId("");
+            }}
+            disabled={warehousesQ.isLoading || warehousesQ.isError}
+            className="h-9 rounded-md border bg-background px-2 text-sm"
+            aria-label="فیلتر انبار"
+          >
+            <option value="">
+              {warehousesQ.isLoading
+                ? "در حال بارگذاری انبارها..."
+                : warehousesQ.isError
+                  ? "خطا در دریافت انبارها"
+                  : "همه‌ی انبارها"}
+            </option>
+            {(warehousesQ.data ?? []).map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={locationId}
+            onChange={(e) => setLocationId(e.target.value)}
+            disabled={locationsQ.isLoading || locationsQ.isError}
+            className="h-9 rounded-md border bg-background px-2 text-sm"
+            aria-label="فیلتر قفسه"
+          >
+            <option value="">
+              {locationsQ.isLoading
+                ? "در حال بارگذاری قفسه‌ها..."
+                : locationsQ.isError
+                  ? "خطا در دریافت قفسه‌ها"
+                  : "همه‌ی قفسه‌ها"}
+            </option>
+            {availableLocations.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </select>
         </div>
+
+        {warehousesQ.isError ? (
+          <ErrorState
+            error={warehousesQ.error}
+            message="خطا در دریافت فهرست انبارها."
+            onRetry={() => warehousesQ.refetch()}
+          />
+        ) : null}
+        {locationsQ.isError ? (
+          <ErrorState
+            error={locationsQ.error}
+            message="خطا در دریافت فهرست قفسه‌ها."
+            onRetry={() => locationsQ.refetch()}
+          />
+        ) : null}
 
         {q.isLoading ? (
           <LoadingState />
         ) : q.isError ? (
-          <ErrorState onRetry={() => q.refetch()} />
+          <ErrorState error={q.error} onRetry={() => q.refetch()} />
         ) : (
           <>
             <KardexTable
@@ -185,6 +273,8 @@ export function ProductKardex({
               faDateTime={formatDateTime}
               toFa={toFa}
               summary={q.data?.summary}
+              openingBalance={q.data?.openingBalance}
+              unit={q.data?.product?.unit}
               productId={productId}
               canEdit={canEdit}
             />
