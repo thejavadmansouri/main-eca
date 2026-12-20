@@ -114,7 +114,7 @@ describe("NEW-07-03 & NEW-07-01 — apiFetch station & kiosk operator 401 race i
   async function seedMediaCacheForActiveStation(assetId: string) {
     const prevFetch = globalThis.fetch;
     globalThis.fetch = vi.fn().mockResolvedValueOnce(
-      new Response(new Blob(["img-bytes"], { type: "image/png" }), {
+      new Response("img-bytes", {
         status: 200,
         headers: { "content-type": "image/png" },
       }),
