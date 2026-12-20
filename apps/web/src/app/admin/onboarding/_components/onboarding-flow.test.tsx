@@ -1,6 +1,6 @@
 import * as React from "react";
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { OnboardingHeader } from "./onboarding-header";
 import { PaymentMethodsGuide } from "./payment-methods-guide";
 import { OnboardingReadinessFooter } from "./onboarding-readiness-footer";
@@ -15,6 +15,10 @@ vi.mock("next/navigation", () => ({
 }));
 
 describe("Onboarding Header & Readiness Components", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("renders header with step counts and appropriate badge for incomplete workshop", () => {
     const onDismiss = vi.fn();
     const onPrimary = vi.fn();
