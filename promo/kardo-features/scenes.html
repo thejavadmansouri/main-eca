@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>Kardo — features video</title>
+<style>
+@font-face { font-family: Vazirmatn; src: url(../../apps/web/src/app/fonts/Vazirmatn-arabic.woff2) format('woff2'); font-weight: 100 900; unicode-range: U+0600-06FF, U+0750-077F, U+200C-200E, U+FB50-FDFF, U+FE70-FEFF, U+06F0-06F9; }
+@font-face { font-family: Vazirmatn; src: url(../../apps/web/src/app/fonts/Vazirmatn-latin.woff2) format('woff2'); font-weight: 100 900; }
+:root {
+  --primary: #2563EB; --primary-2: #3B82F6; --success: #1A9951; --danger: #E30117;
+  --warning: #B45309; --info: #7C3AED; --ink: #0F172A; --bg: #F8FAFC; --border: #E2E8F0;
+  --muted: #64748B;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; background: #020617; }
+body { font-family: Vazirmatn, Tahoma, sans-serif; color: #fff; font-feature-settings: "tnum"; }
+#stage { position: relative; width: 1920px; height: 1080px; overflow: hidden;
+  background: radial-gradient(1200px 800px at 80% 10%, #10224a 0%, transparent 60%),
+              radial-gradient(900px 700px at 10% 90%, #0b1a3a 0%, transparent 60%),
+              linear-gradient(160deg, #050b1a 0%, #0a1326 55%, #030712 100%); }
+.grid-bg { position: absolute; inset: 0; opacity: .25;
+  background-image: linear-gradient(rgba(148,163,184,.08) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,.08) 1px, transparent 1px);
+  background-size: 64px 64px; mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%); }
+.blob { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .45; }
+#blob1 { width: 620px; height: 620px; background: #1d4ed8; }
+#blob2 { width: 520px; height: 520px; background: #7c3aed; opacity: .25; }
+#blob3 { width: 420px; height: 420px; background: #1A9951; opacity: .18; }
+
+.scene { position: absolute; inset: 0; opacity: 0; display: none; }
+.split { display: flex; align-items: center; height: 100%; padding: 0 130px; gap: 90px; }
+.copy { width: 640px; flex: none; }
+.visual { flex: 1; display: flex; justify-content: center; align-items: center; position: relative; height: 100%; }
+.kicker { display: inline-flex; align-items: center; gap: 12px; font-size: 26px; font-weight: 600; color: #93c5fd;
+  background: rgba(37,99,235,.15); border: 1px solid rgba(96,165,250,.35); padding: 8px 22px; border-radius: 999px; }
+.kicker .num { font-weight: 800; color: #fff; }
+h2 { font-size: 76px; font-weight: 800; line-height: 1.25; margin: 30px 0 22px; letter-spacing: -.5px; }
+h2 em { font-style: normal; background: linear-gradient(90deg, #60a5fa, #a78bfa); -webkit-background-clip: text; color: transparent; }
+.lead { font-size: 30px; color: #cbd5e1; line-height: 1.8; margin-bottom: 34px; }
+.bullets { list-style: none; display: grid; gap: 18px; }
+.bullets li { display: flex; align-items: center; gap: 18px; font-size: 29px; color: #e2e8f0; font-weight: 500; }
+.bullets li .ic { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; flex: none;
+  background: rgba(59,130,246,.18); border: 1px solid rgba(96,165,250,.35); }
+.bullets li .ic svg { width: 24px; height: 24px; stroke: #93c5fd; }
+
+/* light UI mock window */
+.win { background: #fff; color: var(--ink); border-radius: 26px; overflow: hidden; width: 900px;
+  box-shadow: 0 50px 120px -20px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.08); }
+.win .bar { height: 58px; background: var(--bg); border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 22px; gap: 14px; }
+.win .bar .dots { display: flex; gap: 8px; margin-inline-start: auto; direction: ltr; }
+.win .bar .dots i { width: 13px; height: 13px; border-radius: 50%; background: #cbd5e1; display: block; }
+.win .bar .title { font-size: 20px; font-weight: 700; color: #334155; display: flex; align-items: center; gap: 10px; }
+.win .bar .title img { width: 30px; height: 30px; border-radius: 8px; }
+.win .body { padding: 28px; }
+.muted { color: var(--muted); }
+.ltr { direction: ltr; unicode-bidi: isolate; display: inline-block; }
+.chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; font-size: 18px; font-weight: 600; }
+.c-blue { background: #DBEAFE; color: #1D4ED8; } .c-green { background: #DCFCE7; color: #15803D; }
+.c-red { background: #FEE2E2; color: #B91C1C; } .c-amber { background: #FEF3C7; color: #92400E; }
+.c-violet { background: #EDE9FE; color: #6D28D9; } .c-slate { background: #F1F5F9; color: #334155; }
+.input { border: 2px solid var(--primary); border-radius: 14px; padding: 14px 18px; font-size: 22px; display: flex; align-items: center; gap: 12px; background: #fff;
+  box-shadow: 0 0 0 5px rgba(37,99,235,.12); }
+.caret { display: inline-block; width: 2px; height: 26px; background: var(--primary); vertical-align: middle; }
+table { width: 100%; border-collapse: collapse; font-size: 20px; }
+th { text-align: start; color: var(--muted); font-weight: 600; font-size: 17px; padding: 12px 10px; border-bottom: 1px solid var(--border); }
+td { padding: 15px 10px; border-bottom: 1px solid #F1F5F9; }
+td.num, th.num { text-align: end; }
+.kbd { font-family: Vazirmatn, monospace; font-size: 16px; padding: 3px 9px; border-radius: 7px; background: #F1F5F9; border: 1px solid var(--border); border-bottom-width: 3px; color: #334155; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; border-radius: 14px; padding: 15px 22px; font-size: 21px; font-weight: 700; }
+.btn-primary { background: var(--primary); color: #fff; } .btn-ghost { background: #F1F5F9; color: #334155; }
+.toast { position: absolute; background: #fff; color: var(--ink); border-radius: 20px; padding: 20px 24px; display: flex; gap: 16px; align-items: center;
+  box-shadow: 0 30px 70px -10px rgba(0,0,0,.55); border: 1px solid var(--border); font-size: 21px; width: 470px; }
+.toast .tic { width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; flex: none; }
+.toast .tic svg { width: 28px; height: 28px; }
+.toast b { display: block; font-size: 22px; margin-bottom: 4px; }
+
+/* chrome */
+#topbar { position: absolute; top: 46px; right: 130px; left: 130px; display: flex; align-items: center; justify-content: space-between; opacity: 0; z-index: 5; }
+#topbar .brand { display: flex; align-items: center; gap: 14px; font-size: 28px; font-weight: 800; }
+#topbar .brand img { width: 46px; height: 46px; border-radius: 12px; }
+#chapters { display: flex; gap: 10px; direction: rtl; }
+#chapters i { display: block; width: 34px; height: 6px; border-radius: 3px; background: rgba(148,163,184,.3); }
+#chapters i.on { background: #60a5fa; width: 60px; }
+#progress { position: absolute; bottom: 0; right: 0; height: 5px; background: linear-gradient(270deg, #2563EB, #7C3AED); z-index: 5; }
+
+/* intro / outro */
+.center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.logo-xl { width: 230px; height: 230px; border-radius: 56px; box-shadow: 0 40px 120px -10px rgba(37,99,235,.7); }
+.ring { position: absolute; inset: 0; border-radius: 56px; border: 2px solid rgba(96,165,250,.4); }
+.hero-title { font-size: 150px; font-weight: 900; margin-top: 40px; line-height: 1.1; }
+.hero-sub { font-size: 44px; color: #cbd5e1; font-weight: 500; margin-top: 16px; }
+.hero-tags { display: flex; gap: 18px; margin-top: 46px; }
+.hero-tags span { font-size: 28px; padding: 12px 30px; border-radius: 999px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.14); color: #e2e8f0; }
+
+/* rack map */
+.rack { display: grid; grid-template-columns: repeat(8, 1fr); gap: 10px; direction: ltr; }
+.cell { height: 52px; border-radius: 10px; display: grid; place-items: center; font-size: 14px; font-weight: 700; color: #fff; }
+.cell.g { background: #1A9951; } .cell.a { background: #D97706; } .cell.r { background: #E30117; } .cell.e { background: #E2E8F0; color: #94a3b8; }
+.cell.hl { background: var(--primary); position: relative; }
+
+/* timeline */
+.tl { display: grid; gap: 12px; }
+.tl .row { display: flex; align-items: center; gap: 16px; padding: 13px 16px; border-radius: 14px; background: var(--bg); border: 1px solid var(--border); font-size: 19px; }
+.tl .row .dot { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex: none; color: #fff; font-weight: 800; font-size: 22px; }
+.tl .row .when { margin-inline-start: auto; color: var(--muted); font-size: 16px; }
+
+/* phone */
+.phone { width: 400px; height: 820px; border-radius: 58px; background: #0b1220; padding: 14px; box-shadow: 0 50px 120px -20px rgba(0,0,0,.8), 0 0 0 2px #1e293b, inset 0 0 0 2px #334155; position: relative; }
+.phone .scr { width: 100%; height: 100%; border-radius: 46px; overflow: hidden; background: var(--bg); color: var(--ink); position: relative; }
+.phone .notch { position: absolute; top: 26px; left: 50%; transform: translateX(-50%); width: 110px; height: 30px; background: #0b1220; border-radius: 20px; z-index: 3; }
+.app-head { background: var(--primary); color: #fff; padding: 74px 24px 22px; }
+.app-head .t { font-size: 26px; font-weight: 800; } .app-head .s { font-size: 17px; opacity: .85; margin-top: 4px; }
+.viewfinder { margin: 22px; height: 330px; border-radius: 26px; background: #0f172a; position: relative; overflow: hidden; display: grid; place-items: center; }
+.viewfinder .corner { position: absolute; width: 44px; height: 44px; border: 5px solid #60a5fa; }
+.bars { display: flex; gap: 4px; height: 120px; align-items: stretch; direction: ltr; }
+.bars i { display: block; background: #e2e8f0; }
+.laser { position: absolute; left: 30px; right: 30px; height: 4px; background: #ef4444; box-shadow: 0 0 22px 6px rgba(239,68,68,.6); border-radius: 2px; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; border-radius: 30px 30px 0 0; padding: 26px; box-shadow: 0 -20px 50px rgba(15,23,42,.18); }
+.task { display: flex; align-items: center; gap: 14px; background: #fff; border: 1px solid var(--border); border-radius: 18px; padding: 16px; margin: 0 18px 12px; font-size: 19px; }
+.task .ck { width: 34px; height: 34px; border-radius: 10px; border: 2px solid #cbd5e1; display: grid; place-items: center; flex: none; }
+.task .ck.done { background: var(--success); border-color: var(--success); }
+
+/* shop */
+.pgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.pcard { border: 1px solid var(--border); border-radius: 18px; padding: 16px; background: #fff; }
+.pimg { height: 130px; border-radius: 12px; background: linear-gradient(135deg, #EFF6FF, #E0E7FF); display: grid; place-items: center; margin-bottom: 12px; }
+.pimg svg { width: 64px; height: 64px; stroke: #2563EB; }
+.pcard .n { font-size: 19px; font-weight: 700; } .pcard .p { font-size: 18px; color: var(--primary); font-weight: 800; margin-top: 6px; }
+
+/* kpi */
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.kpi { border-radius: 18px; padding: 18px; background: var(--bg); border: 1px solid var(--border); }
+.kpi .l { font-size: 17px; color: var(--muted); } .kpi .v { font-size: 30px; font-weight: 800; margin-top: 8px; }
+.chart { display: flex; align-items: flex-end; gap: 22px; height: 260px; padding: 20px 10px 0; border-bottom: 2px solid var(--border); }
+.chart .b { flex: 1; border-radius: 12px 12px 4px 4px; background: linear-gradient(180deg, #3B82F6, #1D4ED8); }
+.chart .b.last { background: linear-gradient(180deg, #34d399, #1A9951); }
+.days { display: flex; gap: 22px; padding: 10px 10px 0; } .days span { flex: 1; text-align: center; font-size: 16px; color: var(--muted); }
+.pbar { height: 14px; border-radius: 7px; background: #E2E8F0; overflow: hidden; } .pbar i { display: block; height: 100%; background: var(--success); border-radius: 7px; }
+
+/* features grid */
+.fgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 26px; width: 1560px; }
+.fcard { background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.12); border-radius: 26px; padding: 30px 28px; }
+.fcard .fi { width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; margin-bottom: 20px; }
+.fcard .fi svg { width: 34px; height: 34px; stroke: #fff; }
+.fcard b { font-size: 29px; display: block; margin-bottom: 8px; } .fcard span { font-size: 21px; color: #94a3b8; line-height: 1.6; }
+svg { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="grid-bg"></div>
+  <div class="blob" id="blob1"></div><div class="blob" id="blob2"></div><div class="blob" id="blob3"></div>
+
+  <div id="topbar">
+    <div class="brand"><img src="../../apps/web/public/kardo-mark.png" alt="">کاردو</div>
+    <div id="chapters"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+
+  <!-- 1. Intro -->
+  <section class="scene" data-start="0" data-end="6">
+    <div class="center">
+      <div style="position:relative;display:grid;place-items:center">
+        <div class="ring" data-anim="ring" data-at="0.4" style="width:230px;height:230px"></div>
+        <div class="ring" data-anim="ring" data-at="1.1" style="width:230px;height:230px"></div>
+        <img class="logo-xl" src="../../apps/web/public/kardo-mark.png" alt="" data-anim="pop" data-at="0.2">
+      </div>
+      <div class="hero-title" data-anim="up" data-at="1.0">کاردو</div>
+      <div class="hero-sub" data-anim="up" data-at="1.6">فروش، حساب مشتری و انبار — همه در یک سامانه</div>
+      <div class="hero-tags">
+        <span data-anim="up" data-at="2.4">ویژه فروشگاه‌های لوازم یدکی</span>
+        <span data-anim="up" data-at="2.6">وب، دسکتاپ و اندروید</span>
+        <span data-anim="up" data-at="2.8">کاملاً فارسی</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. POS -->
+  <section class="scene" data-start="6" data-end="14" data-chapter="0">
+    <div class="split">
+      <div class="copy">
+        <div class="kicker" data-anim="up" data-at="0.2"><span class="num">۰۱</span> صندوق فروش</div>
+        <h2 data-anim="up" data-at="0.4">فاکتور در <em>چند ثانیه</em></h2>
+        <p class="lead" data-anim="up" data-at="0.6">صندوقی سریع و کیبوردمحور برای شلوغ‌ترین ساعت‌های فروشگاه.</p>
+        <ul class="bullets">
+          <li data-anim="right" data-at="1.0"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 5v14M7 5v14M11 5v14M15 5v14M19 5v14"/></svg></span>جستجو با نام، کد فنی یا بارکد</li>
+          <li data-anim="right" data-at="1.2"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></span>کار کامل با کیبورد، بدون ماوس</li>
+          <li data-anim="right" data-at="1.4"><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/><path d="M9 7h6M9 11h6"/></svg></span>پیش‌فاکتور، مرجوعی و چاپ رسید حرارتی</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <div class="win" data-anim="float" data-at="0.3">
+          <div class="bar"><div class="title"><img src="../../apps/web/public/kardo-mark.png" alt="">صندوق فروش — فاکتور جدید</div><div class="dots"><i></i><i></i><i></i></div></div>
+          <div class="body">
+            <div class="input"><svg viewBox="0 0 24 24" width="26" height="26" style="stroke:#64748B"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span data-anim="type" data-at="1.0" data-dur="1.2" data-text="لنت ترمز جلو پژو ۲۰۶"></span><span class="caret" data-anim="caret"></span><span style="margin-inline-start:auto" class="kbd">F2</span></div>
+            <table style="margin-top:22px">
+              <thead><tr><th>کالا</th><th>تعداد</th><th class="num">مبلغ (ریال)</th></tr></thead>
+              <tbody>
+                <tr data-anim="row" data-at="2.4"><td><b>لنت ترمز جلو ۲۰۶</b><div class="muted" style="font-size:16px">برند: پارس لنت</div></td><td>۱</td><td class="num">۱۲،۵۰۰،۰۰۰</td></tr>
+                <tr data-anim="row" data-at="3.0"><td><b>فیلتر روغن</b><div class="muted" style="font-size:16px">برند: سرکان</div></td><td>۲</td><td class="num">۹،۰۰۰،۰۰۰</td></tr>
+                <tr data-anim="row" data-at="3.6"><td><b>روغن موتور ۴ لیتری</b><div class="muted" style="font-size:16px">برند: بهران</div></td><td>۱</td><td class="num">۳۲،۰۰۰،۰۰۰</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:24px;padding:22px;border-radius:18px;background:#EFF6FF">
+              <div><div class="muted" style="font-size:18px">مبلغ قابل پرداخت</div><div style="font-size:40px;font-weight:900;color:#1D4ED8"><span data-anim="count" data-at="2.4" data-dur="2" data-to="53500000"></span> <span style="font-size:22px">ریال</span></div></div>
+              <div style="display:flex;gap:12px">
+                <span class="btn btn-ghost" data-anim="up" data-at="4.2">نسیه</span>
+                <span class="btn btn-ghost" data-anim="up" data-at="4.35">کارت</span>
+                <span class="btn btn-primary" data-anim="press" data-at="4.5">ثبت و چاپ <span class="kbd" style="background:rgba(255,255,255,.2);color:#fff;border-color:rgba(255,255,255,.3)">F9</span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="toast" style="bottom:150px;left:-10px" data-anim="toast" data-at="5.4">
+          <div class="tic" style="background:#DCFCE7"><svg viewBox="0 0 24 24" style="stroke:#15803D"><path d="M20 6 9 17l-5-5"/></svg></div>
+          <div><b>فاکتور ۱۴۰۵/۰۸۲۳ ثبت شد</b><span class="muted">موجودی انبار به‌صورت خودکار کم شد</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Customers -->
+  <section class="scene" data-start="14" data-end="21.5" data-chapter="1">
+    <div class="split">
+      <div class="copy">
+        <div class="kicker" data-anim="up" data-at="0.2"><span class="num">۰۲</span> حساب مشتریان</div>
+        <h2 data-anim="up" data-at="0.4">هر ریال، <em>شفاف و ثبت‌شده</em></h2>
+        <p class="lead" data-anim="up" data-at="0.6">دفتر حساب هر مشتری همیشه به‌روز است؛ از نسیه تا چک.</p>
+        <ul class="bullets">
+          <li data-anim="right" data-at="1.0"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>صورت‌حساب و مانده لحظه‌ای</li>
+          <li data-anim="right" data-at="1.2"><span class="ic"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 14h4"/></svg></span>دریافت، پرداخت و مدیریت چک</li>
+          <li data-anim="right" data-at="1.4"><span class="ic"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>یادآوری پیامکی بدهی و سررسید</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <div class="win" data-anim="float" data-at="0.3">
+          <div class="bar"><div class="title"><img src="../../apps/web/public/kardo-mark.png" alt="">مشتریان / تعمیرگاه ستاره</div><div class="dots"><i></i><i></i><i></i></div></div>
+          <div class="body">
+            <div style="display:flex;align-items:center;gap:20px">
+              <div style="width:78px;height:78px;border-radius:22px;background:#DBEAFE;color:#1D4ED8;display:grid;place-items:center;font-size:36px;font-weight:900">س</div>
+              <div><div style="font-size:28px;font-weight:800">تعمیرگاه ستاره</div><div class="muted" style="font-size:18px">مشتری عمده · <span class="ltr">0912 *** 4567</span></div></div>
+              <div style="margin-inline-start:auto;text-align:end"><div class="muted" style="font-size:17px">مانده بدهی</div><div style="font-size:34px;font-weight:900;color:var(--warning)"><span data-anim="count" data-at="1.0" data-dur="1.6" data-to="18750000"></span> <span style="font-size:18px">ریال</span></div></div>
+            </div>
+            <table style="margin-top:22px">
+              <thead><tr><th>تاریخ</th><th>شرح</th><th class="num">بدهکار</th><th class="num">بستانکار</th></tr></thead>
+              <tbody>
+                <tr data-anim="row" data-at="1.6"><td>۱۴۰۵/۰۷/۲۸</td><td>فاکتور فروش ۸۲۱ <span class="chip c-blue" style="font-size:15px">فروش</span></td><td class="num">۴۲،۰۰۰،۰۰۰</td><td class="num muted">—</td></tr>
+                <tr data-anim="row" data-at="2.0"><td>۱۴۰۵/۰۸/۰۱</td><td>دریافت کارت‌خوان <span class="chip c-green" style="font-size:15px">دریافت</span></td><td class="num muted">—</td><td class="num">۱۵،۰۰۰،۰۰۰</td></tr>
+                <tr data-anim="row" data-at="2.4"><td>۱۴۰۵/۰۸/۰۲</td><td>چک بانک ملت <span class="chip c-amber" style="font-size:15px">سررسید ۱۵ آذر</span></td><td class="num muted">—</td><td class="num">۸،۲۵۰،۰۰۰</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;gap:12px;margin-top:22px">
+              <span class="btn btn-primary" data-anim="up" data-at="3.0">چاپ صورت‌حساب</span>
+              <span class="btn btn-ghost" data-anim="up" data-at="3.15">ثبت دریافت</span>
+              <span class="btn btn-ghost" data-anim="up" data-at="3.3">ارسال پیامک</span>
+            </div>
+          </div>
+        </div>
+        <div class="toast" style="top:150px;left:-10px" data-anim="toast" data-at="4.0">
+          <div class="tic" style="background:#EDE9FE"><svg viewBox="0 0 24 24" style="stroke:#6D28D9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+          <div><b>پیامک یادآوری ارسال شد</b><span class="muted">سررسید چک: ۱۵ آذر</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Inventory -->
+  <section class="scene" data-start="21.5" data-end="29.5" data-chapter="2">
+    <div class="split">
+      <div class="copy">
+        <div class="kicker" data-anim="up" data-at="0.2"><span class="num">۰۳</span> انبارداری</div>
+        <h2 data-anim="up" data-at="0.4">بدانید هر کالا <em>دقیقاً کجاست</em></h2>
+        <p class="lead" data-anim="up" data-at="0.6">موجودی تا سطح قفسه، و هر جابه‌جایی با نام و زمان ثبت می‌شود.</p>
+        <ul class="bullets">
+          <li data-anim="right" data-at="1.0"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg></span>چند انبار، قفسه و موقعیت</li>
+          <li data-anim="right" data-at="1.2"><span class="ic"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M17 7H9M17 7v8"/></svg></span>انتقال بین انبارها و انبارگردانی</li>
+          <li data-anim="right" data-at="1.4"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></span>هشدار کسری و لاگ کامل تغییرات</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <div class="win" data-anim="float" data-at="0.3">
+          <div class="bar"><div class="title"><img src="../../apps/web/public/kardo-mark.png" alt="">انبار اصلی / راهرو A</div><div class="dots"><i></i><i></i><i></i></div></div>
+          <div class="body">
+            <div class="rack" data-anim="up" data-at="0.8">
+              <div class="cell g">A1</div><div class="cell g">A2</div><div class="cell a">A3</div><div class="cell g">A4</div><div class="cell e">A5</div><div class="cell g">A6</div><div class="cell r">A7</div><div class="cell g">A8</div>
+              <div class="cell g">B1</div><div class="cell a">B2</div><div class="cell g">B3</div><div class="cell hl" data-anim="pulse" data-at="1.6">B4</div><div class="cell g">B5</div><div class="cell g">B6</div><div class="cell e">B7</div><div class="cell a">B8</div>
+            </div>
+            <div style="display:flex;gap:10px;margin:16px 0 20px;font-size:16px" class="muted" data-anim="up" data-at="1.0">
+              <span class="chip c-green" style="font-size:15px">کافی</span><span class="chip c-amber" style="font-size:15px">رو به اتمام</span><span class="chip c-red" style="font-size:15px">کسری</span>
+              <span style="margin-inline-start:auto">قفسه <span class="ltr">A-B4</span> · فیلتر روغن · <b style="color:var(--ink)">۱۵۶ عدد</b></span>
+            </div>
+            <div class="tl">
+              <div class="row" data-anim="row" data-at="2.0"><span class="dot" style="background:var(--success)">+</span><div><b>ورود کالا</b> · خرید از تأمین‌کننده · ۴۰ عدد</div><span class="when">مدیر انبار · ۰۹:۱۲</span></div>
+              <div class="row" data-anim="row" data-at="2.5"><span class="dot" style="background:var(--primary)">−</span><div><b>خروج</b> · فاکتور فروش ۸۲۳ · ۲ عدد</div><span class="when">صندوق ۱ · ۱۰:۴۰</span></div>
+              <div class="row" data-anim="row" data-at="3.0"><span class="dot" style="background:var(--info)">⇄</span><div><b>انتقال</b> · انبار اصلی ← شعبه دو · ۱۰ عدد</div><span class="when">اپراتور · ۱۱:۰۵</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="toast" style="bottom:130px;left:-10px" data-anim="toast" data-at="4.3">
+          <div class="tic" style="background:#FEE2E2"><svg viewBox="0 0 24 24" style="stroke:#B91C1C"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></div>
+          <div><b>هشدار کسری موجودی</b><span class="muted">شمع موتور · زیر حد سفارش</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Catalog -->
+  <section class="scene" data-start="29.5" data-end="37" data-chapter="3">
+    <div class="split">
+      <div class="copy">
+        <div class="kicker" data-anim="up" data-at="0.2"><span class="num">۰۴</span> کاتالوگ قطعات</div>
+        <h2 data-anim="up" data-at="0.4">قطعه درست، <em>برای خودروی درست</em></h2>
+        <p class="lead" data-anim="up" data-at="0.6">هر کالا به مدل‌های خودرویی که با آن سازگار است وصل می‌شود.</p>
+        <ul class="bullets">
+          <li data-anim="right" data-at="1.0"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 17h14M6 17l1.5-6h9L18 17M8 11l1.5-4h5L16 11"/><circle cx="8" cy="18" r="1.5"/><circle cx="16" cy="18" r="1.5"/></svg></span>سازگاری قطعه با مدل خودرو</li>
+          <li data-anim="right" data-at="1.2"><span class="ic"><svg viewBox="0 0 24 24"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><path d="M7.5 7.5h.01"/></svg></span>برند، دسته‌بندی، قیمت و تصویر</li>
+          <li data-anim="right" data-at="1.4"><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg></span>چاپ برچسب بارکد و ورود از اکسل</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <div class="win" style="width:860px" data-anim="float" data-at="0.3">
+          <div class="bar"><div class="title"><img src="../../apps/web/public/kardo-mark.png" alt="">کالاها / لنت ترمز جلو</div><div class="dots"><i></i><i></i><i></i></div></div>
+          <div class="body" style="display:flex;gap:28px">
+            <div style="width:260px;flex:none">
+              <div class="pimg" style="height:240px"><svg viewBox="0 0 24 24" style="width:110px;height:110px"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></div>
+              <div data-anim="pop" data-at="3.4" style="border:2px dashed #CBD5E1;border-radius:14px;padding:14px;text-align:center;margin-top:16px">
+                <div class="bars" style="height:60px;justify-content:center">
+                  <i style="width:3px"></i><i style="width:6px"></i><i style="width:2px"></i><i style="width:4px"></i><i style="width:2px"></i><i style="width:6px"></i><i style="width:3px"></i><i style="width:2px"></i><i style="width:5px"></i><i style="width:2px"></i><i style="width:4px"></i><i style="width:3px"></i><i style="width:6px"></i><i style="width:2px"></i>
+                </div>
+                <div class="ltr" style="font-size:16px;letter-spacing:2px;margin-top:6px">6260 1234 5678</div>
+              </div>
+            </div>
+            <div style="flex:1">
+              <div style="font-size:30px;font-weight:800">لنت ترمز جلو</div>
+              <div class="muted" style="font-size:18px;margin-top:6px">کد فنی <span class="ltr">BP-206-F</span> · برند پارس لنت</div>
+              <div style="display:flex;gap:10px;margin-top:18px"><span class="chip c-green">موجود: ۴۸</span><span class="chip c-slate">قفسه <span class="ltr">B-02</span></span></div>
+              <div style="font-size:18px;font-weight:700;margin:26px 0 12px">خودروهای سازگار</div>
+              <div style="display:flex;flex-wrap:wrap;gap:10px">
+                <span class="chip c-blue" data-anim="pop" data-at="1.4">پژو ۲۰۶</span>
+                <span class="chip c-blue" data-anim="pop" data-at="1.6">پژو ۲۰۷</span>
+                <span class="chip c-blue" data-anim="pop" data-at="1.8">رانا</span>
+                <span class="chip c-blue" data-anim="pop" data-at="2.0">سمند</span>
+                <span class="chip c-blue" data-anim="pop" data-at="2.2">دنا</span>
+              </div>
+              <div style="font-size:18px;font-weight:700;margin:26px 0 12px">قیمت‌ها</div>
+              <table data-anim="up" data-at="2.6"><tbody>
+                <tr><td>خرده‌فروشی</td><td class="num"><b>۱۲،۵۰۰،۰۰۰</b> ریال</td></tr>
+                <tr><td>همکار</td><td class="num"><b>۱۱،۲۰۰،۰۰۰</b> ریال</td></tr>
+              </tbody></table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Android -->
+  <section class="scene" data-start="37" data-end="45" data-chapter="4">
+    <div class="split">
+      <div class="copy">
+        <div class="kicker" data-anim="up" data-at="0.2"><span class="num">۰۵</span> اپ اندروید انباردار</div>
+        <h2 data-anim="up" data-at="0.4">انبار <em>بدون کاغذ</em></h2>
+        <p class="lead" data-anim="up" data-at="0.6">انباردار با گوشی اسکن می‌کند، می‌شمارد و جابه‌جا می‌کند.</p>
+        <ul class="bullets">
+          <li data-anim="right" data-at="1.0"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></svg></span>اسکن بارکد با دوربین گوشی</li>
+          <li data-anim="right" data-at="1.2"><span class="ic"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>کارهای شیفت، شمارش و انتقال</li>
+          <li data-anim="right" data-at="1.4"><span class="ic"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg></span>ثبت صوتی و کار در حالت آفلاین</li>
+        </ul>
+      </div>
+      <div class="visual" style="gap:50px">
+        <div class="phone" data-anim="float" data-at="0.3">
+          <div class="notch"></div>
+          <div class="scr">
+            <div class="app-head"><div class="t">اسکن کالا</div><div class="s">شیفت صبح · انبار اصلی</div></div>
+            <div class="viewfinder">
+              <div class="corner" style="top:24px;right:24px;border-left:0;border-bottom:0;border-radius:0 14px 0 0"></div>
+              <div class="corner" style="top:24px;left:24px;border-right:0;border-bottom:0;border-radius:14px 0 0 0"></div>
+              <div class="corner" style="bottom:24px;right:24px;border-left:0;border-top:0;border-radius:0 0 14px 0"></div>
+              <div class="corner" style="bottom:24px;left:24px;border-right:0;border-top:0;border-radius:0 0 0 14px"></div>
+              <div class="bars"><i style="width:5px"></i><i style="width:10px"></i><i style="width:3px"></i><i style="width:7px"></i><i style="width:3px"></i><i style="width:11px"></i><i style="width:4px"></i><i style="width:3px"></i><i style="width:8px"></i><i style="width:3px"></i><i style="width:6px"></i><i style="width:4px"></i><i style="width:10px"></i><i style="width:3px"></i><i style="width:5px"></i></div>
+              <div class="laser" data-anim="laser" data-at="0.8"></div>
+            </div>
+            <div class="sheet" data-anim="sheet" data-at="2.6">
+              <div style="display:flex;align-items:center;gap:10px"><span class="chip c-green">پیدا شد</span><span class="muted" style="font-size:16px">قفسه <span class="ltr">A-B4</span></span></div>
+              <div style="font-size:24px;font-weight:800;margin:12px 0 4px">فیلتر روغن سرکان</div>
+              <div class="muted" style="font-size:17px">موجودی سیستم: ۱۵۶ عدد</div>
+              <div style="display:flex;gap:10px;margin-top:18px"><span class="btn btn-primary" style="flex:1;font-size:19px">شمارش</span><span class="btn btn-ghost" style="flex:1;font-size:19px">انتقال</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="phone" data-anim="float" data-at="0.6" style="height:720px;width:360px">
+          <div class="notch"></div>
+          <div class="scr">
+            <div class="app-head" style="background:#0F172A"><div class="t">کارهای من</div><div class="s">۳ از ۴ انجام شد</div></div>
+            <div style="padding-top:18px">
+              <div class="task"><span class="ck done"><svg viewBox="0 0 24 24" width="20" height="20" style="stroke:#fff;stroke-width:3"><path d="M20 6 9 17l-5-5"/></svg></span>جمع‌آوری سفارش ۸۲۳</div>
+              <div class="task"><span class="ck done"><svg viewBox="0 0 24 24" width="20" height="20" style="stroke:#fff;stroke-width:3"><path d="M20 6 9 17l-5-5"/></svg></span>شمارش قفسه <span class="ltr">A-B</span></div>
+              <div class="task"><span class="ck done"><svg viewBox="0 0 24 24" width="20" height="20" style="stroke:#fff;stroke-width:3"><path d="M20 6 9 17l-5-5"/></svg></span>انتقال به شعبه دو</div>
+              <div class="task" data-anim="pulse" data-at="3.2"><span class="ck" data-anim="check" data-at="4.4"><svg viewBox="0 0 24 24" width="20" height="20" style="stroke:#fff;stroke-width:3"><path d="M20 6 9 17l-5-5"/></svg></span>جای‌گذاری خرید جدید</div>
+            </div>
+            <div style="position:absolute;bottom:26px;left:18px;right:18px;display:flex;justify-content:center">
+              <span class="chip c-amber" data-anim="swapout" data-at="5.2">آفلاین · ۲ مورد در صف</span>
+              <span class="chip c-green" data-anim="swapin" data-at="5.2" style="position:absolute">همگام‌سازی شد</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Online shop -->
+  <section class="scene" data-start="45" data-end="52.5" data-chapter="5">
+    <div class="split">
+      <div class="copy">
+        <div class="kicker" data-anim="up" data-at="0.2"><span class="num">۰۶</span> فروشگاه اینترنتی</div>
+        <h2 data-anim="up" data-at="0.4">فروش آنلاین با <em>همان انبار</em></h2>
+        <p class="lead" data-anim="up" data-at="0.6">سایت فروشگاهی مستقیم به موجودی واقعی انبار وصل است.</p>
+        <ul class="bullets">
+          <li data-anim="right" data-at="1.0"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6"/></svg></span>سبد خرید، کد تخفیف و مناطق ارسال</li>
+          <li data-anim="right" data-at="1.2"><span class="ic"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></span>ورود مشتری با کد یک‌بارمصرف</li>
+          <li data-anim="right" data-at="1.4"><span class="ic"><svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg></span>خبرم کن، نظرات و مدیریت بنر</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <div class="win" data-anim="float" data-at="0.3">
+          <div class="bar"><div class="title">فروشگاه آنلاین</div><span class="ltr muted" style="font-size:17px;background:#fff;border:1px solid var(--border);padding:6px 16px;border-radius:999px">shop.example.ir</span><div class="dots"><i></i><i></i><i></i></div></div>
+          <div class="body">
+            <div style="border-radius:20px;padding:26px 30px;background:linear-gradient(120deg,#1D4ED8,#7C3AED);color:#fff;display:flex;align-items:center;justify-content:space-between" data-anim="up" data-at="0.7">
+              <div><div style="font-size:30px;font-weight:900">قطعه مناسب خودروی شما</div><div style="font-size:19px;opacity:.85;margin-top:6px">ارسال سریع به سراسر کشور</div></div>
+              <span class="btn" style="background:#fff;color:#1D4ED8">انتخاب خودرو</span>
+            </div>
+            <div class="pgrid" style="margin-top:20px">
+              <div class="pcard" data-anim="up" data-at="1.2"><div class="pimg"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></div><div class="n">لنت ترمز جلو</div><div class="p">۱۲،۵۰۰،۰۰۰ ریال</div><span class="chip c-green" style="margin-top:8px;font-size:15px">موجود</span></div>
+              <div class="pcard" data-anim="up" data-at="1.4"><div class="pimg"><svg viewBox="0 0 24 24"><path d="M8 3h8v4l2 2v12H6V9l2-2z"/></svg></div><div class="n">روغن موتور</div><div class="p">۳۲،۰۰۰،۰۰۰ ریال</div><span class="chip c-green" style="margin-top:8px;font-size:15px">موجود</span></div>
+              <div class="pcard" data-anim="up" data-at="1.6"><div class="pimg"><svg viewBox="0 0 24 24"><path d="M12 2v6M9 8h6v6H9zM10 14v8h4v-8"/></svg></div><div class="n">شمع موتور</div><div class="p">۲،۸۰۰،۰۰۰ ریال</div><span class="chip c-amber" style="margin-top:8px;font-size:15px">خبرم کن</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="toast" style="top:170px;left:-10px" data-anim="toast" data-at="3.4">
+          <div class="tic" style="background:#DBEAFE"><svg viewBox="0 0 24 24" style="stroke:#1D4ED8"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6"/></svg></div>
+          <div><b>سفارش آنلاین جدید</b><span class="muted">رزرو موجودی و ارسال به صف جمع‌آوری</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. Purchases & reports -->
+  <section class="scene" data-start="52.5" data-end="60" data-chapter="6">
+    <div class="split">
+      <div class="copy">
+        <div class="kicker" data-anim="up" data-at="0.2"><span class="num">۰۷</span> خرید و گزارش</div>
+        <h2 data-anim="up" data-at="0.4">تصمیم با <em>عدد</em>، نه حدس</h2>
+        <p class="lead" data-anim="up" data-at="0.6">از فاکتور خرید تا سود روز؛ همه‌چیز یک‌جا و دقیق.</p>
+        <ul class="bullets">
+          <li data-anim="right" data-at="1.0"><span class="ic"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span>فاکتور خرید و ورود از اکسل</li>
+          <li data-anim="right" data-at="1.2"><span class="ic"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></span>تأمین‌کنندگان و اسناد حسابداری</li>
+          <li data-anim="right" data-at="1.4"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg></span>گزارش فروش، سود و بدهکاران</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <div class="win" data-anim="float" data-at="0.3">
+          <div class="bar"><div class="title"><img src="../../apps/web/public/kardo-mark.png" alt="">گزارش‌ها / این هفته</div><div class="dots"><i></i><i></i><i></i></div></div>
+          <div class="body">
+            <div class="kpis">
+              <div class="kpi" data-anim="up" data-at="0.8"><div class="l">فروش امروز</div><div class="v" style="color:#1D4ED8"><span data-anim="count" data-at="0.9" data-dur="1.5" data-to="124"></span> <span style="font-size:17px">م.ریال</span></div></div>
+              <div class="kpi" data-anim="up" data-at="0.95"><div class="l">فاکتورها</div><div class="v"><span data-anim="count" data-at="1.0" data-dur="1.5" data-to="38"></span></div></div>
+              <div class="kpi" data-anim="up" data-at="1.1"><div class="l">سود ناخالص</div><div class="v" style="color:var(--success)"><span data-anim="count" data-at="1.1" data-dur="1.5" data-to="27"></span>٪</div></div>
+              <div class="kpi" data-anim="up" data-at="1.25"><div class="l">کالای کم‌موجود</div><div class="v" style="color:var(--danger)"><span data-anim="count" data-at="1.2" data-dur="1.2" data-to="12"></span></div></div>
+            </div>
+            <div class="chart" style="margin-top:22px">
+              <div class="b" data-anim="grow" data-at="1.4" data-h="45"></div><div class="b" data-anim="grow" data-at="1.5" data-h="62"></div><div class="b" data-anim="grow" data-at="1.6" data-h="52"></div>
+              <div class="b" data-anim="grow" data-at="1.7" data-h="74"></div><div class="b" data-anim="grow" data-at="1.8" data-h="66"></div><div class="b" data-anim="grow" data-at="1.9" data-h="88"></div><div class="b last" data-anim="grow" data-at="2.0" data-h="100"></div>
+            </div>
+            <div class="days"><span>شنبه</span><span>یکشنبه</span><span>دوشنبه</span><span>سه‌شنبه</span><span>چهارشنبه</span><span>پنجشنبه</span><span>امروز</span></div>
+            <div style="display:flex;align-items:center;gap:16px;margin-top:22px;padding:16px 20px;border-radius:16px;background:var(--bg);border:1px solid var(--border)" data-anim="up" data-at="2.8">
+              <span class="chip c-green" style="font-size:15px"><span class="ltr">XLSX</span></span>
+              <span style="font-size:19px;white-space:nowrap">ورود فاکتور خرید از اکسل</span>
+              <div class="pbar" style="flex:1"><i data-anim="width" data-at="3.0" data-dur="1.8"></i></div>
+              <b style="font-size:18px"><span data-anim="count" data-at="3.0" data-dur="1.8" data-to="240"></span> ردیف</b>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9. Everything else -->
+  <section class="scene" data-start="60" data-end="67">
+    <div class="center">
+      <div class="kicker" data-anim="up" data-at="0.2">و خیلی بیشتر</div>
+      <h2 data-anim="up" data-at="0.4" style="margin-bottom:56px">زیرساختی که <em>می‌شود به آن اعتماد کرد</em></h2>
+      <div class="fgrid">
+        <div class="fcard" data-anim="up" data-at="0.8"><div class="fi" style="background:#2563EB"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div><b>نقش‌ها و دسترسی</b><span>مدیر، مسئول، انباردار و فروشنده</span></div>
+        <div class="fcard" data-anim="up" data-at="0.95"><div class="fi" style="background:#1A9951"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.7-4 3-9 3s-9-1.3-9-3M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/></svg></div><b>پشتیبان‌گیری خودکار</b><span>نسخه‌های زمان‌بندی‌شده از داده‌ها</span></div>
+        <div class="fcard" data-anim="up" data-at="1.1"><div class="fi" style="background:#7C3AED"><svg viewBox="0 0 24 24"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg></div><b>تاریخچه کامل</b><span>هر تغییر با نام کاربر و زمان؛ بدون حذف واقعی</span></div>
+        <div class="fcard" data-anim="up" data-at="1.25"><div class="fi" style="background:#B45309"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div><b>پیامک</b><span>قالب‌های پیامک برای مشتری و یادآوری</span></div>
+        <div class="fcard" data-anim="up" data-at="1.4"><div class="fi" style="background:#0EA5E9"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div><b>اپ دسکتاپ فروشنده</b><span>اتصال مستقیم به چاپگر رسید</span></div>
+        <div class="fcard" data-anim="up" data-at="1.55"><div class="fi" style="background:#E11D48"><svg viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L23 10M1 14l4.7 4.4A9 9 0 0 0 20.5 15"/></svg></div><b>همگام‌سازی لحظه‌ای</b><span>صندوق، انبار و سایت همیشه هم‌خوان</span></div>
+        <div class="fcard" data-anim="up" data-at="1.7"><div class="fi" style="background:#14B8A6"><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg></div><b>چاپ اسناد</b><span>فاکتور، پیش‌فاکتور، صورت‌حساب و برچسب</span></div>
+        <div class="fcard" data-anim="up" data-at="1.85"><div class="fi" style="background:#6366F1"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg></div><b>ورود صوتی</b><span>ثبت کالا و پیش‌فاکتور با صدا</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10. Outro -->
+  <section class="scene" data-start="67" data-end="73">
+    <div class="center">
+      <img class="logo-xl" src="../../apps/web/public/kardo-mark.png" alt="" data-anim="pop" data-at="0.2" style="width:190px;height:190px">
+      <div class="hero-title" data-anim="up" data-at="0.7" style="font-size:130px">کاردو</div>
+      <div class="hero-sub" data-anim="up" data-at="1.2">فروشگاه‌تان را یک‌جا و بی‌دردسر مدیریت کنید</div>
+      <div class="hero-tags">
+        <span data-anim="up" data-at="1.8">صندوق فروش</span><span data-anim="up" data-at="1.95">حساب مشتری</span><span data-anim="up" data-at="2.1">انبار</span><span data-anim="up" data-at="2.25">اندروید</span><span data-anim="up" data-at="2.4">فروشگاه آنلاین</span>
+      </div>
+    </div>
+  </section>
+
+  <div id="progress"></div>
+</div>
+
+<script>
+const DURATION = 73;
+const ease = t => 1 - Math.pow(1 - t, 3);
+const easeBack = t => { const c = 1.70158, c3 = c + 1; return 1 + c3 * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); };
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const fa = n => Math.round(n).toLocaleString('fa-IR').replace(/٬/g, '،');
+
+const scenes = [...document.querySelectorAll('.scene')];
+const chapterDots = [...document.querySelectorAll('#chapters i')];
+// cache original text for typing animation
+document.querySelectorAll('[data-anim="type"]').forEach(el => el.textContent = '');
+
+function animate(el, lt) {
+  const kind = el.dataset.anim, at = parseFloat(el.dataset.at || 0), dur = parseFloat(el.dataset.dur || 0.7);
+  const p = clamp((lt - at) / dur), e = ease(p);
+  const s = el.style;
+  switch (kind) {
+    case 'up': s.opacity = e; s.transform = `translateY(${(1 - e) * 40}px)`; break;
+    case 'right': s.opacity = e; s.transform = `translateX(${(1 - e) * -40}px)`; break; // RTL: slide in from the left edge of the reading column
+    case 'row': s.opacity = e; s.transform = `translateX(${(1 - e) * 30}px)`; s.background = p < 1 ? `rgba(37,99,235,${0.12 * (1 - p)})` : ''; break;
+    case 'float': { const q = ease(clamp((lt - at) / 1.0)); s.opacity = q; s.transform = `translateY(${(1 - q) * 80 + Math.sin(lt * 1.1) * 6}px) rotate(${(1 - q) * -2}deg)`; break; }
+    case 'pop': { const q = clamp((lt - at) / 0.6); s.opacity = clamp(q * 2); s.transform = `scale(${0.6 + 0.4 * easeBack(q)})`; break; }
+    case 'toast': { const q = clamp((lt - at) / 0.6); s.opacity = ease(q); s.transform = `translateY(${(1 - easeBack(q)) * 40}px) scale(${0.92 + 0.08 * ease(q)})`; break; }
+    case 'ring': { const q = ((lt - at) % 1.8) / 1.8; const on = lt >= at; s.opacity = on ? (1 - q) * 0.8 : 0; s.transform = `scale(${1 + q * 1.4})`; break; }
+    case 'type': { const txt = el.dataset.text, n = Math.floor(clamp((lt - at) / dur) * txt.length); el.textContent = txt.slice(0, n); break; }
+    case 'caret': s.opacity = Math.floor(lt * 2.2) % 2 ? 0 : 1; break;
+    case 'count': el.textContent = fa(parseFloat(el.dataset.to) * e); break;
+    case 'press': { const q = clamp((lt - at) / 0.4); s.opacity = ease(clamp((lt - at + 0.3) / 0.5)); const k = lt > at + 0.6 && lt < at + 0.85 ? 0.94 : 1; s.transform = `scale(${k})`; s.boxShadow = lt > at + 0.6 ? `0 0 0 ${8 * clamp((lt - at - 0.6) / 0.5)}px rgba(37,99,235,${0.35 * (1 - clamp((lt - at - 0.6) / 0.8))})` : ''; void q; break; }
+    case 'pulse': { const on = lt >= at; const w = on ? (Math.sin((lt - at) * 5) + 1) / 2 : 0; s.boxShadow = on ? `0 0 0 ${4 + w * 8}px rgba(37,99,235,${0.25 + w * 0.2})` : ''; break; }
+    case 'laser': { const on = lt >= at && lt < at + 1.8; s.opacity = on ? 1 : 0; s.top = `${40 + ((Math.sin((lt - at) * 3.2) + 1) / 2) * 240}px`; break; }
+    case 'sheet': { const q = clamp((lt - at) / 0.7); s.transform = `translateY(${(1 - easeBack(q)) * 110}%)`; break; }
+    case 'check': { const q = clamp((lt - at) / 0.3); s.background = q > 0 ? '#1A9951' : ''; s.borderColor = q > 0 ? '#1A9951' : ''; s.transform = `scale(${q > 0 ? 0.8 + 0.2 * easeBack(q) : 1})`; s.color = ''; el.firstElementChild.style.opacity = q; break; }
+    case 'swapout': s.opacity = 1 - e; break;
+    case 'swapin': s.opacity = e; s.transform = `scale(${0.9 + 0.1 * e})`; break;
+    case 'grow': s.height = `${parseFloat(el.dataset.h) * e}%`; break;
+    case 'width': s.width = `${100 * e}%`; break;
+  }
+}
+
+window.render = function (t) {
+  // background motion
+  const b1 = document.getElementById('blob1').style, b2 = document.getElementById('blob2').style, b3 = document.getElementById('blob3').style;
+  b1.transform = `translate(${1250 + Math.sin(t * 0.21) * 160}px, ${-150 + Math.cos(t * 0.17) * 120}px)`;
+  b2.transform = `translate(${-100 + Math.cos(t * 0.15) * 180}px, ${600 + Math.sin(t * 0.19) * 120}px)`;
+  b3.transform = `translate(${700 + Math.sin(t * 0.12) * 260}px, ${700 + Math.cos(t * 0.23) * 100}px)`;
+
+  let chapter = -1;
+  for (const sc of scenes) {
+    const st = +sc.dataset.start, en = +sc.dataset.end;
+    if (t < st || t >= en) { sc.style.display = 'none'; continue; }
+    const lt = t - st;
+    const fin = ease(clamp(lt / 0.6)), fout = ease(clamp((en - t) / 0.5));
+    sc.style.display = 'block';
+    sc.style.opacity = Math.min(fin, fout);
+    sc.style.transform = `scale(${1 + (1 - fout) * 0.03})`;
+    sc.style.filter = fout < 1 ? `blur(${(1 - fout) * 8}px)` : '';
+    if (sc.dataset.chapter !== undefined) chapter = +sc.dataset.chapter;
+    sc.querySelectorAll('[data-anim]').forEach(el => animate(el, lt));
+  }
+
+  const tb = document.getElementById('topbar').style;
+  tb.opacity = ease(clamp((t - 6) / 0.6)) * ease(clamp((60 - t) / 0.5));
+  chapterDots.forEach((d, i) => d.classList.toggle('on', i === chapter));
+  document.getElementById('progress').style.width = `${(t / DURATION) * 100}%`;
+};
+
+window.DURATION = DURATION;
+window.render(new URLSearchParams(location.search).has('t') ? +new URLSearchParams(location.search).get('t') : 3);
+</script>
+</body>
+</html>

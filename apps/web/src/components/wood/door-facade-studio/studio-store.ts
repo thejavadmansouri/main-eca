@@ -268,6 +268,7 @@ export interface StudioStoreState {
   activeInspectorTab: StudioInspectorTabId;
   activeBottomTab: StudioBottomTabId;
   isInspectorOpen: boolean;
+  isShapeStudioOpen: boolean;
   explicitFocusNonce: number;
   isBottomDrawerOpen: boolean;
   showGrid: boolean;
@@ -304,6 +305,8 @@ export interface StudioStoreState {
   setActiveInspectorTab: (tab: StudioInspectorTabId) => void;
   setActiveBottomTab: (tab: StudioBottomTabId) => void;
   setInspectorOpen: (open: boolean) => void;
+  setShapeStudioOpen: (open: boolean) => void;
+  toggleShapeStudio: () => void;
   openInspectorForStave: (
     rowId: string,
     staveId?: string | null,
@@ -1863,6 +1866,7 @@ export function createStudioStore(
       activeInspectorTab: 'options',
       activeBottomTab: 'staves_tree',
       isInspectorOpen: false,
+      isShapeStudioOpen: false,
       explicitFocusNonce: 0,
       isBottomDrawerOpen: true,
       showGrid: true,
@@ -1911,6 +1915,7 @@ export function createStudioStore(
           activeInspectorTab: 'options',
           activeBottomTab: 'staves_tree',
           isInspectorOpen: false,
+      isShapeStudioOpen: false,
           compiledPlan: compiled.plan,
           recomputedRowIds: compiled.recomputedRowIds,
           reusedRowIds: compiled.reusedRowIds,
@@ -1976,6 +1981,8 @@ export function createStudioStore(
       setActiveInspectorTab: tab => set({ activeInspectorTab: tab }),
       setActiveBottomTab: tab => set({ activeBottomTab: tab }),
       setInspectorOpen: open => set({ isInspectorOpen: open }),
+      setShapeStudioOpen: open => set({ isShapeStudioOpen: open }),
+      toggleShapeStudio: () => set(s => ({ isShapeStudioOpen: !s.isShapeStudioOpen })),
       openInspectorForStave: (rowId, staveId, tab = 'face_canvas') =>
         set(prev => ({
           isInspectorOpen: true,

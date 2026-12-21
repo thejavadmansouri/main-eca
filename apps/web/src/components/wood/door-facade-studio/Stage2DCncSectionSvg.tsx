@@ -9,7 +9,10 @@ import type {
   StudioRow,
 } from '@warehouse-os/wood-engine';
 import { cn } from '@/lib/utils';
-import { resolveRowOrFaceMiterVisuals } from './catalog-model-canvas';
+import {
+  resolveRowDoublingVisuals,
+  resolveRowOrFaceMiterVisuals,
+} from './catalog-model-canvas';
 import type { StudioDisplayUnit } from './studio-store';
 
 export interface Stage2DCncSectionSvgProps {
@@ -163,7 +166,15 @@ export function Stage2DCncSectionSvg({
           );
           const miterVis = row
             ? resolveRowOrFaceMiterVisuals(row, activeMetric.faceId ?? matchingBom?.faceId, projectDefaults)
-            : { enabled: Boolean(matchingBom?.hasMiter45), left: true, right: true, top: false, bottom: false };
+            : {
+                enabled: Boolean(matchingBom?.hasMiter45),
+                left: true,
+                right: true,
+                top: false,
+                bottom: false,
+                front: { left: true, right: true, top: false, bottom: false },
+                back: { left: false, right: false, top: false, bottom: false },
+              };
           const hasMiter = row ? miterVis.enabled : Boolean(matchingBom?.hasMiter45);
           if (!hasMiter) {
             return (
@@ -189,9 +200,23 @@ export function Stage2DCncSectionSvg({
               </>
             );
           }
-          const bevLeft = miterVis.left || miterVis.top ? boardPxH * 0.72 : 0;
-          const bevRight = miterVis.right || miterVis.bottom ? boardPxH * 0.72 : 0;
-          const polyPts = `${boardX},${boardY} ${boardX + boardW},${boardY} ${boardX + boardW - bevRight},${boardY + boardPxH} ${boardX + bevLeft},${boardY + boardPxH}`;
+          const frontLeft = miterVis.front.left || miterVis.front.top;
+          const frontRight = miterVis.front.right || miterVis.front.bottom;
+          const backLeft = miterVis.back.left || miterVis.back.top;
+          const backRight = miterVis.back.right || miterVis.back.bottom;
+          const bevTopLeft = frontLeft ? boardPxH * 0.48 : 0;
+          const bevTopRight = frontRight ? boardPxH * 0.48 : 0;
+          const bevBotLeft = backLeft ? boardPxH * 0.48 : 0;
+          const bevBotRight = backRight ? boardPxH * 0.48 : 0;
+          const midY = boardY + boardPxH / 2;
+          const polyPts = [
+            `${boardX + bevTopLeft},${boardY}`,
+            `${boardX + boardW - bevTopRight},${boardY}`,
+            `${boardX + boardW},${midY}`,
+            `${boardX + boardW - bevBotRight},${boardY + boardPxH}`,
+            `${boardX + bevBotLeft},${boardY + boardPxH}`,
+            `${boardX},${midY}`,
+          ].join(' ');
           return (
             <g data-testid="cnc-miter-bevel-profile">
               <polygon
@@ -201,24 +226,46 @@ export function Stage2DCncSectionSvg({
                 strokeWidth={2}
               />
               <polygon points={polyPts} fill="url(#cncBoardHatch)" opacity={0.45} />
-              {bevLeft > 0 && (
+              {bevTopLeft > 0 && (
                 <line
                   x1={boardX}
-                  y1={boardY}
-                  x2={boardX + bevLeft}
-                  y2={boardY + boardPxH}
+                  y1={midY}
+                  x2={boardX + bevTopLeft}
+                  y2={boardY}
                   stroke="#fbbf24"
                   strokeWidth={2.4}
                 />
               )}
-              {bevRight > 0 && (
+              {bevTopRight > 0 && (
                 <line
                   x1={boardX + boardW}
-                  y1={boardY}
-                  x2={boardX + boardW - bevRight}
-                  y2={boardY + boardPxH}
+                  y1={midY}
+                  x2={boardX + boardW - bevTopRight}
+                  y2={boardY}
                   stroke="#fbbf24"
                   strokeWidth={2.4}
+                />
+              )}
+              {bevBotLeft > 0 && (
+                <line
+                  x1={boardX}
+                  y1={midY}
+                  x2={boardX + bevBotLeft}
+                  y2={boardY + boardPxH}
+                  stroke="#38bdf8"
+                  strokeWidth={2.4}
+                  strokeDasharray="4 2"
+                />
+              )}
+              {bevBotRight > 0 && (
+                <line
+                  x1={boardX + boardW}
+                  y1={midY}
+                  x2={boardX + boardW - bevBotRight}
+                  y2={boardY + boardPxH}
+                  stroke="#38bdf8"
+                  strokeWidth={2.4}
+                  strokeDasharray="4 2"
                 />
               )}
               <text
@@ -227,10 +274,112 @@ export function Stage2DCncSectionSvg({
                 textAnchor="middle"
                 fontSize={10}
                 fontWeight={700}
-                fill="#fbbf24"
+                fill={backLeft || backRight ? '#7dd3fc' : '#fbbf24'}
               >
-                فارسی‌بر ۴۵° لبه فعال
+                {(frontLeft || frontRight) && (backLeft || backRight)
+                  ? 'فارسی‌بر ۴۵° پشت و رو فعال'
+                  : backLeft || backRight
+                    ? 'فارسی‌بر ۴۵° پشت فعال'
+                    : 'فارسی‌بر ۴۵° لبه فعال'}
               </text>
+            </g>
+          );
+        })()}
+
+        {/* Doubling / Tripling Sub-Layers stacked beneath the board */}
+        {(() => {
+          const dbl = row ? resolveRowDoublingVisuals(row, projectDefaults) : null;
+          if (!dbl || dbl.mode === 'NONE') return null;
+
+          if (dbl.mode === 'FULL_LAMINATION') {
+            let curY = boardY + boardPxH;
+            return (
+              <g data-testid="cnc-doubling-layers">
+                {dbl.defaultLayerThicknessesMm.map((tMm, idx) => {
+                  const h = Math.max(12, Math.min(26, tMm * 0.85));
+                  const y = curY;
+                  curY += h;
+                  const isTriple = idx >= 1;
+                  return (
+                    <g key={`dbl-full-${idx}`}>
+                      <rect
+                        x={boardX}
+                        y={y}
+                        width={boardW}
+                        height={h}
+                        fill={isTriple ? 'rgba(139, 92, 246, 0.35)' : 'rgba(16, 185, 129, 0.32)'}
+                        stroke={isTriple ? '#a78bfa' : '#10b981'}
+                        strokeWidth={1.4}
+                      />
+                      <text
+                        x={boardX + boardW / 2}
+                        y={y + h / 2 + 3.5}
+                        textAnchor="middle"
+                        fontSize={9.5}
+                        fontWeight={600}
+                        fill="#f8fafc"
+                      >
+                        لایه {idx + 2} (سرتاسری): {tMm}mm
+                      </text>
+                    </g>
+                  );
+                })}
+                <text
+                  x={boardX + boardW / 2}
+                  y={curY + 13}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fontWeight={700}
+                  fill="#6ee7b7"
+                >
+                  ضخامت نهایی: {[dbl.baseThicknessMm, ...dbl.defaultLayerThicknessesMm].join(' + ')} = {dbl.maxEffectiveThicknessMm}mm
+                </text>
+              </g>
+            );
+          }
+
+          if (dbl.activeEdgeKeys.length === 0) return null;
+          const renderStripStack = (side: 'left' | 'right', edgeKey: 'L1' | 'L2') => {
+            const edge = dbl.edges[edgeKey];
+            if (!edge.enabled) return null;
+            const stripPxW = Math.min(boardW * 0.34, Math.max(36, edge.depthMm * 0.55));
+            const sx = side === 'left' ? boardX : boardX + boardW - stripPxW;
+            let curY = boardY + boardPxH;
+            return edge.layerThicknessesMm.map((tMm, idx) => {
+              const h = Math.max(11, Math.min(24, tMm * 0.8));
+              const y = curY;
+              curY += h;
+              const isTriple = idx >= 1;
+              return (
+                <g key={`dbl-${edgeKey}-${idx}`}>
+                  <rect
+                    x={sx}
+                    y={y}
+                    width={stripPxW}
+                    height={h}
+                    fill={isTriple ? 'rgba(139, 92, 246, 0.35)' : 'rgba(16, 185, 129, 0.32)'}
+                    stroke={isTriple ? '#a78bfa' : '#10b981'}
+                    strokeWidth={1.3}
+                  />
+                  <text
+                    x={sx + stripPxW / 2}
+                    y={y + h / 2 + 3}
+                    textAnchor="middle"
+                    fontSize={8.5}
+                    fontWeight={600}
+                    fill="#f8fafc"
+                  >
+                    L{idx + 2}: {tMm}mm ({edge.depthMm})
+                  </text>
+                </g>
+              );
+            });
+          };
+
+          return (
+            <g data-testid="cnc-doubling-layers">
+              {renderStripStack('left', 'L1')}
+              {renderStripStack('right', 'L2')}
             </g>
           );
         })()}

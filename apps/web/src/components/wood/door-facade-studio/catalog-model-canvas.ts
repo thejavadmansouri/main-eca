@@ -1,12 +1,16 @@
-import type {
-  AppliedTemplateSnapshot,
-  FaceCanvas,
-  FaceProfile,
-  OptionValue,
-  StaveSpec,
-  StudioFlatPanelSpec,
-  StudioProjectDefaults,
-  StudioRow,
+import {
+  normalizeMiterValue,
+  normalizePanelDoublingValue,
+  type AppliedTemplateSnapshot,
+  type FaceCanvas,
+  type FaceProfile,
+  type MiterOptionValue,
+  type NormalizedPanelDoubling,
+  type OptionValue,
+  type StaveSpec,
+  type StudioFlatPanelSpec,
+  type StudioProjectDefaults,
+  type StudioRow,
 } from '@warehouse-os/wood-engine';
 import { getPlusChoobDoorByCode, type PlusChoobDoorEntry } from '@/lib/plus-choob-catalog';
 import { findStandardColor } from '@/lib/ral-colors';
@@ -308,137 +312,131 @@ export interface EffectiveMiterVisuals {
   bottom: boolean;
   left: boolean;
   right: boolean;
+  front: {
+    top: boolean;
+    bottom: boolean;
+    left: boolean;
+    right: boolean;
+  };
+  back: {
+    top: boolean;
+    bottom: boolean;
+    left: boolean;
+    right: boolean;
+  };
   explicitOverride: boolean;
   labelFa: string;
 }
 
+function buildSideLabel(
+  front: { top: boolean; bottom: boolean; left: boolean; right: boolean },
+  back: { top: boolean; bottom: boolean; left: boolean; right: boolean },
+): string {
+  const fCount = Number(front.top) + Number(front.bottom) + Number(front.left) + Number(front.right);
+  const bCount = Number(back.top) + Number(back.bottom) + Number(back.left) + Number(back.right);
+  if (fCount === 0 && bCount === 0) return 'بدون فارسی‌بر (۹۰°)';
+  if (fCount > 0 && bCount === 0) {
+    if (fCount === 4) return 'فارسی‌بر ۴ لبه';
+    if (front.left && front.right && fCount === 2) return 'فارسی‌بر ۲ لبه';
+    if (front.left && fCount === 1) return 'فارسی‌بر چپ';
+    if (front.right && fCount === 1) return 'فارسی‌بر راست';
+    if (front.top && fCount === 1) return 'فارسی‌بر بالا';
+    if (front.bottom && fCount === 1) return 'فارسی‌بر پایین';
+    return `فارسی‌بر رو (${fCount} لبه)`;
+  }
+  if (bCount > 0 && fCount === 0) {
+    return bCount === 4 ? 'فارسی‌بر پشت ۴ لبه' : `فارسی‌بر پشت (${bCount} لبه)`;
+  }
+  return `فارسی‌بر رو (${fCount}) · پشت (${bCount})`;
+}
+
 export function resolveMiterFromOptionMode(
-  mode: string | undefined,
+  mode: MiterOptionValue | string | undefined,
   fallbackEnabled: boolean,
   explicitOverride = false,
 ): EffectiveMiterVisuals {
-  if (!mode || mode === 'INHERITED') {
+  if (mode === undefined || mode === 'INHERITED') {
     if (fallbackEnabled) {
+      const front = { top: false, bottom: false, left: true, right: true };
+      const back = { top: false, bottom: false, left: false, right: false };
       return {
         enabled: true,
         mode: '2',
-        top: false,
-        bottom: false,
-        left: true,
-        right: true,
+        ...front,
+        front,
+        back,
         explicitOverride,
         labelFa: 'فارسی‌بر ۲ لبه',
       };
     }
+    const empty = { top: false, bottom: false, left: false, right: false };
     return {
       enabled: false,
       mode: 'none',
-      top: false,
-      bottom: false,
-      left: false,
-      right: false,
+      ...empty,
+      front: { ...empty },
+      back: { ...empty },
       explicitOverride,
       labelFa: 'بدون فارسی‌بر (۹۰°)',
     };
   }
 
-  switch (mode) {
-    case 'none':
-    case 'DISABLED':
-    case 'EXPLICIT_ZERO':
-      return {
-        enabled: false,
-        mode: 'none',
-        top: false,
-        bottom: false,
-        left: false,
-        right: false,
-        explicitOverride,
-        labelFa: 'بدون فارسی‌بر (۹۰°)',
-      };
-    case '45_all':
-    case '4':
-      return {
-        enabled: true,
-        mode: '45_all',
-        top: true,
-        bottom: true,
-        left: true,
-        right: true,
-        explicitOverride,
-        labelFa: 'فارسی‌بر ۴ لبه',
-      };
-    case '2':
-      return {
-        enabled: true,
-        mode: '2',
-        top: false,
-        bottom: false,
-        left: true,
-        right: true,
-        explicitOverride,
-        labelFa: 'فارسی‌بر ۲ لبه',
-      };
-    case '1':
-    case '45_left':
-      return {
-        enabled: true,
-        mode: '45_left',
-        top: false,
-        bottom: false,
-        left: true,
-        right: false,
-        explicitOverride,
-        labelFa: 'فارسی‌بر چپ',
-      };
-    case '45_right':
-      return {
-        enabled: true,
-        mode: '45_right',
-        top: false,
-        bottom: false,
-        left: false,
-        right: true,
-        explicitOverride,
-        labelFa: 'فارسی‌بر راست',
-      };
-    case '45_top':
-      return {
-        enabled: true,
-        mode: '45_top',
-        top: true,
-        bottom: false,
-        left: false,
-        right: false,
-        explicitOverride,
-        labelFa: 'فارسی‌بر بالا',
-      };
-    case '45_bottom':
-      return {
-        enabled: true,
-        mode: '45_bottom',
-        top: false,
-        bottom: true,
-        left: false,
-        right: false,
-        explicitOverride,
-        labelFa: 'فارسی‌بر پایین',
-      };
-    default:
-      return resolveMiterFromOptionMode(undefined, fallbackEnabled, explicitOverride);
-  }
+  const norm = normalizeMiterValue(mode);
+  const front = {
+    top: norm.front.W1,
+    bottom: norm.front.W2,
+    left: norm.front.L1,
+    right: norm.front.L2,
+  };
+  const back = {
+    top: norm.back.W1,
+    bottom: norm.back.W2,
+    left: norm.back.L1,
+    right: norm.back.L2,
+  };
+  const top = front.top || back.top;
+  const bottom = front.bottom || back.bottom;
+  const left = front.left || back.left;
+  const right = front.right || back.right;
+  const enabled = top || bottom || left || right;
+
+  const resolvedMode = !enabled
+    ? 'none'
+    : typeof mode === 'string'
+      ? mode === '4'
+        ? '45_all'
+        : mode === '1'
+          ? '45_left'
+          : mode
+      : 'custom_dual';
+
+  return {
+    enabled,
+    mode: resolvedMode,
+    top,
+    bottom,
+    left,
+    right,
+    front,
+    back,
+    explicitOverride,
+    labelFa: buildSideLabel(front, back),
+  };
 }
 
 function readMiterOptionModeFromMap(
   options: Record<string, OptionValue<unknown>> | undefined,
-): { mode: string; explicit: boolean } | null {
+): { mode: MiterOptionValue; explicit: boolean } | null {
   const opt = options?.['edge.miter'];
   if (!opt) return null;
   if (opt.state === 'DISABLED' || opt.state === 'EXPLICIT_ZERO') {
     return { mode: 'none', explicit: true };
   }
   if (opt.state === 'VALUE' && opt.value !== undefined && opt.value !== null) {
-    return { mode: String(opt.value), explicit: true };
+    if (typeof opt.value === 'object') {
+      return { mode: opt.value as MiterOptionValue, explicit: true };
+    }
+    return { mode: String(opt.value) as MiterOptionValue, explicit: true };
   }
   return null;
 }
@@ -501,6 +499,8 @@ export function resolveRowOrFaceMiterVisuals(
         bottom,
         left,
         right,
+        front: { top, bottom, left, right },
+        back: { top: false, bottom: false, left: false, right: false },
         explicitOverride: true,
         labelFa,
       };
@@ -540,4 +540,33 @@ export function resolveRowOrFaceMiterVisuals(
 
   // 4. Polygon column default (left/right bevels enabled)
   return resolveMiterFromOptionMode(undefined, fallbackPolygonMiter, false);
+}
+
+export function resolveRowDoublingVisuals(
+  row: StudioRow | null | undefined,
+  projectDefaults?: StudioProjectDefaults,
+): NormalizedPanelDoubling {
+  const sp = (row?.spec ?? {}) as Record<string, unknown>;
+  const baseThicknessMm =
+    typeof sp.thicknessMm === 'number' && sp.thicknessMm > 0
+      ? sp.thicknessMm
+      : (projectDefaults?.thicknessMm ?? 16);
+
+  const rowOpt = row?.options?.['edge.doubling'];
+  if (rowOpt && rowOpt.state !== 'INHERITED') {
+    if (rowOpt.state === 'DISABLED' || rowOpt.state === 'EXPLICIT_ZERO') {
+      return normalizePanelDoublingValue('none', baseThicknessMm);
+    }
+    return normalizePanelDoublingValue(rowOpt.value, baseThicknessMm);
+  }
+
+  const projOpt = projectDefaults?.options?.['edge.doubling'];
+  if (projOpt && projOpt.state !== 'INHERITED') {
+    if (projOpt.state === 'DISABLED' || projOpt.state === 'EXPLICIT_ZERO') {
+      return normalizePanelDoublingValue('none', baseThicknessMm);
+    }
+    return normalizePanelDoublingValue(projOpt.value, baseThicknessMm);
+  }
+
+  return normalizePanelDoublingValue('none', baseThicknessMm);
 }

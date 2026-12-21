@@ -27,6 +27,7 @@ import {
   Ruler,
   Save,
   Settings,
+  Shapes,
   ShoppingCart,
   Sliders,
   SplitSquareHorizontal,
@@ -47,6 +48,8 @@ import {
   type StudioContextMenuTarget,
 } from './StudioContextMenu';
 import { StudioToolDockRight } from './StudioToolDockRight';
+import { StudioDocumentTabBar } from './StudioDocumentTabBar';
+import { ShapeStudioWorkspace } from './shape-studio/ShapeStudioWorkspace';
 import {
   applyCopyFaceToAllFacesMacro,
   applyDrawerStackSplitterMacro,
@@ -153,6 +156,7 @@ export function DoorFacadeStudio({
     activeViewport,
     isBottomDrawerOpen,
     isInspectorOpen,
+    isShapeStudioOpen,
     showGrid,
     snapToMm,
     setLayoutMode,
@@ -163,6 +167,8 @@ export function DoorFacadeStudio({
     setActiveViewport,
     setBottomDrawerOpen,
     setInspectorOpen,
+    setShapeStudioOpen,
+    toggleShapeStudio,
     openInspectorForStave,
     toggleGrid,
     setSnapToMm,
@@ -494,14 +500,35 @@ export function DoorFacadeStudio({
     if (isNativeEditableTarget(e.target)) return;
     e.preventDefault();
     const el = e.target instanceof HTMLElement ? e.target : null;
+    const colHeaderEl = el?.closest<HTMLElement>('th[data-ctx-col-key]');
     const rowEl = el?.closest<HTMLElement>('[data-ctx-row-id]');
+    const cellOptEl = el?.closest<HTMLElement>('[data-ctx-cell-opt]');
+    const staveEl = el?.closest<HTMLElement>('[data-ctx-stave-id]');
     const faceEl = el?.closest<HTMLElement>('[data-ctx-face-id]');
     const surfaceEl = el?.closest<HTMLElement>('[data-ctx-surface]');
+
+    if (colHeaderEl && !rowEl) {
+      setContextMenuTarget({
+        x: e.clientX,
+        y: e.clientY,
+        rowId: null,
+        faceId: null,
+        staveId: null,
+        colKey: colHeaderEl.getAttribute('data-ctx-col-key'),
+        cellOptionId: null,
+        surface: 'grid-header',
+      });
+      return;
+    }
+
     setContextMenuTarget({
       x: e.clientX,
       y: e.clientY,
       rowId: rowEl?.getAttribute('data-ctx-row-id') ?? useStudioStore.getState().activeRowId,
       faceId: faceEl?.getAttribute('data-ctx-face-id') ?? null,
+      staveId: staveEl?.getAttribute('data-ctx-stave-id') ?? null,
+      colKey: cellOptEl?.getAttribute('data-ctx-col-key') ?? null,
+      cellOptionId: cellOptEl?.getAttribute('data-ctx-cell-opt') ?? null,
       surface: surfaceEl?.getAttribute('data-ctx-surface') ?? 'studio',
     });
   }, []);
@@ -1126,6 +1153,16 @@ export function DoorFacadeStudio({
                         >
                           <span>پنل حجم مثبت (+) و منفی (−)</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShapeStudioOpen(true);
+                            setOpenMenu(null);
+                          }}
+                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
+                        >
+                          <span>استودیو طراحی شکل و ترکیب حجمی</span>
+                        </button>
                       </>
                     )}
                   </div>
@@ -1336,6 +1373,20 @@ export function DoorFacadeStudio({
               </CadTip>
             </div>
           )}
+          <CadTip label="استودیو طراحی شکل و ترکیب حجمی (چندتبی با ۶۰ شکل)">
+            <button
+              type="button"
+              data-testid="toggle-shape-studio-btn"
+              aria-pressed={isShapeStudioOpen}
+              onClick={() => toggleShapeStudio()}
+              className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] font-medium transition ${
+                isShapeStudioOpen ? CAD_THEME.toolBtnActive : CAD_THEME.pillIdle
+              }`}
+            >
+              <Shapes className="h-3 w-3" />
+              <span>استودیو شکل</span>
+            </button>
+          </CadTip>
         </div>
 
         {/* Left: Monochrome Icon-First QAT + Primary CTA */}
@@ -1486,6 +1537,9 @@ export function DoorFacadeStudio({
         }}
       />
 
+      {/* Unified Photoshop-Style Document Tab Strip (Main Project + Shape/Volumetric Tabs) */}
+      <StudioDocumentTabBar projectTitle={trimmedProjectTitle || 'پروژه اصلی'} />
+
       {/* Network Save Error / Revision Conflict Banners */}
       {(saveErrorMessage || conflictMessage) && (
         <div className="space-y-1 border-b border-[#3a3d45] bg-[#1e1518] px-3 py-1.5 text-xs">
@@ -1591,7 +1645,19 @@ export function DoorFacadeStudio({
         </div>
       )}
 
-      {/* Main 3-Column AutoCAD / Photoshop Workspace */}
+      {/* Main 3-Column AutoCAD / Photoshop Workspace (or Multi-Tab Shape Studio) */}
+      {isShapeStudioOpen ? (
+        <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1 overflow-hidden">
+          <ShapeStudioWorkspace
+            embedded
+            onInsertRow={row => {
+              useStudioStore.getState().addRow(row);
+              setShapeStudioOpen(false);
+            }}
+            onClose={() => setShapeStudioOpen(false)}
+          />
+        </div>
+      ) : (
       <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1 overflow-hidden">
         {/* RIGHT DOCK: Vertical Compact CAD Tool Strip */}
         {isRightDockOpen && <StudioToolDockRight />}
@@ -1832,9 +1898,16 @@ export function DoorFacadeStudio({
           </>
         )}
       </div>
+      )}
 
       {/* Bottom AutoCAD Status & Command Strip */}
-      <StudioBottomBar onEnterNesting={onEnterNesting} />
+      <StudioBottomBar
+        onEnterNesting={onEnterNesting}
+        onOpenConvertOrder={onOpenConvertOrder}
+        projectTitle={projectTitle}
+        customerName={customerName}
+        orderCode={orderId}
+      />
 
       {/* Custom App Right-Click Context Menu */}
       <StudioContextMenu

@@ -74,6 +74,7 @@ import { DesignLibraryModule } from './design-library/design-library.module';
 import { AppointmentsModule } from './appointments/appointments.module';
 import { OfficeAutomationModule } from './office-automation/office-automation.module';
 import { StudioAgentModule } from './studio-agent/studio-agent.module';
+import { ShiftChecklistsModule } from './shift-checklists/shift-checklists.module';
 
 /*
  * ماژول‌هایی که **فقط روی سرور انبار** لود می‌شوند.
@@ -143,6 +144,7 @@ const WAREHOUSE_ONLY = [
   AppointmentsModule,
   OfficeAutomationModule,
   StudioAgentModule,
+  ShiftChecklistsModule,
 ];
 
 /**

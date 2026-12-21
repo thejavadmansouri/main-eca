@@ -31,8 +31,10 @@ import {
   solveRectFilleted,
   solveSurfaceSpec,
 } from '@warehouse-os/wood-engine';
+import type { NormalizedPanelDoubling } from '@warehouse-os/wood-engine';
 import {
   resolveEffectiveDoorVisuals,
+  resolveRowDoublingVisuals,
   resolveRowOrFaceMiterVisuals,
   type EffectiveMiterVisuals,
 } from './catalog-model-canvas';
@@ -594,44 +596,172 @@ function addMiterBevelGraphicsToGroup(
 
   const bevelDepth = Math.min(dimsMm.depthMm * 0.9, 14);
   const bevelBand = Math.min(Math.max(8, bevelDepth * 0.8), dimsMm.widthMm * 0.25, dimsMm.heightMm * 0.25);
-  const bevelMat = new THREE.MeshStandardMaterial({
+  const frontMat = new THREE.MeshStandardMaterial({
     color: 0xf59e0b,
     roughness: 0.4,
     metalness: 0.12,
   });
-  const lineMat = new THREE.LineBasicMaterial({ color: 0xfbbf24 });
+  const backMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    roughness: 0.4,
+    metalness: 0.12,
+  });
+  const frontLineMat = new THREE.LineBasicMaterial({ color: 0xfbbf24 });
+  const backLineMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc });
   const zFace = originOffset.z + dimsMm.depthMm / 2 + 0.5;
   const zBack = originOffset.z - dimsMm.depthMm / 2 - 0.5;
 
-  const addBevelEdge = (w: number, h: number, x: number, y: number) => {
+  const addBevelEdge = (w: number, h: number, x: number, y: number, isBack: boolean) => {
     const stripGeom = new THREE.BoxGeometry(w, h, 2.5);
-    const stripMesh = new THREE.Mesh(stripGeom, bevelMat);
-    stripMesh.position.set(x, y, zFace);
+    const stripMesh = new THREE.Mesh(stripGeom, isBack ? backMat : frontMat);
+    stripMesh.position.set(x, y, isBack ? zBack : zFace);
     bevelGroup.add(stripMesh);
 
+    const zStart = isBack ? zFace : zBack;
+    const zEnd = isBack ? zBack : zFace;
     const pts = [
-      new THREE.Vector3(x - w / 2, y - h / 2, zBack),
-      new THREE.Vector3(x - w / 2, y - h / 2, zFace),
-      new THREE.Vector3(x + w / 2, y + h / 2, zFace),
-      new THREE.Vector3(x + w / 2, y + h / 2, zBack),
+      new THREE.Vector3(x - w / 2, y - h / 2, zStart),
+      new THREE.Vector3(x - w / 2, y - h / 2, zEnd),
+      new THREE.Vector3(x + w / 2, y + h / 2, zEnd),
+      new THREE.Vector3(x + w / 2, y + h / 2, zStart),
     ];
-    bevelGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+    bevelGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), isBack ? backLineMat : frontLineMat));
   };
 
-  if (miter.left) {
-    addBevelEdge(bevelBand, dimsMm.heightMm, originOffset.x - dimsMm.widthMm / 2 + bevelBand / 2, originOffset.y);
+  if (miter.front.left) {
+    addBevelEdge(bevelBand, dimsMm.heightMm, originOffset.x - dimsMm.widthMm / 2 + bevelBand / 2, originOffset.y, false);
   }
-  if (miter.right) {
-    addBevelEdge(bevelBand, dimsMm.heightMm, originOffset.x + dimsMm.widthMm / 2 - bevelBand / 2, originOffset.y);
+  if (miter.front.right) {
+    addBevelEdge(bevelBand, dimsMm.heightMm, originOffset.x + dimsMm.widthMm / 2 - bevelBand / 2, originOffset.y, false);
   }
-  if (miter.top) {
-    addBevelEdge(dimsMm.widthMm, bevelBand, originOffset.x, originOffset.y + dimsMm.heightMm / 2 - bevelBand / 2);
+  if (miter.front.top) {
+    addBevelEdge(dimsMm.widthMm, bevelBand, originOffset.x, originOffset.y + dimsMm.heightMm / 2 - bevelBand / 2, false);
   }
-  if (miter.bottom) {
-    addBevelEdge(dimsMm.widthMm, bevelBand, originOffset.x, originOffset.y - dimsMm.heightMm / 2 + bevelBand / 2);
+  if (miter.front.bottom) {
+    addBevelEdge(dimsMm.widthMm, bevelBand, originOffset.x, originOffset.y - dimsMm.heightMm / 2 + bevelBand / 2, false);
+  }
+
+  if (miter.back.left) {
+    addBevelEdge(bevelBand, dimsMm.heightMm, originOffset.x - dimsMm.widthMm / 2 + bevelBand / 2, originOffset.y, true);
+  }
+  if (miter.back.right) {
+    addBevelEdge(bevelBand, dimsMm.heightMm, originOffset.x + dimsMm.widthMm / 2 - bevelBand / 2, originOffset.y, true);
+  }
+  if (miter.back.top) {
+    addBevelEdge(dimsMm.widthMm, bevelBand, originOffset.x, originOffset.y + dimsMm.heightMm / 2 - bevelBand / 2, true);
+  }
+  if (miter.back.bottom) {
+    addBevelEdge(dimsMm.widthMm, bevelBand, originOffset.x, originOffset.y - dimsMm.heightMm / 2 + bevelBand / 2, true);
   }
 
   parent.add(bevelGroup);
+}
+
+function addDoublingSubLayersToGroup(
+  parent: THREE.Group,
+  dimsMm: { widthMm: number; heightMm: number; depthMm: number },
+  originOffset: THREE.Vector3,
+  dbl: NormalizedPanelDoubling,
+): void {
+  if (dbl.mode === 'NONE') return;
+  const dblGroup = new THREE.Group();
+  dblGroup.name = 'doubling-sub-layers';
+  dblGroup.userData = { isDoublingSubLayerGroup: true };
+
+  const matDouble = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    roughness: 0.65,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const matTriple = new THREE.MeshStandardMaterial({
+    color: 0x8b5cf6,
+    roughness: 0.65,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.85,
+  });
+
+  const baseBackZ = originOffset.z - dimsMm.depthMm / 2;
+
+  if (dbl.mode === 'FULL_LAMINATION') {
+    let cursorZ = baseBackZ;
+    for (let i = 0; i < dbl.defaultLayerThicknessesMm.length; i++) {
+      const tMm = dbl.defaultLayerThicknessesMm[i]!;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(dimsMm.widthMm, dimsMm.heightMm, tMm),
+        i >= 1 ? matTriple : matDouble,
+      );
+      mesh.position.set(originOffset.x, originOffset.y, cursorZ - tMm / 2);
+      mesh.userData = { isDoublingSubLayer: true, layerIndex: i + 2, thicknessMm: tMm };
+      dblGroup.add(mesh);
+      cursorZ -= tMm;
+    }
+    parent.add(dblGroup);
+    return;
+  }
+
+  // EDGE_STRIP mode
+  const horizDeduct =
+    dbl.cornerJoint === 'BUTT'
+      ? (dbl.edges.L1.enabled ? dbl.edges.L1.depthMm : 0) +
+        (dbl.edges.L2.enabled ? dbl.edges.L2.depthMm : 0)
+      : 0;
+  const leftOffset =
+    dbl.cornerJoint === 'BUTT' && dbl.edges.L1.enabled ? dbl.edges.L1.depthMm : 0;
+  const rightOffset =
+    dbl.cornerJoint === 'BUTT' && dbl.edges.L2.enabled ? dbl.edges.L2.depthMm : 0;
+
+  for (const edgeKey of ['L1', 'L2', 'W1', 'W2'] as const) {
+    const edge = dbl.edges[edgeKey];
+    if (!edge.enabled) continue;
+    let cursorZ = baseBackZ;
+    for (let i = 0; i < edge.layerThicknessesMm.length; i++) {
+      const tMm = edge.layerThicknessesMm[i]!;
+      let boxW = edge.depthMm;
+      let boxH = dimsMm.heightMm;
+      let posX = originOffset.x;
+      let posY = originOffset.y;
+
+      if (edgeKey === 'L1') {
+        boxW = Math.min(dimsMm.widthMm, edge.depthMm);
+        boxH = dimsMm.heightMm;
+        posX = originOffset.x - dimsMm.widthMm / 2 + boxW / 2;
+      } else if (edgeKey === 'L2') {
+        boxW = Math.min(dimsMm.widthMm, edge.depthMm);
+        boxH = dimsMm.heightMm;
+        posX = originOffset.x + dimsMm.widthMm / 2 - boxW / 2;
+      } else if (edgeKey === 'W1') {
+        boxW = Math.max(10, dimsMm.widthMm - horizDeduct);
+        boxH = Math.min(dimsMm.heightMm, edge.depthMm);
+        posX = originOffset.x + (leftOffset - rightOffset) / 2;
+        posY = originOffset.y + dimsMm.heightMm / 2 - boxH / 2;
+      } else {
+        boxW = Math.max(10, dimsMm.widthMm - horizDeduct);
+        boxH = Math.min(dimsMm.heightMm, edge.depthMm);
+        posX = originOffset.x + (leftOffset - rightOffset) / 2;
+        posY = originOffset.y - dimsMm.heightMm / 2 + boxH / 2;
+      }
+
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(boxW, boxH, tMm),
+        i >= 1 ? matTriple : matDouble,
+      );
+      mesh.position.set(posX, posY, cursorZ - tMm / 2);
+      mesh.userData = {
+        isDoublingSubLayer: true,
+        edge: edgeKey,
+        layerIndex: i + 2,
+        thicknessMm: tMm,
+        depthMm: edge.depthMm,
+      };
+      dblGroup.add(mesh);
+      cursorZ -= tMm;
+    }
+  }
+
+  parent.add(dblGroup);
 }
 
 function addCanvasOutlinesToGroup(
@@ -1359,10 +1489,23 @@ function buildPlacementNode(
               bottom: false,
               left: true,
               right: true,
+              front: { top: false, bottom: false, left: true, right: true },
+              back: { top: false, bottom: false, left: false, right: false },
               explicitOverride: false,
               labelFa: 'فارسی‌بر ۲ لبه',
             },
       );
+    }
+  }
+
+  if (
+    placement.partKey === 'panel' &&
+    draftRow &&
+    compiledRow.kind === 'FLAT_PANEL'
+  ) {
+    const doublingVisuals = resolveRowDoublingVisuals(draftRow, draft?.projectDefaults);
+    if (doublingVisuals.mode !== 'NONE') {
+      addDoublingSubLayersToGroup(group, placement.dimsMm, originOffset, doublingVisuals);
     }
   }
 

@@ -17,6 +17,7 @@ import {
 
 import { getMaintenanceReport, runMaintenanceReminders, downloadExport } from "@/lib/api";
 import { toFa, formatPrice } from "@/lib/format";
+import { getStationMeta } from "@/lib/workshop-stations";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -25,16 +26,10 @@ import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 
-const STATION_LABELS: Record<string, string> = {
-  SAW: "برش پانل",
-  EDGE: "لبه‌چسبان",
-  CNC: "CNC و سوراخ‌کاری",
-  ASSM: "مونتاژ",
-  PACK: "بسته‌بندی",
-  PAINT: "رنگ و پرداخت",
-  INST: "نصب",
-  NONE: "بدون ایستگاه",
-};
+function stationLabel(code: string | null | undefined): string {
+  if (!code || code === "NONE") return "بدون ایستگاه";
+  return getStationMeta(code).nameFa;
+}
 
 function toLocalYmd(d: Date): string {
   const y = d.getFullYear();
@@ -214,7 +209,7 @@ export default function MaintenanceReportPage() {
                       {row.stationCode ? (
                         <Badge variant="outline" className="text-[9px]">
                           <MapPin className="size-2.5" />
-                          {STATION_LABELS[row.stationCode] ?? row.stationCode}
+                          {stationLabel(row.stationCode)}
                         </Badge>
                       ) : null}
                     </div>
@@ -238,7 +233,7 @@ export default function MaintenanceReportPage() {
                 {report.byStation.map((row) => (
                   <div key={row.stationCode} className="rounded-lg border border-border bg-card p-3">
                     <div className="text-[11px] font-bold">
-                      {STATION_LABELS[row.stationCode] ?? row.stationCode}
+                      {stationLabel(row.stationCode)}
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground">
                       <span>{toFa(row.runs)} سرویس</span>

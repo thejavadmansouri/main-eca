@@ -3,23 +3,27 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ArrowRight,
   Bell,
   CalendarDays,
+  CheckCircle2,
   ChevronLeft,
+  ClipboardCheck,
   ClipboardList,
   Factory,
   HardHat,
   Loader2,
   LogOut,
   MessageSquare,
+  Moon,
   Package,
   Radio,
   Receipt,
   RefreshCw,
+  Sun,
   Truck,
   UserCircle,
   Wallet,
@@ -28,11 +32,18 @@ import {
 import { useAuthStore } from "@/lib/auth-store";
 import { useKioskOperatorStore } from "@/lib/kiosk-operator-store";
 import { clearClientMediaCaches, logoutServer, startVoiceSession } from "@/lib/api";
+import { getMyActiveShiftChecklists } from "@/lib/shift-checklists-api";
 import { ApiException } from "@/lib/api-error-messages";
+import { toFa } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { ProdCard } from "@/components/production";
+import {
+  ShiftChecklistRunnerModal,
+  type ChecklistModalFilter,
+} from "@/components/shift-checklists/ShiftChecklistRunnerModal";
 import { useToast } from "@/hooks/use-toast";
 import { useWorkerSession } from "./_context/worker-session";
 
@@ -44,6 +55,30 @@ export default function WorkerHomePage() {
   const { sessionId, setSessionId } = useWorkerSession();
   const [starting, setStarting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [checklistModalOpen, setChecklistModalOpen] = React.useState(false);
+  const [checklistFilter, setChecklistFilter] =
+    React.useState<ChecklistModalFilter>("SHIFT_START");
+  const [isLogoutFlow, setIsLogoutFlow] = React.useState(false);
+
+  const checklistsQuery = useQuery({
+    queryKey: ["shift-checklists-my-active", "MOBILE", "", user?.id ?? "anon"],
+    queryFn: () => getMyActiveShiftChecklists({ deviceType: "MOBILE" }),
+    enabled: Boolean(user?.id),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const checklistData = checklistsQuery.data;
+
+  React.useEffect(() => {
+    if (!sessionId || !checklistData?.summary || checklistData.summary.pendingStart <= 0) return;
+    if (typeof window === "undefined") return;
+    const key = `kardo_worker_sc_start_${checklistData.workDate}_${checklistData.actor?.actorKey ?? ""}`;
+    if (window.sessionStorage.getItem(key) === "1") return;
+    window.sessionStorage.setItem(key, "1");
+    setChecklistFilter("SHIFT_START");
+    setIsLogoutFlow(false);
+    setChecklistModalOpen(true);
+  }, [sessionId, checklistData]);
 
   async function handleStartShift() {
     setError(null);
@@ -55,6 +90,12 @@ export default function WorkerHomePage() {
         title: "شیفت کاری فعال شد",
         description: "شروع کار شما با موفقیت ثبت شد.",
       });
+      const refreshed = await checklistsQuery.refetch();
+      if ((refreshed.data?.summary.pendingStart ?? 0) > 0) {
+        setChecklistFilter("SHIFT_START");
+        setIsLogoutFlow(false);
+        setChecklistModalOpen(true);
+      }
     } catch (e) {
       const msg = e instanceof ApiException ? e.message : "خطا در ثبت شیفت";
       setError(msg);
@@ -64,7 +105,7 @@ export default function WorkerHomePage() {
     }
   }
 
-  async function handleLogout() {
+  async function executeLogout() {
     try {
       await logoutServer();
     } catch {
@@ -76,6 +117,16 @@ export default function WorkerHomePage() {
     useKioskOperatorStore.getState().clear();
     logout();
     router.replace("/login");
+  }
+
+  function handleLogout() {
+    if ((checklistData?.summary?.pendingEnd ?? 0) > 0) {
+      setChecklistFilter("SHIFT_END");
+      setIsLogoutFlow(true);
+      setChecklistModalOpen(true);
+      return;
+    }
+    void executeLogout();
   }
 
   const shortId = sessionId ? sessionId.slice(0, 8) : null;
@@ -180,6 +231,85 @@ export default function WorkerHomePage() {
             </Button>
           )}
         </ProdCard>
+
+        {checklistData?.summary && checklistData.summary.total > 0 && (
+          <ProdCard padding="sm" className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[13px] font-bold">
+                <ClipboardCheck className="size-4 text-[#007aff]" />
+                <span>چک‌لیست‌های شیفت امروز</span>
+              </div>
+              <span className="text-[11px] font-semibold text-[#6e6e73] tabular-nums">
+                {toFa(checklistData.summary.completed)} از{" "}
+                {toFa(checklistData.summary.total)} تکمیل
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setChecklistFilter("SHIFT_START");
+                  setIsLogoutFlow(false);
+                  setChecklistModalOpen(true);
+                }}
+                className={cn(
+                  "flex min-h-[48px] items-center justify-between rounded-[12px] border px-3 py-2 text-[12px] font-semibold transition-colors",
+                  checklistData.summary.totalStart > 0 &&
+                    checklistData.summary.pendingStart === 0
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700"
+                    : "border-amber-500/30 bg-amber-500/10 text-amber-800",
+                )}
+              >
+                <span className="flex items-center gap-1.5">
+                  {checklistData.summary.totalStart > 0 &&
+                  checklistData.summary.pendingStart === 0 ? (
+                    <CheckCircle2 className="size-4" />
+                  ) : (
+                    <Sun className="size-4" />
+                  )}
+                  شروع شیفت
+                </span>
+                <span className="text-[11px] tabular-nums">
+                  {checklistData.summary.pendingStart > 0
+                    ? `${toFa(checklistData.summary.pendingStart)} مانده`
+                    : "تکمیل"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setChecklistFilter("SHIFT_END");
+                  setIsLogoutFlow(false);
+                  setChecklistModalOpen(true);
+                }}
+                className={cn(
+                  "flex min-h-[48px] items-center justify-between rounded-[12px] border px-3 py-2 text-[12px] font-semibold transition-colors",
+                  checklistData.summary.totalEnd > 0 &&
+                    checklistData.summary.pendingEnd === 0
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700"
+                    : "border-indigo-500/30 bg-indigo-500/10 text-indigo-700",
+                )}
+              >
+                <span className="flex items-center gap-1.5">
+                  {checklistData.summary.totalEnd > 0 &&
+                  checklistData.summary.pendingEnd === 0 ? (
+                    <CheckCircle2 className="size-4" />
+                  ) : (
+                    <Moon className="size-4" />
+                  )}
+                  پایان شیفت
+                </span>
+                <span className="text-[11px] tabular-nums">
+                  {checklistData.summary.pendingEnd > 0
+                    ? `${toFa(checklistData.summary.pendingEnd)} مانده`
+                    : "تکمیل"}
+                </span>
+              </button>
+            </div>
+          </ProdCard>
+        )}
 
         {/* کارهای روزانه کارگاه و تولید */}
         <h2 className="text-[13px] font-semibold text-[#6e6e73] dark:text-[#a1a1a6] px-1">
@@ -393,6 +523,22 @@ export default function WorkerHomePage() {
           </div>
         )}
       </main>
+
+      {checklistData && (
+        <ShiftChecklistRunnerModal
+          open={checklistModalOpen}
+          onOpenChange={setChecklistModalOpen}
+          workDate={checklistData.workDate}
+          actorName={checklistData.actor.actorName}
+          deviceType="MOBILE"
+          triggerFilter={checklistFilter}
+          checklists={checklistData.checklists}
+          onCompletedAndContinue={
+            isLogoutFlow ? () => void executeLogout() : undefined
+          }
+          continueLabel={isLogoutFlow ? "خروج بدون تکمیل" : undefined}
+        />
+      )}
     </div>
   );
 }

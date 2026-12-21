@@ -32,6 +32,7 @@ import com.warehouseos.operator.ui.screens.settings.SettingsScreen
 import com.warehouseos.operator.ui.screens.shifthome.ShiftHomeScreen
 import com.warehouseos.operator.ui.screens.transfer.TransferScreen
 import com.warehouseos.operator.ui.screens.worktasks.WorkTasksScreen
+import com.warehouseos.operator.ui.screens.checklists.ShiftChecklistsScreen
 import com.warehouseos.operator.ui.screens.startup.StartupScreen
 import com.warehouseos.operator.ui.screens.machines.MachinesScreen
 import com.warehouseos.operator.ui.screens.paint.PaintStationScreen
@@ -181,6 +182,7 @@ fun OperatorNavGraph(
                 onTransfer = { navController.navigate(Routes.TRANSFER) },
                 onMyWork = { navController.navigate(Routes.MY_WORK) },
                 onWorkTasks = { navController.navigate(Routes.WORK_TASKS) },
+                onShiftChecklists = { navController.navigate(Routes.SHIFT_CHECKLISTS) },
                 onTools = { navController.navigate(Routes.TOOLS) },
                 onMachines = { navController.navigate(Routes.MACHINES) },
                 onWorkshopStation = { navController.navigate(Routes.WORKSHOP_STATION) },
@@ -203,6 +205,12 @@ fun OperatorNavGraph(
 
         composable(Routes.WORK_TASKS) {
             WorkTasksScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.SHIFT_CHECKLISTS) {
+            ShiftChecklistsScreen(
                 onBack = { navController.popBackStack() },
             )
         }

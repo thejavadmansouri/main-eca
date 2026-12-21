@@ -31,8 +31,10 @@ import {
 import { normalizeNumericText } from './StudioNumberInput';
 import {
   resolveEffectiveDoorVisuals,
+  resolveRowDoublingVisuals,
   resolveRowOrFaceMiterVisuals,
 } from './catalog-model-canvas';
+import { formatDoublingSummary } from './DoublingPicker';
 import {
   Stage2DSurfaceObjectsBar,
   Stage2DSurfaceObjectsSvgLayer,
@@ -1061,6 +1063,31 @@ export function Stage2DBlueprintSvg({
               </span>
             );
           })()}
+          {(() => {
+            const dbl = resolveRowDoublingVisuals(row, projectDefaults);
+            if (dbl.mode === 'NONE') return null;
+            const sum = formatDoublingSummary(
+              row.options?.['edge.doubling']?.state === 'VALUE'
+                ? row.options['edge.doubling'].value
+                : projectDefaults?.options?.['edge.doubling']?.state === 'VALUE'
+                  ? projectDefaults.options['edge.doubling'].value
+                  : 'none',
+              dbl.baseThicknessMm,
+            );
+            if (!sum.active) return null;
+            return (
+              <span
+                data-testid="blueprint-doubling-badge"
+                className={
+                  dbl.maxTotalLayersCount >= 3
+                    ? 'rounded border border-violet-500/45 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300'
+                    : 'rounded border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300'
+                }
+              >
+                {sum.text}
+              </span>
+            );
+          })()}
         </div>
         {liveCanvasSolve?.status === 'BLOCKED' && liveCanvasSolve.issues[0] && (
           <span
@@ -1243,7 +1270,8 @@ export function Stage2DBlueprintSvg({
             const bev = Math.max(7, Math.min(14, finPxW * 0.08, finPxH * 0.08));
             return (
               <g data-testid="blueprint-miter-graphic" pointerEvents="none">
-                {miterVis.left && (
+                {/* Front face bevels (amber solid) */}
+                {miterVis.front.left && (
                   <>
                     <polygon
                       points={`${finX},${finY} ${finX + bev},${finY + bev} ${finX + bev},${finY + finPxH - bev} ${finX},${finY + finPxH}`}
@@ -1262,7 +1290,7 @@ export function Stage2DBlueprintSvg({
                     />
                   </>
                 )}
-                {miterVis.right && (
+                {miterVis.front.right && (
                   <>
                     <polygon
                       points={`${finX + finPxW},${finY} ${finX + finPxW - bev},${finY + bev} ${finX + finPxW - bev},${finY + finPxH - bev} ${finX + finPxW},${finY + finPxH}`}
@@ -1281,7 +1309,7 @@ export function Stage2DBlueprintSvg({
                     />
                   </>
                 )}
-                {miterVis.top && (
+                {miterVis.front.top && (
                   <polygon
                     points={`${finX},${finY} ${finX + finPxW},${finY} ${finX + finPxW - bev},${finY + bev} ${finX + bev},${finY + bev}`}
                     fill="rgba(245, 158, 11, 0.28)"
@@ -1289,7 +1317,7 @@ export function Stage2DBlueprintSvg({
                     strokeWidth={1.1}
                   />
                 )}
-                {miterVis.bottom && (
+                {miterVis.front.bottom && (
                   <polygon
                     points={`${finX},${finY + finPxH} ${finX + finPxW},${finY + finPxH} ${finX + finPxW - bev},${finY + finPxH - bev} ${finX + bev},${finY + finPxH - bev}`}
                     fill="rgba(245, 158, 11, 0.28)"
@@ -1297,6 +1325,138 @@ export function Stage2DBlueprintSvg({
                     strokeWidth={1.1}
                   />
                 )}
+                {/* Back face bevels (sky/cyan dashed) */}
+                {miterVis.back.left && (
+                  <polygon
+                    points={`${finX + 2},${finY + 2} ${finX + bev * 0.8 + 2},${finY + bev * 0.8 + 2} ${finX + bev * 0.8 + 2},${finY + finPxH - bev * 0.8 - 2} ${finX + 2},${finY + finPxH - 2}`}
+                    fill="rgba(56, 189, 248, 0.18)"
+                    stroke="#38bdf8"
+                    strokeWidth={1.1}
+                    strokeDasharray="4 2"
+                  />
+                )}
+                {miterVis.back.right && (
+                  <polygon
+                    points={`${finX + finPxW - 2},${finY + 2} ${finX + finPxW - bev * 0.8 - 2},${finY + bev * 0.8 + 2} ${finX + finPxW - bev * 0.8 - 2},${finY + finPxH - bev * 0.8 - 2} ${finX + finPxW - 2},${finY + finPxH - 2}`}
+                    fill="rgba(56, 189, 248, 0.18)"
+                    stroke="#38bdf8"
+                    strokeWidth={1.1}
+                    strokeDasharray="4 2"
+                  />
+                )}
+                {miterVis.back.top && (
+                  <polygon
+                    points={`${finX + 2},${finY + 2} ${finX + finPxW - 2},${finY + 2} ${finX + finPxW - bev * 0.8 - 2},${finY + bev * 0.8 + 2} ${finX + bev * 0.8 + 2},${finY + bev * 0.8 + 2}`}
+                    fill="rgba(56, 189, 248, 0.18)"
+                    stroke="#38bdf8"
+                    strokeWidth={1.1}
+                    strokeDasharray="4 2"
+                  />
+                )}
+                {miterVis.back.bottom && (
+                  <polygon
+                    points={`${finX + 2},${finY + finPxH - 2} ${finX + finPxW - 2},${finY + finPxH - 2} ${finX + finPxW - bev * 0.8 - 2},${finY + finPxH - bev * 0.8 - 2} ${finX + bev * 0.8 + 2},${finY + finPxH - bev * 0.8 - 2}`}
+                    fill="rgba(56, 189, 248, 0.18)"
+                    stroke="#38bdf8"
+                    strokeWidth={1.1}
+                    strokeDasharray="4 2"
+                  />
+                )}
+              </g>
+            );
+          })()}
+
+          {/* Doubling / Tripling Underside Overlay Graphics */}
+          {(() => {
+            const dbl = resolveRowDoublingVisuals(row, projectDefaults);
+            if (dbl.mode === 'NONE') return null;
+            if (dbl.mode === 'FULL_LAMINATION') {
+              const isTriple = dbl.maxTotalLayersCount >= 3;
+              return (
+                <g data-testid="blueprint-doubling-graphic" pointerEvents="none">
+                  <rect
+                    x={finX + 3}
+                    y={finY + 3}
+                    width={Math.max(4, finPxW - 6)}
+                    height={Math.max(4, finPxH - 6)}
+                    fill={isTriple ? 'rgba(167, 139, 250, 0.10)' : 'rgba(16, 185, 129, 0.10)'}
+                    stroke={isTriple ? '#a78bfa' : '#10b981'}
+                    strokeWidth={1.4}
+                    strokeDasharray="6 3"
+                  />
+                </g>
+              );
+            }
+            if (dbl.activeEdgeKeys.length === 0) return null;
+            const stripColor = (layers: number) => (layers >= 3 ? '#a78bfa' : '#10b981');
+            const stripFill = (layers: number) =>
+              layers >= 3 ? 'rgba(167, 139, 250, 0.24)' : 'rgba(16, 185, 129, 0.22)';
+            return (
+              <g data-testid="blueprint-doubling-graphic" pointerEvents="none">
+                {dbl.edges.W1.enabled && (() => {
+                  const h = Math.min(finPxH * 0.45, Math.max(8, dbl.edges.W1.depthMm * scale));
+                  const l = 1 + dbl.edges.W1.layerThicknessesMm.length;
+                  return (
+                    <rect
+                      x={finX}
+                      y={finY}
+                      width={finPxW}
+                      height={h}
+                      fill={stripFill(l)}
+                      stroke={stripColor(l)}
+                      strokeWidth={1.1}
+                      strokeDasharray="4 2"
+                    />
+                  );
+                })()}
+                {dbl.edges.W2.enabled && (() => {
+                  const h = Math.min(finPxH * 0.45, Math.max(8, dbl.edges.W2.depthMm * scale));
+                  const l = 1 + dbl.edges.W2.layerThicknessesMm.length;
+                  return (
+                    <rect
+                      x={finX}
+                      y={finY + finPxH - h}
+                      width={finPxW}
+                      height={h}
+                      fill={stripFill(l)}
+                      stroke={stripColor(l)}
+                      strokeWidth={1.1}
+                      strokeDasharray="4 2"
+                    />
+                  );
+                })()}
+                {dbl.edges.L1.enabled && (() => {
+                  const w = Math.min(finPxW * 0.45, Math.max(8, dbl.edges.L1.depthMm * scale));
+                  const l = 1 + dbl.edges.L1.layerThicknessesMm.length;
+                  return (
+                    <rect
+                      x={finX}
+                      y={finY}
+                      width={w}
+                      height={finPxH}
+                      fill={stripFill(l)}
+                      stroke={stripColor(l)}
+                      strokeWidth={1.1}
+                      strokeDasharray="4 2"
+                    />
+                  );
+                })()}
+                {dbl.edges.L2.enabled && (() => {
+                  const w = Math.min(finPxW * 0.45, Math.max(8, dbl.edges.L2.depthMm * scale));
+                  const l = 1 + dbl.edges.L2.layerThicknessesMm.length;
+                  return (
+                    <rect
+                      x={finX + finPxW - w}
+                      y={finY}
+                      width={w}
+                      height={finPxH}
+                      fill={stripFill(l)}
+                      stroke={stripColor(l)}
+                      strokeWidth={1.1}
+                      strokeDasharray="4 2"
+                    />
+                  );
+                })()}
               </g>
             );
           })()}

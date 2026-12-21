@@ -52,6 +52,7 @@ import {
   searchProducts,
 } from "@/lib/api";
 import { toFa, formatPrice, formatDateTime } from "@/lib/format";
+import { getStationMeta, WORKSHOP_STATION_REGISTRY } from "@/lib/workshop-stations";
 import type * as T from "@/lib/types";
 import type { ServicePartDto } from "@/lib/types";
 
@@ -104,15 +105,16 @@ const MACHINE_STATUS_LABELS: Record<string, string> = {
   RETIRED: "بازنشسته",
 };
 
-const STATION_LABELS: Record<string, string> = {
-  SAW: "برش پانل",
-  EDGE: "لبه‌چسبان",
-  CNC: "CNC و سوراخ‌کاری",
-  ASSM: "مونتاژ",
-  PACK: "بسته‌بندی",
-  PAINT: "رنگ و پرداخت",
-  INST: "نصب",
-};
+function formatUsage(value: number | null | undefined, unit?: string | null): string {
+  const safe = Number(value ?? 0);
+  const rounded = unit === "METERS" ? Math.round(safe * 100) / 100 : Math.round(safe * 100) / 100;
+  return `${toFa(rounded.toLocaleString("en-US"))} ${unit === "METERS" ? "متر" : "ساعت"}`;
+}
+
+function stationName(code: string | null | undefined): string {
+  if (!code) return "—";
+  return getStationMeta(code).nameFa;
+}
 
 const SERVICE_KIND_META: Record<string, { label: string; icon: React.ComponentType<{ className?: string }>; color: string }> = {
   LUBRICATION: { label: "روغن‌کاری", icon: Droplets, color: "bg-blue-500" },
@@ -225,6 +227,7 @@ export default function MachineDossierPage() {
     purchasePrice: 0,
     purchaseDate: "",
     usageUnit: "HOURS",
+    metersPerHour: "",
     notes: "",
   });
 
@@ -308,6 +311,7 @@ export default function MachineDossierPage() {
       purchasePrice: m.purchasePrice ?? 0,
       purchaseDate: m.purchaseDate ? m.purchaseDate.slice(0, 10) : "",
       usageUnit: m.usageUnit ?? "HOURS",
+      metersPerHour: m.metersPerHour != null ? String(m.metersPerHour) : "",
       notes: m.notes ?? "",
     });
     setEditOpen(true);
@@ -581,7 +585,7 @@ export default function MachineDossierPage() {
               </Badge>
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-              {m.stationCode ? <span>ایستگاه: {STATION_LABELS[m.stationCode] ?? m.stationCode}</span> : null}
+              {m.stationCode ? <span>ایستگاه: {stationName(m.stationCode)}</span> : null}
               <span>• تیغ‌های نصب‌شده: {toFa(tools.length)}</span>
               {isDueBadge(m.dueServiceCount ?? 0)}
             </div>
@@ -674,14 +678,17 @@ export default function MachineDossierPage() {
             <Tag className="size-3.5" /> شناسنامهٔ دستگاه
           </h3>
           <div className="divide-y divide-border/60">
-            <InfoRow icon={MapPin} label="ایستگاه" value={m.stationCode ? (STATION_LABELS[m.stationCode] ?? m.stationCode) : undefined} />
+            <InfoRow icon={MapPin} label="ایستگاه" value={m.stationCode ? stationName(m.stationCode) : undefined} />
             <InfoRow icon={Tag} label="برند" value={m.brand} />
             <InfoRow icon={Hash} label="شمارهٔ سریال" value={m.serialNumber} mono />
             <InfoRow icon={MapPin} label="مکان" value={m.location} />
             <InfoRow icon={Banknote} label="قیمت خرید" value={m.purchasePrice ? formatPrice(m.purchasePrice) : undefined} />
             <InfoRow icon={Calendar} label="تاریخ خرید" value={m.purchaseDate ? formatDateTime(m.purchaseDate) : undefined} />
             <InfoRow icon={Tag} label="تأمین‌کننده" value={m.supplier} />
-            <InfoRow icon={Clock} label="کنتور کارکرد" value={`${toFa(Math.round(m.currentUsage).toLocaleString())} ${unitLabel}`} mono />
+            <InfoRow icon={Clock} label="کنتور کارکرد" value={formatUsage(m.currentUsage, m.usageUnit)} mono />
+            {m.metersPerHour ? (
+              <InfoRow icon={Zap} label="نرخ کارکرد" value={`${toFa(m.metersPerHour)} متر/ساعت`} mono />
+            ) : null}
             <InfoRow icon={Coins} label="هزینهٔ چرخهٔ عمر" value={formatPrice(m.lifetimeCost ?? 0)} />
             {m.notes ? <InfoRow icon={History} label="یادداشت" value={m.notes} /> : null}
           </div>
@@ -723,6 +730,67 @@ export default function MachineDossierPage() {
             )}
           </div>
 
+          {/* بار کاری زنده و محاسبه خودکار از ایستگاه متصل */}
+          {m.stationWorkload ? (
+            <div className="mt-3 rounded-lg border border-blue-500/30 bg-blue-500/5 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-blue-800 dark:text-blue-300">
+                  <Zap className="size-3.5" />
+                  <span>محاسبه خودکار کارکرد از ایستگاه متصل</span>
+                </div>
+                <Badge variant="outline" className="text-[9px] font-mono border-blue-500/30 text-blue-700 dark:text-blue-300">
+                  {toFa(m.stationWorkload.effectiveMetersPerHour)} متر/ساعت
+                  {m.stationWorkload.isDefaultRate ? " (پیش‌فرض)" : ""}
+                </Badge>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <div className="rounded bg-background/80 border border-border/60 p-1.5">
+                  <div className="text-muted-foreground">متراژ صف ورودی ایستگاه</div>
+                  <div className="font-mono font-bold text-foreground mt-0.5">
+                    {toFa(Math.round(m.stationWorkload.queuedMeters * 10) / 10)} متر
+                    {m.stationWorkload.queuedAreaSqM > 0 ? (
+                      <span className="text-[9px] font-normal text-muted-foreground ms-1">
+                        ({toFa(m.stationWorkload.queuedAreaSqM)} م²)
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="rounded bg-background/80 border border-border/60 p-1.5">
+                  <div className="text-muted-foreground">ساعت کاری برآوردی صف</div>
+                  <div className="font-mono font-bold text-foreground mt-0.5">
+                    {toFa(m.stationWorkload.estimatedHours)} ساعت
+                  </div>
+                </div>
+                <div className="rounded bg-background/80 border border-border/60 p-1.5">
+                  <div className="text-muted-foreground">سفارش / قطعه در صف</div>
+                  <div className="font-mono font-bold text-foreground mt-0.5">
+                    {toFa(m.stationWorkload.queuedOrdersCount)} سفارش · {toFa(m.stationWorkload.queuedPiecesCount)} قطعه
+                  </div>
+                </div>
+                <div className="rounded bg-background/80 border border-border/60 p-1.5">
+                  <div className="text-muted-foreground">سهم از دستگاه‌های فعال</div>
+                  <div className="font-mono font-bold text-foreground mt-0.5">
+                    {toFa(m.stationWorkload.sharePercent)}٪ ({toFa(m.stationWorkload.activeMachinesInStation)} دستگاه)
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-blue-500/20 text-[10px] text-muted-foreground">
+                <span>
+                  خودکار از ایستگاه:{" "}
+                  <strong className="font-mono text-foreground">
+                    {formatUsage(m.stationWorkload.autoAccruedUsage, m.usageUnit)}
+                  </strong>
+                </span>
+                <span>
+                  ثبت دستی:{" "}
+                  <strong className="font-mono text-foreground">
+                    {formatUsage(m.stationWorkload.manualUsage, m.usageUnit)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          ) : null}
+
           {/* تیغ‌های نصب‌شده */}
           <div className="mt-3">
             <h4 className="text-[11px] font-bold mb-1.5">تیغ‌ها و ابزارهای نصب‌شده</h4>
@@ -730,16 +798,43 @@ export default function MachineDossierPage() {
               <p className="text-[10px] text-muted-foreground">هنوز تیغی به این دستگاه وصل نشده — از پروندهٔ هر ابزار ویرایشش کنید.</p>
             ) : (
               <div className="space-y-1">
-                {tools.map((t) => (
-                  <Link
-                    key={t.id}
-                    href={`/admin/wood-industry/tools/${t.id}`}
-                    className="flex items-center justify-between rounded-lg border border-border px-2 py-1.5 text-[10px] hover:border-primary/40 hover:bg-primary/5"
-                  >
-                    <span className="font-mono font-bold">{t.code}</span>
-                    <span className="truncate text-muted-foreground">{t.name}</span>
-                  </Link>
-                ))}
+                {tools.map((t) => {
+                  const tUnit = t.unit === "HOURS" ? "ساعت" : "متر";
+                  const pct =
+                    t.maxThreshold && t.maxThreshold > 0
+                      ? Math.min(100, Math.round(((t.currentUsage ?? 0) / t.maxThreshold) * 100))
+                      : 0;
+                  return (
+                    <Link
+                      key={t.id}
+                      href={`/admin/wood-industry/tools/${t.id}`}
+                      className="block rounded-lg border border-border px-2 py-1.5 text-[10px] hover:border-primary/40 hover:bg-primary/5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold">{t.code}</span>
+                        <span className="truncate text-muted-foreground flex-1">{t.name}</span>
+                        {t.status === "NEEDS_SHARPENING" ? (
+                          <Badge variant="outline" className="text-[9px] text-red-700 bg-red-500/10 border-red-500/30">
+                            تیزکاری
+                          </Badge>
+                        ) : null}
+                      </div>
+                      {t.maxThreshold ? (
+                        <div className="mt-1 flex items-center gap-2">
+                          <div className="flex-1 bg-muted rounded-full h-1 overflow-hidden">
+                            <div
+                              className={`h-1 rounded-full ${pct >= 100 ? "bg-red-500" : pct >= 80 ? "bg-amber-500" : "bg-emerald-500"}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="font-mono text-[9px] text-muted-foreground shrink-0">
+                            {toFa(Math.round((t.currentUsage ?? 0) * 10) / 10)} / {toFa(t.maxThreshold)} {tUnit}
+                          </span>
+                        </div>
+                      ) : null}
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -776,7 +871,7 @@ export default function MachineDossierPage() {
             {/* کارت کارکرد دستگاه */}
             <div className="rounded-lg border border-border bg-muted/30 p-2.5 mb-3 flex items-center justify-between">
               <div className="text-[11px]">
-                کنتور کارکرد دستگاه: <strong className="font-mono">{toFa(Math.round(m.currentUsage).toLocaleString())} {unitLabel}</strong>
+                کنتور کارکرد دستگاه: <strong className="font-mono">{formatUsage(m.currentUsage, m.usageUnit)}</strong>
               </div>
               <Button
                 size="sm"
@@ -1012,7 +1107,14 @@ export default function MachineDossierPage() {
                     <div key={ev.id} className="relative pr-5">
                       <span className={`absolute right-0 top-1.5 size-2.5 rounded-full ${meta.color}`} />
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-[11px] font-bold">{meta.label}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-bold">{meta.label}</span>
+                          {ev.sourceKey ? (
+                            <Badge variant="outline" className="text-[9px] py-0 px-1 border-blue-500/30 bg-blue-500/5 text-blue-700 dark:text-blue-300">
+                              خودکار از ایستگاه
+                            </Badge>
+                          ) : null}
+                        </div>
                         <span className="text-[10px] font-mono text-muted-foreground">{formatDateTime(ev.createdAt)}</span>
                       </div>
                       {ev.note ? <div className="text-[10px] text-muted-foreground mt-0.5">{ev.note}</div> : null}
@@ -1492,8 +1594,8 @@ export default function MachineDossierPage() {
                   <SelectTrigger className="w-full mt-1 h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="NONE">بدون ایستگاه</SelectItem>
-                    {Object.entries(STATION_LABELS).map(([code, name]) => (
-                      <SelectItem key={code} value={code}>{name}</SelectItem>
+                    {WORKSHOP_STATION_REGISTRY.map((s) => (
+                      <SelectItem key={s.code} value={s.code}>{s.nameFa}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -1535,6 +1637,28 @@ export default function MachineDossierPage() {
                   <JalaliDateInput value={f.purchaseDate} onChange={(iso) => setF({ ...f, purchaseDate: iso })} />
                 </div>
               </div>
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">واحد کنتور کارکرد</label>
+                <Select value={f.usageUnit} onValueChange={(v) => setF({ ...f, usageUnit: v })}>
+                  <SelectTrigger className="w-full mt-1 h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="HOURS">ساعت کارکرد</SelectItem>
+                    <SelectItem value="METERS">متر</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-muted-foreground">نرخ تبدیل (متر بر ساعت)</label>
+                <Input
+                  type="number"
+                  min={0.1}
+                  step="any"
+                  value={f.metersPerHour}
+                  onChange={(e) => setF({ ...f, metersPerHour: e.target.value })}
+                  placeholder="خالی = پیش‌فرض ایستگاه"
+                  className="mt-1 h-9 font-mono"
+                />
+              </div>
               <div className="sm:col-span-2">
                 <label className="text-[11px] font-semibold text-muted-foreground">یادداشت</label>
                 <Input value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} className="mt-1 h-9" />
@@ -1559,6 +1683,7 @@ export default function MachineDossierPage() {
                   purchasePrice: f.purchasePrice || undefined,
                   purchaseDate: f.purchaseDate || undefined,
                   usageUnit: f.usageUnit,
+                  metersPerHour: f.metersPerHour.trim() ? Number(f.metersPerHour) : null,
                   notes: f.notes || undefined,
                 })
               }

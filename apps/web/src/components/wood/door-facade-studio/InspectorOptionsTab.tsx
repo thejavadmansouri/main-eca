@@ -42,6 +42,8 @@ import {
 import { filterStandardColors, findStandardColor } from "@/lib/ral-colors";
 import { cn } from "@/lib/utils";
 import { buildFaceCanvasForPlusChoobModel } from "./catalog-model-canvas";
+import { DoublingPicker } from "./DoublingPicker";
+import { MiterDualSidePicker } from "./MiterDualSidePicker";
 import {
   listOptionUiMeta,
   type OptionUiCategory,
@@ -961,6 +963,12 @@ export function InspectorOptionsTab() {
                     meta={meta}
                     unit={def.unit}
                     displayUnit={displayUnit}
+                    baseThicknessMm={
+                      activeRow?.kind === "FLAT_PANEL" &&
+                      typeof (activeRow.spec as StudioFlatPanelSpec).thicknessMm === "number"
+                        ? (activeRow.spec as StudioFlatPanelSpec).thicknessMm!
+                        : (draft.projectDefaults?.thicknessMm ?? 18)
+                    }
                     effectiveValue={
                       isMixed
                         ? undefined
@@ -995,6 +1003,7 @@ interface OptionValueControlProps {
   meta: OptionUiMeta;
   unit?: string;
   displayUnit: StudioDisplayUnit;
+  baseThicknessMm?: number;
   effectiveValue: unknown;
   isMixed: boolean;
   onChange: (value: unknown) => void;
@@ -1004,11 +1013,14 @@ function OptionValueControl({
   meta,
   unit,
   displayUnit,
+  baseThicknessMm = 18,
   effectiveValue,
   isMixed,
   onChange,
 }: OptionValueControlProps) {
   const [ralQuery, setRalQuery] = React.useState("");
+  const [highlightedRalIdx, setHighlightedRalIdx] = React.useState(0);
+  const ralGridNavActiveRef = React.useRef(false);
   const [catalogQuery, setCatalogQuery] = React.useState("");
 
   if (meta.controlType === "ENUM_CHIPS" && meta.choices) {
@@ -1202,6 +1214,28 @@ function OptionValueControl({
     );
   }
 
+  if (meta.controlType === "MITER_4SIDE_PICKER") {
+    return (
+      <MiterDualSidePicker
+        value={isMixed ? "none" : effectiveValue}
+        showPresets
+        onChange={(nextMiter) => onChange(nextMiter)}
+      />
+    );
+  }
+
+  if (meta.controlType === "DOUBLING_PICKER") {
+    return (
+      <DoublingPicker
+        value={isMixed ? "none" : effectiveValue}
+        baseThicknessMm={baseThicknessMm}
+        displayUnit={displayUnit}
+        showPresets
+        onChange={(nextDoubling) => onChange(nextDoubling)}
+      />
+    );
+  }
+
   if (meta.controlType === "COLOR_RAL") {
     const currentCode = !isMixed && typeof effectiveValue === "string" ? effectiveValue : "";
     const matched = findStandardColor(currentCode);
@@ -1209,8 +1243,36 @@ function OptionValueControl({
       family: ralQuery.trim() ? "ALL" : "POPULAR",
       query: ralQuery,
     }).slice(0, 12);
+    const handleRalKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+      if (suggestions.length === 0) return;
+      const len = suggestions.length;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        ralGridNavActiveRef.current = true;
+        setHighlightedRalIdx((prev) => (prev + 6) % len);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        ralGridNavActiveRef.current = true;
+        setHighlightedRalIdx((prev) => (prev - 6 + len) % len);
+      } else if (
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        (!(e.target instanceof HTMLInputElement) ||
+          ralQuery.trim() === "" ||
+          ralGridNavActiveRef.current)
+      ) {
+        e.preventDefault();
+        ralGridNavActiveRef.current = true;
+        setHighlightedRalIdx((prev) => (prev + (e.key === "ArrowLeft" ? 1 : -1) + len) % len);
+      } else if (e.key === "Enter" && ralGridNavActiveRef.current) {
+        const picked = suggestions[highlightedRalIdx];
+        if (picked) {
+          e.preventDefault();
+          onChange(picked.ralCode);
+        }
+      }
+    };
     return (
-      <div className="space-y-1.5">
+      <div className="space-y-1.5" onKeyDown={handleRalKeyDown}>
         <div className="flex items-center gap-1.5">
           {matched && (
             <span
@@ -1230,7 +1292,11 @@ function OptionValueControl({
         </div>
         <Input
           value={ralQuery}
-          onChange={(e) => setRalQuery(e.target.value)}
+          onChange={(e) => {
+            ralGridNavActiveRef.current = false;
+            setRalQuery(e.target.value);
+            setHighlightedRalIdx(0);
+          }}
           placeholder="جستجوی کد یا نام رنگ..."
           className="h-6 rounded-[2px] text-[10.5px]"
         />
@@ -1239,17 +1305,20 @@ function OptionValueControl({
           data-testid="ral-swatches-grid"
           className="grid grid-cols-6 gap-1 rounded-[2px] border border-[#3c3e45] bg-[#18191c] p-1"
         >
-          {suggestions.map((c) => (
+          {suggestions.map((c, idx) => (
             <button
               key={`swatch-${c.ralCode}`}
               type="button"
               title={`${c.ralCode} — ${c.nameFa}`}
+              onMouseEnter={() => setHighlightedRalIdx(idx)}
               onClick={() => onChange(c.ralCode)}
               className={cn(
                 "flex flex-col items-center gap-0.5 rounded-[2px] border p-0.5 transition-colors",
-                currentCode === c.ralCode
-                  ? "border-[#2f7fe0] bg-[#114c86]/50 text-white"
-                  : "border-transparent text-[#9fa5b0] hover:border-[#4a4d55] hover:bg-[#28292d]",
+                idx === highlightedRalIdx && ralGridNavActiveRef.current
+                  ? "border-[#2f7fe0] bg-[#114c86] text-white ring-1 ring-[#2f7fe0]"
+                  : currentCode === c.ralCode
+                    ? "border-[#2f7fe0] bg-[#114c86]/50 text-white"
+                    : "border-transparent text-[#9fa5b0] hover:border-[#4a4d55] hover:bg-[#28292d]",
               )}
             >
               <span

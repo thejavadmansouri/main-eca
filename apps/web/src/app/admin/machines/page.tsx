@@ -26,6 +26,7 @@ import {
   runMaintenanceReminders,
 } from "@/lib/api";
 import { toFa, formatPrice } from "@/lib/format";
+import { getStationMeta } from "@/lib/workshop-stations";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ErrorState } from "@/components/states";
@@ -46,15 +47,11 @@ const MACHINE_STATUS_LABELS: Record<string, string> = {
   RETIRED: "بازنشسته",
 };
 
-const STATION_LABELS: Record<string, string> = {
-  SAW: "برش پانل",
-  EDGE: "لبه‌چسبان",
-  CNC: "CNC و سوراخ‌کاری",
-  ASSM: "مونتاژ",
-  PACK: "بسته‌بندی",
-  PAINT: "رنگ و پرداخت",
-  INST: "نصب",
-};
+function formatUsage(value: number | null | undefined, unit?: string | null): string {
+  const safe = Number(value ?? 0);
+  const rounded = unit === "METERS" ? Math.round(safe * 10) / 10 : Math.round(safe * 100) / 100;
+  return `${toFa(rounded.toLocaleString("en-US"))} ${unit === "METERS" ? "متر" : "ساعت"}`;
+}
 
 type PmFilter = "ALL" | "OVERDUE" | "DUE_SOON" | "DOWN";
 
@@ -297,7 +294,7 @@ export default function MachinesPage() {
                       {m.stationCode ? (
                         <span className="flex items-center gap-1">
                           <MapPin className="size-3" />
-                          {STATION_LABELS[m.stationCode] ?? m.stationCode}
+                          {getStationMeta(m.stationCode).nameFa}
                         </span>
                       ) : null}
                       {m.location ? <span>• {m.location}</span> : null}
@@ -362,10 +359,20 @@ export default function MachinesPage() {
                   </div>
                 ) : null}
 
-                <div className="mt-3 flex items-center justify-between text-[11px] pt-2 border-t border-border/50">
-                  <span className="text-muted-foreground">
-                    کارکرد: <strong className="font-mono">{toFa(Math.round(m.currentUsage).toLocaleString())} {m.usageUnit === "METERS" ? "متر" : "ساعت"}</strong>
-                  </span>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] pt-2 border-t border-border/50">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-muted-foreground">
+                      کارکرد: <strong className="font-mono">{formatUsage(m.currentUsage, m.usageUnit)}</strong>
+                    </span>
+                    {m.stationWorkload && m.stationWorkload.queuedPiecesCount > 0 ? (
+                      <Badge
+                        variant="outline"
+                        className="text-[10px] font-mono border-blue-500/30 bg-blue-500/5 text-blue-700 dark:text-blue-300"
+                      >
+                        صف ایستگاه: {toFa(Math.round(m.stationWorkload.queuedMeters * 10) / 10)} متر ≈ {toFa(m.stationWorkload.estimatedHours)} ساعت
+                      </Badge>
+                    ) : null}
+                  </div>
                   <div className="flex items-center gap-3">
                     <span className="flex items-center gap-1 text-muted-foreground">
                       <Coins className="size-3" />

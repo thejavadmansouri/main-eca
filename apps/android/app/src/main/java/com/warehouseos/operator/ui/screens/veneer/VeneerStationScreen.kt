@@ -105,6 +105,21 @@ fun VeneerStationScreen(
 
     com.warehouseos.operator.ui.components.KioskPinExpiredDialog()
 
+    val veneerChecklistData = state.checklistsData
+    val veneerChecklistTrigger = state.activeChecklistTrigger
+    if (veneerChecklistData != null && veneerChecklistTrigger != null) {
+        com.warehouseos.operator.ui.components.ShiftChecklistModalDialog(
+            data = veneerChecklistData,
+            triggerFilter = veneerChecklistTrigger,
+            isSubmitting = state.isSubmittingChecklist,
+            error = state.checklistError,
+            onDismiss = viewModel::dismissChecklistModal,
+            onSubmit = { templateId, items, note, finalize, _ ->
+                viewModel.submitChecklist(templateId, items, note, finalize)
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -181,6 +196,12 @@ fun VeneerStationScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // بنر گرافیکی رنگ رول انتخاب‌شده (فقط بر اساس متراژ — بدون وزن)
+                item {
+                    com.warehouseos.operator.ui.components.ShiftChecklistCompactBar(
+                        data = state.checklistsData,
+                        onOpenTrigger = viewModel::openChecklistModal,
+                    )
+                }
                 state.selectedRoll?.let { roll ->
                     item {
                         val consumedOnRollMm = (roll.initialLengthMm - roll.remainingLengthMm).coerceAtLeast(0.0)

@@ -32,6 +32,9 @@ import com.warehouseos.operator.data.remote.dto.SubmitAdvanceWorkflowResponseDto
 import com.warehouseos.operator.data.remote.dto.SubmitLeaveWorkflowRequestDto
 import com.warehouseos.operator.data.remote.dto.SubmitLeaveWorkflowResponseDto
 import com.warehouseos.operator.data.remote.dto.UnifiedCalendarFeedResponseDto
+import com.warehouseos.operator.data.remote.dto.MyActiveShiftChecklistsResponseDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistRequestDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistResponseDto
 import com.warehouseos.operator.data.remote.dto.WorkflowTemplatesResponseDto
 import com.warehouseos.operator.data.remote.dto.WorkshopQualityKpisResponseDto
 import com.warehouseos.operator.data.remote.dto.ChatBookmarkItemDto
@@ -802,4 +805,19 @@ interface ApiService {
         @Query("from") from: String,
         @Query("to") to: String,
     ): UnifiedCalendarFeedResponseDto
+
+    // ── چک‌لیست‌های شیفت (اول صبح / پایان شیفت / سفارشی) ──
+    @GET("shift-checklists/my-active")
+    suspend fun getMyActiveShiftChecklists(
+        @Query("stationCode") stationCode: String? = null,
+        @Query("deviceType") deviceType: String = "MOBILE",
+        @Query("trigger") trigger: String? = null,
+        @Query("workDate") workDate: String? = null,
+    ): MyActiveShiftChecklistsResponseDto
+
+    @POST("shift-checklists/templates/{templateId}/submit")
+    suspend fun submitShiftChecklist(
+        @Path("templateId") templateId: String,
+        @Body body: SubmitShiftChecklistRequestDto,
+    ): SubmitShiftChecklistResponseDto
 }

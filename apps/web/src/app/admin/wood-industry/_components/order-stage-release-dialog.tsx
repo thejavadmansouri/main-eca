@@ -26,6 +26,11 @@ import { stationLabelFa } from "@/lib/workshop-stations";
 import { BigActionButton, StationChip } from "@/components/production";
 import type { WorkstationRow, WoodProductionOrderSummary } from "@/lib/types";
 import { OrderShortageProcurementDialog } from "./order-shortage-procurement-dialog";
+import {
+  extractDfmReleaseError,
+  OrderDfmReleaseAlert,
+  type ExtractedDfmReleaseError,
+} from "./order-dfm-release-alert";
 
 interface Props {
   open: boolean;
@@ -53,6 +58,8 @@ export function OrderStageReleaseDialog({
   const [installerPhone, setInstallerPhone] = React.useState("");
   const [driverName, setDriverName] = React.useState("");
   const [releaseError, setReleaseError] = React.useState<string | null>(null);
+  const [dfmReleaseError, setDfmReleaseError] = React.useState<ExtractedDfmReleaseError | null>(null);
+  const [acknowledgeDfmWarnings, setAcknowledgeDfmWarnings] = React.useState(false);
   const [procurementOpen, setProcurementOpen] = React.useState(false);
   const [showMemberPicker, setShowMemberPicker] = React.useState(false);
   const [extraMemberIds, setExtraMemberIds] = React.useState<string[]>([]);
@@ -95,6 +102,8 @@ export function OrderStageReleaseDialog({
       setInstallerPhone(order.installerPhone ?? "");
       setDriverName("");
       setReleaseError(null);
+      setDfmReleaseError(null);
+      setAcknowledgeDfmWarnings(false);
       setShowMemberPicker(false);
       setExtraMemberIds([]);
     }
@@ -106,8 +115,9 @@ export function OrderStageReleaseDialog({
   );
 
   const mutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (overrideAck?: boolean) => {
       if (!order?.id) throw new Error("شناسه سفارش نامعتبر است.");
+      const shouldAck = overrideAck === true || acknowledgeDfmWarnings;
       return authorizeProductionRelease(order.id, {
         authorizedBy: user?.fullName || user?.username || "مدیر",
         reason: reason.trim() || undefined,
@@ -116,6 +126,7 @@ export function OrderStageReleaseDialog({
         installerPhone: installerPhone.trim() || undefined,
         driverName: driverName.trim() || undefined,
         ...(extraMemberIds.length > 0 ? { projectGroupMemberIds: extraMemberIds } : {}),
+        ...(shouldAck ? { acknowledgeDfmWarnings: true } : {}),
       });
     },
     onSuccess: (result) => {
@@ -156,10 +167,21 @@ export function OrderStageReleaseDialog({
       onOpenChange(false);
     },
     onError: (error: Error) => {
-      setReleaseError(error.message);
+      const dfmErr = extractDfmReleaseError(error);
+      if (dfmErr) {
+        setDfmReleaseError(dfmErr);
+        setReleaseError(null);
+      } else {
+        setDfmReleaseError(null);
+        setReleaseError(error.message);
+      }
       toast({
-        title: "آزادسازی انجام نشد",
-        action: bomItemsErrorAction(error),
+        title: dfmErr
+          ? dfmErr.kind === "BLOCKED"
+            ? "خطای مسدودکننده DFM مانع آزادسازی شد"
+            : "هشدارهای DFM نیازمند تأیید هستند"
+          : "آزادسازی انجام نشد",
+        action: dfmErr ? undefined : bomItemsErrorAction(error),
         description: error.message,
         variant: "destructive",
       });
@@ -188,55 +210,76 @@ export function OrderStageReleaseDialog({
         </DialogHeader>
 
         <div className="space-y-3 py-2 text-[13px]">
-          {/* هشدار کسری مواد و دسترسی تک‌کلیکی به تأمین کسری و ورود به انبار */}
-          {(hasShortageAlert || releaseError) && order && (
-            <div className="rounded-[12px] border border-[#d70015]/25 bg-[#d70015]/5 p-3.5 space-y-2.5 text-[#b80012] dark:border-[#d70015]/40 dark:bg-[#d70015]/15 dark:text-[#ff6961]">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="size-4 text-[#d70015] dark:text-[#ff6961] shrink-0 mt-0.5" />
-                <div className="space-y-1.5 min-w-0 flex-1">
-                  <div className="font-semibold text-[13px]">
-                    {releaseError
-                      ? "آزادسازی با خطا مواجه شد"
-                      : `کسری مواد اولیه در انبار (${toFa(shortageMaterials.length || procurementQuery.data?.shortageCount || 1)} قلم)`}
-                  </div>
-                  {releaseError && (
-                    <p className="text-[12px] leading-relaxed">{releaseError}</p>
-                  )}
-                  {shortageMaterials.length > 0 && (
-                    <ul className="space-y-1 pt-0.5 text-[12px]">
-                      {shortageMaterials.slice(0, 5).map((mat, idx) => (
-                        <li
-                          key={`${mat.productId ?? mat.materialName}-${idx}`}
-                          className="flex items-center justify-between gap-2 rounded-[10px] bg-white px-2.5 py-1.5 text-[#1d1d1f] dark:bg-[#2c2c2e] dark:text-white"
-                        >
-                          <span className="font-medium truncate">{mat.materialName}</span>
-                          <span className="font-mono font-semibold text-[#d70015] dark:text-[#ff6961] shrink-0">
-                            {mat.status === "UNMAPPED" || mat.status === "UNMATCHED" || !mat.productId
-                              ? `ثبت‌نشده (${toFa(mat.requiredQty)} ${mat.unit})`
-                              : `کسری ${toFa(mat.shortageQty)} ${mat.unit}`}
-                          </span>
-                        </li>
-                      ))}
-                      {shortageMaterials.length > 5 && (
-                        <li className="text-[12px] text-[#b80012] dark:text-[#ff6961]">
-                          و {toFa(shortageMaterials.length - 5)} قلم دیگر...
-                        </li>
-                      )}
-                    </ul>
-                  )}
-                </div>
-              </div>
-              <BigActionButton
-                type="button"
-                variant="danger"
-                onClick={() => setProcurementOpen(true)}
-                className="w-full"
-              >
-                <PackagePlus className="size-4" />
-                باز کردن صفحه تأمین کسری و ورود به انبار
-              </BigActionButton>
-            </div>
+          {/* هشدار/خطای DFM با جزئیات فارسی، چک‌باکس تأیید و لینک مستقیم به استودیو */}
+          {dfmReleaseError && (
+            <OrderDfmReleaseAlert
+              dfmError={dfmReleaseError}
+              orderId={order?.id}
+              acknowledgeDfmWarnings={acknowledgeDfmWarnings}
+              onAcknowledgeChange={setAcknowledgeDfmWarnings}
+              onRetryRelease={() => mutation.mutate(true)}
+              retrying={mutation.isPending}
+            />
           )}
+
+          {/* هشدار کسری مواد و دسترسی تک‌کلیکی به تأمین کسری و ورود به انبار */}
+          {(hasShortageAlert || releaseError) && order && (() => {
+            const showProcurementBtn =
+              hasShortageAlert ||
+              Boolean(
+                releaseError && /کمبود|کسری|موجودی|انبار|BOM|مواد/i.test(releaseError),
+              );
+            return (
+              <div className="rounded-[12px] border border-[#d70015]/25 bg-[#d70015]/5 p-3.5 space-y-2.5 text-[#b80012] dark:border-[#d70015]/40 dark:bg-[#d70015]/15 dark:text-[#ff6961]">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="size-4 text-[#d70015] dark:text-[#ff6961] shrink-0 mt-0.5" />
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="font-semibold text-[13px]">
+                      {releaseError
+                        ? "آزادسازی با خطا مواجه شد"
+                        : `کسری مواد اولیه در انبار (${toFa(shortageMaterials.length || procurementQuery.data?.shortageCount || 1)} قلم)`}
+                    </div>
+                    {releaseError && (
+                      <p className="text-[12px] leading-relaxed">{releaseError}</p>
+                    )}
+                    {shortageMaterials.length > 0 && (
+                      <ul className="space-y-1 pt-0.5 text-[12px]">
+                        {shortageMaterials.slice(0, 5).map((mat, idx) => (
+                          <li
+                            key={`${mat.productId ?? mat.materialName}-${idx}`}
+                            className="flex items-center justify-between gap-2 rounded-[10px] bg-white px-2.5 py-1.5 text-[#1d1d1f] dark:bg-[#2c2c2e] dark:text-white"
+                          >
+                            <span className="font-medium truncate">{mat.materialName}</span>
+                            <span className="font-mono font-semibold text-[#d70015] dark:text-[#ff6961] shrink-0">
+                              {mat.status === "UNMAPPED" || mat.status === "UNMATCHED" || !mat.productId
+                                ? `ثبت‌نشده (${toFa(mat.requiredQty)} ${mat.unit})`
+                                : `کسری ${toFa(mat.shortageQty)} ${mat.unit}`}
+                            </span>
+                          </li>
+                        ))}
+                        {shortageMaterials.length > 5 && (
+                          <li className="text-[12px] text-[#b80012] dark:text-[#ff6961]">
+                            و {toFa(shortageMaterials.length - 5)} قلم دیگر...
+                          </li>
+                        )}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+                {showProcurementBtn && (
+                  <BigActionButton
+                    type="button"
+                    variant="danger"
+                    onClick={() => setProcurementOpen(true)}
+                    className="w-full"
+                  >
+                    <PackagePlus className="size-4" />
+                    باز کردن صفحه تأمین کسری و ورود به انبار
+                  </BigActionButton>
+                )}
+              </div>
+            );
+          })()}
 
           {/* خلاصه مسیر ساخت و دسترسی سریع به تنظیم مسیر */}
           <div className="rounded-[12px] border border-black/[0.08] bg-[#f5f5f7] p-3.5 space-y-2.5 dark:border-white/[0.12] dark:bg-[#2c2c2e]">
@@ -438,7 +481,7 @@ export function OrderStageReleaseDialog({
             type="button"
             variant="primary"
             disabled={mutation.isPending}
-            onClick={() => mutation.mutate()}
+            onClick={() => mutation.mutate(undefined)}
           >
             {mutation.isPending ? (
               <RefreshCw className="size-4 animate-spin" />

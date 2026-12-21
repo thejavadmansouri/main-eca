@@ -1,0 +1,397 @@
+'use client';
+
+import * as React from 'react';
+import {
+  CABINET_SHAPES_LIBRARY,
+  clonePolyarcGeom,
+  convertShapeDocumentToStudioRow,
+  scalePolyarcToBox,
+  type ShapeDocumentSpec,
+  type StaveSurfaceSpec,
+  type StudioFlatPanelSpec,
+} from '@warehouse-os/wood-engine';
+import {
+  ClipboardCopy,
+  ClipboardPaste,
+  FolderOpen,
+  Layers,
+  Pencil,
+  Plus,
+  Shapes,
+  X,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { CAD_THEME } from './cad-theme';
+import {
+  OpenProjectTabModal,
+  ShapePasteModal,
+} from './shape-studio/ShapeStudioModals';
+import {
+  useShapeStudioStore,
+  type PasteShapeOptions,
+} from './shape-studio/shape-studio-store';
+import { useStudioStore } from './studio-store';
+
+export interface StudioDocumentTabBarProps {
+  projectTitle: string;
+  className?: string;
+}
+
+let mainPasteCounter = 1;
+
+export function StudioDocumentTabBar({
+  projectTitle,
+  className,
+}: StudioDocumentTabBarProps): React.JSX.Element {
+  const draft = useStudioStore(s => s.draft);
+  const activeRowId = useStudioStore(s => s.activeRowId);
+  const isShapeStudioOpen = useStudioStore(s => s.isShapeStudioOpen);
+  const setShapeStudioOpen = useStudioStore(s => s.setShapeStudioOpen);
+
+  const tabs = useShapeStudioStore(s => s.tabs);
+  const activeTabId = useShapeStudioStore(s => s.activeTabId);
+  const clipboard = useShapeStudioStore(s => s.clipboard);
+
+  const [pasteModalOpen, setPasteModalOpen] = React.useState(false);
+  const [projectModalOpen, setProjectModalOpen] = React.useState(false);
+
+  const activeMainRow = React.useMemo(
+    () => draft.rows.find(r => r.studioRowId === activeRowId) ?? draft.rows[0] ?? null,
+    [draft.rows, activeRowId],
+  );
+  const activeShapeTab = React.useMemo(
+    () => tabs.find(t => t.doc.id === activeTabId) ?? tabs[0] ?? null,
+    [tabs, activeTabId],
+  );
+
+  const handleCopy = React.useCallback(() => {
+    const shapeStore = useShapeStudioStore.getState();
+    if (isShapeStudioOpen) {
+      shapeStore.copyActiveSelection();
+      return;
+    }
+    if (!activeMainRow) return;
+    const sp = activeMainRow.spec as Record<string, unknown>;
+    const w = typeof sp.widthMm === 'number' && sp.widthMm > 0 ? sp.widthMm : 600;
+    const h = typeof sp.heightMm === 'number' && sp.heightMm > 0 ? sp.heightMm : 900;
+    const rectTpl =
+      CABINET_SHAPES_LIBRARY.find(s => s.id === 'door_rect') ?? CABINET_SHAPES_LIBRARY[0]!;
+    shapeStore.copyShape({
+      nameFa: activeMainRow.label || activeMainRow.studioRowId,
+      normGeom: clonePolyarcGeom(rectTpl.geom),
+      widthMm: Math.round(w),
+      heightMm: Math.round(h),
+      sourceTabTitle: projectTitle,
+    });
+  }, [isShapeStudioOpen, activeMainRow, projectTitle]);
+
+  const handleConfirmPaste = React.useCallback(
+    (opts: PasteShapeOptions) => {
+      const shapeStore = useShapeStudioStore.getState();
+      const clip = shapeStore.clipboard;
+      if (!clip) {
+        setPasteModalOpen(false);
+        return;
+      }
+
+      if (isShapeStudioOpen) {
+        shapeStore.pasteShapeToActiveTab(opts);
+        setPasteModalOpen(false);
+        return;
+      }
+
+      // Pasting directly into Main Project tab (useStudioStore)
+      const mainStore = useStudioStore.getState();
+      if (
+        (opts.op === 'SUBTRACT' || opts.op === 'FRAME') &&
+        activeMainRow &&
+        activeMainRow.kind === 'FLAT_PANEL'
+      ) {
+        const sp = activeMainRow.spec as StudioFlatPanelSpec;
+        const panelW = Math.max(120, sp.widthMm ?? 600);
+        const panelH = Math.max(120, sp.heightMm ?? 900);
+        const cutW = Math.round(Math.max(40, Math.min(panelW - 40, clip.widthMm * 0.7)));
+        const cutH = Math.round(Math.max(40, Math.min(panelH - 40, clip.heightMm * 0.7)));
+        const xMm = Math.round(Math.max(20, (panelW - cutW) / 2));
+        const yMm = Math.round(
+          opts.placement === 'FRONT_EDGE' ? 20 : Math.max(20, (panelH - cutH) / 2),
+        );
+        const featId = `cut-${mainPasteCounter++}`;
+        const prevSurface: StaveSurfaceSpec = sp.surface ?? {};
+        const prevFeatures = prevSurface.faceFeatures ?? [];
+        const isThrough = opts.depthMode === 'THROUGH' && opts.op === 'SUBTRACT';
+        const blindDepth = Math.min(
+          Math.max(4, (sp.thicknessMm ?? 18) - 4),
+          opts.blindDepthMm ?? 10,
+        );
+
+        mainStore.updateRow(activeMainRow.studioRowId, prev => ({
+          ...prev,
+          spec: {
+            ...prev.spec,
+            surface: {
+              ...prevSurface,
+              faceFeatures: [
+                ...prevFeatures,
+                {
+                  id: featId,
+                  kind: opts.op === 'FRAME' ? 'WINDOW_OPENING' : 'RECT_CUTOUT',
+                  refEdgeX: 'LEFT',
+                  refEdgeY: 'BOTTOM',
+                  xMm,
+                  yMm,
+                  centered: false,
+                  widthMm: cutW,
+                  heightMm: cutH,
+                  cornerRadiusMm: Math.min(12, Math.floor(Math.min(cutW, cutH) / 4)),
+                  face: 'FRONT',
+                  through: isThrough,
+                  ...(isThrough ? {} : { depthMm: blindDepth }),
+                  label: clip.nameFa,
+                },
+              ],
+            },
+          },
+        }));
+        setPasteModalOpen(false);
+        return;
+      }
+
+      // Otherwise insert a compiled StudioRow from the pasted shape
+      const tempDoc: ShapeDocumentSpec = {
+        id: `main-paste-${mainPasteCounter++}`,
+        titleFa: clip.nameFa,
+        kind: opts.op === 'ADD' ? 'HOOD' : 'DOOR_PANEL',
+        widthMm: Math.max(200, clip.widthMm),
+        depthMm: opts.op === 'ADD' ? 360 : 18,
+        heightMm: Math.max(200, clip.heightMm),
+        fixedOverallWidth: true,
+        lockLeftCabinet: false,
+        lockRightCabinet: false,
+        canvasShapeName: clip.nameFa,
+        canvasGeom: scalePolyarcToBox(clip.normGeom, clip.widthMm, clip.heightMm),
+        layers: [
+          {
+            id: `main-paste-lyr-${mainPasteCounter}`,
+            nameFa: clip.nameFa,
+            op: opts.op,
+            visible: true,
+            locked: false,
+            xMm: 0,
+            yMm: 0,
+            widthMm: Math.max(120, clip.widthMm),
+            heightMm: Math.max(100, clip.heightMm),
+            rotDeg: 0,
+            depthMode: opts.depthMode,
+            ...(opts.depthMode === 'BLIND' && opts.blindDepthMm
+              ? { blindDepthMm: opts.blindDepthMm }
+              : {}),
+            skinMethod: opts.skinMethod,
+            normGeom: clonePolyarcGeom(clip.normGeom),
+          },
+        ],
+      };
+      mainStore.addRow(
+        convertShapeDocumentToStudioRow(tempDoc, {
+          rowId: `shape-paste-${mainPasteCounter++}`,
+          rowOrder: mainStore.draft.rows.length,
+          thicknessMm: mainStore.draft.projectDefaults?.thicknessMm ?? 18,
+        }),
+      );
+      setPasteModalOpen(false);
+    },
+    [isShapeStudioOpen, activeMainRow],
+  );
+
+  const pasteTargetTitle = isShapeStudioOpen
+    ? (activeShapeTab?.doc.titleFa ?? 'تب فعال')
+    : projectTitle;
+
+  return (
+    <>
+      <div
+        dir="rtl"
+        data-testid="studio-document-tab-bar"
+        className={cn(
+          'flex shrink-0 items-end justify-between gap-2 border-b border-[#141517] bg-[#202125] px-2 pt-1',
+          className,
+        )}
+      >
+        {/* Right: Unified Photoshop-Style Document Tab Strip */}
+        <div className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto">
+          {/* Tab 0: Main Project */}
+          <button
+            type="button"
+            data-testid="studio-doc-tab-main"
+            aria-pressed={!isShapeStudioOpen}
+            onClick={() => setShapeStudioOpen(false)}
+            className={cn(
+              'flex h-[26px] shrink-0 items-center gap-1.5 rounded-t-[2px] border-x border-t px-2.5 text-[10px] transition',
+              !isShapeStudioOpen
+                ? 'border-[#3c3e45] bg-[#28292d] font-bold text-white'
+                : 'border-transparent bg-[#1b1c20] text-[#9ca3af] hover:bg-[#25262a] hover:text-[#e8e9ec]',
+            )}
+          >
+            <Layers
+              className={cn(
+                'h-3 w-3 shrink-0',
+                !isShapeStudioOpen ? 'text-[#5ca7f8]' : 'text-[#7d818b]',
+              )}
+            />
+            <span className="max-w-[140px] truncate">{projectTitle}</span>
+            <span className="rounded-[2px] bg-[#36383e] px-1 font-mono text-[9px] text-[#d4d6dc]">
+              {draft.rows.length}
+            </span>
+          </button>
+
+          {/* Shape / Volumetric / Opened Project Tabs */}
+          {tabs.map(t => {
+            const active = isShapeStudioOpen && t.doc.id === activeTabId;
+            return (
+              <div
+                key={t.doc.id}
+                data-testid={`shape-tab-${t.doc.id}`}
+                onClick={() => {
+                  useShapeStudioStore.getState().setActiveTab(t.doc.id);
+                  setShapeStudioOpen(true);
+                }}
+                className={cn(
+                  'group flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-[2px] border-x border-t px-2 text-[10px] transition',
+                  active
+                    ? 'border-[#3c3e45] bg-[#28292d] font-bold text-white'
+                    : 'border-transparent bg-[#1b1c20] text-[#9ca3af] hover:bg-[#25262a] hover:text-[#e8e9ec]',
+                )}
+              >
+                <Shapes
+                  className={cn('h-3 w-3 shrink-0', active ? 'text-[#5ca7f8]' : 'text-[#7d818b]')}
+                />
+                <span className="max-w-[130px] truncate">{t.doc.titleFa}</span>
+                {t.doc.layers.length > 0 && (
+                  <span className="rounded-[2px] bg-[#114c86] px-1 font-mono text-[9px] text-white">
+                    {t.doc.layers.length}
+                  </span>
+                )}
+                {tabs.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label={`بستن تب ${t.doc.titleFa}`}
+                    onClick={e => {
+                      e.stopPropagation();
+                      const wasActive = isShapeStudioOpen && activeTabId === t.doc.id;
+                      useShapeStudioStore.getState().closeTab(t.doc.id);
+                      if (wasActive && tabs.length <= 1) {
+                        setShapeStudioOpen(false);
+                      }
+                    }}
+                    className="rounded-[2px] p-0.5 text-[#7d818b] hover:bg-[#3d4047] hover:text-white"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            data-testid="studio-doc-new-tab-btn"
+            onClick={() => {
+              useShapeStudioStore.getState().addNewTab('SHAPE_CANVAS');
+              setShapeStudioOpen(true);
+            }}
+            className="mb-1 mr-1 inline-flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border border-dashed border-[#4a4d55] px-1.5 text-[9.5px] text-[#b2b5bd] hover:border-[#2f7fe0] hover:text-white"
+          >
+            <Plus className="h-3 w-3" />
+            <span>تب جدید</span>
+          </button>
+        </div>
+
+        {/* Left: Cross-Tab Copy / Paste & Open From Other Project */}
+        <div className="mb-1 flex shrink-0 items-center gap-1">
+          {!isShapeStudioOpen && activeMainRow && (
+            <button
+              type="button"
+              data-testid="studio-doc-edit-row-tab-btn"
+              onClick={() => {
+                useShapeStudioStore.getState().openStudioRowAsTab(activeMainRow);
+                setShapeStudioOpen(true);
+              }}
+              className={`hidden h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] sm:inline-flex ${CAD_THEME.pillIdle}`}
+              title="باز کردن ردیف فعال در تب طراحی شکل"
+            >
+              <Pencil className="h-2.5 w-2.5" />
+              <span>باز کردن در تب</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="studio-doc-open-project-btn"
+            onClick={() => setProjectModalOpen(true)}
+            className={`inline-flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] ${CAD_THEME.pillIdle}`}
+          >
+            <FolderOpen className="h-2.5 w-2.5" />
+            <span className="hidden md:inline">باز کردن از پروژه دیگر</span>
+          </button>
+          <div className="mx-0.5 h-3.5 w-px bg-[#3c3e45]" />
+          <button
+            type="button"
+            data-testid="studio-doc-copy-btn"
+            onClick={handleCopy}
+            className={`inline-flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] ${CAD_THEME.pillIdle}`}
+            title="کپی شکل فعال در کلیپ‌بورد بین‌تبی"
+          >
+            <ClipboardCopy className="h-2.5 w-2.5" />
+            <span>کپی</span>
+          </button>
+          <button
+            type="button"
+            data-testid="studio-doc-paste-btn"
+            disabled={!clipboard}
+            onClick={() => setPasteModalOpen(true)}
+            className={`inline-flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] disabled:opacity-40 ${CAD_THEME.primaryCta}`}
+            title={clipboard ? `پیست «${clipboard.nameFa}»` : 'کلیپ‌بورد خالی است'}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5" />
+            <span>پیست</span>
+          </button>
+        </div>
+      </div>
+
+      <ShapePasteModal
+        open={pasteModalOpen}
+        clipboard={clipboard}
+        targetTabTitle={pasteTargetTitle}
+        onConfirm={handleConfirmPaste}
+        onClose={() => setPasteModalOpen(false)}
+      />
+
+      <OpenProjectTabModal
+        open={projectModalOpen}
+        onSelectPreset={presetId => {
+          useShapeStudioStore.getState().openProjectPresetAsTab(presetId);
+          setShapeStudioOpen(true);
+          setProjectModalOpen(false);
+        }}
+        onSelectLocalProject={rec => {
+          useShapeStudioStore.getState().openExternalProjectAsTab({
+            id: rec.id,
+            titleFa: rec.projectTitle || rec.title,
+            kind: 'COFFEE_BAR',
+          });
+          setShapeStudioOpen(true);
+          setProjectModalOpen(false);
+        }}
+        onSelectBuiltInSample={(sampleId, titleFa) => {
+          useShapeStudioStore.getState().openExternalProjectAsTab({
+            id: sampleId,
+            titleFa,
+            kind: 'COFFEE_BAR',
+          });
+          setShapeStudioOpen(true);
+          setProjectModalOpen(false);
+        }}
+        onClose={() => setProjectModalOpen(false)}
+      />
+    </>
+  );
+}

@@ -25,6 +25,7 @@ import { DoorFacadeStudio } from "@/components/wood/door-facade-studio/DoorFacad
 import { StudioErrorBoundary } from "@/components/wood/door-facade-studio/StudioErrorBoundary";
 import { StudioInspector } from "@/components/wood/door-facade-studio/StudioInspector";
 import { StudioStage2D } from "@/components/wood/door-facade-studio/StudioStage2D";
+import { StudioOrderSummaryTable } from "@/components/wood/door-facade-studio/StudioOrderSummaryTable";
 import { StudioTemplatePickerDialog } from "@/components/wood/door-facade-studio/StudioTemplatePickerDialog";
 import { StudioViewer3DLazy } from "@/components/wood/door-facade-studio/StudioViewer3DLazy";
 import { studioPlanToWizardNestingParts } from "@/components/wood/door-facade-studio/studio-wizard-adapter";
@@ -135,7 +136,10 @@ export function createEmptyFreeEntryDraft(
 function StudioPreviewPageContent() {
   const searchParams = useSearchParams();
   const urlDraftId = searchParams?.get("draftId")?.trim() || null;
+  const urlOrderId = searchParams?.get("orderId")?.trim() || null;
+  const urlOpenDfm = searchParams?.get("openDfm") === "1";
   const draft = useStudioStore((s) => s.draft);
+  const displayUnit = useStudioStore((s) => s.displayUnit);
   const selectedRowIds = useStudioStore((s) => s.selectedRowIds);
   const rowsCount = draft.rows.length;
   const compiledPlan = useStudioStore((s) => s.compiledPlan);
@@ -150,7 +154,7 @@ function StudioPreviewPageContent() {
 
   const [activeView, setActiveView] = React.useState<"studio" | "nesting">("studio");
   const [showStartScreen, setShowStartScreen] = React.useState<boolean>(
-    !initialPreloadedRef.current && !urlDraftId,
+    !initialPreloadedRef.current && !urlDraftId && !urlOrderId,
   );
   const [startTab, setStartTab] = React.useState<"home" | "resume" | "samples">("home");
   const [templateDialogOpen, setTemplateDialogOpen] = React.useState(false);
@@ -548,6 +552,12 @@ function StudioPreviewPageContent() {
       .then((rec) => {
         if (cancelled || !rec) return;
         openSavedProject(rec);
+        if (urlOpenDfm) {
+          useStudioStore.getState().focusPartForEditing({
+            rowId: rec.draft.rows[0]?.studioRowId ?? "",
+            tab: "dfm_revisions",
+          });
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -557,7 +567,54 @@ function StudioPreviewPageContent() {
     return () => {
       cancelled = true;
     };
-  }, [urlDraftId, openSavedProject]);
+  }, [urlDraftId, urlOpenDfm, openSavedProject]);
+
+  // Load ?orderId= from URL (e.g. from OrderStageReleaseDialog DFM alert link)
+  const loadedUrlOrderRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!urlOrderId || urlDraftId || loadedUrlOrderRef.current === urlOrderId) return;
+    loadedUrlOrderRef.current = urlOrderId;
+    let cancelled = false;
+    void Promise.all([
+      listRemoteFreeEntryDrafts().catch(() => [] as FreeEntryDraftRecord[]),
+      Promise.resolve(listLocalFreeEntryProjects()),
+    ])
+      .then(async ([remoteList, localList]) => {
+        if (cancelled) return;
+        const combined = [...remoteList, ...localList];
+        const matched = combined.find(
+          (r) =>
+            r.convertedOrderId === urlOrderId ||
+            r.draft?.orderId === urlOrderId ||
+            r.id === urlOrderId,
+        );
+        if (!matched) {
+          setShowStartScreen(true);
+          toast.info("پیش‌نویس استودیوی متصل به این سفارش یافت نشد؛ می‌توانید از لیست پروژه‌ها انتخاب کنید.");
+          return;
+        }
+        const fullRec = matched.id.startsWith("free-")
+          ? matched
+          : (await loadRemoteFreeEntryDraft(matched.id).catch(() => matched)) ?? matched;
+        if (cancelled) return;
+        openSavedProject(fullRec);
+        if (urlOpenDfm) {
+          useStudioStore.getState().focusPartForEditing({
+            rowId: fullRec.draft.rows[0]?.studioRowId ?? "",
+            tab: "dfm_revisions",
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setShowStartScreen(true);
+          toast.error("بارگذاری پروژه متصل به این سفارش ناموفق بود.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [urlOrderId, urlDraftId, urlOpenDfm, openSavedProject]);
 
   // Listen to live updates from FloatingStudioAgent
   React.useEffect(() => {
@@ -1115,6 +1172,33 @@ function StudioPreviewPageContent() {
             </Button>
           </div>
 
+          <StudioOrderSummaryTable
+            draft={draft}
+            compiledPlan={compiledPlan}
+            displayUnit={displayUnit}
+            projectTitle={activeTitle}
+            customerName={assignedCustomer?.fullName}
+            orderCode={projectId}
+            compact
+            actionSlot={
+              <Button
+                type="button"
+                size="sm"
+                data-testid="nesting-proceed-convert-order-btn"
+                disabled={rowsCount === 0}
+                onClick={() => {
+                  setConvertIdemKey(createNewFreeEntryProjectId());
+                  setConvertError(null);
+                  setConvertDialogOpen(true);
+                }}
+                className="h-7 gap-1.5 bg-[#0f766e] px-2.5 text-[11px] font-semibold text-white hover:bg-[#0d9488]"
+              >
+                <ShoppingCart className="size-3.5" />
+                <span>تأیید و تبدیل به سفارش تولید</span>
+              </Button>
+            }
+          />
+
           <div className="rounded-lg bg-background p-2">
             <NestingPanel
               parts={nestingResult.nestableRawParts}
@@ -1440,7 +1524,7 @@ function StudioPreviewPageContent() {
 
       {/* Convert to Order Confirmation Modal */}
       <Dialog open={convertDialogOpen} onOpenChange={setConvertDialogOpen}>
-        <DialogContent dir="rtl" className="max-w-md border-[#3a3d45] bg-[#24262b] text-[#f3f4f6]">
+        <DialogContent dir="rtl" className="max-h-[90vh] w-[95vw] max-w-4xl overflow-y-auto border-[#3a3d45] bg-[#24262b] text-[#f3f4f6]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-sm text-white">
               <ShoppingCart className="size-4 text-[#2dd4bf]" />
@@ -1451,16 +1535,15 @@ function StudioPreviewPageContent() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-xs">
-            <div className="rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5 space-y-1">
-              <div>عنوان پروژه: <strong className="text-white">{activeTitle}</strong></div>
-              <div>تعداد ردیف‌ها: <strong className="text-white">{rowsCount}</strong></div>
-              <div>
-                مشتری:{" "}
-                <strong className="text-white">
-                  {assignedCustomer?.fullName ?? "تعیین نشده (سفارش آزاد)"}
-                </strong>
-              </div>
-            </div>
+            <StudioOrderSummaryTable
+              draft={draft}
+              compiledPlan={compiledPlan}
+              displayUnit={displayUnit}
+              projectTitle={activeTitle}
+              customerName={assignedCustomer?.fullName}
+              orderCode={projectId}
+              compact
+            />
             <label className="flex cursor-pointer items-start gap-2 rounded border border-amber-500/30 bg-amber-950/30 p-2 text-[11px] text-amber-200">
               <input
                 type="checkbox"

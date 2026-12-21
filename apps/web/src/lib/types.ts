@@ -45,6 +45,7 @@ export interface ApiErrorBody {
   /** ValidationPipe نست به‌جای یک رشته، آرایه‌ای از خطاهای فیلدها می‌دهد. */
   message?: string | string[];
   available?: number;
+  issues?: unknown[];
   /** فیلدهای اختصاصی هر خطا — مثلاً lineIndex در INSUFFICIENT_STOCK. */
   [key: string]: unknown;
 }
@@ -3460,6 +3461,17 @@ export interface WorkstationRow {
   queuedOrdersCount?: number;
   queuedPartsCount?: number;
   activeOrdersCount?: number;
+  linkedMachines?: Array<{
+    id: string;
+    code: string;
+    name: string;
+    status: string;
+    stationCode?: string | null;
+    workstationId?: string | null;
+    currentUsage: number;
+    usageUnit?: string | null;
+    metersPerHour?: number | null;
+  }>;
   createdAt: string;
 }
 
@@ -4779,6 +4791,7 @@ export interface AuthorizeProductionDto {
   installerPhone?: string;
   driverName?: string;
   projectGroupMemberIds?: string[];
+  acknowledgeDfmWarnings?: boolean;
 }
 
 export interface CreateWoodOrderDto {
@@ -5774,6 +5787,21 @@ export interface CreateToolMaintenanceDto {
 }
 
 // ───────────────────────── دستگاه‌ها و سرویس دوره‌ای (Machine Dossier) ─────────────────────────
+export interface MachineStationWorkload {
+  stationCode?: string | null;
+  effectiveMetersPerHour: number;
+  isDefaultRate: boolean;
+  activeMachinesInStation: number;
+  sharePercent: number;
+  queuedOrdersCount: number;
+  queuedPiecesCount: number;
+  queuedMeters: number;
+  queuedAreaSqM: number;
+  estimatedHours: number;
+  autoAccruedUsage: number;
+  manualUsage: number;
+}
+
 export interface MachineRow {
   id: string;
   code: string;
@@ -5791,6 +5819,8 @@ export interface MachineRow {
   purchaseDate?: string | null;
   currentUsage: number;
   usageUnit?: "HOURS" | "METERS" | string | null;
+  metersPerHour?: number | null;
+  stationWorkload?: MachineStationWorkload | null;
   notes?: string | null;
   tools?: MachineToolRef[];
   assets?: WorkshopToolAssetRow[];
@@ -5812,6 +5842,7 @@ export interface MachineToolRef {
   status: string;
   currentUsage?: number;
   maxThreshold?: number;
+  unit?: string | null;
 }
 
 export interface MachineServicePlanRow {
@@ -5871,6 +5902,7 @@ export interface MachineEventRow {
   amount?: number | null;
   cost?: number | null;
   note?: string | null;
+  sourceKey?: string | null;
   createdAt: string;
 }
 
@@ -6017,6 +6049,7 @@ export interface CreateMachineDto {
   purchaseDate?: string;
   currentUsage?: number;
   usageUnit?: "HOURS" | "METERS";
+  metersPerHour?: number | null;
   notes?: string;
   toolIds?: string[];
 }

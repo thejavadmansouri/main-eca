@@ -118,6 +118,65 @@
   - **تاج و ابزارهای پیرامونی:** افزودن قطعات تولیدی و قابل برش برای تاج بالا (ساده، پله‌ای، کلاسیک/نئوکلاسیک با محاسبه فارسی‌بر کنج‌ها)، زیرچراغی، پاخور سراسری و پنل‌های نما/فیلر (Filler) با نمایش در ۲D/۳D و ثبت دقیق متراژ و قطعات در BOM.
   - **قطعات دوبل و چندلایه:** پشتیبانی عمومی از قطعات دوبل‌شده (مانند دیواره، صفحه، کلاف، قید یا پنل دوبل ۱۶+۱۶=۳۲mm یا ترکیبی با زیرساز)، تولید خودکار هر دو لایه قطعه در BOM و چیدمان ورق، اعمال نوار لبه متناسب با ضخامت دوبل و نمایش صحیح ضخامت تمام‌شده در مدل ۳D و محاسبات اتصال.
 
+## F) روند تولید (از آزادسازی تا تحویل نهایی) — باگ‌های ثبت‌شده
+
+> هر مورد بر اساس ممیزی مستقیم سورس `apps/api`، `apps/web` و `apps/android` (۲۰ دسامبر ۲۰۲۶) ثبت شده است. موارد تکراری با `E2` (بن‌بست UI تأیید هشدار DFM) و `E3` (نمایش مراحل در صفحه `/track/[token]`) در اینجا تکرار نشده‌اند و در صورت ارتباط ارجاع داده شده‌اند.
+
+- [ ] **F1 (Critical — API):** دور زدن گیت‌های DFM و CNC در آزادسازی خودکار پس از پرداخت
+  - **محل:** `apps/api/src/wood-industry/wood-industry.service.ts` (`recordProjectPayment` خطوط 7449–7493).
+  - **شرح:** برخلاف `authorizeProductionRelease`، آزادسازی خودکار پس از واریز بیعانه هیچ چک `countCncPendingApprovalItems` و `dfm.status` (`BLOCKED`/`WARNING`) انجام نمی‌دهد؛ سفارشی با خطای مهندسی `BLOCKED` یا CNC تأییدنشده می‌تواند مستقیم به `IN_PROGRESS` برود. (هم‌زمان با `E2` هماهنگ شود.)
+- [ ] **F2 (Critical — API / Security):** تکمیل و تحویل سفارش از مسیر عمومی بدون احراز هویت
+  - **محل:** `apps/api/src/wood-industry/wood-industry.controller.ts` (خطوط 857–864) و `wood-industry.service.ts` (`saveCustomerSignature` و `savePublicSignature` خطوط 8307–8394).
+  - **شرح:** هر دارندهٔ `trackingToken` (تولیدشده با `Math.random().toString(36)` در خط 5609) می‌تواند بدون لاگین، حتی سفارش `DRAFT` یا `CANCELLED` را به `COMPLETED`/`INSTALLED` ببرد، تمام `InstallationOrder`ها را ببندد و `afterSales.onInstallationCompleted` را تریگر کند. همچنین فاقد `prisma.$transaction` است و `MANAGER_REVIEW` و `DefectDossier` باز را بررسی نمی‌کند.
+- [ ] **F3 (Critical — API / Delivery Gates):** نبود گیت‌های بسته‌بندی، QC، نقص، `DefectDossier` و تسویه مالی در بارگیری و تحویل
+  - **محل:** `apps/api/src/wood-industry/wood-industry.service.ts` (`createInstallationOrder` و `updateInstallationStatus` خطوط 5434–5598).
+  - **شرح:** امکان پرش مستقیم از `SCHEDULED` به `COMPLETED` بدون رسید بسته‌بندی (`finishedReceipt`)، بدون پاس‌کردن `QC_PACK`، بدون بررسی `DefectDossier` باز و قطعات معیوب، بدون امضای مشتری، با کسری قطعات و بدون چک تسویه قرارداد (`balanceDue`/`hasStageBlock`). همچنین `driverName` متن آزاد است و به جدول `drivers` متصل نیست.
+- [ ] **F4 (Critical — API / Inventory & Accounting):** نبود خروج موجودی (`OUT`) کالای آماده و سند COGS در تحویل نهایی + نبود کسر BOM/WIP در بسته‌بندی
+  - **محل:** `apps/api/src/wood-industry/workshop-packing.service.ts` (خطوط 112–117) و `wood-industry.service.ts` (`updateInstallationStatus`، `saveCustomerSignature`، `advanceOrderStage`).
+  - **شرح:** `finish-packing` فقط کالای آماده را به `READY-*` وارد (`IN`) می‌کند بدون کسر مواد اولیه/WIP؛ هنگام تحویل نهایی به مشتری نیز هیچ تراکنش `InventoryOperationService.execute({ type: 'OUT' })`، هیچ `InventoryLog` خروجی و هیچ سند COGS ثبت نمی‌شود.
+- [ ] **F5 (Critical — API / Rules #1, #5, #8):** نقض قواعد هسته انبار و حسابداری
+  - **شرح:**
+    1. تغییر مستقیم موجودی خارج از `InventoryOperationService` و بدون `idempotencyKey` در `procureOrderShortages` (`wood-industry.service.ts:5356-5386`).
+    2. حذف فیزیکی (hard-delete) بدون `$transaction` و بدون گارد نقش مدیر در `deleteOrCancelOrder` (`wood-industry.controller.ts:633-640`، `service.ts:5841-5865`) — هر کاربر `STAFF` می‌تواند ۷ جدول فرزند را برای همیشه پاک کند.
+    3. ویرایش مستقیم `CustomerLedger` با `tx.customerLedger.update` به‌جای ردیف برگشتی (reversal) در `createOrUpdateProjectContract` (`wood-industry.service.ts:7185-7191`).
+    4. ریس‌کانکشن در idempotency پرداخت (`recordProjectPayment` خطوط 7275–7295) به‌دلیل چک بیرون از `$transaction` و نبود محدودیت یکتایی در دیتابیس.
+- [ ] **F6 (Critical — API / RBAC & State Bypass):** دور زدن گیت‌های آزادسازی و بسته‌بندی توسط هر کاربر `STAFF`
+  - **محل:** `wood-industry.service.ts` (`reopenOrder` خطوط 5784–5802، `closeOrder` خطوط 5752–5781، `addStageUpdate` خطوط 6871–6948، `updateOrderProgress`، `togglePauseOrder`) و کنترلرهای `contracts` / `contracts/payments`.
+  - **شرح:** نبود `@Roles(ADMIN, MANAGER)` اجازه می‌دهد هر `STAFF` سفارش `DRAFT`/`CANCELLED` را به `IN_PROGRESS` برگرداند، سفارش بدون مسیر/قطعه را مستقیم `COMPLETED` کند، یا با `advanceStage: true` روی `INSTALLED`/`COMPLETED` بپرد.
+- [ ] **F7 (Critical — API):** دو سیستم نقص جدا از هم بدون همگام‌سازی (`DefectDossier` و `CuttingListItem.pieceStatuses`)
+  - **محل:** `apps/api/src/wood-industry/defect-dossier.service.ts` و `wood-industry.service.ts`.
+  - **شرح:** ثبت `DefectDossier` وضعیت قطعه را عوض نمی‌کند و گزارش نقص در handover/batch-review هم `DefectDossier` نمی‌سازد. فقط `finish-packing` پرونده‌های باز `DefectDossier` را چک می‌کند؛ سایر مسیرهای اتمام/تحویل آن را نادیده می‌گیرند.
+- [ ] **F8 (High — API):** اشکالات حواله ورق، اسکن، بسته‌بندی، قرارداد، رنگ/روکش، SSRF و KPI کیفیت
+  - **شرح:**
+    1. `SheetReceiptsService.record` (`sheet-receipts.service.ts:137-174`) روی سفارش `DRAFT` حواله می‌زند و با `updateMany` تمام ردیف‌های هم‌کالا را با کل مقدار `increment` می‌کند.
+    2. `processShopFloorScan` (`wood-industry.service.ts:2208-2356`) روی `CANCELLED`/`COMPLETED` قفل ندارد و در اسکن ردیف (`pieceIndex === null`) گیت مسیر/نقص را رد می‌کند.
+    3. `finish-packing` (`workshop-packing.service.ts:72-77`) وقتی آخرین ایستگاه `QC_PACK` است ایستگاه‌های قبلی و `WAITING_COMPONENTS` را چک نمی‌کند و `lastLegMinutes` را دو بار می‌شمارد.
+    4. ناهماهنگی فرمول `tax` و `discount` در محاسبه مانده قرارداد (`getProjectContract:7028`، `recordProjectPayment:7354`، `getPublicTracking:5715`، `getOrders:6008`) و خطای `stageRank` با کدهای جدید ایستگاه (`service.ts:6998-7007`).
+    5. آسیب‌پذیری SSRF در `POST /wood-industry/paint/read-scale` (`workshop-paint.service.ts:158-291`) و باگ واحد مصرف رنگ وقتی واحد کالا کیلو/لیتر نیست (`workshop-paint.service.ts:568-576`).
+    6. اعوجاج KPI کیفیت (`quality-kpi.service.ts:420-764`) با شمارش `MANUAL_STAGE_OVERRIDE`/`INCOMING_BATCH_*` در مخرج و جمع هزینه نقص‌های تأییدنشده.
+- [ ] **F9 (Critical — Web):** گیر کردن پنل نصاب در وضعیت‌های `LOADED` و `PARTIALLY_DELIVERED` و امضای صوری
+  - **محل:** `apps/web/src/app/worker/installations/page.tsx` (خطوط 69–100، 485–537 و 621).
+  - **شرح:** هیچ دکمه عملیاتی برای `LOADED` و `PARTIALLY_DELIVERED` وجود ندارد و `PARTIALLY_DELIVERED` به‌اشتباه «برنامه‌ریزی شده» نمایش داده می‌شود؛ همچنین تیک «امضای مشتری» فقط بولین `customerSignature: true` می‌فرستد و امضای دیجیتال واقعی نمی‌گیرد.
+- [ ] **F10 (Critical — Web):** غیرقابل‌دسترس بودن `DigitalSignatureDialog` و نبود اکشن تکمیل در جدول اعزام ادمین
+  - **محل:** `apps/web/src/app/admin/wood-industry/page.tsx` (خطوط 446 و 2633–2650).
+  - **شرح:** `setSignatureOrder` هیچ‌جا صدا زده نمی‌شود؛ ردیف‌های `DISPATCHED`/`IN_TRANSIT`/`INSTALLING` در جدول بارگیری/اعزام هیچ دکمه عملیاتی ندارند.
+- [ ] **F11 (Critical — Web / API):** بلعیده شدن یادداشت راننده و پاک شدن ورودی دیالوگ اعزام
+  - **محل:** `apps/web/src/components/wood/driver-dispatch-dialog.tsx` (خطوط 76–101 و 141–148) و `apps/api/src/wood-industry/wood-industry.service.ts` (خطوط 5475–5502).
+  - **شرح:** وقتی `items` ارسال شود بک‌اند `itemsSummary || dto.completionNotes` ذخیره می‌کند و یادداشت/شماره بارنامهٔ اپراتور دور انداخته می‌شود؛ همچنین `useEffect` با رفچ شدن `partsQuery.data` تمام فیلدهای تایپ‌شده را ریست می‌کند.
+- [ ] **F12 (Critical — Web):** ساخت قطعهٔ جعلی برای چاپ مجدد بارکد + نقض Rules of Hooks
+  - **محل:** `apps/web/src/app/admin/wood-industry/_components/simple-workflow-board.tsx` (خطوط 1421–1447) و `apps/web/src/components/wood/test-blum/MasterProductionDossierModal.tsx` (خطوط 57–60).
+  - **شرح:** در منوی بورد زنده شیء مصنوعی با `id: "part-" + ord.orderId` و ابعاد فرضی `720×450×16` به دیالوگ چاپ مجدد داده می‌شود؛ در `MasterProductionDossierModal` هم `if (!order) return null;` قبل از `useMemo` آمده است.
+- [ ] **F13 (Critical — Web):** آزادسازی اعتباری بدون چک نقش و با نام جعلی + ایراد دیالوگ بارگیری و دوربین اسکن
+  - **محل:** `apps/web/src/app/admin/wood-industry/contract-dialog.tsx` (خطوط 117–118 و 277–287) و `apps/web/src/app/admin/wood-industry/page.tsx` (خطوط 1004–1008، 1701–1706 و 3488–3566).
+  - **شرح:** دکمه آزادسازی اعتباری بدون کنترل نقش مدیر است و نام هاردکد `"مهندس کامران شایسته (مدیر کارگاه)"` را پیش‌فرض می‌گذارد؛ فرم ثبت بارگیری هدر بدون انتخاب‌گر سفارش به `productionOrders[0]` وصل می‌شود؛ و `MobileBarcodeCameraDialog` فقط toast نشان می‌دهد.
+- [ ] **F14 (Medium — Web):** ناهماهنگی‌های UI تولید و دیالوگ‌ها
+  - **شرح:** استفاده از کلاس ناموجود `dir-rtl` به‌جای صفت `dir="rtl"` روی ۵ دیالوگ؛ غیرفعال شدن بی‌صدای `finishPacking` وقتی `customRoute` خالی است (`StationTabletView.tsx:571-573`)؛ ارسال نکردن `requestId` در `StationHandoverDialog.tsx:577-617`؛ و وجود مسیر تولید موازی و جداگانه در `/admin/manufacturing`.
+- [ ] **F15 (Critical — Android):** نبود کامل فاز انتهایی تولید و نبود صف آفلاین (Outbox) کارگاهی
+  - **محل:** `apps/android/app/src/main/java/com/warehouseos/operator/`.
+  - **شرح:** هیچ صفحه یا endpointی برای `finish-packing`، بارگیری، اعزام/راننده، تحویل/نصب، امضای مشتری و اسکن بارکد قطعه (`wood-industry/scan`) وجود ندارد؛ همچنین `OutboxType` فقط عملیات انبار را پوشش می‌دهد و هیچ‌کدام از عملیات تولید صف آفلاین ندارند.
+- [ ] **F16 (High — Android):** باگ‌های همگام‌سازی و مسیریابی کارگاه در اندروید
+  - **شرح:** ارسال نشدن `requestId` در `handover`، `station-batch-review` و `offcuts/consume`؛ نادیده گرفتن `incomingReview` در `StationOrderDto` (خطای ۴۰۰ در ارسال مجدد)؛ حذف اشتباهی `PAINT` در `WorkshopCollaborationRepository.effectiveRouteFor` برای سفارش‌های ترکیبی روکش+رنگ؛ و نبود چک انقضای کیوسک پیش از آپلود عکس QC در `WorkshopStationViewModel.kt:1291-1357`.
+
 ## ادعاهای FALSE گزارش قبلی
 
 - **(a) «backup_before_seed.sql فقط در working tree است»** — ❌ ادعا **غلط بود**: فایل در تاریخچه‌ی گیت بود و روی گیتهاب لو رفته بود. وضعیت فعلی: **کاملاً پاک‌سازی شد** ✅ — هر دو شاخه بازنویسی و force-push شدند، فایل لوکال حذف شد، `*.dump`/`storage/` به `.gitignore` اضافه شد. باقی‌مانده: تأیید privacy ریپو (کار مالک).

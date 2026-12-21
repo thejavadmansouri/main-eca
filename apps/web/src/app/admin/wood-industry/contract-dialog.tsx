@@ -1,6 +1,11 @@
 "use client";
 
 import { bomItemsErrorAction } from "@/components/wood/bom-items-error-action";
+import {
+  extractDfmReleaseError,
+  OrderDfmReleaseAlert,
+  type ExtractedDfmReleaseError,
+} from "./_components/order-dfm-release-alert";
 
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -116,6 +121,8 @@ export function ProjectContractModal({
   const [isAuthorizeReleaseOpen, setIsAuthorizeReleaseOpen] = React.useState<boolean>(false);
   const [releaseAuthorizedBy, setReleaseAuthorizedBy] = React.useState<string>("مهندس کامران شایسته (مدیر کارگاه)");
   const [releaseReason, setReleaseReason] = React.useState<string>("مجوز اعتباری خط تولید با تعهد پرداخت کارفرما");
+  const [releaseDfmError, setReleaseDfmError] = React.useState<ExtractedDfmReleaseError | null>(null);
+  const [acknowledgeDfmWarnings, setAcknowledgeDfmWarnings] = React.useState<boolean>(false);
 
   const { data: treasuryAccounts = [] } = useQuery({
     queryKey: ["treasury-accounts"],
@@ -124,20 +131,36 @@ export function ProjectContractModal({
   });
 
   const authorizeReleaseMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (overrideAck?: boolean) => {
       if (!orderId) throw new Error("شناسه سفارش نامعتبر است.");
-      return authorizeProductionRelease(orderId, { authorizedBy: releaseAuthorizedBy, reason: releaseReason });
+      const shouldAck = overrideAck === true || acknowledgeDfmWarnings;
+      return authorizeProductionRelease(orderId, {
+        authorizedBy: releaseAuthorizedBy,
+        reason: releaseReason,
+        ...(shouldAck ? { acknowledgeDfmWarnings: true } : {}),
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project-contract", orderId] });
       queryClient.invalidateQueries({ queryKey: ["production-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["shopfloor-matrix"] });
       queryClient.invalidateQueries({ queryKey: ["project-contracts"] });
+      setReleaseDfmError(null);
+      setAcknowledgeDfmWarnings(false);
       setIsAuthorizeReleaseOpen(false);
       toast({ title: "آزادسازی اعتباری انجام شد", description: "سفارش با مجوز مدیر وارد صف ایستگاه‌ها گردید." });
     },
     onError: (err: any) => {
-      toast({ title: "خطا در آزادسازی اعتباری", action: bomItemsErrorAction(err), description: err.message, variant: "destructive" });
+      const dfmErr = extractDfmReleaseError(err);
+      if (dfmErr) {
+        setReleaseDfmError(dfmErr);
+      }
+      toast({
+        title: dfmErr ? "آزادسازی نیازمند بررسی DFM است" : "خطا در آزادسازی اعتباری",
+        action: dfmErr ? undefined : bomItemsErrorAction(err),
+        description: err.message,
+        variant: "destructive",
+      });
     },
   });
 
@@ -937,8 +960,17 @@ export function ProjectContractModal({
       </Dialog>
 
       {/* مودال آزادسازی اعتباری خط تولید با مجوز مدیر */}
-      <Dialog open={isAuthorizeReleaseOpen} onOpenChange={setIsAuthorizeReleaseOpen}>
-        <DialogContent className="sm:max-w-md dir-rtl border border-amber-500/40 shadow-2xl">
+      <Dialog
+        open={isAuthorizeReleaseOpen}
+        onOpenChange={(nextOpen) => {
+          setIsAuthorizeReleaseOpen(nextOpen);
+          if (nextOpen) {
+            setReleaseDfmError(null);
+            setAcknowledgeDfmWarnings(false);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-lg dir-rtl border border-amber-500/40 shadow-2xl">
           <DialogHeader>
             <div className="flex items-center gap-2.5">
               <div className="size-9 rounded-xl bg-amber-500/15 text-amber-700 flex items-center justify-center">
@@ -956,6 +988,17 @@ export function ProjectContractModal({
           </DialogHeader>
 
           <div className="flex flex-col gap-3 py-2 text-xs">
+            {releaseDfmError && (
+              <OrderDfmReleaseAlert
+                dfmError={releaseDfmError}
+                orderId={orderId}
+                acknowledgeDfmWarnings={acknowledgeDfmWarnings}
+                onAcknowledgeChange={setAcknowledgeDfmWarnings}
+                onRetryRelease={() => authorizeReleaseMutation.mutate(true)}
+                retrying={authorizeReleaseMutation.isPending}
+              />
+            )}
+
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 text-xs">
               <strong>قاعده مالی کارگاه:</strong> صدور مجوز اعتباری، سفارش را از حالت پیش‌نویس (DRAFT) خارج و وارد صف ایستگاه‌ها می‌کند، اما بدهی مالی کارفرما/همکار در دفتر کل حفظ می‌شود و تسویه نشده تلقی می‌گردد.
             </div>
@@ -989,7 +1032,7 @@ export function ProjectContractModal({
             <Button
               size="sm"
               disabled={authorizeReleaseMutation.isPending || !releaseAuthorizedBy.trim()}
-              onClick={() => authorizeReleaseMutation.mutate()}
+              onClick={() => authorizeReleaseMutation.mutate(undefined)}
               className="bg-amber-600 hover:bg-amber-700 text-white gap-1.5 font-bold"
             >
               <ShieldCheck className="size-3.5" />

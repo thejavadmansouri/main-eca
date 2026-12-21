@@ -1371,6 +1371,41 @@ export function WorkstationsManagementDialog({
                           </div>
                         </div>
 
+                        {(() => {
+                          const linked =
+                            st.linkedMachines && st.linkedMachines.length > 0
+                              ? st.linkedMachines
+                              : [];
+                          if (linked.length === 0) return null;
+                          return (
+                            <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-black/[0.06] bg-black/[0.02] px-2.5 py-1.5 text-[11px] dark:border-white/[0.08] dark:bg-white/[0.03]">
+                              <span className="flex items-center gap-1 font-semibold text-[#6e6e73] dark:text-[#a1a1a6]">
+                                <Wrench className="size-3" />
+                                دستگاه‌های متصل:
+                              </span>
+                              {linked.map((m) => {
+                                const rounded =
+                                  Math.round(Number(m.currentUsage || 0) * 100) / 100;
+                                const u = m.usageUnit === "METERS" ? "متر" : "ساعت";
+                                return (
+                                  <Link
+                                    key={m.id}
+                                    href={`/admin/machines/${m.id}`}
+                                    onClick={() => onOpenChange(false)}
+                                    className="inline-flex items-center gap-1 rounded-[8px] border border-[#007aff]/25 bg-[#007aff]/8 px-2 py-0.5 font-medium text-[#005ecb] transition-colors hover:bg-[#007aff]/15 dark:text-[#66b0ff]"
+                                  >
+                                    <span className="font-mono font-bold">{m.code}</span>
+                                    <span>{m.name}</span>
+                                    <span className="font-mono text-[10px] opacity-80">
+                                      ({toFa(rounded.toLocaleString("en-US"))} {u})
+                                    </span>
+                                  </Link>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] pt-2 text-[12px] dark:border-white/[0.08]">
                           <span className="flex items-center gap-1 text-[#6e6e73] dark:text-[#a1a1a6]">
                             <Clock className="size-3.5" />

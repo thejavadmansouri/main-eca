@@ -18,6 +18,7 @@ export * from './geometry/column/column-solver.js';
 export * from './geometry/composite-column.js';
 export * from './geometry/polygon-column.js';
 export * from './geometry/curve-arch.js';
+export * from './geometry/shape-composer/index.js';
 export * from './manufacturing/layer-development.js';
 export * from './manufacturing/seam-placement.js';
 export * from './manufacturing/assembly.js';

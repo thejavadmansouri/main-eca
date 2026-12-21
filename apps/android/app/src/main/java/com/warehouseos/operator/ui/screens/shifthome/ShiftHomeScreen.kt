@@ -83,6 +83,7 @@ import com.warehouseos.operator.ui.components.BrandMark
 import com.warehouseos.operator.ui.components.Dimens
 import com.warehouseos.operator.ui.components.KioskOperatorSwitchBar
 import com.warehouseos.operator.ui.components.PrimaryButton
+import com.warehouseos.operator.ui.components.ShiftChecklistModalDialog
 import com.warehouseos.operator.ui.components.StatusBanner
 import com.warehouseos.operator.ui.components.faNum
 
@@ -96,6 +97,7 @@ fun ShiftHomeScreen(
     onTransfer: () -> Unit,
     onMyWork: () -> Unit,
     onWorkTasks: () -> Unit,
+    onShiftChecklists: () -> Unit = {},
     onTools: () -> Unit,
     onMachines: () -> Unit,
     onWorkshopStation: () -> Unit = {},
@@ -147,7 +149,13 @@ fun ShiftHomeScreen(
                     IconButton(onClick = onSettings) {
                         Icon(Icons.Filled.Settings, "تنظیمات", Modifier.size(Dimens.icon))
                     }
-                    IconButton(onClick = { showLogoutConfirm = true }) {
+                    IconButton(onClick = {
+                        if ((uiState.checklistsData?.summary?.pendingEnd ?: 0) > 0) {
+                            viewModel.openChecklistModal("SHIFT_END", forLogout = true)
+                        } else {
+                            showLogoutConfirm = true
+                        }
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.Logout, "خروج", Modifier.size(Dimens.icon))
                     }
                 },
@@ -210,6 +218,26 @@ fun ShiftHomeScreen(
             if (failedItems.isNotEmpty()) {
                 FailedSyncSection(failedItems, viewModel::retryFailed, viewModel::discardFailed)
             }
+
+            // ── چک‌لیست‌های شروع و پایان شیفت ──
+            val checklistsSummary = uiState.checklistsData?.summary
+            val pendingChecklistsCount =
+                (checklistsSummary?.pendingStart ?: 0) +
+                    (checklistsSummary?.pendingEnd ?: 0) +
+                    (checklistsSummary?.pendingOther ?: 0)
+            ActionCard(
+                title = "چک‌لیست‌های شیفت (شروع و پایان)",
+                subtitle = if (checklistsSummary != null && checklistsSummary.total > 0) {
+                    "شروع مانده: ${faNum(checklistsSummary.pendingStart)} • پایان مانده: ${faNum(checklistsSummary.pendingEnd)} • تکمیل: ${faNum(checklistsSummary.completed)}/${faNum(checklistsSummary.total)}"
+                } else {
+                    "چک‌لیست اول صبح، پایان شیفت و موارد اختصاصی تعریف‌شده توسط مدیر"
+                },
+                icon = Icons.Filled.Checklist,
+                accent = AccentWorkshop,
+                badge = pendingChecklistsCount.takeIf { it > 0 },
+                highlighted = (checklistsSummary?.pendingStart ?: 0) > 0,
+                onClick = onShiftChecklists,
+            )
 
             // ── ارتباطات، پیام‌رسان و مرکز اعلان‌ها (فاز ۳) ──
             SectionLabel("ارتباطات و اعلان‌ها")
@@ -392,6 +420,35 @@ fun ShiftHomeScreen(
                     enabled = !uiState.isLoggingOut,
                     onClick = { showLogoutConfirm = false },
                 ) { Text("انصراف") }
+            },
+        )
+    }
+
+    val activeChecklistData = uiState.checklistsData
+    val activeChecklistTrigger = uiState.activeChecklistTrigger
+    if (activeChecklistData != null && activeChecklistTrigger != null) {
+        ShiftChecklistModalDialog(
+            data = activeChecklistData,
+            triggerFilter = activeChecklistTrigger,
+            isSubmitting = uiState.isSubmittingChecklist,
+            error = uiState.checklistError,
+            secondaryActionLabel = if (uiState.isChecklistLogoutFlow) "خروج بدون تکمیل" else null,
+            onSecondaryAction = if (uiState.isChecklistLogoutFlow) {
+                {
+                    viewModel.dismissChecklistModal()
+                    showLogoutConfirm = true
+                }
+            } else null,
+            onDismiss = viewModel::dismissChecklistModal,
+            onSubmit = { templateId, items, note, finalize, continueAfter ->
+                viewModel.submitChecklist(
+                    templateId = templateId,
+                    items = items,
+                    note = note,
+                    finalize = finalize,
+                    continueAfter = continueAfter,
+                    onContinue = { showLogoutConfirm = true },
+                )
             },
         )
     }

@@ -24,6 +24,9 @@ import com.warehouseos.operator.data.remote.dto.StationHistoryResponseDto
 import com.warehouseos.operator.data.remote.dto.StationMemoryFeedItemDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
 import com.warehouseos.operator.data.remote.dto.StationPartDto
+import com.warehouseos.operator.data.remote.dto.MyActiveShiftChecklistsResponseDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistItemRequestDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistRequestDto
 import com.warehouseos.operator.data.remote.dto.VerifyKioskPinResponse
 import com.warehouseos.operator.data.remote.dto.WorkshopOperatorDto
 import com.warehouseos.operator.data.remote.dto.WorkstationDto
@@ -31,6 +34,7 @@ import com.warehouseos.operator.data.repository.AuthRepository
 import com.warehouseos.operator.data.repository.ChatRepository
 import com.warehouseos.operator.data.repository.KioskOperatorRepository
 import com.warehouseos.operator.data.repository.KioskOperatorSessionState
+import com.warehouseos.operator.data.repository.ShiftChecklistRepository
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
 import com.warehouseos.operator.data.repository.WorkshopOperationsRepository
 import com.warehouseos.operator.ui.components.JalaliCalendar
@@ -151,6 +155,11 @@ data class WorkshopStationUiState(
     val isQueueStale: Boolean = false,
     val error: String? = null,
     val successMessage: String? = null,
+    val checklistsData: MyActiveShiftChecklistsResponseDto? = null,
+    val activeChecklistTrigger: String? = null,
+    val checklistPendingEndAction: String? = null, // "HANDOVER" | "CLEAR_OPERATOR"
+    val isSubmittingChecklist: Boolean = false,
+    val checklistError: String? = null,
 ) {
     val isManager: Boolean
         get() = currentUserRole == "ADMIN" || currentUserRole == "MANAGER"
@@ -174,6 +183,7 @@ class WorkshopStationViewModel private constructor(
     private val photoStore: PhotoStore?,
     private val kioskOperatorRepository: KioskOperatorRepository?,
     private val workshopEvents: Flow<LiveEventDto>?,
+    private val shiftChecklistRepository: ShiftChecklistRepository? = null,
     @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
 
@@ -186,6 +196,7 @@ class WorkshopStationViewModel private constructor(
         labelPrinter: WorkshopLabelPrinter,
         photoStore: PhotoStore,
         kioskOperatorRepository: KioskOperatorRepository,
+        shiftChecklistRepository: ShiftChecklistRepository,
         eventsSocket: EventsSocket,
     ) : this(
         repository,
@@ -196,6 +207,7 @@ class WorkshopStationViewModel private constructor(
         photoStore,
         kioskOperatorRepository,
         eventsSocket.events,
+        shiftChecklistRepository,
         false,
     )
 
@@ -211,6 +223,7 @@ class WorkshopStationViewModel private constructor(
         chatRepository,
         authRepository,
         labelPrinter,
+        null,
         null,
         null,
         null,
@@ -233,6 +246,7 @@ class WorkshopStationViewModel private constructor(
         null,
         kioskOperatorRepository,
         null,
+        null,
         true,
     )
 
@@ -252,6 +266,7 @@ class WorkshopStationViewModel private constructor(
         null,
         null,
         workshopEvents,
+        null,
         true,
     )
 
@@ -316,6 +331,7 @@ class WorkshopStationViewModel private constructor(
                         if (_uiState.value.workstations.isNotEmpty()) {
                             refresh()
                         }
+                        refreshShiftChecklists(autoPromptStart = true)
                     }
                 }
             }
@@ -329,6 +345,8 @@ class WorkshopStationViewModel private constructor(
                         } else {
                             loadInitial()
                         }
+                    } else if (event.type == "shift-checklist.changed") {
+                        refreshShiftChecklists(autoPromptStart = false)
                     }
                 }
             }
@@ -384,6 +402,139 @@ class WorkshopStationViewModel private constructor(
         _uiState.update { it.copy(kioskError = null) }
     }
 
+    fun refreshShiftChecklists(autoPromptStart: Boolean = false) {
+        val repo = shiftChecklistRepository ?: return
+        val stationCode = _uiState.value.selectedStationCode.ifBlank { null }
+        viewModelScope.launch {
+            when (
+                val res = repo.fetchMyActive(
+                    stationCode = stationCode,
+                    deviceType = "STATION_TABLET",
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val data = res.data
+                    val shouldOpenStart = autoPromptStart &&
+                        data.summary.pendingStart > 0 &&
+                        repo.shouldAutoPrompt(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = stationCode,
+                            trigger = "SHIFT_START",
+                        )
+                    if (shouldOpenStart) {
+                        repo.markAutoPrompted(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = stationCode,
+                            trigger = "SHIFT_START",
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            checklistsData = data,
+                            activeChecklistTrigger = if (shouldOpenStart && it.activeChecklistTrigger == null) {
+                                "SHIFT_START"
+                            } else {
+                                it.activeChecklistTrigger
+                            },
+                            checklistPendingEndAction = if (shouldOpenStart && it.activeChecklistTrigger == null) {
+                                null
+                            } else {
+                                it.checklistPendingEndAction
+                            },
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun openChecklistModal(trigger: String, pendingEndAction: String? = null) {
+        _uiState.update {
+            it.copy(
+                activeChecklistTrigger = trigger,
+                checklistPendingEndAction = pendingEndAction,
+                checklistError = null,
+            )
+        }
+    }
+
+    fun dismissChecklistModal() {
+        _uiState.update {
+            it.copy(
+                activeChecklistTrigger = null,
+                checklistPendingEndAction = null,
+                checklistError = null,
+            )
+        }
+    }
+
+    fun submitChecklist(
+        templateId: String,
+        items: List<SubmitShiftChecklistItemRequestDto>,
+        note: String?,
+        finalize: Boolean,
+        continueAfter: Boolean,
+        onContinue: () -> Unit = {},
+    ) {
+        val repo = shiftChecklistRepository ?: return
+        val stationCode = _uiState.value.selectedStationCode.ifBlank { null }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingChecklist = true, checklistError = null) }
+            val workDate = _uiState.value.checklistsData?.workDate
+            when (
+                val res = repo.submitChecklist(
+                    templateId = templateId,
+                    body = SubmitShiftChecklistRequestDto(
+                        workDate = workDate,
+                        stationCode = stationCode,
+                        deviceType = "STATION_TABLET",
+                        note = note,
+                        finalize = finalize,
+                        items = items,
+                    ),
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(isSubmittingChecklist = false, checklistError = null) }
+                    val refreshed = repo.fetchMyActive(
+                        stationCode = stationCode,
+                        deviceType = "STATION_TABLET",
+                    )
+                    if (refreshed is ApiResult.Success) {
+                        _uiState.update { it.copy(checklistsData = refreshed.data) }
+                        if (finalize) {
+                            val trigger = _uiState.value.activeChecklistTrigger
+                            val stillPending = when (trigger) {
+                                "SHIFT_START" -> refreshed.data.summary.pendingStart > 0
+                                "SHIFT_END" -> refreshed.data.summary.pendingEnd > 0
+                                else -> false
+                            }
+                            if (!stillPending) {
+                                dismissChecklistModal()
+                                if (continueAfter) onContinue()
+                            }
+                        }
+                    } else if (finalize) {
+                        dismissChecklistModal()
+                        if (continueAfter) onContinue()
+                    }
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "اتصال به سرور برقرار نشد.")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "نشست منقضی شده است.")
+                }
+            }
+        }
+    }
+
     private fun loadInitial() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
@@ -410,6 +561,7 @@ class WorkshopStationViewModel private constructor(
                         )
                     }
                     loadQueue(initialCode, epoch)
+                    refreshShiftChecklists(autoPromptStart = true)
                 }
                 is ApiResult.NetworkError -> _uiState.update {
                     it.copy(isLoading = false, error = "اتصال به سرور کارگاه برقرار نشد")
@@ -455,6 +607,7 @@ class WorkshopStationViewModel private constructor(
         queueLoadJob = viewModelScope.launch {
             loadQueue(stationCode, epoch)
         }
+        refreshShiftChecklists(autoPromptStart = true)
         if (_uiState.value.activeTab == StationViewTab.HISTORY) {
             triggerHistoryLoad(stationCode, expectedEpoch = epoch)
             loadStationDefectsAndMemory(stationCode, expectedEpoch = epoch)

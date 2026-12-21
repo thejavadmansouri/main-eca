@@ -53,7 +53,9 @@ export type RealtimeEventType =
   /** وظیفه جدید انبار تخصیص داده شد یا تغییر یافت. */
   | 'work-task.assigned'
   /** درخواست اداری، گردش تأیید یا مکاتبهٔ دبیرخانه ثبت یا تغییر یافت. */
-  | 'office.changed';
+  | 'office.changed'
+  /** قالب یا اجرای چک‌لیست شیفت ساخته، ویرایش یا تکمیل شد. */
+  | 'shift-checklist.changed';
 
 export interface RealtimeEvent {
   type: RealtimeEventType;
@@ -86,6 +88,8 @@ export interface RealtimeEvent {
   recipientId?: string | null;
   appointmentId?: string | null;
   employeeId?: string | null;
+  templateId?: string | null;
+  runId?: string | null;
   /** زمان تولید رویداد (ISO) — سرور پر می‌کند اگر خالی باشد. */
   at?: string;
 }

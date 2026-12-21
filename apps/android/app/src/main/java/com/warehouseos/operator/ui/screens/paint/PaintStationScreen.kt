@@ -91,6 +91,21 @@ fun PaintStationScreen(
 
     com.warehouseos.operator.ui.components.KioskPinExpiredDialog()
 
+    val paintChecklistData = state.checklistsData
+    val paintChecklistTrigger = state.activeChecklistTrigger
+    if (paintChecklistData != null && paintChecklistTrigger != null) {
+        com.warehouseos.operator.ui.components.ShiftChecklistModalDialog(
+            data = paintChecklistData,
+            triggerFilter = paintChecklistTrigger,
+            isSubmitting = state.isSubmittingChecklist,
+            error = state.checklistError,
+            onDismiss = viewModel::dismissChecklistModal,
+            onSubmit = { templateId, items, note, finalize, _ ->
+                viewModel.submitChecklist(templateId, items, note, finalize)
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -129,6 +144,12 @@ fun PaintStationScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // بنر بصری رنگ انتخابی + آمار وزنی (مبتنی بر وزن/گرم)
+                item {
+                    com.warehouseos.operator.ui.components.ShiftChecklistCompactBar(
+                        data = state.checklistsData,
+                        onOpenTrigger = viewModel::openChecklistModal,
+                    )
+                }
                 item {
                     val selectedOrder = state.orders.firstOrNull { it.id == state.selectedOrderId }
                     FinishSwatchBanner(

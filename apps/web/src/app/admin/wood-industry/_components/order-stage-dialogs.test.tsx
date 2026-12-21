@@ -2,6 +2,7 @@ import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiException } from "@/lib/api-error-messages";
 
 const apiMocks = vi.hoisted(() => ({
   getShopfloorMatrix: vi.fn().mockResolvedValue({
@@ -392,6 +393,109 @@ describe("order-stage-*.tsx dialogs", () => {
         }),
       );
     });
+  });
+
+  it("shows DFM warning details, hides shortage procurement CTA, and retries with acknowledgeDfmWarnings=true", async () => {
+    apiMocks.authorizeProductionRelease
+      .mockRejectedValueOnce(
+        new ApiException(400, {
+          error: "DFM_WARNING_ACKNOWLEDGMENT_REQUIRED",
+          message: "سفارش دارای هشدار مهندسی DFM است؛ برای آزادسازی باید هشدارها صراحتاً تأیید شوند.",
+          issues: [
+            {
+              code: "UNVERIFIED_WORKSHOP_STANDARDS",
+              severity: "WARNING",
+              message: "Workshop standards still use DEFAULT uncalibrated values.",
+              anchor: { field: "workshopStandards.calibration" },
+              suggestedFix: { action: "calibrate", field: "workshopStandards.calibration" },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce({
+        id: "ord-dfm-warn",
+        intakeStage: "RELEASED",
+        shortageReport: { hasShortage: false, feasibilityStatus: "READY_FOR_PRODUCTION", materials: [] },
+      });
+
+    const order = makeOrder({
+      id: "ord-dfm-warn",
+      code: "WOOD-1405-0165",
+      intakeStage: "CONFIRMED",
+      customRoute: ["SAW"],
+    });
+    renderWithClient(
+      <OrderStageReleaseDialog
+        open
+        onOpenChange={vi.fn()}
+        order={order}
+        workstations={[
+          { id: "ws-1", code: "SAW", name: "برش پنل", hourlyRate: 0, capacityMinutesPerDay: 480, status: "IDLE", location: null, createdAt: "" },
+        ]}
+        onOpenRouteCustomizer={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /تأیید و ارسال به کارگاه/ }));
+
+    const alert = await screen.findByTestId("order-dfm-release-alert");
+    expect(alert.textContent).toContain("UNVERIFIED_WORKSHOP_STANDARDS");
+    expect(screen.queryByRole("button", { name: /باز کردن صفحه تأمین کسری/ })).toBeNull();
+    expect(screen.getByTestId("release-open-studio-dfm-link").getAttribute("href")).toBe(
+      "/admin/wood-industry/studio-preview?orderId=ord-dfm-warn&openDfm=1",
+    );
+
+    fireEvent.click(screen.getByTestId("release-ack-dfm-warnings"));
+    fireEvent.click(screen.getByTestId("release-ack-and-retry-btn"));
+
+    await waitFor(() => {
+      expect(apiMocks.authorizeProductionRelease).toHaveBeenLastCalledWith(
+        "ord-dfm-warn",
+        expect.objectContaining({
+          acknowledgeDfmWarnings: true,
+        }),
+      );
+    });
+  });
+
+  it("shows DFM blocked alert with studio link and no acknowledge checkbox", async () => {
+    apiMocks.authorizeProductionRelease.mockRejectedValueOnce(
+      new ApiException(400, {
+        error: "DFM_BLOCKED_FOR_PRODUCTION",
+        message: "سفارش دارای خطای مهندسی مسدودکننده (DFM BLOCKED) است و قابل آزادسازی نیست.",
+        issues: [
+          {
+            code: "THICKNESS_EXCEEDS_MAX",
+            severity: "BLOCKED",
+            message: "Cut thickness exceeds machine limit.",
+            anchor: { field: "thicknessMm" },
+          },
+        ],
+      }),
+    );
+
+    const order = makeOrder({
+      id: "ord-dfm-block",
+      intakeStage: "CONFIRMED",
+      customRoute: ["SAW"],
+    });
+    renderWithClient(
+      <OrderStageReleaseDialog
+        open
+        onOpenChange={vi.fn()}
+        order={order}
+        onOpenRouteCustomizer={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /تأیید و ارسال به کارگاه/ }));
+
+    const alert = await screen.findByTestId("order-dfm-release-alert");
+    expect(alert.getAttribute("data-dfm-kind")).toBe("BLOCKED");
+    expect(screen.queryByTestId("release-ack-dfm-warnings")).toBeNull();
+    expect(screen.getByTestId("release-open-studio-dfm-link").getAttribute("href")).toBe(
+      "/admin/wood-industry/studio-preview?orderId=ord-dfm-block&openDfm=1",
+    );
   });
 });
 

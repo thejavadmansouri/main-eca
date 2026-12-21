@@ -96,8 +96,9 @@ tools/prisma-cli-kit/node_modules/
 # ── لاگ ران‌تایم API (دامپ دیباگ چاپ لیبل) — خراش محلی ماشین، نه سورس ──
 apps/api/logs/
 
-# ── رسانهٔ تبلیغاتی (ویدیو/بنر رندر‌شده) — ۲۵۰ مگابایت، نه سورس ──
-/promo/
+# ── خروجی رندرشدهٔ پرومو (فریم‌های PNG/ویدیو با out/ و وابستگی‌ها با node_modules/ نادیده گرفته می‌شوند) ──
+/promo/**/out/
+/promo/**/node_modules/
 
 # ── خروجی اکسپورت‌های پارسیان (داده مالی واقعی) ──
 tools/parsian-exporter/Export_Parsian_*/

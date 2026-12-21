@@ -494,8 +494,16 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     expect(qtyInput).toBeTruthy();
     expect(document.activeElement).toBe(qtyInput);
 
-    // Tab inside quantity input returns focus straight back to Quick Entry input!
+    // Tab inside quantity input advances into the row's first inline option cell!
     fireEvent.keyDown(qtyInput!, { key: "Tab" });
+    const firstOptCell = document.querySelector<HTMLElement>(
+      `[data-testid="grid-opt-cell-${colRowId}-finish.coating"]`,
+    );
+    expect(firstOptCell).toBeTruthy();
+    expect(document.activeElement).toBe(firstOptCell);
+
+    // Alt+Q jumps focus straight back to the Quick Entry shorthand input!
+    fireEvent.keyDown(window, { key: "q", altKey: true });
     expect(document.activeElement).toBe(quickInput);
 
     // 2. Selecting type from dropdown (CURVE_ARCH) + typing "360*350" creates a CURVE_ARCH row
@@ -736,8 +744,8 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     });
 
     render(<StudioInspector orderId="draft-order" />);
-    const miterSelect = screen.getByLabelText("فارسی‌بر ۴۵° لبه‌ها") as HTMLSelectElement;
-    fireEvent.change(miterSelect, { target: { value: "45_all" } });
+    const miterAllBtn = screen.getByTestId("grid-opt-miter-preset-1");
+    fireEvent.click(miterAllBtn);
 
     const st = useStudioStore.getState();
     expect(st.compiledPlan.rows[0]!.bomItems[0]!.hasMiter45).toBe(true);

@@ -27,6 +27,32 @@
 
 ## Unreleased
 
+### استودیو طراحی شکل و ترکیب حجمی (Shape & Volumetric Studio) در `wood-engine` و `DoorFacadeStudio` (2026-12-21)
+
+- افزودن ماژول هندسی `@warehouse-os/wood-engine/src/geometry/shape-composer/` شامل موتور Polyarc (`shape-library.ts`)، بانک **۶۰ شکل استاندارد کابینت‌سازی و CNC** در ۷ دسته با اصطلاحات استاندارد فارسی، ابزارهای ویرایش گره/قوس/فیلت محدب و مقعر (`applyVertexFillet`, `splitPolyarcSegment`, `mirrorPolyarc`) و حل‌گر ترکیب حجمی (`shape-boolean-solver.ts`) با پشتیبانی از `SUBTRACT` / `ADD` / `INTERSECT` / `FRAME` / `INDEPENDENT`، کسر هوشمند عمق یونیت جزیره، عرض طبقات کافی‌بار، عرض کابینت‌های کناری هود، بررسی فنی DFM، خروجی واقعی DXF با کد قوس `42` (Bulge) و تبدیل مستقیم به `StudioRow`.
+- افزودن محیط چندتبی `ShapeStudioWorkspace` هم‌سبک گرافیک `CAD_THEME` استودیوی طراحی کاردو (`#18191c` / `#28292d` / `#303237` / `#2f7fe0`) با ۵ تب پیش‌فرض (`بوم طراحی شکل`، `کافی‌بار`، `جزیره آشپزخانه`، `باکس بالای گاز`، `درب و نمای CNC`)، امکان ایجاد تب جدید و باز کردن از پروژه‌های دیگر، کپی/پیست بین تب‌ها (`Ctrl+C`/`Ctrl+V`) همراه با دیالوگ انتخاب عملیات پیست، پنل لایه‌های غیرتخریبی با `Undo`/`Redo`، پیش‌نمایش هم‌زمان دوبعدی و سه‌بعدی، لیست برش و دانلود DXF.
+- اتصال بدون بازگشت (Zero-Regression) از نوار بالا، منوی `ابزار` و نوار ابزار سمت راست `DoorFacadeStudio` بدون تغییر در رفتار قبلی استودیو.
+- افزودن تست‌های واحد در `packages/wood-engine/test/shape-composer.test.mjs` و `apps/web/src/components/wood/door-facade-studio/__tests__/shape-studio.test.tsx`.
+
+### بازطراحی ورود سریع استودیو: تکمیل خصایص درون‌ردیفی، عرض هوشمند و منوی راست‌کلیک زمینه‌محور (2026-12-21)
+
+- افزودن ویرایش درون‌ردیفی خصایص (`پوشش`، `رنگ RAL`، `مدل`، `PVC` چهارلبه، `فارسی‌بر ۴۵°`، `گازور`، `دستگیره`، `جهت رگه` و تمام گزینه‌های قابل ارتقا) با ناوبری کامل کیبوردی (`Tab`، `Space`، جهت‌ها، `Enter` برای ثبت و حرکت به سلول بعدی، `1..9`، `0/Backspace`، `Ctrl+C/V/D` و `Alt+Q`).
+- افزودن سیستم مدیریت، کم‌وزیاد و جابه‌جایی ستون‌ها (`ستون‌ها`) و پنجره `تنظیمات` کنار `+ درج`، عرض هوشمند و فیت بدون اسکرول افقی با محافظت کف عددی (`colgroup` + `table-layout: fixed` + تغییر عرض RTL و Auto-Fit با دابل‌کلیک) و حذف `(mm)` از سرستون‌ها به‌صورت پیش‌فرض.
+- افزودن کنترل تعداد اضلاع و طراحی آبشاری مستقل هر ضلع ستون در پنل بازشونده زیر ردیف (`RowExpandedSpecsDrawer`) به‌همراه نگه‌داشت کامل BOM و کنترل‌های قید داخلی.
+- بهینه‌سازی `StudioContextMenu` به ۵ حالت مجزا (هدر ستون، سلول خصیصه، ضلع/لت ستون، ردیف، و بوم) و انتقال تمام عملیات کپی/پیست/جابه‌جایی/اعمال گروهی به منوی راست‌کلیک و میانبرهای کیبوردی، و اصلاح کلیدهای `edge.bandsMm`، `hardware.hingeSide` و `edge.miter` در نوار ویرایش گروهی.
+- تکمیل فاز دوم ورود سریع استودیو: افزودن کنترل **بستن بالا و پایین ستون** (`سقف`/`کف` در زیرمنوی تکمیلی، ستون انتخابی `سقف/کف` و راست‌کلیک با کپی/پیست)، دکمه‌های سریع **`+ صفحه / کانتر`** و **`+ تاج / پاخور`** (`LINEAR_TRIM`)، انتخاب‌گر **بسته‌بندی کل سفارش**، پریست‌های ستون **`دکور`** و **`صفحه`**، ویرایشگر کامل **برش سینک/گاز/پریز/سوراخ گرد/کنج L** و **نوار استیل دقیق** (عرض، نصب و فاصله) به‌همراه ۴ گزینه رجیستری (`hardware.hingeCount`، `finish.backRalColor`، `surface.miterTiming`، `edge.thicknessMm`) و ۴ ستون `spec.*` بدون آلوده کردن `row.options`.
+- افزودن پنل تشخیص و رفع دقیق خطا/هشدار DFM در دیالوگ آزادسازی سفارش (`OrderStageReleaseDialog`) و آزادسازی اعتباری قرارداد (`ProjectContractModal`) به‌همراه چک‌باکس تأیید صریح هشدارها (`acknowledgeDfmWarnings`)، لینک مستقیم به استودیو و حذف نمایش اشتباه دکمه تأمین کسری انبار هنگام خطای DFM؛ ارتقای مرکز DFM استودیو (`InspectorDfmRevisionsTab`) با سوییچ خودکار روی «کل سفارش» هنگام وجود هشدار سطح سفارش، دکمه پرش به ردیف و کلیک‌پذیر کردن شمارنده‌های خطا/هشدار نوار پایین (`StudioBottomBar`).
+- افزودن جدول خلاصه سفارش قابل چاپ A4 (`StudioOrderSummaryTable` و `StudioOrderSummaryDialog`) با ابعاد `dir="ltr"`، نمایش کامل پوشش/رنگ/مدل/خصایص و وضعیت DFM در نوار پایین استودیو (`خلاصه و پرینت`)، صفحه چیدمان (`studio-preview-nesting-view`)، دیالوگ تبدیل به سفارش تولید و دیالوگ تأیید ثبت نهایی ویزارد سفارش.
+- رفع ۷ باگ بررسی‌شده: پشتیبانی `?orderId=` و `?openDfm=1` در `studio-preview` برای باز کردن مستقیم پروژه متصل به سفارش و کشوی DFM، جلوگیری از ربوده شدن کلیدهای عددی/جهتی/Backspace داخل ورودی‌ها و `select`های پاپ‌اور `سقف/کف ستون`، فیلتر کردن خصایص نامربوط و عبور از `applyRowOptionPatch` در پیست ردیفی راست‌کلیک، اصلاح `fill-down` و یکسان‌سازی کلیپ‌بورد `column.caps` در منوی راست‌کلیک، پاک‌سازی خودکار `STEEL_STRIP` هنگام بازنشانی `decor.steelStrip` به `ندارد`، افزودن `dir="ltr"` و tooltip فرمول به ستون برش جدول اصلی، و نمایش `placeholder="ارث"` به‌جای `0` در ضخامت سقف/کف ستون.
+
+### ثبت باگ‌های روند تولید و محاسبه خودکار متراژ/ساعت کاری ماشین‌آلات و ابزارها از ایستگاه متصل (2026-12-21)
+- ثبت ۱۶ باگ تأییدشدهٔ روند تولید (از آزادسازی تا تحویل نهایی، `F1`–`F16`) در `docs/BACKLOG.md`
+- افزودن فیلد `Machine.metersPerHour` و کلید یکتای `sourceKey` روی `MachineEvent` و `ToolEvent` (همراه با مایگریشن افزایشی `20261221060000_machine_station_usage_tracking`)
+- ایجاد ماژول `machine-usage-calculator.ts` جهت محاسبه دقیق متراژ قطعات در هر ایستگاه (`SAW`، `EDGE`، `CNC`، `MITER`، `VENEER_PRESS`/`VACUUM` و سایر ایستگاه‌ها) و تبدیل به متر یا ساعت کاری
+- اتصال خودکار و ضددوباره‌شماری کنتور ماشین‌آلات فعال و ابزارهای نصب‌شده (همراه با تغییر وضعیت خودکار به `NEEDS_SHARPENING`) در تحویل بین‌ایستگاهی، اسکن بارکد و تغییر دستی مرحله
+- افزودن `stationWorkload` زنده (متراژ و ساعت برآوردی صف ایستگاه، تعداد سفارش/قطعه، سهم ماشین‌های فعال، تفکیک کارکرد خودکار از دستی) به APIهای ماشین‌آلات و `linkedMachines` به `getWorkstations`
+- به‌روزرسانی صفحات وب ماشین‌آلات (`/admin/machines`، `/admin/machines/new`، `/admin/machines/[id]`، `/admin/machines/report`)، دیالوگ مدیریت ایستگاه‌ها، نوار ابزار ایستگاه، تب ابزارها و `MachineDto.kt` در اندروید
+
 ### دستیار هوشمند: کلید از پنل، پاسخ سریع رایگان، و گزارش هزینه به تومان (2026-12-17)
 - افزودن مدیریت گرافیکی کلید API و مدل هوش مصنوعی در پنل تنظیمات (رمزنگاری AES-256-GCM، نمایش ۴ رقم آخر، تست اتصال زنده، دریافت لیست مدل‌ها، نرخ دلار به تومان، سقف بودجه ماهانه و جدول قابل ویرایش تعرفه مدل‌ها)
 - رفع سازگاری Gemini 3.x (`x-goog-api-key`، حفظ `thoughtSignature` و `functionCall.id` در چرخه ابزار و محاسبه `thoughtsTokenCount`) و تنظیم مدل‌های پیش‌فرض `gemini-3.5-flash-lite` (عمومی) و `gemini-3.5-flash` (طراحی دقیق)
@@ -589,6 +615,15 @@ change.
 - `InventoryLog.invoiceId` — invoice lines *are* ledger rows, so an invoice total
   can never drift from the real stock movement. No separate line table.
 - Cancellation writes compensating `RETURN` rows; ledger stays append-only.
+
+---
+
+## Shift Checklists (چک‌لیست‌های شیفت)
+
+- Added Prisma models (`ShiftChecklistTemplate`, `ShiftChecklistTemplateItem`, `ShiftChecklistTemplateAssignee`, `ShiftChecklistRun`, `ShiftChecklistRunItem`) and migration `20261221001500_shift_checklists` (soft delete + Tehran day key + shared-kiosk `actorKey` isolation).
+- Added NestJS `ShiftChecklistsModule` (`/shift-checklists/*`) supporting `SHIFT_START`, `SHIFT_END`, `MID_SHIFT`, `CUSTOM` triggers, `ALL` or `CUSTOM` targeting (roles, stations, departments, job titles, specific workers), and realtime event `shift-checklist.changed`.
+- Added Web Admin Inbox tab (`چک‌لیست‌های شیفت`) for managers and workers, `StationShiftChecklistBar` on the web station tablet (with auto-prompt on shift start and prompt on kiosk end-of-shift), and shift checklist integration on `/worker`.
+- Added Android `ShiftChecklistRepository`, `ShiftChecklistsScreen`, `ShiftChecklistCompactBar`, and `ShiftChecklistModalDialog` wired into `ShiftHomeScreen` (phone), `WorkshopStationScreen`, `PaintStationScreen`, and `VeneerStationScreen` (station tablets) with start-of-shift auto-prompt and end-of-shift interception on logout/handover/end-turn.
 
 ---
 

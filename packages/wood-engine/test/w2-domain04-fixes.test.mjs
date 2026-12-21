@@ -378,6 +378,15 @@ test('04.02-F04: finish.backRalColor is registered and every affectsBom/recomput
     'hardware.shelfPins': { kind: 'FLAT_PANEL', val: 'system32_full' },
     'edge.bandsMm': { kind: 'FLAT_PANEL', val: { L1: 2, L2: 2, W1: 2, W2: 2 } },
     'edge.thicknessMm': { kind: 'FLAT_PANEL', val: 1 },
+    'edge.doubling': {
+      kind: 'FLAT_PANEL',
+      val: {
+        mode: 'EDGE_STRIP',
+        defaultDepthMm: 70,
+        layerThicknessesMm: [16],
+        edges: { W1: { enabled: true }, W2: { enabled: true } },
+      },
+    },
     'decor.steelStrip': { kind: 'FLAT_PANEL', val: 'gold' },
     'decor.columnFlower': { kind: 'FLAT_PANEL', val: 'classic' },
     'decor.crownPlinth': { kind: 'FLAT_PANEL', val: 'neoclassic' },

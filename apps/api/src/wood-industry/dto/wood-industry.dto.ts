@@ -302,6 +302,11 @@ export class ProcessScanDto {
   @IsOptional()
   @IsString()
   operatorName?: string;
+
+  /** دستگاه مشخصی که این اسکن روی آن انجام شده است (اختیاری؛ در غیر این صورت روی دستگاه‌های فعال ایستگاه تقسیم می‌شود) */
+  @IsOptional()
+  @IsUUID()
+  machineId?: string;
 }
 
 export class CreateInstallationDto {
@@ -1556,6 +1561,11 @@ export class CreateMachineDto {
   @IsIn(MACHINE_USAGE_UNITS)
   usageUnit?: 'HOURS' | 'METERS';
 
+  /** نرخ کارکرد دستگاه (متر بر ساعت) برای تبدیل خودکار متراژ ایستگاه به ساعت کاری */
+  @IsOptional()
+  @IsNumber() @Min(0.1) @Max(10000)
+  metersPerHour?: number;
+
   @IsOptional()
   @IsString() @MaxLength(2000)
   notes?: string;
@@ -1631,6 +1641,11 @@ export class UpdateMachineDto {
   @IsOptional()
   @IsIn(MACHINE_USAGE_UNITS)
   usageUnit?: 'HOURS' | 'METERS';
+
+  /** نرخ کارکرد دستگاه (متر بر ساعت) — ارسال null نرخ را به پیش‌فرض ایستگاه برمی‌گرداند */
+  @ValidateIf((_, value) => value !== null && value !== undefined)
+  @IsNumber() @Min(0.1) @Max(10000)
+  metersPerHour?: number | null;
 
   @IsOptional()
   @IsString() @MaxLength(2000)
@@ -2262,6 +2277,11 @@ export class StationHandoverDto {
   @IsOptional()
   @IsString()
   operatorName?: string;
+
+  /** دستگاه مشخصی که این قطعه روی آن پردازش شده است */
+  @IsOptional()
+  @IsUUID()
+  machineId?: string;
 
   @IsOptional()
   @IsString()

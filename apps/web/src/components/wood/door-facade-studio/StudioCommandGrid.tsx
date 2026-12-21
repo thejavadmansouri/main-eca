@@ -2,6 +2,34 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  applyRowOptionPatch,
+  COATING_CHOICES,
+  COLUMN_PRESETS,
+  computeFitToViewportColumnWidths,
+  computeGridColumnAutoFitPx,
+  computeGridColumnFloorPx,
+  createQuickCountertopRow,
+  getGridColSpec,
+  getStudioGridClipboard,
+  GRID_INLINE_OPTION_BY_ID,
+  GRID_INLINE_OPTION_CATALOG,
+  isOptionApplicableToRow,
+  measureGridTextPx,
+  resolveRowOptionTree,
+  setStudioGridClipboard,
+  useStudioGridClipboard,
+  type ColumnPresetId,
+  type StudioGridActionDetail,
+} from './row-option-helpers';
+import { InlineGridOptionCell } from './InlineGridOptionCell';
+import { RowExpandedSpecsDrawer } from './RowExpandedSpecsDrawer';
+import {
+  StudioGridSettingsPopover,
+  type GridSettingsTabId,
+} from './StudioGridSettingsPopover';
+import {
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   Box,
   ChevronDown,
@@ -11,12 +39,14 @@ import {
   Coffee,
   Copy,
   CopyPlus,
+  CornerDownLeft,
   DoorClosed,
   Eye,
   EyeOff,
   FlipHorizontal2,
   Hexagon,
   Layers,
+  LayoutPanelTop,
   Link2,
   Lock,
   Minus,
@@ -29,6 +59,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Spline,
+  Square,
   Trash2,
   Unlock,
   Wand2,
@@ -154,6 +185,13 @@ function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable || target.closest('[contenteditable="true"]')) return true;
+  if (
+    target.closest(
+      '[role="combobox"], [role="listbox"], [role="dialog"], [role="menu"], [data-slot="popover-content"]',
+    )
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -456,9 +494,15 @@ function makeDefaultCurveRow(): StudioRow {
   });
 }
 
+const STORAGE_KEY_GRID_COLS = 'kardo-studio-qe-visible-cols-v1';
+const STORAGE_KEY_GRID_WIDTHS = 'kardo-studio-qe-col-widths-v1';
+const STORAGE_KEY_GRID_PREFS = 'kardo-studio-qe-prefs-v1';
+
 interface CommandGridRowProps {
   row: StudioRow;
+  prevRow: StudioRow | null;
   rowIdx: number;
+  draft: StudioStoreState['draft'];
   compiled: CompiledStudioRow | undefined;
   isActive: boolean;
   isSelected: boolean;
@@ -466,6 +510,10 @@ interface CommandGridRowProps {
   isDfmOpen: boolean;
   isHiddenInScene: boolean;
   displayUnit: StudioDisplayUnit;
+  visibleOptionCols: readonly string[];
+  totalColSpan: number;
+  density: 'ultra' | 'standard';
+  openCellRequest: { rowId: string; optionId: string; nonce: number } | null;
   projectDefaults: StudioProjectDefaults;
   workshopStandards: WorkshopStandards | undefined;
   onSetActiveRow: (rowId: string) => void;
@@ -475,6 +523,9 @@ interface CommandGridRowProps {
   onOpenInspector: (rowId: string, staveId: string | null, tab: StudioInspectorTabId) => void;
   onFocusPartForEditing: StudioStoreState['focusPartForEditing'];
   onUpdateRow: StudioStoreState['updateRow'];
+  onChangeRowOption: (rowId: string, optionId: string, nextVal: OptionValue<unknown>) => void;
+  onSetColumnStaveCount: (rowId: string, count: number) => void;
+  onApplyPlusChoobToFace: (rowId: string, doorModelCode: string, faceId: string) => void;
   onDuplicateRow: (rowId: string) => void;
   onDeleteRow: (rowId: string) => void;
   onSetRowHidden: (rowId: string, hidden: boolean) => void;
@@ -483,13 +534,23 @@ interface CommandGridRowProps {
   onSetColumnTemplateRow: (row: StudioRow) => void;
   onDimensionUpdate: (row: StudioRow, which: 'dim1' | 'dim2' | 'dim3', mm: number) => void;
   onCellEnterAdvance: (e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number, colIdx: number) => void;
+  onMoveCell: (
+    rowIdx: number,
+    colIdx: number,
+    dir: 'next' | 'prev' | 'up' | 'down' | 'left' | 'right',
+  ) => void;
+  onNextPiece: (fromRowIdx: number) => void;
+  onLiveNumberText: (colKey: string, text: string) => void;
+  onNotify: (msgFa: string) => void;
   onQtyKeyDown: (e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number) => void;
 }
 
 const CommandGridRow = React.memo(
   function CommandGridRow({
     row,
+    prevRow,
     rowIdx,
+    draft,
     compiled,
     isActive,
     isSelected,
@@ -497,6 +558,10 @@ const CommandGridRow = React.memo(
     isDfmOpen,
     isHiddenInScene,
     displayUnit,
+    visibleOptionCols,
+    totalColSpan,
+    density,
+    openCellRequest,
     projectDefaults,
     workshopStandards,
     onSetActiveRow,
@@ -506,6 +571,9 @@ const CommandGridRow = React.memo(
     onOpenInspector,
     onFocusPartForEditing,
     onUpdateRow,
+    onChangeRowOption,
+    onSetColumnStaveCount,
+    onApplyPlusChoobToFace,
     onDuplicateRow,
     onDeleteRow,
     onSetRowHidden,
@@ -514,6 +582,10 @@ const CommandGridRow = React.memo(
     onSetColumnTemplateRow,
     onDimensionUpdate,
     onCellEnterAdvance,
+    onMoveCell,
+    onNextPiece,
+    onLiveNumberText,
+    onNotify,
     onQtyKeyDown,
   }: CommandGridRowProps) {
     const dims = readRowDims(row);
@@ -524,6 +596,26 @@ const CommandGridRow = React.memo(
     const hasOverride = hasRowOverridesVsDefaults(row, projectDefaults ?? {});
     const ralBadge = getRowOptionVal(row, 'finish.ralColor');
     const shiftHeldRef = React.useRef(false);
+    const resolvedTree = React.useMemo(() => resolveRowOptionTree(row, draft), [row, draft]);
+    const prevRowResolvedTree = React.useMemo(
+      () => (prevRow ? resolveRowOptionTree(prevRow, draft) : null),
+      [prevRow, draft],
+    );
+    const cellPadY = density === 'ultra' ? 'py-1' : 'py-1.5';
+    const rowStickyBg = isActive
+      ? 'bg-[#1a293d]'
+      : isSelected
+        ? 'bg-[#252831]'
+        : 'bg-[#212328]';
+    const colSideCount =
+      row.kind === 'COLUMN'
+        ? (() => {
+            const cs = ((row.spec as StudioColumnRowSpec)?.columnSpec ?? {}) as Record<string, unknown>;
+            if (Array.isArray(cs.staves) && cs.staves.length > 0) return cs.staves.length;
+            if (typeof cs.sideCount === 'number') return cs.sideCount;
+            return null;
+          })()
+        : null;
 
     return (
       <React.Fragment>
@@ -534,13 +626,16 @@ const CommandGridRow = React.memo(
           onClick={() => onSetActiveRow(row.studioRowId)}
           className={`transition ${isHiddenInScene ? 'opacity-55 ' : ''}${
             isActive
-              ? 'bg-sky-950/35'
+              ? 'bg-[#1a293d]'
               : isSelected
-                ? 'bg-slate-900/80'
-                : 'hover:bg-slate-900/50'
+                ? 'bg-[#252831]'
+                : 'hover:bg-[#272a31]'
           }`}
         >
-          <td className="px-2 py-1.5 text-center" onClick={e => e.stopPropagation()}>
+          <td
+            className={`sticky right-0 z-[15] border-l border-[#33363e] px-0.5 text-center ${cellPadY} ${rowStickyBg}`}
+            onClick={e => e.stopPropagation()}
+          >
             <input
               type="checkbox"
               aria-label={`انتخاب ردیف ${row.label ?? row.studioRowId}`}
@@ -558,52 +653,73 @@ const CommandGridRow = React.memo(
             />
           </td>
 
-          <td className="px-1 py-1.5 text-center" onClick={e => e.stopPropagation()}>
+          <td
+            className={`sticky right-[26px] z-[15] border-l border-[#33363e] px-0.5 text-center ${cellPadY} ${rowStickyBg}`}
+            onClick={e => e.stopPropagation()}
+          >
             <button
               type="button"
               aria-label={`نمایش اقلام BOM ${row.label ?? row.studioRowId}`}
               aria-expanded={isExpanded}
               onClick={() => onToggleExpandBom(row.studioRowId)}
-              className="inline-flex items-center gap-0.5 rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              title={
+                row.kind === 'COLUMN'
+                  ? 'تعداد اضلاع، طراحی آبشاری و BOM (Alt+↓)'
+                  : 'خصایص تکمیلی و BOM (Alt+↓)'
+              }
+              className={`inline-flex h-6 items-center gap-0.5 rounded-[2px] border px-1 text-[10px] transition ${
+                isExpanded
+                  ? 'border-[#2f7fe0] bg-[#114c86] text-white'
+                  : 'border-[#3c3e45] bg-[#28292d] text-[#b2b5bd] hover:bg-[#36383e] hover:text-white'
+              }`}
             >
               {isExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3 w-3" />
               ) : (
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-3 w-3" />
               )}
-              <span className="font-mono text-[10px] text-slate-500">
-                {compiled?.bomItems.length ?? 0}
-              </span>
+              {colSideCount !== null ? (
+                <span className="font-mono text-[9.5px] text-[#7dd3fc]">{colSideCount}ض</span>
+              ) : (
+                <span className="font-mono text-[9.5px] text-[#9fa5b0]">
+                  {compiled?.bomItems.length ?? 0}
+                </span>
+              )}
             </button>
           </td>
 
-          <td className="px-2 py-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <td
+            className={`sticky right-[72px] z-[15] border-l border-[#33363e] px-1 ${cellPadY} ${rowStickyBg}`}
+          >
+            <div className="flex min-w-0 items-center gap-1">
               {row.kind === 'COMPOSITE_PROJECT' ? (
                 <span
                   data-testid={`row-composite-badge-${row.studioRowId}`}
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${kindMeta.cls}`}
+                  className={`shrink-0 rounded border px-1 py-0.5 text-[9.5px] font-medium ${kindMeta.cls}`}
                 >
-                  پروژه ترکیبی ({((row.spec as StudioCompositeProjectSpec)?.subItems ?? []).length} بخش)
+                  ترکیبی ({((row.spec as StudioCompositeProjectSpec)?.subItems ?? []).length})
                 </span>
               ) : row.kind === 'PARAMETRIC_ASSEMBLY' ? (
                 <span
                   data-testid={`row-parametric-badge-${row.studioRowId}`}
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${kindMeta.cls}`}
+                  className={`shrink-0 rounded border px-1 py-0.5 text-[9.5px] font-medium ${kindMeta.cls}`}
                 >
-                  ساختار پارامتریک ({((row.spec as unknown as ParametricAssemblySpec)?.parts ?? []).length} قطعه)
+                  پارامتریک ({((row.spec as unknown as ParametricAssemblySpec)?.parts ?? []).length})
                 </span>
               ) : row.kind === 'LINEAR_TRIM' ? (
                 <span
                   data-testid={`row-linear-trim-badge-${row.studioRowId}`}
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${kindMeta.cls}`}
+                  className={`shrink-0 rounded border px-1 py-0.5 text-[9.5px] font-medium ${kindMeta.cls}`}
                 >
-                  تاج / پاخور / زیرچراغی ({compiled?.linearTrim?.summary.stickCount ?? 1} شاخه)
+                  تاج / پاخور / زیرچراغی ({compiled?.linearTrim?.summary.stickCount ?? 1})
                 </span>
               ) : (
                 <select
                   aria-label={`نوع ردیف ${rowIdx + 1}`}
                   data-testid={`row-type-select-${row.studioRowId}`}
+                  data-grid-cell="true"
+                  data-grid-row={rowIdx}
+                  data-grid-col={-1}
                   value={detectRowQuickEntryType(row)}
                   onClick={e => e.stopPropagation()}
                   onFocus={() => onSetActiveRow(row.studioRowId)}
@@ -617,7 +733,7 @@ const CommandGridRow = React.memo(
                       ),
                     );
                   }}
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium focus:outline-none ${kindMeta.cls}`}
+                  className={`h-6 shrink-0 rounded-[2px] border px-0.5 text-[10px] font-medium focus:border-[#2f7fe0] focus:outline-none ${kindMeta.cls}`}
                 >
                   {QUICK_ENTRY_TYPE_OPTIONS.map(opt => (
                     <option
@@ -626,11 +742,11 @@ const CommandGridRow = React.memo(
                       className="bg-[#24262b] text-[#f3f4f6]"
                     >
                       {opt.type === 'DOOR'
-                        ? 'درب / پنل'
+                        ? 'درب'
                         : opt.type === 'COLUMN'
-                          ? 'ستون چندوجهی'
+                          ? 'ستون'
                           : opt.type === 'CURVE_ARCH'
-                            ? 'قوس / انحنا'
+                            ? 'قوس'
                             : opt.labelFa}
                     </option>
                   ))}
@@ -639,64 +755,95 @@ const CommandGridRow = React.memo(
               <input
                 type="text"
                 aria-label={`عنوان ردیف ${rowIdx + 1}`}
+                data-grid-cell="true"
                 data-grid-row={rowIdx}
                 data-grid-col={0}
                 value={row.label ?? ''}
                 onFocus={() => onSetActiveRow(row.studioRowId)}
-                onChange={e =>
-                  onUpdateRow(row.studioRowId, r => ({ ...r, label: e.target.value || undefined }))
-                }
-                onKeyDown={e => onCellEnterAdvance(e, rowIdx, 0)}
-                placeholder="عنوان قطعه..."
-                className="min-w-[110px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-slate-100 hover:border-slate-700 focus:border-sky-500 focus:bg-slate-900 focus:outline-none"
+                onChange={e => {
+                  onLiveNumberText('title', e.target.value + '         ');
+                  onUpdateRow(row.studioRowId, r => ({ ...r, label: e.target.value || undefined }));
+                }}
+                onKeyDown={e => {
+                  if (e.altKey && e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    onToggleExpandBom(row.studioRowId);
+                    return;
+                  }
+                  onCellEnterAdvance(e, rowIdx, 0);
+                }}
+                placeholder="عنوان..."
+                className="h-6 min-w-0 flex-1 rounded-[2px] border border-transparent bg-transparent px-1 text-[11px] text-slate-100 hover:border-slate-700 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none"
               />
               {hasOverride && (
                 <span
                   data-testid={`override-badge-${row.studioRowId}`}
-                  className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300"
-                >
-                  سفارشی{ralBadge ? ` (${String(ralBadge)})` : ''}
-                </span>
+                  title={ralBadge ? `سفارشی (${String(ralBadge)})` : 'دارای تغییر اختصاصی'}
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+                />
               )}
             </div>
           </td>
 
-          <td className="px-2 py-1.5">
+          <td className={`px-0.5 ${cellPadY}`}>
             <StudioNumberInput
               variant="raw"
               displayUnit={displayUnit}
               minExclusive={0}
               commitOnChange={false}
               aria-label={`${dims.dim1Label} ردیف ${rowIdx + 1}`}
+              data-grid-cell="true"
               data-grid-row={rowIdx}
               data-grid-col={1}
+              data-row-dim1={row.studioRowId}
               value={dims.wMm}
               onFocus={() => onSetActiveRow(row.studioRowId)}
               onCommit={mm => onDimensionUpdate(row, 'dim1', mm)}
-              onKeyDown={e => onCellEnterAdvance(e, rowIdx, 1)}
-              className="w-20 rounded border border-slate-800 bg-slate-900/70 px-2 py-0.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              onKeyDown={e => {
+                if (e.altKey && e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  onToggleExpandBom(row.studioRowId);
+                  return;
+                }
+                if (e.key.length === 1) {
+                  onLiveNumberText('dim1', (e.currentTarget.value ?? '') + e.key);
+                }
+                onCellEnterAdvance(e, rowIdx, 1);
+              }}
+              className="h-6 w-full rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-0.5 text-center font-mono text-[11px] text-slate-100 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none"
             />
           </td>
 
-          <td className="px-2 py-1.5">
+          <td className={`px-0.5 ${cellPadY}`}>
             <StudioNumberInput
               variant="raw"
               displayUnit={displayUnit}
               minExclusive={0}
               commitOnChange={false}
               aria-label={`${dims.dim2Label} ردیف ${rowIdx + 1}`}
+              data-grid-cell="true"
               data-grid-row={rowIdx}
               data-grid-col={2}
               value={dims.hMm}
               onFocus={() => onSetActiveRow(row.studioRowId)}
               onCommit={mm => onDimensionUpdate(row, 'dim2', mm)}
-              onKeyDown={e => onCellEnterAdvance(e, rowIdx, 2)}
-              className="w-20 rounded border border-slate-800 bg-slate-900/70 px-2 py-0.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              onKeyDown={e => {
+                if (e.altKey && e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  onToggleExpandBom(row.studioRowId);
+                  return;
+                }
+                if (e.key.length === 1) {
+                  onLiveNumberText('dim2', (e.currentTarget.value ?? '') + e.key);
+                }
+                onCellEnterAdvance(e, rowIdx, 2);
+              }}
+              className="h-6 w-full rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-0.5 text-center font-mono text-[11px] text-slate-100 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none"
             />
           </td>
 
-          <td className="px-2 py-1.5">
-            <div className="flex items-center gap-1">
+          <td className={`px-0.5 ${cellPadY}`}>
+            <div className="flex items-center justify-center gap-0.5">
               {dims.isDim3Editable ? (
                 <StudioNumberInput
                   variant="raw"
@@ -704,13 +851,24 @@ const CommandGridRow = React.memo(
                   minExclusive={0}
                   commitOnChange={false}
                   aria-label={`${dims.dim3Label} ردیف ${rowIdx + 1}`}
+                  data-grid-cell="true"
                   data-grid-row={rowIdx}
                   data-grid-col={4}
                   value={dims.dMm}
                   onFocus={() => onSetActiveRow(row.studioRowId)}
                   onCommit={mm => onDimensionUpdate(row, 'dim3', mm)}
-                  onKeyDown={e => onCellEnterAdvance(e, rowIdx, 4)}
-                  className="w-16 rounded border border-slate-800 bg-slate-900/70 px-1.5 py-0.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                  onKeyDown={e => {
+                    if (e.altKey && e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      onToggleExpandBom(row.studioRowId);
+                      return;
+                    }
+                    if (e.key.length === 1) {
+                      onLiveNumberText('dim3', (e.currentTarget.value ?? '') + e.key);
+                    }
+                    onCellEnterAdvance(e, rowIdx, 4);
+                  }}
+                  className="h-6 w-full rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-0.5 text-center font-mono text-[11px] text-slate-100 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none"
                 />
               ) : (
                 <span className="text-[11px] text-slate-500">—</span>
@@ -719,46 +877,99 @@ const CommandGridRow = React.memo(
                 <span
                   data-testid={`dependent-dim-badge-${row.studioRowId}`}
                   title={dims.dependentFormulaFa ?? 'محاسبه خودکار از فرمول مهندسی'}
-                  className="rounded border border-teal-500/40 bg-teal-500/15 px-1 py-0.5 text-[9.5px] font-medium text-teal-300"
-                >
-                  وابسته
-                </span>
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-teal-400"
+                />
               )}
             </div>
           </td>
 
-          <td className="px-2 py-1.5">
+          <td className={`border-l border-[#33363e] px-0.5 ${cellPadY}`}>
             <StudioNumberInput
               variant="raw"
               min={1}
               integer
               clampOnBlur
               aria-label={`تعداد ردیف ${rowIdx + 1}`}
+              data-grid-cell="true"
               data-grid-row={rowIdx}
               data-grid-col={3}
               data-row-qty={row.studioRowId}
               value={row.quantity}
               onFocus={() => onSetActiveRow(row.studioRowId)}
               onCommit={n => onUpdateRow(row.studioRowId, r => ({ ...r, quantity: n }))}
-              onKeyDown={e => onQtyKeyDown(e, rowIdx)}
-              className="w-14 rounded border border-slate-800 bg-slate-900/70 px-2 py-0.5 text-center font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              onKeyDown={e => {
+                if (e.altKey && e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  onToggleExpandBom(row.studioRowId);
+                  return;
+                }
+                if (e.key.length === 1) {
+                  onLiveNumberText('qty', (e.currentTarget.value ?? '') + e.key);
+                }
+                onQtyKeyDown(e, rowIdx);
+              }}
+              className="h-6 w-full rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-0.5 text-center font-mono text-[11px] text-slate-100 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none"
             />
           </td>
 
-          {/* Engine-computed Cut Dimensions (never duplicated in React) */}
-          <td className="px-2 py-1.5 font-mono text-[11px] text-emerald-300">
+          {/* Dynamic Inline Option Columns (Zero inline copy/paste clutter — all in Right-Click!) */}
+          {visibleOptionCols.map((optId, optIdx) => {
+            const cellOpenNonce =
+              openCellRequest &&
+              openCellRequest.rowId === row.studioRowId &&
+              openCellRequest.optionId === optId
+                ? openCellRequest.nonce
+                : 0;
+            return (
+              <td
+                key={optId}
+                className={`border-l border-[#33363e]/60 px-0.5 ${cellPadY}`}
+                onClick={e => e.stopPropagation()}
+              >
+                <InlineGridOptionCell
+                  row={row}
+                  rowIdx={rowIdx}
+                  colIdx={10 + optIdx}
+                  optionId={optId}
+                  resolvedTree={resolvedTree}
+                  displayUnit={displayUnit}
+                  projectDefaults={projectDefaults}
+                  prevRow={prevRow}
+                  prevRowResolvedTree={prevRowResolvedTree}
+                  openNonce={cellOpenNonce}
+                  onActivateRow={() => onSetActiveRow(row.studioRowId)}
+                  onChangeOption={(id, nextVal) => onChangeRowOption(row.studioRowId, id, nextVal)}
+                  onUpdateRow={onUpdateRow}
+                  onMoveCell={onMoveCell}
+                  onNextPiece={() => onNextPiece(rowIdx)}
+                  onToggleExpandDrawer={() => onToggleExpandBom(row.studioRowId)}
+                  onLiveNumberText={onLiveNumberText}
+                  onNotify={onNotify}
+                />
+              </td>
+            );
+          })}
+
+          {/* Engine-computed Cut Dimensions */}
+          <td
+            className={`whitespace-nowrap border-l border-[#33363e] px-1 text-center font-mono text-[11px] text-emerald-300 ${cellPadY}`}
+          >
             {firstCut ? (
-              <span>
-                {formatMmForUnit(firstCut.widthMm, displayUnit)} ×{' '}
-                {formatMmForUnit(firstCut.heightMm, displayUnit)} {displayUnit}
+              <span
+                dir="ltr"
+                style={{ unicodeBidi: 'isolate' }}
+                title={`نهایی: ${formatMmForUnit(dims.wMm, displayUnit)}×${formatMmForUnit(dims.hMm, displayUnit)} | برش: ${formatMmForUnit(firstCut.widthMm, displayUnit)}×${formatMmForUnit(firstCut.heightMm, displayUnit)} (${displayUnit})`}
+              >
+                {formatMmForUnit(firstCut.widthMm, displayUnit)}×
+                {formatMmForUnit(firstCut.heightMm, displayUnit)}
               </span>
             ) : (
               <span className="text-slate-500">—</span>
             )}
           </td>
 
-          {/* Clickable 3-state DFM Indicator Dot */}
-          <td className="px-2 py-1.5 text-center" onClick={e => e.stopPropagation()}>
+          {/* Compact 3-state DFM Indicator Dot */}
+          <td className={`px-0.5 text-center ${cellPadY}`} onClick={e => e.stopPropagation()}>
             <button
               type="button"
               data-testid={`dfm-dot-${row.studioRowId}`}
@@ -766,15 +977,14 @@ const CommandGridRow = React.memo(
               aria-label={`وضعیت مهندسی ${dfmMeta.labelFa}`}
               title={dfmMeta.labelFa}
               onClick={() => onToggleDfmRow(row.studioRowId, compiled?.dfmIssues ?? [])}
-              className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900 px-2 py-0.5 hover:border-slate-600"
+              className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-slate-800 bg-slate-900 hover:border-slate-600"
             >
               <span className={`inline-block h-2.5 w-2.5 rounded-full ${dfmMeta.dot}`} />
-              <span className="text-[10px] text-slate-300">{dfmMeta.labelFa}</span>
             </button>
           </td>
 
-          <td className="px-2 py-1.5" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-end gap-1">
+          <td className={`px-1 ${cellPadY}`} onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-end gap-0.5">
               <button
                 type="button"
                 data-testid={`row-eye-btn-${row.studioRowId}`}
@@ -786,11 +996,11 @@ const CommandGridRow = React.memo(
                     : 'مخفی کردن در ۲D و ۳D (لیست برش و قیمت تغییری نمی‌کند)'
                 }
                 onClick={() => onSetRowHidden(row.studioRowId, !isHiddenInScene)}
-                className={`rounded p-1 hover:bg-slate-800 ${
+                className={`rounded p-0.5 hover:bg-slate-800 ${
                   isHiddenInScene ? 'text-amber-300' : 'text-slate-400 hover:text-sky-300'
                 }`}
               >
-                {isHiddenInScene ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                {isHiddenInScene ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
               </button>
               <button
                 type="button"
@@ -799,11 +1009,11 @@ const CommandGridRow = React.memo(
                 aria-label={`${row.locked ? 'باز کردن قفل' : 'قفل کردن'} ${row.label ?? row.studioRowId}`}
                 title={row.locked ? 'باز کردن قفل ویرایش' : 'قفل ویرایش این ردیف'}
                 onClick={() => onSetRowLocked(row.studioRowId, !row.locked)}
-                className={`rounded p-1 hover:bg-slate-800 ${
+                className={`rounded p-0.5 hover:bg-slate-800 ${
                   row.locked ? 'text-amber-300' : 'text-slate-400 hover:text-sky-300'
                 }`}
               >
-                {row.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                {row.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
               </button>
               <button
                 type="button"
@@ -820,36 +1030,27 @@ const CommandGridRow = React.memo(
                         : 'column_curve',
                   )
                 }
-                className="rounded border border-[#38bdf8]/40 bg-[#0284c7]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#7dd3fc] hover:bg-[#0284c7]/30"
+                className="whitespace-nowrap rounded border border-[#38bdf8]/40 bg-[#0284c7]/15 px-1 py-0.5 text-[9.5px] font-medium text-[#7dd3fc] hover:bg-[#0284c7]/30"
               >
                 تکمیل خصایص
-              </button>
-              <button
-                type="button"
-                title="کپی انتخابی ویژگی‌ها"
-                aria-label={`کپی انتخابی ${row.label ?? row.studioRowId}`}
-                onClick={() => onSetCopyPopoverRow(row)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-sky-300"
-              >
-                <Copy className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 title="تکرار ردیف"
                 aria-label={`تکرار ردیف ${row.label ?? row.studioRowId}`}
                 onClick={() => onDuplicateRow(row.studioRowId)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
               >
-                <CopyPlus className="h-3.5 w-3.5" />
+                <CopyPlus className="h-3 w-3" />
               </button>
               <button
                 type="button"
                 title="حذف ردیف"
                 aria-label={`حذف ردیف ${row.label ?? row.studioRowId}`}
                 onClick={() => onDeleteRow(row.studioRowId)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3 w-3" />
               </button>
             </div>
           </td>
@@ -859,7 +1060,7 @@ const CommandGridRow = React.memo(
         {row.kind === 'COLUMN' &&
           Array.isArray(((row.spec as StudioColumnRowSpec)?.columnSpec as { staves?: unknown[] } | undefined)?.staves) && (
             <tr data-testid={`staves-tree-row-${row.studioRowId}`}>
-              <td colSpan={10} className="p-0">
+              <td colSpan={totalColSpan} className="p-0">
                 <StudioColumnStavesTree
                   row={row}
                   compiledRow={compiled}
@@ -870,10 +1071,10 @@ const CommandGridRow = React.memo(
             </tr>
           )}
 
-        {/* Hierarchical Sub-Items Tree for COMPOSITE_PROJECT (Phase 8 Coffee Bar) */}
+        {/* Hierarchical Sub-Items Tree for COMPOSITE_PROJECT */}
         {row.kind === 'COMPOSITE_PROJECT' && (
           <tr data-testid={`composite-subitems-row-${row.studioRowId}`} className="bg-[#1b1e24]">
-            <td colSpan={10} className="px-6 py-2">
+            <td colSpan={totalColSpan} className="px-6 py-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[10px] font-semibold text-amber-300">
                   اجزای پروژه ترکیبی:
@@ -912,7 +1113,7 @@ const CommandGridRow = React.memo(
         {/* Inline DFM Issues Panel when Dot Clicked */}
         {isDfmOpen && (
           <tr data-testid={`dfm-details-${row.studioRowId}`} className="bg-[#25272d]">
-            <td colSpan={10} className="px-6 py-2">
+            <td colSpan={totalColSpan} className="px-6 py-2">
               <div className="space-y-1 rounded border border-[#40444e] bg-[#1c1e22] p-2.5 text-xs">
                 <div className="font-semibold text-[#f3f4f6]">
                   گزارش کنترل مهندسی (DFM) — {dfmMeta.labelFa}
@@ -946,356 +1147,47 @@ const CommandGridRow = React.memo(
           </tr>
         )}
 
-        {/* Expandable BOM Sub-rows + Inline Bracing & Per-Part Edit */}
+        {/* Expandable Row Drawer: Column Side Count + Cascading Faces + Secondary Options + BOM */}
         {isExpanded && compiled && (
-          <tr
-            data-testid={`bom-subrows-${row.studioRowId}`}
-            data-ctx-row-id={row.studioRowId}
-            className="bg-slate-950/90"
-          >
-            <td colSpan={10} className="px-6 py-2">
-              <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-300">
-                    زیرقطعات تولید (BOM مهندسی):
-                  </span>
-
-                  {/* Inline Bracing Controls for COLUMN */}
-                  {row.kind === 'COLUMN' && (() => {
-                    const colSp = (row.spec as StudioColumnRowSpec)?.columnSpec as
-                      | Record<string, unknown>
-                      | undefined;
-                    if (!colSp || colSp.kind === 'COMPOSITE_STRIPS') return null;
-                    const heightMm =
-                      typeof colSp.heightMm === 'number' && colSp.heightMm > 0
-                        ? colSp.heightMm
-                        : 2400;
-                    const bulkheadsOn = colSp.generateBulkheads !== false;
-                    const bhCount = compiled.bomItems.filter(
-                      b =>
-                        b.plateKind === 'BULKHEAD' ||
-                        (!b.plateKind && (b.partKey.includes('bulkhead') || b.partKey.startsWith('bh-'))),
-                    ).length;
-                    const hasTopCap = compiled.bomItems.some(
-                      b => b.plateKind === 'TOP_CAP' || b.partKey === 'top-cap',
-                    );
-                    const hasBottomCap = compiled.bomItems.some(
-                      b => b.plateKind === 'BOTTOM_CAP' || b.partKey === 'bottom-cap',
-                    );
-
-                    const setColumnBulkheadState = (enabled: boolean, spacingMm?: number) => {
-                      onUpdateRow(row.studioRowId, cur => {
-                        const sp = cur.spec as StudioColumnRowSpec;
-                        const cs = { ...((sp.columnSpec ?? {}) as Record<string, unknown>) };
-                        cs.generateBulkheads = enabled;
-                        if (spacingMm !== undefined && spacingMm > 0) {
-                          cs.bulkheadSpacingMm = spacingMm;
-                        }
-                        return {
-                          ...cur,
-                          spec: { ...sp, columnSpec: cs } as unknown as Record<string, unknown>,
-                        };
-                      });
-                    };
-
-                    return (
-                      <div
-                        data-testid={`bom-bulkhead-controls-${row.studioRowId}`}
-                        className="flex flex-wrap items-center gap-1.5 rounded border border-[#3d414a] bg-[#1c1e22] px-2 py-1 text-[10.5px]"
-                      >
-                        <button
-                          type="button"
-                          data-testid={`bom-toggle-bulkheads-${row.studioRowId}`}
-                          onClick={() => setColumnBulkheadState(!bulkheadsOn)}
-                          className={`rounded border px-2 py-0.5 font-medium transition ${
-                            bulkheadsOn
-                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                              : 'border-[#454a54] bg-[#2a2d34] text-[#9ca3af]'
-                          }`}
-                        >
-                          قیدهای استحکام داخلی: {bulkheadsOn ? 'فعال' : 'حذف‌شده'}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`bom-dec-bulkheads-${row.studioRowId}`}
-                          aria-label="کاهش تعداد قیدهای داخلی"
-                          disabled={!bulkheadsOn || bhCount <= 0}
-                          onClick={() => {
-                            if (bhCount <= 2) {
-                              setColumnBulkheadState(false);
-                            } else {
-                              setColumnBulkheadState(
-                                true,
-                                computeSpacingForCount(heightMm, bhCount - 1),
-                              );
-                            }
-                          }}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#454a54] bg-[#2e3138] text-[#e5e7eb] hover:bg-[#383c45] disabled:opacity-35"
-                        >
-                          <Minus className="h-3 w-3" />
-                        </button>
-                        <span
-                          data-testid={`bom-bulkhead-count-${row.studioRowId}`}
-                          className="font-mono text-[10.5px] text-[#7dd3fc]"
-                        >
-                          {bhCount} عدد
-                        </span>
-                        <button
-                          type="button"
-                          data-testid={`bom-inc-bulkheads-${row.studioRowId}`}
-                          aria-label="افزایش تعداد قیدهای داخلی"
-                          onClick={() => {
-                            if (!bulkheadsOn || bhCount === 0) {
-                              setColumnBulkheadState(
-                                true,
-                                computeSpacingForCount(heightMm, 2),
-                              );
-                            } else {
-                              setColumnBulkheadState(
-                                true,
-                                computeSpacingForCount(heightMm, bhCount + 1),
-                              );
-                            }
-                          }}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#454a54] bg-[#2e3138] text-[#e5e7eb] hover:bg-[#383c45]"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
-                        {(hasTopCap || hasBottomCap) && (
-                          <span className="flex items-center gap-1 text-[10px]">
-                            {hasTopCap && (
-                              <span className="rounded bg-[#0284c7]/20 px-1.5 py-0.5 text-[#7dd3fc]">
-                                سقف
-                              </span>
-                            )}
-                            {hasBottomCap && (
-                              <span className="rounded bg-[#0284c7]/20 px-1.5 py-0.5 text-[#7dd3fc]">
-                                کف
-                              </span>
-                            )}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  {/* Inline Substructure Controls for CURVE_ARCH */}
-                  {row.kind === 'CURVE_ARCH' && (() => {
-                    const curSp = ((row.spec as StudioCurveArchRowSpec)?.curveArchSpec ??
-                      {}) as Record<string, unknown>;
-                    const subOn = curSp.generateSubstructure !== false;
-                    const ribSpacing =
-                      typeof curSp.ribSpacingMm === 'number' && curSp.ribSpacingMm > 0
-                        ? curSp.ribSpacingMm
-                        : (workshopStandards?.ribSpacingMm ?? 400);
-                    const studSpacing =
-                      typeof curSp.studSpacingMm === 'number' && curSp.studSpacingMm > 0
-                        ? curSp.studSpacingMm
-                        : (workshopStandards?.studSpacingMm ?? 220);
-
-                    const patchCurveSub = (patch: Record<string, unknown>) => {
-                      onUpdateRow(row.studioRowId, cur => {
-                        const sp = cur.spec as StudioCurveArchRowSpec;
-                        return {
-                          ...cur,
-                          spec: {
-                            ...sp,
-                            curveArchSpec: {
-                              ...((sp.curveArchSpec ?? {}) as Record<string, unknown>),
-                              ...patch,
-                            },
-                          } as unknown as Record<string, unknown>,
-                        };
-                      });
-                    };
-
-                    return (
-                      <div
-                        data-testid={`bom-curve-substructure-controls-${row.studioRowId}`}
-                        className="flex flex-wrap items-center gap-1.5 rounded border border-[#3d414a] bg-[#1c1e22] px-2 py-1 text-[10.5px]"
-                      >
-                        <button
-                          type="button"
-                          data-testid={`bom-toggle-curve-sub-${row.studioRowId}`}
-                          onClick={() => patchCurveSub({ generateSubstructure: !subOn })}
-                          className={`rounded border px-2 py-0.5 font-medium transition ${
-                            subOn
-                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                              : 'border-[#454a54] bg-[#2a2d34] text-[#9ca3af]'
-                          }`}
-                        >
-                          اسکلت پشت (قید و ستونک): {subOn ? 'فعال' : 'حذف‌شده'}
-                        </button>
-                        {subOn && (
-                          <>
-                            <span className="text-[#9ca3af]">گام قید:</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                patchCurveSub({
-                                  ribSpacingMm: Math.min(1200, Math.round(ribSpacing + 60)),
-                                })
-                              }
-                              className="h-5 rounded border border-[#454a54] bg-[#2e3138] px-1 text-[#e5e7eb]"
-                              title="قید کمتر"
-                            >
-                              -
-                            </button>
-                            <span className="font-mono text-[#7dd3fc]">
-                              {Math.round(ribSpacing)}mm
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                patchCurveSub({
-                                  ribSpacingMm: Math.max(120, Math.round(ribSpacing - 60)),
-                                })
-                              }
-                              className="h-5 rounded border border-[#454a54] bg-[#2e3138] px-1 text-[#e5e7eb]"
-                              title="قید بیشتر"
-                            >
-                              +
-                            </button>
-                            <span className="ms-1 text-[#9ca3af]">گام ستونک:</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                patchCurveSub({
-                                  studSpacingMm: Math.min(600, Math.round(studSpacing + 40)),
-                                })
-                              }
-                              className="h-5 rounded border border-[#454a54] bg-[#2e3138] px-1 text-[#e5e7eb]"
-                              title="ستونک کمتر"
-                            >
-                              -
-                            </button>
-                            <span className="font-mono text-[#7dd3fc]">
-                              {Math.round(studSpacing)}mm
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                patchCurveSub({
-                                  studSpacingMm: Math.max(100, Math.round(studSpacing - 40)),
-                                })
-                              }
-                              className="h-5 rounded border border-[#454a54] bg-[#2e3138] px-1 text-[#e5e7eb]"
-                              title="ستونک بیشتر"
-                            >
-                              +
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                <div className="space-y-1">
-                  {compiled.bomItems.map((item: CanonicalBomItem) => {
-                    const roleMeta = OFFCUT_ROLE_META[item.materialRole];
-                    const faceId = deriveFaceIdFromPartKey(row, item);
-                    return (
-                      <div
-                        key={item.partId}
-                        data-ctx-row-id={row.studioRowId}
-                        {...(faceId ? { 'data-ctx-face-id': faceId } : {})}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5 text-[11px]"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-slate-200">
-                            {item.partName}
-                          </span>
-                          <span
-                            data-material-role={item.materialRole}
-                            className={`rounded border px-1.5 py-0.5 text-[10px] ${roleMeta.badgeClass}`}
-                          >
-                            {roleMeta.labelFa}
-                            <span className="hidden" aria-hidden="true">
-                              {item.materialRole}
-                            </span>
-                          </span>
-                          {roleMeta.offcutPriority && (
-                            <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                              اولویت پرتی انبار
-                            </span>
-                          )}
-                          {item.partKind === 'SUB_ASSEMBLY' && (
-                            <span
-                              data-part-kind="SUB_ASSEMBLY"
-                              className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300"
-                            >
-                              زیرمجموعه
-                              <span className="hidden" aria-hidden="true">
-                                SUB_ASSEMBLY
-                              </span>
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2.5 font-mono text-slate-300">
-                          <span>
-                            برش: {formatMmForUnit(item.cutDims.widthMm, displayUnit)} ×{' '}
-                            {formatMmForUnit(item.cutDims.heightMm, displayUnit)}{' '}
-                            {displayUnit}
-                          </span>
-                          <span>×{item.quantity}</span>
-                          <span className="text-[10px] text-slate-400">
-                            {item.route.stations.join(' → ')}
-                          </span>
-                          {item.partKind !== 'SUB_ASSEMBLY' && (
-                            <button
-                              type="button"
-                              data-testid={`bom-edit-part-${item.partKey}`}
-                              onClick={() => {
-                                if (faceId) {
-                                  onFocusPartForEditing({
-                                    rowId: row.studioRowId,
-                                    faceId,
-                                    tab: 'face_canvas',
-                                    viewMode: 'unrolled',
-                                    viewport: '2D',
-                                  });
-                                } else if (row.kind === 'FLAT_PANEL') {
-                                  onFocusPartForEditing({
-                                    rowId: row.studioRowId,
-                                    tab: 'face_canvas',
-                                    viewMode: 'blueprint',
-                                    viewport: '2D',
-                                  });
-                                } else {
-                                  onFocusPartForEditing({
-                                    rowId: row.studioRowId,
-                                    tab: 'column_curve',
-                                  });
-                                }
-                              }}
-                              className="inline-flex h-5 items-center gap-1 rounded border border-[#38bdf8]/45 bg-[#0284c7]/20 px-1.5 font-sans text-[10px] font-medium text-[#7dd3fc] hover:bg-[#0284c7]/35"
-                            >
-                              <Pencil className="h-2.5 w-2.5" />
-                              <span>ویرایش</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </td>
-          </tr>
+          <RowExpandedSpecsDrawer
+            row={row}
+            rowIdx={rowIdx}
+            totalColSpan={totalColSpan}
+            compiled={compiled}
+            displayUnit={displayUnit}
+            visibleOptionCols={visibleOptionCols}
+            resolvedTree={resolvedTree}
+            projectDefaults={projectDefaults}
+            workshopStandards={workshopStandards}
+            onUpdateRow={onUpdateRow}
+            onFocusPartForEditing={onFocusPartForEditing}
+            onSetColumnStaveCount={onSetColumnStaveCount}
+            onApplyPlusChoobToFace={onApplyPlusChoobToFace}
+            onChangeRowOption={onChangeRowOption}
+            onCloseDrawer={() => onToggleExpandBom(row.studioRowId)}
+            onNotify={onNotify}
+          />
         )}
       </React.Fragment>
     );
   },
   (prev, next) => {
+    const prevOpenMatch = prev.openCellRequest?.rowId === prev.row.studioRowId ? prev.openCellRequest.nonce : 0;
+    const nextOpenMatch = next.openCellRequest?.rowId === next.row.studioRowId ? next.openCellRequest.nonce : 0;
     if (
       prev.row !== next.row ||
+      prev.prevRow !== next.prevRow ||
       prev.rowIdx !== next.rowIdx ||
       prev.isActive !== next.isActive ||
       prev.isSelected !== next.isSelected ||
       prev.isExpanded !== next.isExpanded ||
       prev.isDfmOpen !== next.isDfmOpen ||
+      prev.isHiddenInScene !== next.isHiddenInScene ||
       prev.displayUnit !== next.displayUnit ||
+      prev.density !== next.density ||
+      prev.visibleOptionCols !== next.visibleOptionCols ||
+      prev.totalColSpan !== next.totalColSpan ||
+      prevOpenMatch !== nextOpenMatch ||
       prev.projectDefaults !== next.projectDefaults ||
       prev.workshopStandards !== next.workshopStandards ||
       prev.compiled?.dfmStatus !== next.compiled?.dfmStatus ||
@@ -1337,6 +1229,10 @@ export function StudioCommandGrid({
     setActiveRow,
     setSelectedRows,
     setActiveBottomTab,
+    setDisplayUnit,
+    updateProjectDefaults,
+    setColumnStaveCount,
+    applyPlusChoobModelToRowOrStave,
     openInspectorForStave,
     applyTemplateSnapshot,
     addRow,
@@ -1352,6 +1248,7 @@ export function StudioCommandGrid({
   const setRowHiddenInScene = store.setRowHiddenInScene ?? (() => undefined);
   const setRowLocked = store.setRowLocked ?? (() => undefined);
   const setSelectedParts = store.setSelectedParts ?? (() => undefined);
+  const clipboard = useStudioGridClipboard();
 
   const [shorthandInput, setShorthandInput] = useState('');
   const [quickEntryType, setQuickEntryType] = useState<QuickEntryPartType>('DOOR');
@@ -1371,10 +1268,102 @@ export function StudioCommandGrid({
   const [bulkHeightInput, setBulkHeightInput] = useState('');
   const [bulkThicknessInput, setBulkThicknessInput] = useState('');
 
+  // Customizable Inline Columns, Widths, Settings & Right-Click Triggers
+  const [visibleOptionCols, setVisibleOptionCols] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [...COLUMN_PRESETS.default];
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY_GRID_COLS);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((id): id is string => typeof id === 'string' && Boolean(GRID_INLINE_OPTION_BY_ID[id]));
+          if (valid.length > 0) return valid;
+        }
+      }
+    } catch { /* ignore storage errors */ }
+    return [...COLUMN_PRESETS.default];
+  });
+  const [activePreset, setActivePreset] = useState<ColumnPresetId | 'custom'>('default');
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY_GRID_WIDTHS);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, number>;
+      }
+    } catch { /* ignore storage errors */ }
+    return {};
+  });
+  const [userHasOverflowed, setUserHasOverflowed] = useState(false);
+  const [showUnitInHeaders, setShowUnitInHeaders] = useState(false);
+  const [density, setDensity] = useState<'ultra' | 'standard'>('ultra');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<GridSettingsTabId>('fields');
+  const [openCellRequest, setOpenCellRequest] = useState<{
+    rowId: string;
+    optionId: string;
+    nonce: number;
+  } | null>(null);
+  const [containerWidth, setContainerWidth] = useState(1120);
+  const [resizingColKey, setResizingColKey] = useState<string | null>(null);
+  const [atFloorColKey, setAtFloorColKey] = useState<string | null>(null);
+
   const shorthandRef = useRef<HTMLInputElement | null>(null);
   const gridBodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
   const pendingFocusQtyRowIdRef = useRef<string | null>(null);
+  const pendingFocusDim1RowIdRef = useRef<string | null>(null);
   const lastSelectedRowIdxRef = useRef<number | null>(null);
+  const liveWidthsRef = useRef<Record<string, number>>({});
+
+  // Persist user column preferences
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY_GRID_COLS, JSON.stringify(visibleOptionCols));
+    } catch { /* ignore */ }
+  }, [visibleOptionCols]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY_GRID_WIDTHS, JSON.stringify(colWidths));
+    } catch { /* ignore */ }
+  }, [colWidths]);
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY_GRID_PREFS);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { showUnitInHeaders?: boolean; density?: 'ultra' | 'standard' };
+        if (typeof parsed.showUnitInHeaders === 'boolean') setShowUnitInHeaders(parsed.showUnitInHeaders);
+        if (parsed.density === 'ultra' || parsed.density === 'standard') setDensity(parsed.density);
+      }
+    } catch { /* ignore */ }
+  }, []);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY_GRID_PREFS,
+        JSON.stringify({ showUnitInHeaders, density }),
+      );
+    } catch { /* ignore */ }
+  }, [showUnitInHeaders, density]);
+
+  // Measure scroll container width responsively (ResizeObserver + window resize fallback)
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      if (el.clientWidth > 200) setContainerWidth(el.clientWidth);
+    };
+    syncWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncWidth);
+    return () => window.removeEventListener('resize', syncWidth);
+  }, []);
 
   const compiledByRowId = useMemo(() => {
     const map = new Map<string, CompiledStudioRow>();
@@ -1384,23 +1373,43 @@ export function StudioCommandGrid({
     return map;
   }, [compiledPlan.rows]);
 
+  const buildDefaultFlatDoorRow = React.useCallback(
+    (
+      index: number,
+      defaults: StudioProjectDefaults | undefined,
+      categoryOverride?: StudioFlatPanelSpec['productCategory'],
+    ): StudioRow => {
+      const cat = categoryOverride ?? defaults?.productCategory ?? 'DOOR';
+      const labelBase =
+        cat === 'DRAWER'
+          ? 'کشو'
+          : cat === 'PANEL'
+            ? 'صفحه'
+            : cat === 'GENERAL'
+              ? 'قطعه'
+              : 'درب';
+      return {
+        studioRowId: createRowId('row'),
+        label: `${labelBase} ${index + 1}`,
+        quantity: 1,
+        kind: 'FLAT_PANEL',
+        spec: {
+          productCategory: cat,
+          partName: `${labelBase} ${index + 1}`,
+          widthMm: 450,
+          heightMm: 720,
+          ...(defaults?.thicknessMm ? { thicknessMm: defaults.thicknessMm } : {}),
+          ...(defaults?.materialType ? { materialType: defaults.materialType } : {}),
+          ...(defaults?.routeProfile ? { routeProfile: defaults.routeProfile } : {}),
+          ...(defaults?.role ? { role: defaults.role } : {}),
+        },
+      };
+    },
+    [],
+  );
+
   const handleAddFlatDoor = () => {
-    const nextRow: StudioRow = {
-      studioRowId: createRowId('row'),
-      label: `درب ${draft.rows.length + 1}`,
-      quantity: 1,
-      kind: 'FLAT_PANEL',
-      spec: {
-        productCategory: 'DOOR',
-        partName: `درب ${draft.rows.length + 1}`,
-        widthMm: 450,
-        heightMm: 720,
-        ...(draft.projectDefaults?.thicknessMm
-          ? { thicknessMm: draft.projectDefaults.thicknessMm }
-          : {}),
-      },
-    };
-    addRow(nextRow);
+    addRow(buildDefaultFlatDoorRow(draft.rows.length, draft.projectDefaults));
   };
 
   const handleAddColumn = () => addRow(makeDefaultColumnRow(draft.projectDefaults?.thicknessMm ?? 18));
@@ -1411,6 +1420,19 @@ export function StudioCommandGrid({
         thicknessMm: draft.projectDefaults?.thicknessMm ?? 18,
       }),
     );
+  const handleAddCountertop = () => {
+    const next = createQuickCountertopRow(createRowId('row'), draft.projectDefaults);
+    pendingFocusQtyRowIdRef.current = next.studioRowId;
+    addRow(next);
+    setActiveRow(next.studioRowId);
+    setMacroNotice('صفحه / کانتر ۳۶mm اضافه شد — برای برش سینک/گاز زیرمنوی تکمیلی را باز کنید.');
+  };
+  const handleAddLinearTrim = () => {
+    const next = createPresetRow('trim_crown_three_step', { rowId: createRowId('trim') });
+    addRow(next);
+    setActiveRow(next.studioRowId);
+    setMacroNotice('تاج / پاخور اضافه شد — برای تغییر نوع و طرح زیرمنوی تکمیلی را باز کنید.');
+  };
   const handleAddCoffeeBarProject = () =>
     addRow(
       createPresetRow('coffee_bar_project_classic', {
@@ -1442,10 +1464,24 @@ export function StudioCommandGrid({
     setShorthandInput('');
   };
 
-  // Focus newly inserted row's quantity cell cleanly after Enter in Quick Entry or CMD bar
+  // Focus newly inserted row's quantity or dim1 cell cleanly
   useEffect(() => {
+    if (!gridBodyRef.current) return;
+    const targetDim1Id = pendingFocusDim1RowIdRef.current;
+    if (targetDim1Id) {
+      const dim1El = gridBodyRef.current.querySelector<HTMLInputElement>(
+        `input[data-row-dim1="${targetDim1Id}"]`,
+      );
+      if (dim1El) {
+        pendingFocusDim1RowIdRef.current = null;
+        dim1El.focus();
+        dim1El.select();
+        dim1El.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        return;
+      }
+    }
     const targetId = pendingFocusQtyRowIdRef.current;
-    if (!targetId || !gridBodyRef.current) return;
+    if (!targetId) return;
     const qtyEl = gridBodyRef.current.querySelector<HTMLInputElement>(
       `input[data-row-qty="${targetId}"]`,
     );
@@ -1493,6 +1529,14 @@ export function StudioCommandGrid({
     const onKeyDown = (e: KeyboardEvent) => {
       const liveStore = storeHook.getState();
 
+      // Alt+Q -> Focus shorthand quick entry input
+      if (e.altKey && (e.key === 'q' || e.key === 'Q' || e.code === 'KeyQ')) {
+        e.preventDefault();
+        shorthandRef.current?.focus();
+        shorthandRef.current?.select();
+        return;
+      }
+
       // Alt+M -> Mirror / split macro with 3mm reveal
       if (e.altKey && (e.key === 'm' || e.key === 'M' || e.code === 'KeyM')) {
         e.preventDefault();
@@ -1505,19 +1549,30 @@ export function StudioCommandGrid({
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         if (e.key === '1') {
           e.preventDefault();
+          const defs = liveStore.draft.projectDefaults;
+          const cat = defs?.productCategory ?? 'DOOR';
+          const lblBase =
+            cat === 'DRAWER'
+              ? 'کشو'
+              : cat === 'PANEL'
+                ? 'صفحه'
+                : cat === 'GENERAL'
+                  ? 'قطعه'
+                  : 'درب';
           const nextRow: StudioRow = {
             studioRowId: createRowId('row'),
-            label: `درب ${liveStore.draft.rows.length + 1}`,
+            label: `${lblBase} ${liveStore.draft.rows.length + 1}`,
             quantity: 1,
             kind: 'FLAT_PANEL',
             spec: {
-              productCategory: 'DOOR',
-              partName: `درب ${liveStore.draft.rows.length + 1}`,
+              productCategory: cat,
+              partName: `${lblBase} ${liveStore.draft.rows.length + 1}`,
               widthMm: 450,
               heightMm: 720,
-              ...(liveStore.draft.projectDefaults?.thicknessMm
-                ? { thicknessMm: liveStore.draft.projectDefaults.thicknessMm }
-                : {}),
+              ...(defs?.thicknessMm ? { thicknessMm: defs.thicknessMm } : {}),
+              ...(defs?.materialType ? { materialType: defs.materialType } : {}),
+              ...(defs?.routeProfile ? { routeProfile: defs.routeProfile } : {}),
+              ...(defs?.role ? { role: defs.role } : {}),
             },
           };
           liveStore.addRow(nextRow);
@@ -1569,49 +1624,444 @@ export function StudioCommandGrid({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [storeHook]);
 
+  const moveFocusGridCell = React.useCallback(
+    (
+      rowIdx: number,
+      colIdx: number,
+      dir: 'next' | 'prev' | 'up' | 'down' | 'left' | 'right',
+    ) => {
+      const tbody = gridBodyRef.current;
+      if (!tbody) return;
+      const getRowCells = (r: number) =>
+        Array.from(
+          tbody.querySelectorAll<HTMLElement>(`[data-grid-cell="true"][data-grid-row="${r}"]`),
+        ).filter(el => !(el as HTMLInputElement).disabled);
+
+      const rowCells = getRowCells(rowIdx);
+      const curPos = rowCells.findIndex(el => Number(el.getAttribute('data-grid-col')) === colIdx);
+
+      const focusEl = (el: HTMLElement | undefined) => {
+        if (!el) return;
+        el.focus();
+        el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        if (el instanceof HTMLInputElement) el.select();
+      };
+
+      if (dir === 'next' || dir === 'left') {
+        if (curPos >= 0 && rowCells[curPos + 1]) {
+          focusEl(rowCells[curPos + 1]);
+          return;
+        }
+        const nextRowCells = getRowCells(rowIdx + 1);
+        if (nextRowCells.length > 0) {
+          focusEl(nextRowCells[1] ?? nextRowCells[0]);
+        }
+        return;
+      }
+
+      if (dir === 'prev' || dir === 'right') {
+        if (curPos > 0 && rowCells[curPos - 1]) {
+          focusEl(rowCells[curPos - 1]);
+          return;
+        }
+        const prevRowCells = getRowCells(rowIdx - 1);
+        if (prevRowCells.length > 0) {
+          focusEl(prevRowCells[prevRowCells.length - 1]);
+        }
+        return;
+      }
+
+      const targetRowIdx = dir === 'down' ? rowIdx + 1 : rowIdx - 1;
+      const exactTarget = tbody.querySelector<HTMLElement>(
+        `[data-grid-cell="true"][data-grid-row="${targetRowIdx}"][data-grid-col="${colIdx}"]`,
+      );
+      if (exactTarget) {
+        focusEl(exactTarget);
+      } else {
+        const fallback = getRowCells(targetRowIdx)[0];
+        focusEl(fallback);
+      }
+    },
+    [],
+  );
+
+  const handleGoToNextPiece = React.useCallback(
+    (fromRowIdx?: number) => {
+      const liveStore = storeHook.getState();
+      const rows = liveStore.draft.rows;
+      const resolvedIdx =
+        typeof fromRowIdx === 'number' && fromRowIdx >= 0
+          ? fromRowIdx
+          : rows.findIndex(r => r.studioRowId === liveStore.activeRowId);
+
+      if (resolvedIdx >= 0 && resolvedIdx + 1 < rows.length) {
+        const nextRow = rows[resolvedIdx + 1]!;
+        liveStore.setActiveRow(nextRow.studioRowId);
+        window.requestAnimationFrame(() => {
+          const targetEl = gridBodyRef.current?.querySelector<HTMLInputElement>(
+            `input[data-row-dim1="${nextRow.studioRowId}"]`,
+          );
+          if (targetEl) {
+            targetEl.focus();
+            targetEl.select();
+            targetEl.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+          }
+        });
+        return;
+      }
+
+      const sourceRow = resolvedIdx >= 0 ? rows[resolvedIdx] : rows[rows.length - 1];
+      let nextRow: StudioRow;
+      if (sourceRow?.kind === 'COLUMN') {
+        nextRow = makeDefaultColumnRow(liveStore.draft.projectDefaults?.thicknessMm ?? 18);
+      } else if (sourceRow?.kind === 'CURVE_ARCH') {
+        nextRow = makeDefaultCurveRow();
+      } else {
+        const srcCat =
+          sourceRow?.kind === 'FLAT_PANEL'
+            ? (sourceRow.spec as StudioFlatPanelSpec).productCategory
+            : undefined;
+        nextRow = buildDefaultFlatDoorRow(
+          rows.length,
+          liveStore.draft.projectDefaults,
+          srcCat ?? liveStore.draft.projectDefaults?.productCategory,
+        );
+      }
+      pendingFocusDim1RowIdRef.current = nextRow.studioRowId;
+      liveStore.addRow(nextRow);
+      liveStore.setActiveRow(nextRow.studioRowId);
+    },
+    [storeHook, buildDefaultFlatDoorRow],
+  );
+
   const handleCellEnterAdvance = React.useCallback(
     (
       e: React.KeyboardEvent<HTMLInputElement>,
       rowIdx: number,
       colIdx: number,
     ) => {
-      if (e.key !== 'Enter') return;
-      e.preventDefault();
-      const tbody = gridBodyRef.current;
-      if (!tbody) return;
-      const nextSameRow = tbody.querySelector<HTMLInputElement>(
-        `input[data-grid-row="${rowIdx}"][data-grid-col="${colIdx + 1}"]`,
-      );
-      if (nextSameRow) {
-        nextSameRow.focus();
-        nextSameRow.select();
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        moveFocusGridCell(rowIdx, colIdx, e.shiftKey ? 'prev' : 'next');
         return;
       }
-      const nextRowFirst = tbody.querySelector<HTMLInputElement>(
-        `input[data-grid-row="${rowIdx + 1}"][data-grid-col="0"]`,
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveFocusGridCell(rowIdx, colIdx, e.key === 'ArrowDown' ? 'down' : 'up');
+        return;
+      }
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      handleGoToNextPiece(rowIdx);
+    },
+    [moveFocusGridCell, handleGoToNextPiece],
+  );
+
+  const handleQtyKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        moveFocusGridCell(rowIdx, 3, e.shiftKey ? 'prev' : 'next');
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleGoToNextPiece(rowIdx);
+        return;
+      }
+      handleCellEnterAdvance(e, rowIdx, 3);
+    },
+    [handleCellEnterAdvance, moveFocusGridCell, handleGoToNextPiece],
+  );
+
+  const handleChangeFieldDefault = React.useCallback(
+    (optionId: string, nextVal: OptionValue<unknown>) => {
+      const prevDefaults = storeHook.getState().draft.projectDefaults ?? {};
+      if (optionId === 'spec.productCategory') {
+        updateProjectDefaults({
+          productCategory:
+            nextVal.state === 'VALUE' && typeof nextVal.value === 'string'
+              ? (nextVal.value as StudioProjectDefaults['productCategory'])
+              : undefined,
+        });
+        return;
+      }
+      if (optionId === 'spec.materialType') {
+        updateProjectDefaults({
+          materialType:
+            nextVal.state === 'VALUE' && typeof nextVal.value === 'string' && nextVal.value
+              ? nextVal.value
+              : undefined,
+        });
+        return;
+      }
+      if (optionId === 'spec.role') {
+        updateProjectDefaults({
+          role:
+            nextVal.state === 'VALUE' && typeof nextVal.value === 'string'
+              ? (nextVal.value as MaterialRole)
+              : undefined,
+        });
+        return;
+      }
+      if (optionId === 'spec.routeProfile') {
+        updateProjectDefaults({
+          routeProfile:
+            nextVal.state === 'VALUE' && typeof nextVal.value === 'string' && nextVal.value !== 'auto'
+              ? (nextVal.value as StudioProjectDefaults['routeProfile'])
+              : undefined,
+        });
+        return;
+      }
+
+      const patch: Partial<StudioProjectDefaults> = {
+        options: {
+          ...(prevDefaults.options ?? {}),
+          [optionId]: nextVal,
+        },
+      };
+      if (optionId === 'edge.bandsMm') {
+        patch.edgeBandsMm = nextVal as StudioProjectDefaults['edgeBandsMm'];
+      } else if (optionId === 'allowance.pressOversizePerSideMm') {
+        patch.pressOversizePerSideMm = nextVal as OptionValue<number>;
+      } else if (optionId === 'allowance.cncTrimOversizePerSideMm') {
+        patch.cncTrimOversizePerSideMm = nextVal as OptionValue<number>;
+      } else if (optionId === 'allowance.ignoreUnderMm') {
+        patch.ignoreUnderMm = nextVal as OptionValue<number>;
+      }
+      updateProjectDefaults(patch);
+    },
+    [storeHook, updateProjectDefaults],
+  );
+
+  const handleChangeRowOption = React.useCallback(
+    (rowId: string, optionId: string, nextVal: OptionValue<unknown>) => {
+      const defaults = storeHook.getState().draft.projectDefaults;
+      updateRow(rowId, cur => applyRowOptionPatch(cur, optionId, nextVal, defaults));
+    },
+    [storeHook, updateRow],
+  );
+
+  const handleLiveNumberText = React.useCallback(
+    (colKey: string, text: string) => {
+      const spec = getGridColSpec(colKey);
+      if (!spec.resizable) return;
+      const needed = Math.min(
+        spec.maxWidth,
+        Math.max(spec.baseMinWidth, measureGridTextPx(text) + 18),
       );
-      if (nextRowFirst) {
-        nextRowFirst.focus();
-        nextRowFirst.select();
+      const cur = liveWidthsRef.current[colKey] ?? spec.idealWidth;
+      if (needed > cur) {
+        setColWidths(prev => (prev[colKey] && prev[colKey]! >= needed ? prev : { ...prev, [colKey]: needed }));
       }
     },
     [],
   );
 
-  const handleQtyKeyDown = React.useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number) => {
-      if ((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') {
-        e.preventDefault();
-        if (shorthandRef.current) {
-          shorthandRef.current.focus();
-          shorthandRef.current.select();
-        }
-        return;
-      }
-      handleCellEnterAdvance(e, rowIdx, 3);
-    },
-    [handleCellEnterAdvance],
+  const activeColKeys = useMemo(
+    () => [
+      'select',
+      'expand',
+      'title',
+      'dim1',
+      'dim2',
+      'dim3',
+      'qty',
+      ...visibleOptionCols.filter(id => Boolean(GRID_INLINE_OPTION_BY_ID[id])),
+      'cutDims',
+      'dfm',
+      'actions',
+    ],
+    [visibleOptionCols],
   );
+
+  const fitLayout = useMemo(
+    () =>
+      computeFitToViewportColumnWidths({
+        colKeys: activeColKeys,
+        containerWidth,
+        userWidths: colWidths,
+        userHasOverflowed,
+        rows: draft.rows,
+        draft,
+        displayUnit,
+        compiledByRowId,
+      }),
+    [activeColKeys, containerWidth, colWidths, userHasOverflowed, draft, displayUnit, compiledByRowId],
+  );
+  liveWidthsRef.current = fitLayout.widths;
+
+  const totalColSpan = activeColKeys.length;
+
+  const applyColumnPreset = React.useCallback((preset: ColumnPresetId) => {
+    setVisibleOptionCols([...COLUMN_PRESETS[preset]]);
+    setActivePreset(preset);
+    setUserHasOverflowed(false);
+  }, []);
+
+  const fitAllColumnsToViewport = React.useCallback(() => {
+    setColWidths({});
+    setUserHasOverflowed(false);
+    setMacroNotice('عرض همه ستون‌ها بدون اسکرول افقی متناسب‌سازی شد.');
+  }, []);
+
+  const autoFitSingleColumn = React.useCallback(
+    (colKey: string) => {
+      const fit = computeGridColumnAutoFitPx(colKey, draft.rows, draft, displayUnit, compiledByRowId);
+      setColWidths(prev => ({ ...prev, [colKey]: fit }));
+      setMacroNotice(`عرض ستون «${getGridColSpec(colKey).labelFa}» روی ${fit}px تنظیم شد.`);
+    },
+    [draft, displayUnit, compiledByRowId],
+  );
+
+  const startColumnResize = React.useCallback(
+    (e: React.MouseEvent<HTMLDivElement>, colKey: string) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const spec = getGridColSpec(colKey);
+      if (!spec.resizable) return;
+      const startX = e.clientX;
+      const startWidth = fitLayout.widths[colKey] ?? spec.idealWidth;
+      const floorPx =
+        fitLayout.floors[colKey] ??
+        computeGridColumnFloorPx(colKey, draft.rows, draft, displayUnit, compiledByRowId);
+      const tableEl = tableRef.current;
+      const colEl = tableEl?.querySelector<HTMLTableColElement>(`col[data-col-key="${colKey}"]`);
+      const otherSum = activeColKeys
+        .filter(k => k !== colKey)
+        .reduce((acc, k) => acc + (fitLayout.widths[k] ?? 60), 0);
+      let lastWidth = startWidth;
+
+      setResizingColKey(colKey);
+      const onMove = (ev: MouseEvent) => {
+        const delta = startX - ev.clientX; // RTL: dragging left widens
+        const rawNext = Math.round(startWidth + delta);
+        const clamped = Math.max(floorPx, Math.min(spec.maxWidth, rawNext));
+        lastWidth = clamped;
+        if (rawNext < floorPx) {
+          setAtFloorColKey(colKey);
+        } else {
+          setAtFloorColKey(null);
+        }
+        if (colEl) colEl.style.width = `${clamped}px`;
+        if (tableEl) tableEl.style.width = `${otherSum + clamped}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        setResizingColKey(null);
+        setAtFloorColKey(null);
+        setUserHasOverflowed(true);
+        setColWidths(prev => ({ ...prev, [colKey]: lastWidth }));
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [fitLayout, draft, displayUnit, compiledByRowId, activeColKeys],
+  );
+
+  // Listen for actions dispatched from StudioContextMenu (Right-Click)
+  useEffect(() => {
+    const onGridAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<StudioGridActionDetail>).detail;
+      if (!detail) return;
+      const liveStore = storeHook.getState();
+
+      switch (detail.type) {
+        case 'openOptionCell':
+          setOpenCellRequest({
+            rowId: detail.rowId,
+            optionId: detail.optionId,
+            nonce: Date.now(),
+          });
+          return;
+        case 'pasteColumnAll': {
+          const c = getStudioGridClipboard();
+          if (detail.optionId === 'column.caps' && c?.kind === 'column_caps') {
+            const targetIds = liveStore.draft.rows
+              .filter(r => r.kind === 'COLUMN')
+              .map(r => r.studioRowId);
+            if (targetIds.length === 0) return;
+            liveStore.updateRowsBulk(targetIds, cur =>
+              applyRowOptionPatch(
+                cur,
+                'column.caps',
+                { state: 'VALUE', value: c.platesConfig },
+                liveStore.draft.projectDefaults,
+              ),
+            );
+            setMacroNotice(`تنظیمات سقف/کف روی ${targetIds.length} ستون اعمال شد.`);
+            return;
+          }
+          if (!c || c.kind !== 'option' || c.optionId !== detail.optionId) {
+            setMacroNotice('ابتدا یک مقدار هم‌نوع از همین ستون کپی کنید.');
+            return;
+          }
+          const targetIds = liveStore.draft.rows
+            .filter(r => isOptionApplicableToRow(r, detail.optionId))
+            .map(r => r.studioRowId);
+          if (targetIds.length === 0) return;
+          liveStore.updateRowsBulk(targetIds, cur =>
+            applyRowOptionPatch(cur, detail.optionId, c.value, liveStore.draft.projectDefaults),
+          );
+          setMacroNotice(`مقدار کپی‌شده روی ${targetIds.length} ردیف اعمال شد.`);
+          return;
+        }
+        case 'resetColumnAll': {
+          const targetIds = liveStore.draft.rows
+            .filter(r => isOptionApplicableToRow(r, detail.optionId))
+            .map(r => r.studioRowId);
+          if (targetIds.length === 0) return;
+          liveStore.updateRowsBulk(targetIds, cur =>
+            applyRowOptionPatch(cur, detail.optionId, { state: 'INHERITED' }, liveStore.draft.projectDefaults),
+          );
+          setMacroNotice(`کل ستون به پیش‌فرض پروژه بازنشانی شد.`);
+          return;
+        }
+        case 'moveColumn':
+          setVisibleOptionCols(prev => {
+            const idx = prev.indexOf(detail.colKey);
+            const next = idx + detail.delta;
+            if (idx < 0 || next < 0 || next >= prev.length) return prev;
+            const copy = [...prev];
+            [copy[idx], copy[next]] = [copy[next]!, copy[idx]!];
+            setActivePreset('custom');
+            return copy;
+          });
+          return;
+        case 'hideColumn':
+          setVisibleOptionCols(prev => prev.filter(x => x !== detail.colKey));
+          setActivePreset('custom');
+          setUserHasOverflowed(false);
+          setMacroNotice(`ستون «${getGridColSpec(detail.colKey).labelFa}» به زیرمنوی تکمیلی منتقل شد.`);
+          return;
+        case 'autoFitColumn':
+          autoFitSingleColumn(detail.colKey);
+          return;
+        case 'fitAllColumns':
+          fitAllColumnsToViewport();
+          return;
+        case 'openColumnManager':
+          setSettingsTab('fields');
+          setSettingsOpen(true);
+          return;
+        case 'openSettings':
+          setSettingsOpen(true);
+          return;
+        case 'openSelectiveCopy': {
+          const targetRow = liveStore.draft.rows.find(r => r.studioRowId === detail.rowId);
+          if (targetRow) setCopyPopoverRow(targetRow);
+          return;
+        }
+        case 'toggleExpandedDrawer':
+          setExpandedBomIds(prev => ({ ...prev, [detail.rowId]: !prev[detail.rowId] }));
+          return;
+      }
+    };
+    window.addEventListener('kardo:grid-action', onGridAction);
+    return () => window.removeEventListener('kardo:grid-action', onGridAction);
+  }, [storeHook, autoFitSingleColumn, fitAllColumnsToViewport]);
 
   const toggleSelectRow = React.useCallback(
     (rowId: string, checked: boolean, shiftKey = false) => {
@@ -2099,6 +2549,18 @@ export function StudioCommandGrid({
               <DoorClosed className="h-3.5 w-3.5" />
             </button>
           </CadTip>
+          <CadTip label="ثبت و رفتن به اندازه بعدی (با Tab به فیلد بعدی بروید)" shortcut="Enter" side="top">
+            <button
+              type="button"
+              data-testid="grid-next-piece-btn"
+              aria-label="اندازه بعدی"
+              onClick={() => handleGoToNextPiece()}
+              className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#2f7fe0]/70 bg-[#114c86]/75 px-1.5 text-[9.5px] font-semibold text-white hover:bg-[#114c86]"
+            >
+              <CornerDownLeft className="h-3 w-3" />
+              <span>اندازه بعدی</span>
+            </button>
+          </CadTip>
           <CadTip label="افزودن ستون لته‌ای" shortcut="Alt+2" side="top">
             <button
               type="button"
@@ -2119,6 +2581,28 @@ export function StudioCommandGrid({
               className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[#3c3e45] bg-[#28292d] text-[#d9dde4] hover:border-[#4a4d55] hover:bg-[#36383e] hover:text-white"
             >
               <Box className="h-3.5 w-3.5" />
+            </button>
+          </CadTip>
+          <CadTip label="افزودن صفحه / کانتر (۳۶mm)" side="top">
+            <button
+              type="button"
+              data-testid="grid-add-countertop-btn"
+              aria-label="صفحه / کانتر"
+              onClick={handleAddCountertop}
+              className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[#3c3e45] bg-[#28292d] text-[#d9dde4] hover:border-[#2f7fe0]/70 hover:bg-[#36383e] hover:text-white"
+            >
+              <Square className="h-3.5 w-3.5" />
+            </button>
+          </CadTip>
+          <CadTip label="افزودن تاج / پاخور / زیرچراغی" side="top">
+            <button
+              type="button"
+              data-testid="grid-add-linear-trim-btn"
+              aria-label="تاج / پاخور"
+              onClick={handleAddLinearTrim}
+              className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[#3c3e45] bg-[#28292d] text-[#d9dde4] hover:border-[#2f7fe0]/70 hover:bg-[#36383e] hover:text-white"
+            >
+              <LayoutPanelTop className="h-3.5 w-3.5" />
             </button>
           </CadTip>
           <CadTip label="افزودن پروژه ترکیبی کافی‌بار" side="top">
@@ -2164,8 +2648,168 @@ export function StudioCommandGrid({
           </CadTip>
         </div>
 
-        {/* Macros Toolbar (Icon-First + Hover Tooltips) */}
+        {/* Macros Toolbar + Unit + Clipboard Pill + Presets + Fit + Column Manager + Settings */}
         <div className="flex shrink-0 flex-nowrap items-center gap-1">
+          {/* Inline Unit Switcher directly beside + درج */}
+          <div
+            className="inline-flex h-[22px] items-center rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] p-0.5 text-[9px]"
+            role="group"
+            aria-label="واحد جدول ورود سریع"
+          >
+            <button
+              type="button"
+              data-testid="grid-unit-mm"
+              aria-pressed={displayUnit === 'mm'}
+              onClick={() => setDisplayUnit('mm')}
+              className={`rounded-[2px] px-1.5 py-px transition ${
+                displayUnit === 'mm'
+                  ? 'bg-[#114c86] font-semibold text-white'
+                  : 'text-[#9fa5b0] hover:text-[#e1e3e8]'
+              }`}
+            >
+              mm
+            </button>
+            <button
+              type="button"
+              data-testid="grid-unit-cm"
+              aria-pressed={displayUnit === 'cm'}
+              onClick={() => setDisplayUnit('cm')}
+              className={`rounded-[2px] px-1.5 py-px transition ${
+                displayUnit === 'cm'
+                  ? 'bg-[#114c86] font-semibold text-white'
+                  : 'text-[#9fa5b0] hover:text-[#e1e3e8]'
+              }`}
+            >
+              cm
+            </button>
+          </div>
+
+          {/* Project-level Packing Default (inherited by all rows unless overridden) */}
+          <select
+            aria-label="بسته‌بندی کل سفارش"
+            data-testid="grid-project-packing-select"
+            value={
+              draft.projectDefaults?.options?.['packing.level']?.state === 'VALUE' &&
+              typeof draft.projectDefaults.options['packing.level'].value === 'string'
+                ? draft.projectDefaults.options['packing.level'].value
+                : 'none'
+            }
+            onChange={e => {
+              const nextVal = e.target.value;
+              updateProjectDefaults({
+                options: {
+                  'packing.level': { state: 'VALUE', value: nextVal },
+                },
+              });
+              setMacroNotice(
+                nextVal === 'none'
+                  ? 'بسته‌بندی پیش‌فرض کل سفارش: ندارد'
+                  : nextVal === 'standard'
+                    ? 'بسته‌بندی پیش‌فرض کل سفارش: استاندارد'
+                    : 'بسته‌بندی پیش‌فرض کل سفارش: ویژه',
+              );
+            }}
+            className="h-[22px] rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-1 text-[9px] text-[#d9dde4] focus:border-[#2f7fe0] focus:outline-none"
+          >
+            <option value="none" className="bg-[#212226] text-[#e1e3e8]">
+              بسته: ندارد
+            </option>
+            <option value="standard" className="bg-[#212226] text-[#e1e3e8]">
+              بسته: استاندارد
+            </option>
+            <option value="premium" className="bg-[#212226] text-[#e1e3e8]">
+              بسته: ویژه
+            </option>
+          </select>
+
+          {clipboard && (
+            <div
+              data-testid="grid-clipboard-pill"
+              className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#5bb872]/60 bg-[#5bb872]/15 px-1.5 text-[9.5px] text-[#86efac]"
+            >
+              <span className="max-w-[110px] truncate">{clipboard.labelFa}</span>
+              <button
+                type="button"
+                aria-label="پاک کردن حافظه کپی"
+                onClick={() => setStudioGridClipboard(null)}
+                className="text-[#fca5a5] hover:text-white"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
+
+          <div className="inline-flex h-[22px] items-center rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] p-0.5 text-[9px]">
+            {(
+              [
+                ['compact', 'فشرده'],
+                ['default', 'پیش‌فرض'],
+                ['decor', 'دکور'],
+                ['countertop', 'صفحه'],
+                ['full', 'کامل'],
+              ] as const
+            ).map(([presetId, labelFa]) => (
+              <button
+                key={presetId}
+                type="button"
+                data-testid={`grid-preset-${presetId}`}
+                onClick={() => applyColumnPreset(presetId)}
+                className={`rounded-[2px] px-1.5 py-px transition ${
+                  activePreset === presetId
+                    ? 'bg-[#114c86] font-semibold text-white'
+                    : 'text-[#9fa5b0] hover:text-[#e1e3e8]'
+                }`}
+              >
+                {labelFa}
+              </button>
+            ))}
+          </div>
+
+          <CadTip label="فیت هوشمند همه ستون‌ها بدون اسکرول افقی" side="top">
+            <button
+              type="button"
+              data-testid="grid-fit-all-btn"
+              aria-label="فیت ستون‌ها"
+              onClick={fitAllColumnsToViewport}
+              className="inline-flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[#3c3e45] bg-[#28292d] px-1.5 text-[9.5px] text-[#d9dde4] hover:border-[#2f7fe0]/70 hover:bg-[#36383e]"
+            >
+              <span className="font-mono text-[#7dd3fc]">↔</span>
+              <span>فیت</span>
+            </button>
+          </CadTip>
+
+          {/* Unified Table, Fields & Per-Field Defaults Settings Popover */}
+          <StudioGridSettingsPopover
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            activeTab={settingsTab}
+            onTabChange={setSettingsTab}
+            visibleOptionCols={visibleOptionCols}
+            onChangeVisibleOptionCols={setVisibleOptionCols}
+            activePreset={activePreset}
+            onApplyPreset={applyColumnPreset}
+            onMarkCustomPreset={() => setActivePreset('custom')}
+            onClearOverflow={() => setUserHasOverflowed(false)}
+            onChangeColWidth={(colId, nextW) =>
+              setColWidths(prev => ({ ...prev, [colId]: nextW }))
+            }
+            fitWidths={fitLayout.widths}
+            fitFloors={fitLayout.floors}
+            onFitAllColumns={fitAllColumnsToViewport}
+            showUnitInHeaders={showUnitInHeaders}
+            onChangeShowUnitInHeaders={setShowUnitInHeaders}
+            density={density}
+            onChangeDensity={setDensity}
+            displayUnit={displayUnit}
+            projectDefaults={draft.projectDefaults ?? {}}
+            onChangeThicknessDefault={t => updateProjectDefaults({ thicknessMm: t })}
+            onChangeFieldDefault={handleChangeFieldDefault}
+          />
+
+          <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
+
           <CadTip label="تقسیم درب به دو لنگه قرینه با درز ۳mm" shortcut="Alt+M" side="top">
             <button
               type="button"
@@ -2654,10 +3298,10 @@ export function StudioCommandGrid({
                             'edge.bandsMm': {
                               state: 'VALUE',
                               value: {
-                                top: opt.mm,
-                                bottom: opt.mm,
-                                left: opt.mm,
-                                right: opt.mm,
+                                L1: opt.mm,
+                                L2: opt.mm,
+                                W1: opt.mm,
+                                W2: opt.mm,
                               },
                             },
                             'edge.thicknessMm': { state: 'VALUE', value: opt.mm },
@@ -2677,21 +3321,34 @@ export function StudioCommandGrid({
                   <span className="text-[#9fa5b0]">فارسی ۴۵° لبه:</span>
                   {(
                     [
-                      { mode: '45_all', label: '۴ طرف فارسی ۴۵°' },
-                      { mode: '45_left_right', label: 'چپ و راست ۴۵°' },
-                      { mode: 'none', label: 'ساده ۹۰°' },
+                      { id: '45_all', label: '۴ طرف رو ۴۵°', val: '45_all' },
+                      {
+                        id: 'back_all',
+                        label: '۴ طرف پشت ۴۵°',
+                        val: { back: { L1: true, L2: true, W1: true, W2: true } },
+                      },
+                      {
+                        id: 'both_all',
+                        label: 'پشت و رو (۸ لبه)',
+                        val: {
+                          front: { L1: true, L2: true, W1: true, W2: true },
+                          back: { L1: true, L2: true, W1: true, W2: true },
+                        },
+                      },
+                      { id: '2', label: '۲ لبه رو ۴۵°', val: '2' },
+                      { id: 'none', label: 'ساده ۹۰°', val: 'none' },
                     ] as const
                   ).map(opt => (
                     <button
-                      key={opt.mode}
+                      key={opt.id}
                       type="button"
-                      data-testid={`bulk-sub-miter-${opt.mode}`}
+                      data-testid={`bulk-sub-miter-${opt.id}`}
                       onClick={() =>
                         updateRowsBulk(selectedRowIds, r => ({
                           ...r,
                           options: {
                             ...(r.options ?? {}),
-                            'edge.miter': { state: 'VALUE', value: opt.mode },
+                            'edge.miter': { state: 'VALUE', value: opt.val },
                           },
                         }))
                       }
@@ -2739,9 +3396,9 @@ export function StudioCommandGrid({
                   <span className="text-[#9fa5b0]">سمت لولا:</span>
                   {(
                     [
-                      { val: 'LEFT', label: 'لولا چپ' },
-                      { val: 'RIGHT', label: 'لولا راست' },
-                      { val: 'NONE', label: 'بدون لولا' },
+                      { val: 'left', label: 'لولا چپ' },
+                      { val: 'right', label: 'لولا راست' },
+                      { val: 'none', label: 'بدون لولا' },
                     ] as const
                   ).map(opt => (
                     <button
@@ -2769,12 +3426,28 @@ export function StudioCommandGrid({
         </div>
       )}
 
-      {/* Unified Command Grid Table */}
-      <div className="min-h-0 flex-1 overflow-auto bg-[#212328]">
-        <table className="w-full border-collapse text-right text-[10.5px]">
-          <thead className="sticky top-0 z-10 border-b border-[#3a3d45] bg-[#2a2d34] text-[9.5px] text-[#c4c9d4]">
+      {/* Unified Fit-to-Viewport Command Grid Table (colgroup + table-layout: fixed) */}
+      <div
+        ref={scrollContainerRef}
+        className="min-h-0 flex-1 overflow-auto bg-[#212328]"
+      >
+        <table
+          ref={tableRef}
+          className="border-collapse text-right text-[10.5px]"
+          style={{ tableLayout: 'fixed', width: `${fitLayout.totalWidth}px` }}
+        >
+          <colgroup>
+            {activeColKeys.map(key => (
+              <col
+                key={key}
+                data-col-key={key}
+                style={{ width: `${fitLayout.widths[key] ?? getGridColSpec(key).idealWidth}px` }}
+              />
+            ))}
+          </colgroup>
+          <thead className="sticky top-0 z-20 border-b border-[#3a3d45] bg-[#2a2d34] text-[10px] text-[#c4c9d4]">
             <tr>
-              <th className="w-8 px-2 py-1 text-center">
+              <th className="sticky right-0 z-[25] border-l border-[#3a3d45] bg-[#2a2d34] px-0.5 py-1.5 text-center">
                 <input
                   type="checkbox"
                   aria-label="انتخاب همه ردیف‌ها"
@@ -2783,22 +3456,129 @@ export function StudioCommandGrid({
                   className="accent-sky-500"
                 />
               </th>
-              <th className="w-8 px-1 py-1 text-center">BOM</th>
-              <th className="px-2 py-1">نوع / عنوان</th>
-              <th className="px-2 py-1">طول / عرض / قطر ({displayUnit})</th>
-              <th className="px-2 py-1">ارتفاع / طول محوری ({displayUnit})</th>
-              <th className="px-2 py-1">عمق / ضخامت ({displayUnit})</th>
-              <th className="w-16 px-2 py-1">تعداد</th>
-              <th className="px-2 py-1">برش نهایی (موتور مهندسی)</th>
-              <th className="w-20 px-2 py-1 text-center">وضعیت DFM</th>
-              <th className="px-2 py-1 text-left">ابزار</th>
+              <th
+                className="sticky right-[26px] z-[25] border-l border-[#3a3d45] bg-[#2a2d34] px-0.5 py-1.5 text-center"
+                title="خصایص تکمیلی، اضلاع ستون و BOM (Alt+↓)"
+              >
+                ▼
+              </th>
+              {(
+                [
+                  {
+                    key: 'title',
+                    label: 'نوع / عنوان',
+                    cls: 'sticky right-[72px] z-[25] border-l border-[#3a3d45] bg-[#2a2d34] px-1.5 text-right',
+                  },
+                  {
+                    key: 'dim1',
+                    label: showUnitInHeaders ? `عرض (${displayUnit})` : 'عرض',
+                    cls: 'px-0.5 text-center',
+                  },
+                  {
+                    key: 'dim2',
+                    label: showUnitInHeaders ? `ارتفاع (${displayUnit})` : 'ارتفاع',
+                    cls: 'px-0.5 text-center',
+                  },
+                  {
+                    key: 'dim3',
+                    label: showUnitInHeaders ? `ضخامت (${displayUnit})` : 'ضخامت',
+                    cls: 'px-0.5 text-center',
+                  },
+                  {
+                    key: 'qty',
+                    label: 'تعداد',
+                    cls: 'border-l border-[#3a3d45] px-0.5 text-center',
+                  },
+                ] as const
+              ).map(h => (
+                <th
+                  key={h.key}
+                  data-ctx-col-key={h.key}
+                  className={`group relative whitespace-nowrap py-1.5 ${h.cls}`}
+                >
+                  <span>{h.label}</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={`تغییر عرض ستون ${h.label}`}
+                    onMouseDown={e => startColumnResize(e, h.key)}
+                    onDoubleClick={() => autoFitSingleColumn(h.key)}
+                    className={`absolute left-0 top-0 bottom-0 z-30 w-1.5 cursor-col-resize ${
+                      atFloorColKey === h.key
+                        ? 'bg-[#d89b38]'
+                        : resizingColKey === h.key
+                          ? 'bg-[#2f7fe0]'
+                          : 'hover:bg-[#2f7fe0]/70'
+                    }`}
+                  />
+                </th>
+              ))}
+
+              {visibleOptionCols.map(optId => {
+                const meta = GRID_INLINE_OPTION_BY_ID[optId];
+                if (!meta) return null;
+                return (
+                  <th
+                    key={optId}
+                    data-ctx-col-key={optId}
+                    title={`${meta.labelFa} — راست‌کلیک برای کپی/پیست/جابه‌جایی · دابل‌کلیک مرز برای Auto-Fit`}
+                    className="group relative overflow-hidden whitespace-nowrap border-l border-[#3a3d45]/70 bg-[#252a34] px-1 py-1.5 text-center text-[#dbeafe]"
+                  >
+                    <span className="block truncate">{meta.shortLabelFa}</span>
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={`تغییر عرض ستون ${meta.shortLabelFa}`}
+                      onMouseDown={e => startColumnResize(e, optId)}
+                      onDoubleClick={() => autoFitSingleColumn(optId)}
+                      className={`absolute left-0 top-0 bottom-0 z-30 w-1.5 cursor-col-resize ${
+                        atFloorColKey === optId
+                          ? 'bg-[#d89b38]'
+                          : resizingColKey === optId
+                            ? 'bg-[#2f7fe0]'
+                            : 'hover:bg-[#2f7fe0]/70'
+                      }`}
+                    />
+                  </th>
+                );
+              })}
+
+              {(
+                [
+                  { key: 'cutDims', label: 'برش', cls: 'border-l border-[#3a3d45] px-1 text-center' },
+                  { key: 'dfm', label: 'DFM', cls: 'px-0.5 text-center' },
+                  { key: 'actions', label: 'ابزار', cls: 'px-1 text-left' },
+                ] as const
+              ).map(h => (
+                <th
+                  key={h.key}
+                  data-ctx-col-key={h.key}
+                  className={`group relative whitespace-nowrap py-1.5 ${h.cls}`}
+                >
+                  <span>{h.label}</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={`تغییر عرض ستون ${h.label}`}
+                    onMouseDown={e => startColumnResize(e, h.key)}
+                    onDoubleClick={() => autoFitSingleColumn(h.key)}
+                    className={`absolute left-0 top-0 bottom-0 z-30 w-1.5 cursor-col-resize ${
+                      atFloorColKey === h.key
+                        ? 'bg-[#d89b38]'
+                        : resizingColKey === h.key
+                          ? 'bg-[#2f7fe0]'
+                          : 'hover:bg-[#2f7fe0]/70'
+                    }`}
+                  />
+                </th>
+              ))}
             </tr>
           </thead>
 
           <tbody ref={gridBodyRef} className="divide-y divide-[#33363e]">
             {draft.rows.length === 0 && (
               <tr>
-                <td colSpan={10} className="py-6 text-center text-[#9ca3af]">
+                <td colSpan={totalColSpan} className="py-6 text-center text-[#9ca3af]">
                   ردیفی ثبت نشده است. از ابزارهای سمت راست (هلال هود، کافی‌بار، ستون، درب) یا ورود
                   سریع (<span dir="ltr" style={{ unicodeBidi: 'isolate' }} className="font-mono text-[#7dd3fc]">400*716*2</span>) استفاده کنید.
                 </td>
@@ -2809,7 +3589,9 @@ export function StudioCommandGrid({
               <CommandGridRow
                 key={row.studioRowId}
                 row={row}
+                prevRow={rowIdx > 0 ? (draft.rows[rowIdx - 1] ?? null) : null}
                 rowIdx={rowIdx}
+                draft={draft}
                 compiled={compiledByRowId.get(row.studioRowId)}
                 isActive={row.studioRowId === activeRowId}
                 isSelected={selectedRowIds.includes(row.studioRowId)}
@@ -2817,6 +3599,10 @@ export function StudioCommandGrid({
                 isDfmOpen={openDfmRowId === row.studioRowId}
                 isHiddenInScene={isRowHiddenInScene(draft, row)}
                 displayUnit={displayUnit}
+                visibleOptionCols={visibleOptionCols}
+                totalColSpan={totalColSpan}
+                density={density}
+                openCellRequest={openCellRequest}
                 projectDefaults={draft.projectDefaults ?? {}}
                 workshopStandards={draft.workshopStandards}
                 onSetActiveRow={setActiveRow}
@@ -2826,12 +3612,19 @@ export function StudioCommandGrid({
                 onOpenInspector={openInspectorForStave}
                 onFocusPartForEditing={focusPartForEditing}
                 onUpdateRow={updateRow}
+                onChangeRowOption={handleChangeRowOption}
+                onSetColumnStaveCount={setColumnStaveCount}
+                onApplyPlusChoobToFace={applyPlusChoobModelToRowOrStave}
                 onDuplicateRow={handleDuplicateGridRow}
                 onDeleteRow={handleDeleteGridRow}
                 onSetCopyPopoverRow={setCopyPopoverRow}
                 onSetColumnTemplateRow={setColumnTemplateRow}
                 onDimensionUpdate={handleDimensionMmUpdate}
                 onCellEnterAdvance={handleCellEnterAdvance}
+                onMoveCell={moveFocusGridCell}
+                onNextPiece={handleGoToNextPiece}
+                onLiveNumberText={handleLiveNumberText}
+                onNotify={setMacroNotice}
                 onQtyKeyDown={handleQtyKeyDown}
                 onSetRowHidden={setRowHiddenInScene}
                 onSetRowLocked={setRowLocked}

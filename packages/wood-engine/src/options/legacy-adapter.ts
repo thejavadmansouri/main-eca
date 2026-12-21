@@ -1,4 +1,5 @@
 import type { SkinGrainDirection } from '../manufacturing/layer-development.js';
+import { isMiterActive, normalizeMiterValue, type NormalizedMiterConfig } from './registry.js';
 import type { OptionValue, ResolvedOptionEntry } from './types.js';
 
 export interface LegacyDoorControlSpecs {
@@ -32,6 +33,7 @@ export interface LegacyDoorPartMetadata {
   steelStrip?: string;
   liner?: string;
   miter?: string;
+  miterConfig?: NormalizedMiterConfig;
   pvcCode?: string;
   cncOversizeMm?: number;
   pressOversizePerSideMm?: number;
@@ -294,8 +296,24 @@ export function optionsToLegacyDoorControlSpecs(
   const liner = readStr('lighting.liner', 'none');
   if (liner) meta.liner = liner;
 
-  const miter = readStr('edge.miter', 'none');
-  if (miter) meta.miter = miter;
+  const miterRaw = extractResolvedValue(resolvedOptions['edge.miter']);
+  if (miterRaw.present) {
+    if (!miterRaw.enabled || !isMiterActive(miterRaw.value)) {
+      meta.miter = 'none';
+    } else if (typeof miterRaw.value === 'string') {
+      meta.miter = miterRaw.value;
+    } else {
+      const norm = normalizeMiterValue(miterRaw.value);
+      const edgeKeys = ['L1', 'L2', 'W1', 'W2'] as const;
+      const fEdges = edgeKeys.filter(k => norm.front[k]);
+      const bEdges = edgeKeys.filter(k => norm.back[k]);
+      const parts: string[] = [];
+      if (fEdges.length > 0) parts.push(`F:${fEdges.join(',')}`);
+      if (bEdges.length > 0) parts.push(`B:${bEdges.join(',')}`);
+      meta.miter = parts.length > 0 ? parts.join('|') : 'none';
+      meta.miterConfig = norm;
+    }
+  }
 
   const pressOversize = readNum('allowance.pressOversizePerSideMm');
   if (pressOversize !== undefined) {

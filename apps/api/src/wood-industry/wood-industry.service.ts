@@ -67,6 +67,15 @@ import {
   workshopManagementReport,
   workshopOrderDrilldown,
 } from './workshop-management-report';
+import {
+  computePieceAreaSqM,
+  computePieceStationMeters,
+  computeUsageDeltaForUnit,
+  doesMachineMatchStation,
+  resolveBaseStationCode,
+  resolveEffectiveMetersPerHour,
+  type PieceMeterInput,
+} from './machine-usage-calculator';
 import { computeEffectiveCollaboratorShares } from './workshop-collaboration.service';
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -2285,8 +2294,25 @@ export class WoodIndustryService implements OnModuleInit {
         let newStatus = lockedPart.status;
         let updatedPart: any = lockedPart;
         let noStateChange = false;
+        let wasAlreadyCompletedAtStation = false;
 
         if (scanTarget.pieceIndex !== null) {
+          const prevPiece = Array.isArray(lockedPart.pieceStatuses)
+            ? (lockedPart.pieceStatuses as any[]).find(
+                (piece: any) => Number(piece?.index) === scanTarget.pieceIndex,
+              )
+            : null;
+          const prevPieceCompleted = Array.isArray(prevPiece?.completedStations)
+            ? prevPiece.completedStations
+                .map((st: string) => normalizeStationCode(st))
+                .filter(Boolean)
+            : Array.isArray(lockedPart.completedStations)
+              ? (lockedPart.completedStations as string[])
+                  .map((st: string) => normalizeStationCode(st))
+                  .filter(Boolean)
+              : [];
+          wasAlreadyCompletedAtStation = prevPieceCompleted.includes(station);
+
           const pieceUpdate = this.buildPieceScanUpdate(lockedPart, scanTarget.pieceIndex, station, {
             operatorUserId: actor.attributedUserId,
             operatorName: resolvedOperatorName,
@@ -2306,6 +2332,12 @@ export class WoodIndustryService implements OnModuleInit {
             : null;
           newStatus = scannedPiece?.status || newStatus;
         } else {
+          wasAlreadyCompletedAtStation = (Array.isArray(lockedPart.completedStations)
+            ? (lockedPart.completedStations as string[])
+            : []
+          )
+            .map((st: string) => normalizeStationCode(st))
+            .includes(station);
           const hasManagerReviewPiece =
             String(lockedPart.status || '').trim().toUpperCase() === 'MANAGER_REVIEW' ||
             (Array.isArray(lockedPart.pieceStatuses) &&
@@ -2394,7 +2426,7 @@ export class WoodIndustryService implements OnModuleInit {
             : `قطعه «${lockedPart.partName}» (${lockedPart.lengthMm}x${lockedPart.widthMm} mm) در ایستگاه ${station} ${noStateChange ? 'مجدداً اسکن شد' : 'با موفقیت ثبت شد'}.`;
 
         // ثبت لاگ اسکن
-        await tx.productionScanLog.create({
+        const scanLog = await tx.productionScanLog.create({
           data: {
             productionOrderId: lockedPart.productionOrderId,
             ...(sourceWorkstation?.id ? { workstationId: sourceWorkstation.id } : {}),
@@ -2411,6 +2443,21 @@ export class WoodIndustryService implements OnModuleInit {
             isSuccess: true,
           },
         });
+
+        if (!noStateChange && !wasAlreadyCompletedAtStation) {
+          await this.accrueStationMachineAndToolUsageInTx(tx, {
+            stationCode: station,
+            workstationId: sourceWorkstation?.id ?? null,
+            machineId: dto.machineId ?? null,
+            orderId: lockedPart.productionOrderId,
+            orderCode: lockedPart.productionOrder?.code ?? null,
+            part: lockedPart,
+            pieceCount: scanTarget.pieceIndex !== null ? 1 : Math.max(1, Number(lockedPart.quantity) || 1),
+            pieceIndex: scanTarget.pieceIndex,
+            sourceEventKey: `SCAN:${scanLog?.id || `${lockedPart.id}:${scanTarget.pieceIndex ?? 'ALL'}:${station}`}`,
+            userId: actor.attributedUserId,
+          });
+        }
 
         return {
           type: 'CUTTING_PART',
@@ -3543,8 +3590,10 @@ export class WoodIndustryService implements OnModuleInit {
       : priorStations;
 
     const syncedItems: any[] = [];
+    const autoUsageBuckets: Array<{ stationCode: string; item: any; pieceCount: number }> = [];
     for (const item of items) {
       const qty = Math.max(1, Number(item.quantity) || 1);
+      const itemRoute = resolvePieceRoute(order.customRoute, item).route;
       const existingPieces =
         Array.isArray(item.pieceStatuses) && item.pieceStatuses.length > 0
           ? JSON.parse(JSON.stringify(item.pieceStatuses))
@@ -3562,6 +3611,7 @@ export class WoodIndustryService implements OnModuleInit {
               updatedAt: nowIso,
             }));
 
+      const newlyCompletedByStation = new Map<string, number>();
       const updatedPieces = existingPieces.map((piece: any) => {
         const pStatus = String(piece?.status || '').trim().toUpperCase();
         if (pStatus === 'SCRAPPED') return piece;
@@ -3582,6 +3632,12 @@ export class WoodIndustryService implements OnModuleInit {
             ...completedForTarget,
           ]),
         );
+        const existingSet = new Set(existingCompleted);
+        for (const st of mergedCompleted) {
+          if (existingSet.has(st)) continue;
+          if (itemRoute.length > 0 && !itemRoute.includes(st)) continue;
+          newlyCompletedByStation.set(st, (newlyCompletedByStation.get(st) ?? 0) + 1);
+        }
         return {
           ...piece,
           currentStationCode: targetStation,
@@ -3590,6 +3646,9 @@ export class WoodIndustryService implements OnModuleInit {
           updatedAt: nowIso,
         };
       });
+      for (const [st, count] of newlyCompletedByStation.entries()) {
+        if (count > 0) autoUsageBuckets.push({ stationCode: st, item, pieceCount: count });
+      }
 
       const itemCompleted = Array.from(
         new Set([
@@ -3680,7 +3739,7 @@ export class WoodIndustryService implements OnModuleInit {
       'مدیر کارگاه';
     const operatorUserId = currentUser?.userId ?? currentUser?.id ?? null;
 
-    await this.prisma.stationHandoverLog.create({
+    const overrideLog = await this.prisma.stationHandoverLog.create({
       data: {
         productionOrderId,
         partId: null,
@@ -3695,6 +3754,18 @@ export class WoodIndustryService implements OnModuleInit {
         disposition: 'MANUAL_STAGE_OVERRIDE',
       },
     });
+
+    for (const bucket of autoUsageBuckets) {
+      await this.accrueStationMachineAndToolUsageInTx(this.prisma, {
+        stationCode: bucket.stationCode,
+        orderId: productionOrderId,
+        orderCode: order.code,
+        part: bucket.item,
+        pieceCount: bucket.pieceCount,
+        sourceEventKey: `ADVANCE:${overrideLog.id}:${bucket.stationCode}:${bucket.item.id}`,
+        userId: operatorUserId,
+      });
+    }
 
     // ثبت لاگ ممیزی کارگاه
     await this.prisma.productionScanLog.create({
@@ -10174,6 +10245,377 @@ export class WoodIndustryService implements OnModuleInit {
     }
   }
 
+  private normalizeMachineStationCode(raw?: string | null): string | null {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return null;
+    const normalized = normalizeStationCode(trimmed);
+    return normalized || trimmed.toUpperCase();
+  }
+
+  /**
+   * ثبت خودکار متراژ یا ساعت کارکرد ماشین‌آلات فعال متصل به ایستگاه
+   * و ابزارهای (تیغ/مته) نصب‌شده روی همان دستگاه‌ها — با کلید یکتای `sourceKey`.
+   */
+  private async accrueStationMachineAndToolUsageInTx(
+    db: any,
+    params: {
+      stationCode: string;
+      workstationId?: string | null;
+      machineId?: string | null;
+      orderId: string;
+      orderCode?: string | null;
+      part: PieceMeterInput & { id?: string; partName?: string | null };
+      pieceCount: number;
+      pieceIndex?: number | null;
+      sourceEventKey: string;
+      userId?: string | null;
+    },
+  ): Promise<{ accruedMachines: string[]; accruedTools: string[]; totalMeters: number }> {
+    if (
+      typeof db?.machine?.findMany !== 'function' ||
+      typeof db?.machine?.update !== 'function'
+    ) {
+      return { accruedMachines: [], accruedTools: [], totalMeters: 0 };
+    }
+
+    const pieceCount = Math.max(1, Number(params.pieceCount) || 1);
+    const allActiveMachines: any[] = await db.machine.findMany({
+      where: { status: 'ACTIVE' },
+      include: {
+        workstation: { select: { id: true, code: true } },
+      },
+    });
+    if (!Array.isArray(allActiveMachines) || allActiveMachines.length === 0) {
+      return { accruedMachines: [], accruedTools: [], totalMeters: 0 };
+    }
+
+    let matchedMachines: any[] = [];
+    if (params.machineId) {
+      const explicit = allActiveMachines.find((m) => m.id === params.machineId);
+      if (explicit) matchedMachines = [explicit];
+    }
+    if (matchedMachines.length === 0) {
+      matchedMachines = allActiveMachines.filter((m) =>
+        doesMachineMatchStation(m, params.stationCode, params.workstationId),
+      );
+    }
+    if (matchedMachines.length === 0) {
+      return { accruedMachines: [], accruedTools: [], totalMeters: 0 };
+    }
+
+    const round3 = (v: number) => Math.round(v * 1000) / 1000;
+    const round4 = (v: number) => Math.round(v * 10000) / 10000;
+    const sourceKey = `AUTO:${params.sourceEventKey}`;
+    const accruedMachines: string[] = [];
+    const accruedTools: string[] = [];
+    const primaryBaseCode = resolveBaseStationCode(params.stationCode, matchedMachines[0]?.stationCode);
+    const totalMeters = round3(computePieceStationMeters(primaryBaseCode, params.part) * pieceCount);
+    if (!(totalMeters > 0)) {
+      return { accruedMachines: [], accruedTools: [], totalMeters: 0 };
+    }
+
+    const shareCount = matchedMachines.length;
+    const shareMeters = round3(totalMeters / shareCount);
+    const orderLabel = params.orderCode ? `سفارش ${params.orderCode}` : `سفارش ${params.orderId}`;
+    const partLabel = params.part.partName ? `«${params.part.partName}»` : 'قطعه';
+    const pieceLabel = params.pieceIndex
+      ? `نسخه #${params.pieceIndex}`
+      : `${pieceCount} عدد`;
+    const shareSuffix = shareCount > 1 ? ` (سهم ۱/${shareCount})` : '';
+
+    for (const machine of matchedMachines) {
+      const baseCode = resolveBaseStationCode(params.stationCode, machine.stationCode);
+      const mTotalMeters = round3(computePieceStationMeters(baseCode, params.part) * pieceCount);
+      const mShareMeters = round3(mTotalMeters / shareCount);
+      if (!(mShareMeters > 0)) continue;
+
+      if (typeof db?.machineEvent?.findFirst === 'function') {
+        const exists = await db.machineEvent.findFirst({
+          where: { machineId: machine.id, sourceKey },
+          select: { id: true },
+        });
+        if (exists) continue;
+      }
+
+      const rate = resolveEffectiveMetersPerHour(baseCode, machine.metersPerHour, machine.stationCode);
+      const delta = computeUsageDeltaForUnit(mShareMeters, machine.usageUnit, rate.metersPerHour);
+      const eqHours = round4(mShareMeters / Math.max(0.1, rate.metersPerHour));
+      if (!(delta > 0)) continue;
+
+      await db.machine.update({
+        where: { id: machine.id },
+        data: { currentUsage: { increment: delta } },
+      });
+
+      if (typeof db?.machineEvent?.create === 'function') {
+        await db.machineEvent.create({
+          data: {
+            machineId: machine.id,
+            type: 'USAGE',
+            amount: delta,
+            sourceKey,
+            note: `محاسبه خودکار ایستگاه ${baseCode} — ${orderLabel}، ${partLabel} (${pieceLabel}): ${mShareMeters} متر ≈ ${eqHours} ساعت${shareSuffix}`,
+            userId: params.userId ?? null,
+          },
+        });
+      }
+      accruedMachines.push(machine.id);
+
+      if (
+        typeof db?.workshopTool?.findMany === 'function' &&
+        typeof db?.workshopTool?.update === 'function'
+      ) {
+        const mountedTools: any[] = await db.workshopTool.findMany({
+          where: {
+            machineId: machine.id,
+            status: { in: ['ACTIVE', 'NEEDS_SHARPENING'] },
+          },
+        });
+        for (const tool of mountedTools) {
+          if (typeof db?.toolEvent?.findFirst === 'function') {
+            const toolExists = await db.toolEvent.findFirst({
+              where: { toolId: tool.id, sourceKey },
+              select: { id: true },
+            });
+            if (toolExists) continue;
+          }
+          const toolDelta = computeUsageDeltaForUnit(mShareMeters, tool.unit, rate.metersPerHour);
+          if (!(toolDelta > 0)) continue;
+          const nextUsage = Number(tool.currentUsage || 0) + toolDelta;
+          const shouldSharpen =
+            Number(tool.maxThreshold || 0) > 0 &&
+            nextUsage >= Number(tool.maxThreshold) &&
+            tool.status !== 'NEEDS_SHARPENING';
+
+          await db.workshopTool.update({
+            where: { id: tool.id },
+            data: {
+              currentUsage: { increment: toolDelta },
+              ...(shouldSharpen ? { status: 'NEEDS_SHARPENING' } : {}),
+            },
+          });
+
+          if (typeof db?.toolEvent?.create === 'function') {
+            await db.toolEvent.create({
+              data: {
+                toolId: tool.id,
+                type: 'USAGE',
+                amount: toolDelta,
+                sourceKey,
+                note: `کارکرد خودکار روی ${machine.code} (ایستگاه ${baseCode}) — ${orderLabel}، ${partLabel} (${pieceLabel}): ${mShareMeters} متر ≈ ${eqHours} ساعت${shareSuffix}`,
+                userId: params.userId ?? null,
+              },
+            });
+          }
+          accruedTools.push(tool.id);
+        }
+      }
+    }
+
+    for (const machineId of accruedMachines) {
+      this.notifyMachine(machineId);
+    }
+    for (const toolId of accruedTools) {
+      this.notifyTool(toolId);
+    }
+
+    return { accruedMachines, accruedTools, totalMeters: shareMeters > 0 ? totalMeters : 0 };
+  }
+
+  /**
+   * محاسبه بار کاری زنده (صف ورودی ایستگاه متصل) و تفکیک کارکرد خودکار از دستی برای هر دستگاه.
+   */
+  private async computeMachineStationWorkloads(
+    machines: Array<{
+      id: string;
+      code: string;
+      status: string;
+      stationCode?: string | null;
+      workstationId?: string | null;
+      workstation?: { id: string; code: string } | null;
+      currentUsage: number;
+      usageUnit?: string | null;
+      metersPerHour?: number | null;
+    }>,
+  ) {
+    const emptyMap = new Map<string, any>();
+    if (
+      machines.length === 0 ||
+      typeof this.prisma?.productionOrder?.findMany !== 'function'
+    ) {
+      return emptyMap;
+    }
+
+    const machineIds = machines.map((m) => m.id);
+    const [activeOrders, autoUsageGroups, allActiveMachines] = await Promise.all([
+      this.prisma.productionOrder.findMany({
+        where: {
+          status: { in: ['IN_PROGRESS', 'PLANNED'] },
+          isPaused: false,
+        },
+        select: {
+          id: true,
+          cuttingListItems: {
+            select: {
+              id: true,
+              lengthMm: true,
+              widthMm: true,
+              quantity: true,
+              status: true,
+              currentStationCode: true,
+              edgeL1: true,
+              edgeL2: true,
+              edgeW1: true,
+              edgeW2: true,
+              pieceStatuses: true,
+              designSnapshot: true,
+            },
+          },
+        },
+      }),
+      typeof this.prisma?.machineEvent?.groupBy === 'function'
+        ? this.prisma.machineEvent.groupBy({
+            by: ['machineId'],
+            where: {
+              machineId: { in: machineIds },
+              type: 'USAGE',
+              sourceKey: { not: null },
+            },
+            _sum: { amount: true },
+          })
+        : Promise.resolve([]),
+      machines.length > 1
+        ? Promise.resolve(machines.filter((m) => m.status === 'ACTIVE'))
+        : typeof this.prisma?.machine?.findMany === 'function'
+          ? this.prisma.machine.findMany({
+              where: { status: 'ACTIVE' },
+              select: {
+                id: true,
+                code: true,
+                status: true,
+                stationCode: true,
+                workstationId: true,
+                workstation: { select: { id: true, code: true } },
+              },
+            })
+          : Promise.resolve(machines.filter((m) => m.status === 'ACTIVE')),
+    ]);
+
+    const autoMap = new Map<string, number>(
+      (autoUsageGroups as any[]).map((row) => [row.machineId, Number(row._sum?.amount ?? 0)]),
+    );
+    const round2 = (v: number) => Math.round(v * 100) / 100;
+    const round3 = (v: number) => Math.round(v * 1000) / 1000;
+    const skipStatuses = new Set(['SCRAPPED', 'COMPLETED', 'CONSUMED_IN_ASSEMBLY', 'DELIVERED']);
+
+    // پیش‌تجمیع صف هر ایستگاه (نرمال‌شده)
+    const stationStats = new Map<
+      string,
+      { orderIds: Set<string>; pieces: number; areaSqM: number; parts: Array<{ part: any; count: number }> }
+    >();
+
+    for (const order of activeOrders || []) {
+      for (const part of order.cuttingListItems || []) {
+        const pushPiece = (rawStation: string | null | undefined, statusStr: string | null | undefined, count: number) => {
+          const stKey = String(statusStr || '').trim().toUpperCase();
+          if (skipStatuses.has(stKey)) return;
+          const norm = normalizeStationCode(String(rawStation || ''));
+          if (!norm) return;
+          let bucket = stationStats.get(norm);
+          if (!bucket) {
+            bucket = { orderIds: new Set<string>(), pieces: 0, areaSqM: 0, parts: [] };
+            stationStats.set(norm, bucket);
+          }
+          bucket.orderIds.add(order.id);
+          bucket.pieces += count;
+          bucket.areaSqM += computePieceAreaSqM(part) * count;
+          bucket.parts.push({ part, count });
+        };
+
+        if (Array.isArray(part.pieceStatuses) && part.pieceStatuses.length > 0) {
+          const countsByStation = new Map<string, number>();
+          for (const piece of part.pieceStatuses as any[]) {
+            const stKey = String(piece?.status || '').trim().toUpperCase();
+            if (skipStatuses.has(stKey)) continue;
+            const norm = normalizeStationCode(String(piece?.currentStationCode || part.currentStationCode || ''));
+            if (!norm) continue;
+            countsByStation.set(norm, (countsByStation.get(norm) ?? 0) + 1);
+          }
+          for (const [norm, count] of countsByStation.entries()) {
+            pushPiece(norm, 'PENDING', count);
+          }
+        } else {
+          pushPiece(part.currentStationCode, part.status, Math.max(1, Number(part.quantity) || 1));
+        }
+      }
+    }
+
+    for (const m of machines) {
+      const targetCodes = new Set<string>();
+      const normStation = normalizeStationCode(m.stationCode || '');
+      const normWs = normalizeStationCode(m.workstation?.code || '');
+      if (normStation) targetCodes.add(normStation);
+      if (normWs) targetCodes.add(normWs);
+
+      const baseCode = resolveBaseStationCode(m.stationCode || m.workstation?.code, m.stationCode);
+      const rate = resolveEffectiveMetersPerHour(baseCode, m.metersPerHour, m.stationCode);
+
+      const matchedOrderIds = new Set<string>();
+      let queuedPiecesCount = 0;
+      let queuedMeters = 0;
+      let queuedAreaSqM = 0;
+
+      for (const code of targetCodes) {
+        const bucket = stationStats.get(code);
+        if (!bucket) continue;
+        for (const oid of bucket.orderIds) matchedOrderIds.add(oid);
+        queuedPiecesCount += bucket.pieces;
+        queuedAreaSqM += bucket.areaSqM;
+        for (const entry of bucket.parts) {
+          queuedMeters += computePieceStationMeters(baseCode, entry.part) * entry.count;
+        }
+      }
+
+      const activeMachinesInStation =
+        targetCodes.size > 0
+          ? (allActiveMachines as any[]).filter((am) =>
+              Array.from(targetCodes).some((code) =>
+                doesMachineMatchStation(am, code, am.workstationId === m.workstationId ? m.workstationId : null),
+              ),
+            ).length
+          : 0;
+
+      const sharePercent =
+        m.status !== 'ACTIVE'
+          ? 0
+          : activeMachinesInStation > 0
+            ? Math.round((100 / activeMachinesInStation) * 10) / 10
+            : 100;
+
+      const roundedMeters = round3(queuedMeters);
+      const estimatedHours = round2(roundedMeters / Math.max(0.1, rate.metersPerHour));
+      const autoAccruedUsage = round3(autoMap.get(m.id) ?? 0);
+      const manualUsage = round3(Math.max(0, Number(m.currentUsage || 0) - autoAccruedUsage));
+
+      emptyMap.set(m.id, {
+        stationCode: baseCode || null,
+        effectiveMetersPerHour: rate.metersPerHour,
+        isDefaultRate: rate.isDefault,
+        activeMachinesInStation,
+        sharePercent,
+        queuedOrdersCount: matchedOrderIds.size,
+        queuedPiecesCount,
+        queuedMeters: roundedMeters,
+        queuedAreaSqM: round2(queuedAreaSqM),
+        estimatedHours,
+        autoAccruedUsage,
+        manualUsage,
+      });
+    }
+
+    return emptyMap;
+  }
+
   async getMachines(stationCode?: string) {
     const [machines, costGroups] = await Promise.all([
       this.prisma.machine.findMany({
@@ -10212,7 +10654,18 @@ export class WoodIndustryService implements OnModuleInit {
               lastDoneUsage: true,
             },
           },
-          tools: { select: { id: true, code: true, name: true, toolType: true, status: true } },
+          tools: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              toolType: true,
+              status: true,
+              currentUsage: true,
+              maxThreshold: true,
+              unit: true,
+            },
+          },
           assets: {
             where: { type: 'MACHINE_IMAGE' },
             orderBy: { createdAt: 'desc' },
@@ -10224,6 +10677,7 @@ export class WoodIndustryService implements OnModuleInit {
       this.prisma.machineServiceRun.groupBy({ by: ['machineId'], _sum: { cost: true } }),
     ]);
     const costMap = new Map(costGroups.map((c) => [c.machineId, c._sum.cost ?? 0]));
+    const workloadMap = await this.computeMachineStationWorkloads(machines as any[]);
 
     return machines.map((m) => {
       const plans = this.withMachineServiceDue(m.servicePlans, m.currentUsage);
@@ -10236,6 +10690,7 @@ export class WoodIndustryService implements OnModuleInit {
         dueSoonCount,
         overdueCount: dueServiceCount,
         lifetimeCost: costMap.get(m.id) ?? 0,
+        stationWorkload: workloadMap.get(m.id) ?? null,
       };
     });
   }
@@ -10297,6 +10752,7 @@ export class WoodIndustryService implements OnModuleInit {
     const lifetimeCost = machine.serviceRuns.reduce((sum, r) => sum + (r.cost ?? 0), 0);
     const dueServiceCount = plans.filter((p) => p.due).length;
     const dueSoonCount = plans.filter((p) => !p.due && p.dueStatus === 'DUE_SOON').length;
+    const workloadMap = await this.computeMachineStationWorkloads([machine as any]);
 
     return {
       ...machine,
@@ -10305,6 +10761,7 @@ export class WoodIndustryService implements OnModuleInit {
       dueSoonCount,
       overdueCount: dueServiceCount,
       lifetimeCost,
+      stationWorkload: workloadMap.get(machine.id) ?? null,
     };
   }
 
@@ -10338,7 +10795,7 @@ export class WoodIndustryService implements OnModuleInit {
       data: {
         code,
         name: dto.name,
-        stationCode: dto.stationCode?.toUpperCase() || null,
+        stationCode: this.normalizeMachineStationCode(dto.stationCode),
         workstationId: dto.workstationId || null,
         hasOwnWorkstation,
         status: dto.status || 'ACTIVE',
@@ -10350,6 +10807,7 @@ export class WoodIndustryService implements OnModuleInit {
         purchaseDate: dto.purchaseDate ? new Date(dto.purchaseDate) : null,
         currentUsage: dto.currentUsage ?? 0,
         usageUnit: dto.usageUnit || 'HOURS',
+        metersPerHour: dto.metersPerHour ?? null,
         notes: dto.notes || null,
       },
     });
@@ -10394,7 +10852,7 @@ export class WoodIndustryService implements OnModuleInit {
     const data: Prisma.MachineUpdateInput = {};
     if (dto.code !== undefined) data.code = dto.code.toUpperCase().trim();
     if (dto.name !== undefined) data.name = dto.name;
-    if (dto.stationCode !== undefined) data.stationCode = dto.stationCode?.toUpperCase() || null;
+    if (dto.stationCode !== undefined) data.stationCode = this.normalizeMachineStationCode(dto.stationCode);
     if (dto.hasOwnWorkstation !== undefined) data.hasOwnWorkstation = dto.hasOwnWorkstation;
     if (dto.workstationId !== undefined) {
       data.workstation = dto.workstationId
@@ -10409,6 +10867,7 @@ export class WoodIndustryService implements OnModuleInit {
     if (dto.purchaseDate !== undefined)
       data.purchaseDate = dto.purchaseDate ? new Date(dto.purchaseDate) : null;
     if (dto.usageUnit !== undefined) data.usageUnit = dto.usageUnit;
+    if (dto.metersPerHour !== undefined) data.metersPerHour = dto.metersPerHour;
     if (dto.notes !== undefined) data.notes = dto.notes || null;
 
     // کارکرد: فقط جلو می‌رود — به‌صورت افزودنی
@@ -11704,7 +12163,7 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async getWorkstations() {
-    const [stations, orders, parts, teamRosters] = await Promise.all([
+    const [stations, orders, parts, teamRosters, allMachines] = await Promise.all([
       this.prisma.workstation.findMany({
         where: { isActive: true },
         orderBy: { sortOrder: 'asc' },
@@ -11713,7 +12172,17 @@ export class WoodIndustryService implements OnModuleInit {
             select: { id: true, username: true, fullName: true, role: true },
           },
           machines: {
-            select: { id: true, code: true, name: true, status: true, stationCode: true },
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              status: true,
+              stationCode: true,
+              workstationId: true,
+              currentUsage: true,
+              usageUnit: true,
+              metersPerHour: true,
+            },
           },
         },
       }),
@@ -11728,15 +12197,39 @@ export class WoodIndustryService implements OnModuleInit {
         _count: { _all: true },
       }),
       loadAllWorkstationTeamRosters(this.prisma),
+      typeof (this.prisma as any).machine?.findMany === 'function'
+        ? this.prisma.machine.findMany({
+            where: { status: { not: 'RETIRED' } },
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              status: true,
+              stationCode: true,
+              workstationId: true,
+              currentUsage: true,
+              usageUnit: true,
+              metersPerHour: true,
+            },
+            orderBy: { code: 'asc' },
+          })
+        : Promise.resolve([]),
     ]);
     const orderCounts = new Map(orders.map(row => [row.currentStage, row._count._all]));
     const partCounts = new Map(parts.map(row => [row.currentStationCode, row._count._all]));
     return stations.map(station => {
-      const persisted = teamRosters.get(normalizeStationCode(station.code));
+      const normStationCode = normalizeStationCode(station.code);
+      const persisted = teamRosters.get(normStationCode);
       const teamMembers = resolveEffectiveWorkstationTeamMembers(station, persisted);
+      const linkedMachines = (allMachines as any[]).filter(
+        (m) =>
+          m.workstationId === station.id ||
+          (Boolean(m.stationCode) && normalizeStationCode(m.stationCode) === normStationCode),
+      );
       return {
         ...station,
         teamMembers,
+        linkedMachines,
         queuedOrdersCount: orderCounts.get(station.code) ?? 0,
         queuedPartsCount: partCounts.get(station.code) ?? 0,
       };
@@ -12912,6 +13405,12 @@ export class WoodIndustryService implements OnModuleInit {
         ).route;
 
         if (effectiveStatus === 'ACCEPTED' || disposition === 'REWORK_ACCEPTED') {
+          const prevPieceCompleted = Array.isArray(targetPiece.completedStations)
+            ? targetPiece.completedStations
+                .map((st: string) => normalizeStationCode(st))
+                .filter(Boolean)
+            : [];
+          const wasAlreadyCompletedAtFromStation = prevPieceCompleted.includes(fromStation);
           targetPiece.status = 'ACCEPTED';
           targetPiece.currentStationCode = toStation;
           targetPiece.defectReason = null;
@@ -12928,6 +13427,21 @@ export class WoodIndustryService implements OnModuleInit {
               ? stripCompletedStationsFromTarget(nextCompleted, targetPieceRoute, toStation)
               : nextCompleted;
           targetPiece.updatedAt = new Date().toISOString();
+
+          if (!wasAlreadyCompletedAtFromStation) {
+            await this.accrueStationMachineAndToolUsageInTx(tx, {
+              stationCode: fromStation,
+              workstationId: handoverLog.fromStationId ?? null,
+              machineId: dto.machineId ?? null,
+              orderId: dto.productionOrderId,
+              orderCode: order.code,
+              part: lockedPart,
+              pieceCount: 1,
+              pieceIndex,
+              sourceEventKey: `HANDOVER:${handoverLog.id}`,
+              userId: operatorUserId,
+            });
+          }
         } else if (
           effectiveStatus === 'MANAGER_REVIEW' ||
           disposition === 'ESCALATED_TO_MANAGER'

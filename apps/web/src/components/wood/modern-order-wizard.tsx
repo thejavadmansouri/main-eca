@@ -105,6 +105,7 @@ import {
 } from "@warehouse-os/wood-engine";
 import type { AutosaveStatus } from "./door-facade-studio/ProjectDefaultsBar";
 import { formatDfmIssueFa } from "./door-facade-studio/dfm-messages-fa";
+import { StudioOrderSummaryTable } from "./door-facade-studio/StudioOrderSummaryTable";
 import { useStudioStore } from "./door-facade-studio/studio-store";
 import {
   buildCompileStudioDraftPayload,
@@ -7116,7 +7117,16 @@ export function ModernOrderWizard({
         <DialogContent
           data-testid="wizard-nav-confirm-dialog"
           data-nav-action={navConfirmDialog?.action ?? ""}
-          className="w-[92vw] max-w-md rounded-[18px] p-6"
+          className={cn(
+            "w-[94vw] rounded-[18px] p-6",
+            hasActiveStudioRows &&
+              doorFacadeStudioDraft &&
+              studioCompiledPlan &&
+              (navConfirmDialog?.action === "submit" ||
+                (navConfirmDialog?.action === "next" && navConfirmDialog.fromStep === 2))
+              ? "max-h-[90vh] max-w-4xl overflow-y-auto"
+              : "max-w-md",
+          )}
           dir="rtl"
         >
           {(() => {
@@ -7152,6 +7162,16 @@ export function ModernOrderWizard({
                       مرحله {toFa(toMeta.id)}: {toMeta.title}
                     </span>
                   </div>
+                  {fromMeta.id === 2 && hasActiveStudioRows && doorFacadeStudioDraft && studioCompiledPlan && (
+                    <StudioOrderSummaryTable
+                      draft={doorFacadeStudioDraft}
+                      compiledPlan={studioCompiledPlan}
+                      displayUnit="mm"
+                      projectTitle={projectTitle.trim() || undefined}
+                      customerName={customerName.trim() || undefined}
+                      compact
+                    />
+                  )}
                   <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-start gap-2.5 pt-2">
                     <Button
                       type="button"
@@ -7223,6 +7243,16 @@ export function ModernOrderWizard({
                       </div>
                     ) : null}
                   </div>
+                  {hasActiveStudioRows && doorFacadeStudioDraft && studioCompiledPlan && (
+                    <StudioOrderSummaryTable
+                      draft={doorFacadeStudioDraft}
+                      compiledPlan={studioCompiledPlan}
+                      displayUnit="mm"
+                      projectTitle={projectTitle.trim() || undefined}
+                      customerName={customerName.trim() || undefined}
+                      compact
+                    />
+                  )}
                   <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-start gap-2.5 pt-2">
                     <Button
                       type="button"

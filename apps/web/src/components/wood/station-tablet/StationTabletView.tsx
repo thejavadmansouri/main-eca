@@ -81,6 +81,7 @@ import {
 import { useConnectionStore } from "@/lib/connection-store";
 import { useRealtimeStore } from "@/lib/realtime-store";
 import { KioskOperatorSwitchBar } from "./KioskOperatorSwitchBar";
+import { StationShiftChecklistBar } from "@/components/shift-checklists/StationShiftChecklistBar";
 import { toFa } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { TabbedSheetsView } from "../test-blum/TabbedSheetsView";
@@ -506,6 +507,8 @@ export function StationTabletView({
   const [cncApprovalOpen, setCncApprovalOpen] = React.useState<boolean>(false);
   const [handoverModalOpen, setHandoverModalOpen] = React.useState<boolean>(false);
   const [moreMenuOpen, setMoreMenuOpen] = React.useState<boolean>(false);
+  const [endChecklistToken, setEndChecklistToken] = React.useState<number>(0);
+  const hasPendingEndChecklistRef = React.useRef<boolean>(false);
 
   const [scannedBarcode, setScannedBarcode] = React.useState<string>("");
   const [activeInspectedPiece, setActiveInspectedPiece] = React.useState<any | null>(null);
@@ -2043,7 +2046,13 @@ export function StationTabletView({
                   : "warning"
             }
           />
-          <KioskOperatorSwitchBar />
+          <KioskOperatorSwitchBar
+            onRequestEndShift={() => {
+              if (!hasPendingEndChecklistRef.current) return false;
+              setEndChecklistToken((n) => n + 1);
+              return true;
+            }}
+          />
         </div>
       }
     >
@@ -2081,6 +2090,21 @@ export function StationTabletView({
       )}
 
       {/* نوار تفکیکی صف کار فعال / تاریخچهٔ عبور از ایستگاه (همیشه در دسترس برای هر ایستگاه) */}
+      {activeStationCode && (
+        <StationShiftChecklistBar
+          stationCode={activeStationCode}
+          openEndRequestToken={endChecklistToken}
+          endContinueLabel="پایان نوبت بدون تکمیل"
+          onPendingEndChange={(hasPending) => {
+            hasPendingEndChecklistRef.current = hasPending;
+          }}
+          onEndChecklistCompleteOrSkip={() => {
+            useKioskOperatorStore.getState().clear();
+            queryClient.invalidateQueries({ queryKey: ["shift-checklists-my-active"] });
+            queryClient.invalidateQueries({ queryKey: ["wood-station-queue"] });
+          }}
+        />
+      )}
       {activeStationCode && (
         <div
           data-testid="station-mode-tabs"

@@ -140,6 +140,8 @@ export function ProjectDefaultsBar({
 
   const [colorQuery, setColorQuery] = useState('');
   const [showColorMenu, setShowColorMenu] = useState(false);
+  const [highlightedColorIdx, setHighlightedColorIdx] = useState(0);
+  const colorGridNavActiveRef = useRef(false);
   const colorTriggerRef = useRef<HTMLButtonElement | null>(null);
   const colorDropdownRef = useRef<HTMLDivElement | null>(null);
   const [colorMenuCoords, setColorMenuCoords] = useState<{ top: number; right: number }>({
@@ -387,36 +389,81 @@ export function ProjectDefaultsBar({
       dir="rtl"
       data-testid="ral-color-dropdown"
       style={{ top: `${colorMenuCoords.top}px`, right: `${colorMenuCoords.right}px` }}
-      className="fixed z-[140] w-60 rounded-[2px] border border-[#4a4d55] bg-[#25262a] p-1.5 shadow-2xl"
+      onKeyDown={e => {
+        const len = colorSuggestions.length;
+        if (len === 0) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          colorGridNavActiveRef.current = true;
+          setHighlightedColorIdx(prev => (prev + 3) % len);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          colorGridNavActiveRef.current = true;
+          setHighlightedColorIdx(prev => (prev - 3 + len) % len);
+        } else if (
+          (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+          (!(e.target instanceof HTMLInputElement) ||
+            colorQuery.trim() === '' ||
+            colorGridNavActiveRef.current)
+        ) {
+          e.preventDefault();
+          colorGridNavActiveRef.current = true;
+          setHighlightedColorIdx(prev => (prev + (e.key === 'ArrowLeft' ? 1 : -1) + len) % len);
+        } else if (e.key === 'Enter') {
+          const picked = colorSuggestions[highlightedColorIdx];
+          if (picked) {
+            e.preventDefault();
+            setDefaultOption('finish.ralColor', picked.ralCode);
+            setShowColorMenu(false);
+          }
+        }
+      }}
+      className="fixed z-[140] w-64 rounded-[2px] border border-[#4a4d55] bg-[#25262a] p-1.5 shadow-2xl"
     >
       <input
         type="text"
+        autoFocus
         value={colorQuery}
-        onChange={e => setColorQuery(e.target.value)}
+        onChange={e => {
+          colorGridNavActiveRef.current = false;
+          setColorQuery(e.target.value);
+          setHighlightedColorIdx(0);
+        }}
         placeholder="جستجو RAL 9010 یا سفید..."
         className="mb-1.5 h-6 w-full rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-2 text-[9.5px] text-[#e8e9ec] focus:border-[#2f7fe0] focus:outline-none"
       />
-      <div className="max-h-48 space-y-0.5 overflow-y-auto">
-        {colorSuggestions.map(color => (
+      <div className="grid max-h-52 grid-cols-3 gap-1 overflow-y-auto">
+        {colorSuggestions.map((color, idx) => (
           <button
             key={color.ralCode}
             type="button"
+            title={`${color.ralCode} — ${color.nameFa}`}
+            onMouseEnter={() => setHighlightedColorIdx(idx)}
             onClick={() => {
               setDefaultOption('finish.ralColor', color.ralCode);
               setShowColorMenu(false);
             }}
-            className="flex w-full items-center justify-between rounded-[2px] px-2 py-1 text-right text-[9.5px] text-[#e8e9ec] hover:bg-[#114c86] hover:text-white"
+            className={`flex flex-col items-center gap-0.5 rounded-[2px] border p-1 text-center text-[9px] transition-colors ${
+              idx === highlightedColorIdx
+                ? 'border-[#2f7fe0] bg-[#114c86] text-white'
+                : currentRalColor === color.ralCode
+                  ? 'border-[#5bb872] bg-[#28292d] text-white'
+                  : 'border-[#33363e] bg-[#1d1e21] text-[#e8e9ec] hover:border-[#4a4d55]'
+            }`}
           >
-            <span className="flex items-center gap-1.5">
-              <span
-                className="inline-block h-2.5 w-2.5 rounded-[1px] border border-white/30"
-                style={{ backgroundColor: color.hex }}
-              />
-              <span>{color.nameFa}</span>
+            <span
+              className="h-3.5 w-full rounded-[1px] border border-white/25"
+              style={{ backgroundColor: color.hex }}
+            />
+            <span className="w-full truncate font-mono text-[8.5px]">
+              {color.ralCode.replace(/^RAL\s*/i, '')}
             </span>
-            <span className="font-mono text-[9px] text-[#9a9da6]">{color.ralCode}</span>
           </button>
         ))}
+      </div>
+      <div className="mt-1 flex items-center justify-between border-t border-[#33363e] pt-1 text-[8.5px] text-[#8d939e]">
+        <span>↑↓←→ حرکت</span>
+        <span>Enter انتخاب</span>
       </div>
     </div>
   ) : null;

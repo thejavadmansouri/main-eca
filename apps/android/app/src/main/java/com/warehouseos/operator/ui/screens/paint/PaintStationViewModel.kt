@@ -9,10 +9,14 @@ import com.warehouseos.operator.data.remote.dto.CreatePaintBatchRequest
 import com.warehouseos.operator.data.remote.dto.PaintBatchDto
 import com.warehouseos.operator.data.remote.dto.PaintWarehouseItemDto
 import com.warehouseos.operator.data.remote.dto.PaintWarehouseLocationDto
+import com.warehouseos.operator.data.remote.dto.MyActiveShiftChecklistsResponseDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistItemRequestDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistRequestDto
 import com.warehouseos.operator.data.remote.dto.StationOrderDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOrderSummaryDto
 import com.warehouseos.operator.data.remote.safeApiCall
 import com.warehouseos.operator.data.repository.AuthRepository
+import com.warehouseos.operator.data.repository.ShiftChecklistRepository
 import com.warehouseos.operator.data.scale.NetworkScaleClient
 import com.warehouseos.operator.data.settings.WorkshopHardwareSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -95,6 +99,10 @@ data class PaintStationUiState(
     val draftRequestId: String = UUID.randomUUID().toString(),
     val error: String? = null,
     val successMessage: String? = null,
+    val checklistsData: MyActiveShiftChecklistsResponseDto? = null,
+    val activeChecklistTrigger: String? = null,
+    val isSubmittingChecklist: Boolean = false,
+    val checklistError: String? = null,
 ) {
     val currentRecipe: CalculatedPaintRecipe
         get() {
@@ -128,13 +136,33 @@ data class PaintStationUiState(
 }
 
 @HiltViewModel
-class PaintStationViewModel @Inject constructor(
+class PaintStationViewModel private constructor(
     private val api: ApiService,
     private val scaleClient: NetworkScaleClient,
     private val labelPrinter: WorkshopLabelPrinter,
     private val settings: WorkshopHardwareSettings,
+    private val shiftChecklistRepository: ShiftChecklistRepository?,
     authRepository: AuthRepository,
+    @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        api: ApiService,
+        scaleClient: NetworkScaleClient,
+        labelPrinter: WorkshopLabelPrinter,
+        settings: WorkshopHardwareSettings,
+        shiftChecklistRepository: ShiftChecklistRepository,
+        authRepository: AuthRepository,
+    ) : this(api, scaleClient, labelPrinter, settings, shiftChecklistRepository, authRepository, false)
+
+    internal constructor(
+        api: ApiService,
+        scaleClient: NetworkScaleClient,
+        labelPrinter: WorkshopLabelPrinter,
+        settings: WorkshopHardwareSettings,
+        authRepository: AuthRepository,
+    ) : this(api, scaleClient, labelPrinter, settings, null, authRepository, true)
 
     private val operatorName =
         authRepository.cachedUser()?.fullName?.takeIf { it.isNotBlank() }
@@ -148,6 +176,115 @@ class PaintStationViewModel @Inject constructor(
 
     init {
         refreshAll()
+        refreshShiftChecklists(autoPromptStart = true)
+    }
+
+    fun refreshShiftChecklists(autoPromptStart: Boolean = false) {
+        val repo = shiftChecklistRepository ?: return
+        viewModelScope.launch {
+            when (
+                val res = repo.fetchMyActive(
+                    stationCode = "PAINT",
+                    deviceType = "STATION_TABLET",
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val data = res.data
+                    val shouldOpenStart = autoPromptStart &&
+                        data.summary.pendingStart > 0 &&
+                        repo.shouldAutoPrompt(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = "PAINT",
+                            trigger = "SHIFT_START",
+                        )
+                    if (shouldOpenStart) {
+                        repo.markAutoPrompted(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = "PAINT",
+                            trigger = "SHIFT_START",
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            checklistsData = data,
+                            activeChecklistTrigger = if (shouldOpenStart && it.activeChecklistTrigger == null) {
+                                "SHIFT_START"
+                            } else {
+                                it.activeChecklistTrigger
+                            },
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun openChecklistModal(trigger: String) {
+        _uiState.update { it.copy(activeChecklistTrigger = trigger, checklistError = null) }
+    }
+
+    fun dismissChecklistModal() {
+        _uiState.update { it.copy(activeChecklistTrigger = null, checklistError = null) }
+    }
+
+    fun submitChecklist(
+        templateId: String,
+        items: List<SubmitShiftChecklistItemRequestDto>,
+        note: String?,
+        finalize: Boolean,
+    ) {
+        val repo = shiftChecklistRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingChecklist = true, checklistError = null) }
+            val workDate = _uiState.value.checklistsData?.workDate
+            when (
+                val res = repo.submitChecklist(
+                    templateId = templateId,
+                    body = SubmitShiftChecklistRequestDto(
+                        workDate = workDate,
+                        stationCode = "PAINT",
+                        deviceType = "STATION_TABLET",
+                        note = note,
+                        finalize = finalize,
+                        items = items,
+                    ),
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(isSubmittingChecklist = false, checklistError = null) }
+                    val refreshed = repo.fetchMyActive(
+                        stationCode = "PAINT",
+                        deviceType = "STATION_TABLET",
+                    )
+                    if (refreshed is ApiResult.Success) {
+                        _uiState.update { it.copy(checklistsData = refreshed.data) }
+                        if (finalize) {
+                            val trigger = _uiState.value.activeChecklistTrigger
+                            val stillPending = when (trigger) {
+                                "SHIFT_START" -> refreshed.data.summary.pendingStart > 0
+                                "SHIFT_END" -> refreshed.data.summary.pendingEnd > 0
+                                else -> false
+                            }
+                            if (!stillPending) dismissChecklistModal()
+                        }
+                    } else if (finalize) {
+                        dismissChecklistModal()
+                    }
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "اتصال به سرور برقرار نشد.")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "نشست منقضی شده است.")
+                }
+            }
+        }
     }
 
     fun refreshAll() {

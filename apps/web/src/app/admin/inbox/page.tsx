@@ -22,6 +22,7 @@ import {
   getWorkTasks,
   getInboundReceipts,
   getOfficeKartabl,
+  getMyActiveShiftChecklists,
 } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
 import { toFa } from "@/lib/format";
@@ -37,6 +38,7 @@ import { LabelsPanel } from "../labels/page";
 import { WorkTasksPanel } from "./work-tasks-panel";
 import { InboundPanel } from "./inbound-panel";
 import { OfficeKartablPanel, SecretariatPanel } from "./office-kartabl-panel";
+import { ShiftChecklistsPanel } from "./shift-checklists-panel";
 
 function useInboxCounts(canSeeWarehouseOps: boolean) {
   const userId = useAuthStore((s) => s.user?.id);
@@ -83,6 +85,13 @@ function useInboxCounts(canSeeWarehouseOps: boolean) {
     refetchInterval: 5000,
   });
 
+  const checklists = useQuery({
+    queryKey: ["shift-checklists-count", userId],
+    queryFn: () => getMyActiveShiftChecklists({ deviceType: "WEB" }),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
   const allTasks = tasks.data ?? [];
   const activeTasks = allTasks.filter(
     (t) => t.status === "PENDING" || t.status === "IN_PROGRESS",
@@ -102,6 +111,10 @@ function useInboxCounts(canSeeWarehouseOps: boolean) {
     requests: requests.data?.length ?? 0,
     labels: labels.data?.meta?.total ?? labels.data?.data?.length ?? 0,
     inboundPending,
+    checklistsPending:
+      (checklists.data?.summary?.pendingStart ?? 0) +
+      (checklists.data?.summary?.pendingEnd ?? 0) +
+      (checklists.data?.summary?.pendingOther ?? 0),
   };
 }
 
@@ -137,7 +150,7 @@ function InboxPageContent() {
   const counts = useInboxCounts(canSeeWarehouseOps);
   const defaultTab =
     paramTab &&
-    ["office", "secretariat", "tasks", "inbound", "operations", "requests", "labels"].includes(
+    ["office", "secretariat", "tasks", "checklists", "inbound", "operations", "requests", "labels"].includes(
       paramTab,
     )
       ? paramTab
@@ -149,7 +162,7 @@ function InboxPageContent() {
   React.useEffect(() => {
     if (
       paramTab &&
-      ["office", "secretariat", "tasks", "inbound", "operations", "requests", "labels"].includes(
+      ["office", "secretariat", "tasks", "checklists", "inbound", "operations", "requests", "labels"].includes(
         paramTab,
       )
     ) {
@@ -211,6 +224,15 @@ function InboxPageContent() {
             <TabCount n={counts.officeReferrals} />
           </TabsTrigger>
 
+          <TabsTrigger
+            value="checklists"
+            className="gap-1.5 text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap data-[state=active]:bg-primary/10 data-[state=active]:text-primary"
+          >
+            <ClipboardCheck className="size-3.5" />
+            چک‌لیست‌های شیفت
+            <TabCount n={counts.checklistsPending} />
+          </TabsTrigger>
+
           {canSeeWarehouseOps && (
             <>
               <TabsTrigger
@@ -267,6 +289,10 @@ function InboxPageContent() {
 
         <TabsContent value="secretariat" className="mt-3">
           <SecretariatPanel initialCorrespondenceId={paramCorrId} />
+        </TabsContent>
+
+        <TabsContent value="checklists" className="mt-3">
+          <ShiftChecklistsPanel canManage={canSeeWarehouseOps} />
         </TabsContent>
 
         {canSeeWarehouseOps && (

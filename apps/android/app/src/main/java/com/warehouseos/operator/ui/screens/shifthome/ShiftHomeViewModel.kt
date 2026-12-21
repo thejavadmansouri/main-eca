@@ -16,8 +16,12 @@ import com.warehouseos.operator.data.repository.OfficeRepository
 import com.warehouseos.operator.data.repository.OutboxRepository
 import com.warehouseos.operator.data.repository.PhotoRepository
 import com.warehouseos.operator.data.repository.SessionRepository
+import com.warehouseos.operator.data.repository.ShiftChecklistRepository
 import com.warehouseos.operator.data.repository.WorkTaskRepository
 import com.warehouseos.operator.data.repository.WorkshopCollaborationRepository
+import com.warehouseos.operator.data.remote.dto.MyActiveShiftChecklistsResponseDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistItemRequestDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistRequestDto
 import com.warehouseos.operator.data.sync.CatalogSyncScheduler
 import com.warehouseos.operator.data.sync.SyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,6 +50,11 @@ data class ShiftHomeUiState(
     val isLoadingKioskOperators: Boolean = false,
     val isVerifyingKioskPin: Boolean = false,
     val kioskError: String? = null,
+    val checklistsData: MyActiveShiftChecklistsResponseDto? = null,
+    val activeChecklistTrigger: String? = null,
+    val isChecklistLogoutFlow: Boolean = false,
+    val isSubmittingChecklist: Boolean = false,
+    val checklistError: String? = null,
 )
 
 @HiltViewModel
@@ -57,6 +66,7 @@ class ShiftHomeViewModel @Inject constructor(
     private val chatRepository: ChatRepository,
     private val officeRepository: OfficeRepository,
     private val kioskOperatorRepository: KioskOperatorRepository,
+    private val shiftChecklistRepository: ShiftChecklistRepository,
     private val eventsSocket: EventsSocket,
     photoRepository: PhotoRepository,
     workTaskRepository: WorkTaskRepository,
@@ -100,6 +110,7 @@ class ShiftHomeViewModel @Inject constructor(
         catalogSyncScheduler.schedulePeriodic()
         refreshControlCenterCount()
         refreshCommunicationBadges()
+        refreshShiftChecklists(autoPromptStart = true)
         viewModelScope.launch {
             eventsSocket.events.collect { event ->
                 if (
@@ -108,6 +119,9 @@ class ShiftHomeViewModel @Inject constructor(
                     event.type == "office.changed"
                 ) {
                     refreshCommunicationBadges()
+                }
+                if (event.type == "shift-checklist.changed") {
+                    refreshShiftChecklists(autoPromptStart = false)
                 }
             }
         }
@@ -160,11 +174,134 @@ class ShiftHomeViewModel @Inject constructor(
         }
     }
 
+    fun refreshShiftChecklists(autoPromptStart: Boolean = false) {
+        viewModelScope.launch {
+            when (val res = shiftChecklistRepository.fetchMyActive(deviceType = "MOBILE")) {
+                is ApiResult.Success -> {
+                    val data = res.data
+                    val shouldOpenStart = autoPromptStart &&
+                        data.summary.pendingStart > 0 &&
+                        shiftChecklistRepository.shouldAutoPrompt(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = null,
+                            trigger = "SHIFT_START",
+                        )
+                    if (shouldOpenStart) {
+                        shiftChecklistRepository.markAutoPrompted(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = null,
+                            trigger = "SHIFT_START",
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            checklistsData = data,
+                            activeChecklistTrigger = if (shouldOpenStart && it.activeChecklistTrigger == null) {
+                                "SHIFT_START"
+                            } else {
+                                it.activeChecklistTrigger
+                            },
+                            isChecklistLogoutFlow = if (shouldOpenStart && it.activeChecklistTrigger == null) {
+                                false
+                            } else {
+                                it.isChecklistLogoutFlow
+                            },
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun openChecklistModal(trigger: String, forLogout: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                activeChecklistTrigger = trigger,
+                isChecklistLogoutFlow = forLogout,
+                checklistError = null,
+            )
+        }
+    }
+
+    fun dismissChecklistModal() {
+        _uiState.update {
+            it.copy(
+                activeChecklistTrigger = null,
+                isChecklistLogoutFlow = false,
+                checklistError = null,
+            )
+        }
+    }
+
+    fun submitChecklist(
+        templateId: String,
+        items: List<SubmitShiftChecklistItemRequestDto>,
+        note: String?,
+        finalize: Boolean,
+        continueAfter: Boolean,
+        onContinue: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingChecklist = true, checklistError = null) }
+            val workDate = _uiState.value.checklistsData?.workDate
+            when (
+                val res = shiftChecklistRepository.submitChecklist(
+                    templateId = templateId,
+                    body = SubmitShiftChecklistRequestDto(
+                        workDate = workDate,
+                        deviceType = "MOBILE",
+                        note = note,
+                        finalize = finalize,
+                        items = items,
+                    ),
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(isSubmittingChecklist = false, checklistError = null) }
+                    val refreshed = shiftChecklistRepository.fetchMyActive(deviceType = "MOBILE")
+                    if (refreshed is ApiResult.Success) {
+                        _uiState.update { it.copy(checklistsData = refreshed.data) }
+                        if (finalize) {
+                            val trigger = _uiState.value.activeChecklistTrigger
+                            val stillPending = when (trigger) {
+                                "SHIFT_START" -> refreshed.data.summary.pendingStart > 0
+                                "SHIFT_END" -> refreshed.data.summary.pendingEnd > 0
+                                else -> false
+                            }
+                            if (!stillPending) {
+                                dismissChecklistModal()
+                                if (continueAfter) onContinue()
+                            }
+                        }
+                    } else if (finalize) {
+                        dismissChecklistModal()
+                        if (continueAfter) onContinue()
+                    }
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "اتصال به سرور برقرار نشد.")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "نشست منقضی شده است.")
+                }
+            }
+        }
+    }
+
     fun verifyKioskPin(employeeId: String, pin: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isVerifyingKioskPin = true, kioskError = null) }
             val res = kioskOperatorRepository.verifyPin(employeeId, pin)
             _uiState.update { reduceKioskPinResult(it, res) }
+            if (res is ApiResult.Success) {
+                refreshShiftChecklists(autoPromptStart = true)
+            }
         }
     }
 
@@ -229,6 +366,9 @@ class ShiftHomeViewModel @Inject constructor(
                 is ApiResult.ServerError -> result.message
             }
             _uiState.update { it.copy(isStarting = false, error = message) }
+            if (message == null) {
+                refreshShiftChecklists(autoPromptStart = true)
+            }
         }
     }
 

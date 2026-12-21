@@ -13,6 +13,7 @@ import {
   MousePointer2,
   Rows3,
   Ruler,
+  Shapes,
   Spline,
   Table2,
 } from 'lucide-react';
@@ -61,6 +62,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
     setActiveTool,
     setStage2DViewMode,
     setBottomDrawerOpen,
+    setShapeStudioOpen,
     addRow,
     runBatchCommand,
     applyTemplateSnapshot,
@@ -160,6 +162,25 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
         >
           <Spline className="h-3.5 w-3.5" />
           <span className="absolute bottom-0.5 left-0.5 h-0 w-0 border-b-[4px] border-r-[4px] border-b-[#8a8e99] border-r-transparent" />
+        </button>
+      </CadTip>
+
+      {/* 2b. Multi-Tab Shape & Volumetric Studio (60 Shapes) */}
+      <CadTip label="استودیو شکل، قوس و ترکیب حجمی (۶۰ شکل)" side="left">
+        <button
+          type="button"
+          data-testid="tool-dock-shape-studio-btn"
+          aria-label="استودیو شکل و ترکیب حجمی"
+          onClick={() => {
+            setShapeStudioOpen(true);
+            setOpenFlyout(null);
+          }}
+          className={cn(
+            'flex h-7 w-7 items-center justify-center rounded-[2px] border transition-colors',
+            CAD_THEME.toolBtnIdle,
+          )}
+        >
+          <Shapes className="h-3.5 w-3.5 text-[#5ca7f8]" />
         </button>
       </CadTip>
 

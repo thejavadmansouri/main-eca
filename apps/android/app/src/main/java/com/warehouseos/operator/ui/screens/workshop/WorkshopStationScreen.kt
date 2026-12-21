@@ -110,6 +110,8 @@ import com.warehouseos.operator.ui.components.JalaliCalendar
 import com.warehouseos.operator.ui.components.KioskOperatorSwitchBar
 import com.warehouseos.operator.ui.components.LoadingState
 import com.warehouseos.operator.ui.components.PrimaryButton
+import com.warehouseos.operator.ui.components.ShiftChecklistCompactBar
+import com.warehouseos.operator.ui.components.ShiftChecklistModalDialog
 import com.warehouseos.operator.ui.components.SecondaryButton
 import com.warehouseos.operator.ui.components.faNum
 import com.warehouseos.operator.ui.screens.scan.BarcodeScanner
@@ -248,8 +250,20 @@ fun WorkshopStationScreen(
                     onOpenSelector = viewModel::openKioskDialog,
                     onDismissDialog = viewModel::dismissKioskDialog,
                     onVerifyPin = viewModel::verifyKioskPin,
-                    onClearOperator = viewModel::clearKioskOperator,
+                    onClearOperator = {
+                        if ((state.checklistsData?.summary?.pendingEnd ?: 0) > 0) {
+                            viewModel.openChecklistModal("SHIFT_END", pendingEndAction = "CLEAR_OPERATOR")
+                        } else {
+                            viewModel.clearKioskOperator()
+                        }
+                    },
                     onClearError = viewModel::clearKioskError,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+
+                ShiftChecklistCompactBar(
+                    data = state.checklistsData,
+                    onOpenTrigger = { trigger -> viewModel.openChecklistModal(trigger) },
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
 
@@ -310,7 +324,13 @@ fun WorkshopStationScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
-                        onClick = { showShiftHandoverDialog = true },
+                        onClick = {
+                            if ((state.checklistsData?.summary?.pendingEnd ?: 0) > 0) {
+                                viewModel.openChecklistModal("SHIFT_END", pendingEndAction = "HANDOVER")
+                            } else {
+                                showShiftHandoverDialog = true
+                            }
+                        },
                         enabled = !state.isSubmittingHandover,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -606,6 +626,45 @@ fun WorkshopStationScreen(
                     issuesNote = issuesNote,
                     solutionNote = solutionNote,
                     onSubmitted = { showShiftHandoverDialog = false },
+                )
+            },
+        )
+    }
+
+    val stationChecklistData = state.checklistsData
+    val stationChecklistTrigger = state.activeChecklistTrigger
+    if (stationChecklistData != null && stationChecklistTrigger != null) {
+        val pendingAction = state.checklistPendingEndAction
+        val continueAfterAction: (() -> Unit)? = when (pendingAction) {
+            "HANDOVER" -> { { showShiftHandoverDialog = true } }
+            "CLEAR_OPERATOR" -> { { viewModel.clearKioskOperator() } }
+            else -> null
+        }
+        ShiftChecklistModalDialog(
+            data = stationChecklistData,
+            triggerFilter = stationChecklistTrigger,
+            isSubmitting = state.isSubmittingChecklist,
+            error = state.checklistError,
+            secondaryActionLabel = when (pendingAction) {
+                "HANDOVER" -> "تحویل شیفت بدون تکمیل"
+                "CLEAR_OPERATOR" -> "پایان نوبت بدون تکمیل"
+                else -> null
+            },
+            onSecondaryAction = if (continueAfterAction != null) {
+                {
+                    viewModel.dismissChecklistModal()
+                    continueAfterAction()
+                }
+            } else null,
+            onDismiss = viewModel::dismissChecklistModal,
+            onSubmit = { templateId, items, note, finalize, continueAfter ->
+                viewModel.submitChecklist(
+                    templateId = templateId,
+                    items = items,
+                    note = note,
+                    finalize = finalize,
+                    continueAfter = continueAfter,
+                    onContinue = { continueAfterAction?.invoke() },
                 )
             },
         )

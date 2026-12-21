@@ -1,4 +1,6 @@
 import type { OptionScope, StudioRowKind } from '@warehouse-os/wood-engine';
+import { formatDoublingSummary } from './DoublingPicker';
+import { formatMiterSummary } from './MiterDualSidePicker';
 
 export type OptionUiControlType =
   | 'ENUM_CHIPS'
@@ -8,7 +10,9 @@ export type OptionUiControlType =
   | 'COMPOUND_GROUP'
   | 'COLOR_RAL'
   | 'CATALOG_PICKER'
-  | 'EDGE_4SIDE_PICKER';
+  | 'EDGE_4SIDE_PICKER'
+  | 'MITER_4SIDE_PICKER'
+  | 'DOUBLING_PICKER';
 
 export type OptionUiCategory =
   | 'FINISH'
@@ -346,24 +350,31 @@ const OPTION_UI_LIST: readonly OptionUiMeta[] = [
   },
   {
     id: 'edge.miter',
-    labelFa: 'فارسی‌بر ۴۵° لبه‌ها',
+    labelFa: 'فارسی‌بر ۴۵° لبه‌ها (پشت و رو)',
     icon: 'Scissors',
-    controlType: 'SELECT',
+    controlType: 'MITER_4SIDE_PICKER',
     category: 'EDGE',
     order: 115,
     visibleWhen: ctx => ctx.rowKind !== 'CURVE_ARCH',
-    choices: [
-      { value: 'none', labelFa: 'ندارد' },
-      { value: '1', labelFa: '۱ لبه (۴۵°)' },
-      { value: '2', labelFa: '۲ لبه (۴۵°)' },
-      { value: '4', labelFa: '۴ لبه (۴۵°)' },
-      { value: '45_top', labelFa: 'فارسی‌بر بالا' },
-      { value: '45_bottom', labelFa: 'فارسی‌بر پایین' },
-      { value: '45_left', labelFa: 'فارسی‌بر چپ' },
-      { value: '45_right', labelFa: 'فارسی‌بر راست' },
-      { value: '45_all', labelFa: 'فارسی‌بر دور تا دور' },
-    ],
-    badgeFormatter: val => (typeof val === 'string' && val !== 'none' ? `فارسی‌بر ${val}` : null),
+    hintFa: 'انتخاب گرافیکی فارسی‌بر ۴۵° برای هر ۴ لبه پشت و هر ۴ لبه رو',
+    badgeFormatter: val => {
+      const s = formatMiterSummary(val);
+      return s.active ? s.shortText : null;
+    },
+  },
+  {
+    id: 'edge.doubling',
+    labelFa: 'دوبل‌کاری / تریپل و ضخامت لایه‌ها',
+    icon: 'Layers',
+    controlType: 'DOUBLING_PICKER',
+    category: 'EDGE',
+    order: 116,
+    visibleWhen: ctx => ctx.rowKind !== 'CURVE_ARCH',
+    hintFa: 'انتخاب گرافیکی دوبل/تریپل لبه‌ای (۴ جهت) یا سرتاسری با ضخامت مستقل هر لایه ورق',
+    badgeFormatter: val => {
+      const s = formatDoublingSummary(val);
+      return s.active ? s.shortText : null;
+    },
   },
   {
     id: 'allowance.pressOversizePerSideMm',

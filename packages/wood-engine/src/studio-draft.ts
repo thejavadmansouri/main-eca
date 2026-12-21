@@ -133,6 +133,7 @@ import {
   type BlankPlannerStaveInput,
   type BlankSplitStage,
 } from './manufacturing/blank-planner.js';
+import { solvePanelDoublingParts } from './manufacturing/doubling.js';
 import {
   type AggregatedCutlistEntry,
   aggregateCutlistItems,
@@ -173,6 +174,7 @@ import {
   ENGINEERING_OPTION_REGISTRY,
   evaluateOptionDfmRules,
   getOptionDefinition,
+  isMiterActive,
   type OptionEvalContext,
   type OptionState,
   type OptionTreeInput,
@@ -421,6 +423,8 @@ export interface StudioSubmissionRecoveryState {
 export const studioProjectDefaultsSchema = z.strictObject({
   materialId: identifier.optional(),
   materialType: z.string().trim().min(1).optional(),
+  productCategory: z.enum(['DOOR', 'DRAWER', 'PANEL', 'GENERAL']).optional(),
+  role: materialRoleSchema.optional(),
   substructureMaterialId: identifier.optional(),
   substructureMaterialType: z.string().trim().min(1).optional(),
   thicknessMm: positiveMm.optional(),
@@ -1613,7 +1617,7 @@ function collectOptionOutputs(
     const def = ENGINEERING_OPTION_REGISTRY[optionId];
     if (!def || !def.appliesTo.includes(evalCtx.rowKind)) continue;
 
-    if (optionId === 'edge.miter' && entry.effectiveValue !== 'none') {
+    if (optionId === 'edge.miter' && isMiterActive(entry.effectiveValue)) {
       hasMiter = true;
     }
     if (def.cncOpsBuilder) {
@@ -1640,7 +1644,7 @@ function collectOptionOutputs(
     if (!entry.enabled || entry.effectiveValue === undefined) return;
     const def = ENGINEERING_OPTION_REGISTRY[optionId];
     if (!def || !def.appliesTo.includes(evalCtx.rowKind)) return;
-    if (optionId === 'edge.miter' && entry.effectiveValue !== 'none') hasMiter = true;
+    if (optionId === 'edge.miter' && isMiterActive(entry.effectiveValue)) hasMiter = true;
     const ctxWithScope: OptionEvalContext = {
       ...fullCtx,
       edge: edgeKey,
@@ -1695,7 +1699,7 @@ function collectOptionOutputs(
             if (!entry.enabled || entry.effectiveValue === undefined) continue;
             const def = ENGINEERING_OPTION_REGISTRY[optionId];
             if (!def || !def.appliesTo.includes(evalCtx.rowKind)) continue;
-            if (optionId === 'edge.miter' && entry.effectiveValue !== 'none') hasMiter = true;
+            if (optionId === 'edge.miter' && isMiterActive(entry.effectiveValue)) hasMiter = true;
             const zoneCtx: OptionEvalContext = { ...fullCtx, zoneId: z.id };
             if (def.cncOpsBuilder) {
               const ops = def.cncOpsBuilder(entry.effectiveValue, zoneCtx);
@@ -3262,16 +3266,43 @@ function compileSingleStudioRow(
           });
         }
 
-        const rawCutW =
+        const doublingEntry = faceTree['edge.doubling'];
+        const doublingPlan =
+          doublingEntry?.enabled
+            ? solvePanelDoublingParts({
+                partId: pId,
+                baseLabel: sp.partName ?? row.label ?? `${sp.productCategory ?? 'PANEL'} (${row.studioRowId})`,
+                panelWidthMm: finishedDims.widthMm,
+                panelHeightMm: finishedDims.heightMm,
+                baseThicknessMm: thicknessMm,
+                faceMaterialId: materialId,
+                faceMaterialType: materialType,
+                concealedMaterialId: defaults.substructureMaterialId,
+                concealedMaterialType: defaults.substructureMaterialType,
+                doubling: doublingEntry.effectiveValue,
+              })
+            : null;
+        if (doublingPlan?.active) {
+          rowIssues.push(...doublingPlan.issues);
+        }
+        const doublingTrimAdd =
+          doublingPlan?.active && doublingPlan.normalized.mode === 'FULL_LAMINATION'
+            ? doublingPlan.laminationTrimPerSideMm
+            : 0;
+        const rawCutW = Math.max(
           sp.widthMm -
-          (cutRes.edgeBandsMm.L1 ?? 0) -
-          (cutRes.edgeBandsMm.L2 ?? 0) +
-          2 * (cutRes.pressOversizePerSideMm + cutRes.cncTrimOversizePerSideMm);
-        const rawCutH =
+            (cutRes.edgeBandsMm.L1 ?? 0) -
+            (cutRes.edgeBandsMm.L2 ?? 0) +
+            2 * (cutRes.pressOversizePerSideMm + cutRes.cncTrimOversizePerSideMm),
+          doublingTrimAdd > 0 ? finishedDims.widthMm + 2 * doublingTrimAdd : 0,
+        );
+        const rawCutH = Math.max(
           sp.heightMm -
-          (cutRes.edgeBandsMm.W1 ?? 0) -
-          (cutRes.edgeBandsMm.W2 ?? 0) +
-          2 * (cutRes.pressOversizePerSideMm + cutRes.cncTrimOversizePerSideMm);
+            (cutRes.edgeBandsMm.W1 ?? 0) -
+            (cutRes.edgeBandsMm.W2 ?? 0) +
+            2 * (cutRes.pressOversizePerSideMm + cutRes.cncTrimOversizePerSideMm),
+          doublingTrimAdd > 0 ? finishedDims.heightMm + 2 * doublingTrimAdd : 0,
+        );
 
         const flatEdgeConsum = computeEdgeBandConsumptionMm(appliedFlatEdgeBands, finishedDims, activeCalc);
         if (flatEdgeConsum.belowMinPartSize) {
@@ -3315,6 +3346,49 @@ function compileSingleStudioRow(
           ...(effectiveMiterTiming ? { miterTiming: effectiveMiterTiming } : {}),
           ...bomFinishMeta,
         });
+
+        if (doublingPlan?.active) {
+          for (const sub of doublingPlan.subParts) {
+            const subKey = `doubling-${sub.layerKey}`;
+            const subPartId = partId(orderId, row.studioRowId, subKey);
+            const subRoute = buildSequencedRoute(
+              {
+                stations: ['SAW', ...(sub.hasMiter45 ? (['MITER'] as const) : []), 'GLUE', 'TRIM', 'QC_PACK'],
+                profile: null,
+                preserveExplicitOrder: false,
+                hasEdgeBanding: false,
+                requiresCnc: false,
+                hasMiter: sub.hasMiter45,
+                partId: subPartId,
+              },
+              rowIssues,
+            );
+            rowBom.push({
+              studioRowId: row.studioRowId,
+              partId: subPartId,
+              partKey: subKey,
+              partName: sub.label,
+              partKind: 'COMPONENT',
+              bomKind: 'SHEET_PART',
+              materialRole: sub.layerRole,
+              sheetNestable: true,
+              materialCostExempt: false,
+              finishedDims: { widthMm: sub.finishedWidthMm, heightMm: sub.finishedHeightMm },
+              cutDims: { widthMm: sub.finishedWidthMm, heightMm: sub.finishedHeightMm },
+              rawCutDims: { widthMm: sub.rawCutWidthMm, heightMm: sub.rawCutHeightMm },
+              thicknessMm: sub.thicknessMm,
+              quantity: row.quantity * sub.quantity,
+              materialId: sub.materialId,
+              materialType: sub.materialType,
+              grainDirection: 'NONE',
+              edgeBandsMm: {},
+              route: subRoute,
+              requiresCnc: false,
+              hasMiter45: sub.hasMiter45,
+              cncOps: [],
+            });
+          }
+        }
 
         rowBom.push(
           ...collectOptionBomAccessories({
@@ -4797,10 +4871,10 @@ function compileSingleStudioRow(
               const explicitMiterOff =
                 faceMiterOpt?.state === 'DISABLED' ||
                 faceMiterOpt?.state === 'EXPLICIT_ZERO' ||
-                (faceMiterOpt?.state === 'VALUE' && faceMiterOpt.value === 'none') ||
+                (faceMiterOpt?.state === 'VALUE' && !isMiterActive(faceMiterOpt.value)) ||
                 (faceMiterEntry !== undefined && !faceMiterEntry.enabled) ||
                 (faceMiterEntry?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
-                  faceMiterEntry?.effectiveValue === 'none');
+                  !isMiterActive(faceMiterEntry?.effectiveValue));
 
               const hasBevel =
                 stave.leftBevelDeg > 0.1 ||
@@ -5564,10 +5638,10 @@ function compileSingleStudioRow(
               const explicitMiterOff =
                 faceMiterOpt?.state === 'DISABLED' ||
                 faceMiterOpt?.state === 'EXPLICIT_ZERO' ||
-                (faceMiterOpt?.state === 'VALUE' && faceMiterOpt.value === 'none') ||
+                (faceMiterOpt?.state === 'VALUE' && !isMiterActive(faceMiterOpt.value)) ||
                 (faceMiterEntry !== undefined && !faceMiterEntry.enabled) ||
                 (faceMiterEntry?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
-                  faceMiterEntry?.effectiveValue === 'none');
+                  !isMiterActive(faceMiterEntry?.effectiveValue));
 
               const bevelValues = Object.values(bom.edgeBevelsDeg).filter(
                 (v): v is number => typeof v === 'number' && Math.abs(v) > 0.1,
@@ -6015,10 +6089,10 @@ function compileSingleStudioRow(
               const explicitMiterOff =
                 faceMiterOpt?.state === 'DISABLED' ||
                 faceMiterOpt?.state === 'EXPLICIT_ZERO' ||
-                (faceMiterOpt?.state === 'VALUE' && faceMiterOpt.value === 'none') ||
+                (faceMiterOpt?.state === 'VALUE' && !isMiterActive(faceMiterOpt.value)) ||
                 (faceMiterEntry !== undefined && !faceMiterEntry.enabled) ||
                 (faceMiterEntry?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
-                  faceMiterEntry?.effectiveValue === 'none');
+                  !isMiterActive(faceMiterEntry?.effectiveValue));
               const effectiveHasMiter45 = explicitMiterOff ? false : true;
 
               const baseBevelOps: Record<string, unknown>[] = explicitMiterOff

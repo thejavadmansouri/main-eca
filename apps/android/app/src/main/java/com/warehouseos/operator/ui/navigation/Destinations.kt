@@ -36,6 +36,7 @@ object Routes {
     const val LOCATE = "locate"
     const val MY_WORK = "my_work"
     const val WORK_TASKS = "work_tasks"
+    const val SHIFT_CHECKLISTS = "shift_checklists"
     const val SETTINGS = "settings"
     const val LINK_BARCODE = "link_barcode"
 

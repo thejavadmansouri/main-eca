@@ -320,6 +320,12 @@ export const KEYS_BY_EVENT: Record<string, string[][]> = {
     "office-correspondence",
     "sidebar-notifications",
   ),
+  "shift-checklist.changed": k(
+    "shift-checklists-templates",
+    "shift-checklists-runs",
+    "shift-checklists-my-active",
+    "shift-checklists-count",
+  ),
 };
 
 /**

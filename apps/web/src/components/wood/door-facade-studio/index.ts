@@ -14,6 +14,20 @@ export {
 } from './StudioInspector';
 export { StudioViewer3DLazy } from './StudioViewer3DLazy';
 export {
+  StudioDocumentTabBar,
+  type StudioDocumentTabBarProps,
+} from './StudioDocumentTabBar';
+export {
+  ShapeStudioWorkspace,
+  type ShapeStudioWorkspaceProps,
+} from './shape-studio/ShapeStudioWorkspace';
+export {
+  useShapeStudioStore,
+  resetShapeStudioStore,
+  type ShapeStudioStoreState,
+  type ShapeStudioTab,
+} from './shape-studio/shape-studio-store';
+export {
   StudioErrorBoundary,
   type StudioErrorBoundaryProps,
 } from './StudioErrorBoundary';

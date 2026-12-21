@@ -20,6 +20,7 @@ data class MachineDto(
     val location: String? = null,
     val currentUsage: Double = 0.0,
     val usageUnit: String = "HOURS",
+    val metersPerHour: Double? = null,
     val notes: String? = null,
     val tools: List<MachineToolRefDto>? = null,
     val servicePlans: List<MachineServicePlanDto>? = null,

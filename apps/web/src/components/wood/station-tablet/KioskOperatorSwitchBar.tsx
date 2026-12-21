@@ -26,8 +26,10 @@ import { cn } from "@/lib/utils";
  */
 export function KioskOperatorSwitchBar({
   fallbackLabel: _fallbackLabel,
+  onRequestEndShift,
 }: {
   fallbackLabel?: string;
+  onRequestEndShift?: () => boolean;
 }) {
   const queryClient = useQueryClient();
   const invalidateWorkshopQueries = React.useCallback(() => {
@@ -40,6 +42,7 @@ export function KioskOperatorSwitchBar({
         "production-matrix",
         "shopfloor-matrix",
         "cutting-list",
+        "shift-checklists-my-active",
       ].map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
     );
   }, [queryClient]);
@@ -232,6 +235,10 @@ export function KioskOperatorSwitchBar({
                 size="sm"
                 className="h-8 shrink-0 gap-1 text-rose-700 hover:text-rose-800"
                 onClick={() => {
+                  if (onRequestEndShift?.()) {
+                    setOpen(false);
+                    return;
+                  }
                   clearOperator();
                   invalidateWorkshopQueries();
                   setSelected(null);
@@ -255,6 +262,10 @@ export function KioskOperatorSwitchBar({
                 size="sm"
                 className="h-8 gap-1 text-rose-600 hover:text-rose-700"
                 onClick={() => {
+                  if (onRequestEndShift?.()) {
+                    setOpen(false);
+                    return;
+                  }
                   clearOperator();
                   invalidateWorkshopQueries();
                   setSelected(null);

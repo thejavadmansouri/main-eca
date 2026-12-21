@@ -210,8 +210,15 @@ export function StationToolsStrip({
                     {isDue ? `${toFa(m.dueServiceCount ?? 0)} سرویس سررسید` : "سرویس به‌روز"}
                   </Badge>
                 </div>
-                <div className="mt-1.5 text-[10px] text-muted-foreground font-mono">
-                  کارکرد: {toFa(Math.round(m.currentUsage).toLocaleString())} {m.usageUnit === "METERS" ? "متر" : "ساعت"}
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-muted-foreground font-mono">
+                  <span>
+                    کارکرد: {toFa((Math.round(Number(m.currentUsage || 0) * 100) / 100).toLocaleString("en-US"))} {m.usageUnit === "METERS" ? "متر" : "ساعت"}
+                  </span>
+                  {m.stationWorkload && m.stationWorkload.queuedMeters > 0 ? (
+                    <span className="text-blue-700 dark:text-blue-300 font-semibold">
+                      صف: {toFa(Math.round(m.stationWorkload.queuedMeters * 10) / 10)} متر ≈ {toFa(m.stationWorkload.estimatedHours)} س
+                    </span>
+                  ) : null}
                 </div>
               </Link>
             );

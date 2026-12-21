@@ -643,3 +643,237 @@ test('Gate 2 m3: filterProjectOptionsForRowKind propagates facade.doorModelCode 
   assert.notEqual(res1.plan.rows[0].rowEngineeringHash, res2.plan.rows[0].rowEngineeringHash);
   assert.equal(res1.plan.rows[1].rowEngineeringHash, res2.plan.rows[1].rowEngineeringHash);
 });
+
+test('Dual-side 4-edge MiterConfig validation, normalization, CNC emission, and PROJECT defaults', () => {
+  const std = engine.initialWorkshopStandards();
+  for (const k of engine.CALIBRATION_KEYS) {
+    std.calibration.standards[k] = { status: 'WORKSHOP_VERIFIED' };
+  }
+
+  // normalizeMiterValue handles legacy strings and dual-side objects
+  assert.deepEqual(engine.normalizeMiterValue('none'), {
+    front: { L1: false, L2: false, W1: false, W2: false },
+    back: { L1: false, L2: false, W1: false, W2: false },
+  });
+  assert.deepEqual(engine.normalizeMiterValue('45_all'), {
+    front: { L1: true, L2: true, W1: true, W2: true },
+    back: { L1: false, L2: false, W1: false, W2: false },
+  });
+  const dual = {
+    front: { L1: true, W1: true },
+    back: { L2: true, W2: true },
+  };
+  assert.equal(engine.isMiterActive(dual), true);
+  assert.equal(engine.isMiterActive({ front: {}, back: {} }), false);
+  assert.equal(engine.compactMiterValue(engine.normalizeMiterValue('none')), 'none');
+  assert.equal(engine.compactMiterValue(engine.normalizeMiterValue('45_all')), '45_all');
+  assert.deepEqual(engine.compactMiterValue(engine.normalizeMiterValue(dual)), dual);
+
+  // PROJECT-scope validation passes for dual-side miter AND previously ROW-only options
+  const projectIssues = engine.validateOptionsAgainstRegistry(
+    {
+      'edge.miter': { state: 'VALUE', value: dual },
+      'facade.glass': { state: 'VALUE', value: '2x2' },
+      'hardware.hingeSide': { state: 'VALUE', value: 'left' },
+      'hardware.hingeCount': { state: 'VALUE', value: 2 },
+      'edge.backGroove': { state: 'VALUE', value: 'back_left' },
+      'decor.steelStrip': { state: 'VALUE', value: 'gold' },
+      'lighting.liner': { state: 'VALUE', value: 'vertical' },
+    },
+    'PROJECT',
+    'FLAT_PANEL',
+  );
+  assert.equal(projectIssues.length, 0);
+
+  // Legacy adapter preserves dual-side miter cleanly
+  const legacy = engine.optionsToLegacyDoorControlSpecs({
+    'edge.miter': { state: 'VALUE', value: dual },
+  });
+  assert.equal(legacy.miter, 'F:L1,W1|B:L2,W2');
+  assert.deepEqual(legacy.miterConfig, engine.normalizeMiterValue(dual));
+
+  // compileStudioDraftToOrderPlan emits MITER_45 with normalized miter & MITER station
+  const plan = engine.compileStudioDraftToOrderPlan(
+    {
+      draftVersion: 2,
+      workshopStandards: std,
+      projectDefaults: {
+        materialId: 'oak_18',
+        thicknessMm: 18,
+        productCategory: 'DOOR',
+        role: 'VISIBLE_FACADE',
+        options: {
+          'edge.miter': { state: 'VALUE', value: dual },
+        },
+      },
+      rows: [
+        {
+          studioRowId: 'Dual-Miter-Row',
+          quantity: 1,
+          kind: 'FLAT_PANEL',
+          spec: { widthMm: 500, heightMm: 700, thicknessMm: 18 },
+        },
+      ],
+    },
+    { orderId: 'ORD-DUAL-MITER' },
+  );
+  const bom = plan.rows[0].bomItems[0];
+  assert.equal(bom.hasMiter45, true);
+  assert.ok(bom.route.stations.includes('MITER'));
+  const miterOp = bom.cncOps.find(op => op.type === 'MITER_45');
+  assert.ok(miterOp);
+  assert.equal(miterOp.mode, 'custom_dual');
+  assert.deepEqual(miterOp.miter, engine.normalizeMiterValue(dual));
+
+  // Conflict rule with cornerRadiusMm still triggers for active MiterConfig
+  const conflictIssues = engine.validateOptionsAgainstRegistry(
+    {
+      'edge.miter': { state: 'VALUE', value: { back: { W1: true } } },
+      'facade.cornerRadiusMm': { state: 'VALUE', value: 20 },
+    },
+    'ROW',
+    'FLAT_PANEL',
+  );
+  assert.ok(conflictIssues.some(i => i.code === 'OPTION_CONFLICT'));
+});
+
+test('edge.doubling supports FULL_LAMINATION & per-edge heterogeneous EDGE_STRIP with per-layer thicknesses and BUTT/MITER_45 corner joints', () => {
+  const std = engine.initialWorkshopStandards();
+  for (const k of engine.CALIBRATION_KEYS) {
+    std.calibration.standards[k] = { status: 'WORKSHOP_VERIFIED' };
+  }
+
+  // 1. FULL_LAMINATION triple with heterogeneous layer thicknesses: 18 + 16 + 8 = 42mm
+  const fullPlan = engine.compileStudioDraftToOrderPlan(
+    {
+      draftVersion: 2,
+      workshopStandards: std,
+      projectDefaults: {
+        materialId: 'oak_18',
+        thicknessMm: 18,
+        pressOversizePerSideMm: { state: 'EXPLICIT_ZERO' },
+        cncTrimOversizePerSideMm: { state: 'EXPLICIT_ZERO' },
+        options: {
+          'edge.doubling': {
+            state: 'VALUE',
+            value: {
+              mode: 'FULL_LAMINATION',
+              layerThicknessesMm: [16, 8],
+              laminationTrimOversizeMm: 5,
+              useSubstructureOffcut: true,
+            },
+          },
+        },
+      },
+      rows: [
+        {
+          studioRowId: 'Table-Top-1',
+          quantity: 1,
+          kind: 'FLAT_PANEL',
+          spec: { widthMm: 2000, heightMm: 900, thicknessMm: 18 },
+        },
+      ],
+    },
+    { orderId: 'ORD-DBL-FULL' },
+  );
+  assert.equal(fullPlan.dfm.status, 'OK');
+  const fullItems = fullPlan.rows[0].bomItems;
+  const mainItem = fullItems.find(b => b.partKey === 'panel');
+  const l2Item = fullItems.find(b => b.partKey === 'doubling-full-l2');
+  const l3Item = fullItems.find(b => b.partKey === 'doubling-full-l3');
+  assert.ok(mainItem && l2Item && l3Item);
+  assert.equal(mainItem.thicknessMm, 18);
+  assert.deepEqual(mainItem.rawCutDims, { widthMm: 2010, heightMm: 910 });
+  assert.ok(mainItem.route.stations.includes('GLUE'));
+  assert.ok(mainItem.route.stations.includes('TRIM'));
+  assert.equal(l2Item.thicknessMm, 16);
+  assert.equal(l2Item.materialRole, 'LAMINATION_CORE');
+  assert.deepEqual(l2Item.rawCutDims, { widthMm: 2010, heightMm: 910 });
+  assert.equal(l3Item.thicknessMm, 8);
+
+  // 2. EDGE_STRIP heterogeneous per-edge with BUTT corner deduction
+  const edgeButtPlan = engine.compileStudioDraftToOrderPlan(
+    {
+      draftVersion: 2,
+      workshopStandards: std,
+      projectDefaults: {
+        materialId: 'oak_18',
+        thicknessMm: 18,
+      },
+      rows: [
+        {
+          studioRowId: 'Door-Edge-Butt',
+          quantity: 2,
+          kind: 'FLAT_PANEL',
+          spec: { widthMm: 600, heightMm: 800, thicknessMm: 18 },
+          options: {
+            'edge.doubling': {
+              state: 'VALUE',
+              value: {
+                mode: 'EDGE_STRIP',
+                defaultDepthMm: 70,
+                layerThicknessesMm: [16],
+                cornerJoint: 'BUTT',
+                edges: {
+                  W1: { enabled: true, depthMm: 50 },
+                  L1: { enabled: true, depthMm: 80, layerThicknessesMm: [16, 8] },
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+    { orderId: 'ORD-DBL-BUTT' },
+  );
+  const buttItems = edgeButtPlan.rows[0].bomItems;
+  const w1Strip = buttItems.find(b => b.partKey === 'doubling-strip-w1-l2');
+  const l1Layer2 = buttItems.find(b => b.partKey === 'doubling-strip-l1-l2');
+  const l1Layer3 = buttItems.find(b => b.partKey === 'doubling-strip-l1-l3');
+  assert.ok(w1Strip && l1Layer2 && l1Layer3);
+  // W1 deducts L1's 80mm depth: 600 - 80 = 520mm
+  assert.deepEqual(w1Strip.finishedDims, { widthMm: 50, heightMm: 520 });
+  assert.equal(w1Strip.thicknessMm, 16);
+  assert.equal(w1Strip.quantity, 2);
+  assert.equal(w1Strip.hasMiter45, false);
+  // L1 runs full height 800mm with two layers (16mm & 8mm)
+  assert.deepEqual(l1Layer2.finishedDims, { widthMm: 80, heightMm: 800 });
+  assert.equal(l1Layer2.thicknessMm, 16);
+  assert.deepEqual(l1Layer3.finishedDims, { widthMm: 80, heightMm: 800 });
+  assert.equal(l1Layer3.thicknessMm, 8);
+
+  // 3. EDGE_STRIP with MITER_45 keeps full length and adds MITER station
+  const edgeMiterPlan = engine.compileStudioDraftToOrderPlan(
+    {
+      draftVersion: 2,
+      workshopStandards: std,
+      projectDefaults: { materialId: 'oak_18', thicknessMm: 18 },
+      rows: [
+        {
+          studioRowId: 'Door-Edge-Miter',
+          quantity: 1,
+          kind: 'FLAT_PANEL',
+          spec: { widthMm: 600, heightMm: 800, thicknessMm: 18 },
+          options: {
+            'edge.doubling': {
+              state: 'VALUE',
+              value: {
+                mode: 'EDGE_STRIP',
+                defaultDepthMm: 70,
+                layerThicknessesMm: [16],
+                cornerJoint: 'MITER_45',
+                edges: { W1: { enabled: true }, L1: { enabled: true } },
+              },
+            },
+          },
+        },
+      ],
+    },
+    { orderId: 'ORD-DBL-MITER' },
+  );
+  const w1Miter = edgeMiterPlan.rows[0].bomItems.find(b => b.partKey === 'doubling-strip-w1-l2');
+  assert.ok(w1Miter);
+  assert.deepEqual(w1Miter.finishedDims, { widthMm: 70, heightMm: 600 });
+  assert.equal(w1Miter.hasMiter45, true);
+  assert.ok(w1Miter.route.stations.includes('MITER'));
+});

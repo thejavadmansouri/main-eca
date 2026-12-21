@@ -154,6 +154,9 @@ model User {
   shiftHandoversAcknowledged   StationShiftHandover[]     @relation("ShiftHandoverAck")
   stationMemoryNotesAuthored   StationMemoryNote[]        @relation("StationMemoryAuthor")
   assignedAfterSalesFollowUps  AfterSalesFollowUp[]       @relation("AssignedAfterSalesFollowUps")
+  shiftChecklistTemplatesCreated ShiftChecklistTemplate[] @relation("ShiftChecklistTemplateCreator")
+  shiftChecklistAssignments    ShiftChecklistTemplateAssignee[] @relation("ShiftChecklistAssignedUser")
+  shiftChecklistRuns           ShiftChecklistRun[]        @relation("ShiftChecklistRunUser")
 }
 
 model Warehouse {
@@ -3611,6 +3614,8 @@ model Employee {
   adminRequestsSubject    AdminRequest[]           @relation("AdminRequestSubjectEmployee")
   attendances             EmployeeAttendance[]
   profileRecords          EmployeeProfileRecord[]
+  shiftChecklistAssignments ShiftChecklistTemplateAssignee[] @relation("ShiftChecklistAssignedEmployee")
+  shiftChecklistRuns      ShiftChecklistRun[]      @relation("ShiftChecklistRunEmployee")
 
   @@index([personnelCode])
   @@index([nationalId])
@@ -5425,10 +5430,12 @@ model ToolEvent {
   amount    Float? // مقدار کارکرد ثبت‌شده (در صورت مربوط بودن)
   cost      Float? // هزینهٔ مالی رویداد (قطعه، تعمیر، سرویس) — ریال
   note      String? // توضیح رویداد
+  sourceKey String? // کلید یکتایی برای رویدادهای خودکار ایستگاه (جلوگیری از دوباره‌شماری)
   userId    String? // ثبت‌کننده (شناسهٔ کاربر ورود کرده)
   tool      WorkshopTool @relation(fields: [toolId], references: [id], onDelete: Cascade)
   createdAt DateTime     @default(now())
 
+  @@unique([toolId, sourceKey])
   @@index([toolId, createdAt])
   @@index([type])
 }
@@ -5474,6 +5481,8 @@ model Machine {
   // کنتور کارکرد دستگاه (ساعت اسپیندل/کارکرد) — مبنای سرویس‌های USAGE
   currentUsage      Float     @default(0)
   usageUnit         String    @default("HOURS") // HOURS | METERS
+  /// سرعت/نرخ کارکرد دستگاه بر حسب متر بر ساعت جهت تبدیل خودکار متراژ ایستگاه به ساعت کاری
+  metersPerHour     Float?
   notes             String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
@@ -5555,10 +5564,12 @@ model MachineEvent {
   amount    Float?
   cost      Float?
   note      String?
+  sourceKey String? // کلید یکتایی برای رویدادهای خودکار ایستگاه (جلوگیری از دوباره‌شماری)
   userId    String?
   machine   Machine  @relation(fields: [machineId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 
+  @@unique([machineId, sourceKey])
   @@index([machineId, createdAt])
   @@index([type])
 }
@@ -6674,4 +6685,143 @@ model AiUsageLog {
   @@index([draftId, createdAt])
   @@index([sessionId])
   @@index([createdAt])
+}
+
+// ───────────────────────── چک‌لیست‌های شیفت (شروع، پایان، میانه و سفارشی) ─────────────────────────
+
+enum ShiftChecklistTrigger {
+  SHIFT_START
+  SHIFT_END
+  MID_SHIFT
+  CUSTOM
+}
+
+enum ShiftChecklistTargetMode {
+  ALL
+  CUSTOM
+}
+
+enum ShiftChecklistRunStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+}
+
+/// قالب چک‌لیست قابل تعریف توسط مدیر برای شروع شیفت، پایان شیفت یا موارد سفارشی.
+model ShiftChecklistTemplate {
+  id                  String                   @id @default(uuid())
+  title               String
+  description         String?
+  trigger             ShiftChecklistTrigger    @default(SHIFT_START)
+  category            String                   @default("GENERAL")
+  targetMode          ShiftChecklistTargetMode @default(ALL)
+  targetRoles         Role[]                   @default([])
+  targetStationCodes  String[]                 @default([])
+  targetDepartmentIds String[]                 @default([])
+  targetJobTitles     String[]                 @default([])
+  isMandatory         Boolean                  @default(true)
+  showOnMobile        Boolean                  @default(true)
+  showOnStationTablet Boolean                  @default(true)
+  isActive            Boolean                  @default(true)
+  sortOrder           Int                      @default(0)
+  createdById         String?
+  deletedAt           DateTime?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+
+  createdBy User?                            @relation("ShiftChecklistTemplateCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items     ShiftChecklistTemplateItem[]
+  assignees ShiftChecklistTemplateAssignee[]
+  runs      ShiftChecklistRun[]
+
+  @@index([isActive, deletedAt, trigger, sortOrder])
+}
+
+/// آیتم‌های یک قالب چک‌لیست.
+model ShiftChecklistTemplateItem {
+  id           String   @id @default(uuid())
+  templateId   String
+  title        String
+  description  String?
+  isRequired   Boolean  @default(true)
+  requiresNote Boolean  @default(false)
+  sortOrder    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  template ShiftChecklistTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  runItems ShiftChecklistRunItem[]
+
+  @@index([templateId, sortOrder])
+}
+
+/// تخصیص انتخابی قالب به یک کاربر یا کارمند مشخص.
+model ShiftChecklistTemplateAssignee {
+  id         String   @id @default(uuid())
+  templateId String
+  userId     String?
+  employeeId String?
+  createdAt  DateTime @default(now())
+
+  template ShiftChecklistTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  user     User?                  @relation("ShiftChecklistAssignedUser", fields: [userId], references: [id], onDelete: Cascade)
+  employee Employee?              @relation("ShiftChecklistAssignedEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([templateId])
+  @@index([userId])
+  @@index([employeeId])
+}
+
+/// اجرای روزانه یک چک‌لیست توسط یک اپراتور/کارگر مشخص (جدا از حساب مشترک تبلت).
+model ShiftChecklistRun {
+  id            String                  @id @default(uuid())
+  templateId    String
+  /// روز تقویمی تهران به فرمت YYYY-MM-DD
+  workDate      String
+  /// emp:<employeeId> یا user:<userId> برای تفکیک اپراتورها روی تبلت مشترک
+  actorKey      String
+  userId        String?
+  employeeId    String?
+  stationUserId String?
+  actorName     String
+  stationCode   String?
+  /// MOBILE | STATION_TABLET | WEB
+  deviceType    String                  @default("MOBILE")
+  trigger       ShiftChecklistTrigger
+  status        ShiftChecklistRunStatus @default(PENDING)
+  note          String?
+  startedAt     DateTime                @default(now())
+  completedAt   DateTime?
+  updatedAt     DateTime                @updatedAt
+
+  template ShiftChecklistTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  user     User?                   @relation("ShiftChecklistRunUser", fields: [userId], references: [id], onDelete: SetNull)
+  employee Employee?               @relation("ShiftChecklistRunEmployee", fields: [employeeId], references: [id], onDelete: SetNull)
+  items    ShiftChecklistRunItem[]
+
+  @@unique([templateId, workDate, actorKey])
+  @@index([workDate, trigger, status])
+  @@index([userId, workDate])
+  @@index([employeeId, workDate])
+  @@index([stationCode, workDate])
+}
+
+/// پاسخ ثبت‌شده برای هر آیتم در یک اجرای روزانه.
+model ShiftChecklistRunItem {
+  id             String    @id @default(uuid())
+  runId          String
+  templateItemId String?
+  titleSnapshot  String
+  isRequired     Boolean   @default(true)
+  checked        Boolean   @default(false)
+  note           String?
+  checkedAt      DateTime?
+  sortOrder      Int       @default(0)
+
+  run          ShiftChecklistRun           @relation(fields: [runId], references: [id], onDelete: Cascade)
+  templateItem ShiftChecklistTemplateItem? @relation(fields: [templateItemId], references: [id], onDelete: SetNull)
+
+  @@unique([runId, templateItemId])
+  @@index([runId, sortOrder])
 }

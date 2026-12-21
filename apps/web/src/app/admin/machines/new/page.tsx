@@ -23,15 +23,26 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 
-const STATIONS = [
-  { code: "SAW", name: "برش پانل" },
-  { code: "EDGE", name: "لبه‌چسبان" },
-  { code: "CNC", name: "CNC و سوراخ‌کاری" },
-  { code: "ASSM", name: "مونتاژ" },
-  { code: "PACK", name: "بسته‌بندی" },
-  { code: "PAINT", name: "رنگ و پرداخت" },
-  { code: "INST", name: "نصب" },
-];
+import { getStationMeta, WORKSHOP_STATION_REGISTRY } from "@/lib/workshop-stations";
+
+const DEFAULT_STATION_METERS_PER_HOUR: Record<string, number> = {
+  SAW: 120,
+  EDGE: 180,
+  CNC: 60,
+  DRILL: 90,
+  MITER: 80,
+  SANDING: 50,
+  GLUE: 60,
+  VENEER_PRESS: 40,
+  VACUUM: 40,
+  TRIM: 100,
+  PAINT: 30,
+  GLASS: 40,
+  ASSM: 40,
+  QC_PACK: 60,
+  LOAD: 60,
+  INST: 60,
+};
 
 export default function MachineNewPage() {
   const router = useRouter();
@@ -49,6 +60,7 @@ export default function MachineNewPage() {
     purchasePrice: 0,
     purchaseDate: "",
     usageUnit: "HOURS" as "HOURS" | "METERS",
+    metersPerHour: "",
     currentUsage: 0,
     hasOwnWorkstation: true,
     notes: "",
@@ -60,18 +72,26 @@ export default function MachineNewPage() {
     queryFn: () => getWorkshopTools(),
   });
 
+  const defaultRateForStation =
+    DEFAULT_STATION_METERS_PER_HOUR[f.stationCode] ?? 60;
+
   const createMutation = useMutation({
     mutationFn: () =>
       createMachine({
-        ...f,
-        purchasePrice: f.purchasePrice || undefined,
-        purchaseDate: f.purchaseDate || undefined,
-        currentUsage: f.currentUsage || undefined,
-        notes: f.notes || undefined,
+        code: f.code,
+        name: f.name,
+        stationCode: f.stationCode,
         brand: f.brand || undefined,
         serialNumber: f.serialNumber || undefined,
         location: f.location || undefined,
         supplier: f.supplier || undefined,
+        purchasePrice: f.purchasePrice || undefined,
+        purchaseDate: f.purchaseDate || undefined,
+        usageUnit: f.usageUnit,
+        metersPerHour: f.metersPerHour ? Number(f.metersPerHour) : undefined,
+        currentUsage: f.currentUsage || undefined,
+        hasOwnWorkstation: f.hasOwnWorkstation,
+        notes: f.notes || undefined,
         toolIds: selectedToolIds.length ? selectedToolIds : undefined,
       }),
     onSuccess: (machine) => {
@@ -110,8 +130,8 @@ export default function MachineNewPage() {
               <Select value={f.stationCode} onValueChange={(v) => setF({ ...f, stationCode: v })}>
                 <SelectTrigger className="w-full mt-1 h-9"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {STATIONS.map((s) => (
-                    <SelectItem key={s.code} value={s.code}>{s.name}</SelectItem>
+                  {WORKSHOP_STATION_REGISTRY.map((s) => (
+                    <SelectItem key={s.code} value={s.code}>{s.nameFa}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -154,9 +174,27 @@ export default function MachineNewPage() {
             </div>
             <div>
               <label className="text-[11px] font-semibold text-muted-foreground">کارکرد فعلی</label>
-              <Input type="number" min={0} value={f.currentUsage} onChange={(e) => setF({ ...f, currentUsage: Number(e.target.value) })} className="mt-1 h-9 font-mono" />
+              <Input type="number" min={0} step="any" value={f.currentUsage} onChange={(e) => setF({ ...f, currentUsage: Number(e.target.value) })} className="mt-1 h-9 font-mono" />
             </div>
             <div>
+              <label className="text-[11px] font-semibold text-muted-foreground">نرخ کارکرد (متر بر ساعت)</label>
+              <Input
+                type="number"
+                min={0.1}
+                step="any"
+                value={f.metersPerHour}
+                onChange={(e) => setF({ ...f, metersPerHour: e.target.value })}
+                placeholder={`پیش‌فرض ${getStationMeta(f.stationCode).shortFa}: ${defaultRateForStation}`}
+                className="mt-1 h-9 font-mono"
+              />
+              <p className="text-[10px] text-muted-foreground mt-1">
+                برای تبدیل خودکار متراژ ورودی ایستگاه به ساعت کاری (در صورت خالی بودن از نرخ پیش‌فرض ایستگاه استفاده می‌شود).
+              </p>
+            </div>
+            <div className="sm:col-span-2 rounded-lg border border-blue-500/25 bg-blue-500/5 px-3 py-2 text-[11px] text-blue-800 dark:text-blue-300">
+              با اتصال دستگاه به ایستگاه، متراژ و ساعت کاری قطعات عبوری از آن ایستگاه به‌صورت خودکار روی کنتور این دستگاه و تیغ‌ها/ابزارهای نصب‌شده ثبت می‌شود.
+            </div>
+            <div className="sm:col-span-2">
               <label className="text-[11px] font-semibold text-muted-foreground">یادداشت</label>
               <Input value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} className="mt-1 h-9" />
             </div>

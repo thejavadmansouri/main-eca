@@ -11,7 +11,11 @@ import com.warehouseos.operator.data.remote.dto.VeneerColorSummaryDto
 import com.warehouseos.operator.data.remote.dto.VeneerLayoutPlanDto
 import com.warehouseos.operator.data.remote.dto.VeneerStockItemDto
 import com.warehouseos.operator.data.remote.dto.WorkshopOrderSummaryDto
+import com.warehouseos.operator.data.remote.dto.MyActiveShiftChecklistsResponseDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistItemRequestDto
+import com.warehouseos.operator.data.remote.dto.SubmitShiftChecklistRequestDto
 import com.warehouseos.operator.data.remote.safeApiCall
+import com.warehouseos.operator.data.repository.ShiftChecklistRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +46,10 @@ data class VeneerStationUiState(
     val draftRequestId: String = UUID.randomUUID().toString(),
     val error: String? = null,
     val successMessage: String? = null,
+    val checklistsData: MyActiveShiftChecklistsResponseDto? = null,
+    val activeChecklistTrigger: String? = null,
+    val isSubmittingChecklist: Boolean = false,
+    val checklistError: String? = null,
 ) {
     val selectedRoll: VeneerStockItemDto?
         get() = rolls.firstOrNull { it.id == selectedRollId }
@@ -60,10 +68,24 @@ data class VeneerStationUiState(
 }
 
 @HiltViewModel
-class VeneerStationViewModel @Inject constructor(
+class VeneerStationViewModel private constructor(
     private val api: ApiService,
     private val labelPrinter: WorkshopLabelPrinter,
+    private val shiftChecklistRepository: ShiftChecklistRepository?,
+    @Suppress("UNUSED_PARAMETER") forTest: Boolean,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        api: ApiService,
+        labelPrinter: WorkshopLabelPrinter,
+        shiftChecklistRepository: ShiftChecklistRepository,
+    ) : this(api, labelPrinter, shiftChecklistRepository, false)
+
+    internal constructor(
+        api: ApiService,
+        labelPrinter: WorkshopLabelPrinter,
+    ) : this(api, labelPrinter, null, true)
 
     private val _uiState = MutableStateFlow(VeneerStationUiState())
     val uiState: StateFlow<VeneerStationUiState> = _uiState.asStateFlow()
@@ -72,6 +94,115 @@ class VeneerStationViewModel @Inject constructor(
 
     init {
         refreshAll()
+        refreshShiftChecklists(autoPromptStart = true)
+    }
+
+    fun refreshShiftChecklists(autoPromptStart: Boolean = false) {
+        val repo = shiftChecklistRepository ?: return
+        viewModelScope.launch {
+            when (
+                val res = repo.fetchMyActive(
+                    stationCode = "VENEER_PRESS",
+                    deviceType = "STATION_TABLET",
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val data = res.data
+                    val shouldOpenStart = autoPromptStart &&
+                        data.summary.pendingStart > 0 &&
+                        repo.shouldAutoPrompt(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = "VENEER_PRESS",
+                            trigger = "SHIFT_START",
+                        )
+                    if (shouldOpenStart) {
+                        repo.markAutoPrompted(
+                            workDate = data.workDate,
+                            actorKey = data.actor.actorKey,
+                            stationCode = "VENEER_PRESS",
+                            trigger = "SHIFT_START",
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            checklistsData = data,
+                            activeChecklistTrigger = if (shouldOpenStart && it.activeChecklistTrigger == null) {
+                                "SHIFT_START"
+                            } else {
+                                it.activeChecklistTrigger
+                            },
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun openChecklistModal(trigger: String) {
+        _uiState.update { it.copy(activeChecklistTrigger = trigger, checklistError = null) }
+    }
+
+    fun dismissChecklistModal() {
+        _uiState.update { it.copy(activeChecklistTrigger = null, checklistError = null) }
+    }
+
+    fun submitChecklist(
+        templateId: String,
+        items: List<SubmitShiftChecklistItemRequestDto>,
+        note: String?,
+        finalize: Boolean,
+    ) {
+        val repo = shiftChecklistRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingChecklist = true, checklistError = null) }
+            val workDate = _uiState.value.checklistsData?.workDate
+            when (
+                val res = repo.submitChecklist(
+                    templateId = templateId,
+                    body = SubmitShiftChecklistRequestDto(
+                        workDate = workDate,
+                        stationCode = "VENEER_PRESS",
+                        deviceType = "STATION_TABLET",
+                        note = note,
+                        finalize = finalize,
+                        items = items,
+                    ),
+                )
+            ) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(isSubmittingChecklist = false, checklistError = null) }
+                    val refreshed = repo.fetchMyActive(
+                        stationCode = "VENEER_PRESS",
+                        deviceType = "STATION_TABLET",
+                    )
+                    if (refreshed is ApiResult.Success) {
+                        _uiState.update { it.copy(checklistsData = refreshed.data) }
+                        if (finalize) {
+                            val trigger = _uiState.value.activeChecklistTrigger
+                            val stillPending = when (trigger) {
+                                "SHIFT_START" -> refreshed.data.summary.pendingStart > 0
+                                "SHIFT_END" -> refreshed.data.summary.pendingEnd > 0
+                                else -> false
+                            }
+                            if (!stillPending) dismissChecklistModal()
+                        }
+                    } else if (finalize) {
+                        dismissChecklistModal()
+                    }
+                }
+                is ApiResult.ServerError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = res.message)
+                }
+                is ApiResult.NetworkError -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "اتصال به سرور برقرار نشد.")
+                }
+                ApiResult.Unauthorized -> _uiState.update {
+                    it.copy(isSubmittingChecklist = false, checklistError = "نشست منقضی شده است.")
+                }
+            }
+        }
     }
 
     fun refreshAll() {

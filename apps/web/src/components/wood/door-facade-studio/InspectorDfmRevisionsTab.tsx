@@ -80,25 +80,64 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
   const draft = useStudioStore((s) => s.draft);
   const activeRowId = useStudioStore((s) => s.activeRowId);
   const compiledPlan = useStudioStore((s) => s.compiledPlan);
+  const setActiveRow = useStudioStore((s) => s.setActiveRow);
+  const focusPartForEditing = useStudioStore((s) => s.focusPartForEditing);
   const previewQuickFix = useStudioStore((s) => s.previewQuickFix);
   const applyQuickFix = useStudioStore((s) => s.applyQuickFix);
-
-  const [scopeFilter, setScopeFilter] = React.useState<"ROW" | "ALL">("ROW");
-  const [activePreview, setActivePreview] = React.useState<{
-    issueKey: string;
-    issue: DfmIssue;
-    result: QuickFixPreviewResult;
-  } | null>(null);
-
-  const [revisionsData, setRevisionsData] = React.useState<OrderRevisionsResponse | null>(null);
-  const [revisionsLoading, setRevisionsLoading] = React.useState(false);
-  const [revisionsError, setRevisionsError] = React.useState<string | null>(null);
 
   const activeRow = React.useMemo(
     () =>
       compiledPlan.rows.find((r) => r.studioRowId === activeRowId) ?? compiledPlan.rows[0],
     [compiledPlan.rows, activeRowId],
   );
+
+  const rowActionableCount = React.useMemo(
+    () => filterActionableDfmIssues(activeRow?.dfmIssues ?? [], draft.rows.length).length,
+    [activeRow?.dfmIssues, draft.rows.length],
+  );
+  const allActionableCount = React.useMemo(
+    () => filterActionableDfmIssues(compiledPlan.dfm.issues, draft.rows.length).length,
+    [compiledPlan.dfm.issues, draft.rows.length],
+  );
+
+  const userPickedScopeRef = React.useRef(false);
+  const [scopeFilter, setScopeFilter] = React.useState<"ROW" | "ALL">(() =>
+    rowActionableCount === 0 && allActionableCount > 0 ? "ALL" : "ROW",
+  );
+  const [activePreview, setActivePreview] = React.useState<{
+    issueKey: string;
+    issue: DfmIssue;
+    result: QuickFixPreviewResult;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!userPickedScopeRef.current && scopeFilter === "ROW" && rowActionableCount === 0 && allActionableCount > 0) {
+      setScopeFilter("ALL");
+    }
+  }, [scopeFilter, rowActionableCount, allActionableCount]);
+
+  const findRowIdForIssue = React.useCallback(
+    (issue: DfmIssue): { rowId: string; tab: "face_canvas" | "column_curve" } | null => {
+      const partId = issue.anchor?.partId;
+      if (!partId) return null;
+      const compiledMatch = compiledPlan.rows.find(
+        (r) =>
+          r.studioRowId === partId ||
+          r.bomItems.some((b) => b.partId === partId || b.partKey === partId),
+      );
+      if (!compiledMatch) return null;
+      const rawRow = draft.rows.find((r) => r.studioRowId === compiledMatch.studioRowId);
+      return {
+        rowId: compiledMatch.studioRowId,
+        tab: rawRow?.kind === "FLAT_PANEL" ? "face_canvas" : "column_curve",
+      };
+    },
+    [compiledPlan.rows, draft.rows],
+  );
+
+  const [revisionsData, setRevisionsData] = React.useState<OrderRevisionsResponse | null>(null);
+  const [revisionsLoading, setRevisionsLoading] = React.useState(false);
+  const [revisionsError, setRevisionsError] = React.useState<string | null>(null);
 
   const issues = React.useMemo(() => {
     const raw =
@@ -183,23 +222,31 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
           <div className="inline-flex rounded bg-[#1c1e22] p-0.5 text-[11px]">
             <button
               type="button"
-              onClick={() => setScopeFilter("ROW")}
+              data-testid="dfm-scope-row-btn"
+              onClick={() => {
+                userPickedScopeRef.current = true;
+                setScopeFilter("ROW");
+              }}
               className={cn(
                 "rounded px-2 py-0.5 font-medium",
                 scopeFilter === "ROW" ? "bg-[#38bdf8] text-[#111317]" : "text-[#c4c9d4] hover:text-white",
               )}
             >
-              ردیف فعال ({filterActionableDfmIssues(activeRow?.dfmIssues ?? [], draft.rows.length).length})
+              ردیف فعال ({rowActionableCount})
             </button>
             <button
               type="button"
-              onClick={() => setScopeFilter("ALL")}
+              data-testid="dfm-scope-all-btn"
+              onClick={() => {
+                userPickedScopeRef.current = true;
+                setScopeFilter("ALL");
+              }}
               className={cn(
                 "rounded px-2 py-0.5 font-medium",
                 scopeFilter === "ALL" ? "bg-[#38bdf8] text-[#111317]" : "text-[#c4c9d4] hover:text-white",
               )}
             >
-              کل سفارش ({filterActionableDfmIssues(compiledPlan.dfm.issues, draft.rows.length).length})
+              کل سفارش ({allActionableCount})
             </button>
           </div>
         </div>
@@ -227,6 +274,7 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
           </div>
           {blockedIssues.map((iss, idx) => {
             const key = `blocked-${iss.code}-${idx}`;
+            const target = findRowIdForIssue(iss);
             return (
               <DfmIssueCard
                 key={key}
@@ -236,6 +284,18 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
                 onPreview={() => handlePreviewFix(key, iss)}
                 onApply={() => handleApplyFix(iss)}
                 onClosePreview={() => setActivePreview(null)}
+                onJumpToRow={
+                  target
+                    ? () => {
+                        setActiveRow(target.rowId);
+                        focusPartForEditing({
+                          rowId: target.rowId,
+                          faceId: iss.anchor?.faceId,
+                          tab: target.tab,
+                        });
+                      }
+                    : undefined
+                }
               />
             );
           })}
@@ -250,6 +310,7 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
           </div>
           {warningIssues.map((iss, idx) => {
             const key = `warning-${iss.code}-${idx}`;
+            const target = findRowIdForIssue(iss);
             return (
               <DfmIssueCard
                 key={key}
@@ -259,6 +320,18 @@ export function InspectorDfmRevisionsTab({ orderId }: InspectorDfmRevisionsTabPr
                 onPreview={() => handlePreviewFix(key, iss)}
                 onApply={() => handleApplyFix(iss)}
                 onClosePreview={() => setActivePreview(null)}
+                onJumpToRow={
+                  target
+                    ? () => {
+                        setActiveRow(target.rowId);
+                        focusPartForEditing({
+                          rowId: target.rowId,
+                          faceId: iss.anchor?.faceId,
+                          tab: target.tab,
+                        });
+                      }
+                    : undefined
+                }
               />
             );
           })}
@@ -389,6 +462,7 @@ interface DfmIssueCardProps {
   onPreview: () => void;
   onApply: () => void;
   onClosePreview: () => void;
+  onJumpToRow?: () => void;
 }
 
 function DfmIssueCard({
@@ -397,6 +471,7 @@ function DfmIssueCard({
   onPreview,
   onApply,
   onClosePreview,
+  onJumpToRow,
 }: DfmIssueCardProps) {
   const isBlocked = issue.severity === "BLOCKED";
   const fa = formatDfmIssueFa(issue);
@@ -448,29 +523,46 @@ function DfmIssueCard({
         </div>
       </div>
 
-      {issue.suggestedFix && (
+      {(issue.suggestedFix || onJumpToRow) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid={`preview-fix-${issue.code}`}
-            onClick={onPreview}
-            className="h-7 gap-1 px-2 text-[11px]"
-          >
-            <Eye className="size-3" />
-            <span>پیش‌نمایش اصلاح</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            data-testid={`apply-fix-${issue.code}`}
-            onClick={onApply}
-            className="h-7 gap-1 px-2 text-[11px]"
-          >
-            <Wrench className="size-3" />
-            <span>اعمال اصلاح</span>
-          </Button>
+          {onJumpToRow && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid={`dfm-jump-row-${issue.code}`}
+              onClick={onJumpToRow}
+              className="h-7 gap-1 px-2 text-[11px]"
+            >
+              <Eye className="size-3" />
+              <span>رفتن به ردیف</span>
+            </Button>
+          )}
+          {issue.suggestedFix && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid={`preview-fix-${issue.code}`}
+                onClick={onPreview}
+                className="h-7 gap-1 px-2 text-[11px]"
+              >
+                <Eye className="size-3" />
+                <span>پیش‌نمایش اصلاح</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-testid={`apply-fix-${issue.code}`}
+                onClick={onApply}
+                className="h-7 gap-1 px-2 text-[11px]"
+              >
+                <Wrench className="size-3" />
+                <span>اعمال اصلاح</span>
+              </Button>
+            </>
+          )}
         </div>
       )}
 

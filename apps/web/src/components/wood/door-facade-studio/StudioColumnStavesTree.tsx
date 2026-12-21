@@ -452,6 +452,9 @@ export function StudioColumnStavesTree({
                   key={stave.id}
                   data-testid={`stave-row-${stave.id}`}
                   data-active-stave={isActive ? 'true' : 'false'}
+                  data-ctx-row-id={row.studioRowId}
+                  data-ctx-stave-id={stave.id}
+                  data-ctx-face-id={stave.id}
                   onClick={() => setActiveStave(stave.id)}
                   className={
                     isActive

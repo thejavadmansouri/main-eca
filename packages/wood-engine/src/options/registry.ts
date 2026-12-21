@@ -22,7 +22,7 @@ function isActiveNonNeutralValue(val: unknown): boolean {
   if (typeof val === 'number') return Number.isFinite(val) && val > 0;
   if (typeof val === 'boolean') return val;
   if (typeof val === 'object') {
-    return Object.values(val as Record<string, unknown>).some(v => typeof v === 'number' && v > 0);
+    return Object.values(val as Record<string, unknown>).some(v => isActiveNonNeutralValue(v));
   }
   return true;
 }
@@ -73,7 +73,21 @@ const handleTypeSchema = z.enum([
 ]);
 const handlePositionSchema = z.enum(['auto', 'top', 'bottom', 'center', 'left', 'right']);
 const shelfPinsSchema = z.enum(['none', 'system32_full', 'system32_mid']);
-const miterSchema = z.enum([
+export const miterSideEdgesSchema = z.strictObject({
+  L1: z.boolean().optional(),
+  L2: z.boolean().optional(),
+  W1: z.boolean().optional(),
+  W2: z.boolean().optional(),
+});
+export type MiterSideEdges = z.infer<typeof miterSideEdgesSchema>;
+
+export const miterConfigSchema = z.strictObject({
+  front: miterSideEdgesSchema.optional(),
+  back: miterSideEdgesSchema.optional(),
+});
+export type MiterConfig = z.infer<typeof miterConfigSchema>;
+
+export const legacyMiterEnumSchema = z.enum([
   'none',
   '1',
   '2',
@@ -84,6 +98,379 @@ const miterSchema = z.enum([
   '45_right',
   '45_all',
 ]);
+export type LegacyMiterMode = z.infer<typeof legacyMiterEnumSchema>;
+
+const miterSchema = z.union([legacyMiterEnumSchema, miterConfigSchema]);
+export type MiterOptionValue = z.infer<typeof miterSchema>;
+
+export interface NormalizedMiterConfig {
+  front: { L1: boolean; L2: boolean; W1: boolean; W2: boolean };
+  back: { L1: boolean; L2: boolean; W1: boolean; W2: boolean };
+}
+
+export function normalizeMiterValue(val: unknown): NormalizedMiterConfig {
+  const empty = {
+    front: { L1: false, L2: false, W1: false, W2: false },
+    back: { L1: false, L2: false, W1: false, W2: false },
+  };
+  if (val === undefined || val === null) return empty;
+  if (typeof val === 'string') {
+    switch (val) {
+      case 'none':
+      case 'DISABLED':
+      case 'EXPLICIT_ZERO':
+      case 'INHERITED':
+        return empty;
+      case '45_all':
+      case '4':
+        return {
+          front: { L1: true, L2: true, W1: true, W2: true },
+          back: { L1: false, L2: false, W1: false, W2: false },
+        };
+      case '2':
+        return {
+          front: { L1: true, L2: true, W1: false, W2: false },
+          back: { L1: false, L2: false, W1: false, W2: false },
+        };
+      case '1':
+      case '45_left':
+        return {
+          front: { L1: true, L2: false, W1: false, W2: false },
+          back: { L1: false, L2: false, W1: false, W2: false },
+        };
+      case '45_right':
+        return {
+          front: { L1: false, L2: true, W1: false, W2: false },
+          back: { L1: false, L2: false, W1: false, W2: false },
+        };
+      case '45_top':
+        return {
+          front: { L1: false, L2: false, W1: true, W2: false },
+          back: { L1: false, L2: false, W1: false, W2: false },
+        };
+      case '45_bottom':
+        return {
+          front: { L1: false, L2: false, W1: false, W2: true },
+          back: { L1: false, L2: false, W1: false, W2: false },
+        };
+      default:
+        return empty;
+    }
+  }
+  if (typeof val === 'object') {
+    const obj = val as Partial<MiterConfig>;
+    return {
+      front: {
+        L1: Boolean(obj.front?.L1),
+        L2: Boolean(obj.front?.L2),
+        W1: Boolean(obj.front?.W1),
+        W2: Boolean(obj.front?.W2),
+      },
+      back: {
+        L1: Boolean(obj.back?.L1),
+        L2: Boolean(obj.back?.L2),
+        W1: Boolean(obj.back?.W1),
+        W2: Boolean(obj.back?.W2),
+      },
+    };
+  }
+  return empty;
+}
+
+export function isMiterActive(val: unknown): boolean {
+  const n = normalizeMiterValue(val);
+  return (
+    n.front.L1 ||
+    n.front.L2 ||
+    n.front.W1 ||
+    n.front.W2 ||
+    n.back.L1 ||
+    n.back.L2 ||
+    n.back.W1 ||
+    n.back.W2
+  );
+}
+
+export function compactMiterValue(cfg: NormalizedMiterConfig): MiterOptionValue {
+  const frontAny = cfg.front.L1 || cfg.front.L2 || cfg.front.W1 || cfg.front.W2;
+  const backAny = cfg.back.L1 || cfg.back.L2 || cfg.back.W1 || cfg.back.W2;
+  if (!frontAny && !backAny) return 'none';
+  if (
+    cfg.front.L1 &&
+    cfg.front.L2 &&
+    cfg.front.W1 &&
+    cfg.front.W2 &&
+    !backAny
+  ) {
+    return '45_all';
+  }
+  const front: MiterSideEdges = {};
+  if (cfg.front.L1) front.L1 = true;
+  if (cfg.front.L2) front.L2 = true;
+  if (cfg.front.W1) front.W1 = true;
+  if (cfg.front.W2) front.W2 = true;
+  const back: MiterSideEdges = {};
+  if (cfg.back.L1) back.L1 = true;
+  if (cfg.back.L2) back.L2 = true;
+  if (cfg.back.W1) back.W1 = true;
+  if (cfg.back.W2) back.W2 = true;
+  const out: MiterConfig = {};
+  if (frontAny) out.front = front;
+  if (backAny) out.back = back;
+  return out;
+}
+
+const positiveMm = nonNegativeMm.refine(v => v > 0, {
+  message: 'Thickness/depth must be > 0',
+});
+
+export const doublingEdgeDetailSchema = z.strictObject({
+  enabled: z.boolean(),
+  depthMm: positiveMm.optional(),
+  layerThicknessesMm: z.array(positiveMm).min(1).max(3).optional(),
+});
+export type DoublingEdgeDetail = z.infer<typeof doublingEdgeDetailSchema>;
+
+export const panelDoublingEdgesSchema = z.strictObject({
+  W1: doublingEdgeDetailSchema.optional(),
+  W2: doublingEdgeDetailSchema.optional(),
+  L1: doublingEdgeDetailSchema.optional(),
+  L2: doublingEdgeDetailSchema.optional(),
+});
+export type PanelDoublingEdges = z.infer<typeof panelDoublingEdgesSchema>;
+
+export const panelDoublingConfigSchema = z.strictObject({
+  mode: z.enum(['NONE', 'EDGE_STRIP', 'FULL_LAMINATION']),
+  layerThicknessesMm: z.array(positiveMm).min(1).max(3).optional(),
+  defaultDepthMm: positiveMm.optional(),
+  edges: panelDoublingEdgesSchema.optional(),
+  cornerJoint: z.enum(['BUTT', 'MITER_45']).optional(),
+  laminationTrimOversizeMm: nonNegativeMm.optional(),
+  useSubstructureOffcut: z.boolean().optional(),
+});
+export type PanelDoublingConfig = z.infer<typeof panelDoublingConfigSchema>;
+
+export const panelDoublingOptionSchema = z.union([
+  z.literal('none'),
+  panelDoublingConfigSchema,
+]);
+export type PanelDoublingOptionValue = z.infer<typeof panelDoublingOptionSchema>;
+
+export interface NormalizedDoublingEdge {
+  enabled: boolean;
+  depthMm: number;
+  layerThicknessesMm: number[];
+  hasCustomOverride: boolean;
+  totalAddedThicknessMm: number;
+  totalThicknessMm: number;
+}
+
+export interface NormalizedPanelDoubling {
+  mode: 'NONE' | 'EDGE_STRIP' | 'FULL_LAMINATION';
+  baseThicknessMm: number;
+  defaultLayerThicknessesMm: number[];
+  defaultDepthMm: number;
+  cornerJoint: 'BUTT' | 'MITER_45';
+  laminationTrimOversizeMm: number;
+  useSubstructureOffcut: boolean;
+  edges: {
+    W1: NormalizedDoublingEdge;
+    W2: NormalizedDoublingEdge;
+    L1: NormalizedDoublingEdge;
+    L2: NormalizedDoublingEdge;
+  };
+  activeEdgeKeys: ('W1' | 'W2' | 'L1' | 'L2')[];
+  maxEffectiveThicknessMm: number;
+  maxTotalLayersCount: number;
+}
+
+const round3Opt = (v: number): number => Math.round((v + Number.EPSILON) * 1000) / 1000;
+
+export function normalizePanelDoublingValue(
+  val: unknown,
+  baseThicknessMm = 16,
+): NormalizedPanelDoubling {
+  const safeBase =
+    typeof baseThicknessMm === 'number' && Number.isFinite(baseThicknessMm) && baseThicknessMm > 0
+      ? round3Opt(baseThicknessMm)
+      : 16;
+
+  const makeEmptyEdge = (defaultDepth: number, defaultLayers: number[]): NormalizedDoublingEdge => ({
+    enabled: false,
+    depthMm: defaultDepth,
+    layerThicknessesMm: [...defaultLayers],
+    hasCustomOverride: false,
+    totalAddedThicknessMm: 0,
+    totalThicknessMm: safeBase,
+  });
+
+  if (!val || val === 'none' || val === 'NONE' || val === 'DISABLED' || val === 'EXPLICIT_ZERO' || typeof val !== 'object') {
+    const defLayers = [safeBase];
+    return {
+      mode: 'NONE',
+      baseThicknessMm: safeBase,
+      defaultLayerThicknessesMm: defLayers,
+      defaultDepthMm: 70,
+      cornerJoint: 'BUTT',
+      laminationTrimOversizeMm: 5,
+      useSubstructureOffcut: true,
+      edges: {
+        W1: makeEmptyEdge(70, defLayers),
+        W2: makeEmptyEdge(70, defLayers),
+        L1: makeEmptyEdge(70, defLayers),
+        L2: makeEmptyEdge(70, defLayers),
+      },
+      activeEdgeKeys: [],
+      maxEffectiveThicknessMm: safeBase,
+      maxTotalLayersCount: 1,
+    };
+  }
+
+  const obj = val as Partial<PanelDoublingConfig>;
+  const mode: NormalizedPanelDoubling['mode'] =
+    obj.mode === 'EDGE_STRIP' || obj.mode === 'FULL_LAMINATION' ? obj.mode : 'NONE';
+  const defaultLayerThicknessesMm =
+    Array.isArray(obj.layerThicknessesMm) && obj.layerThicknessesMm.length > 0
+      ? obj.layerThicknessesMm
+          .slice(0, 3)
+          .map(t => (typeof t === 'number' && Number.isFinite(t) && t > 0 ? round3Opt(t) : safeBase))
+      : [safeBase];
+  const defaultDepthMm =
+    typeof obj.defaultDepthMm === 'number' && Number.isFinite(obj.defaultDepthMm) && obj.defaultDepthMm > 0
+      ? round3Opt(obj.defaultDepthMm)
+      : 70;
+  const cornerJoint: 'BUTT' | 'MITER_45' = obj.cornerJoint === 'MITER_45' ? 'MITER_45' : 'BUTT';
+  const laminationTrimOversizeMm =
+    typeof obj.laminationTrimOversizeMm === 'number' &&
+    Number.isFinite(obj.laminationTrimOversizeMm) &&
+    obj.laminationTrimOversizeMm >= 0
+      ? round3Opt(obj.laminationTrimOversizeMm)
+      : 5;
+  const useSubstructureOffcut = obj.useSubstructureOffcut !== false;
+
+  const resolveEdge = (key: 'W1' | 'W2' | 'L1' | 'L2'): NormalizedDoublingEdge => {
+    const raw = obj.edges?.[key];
+    const enabled = mode === 'EDGE_STRIP' && Boolean(raw?.enabled);
+    const hasCustomDepth =
+      typeof raw?.depthMm === 'number' && Number.isFinite(raw.depthMm) && raw.depthMm > 0;
+    const hasCustomLayers =
+      Array.isArray(raw?.layerThicknessesMm) && raw.layerThicknessesMm.length > 0;
+    const depthMm = hasCustomDepth ? round3Opt(raw!.depthMm!) : defaultDepthMm;
+    const layerThicknessesMm = hasCustomLayers
+      ? raw!
+          .layerThicknessesMm!.slice(0, 3)
+          .map(t => (typeof t === 'number' && Number.isFinite(t) && t > 0 ? round3Opt(t) : safeBase))
+      : [...defaultLayerThicknessesMm];
+    const totalAddedThicknessMm = enabled
+      ? round3Opt(layerThicknessesMm.reduce((sum, t) => sum + t, 0))
+      : 0;
+    return {
+      enabled,
+      depthMm,
+      layerThicknessesMm,
+      hasCustomOverride: hasCustomDepth || hasCustomLayers,
+      totalAddedThicknessMm,
+      totalThicknessMm: round3Opt(safeBase + totalAddedThicknessMm),
+    };
+  };
+
+  const edges = {
+    W1: resolveEdge('W1'),
+    W2: resolveEdge('W2'),
+    L1: resolveEdge('L1'),
+    L2: resolveEdge('L2'),
+  };
+  const edgeKeys: ('W1' | 'W2' | 'L1' | 'L2')[] = ['W1', 'W2', 'L1', 'L2'];
+  const activeEdgeKeys = mode === 'EDGE_STRIP' ? edgeKeys.filter(k => edges[k].enabled) : [];
+
+  let maxEffectiveThicknessMm = safeBase;
+  let maxTotalLayersCount = 1;
+  if (mode === 'FULL_LAMINATION') {
+    const added = round3Opt(defaultLayerThicknessesMm.reduce((sum, t) => sum + t, 0));
+    maxEffectiveThicknessMm = round3Opt(safeBase + added);
+    maxTotalLayersCount = 1 + defaultLayerThicknessesMm.length;
+  } else if (mode === 'EDGE_STRIP' && activeEdgeKeys.length > 0) {
+    for (const k of activeEdgeKeys) {
+      const e = edges[k];
+      if (e.totalThicknessMm > maxEffectiveThicknessMm) {
+        maxEffectiveThicknessMm = e.totalThicknessMm;
+      }
+      const cnt = 1 + e.layerThicknessesMm.length;
+      if (cnt > maxTotalLayersCount) {
+        maxTotalLayersCount = cnt;
+      }
+    }
+  }
+
+  return {
+    mode,
+    baseThicknessMm: safeBase,
+    defaultLayerThicknessesMm,
+    defaultDepthMm,
+    cornerJoint,
+    laminationTrimOversizeMm,
+    useSubstructureOffcut,
+    edges,
+    activeEdgeKeys,
+    maxEffectiveThicknessMm,
+    maxTotalLayersCount,
+  };
+}
+
+export function isPanelDoublingActive(val: unknown): boolean {
+  if (!val || val === 'none' || val === 'NONE' || val === 'DISABLED' || val === 'EXPLICIT_ZERO') {
+    return false;
+  }
+  if (typeof val !== 'object') return false;
+  const obj = val as Partial<PanelDoublingConfig>;
+  if (obj.mode === 'FULL_LAMINATION') return true;
+  if (obj.mode === 'EDGE_STRIP') {
+    const edges = obj.edges;
+    if (!edges) return false;
+    return Boolean(
+      edges.W1?.enabled || edges.W2?.enabled || edges.L1?.enabled || edges.L2?.enabled,
+    );
+  }
+  return false;
+}
+
+export function compactPanelDoublingValue(
+  cfg: NormalizedPanelDoubling,
+): PanelDoublingOptionValue {
+  if (cfg.mode === 'NONE') return 'none';
+  if (cfg.mode === 'EDGE_STRIP' && cfg.activeEdgeKeys.length === 0) return 'none';
+
+  const out: PanelDoublingConfig = {
+    mode: cfg.mode,
+    layerThicknessesMm: [...cfg.defaultLayerThicknessesMm],
+    useSubstructureOffcut: cfg.useSubstructureOffcut,
+  };
+
+  if (cfg.mode === 'FULL_LAMINATION') {
+    out.laminationTrimOversizeMm = cfg.laminationTrimOversizeMm;
+    return out;
+  }
+
+  out.defaultDepthMm = cfg.defaultDepthMm;
+  out.cornerJoint = cfg.cornerJoint;
+
+  const edgesOut: PanelDoublingEdges = {};
+  const defaultLayersKey = cfg.defaultLayerThicknessesMm.join(',');
+  for (const key of ['W1', 'W2', 'L1', 'L2'] as const) {
+    const e = cfg.edges[key];
+    if (!e.enabled) continue;
+    const detail: DoublingEdgeDetail = { enabled: true };
+    if (Math.abs(e.depthMm - cfg.defaultDepthMm) > 1e-4) {
+      detail.depthMm = e.depthMm;
+    }
+    if (e.layerThicknessesMm.join(',') !== defaultLayersKey) {
+      detail.layerThicknessesMm = [...e.layerThicknessesMm];
+    }
+    edgesOut[key] = detail;
+  }
+  out.edges = edgesOut;
+  return out;
+}
 const backGrooveSchema = z.enum(['none', 'back_left', 'back_right', 'back_top', 'back_bottom']);
 const steelStripSchema = z.enum(['none', 'gold', 'silver', 'black']);
 const columnFlowerSchema = z.enum(['none', 'classic', 'neoclassic', 'fluted']);
@@ -238,7 +625,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE', 'ZONE'],
+    scope: ['PROJECT', 'ROW', 'FACE', 'ZONE'],
     appliesTo: ['FLAT_PANEL', 'COLUMN'],
     conflictsWith: ['facade.slat', 'facade.striped'],
     affectsBom: true,
@@ -278,7 +665,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE', 'ZONE'],
+    scope: ['PROJECT', 'ROW', 'FACE', 'ZONE'],
     appliesTo: ['FLAT_PANEL', 'COLUMN'],
     conflictsWith: ['facade.glass'],
     affectsBom: false,
@@ -302,7 +689,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE', 'ZONE'],
+    scope: ['PROJECT', 'ROW', 'FACE', 'ZONE'],
     appliesTo: ['FLAT_PANEL', 'COLUMN'],
     conflictsWith: ['facade.glass'],
     affectsBom: false,
@@ -363,7 +750,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE', 'ZONE'],
+    scope: ['PROJECT', 'ROW', 'FACE', 'ZONE'],
     appliesTo: ['FLAT_PANEL', 'COLUMN'],
     affectsBom: true,
     recomputesCutDims: false,
@@ -386,7 +773,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE'],
+    scope: ['PROJECT', 'ROW', 'FACE'],
     appliesTo: ['FLAT_PANEL'],
     affectsBom: false,
     recomputesCutDims: false,
@@ -404,7 +791,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 0,
     workshopDefault: 0,
     unit: 'count',
-    scope: ['ROW', 'FACE'],
+    scope: ['PROJECT', 'ROW', 'FACE'],
     appliesTo: ['FLAT_PANEL'],
     requires: ['hardware.hingeSide'],
     affectsBom: true,
@@ -436,7 +823,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'auto',
     workshopDefault: 'auto',
     unit: 'enum',
-    scope: ['ROW', 'FACE'],
+    scope: ['PROJECT', 'ROW', 'FACE'],
     appliesTo: ['FLAT_PANEL'],
     requires: ['hardware.handleType'],
     affectsBom: false,
@@ -449,7 +836,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE'],
+    scope: ['PROJECT', 'ROW', 'FACE'],
     appliesTo: ['FLAT_PANEL'],
     affectsBom: true,
     recomputesCutDims: false,
@@ -470,16 +857,44 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     affectsBom: false,
     recomputesCutDims: false,
     cncOpsBuilder: (val, ctx) =>
-      val === 'none'
+      !isMiterActive(val)
         ? []
         : [{
             type: 'MITER_45',
-            mode: val,
+            mode: typeof val === 'string' ? val : 'custom_dual',
+            miter: normalizeMiterValue(val),
             ...(ctx.edge ? { edge: ctx.edge } : {}),
             ...(ctx.zoneId ? { zoneId: ctx.zoneId } : {}),
           }],
-    routeStations: (val) => (val === 'none' ? [] : ['MITER']),
+    routeStations: (val) => (!isMiterActive(val) ? [] : ['MITER']),
     pricingKey: 'edge.miter',
+  },
+  {
+    id: 'edge.doubling',
+    schemaVersion: 1,
+    valueSchema: panelDoublingOptionSchema,
+    zeroValue: 'none',
+    workshopDefault: 'none',
+    unit: 'enum',
+    scope: ['PROJECT', 'ROW', 'FACE'],
+    appliesTo: ['FLAT_PANEL', 'COLUMN'],
+    affectsBom: true,
+    recomputesCutDims: false,
+    routeStations: (val): Station[] => {
+      if (!isPanelDoublingActive(val)) return [];
+      const norm = normalizePanelDoublingValue(val);
+      const stations: Station[] = ['GLUE', 'TRIM'];
+      if (
+        norm.mode === 'EDGE_STRIP' &&
+        norm.cornerJoint === 'MITER_45' &&
+        (norm.edges.W1.enabled || norm.edges.W2.enabled) &&
+        (norm.edges.L1.enabled || norm.edges.L2.enabled)
+      ) {
+        stations.push('MITER');
+      }
+      return stations;
+    },
+    pricingKey: 'edge.doubling',
   },
   {
     id: 'edge.bandsMm',
@@ -515,7 +930,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE', 'EDGE'],
+    scope: ['PROJECT', 'ROW', 'FACE', 'EDGE'],
     appliesTo: ['FLAT_PANEL'],
     affectsBom: false,
     recomputesCutDims: false,
@@ -530,7 +945,7 @@ const definitionsList: EngineeringOptionDefinition<any>[] = [
     zeroValue: 'none',
     workshopDefault: 'none',
     unit: 'enum',
-    scope: ['ROW', 'FACE', 'ZONE'],
+    scope: ['PROJECT', 'ROW', 'FACE', 'ZONE'],
     appliesTo: ['FLAT_PANEL', 'COLUMN'],
     affectsBom: true,
     recomputesCutDims: false,

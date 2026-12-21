@@ -294,8 +294,14 @@ export function WorkshopToolsTab() {
                         پرونده
                       </Link>
                     </div>
-                    <div className="text-[11px] text-muted-foreground mt-1 flex items-center gap-2">
+                    <div className="text-[11px] text-muted-foreground mt-1 flex flex-wrap items-center gap-2">
                       <span>دستگاه مستقر: <b>{tool.machineName || "کارگاه"}</b></span>
+                      {(tool as { machineId?: string | null; machine?: { id: string; code: string } | null }).machineId ||
+                      (tool as { machine?: { id: string; code: string } | null }).machine ? (
+                        <Badge variant="outline" className="text-[9px] py-0 px-1 border-blue-500/30 bg-blue-500/5 text-blue-700 dark:text-blue-300">
+                          کارکرد خودکار از دستگاه
+                        </Badge>
+                      ) : null}
                       <span>•</span>
                       <span>سابقۀ تیزکاری: <b>{toFa(tool.sharpeningCount)} بار</b></span>
                     </div>

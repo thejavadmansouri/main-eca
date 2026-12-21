@@ -7,6 +7,7 @@ import {
   XCircle,
   CheckCircle2,
   Layers,
+  Printer,
   Terminal,
   PanelBottomOpen,
   PanelBottomClose,
@@ -19,29 +20,46 @@ import {
   QUICK_ENTRY_TYPE_OPTIONS,
   type QuickEntryPartType,
 } from './shorthand-parser';
+import { StudioOrderSummaryDialog } from './StudioOrderSummaryTable';
 import { useStudioStore } from './studio-store';
 
 export interface StudioBottomBarProps {
   onEnterNesting?: () => void;
+  onOpenConvertOrder?: () => void;
+  projectTitle?: string;
+  customerName?: string;
+  orderCode?: string;
   storeHook?: typeof useStudioStore;
 }
 
 export function StudioBottomBar({
   onEnterNesting,
+  onOpenConvertOrder,
+  projectTitle,
+  customerName,
+  orderCode,
   storeHook = useStudioStore,
 }: StudioBottomBarProps) {
   const {
     draft,
+    activeRowId,
     compiledPlan,
     displayUnit,
     isBottomDrawerOpen,
     setBottomDrawerOpen,
+    focusPartForEditing,
     addRow,
   } = storeHook();
 
   const [cmdInput, setCmdInput] = useState('');
   const [cmdType, setCmdType] = useState<QuickEntryPartType>('DOOR');
   const [cmdError, setCmdError] = useState<string | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+
+  const openDfmCenter = () => {
+    const targetRowId = activeRowId ?? draft.rows[0]?.studioRowId ?? '';
+    focusPartForEditing({ rowId: targetRowId, tab: 'dfm_revisions' });
+  };
 
   const summary = useMemo(() => {
     let totalPieces = 0;
@@ -177,17 +195,25 @@ export function StudioBottomBar({
           <strong className="font-mono text-[#e1e3e8]">{summary.totalAreaM2.toFixed(2)} m²</strong>
         </span>
         <span className="text-[#3c3e45]">·</span>
-        <span
-          className={`inline-flex items-center gap-1 ${
+        <button
+          type="button"
+          data-testid="bottom-bar-dfm-warnings-btn"
+          onClick={openDfmCenter}
+          title="باز کردن مرکز بررسی و رفع هشدارهای DFM"
+          className={`inline-flex items-center gap-1 rounded-[2px] px-1 py-px transition hover:bg-[#36383e] ${
             summary.warningsCount > 0 ? 'text-[#d89b38]' : 'text-[#8d939e]'
           }`}
         >
           <AlertTriangle className="h-3 w-3" />
           هشدارها: <strong className="font-mono">{summary.warningsCount}</strong>
-        </span>
+        </button>
         <span className="text-[#3c3e45]">·</span>
-        <span
-          className={`inline-flex items-center gap-1 ${
+        <button
+          type="button"
+          data-testid="bottom-bar-dfm-errors-btn"
+          onClick={openDfmCenter}
+          title="باز کردن مرکز بررسی و رفع خطاهای DFM"
+          className={`inline-flex items-center gap-1 rounded-[2px] px-1 py-px transition hover:bg-[#36383e] ${
             summary.blockedCount > 0 ? 'font-semibold text-[#dc5b5b]' : 'text-[#5bb872]'
           }`}
         >
@@ -197,20 +223,48 @@ export function StudioBottomBar({
             <CheckCircle2 className="h-3 w-3" />
           )}
           خطاها: <strong className="font-mono">{summary.blockedCount}</strong>
-        </span>
+        </button>
       </div>
 
-      <CadTip label="ارسال قطعات به چیدمان و برش ورق (Nesting)" side="top">
-        <button
-          type="button"
-          disabled={summary.blockedCount > 0 || summary.nestingPartsCount === 0}
-          onClick={() => onEnterNesting?.()}
-          className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f7fe0] bg-[#1f6fd0] px-2 text-[9.5px] font-medium text-white transition hover:bg-[#2f7fe0] disabled:cursor-not-allowed disabled:border-[#3c3e45] disabled:bg-[#28292d] disabled:text-[#6d737f]"
-        >
-          <span>ورود به چیدمان</span>
-          <ArrowLeft className="h-3 w-3" />
-        </button>
-      </CadTip>
+      <div className="flex items-center gap-1.5">
+        <CadTip label="مشاهده جدول خلاصه سفارش، چاپ و تأیید" side="top">
+          <button
+            type="button"
+            data-testid="studio-open-summary-btn"
+            disabled={draft.rows.length === 0}
+            onClick={() => setSummaryOpen(true)}
+            className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#3c3e45] bg-[#28292d] px-2 text-[9.5px] font-medium text-[#d9dde4] transition hover:border-[#2f7fe0]/70 hover:bg-[#36383e] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Printer className="h-3 w-3 text-[#7dd3fc]" />
+            <span>خلاصه و پرینت</span>
+          </button>
+        </CadTip>
+
+        <CadTip label="ارسال قطعات به چیدمان و برش ورق (Nesting)" side="top">
+          <button
+            type="button"
+            disabled={summary.blockedCount > 0 || summary.nestingPartsCount === 0}
+            onClick={() => onEnterNesting?.()}
+            className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f7fe0] bg-[#1f6fd0] px-2 text-[9.5px] font-medium text-white transition hover:bg-[#2f7fe0] disabled:cursor-not-allowed disabled:border-[#3c3e45] disabled:bg-[#28292d] disabled:text-[#6d737f]"
+          >
+            <span>ورود به چیدمان</span>
+            <ArrowLeft className="h-3 w-3" />
+          </button>
+        </CadTip>
+      </div>
+
+      <StudioOrderSummaryDialog
+        open={summaryOpen}
+        onOpenChange={setSummaryOpen}
+        draft={draft}
+        compiledPlan={compiledPlan}
+        displayUnit={displayUnit}
+        projectTitle={projectTitle}
+        customerName={customerName}
+        orderCode={orderCode}
+        onProceedNesting={onEnterNesting}
+        onProceedConvertOrder={onOpenConvertOrder}
+      />
     </footer>
   );
 }
