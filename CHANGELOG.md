@@ -27,6 +27,13 @@
 
 ## Unreleased
 
+### ترمیم تاریخچه Migrationهای Prisma و آماده‌سازی محیط ابری Codespaces (2026-12-28)
+
+- افزودن مایگریشن جبرانی idempotent در `apps/api/prisma/migrations/20261014000000_erp_core_modules_catchup` برای ۵۳ جدول، ۵ enum، ۱۹ ستون و ایندکس‌ها/کلیدهای خارجی جاافتاده بین `20261013` و `20261119` (از جمله `ProductionOrder` و `WoodOffcut`) به‌گونه‌ای که هم روی دیتابیس کاملاً خالی (`prisma migrate deploy`) بدون خطای `P3018` اجرا شود و هم روی نصب‌های موجود بدون تداخل و از دست رفتن داده اعمال گردد.
+- افزودن مایگریشن `20261228000000_cheque_status_and_machine_index_catchup` برای همگام‌سازی مقادیر `ChequeStatus` (`PASSED`, `RETURNED`, `CANCELLED`) و ایندکس `Machine_code_idx`.
+- بازطراحی `.devcontainer/devcontainer.json` همراه با `.devcontainer/docker-compose.yml` (PostgreSQL 17 ایزوله)، `.devcontainer/post-create.sh` (تولید امن `JWT_SECRET`، اجرای `prisma migrate deploy` و سید امن `seed.ts` + `seed-dev.ts`)، پورت‌های خصوصی `3000`/`3001` و بهینه‌سازی حافظه برای Codespace با ۲ هسته و ۸ گیگابایت رم.
+- افزودن پشتیبانی دامنه‌های پیش‌نمایش Codespaces (`*.app.github.dev`, `*.github.dev`) در `apps/web/next.config.ts` (`allowedDevOrigins`) و `apps/api/src/main.ts` (CORS مشروط به `CODESPACES=true`) و مستندسازی گردش کار چندایجنتی و همگام‌سازی امن لوکال در `docs/CLOUD_WORKFLOW.md`.
+
 ### استودیو طراحی شکل و ترکیب حجمی (Shape & Volumetric Studio) در `wood-engine` و `DoorFacadeStudio` (2026-12-21)
 
 - افزودن ماژول هندسی `@warehouse-os/wood-engine/src/geometry/shape-composer/` شامل موتور Polyarc (`shape-library.ts`)، بانک **۶۰ شکل استاندارد کابینت‌سازی و CNC** در ۷ دسته با اصطلاحات استاندارد فارسی، ابزارهای ویرایش گره/قوس/فیلت محدب و مقعر (`applyVertexFillet`, `splitPolyarcSegment`, `mirrorPolyarc`) و حل‌گر ترکیب حجمی (`shape-boolean-solver.ts`) با پشتیبانی از `SUBTRACT` / `ADD` / `INTERSECT` / `FRAME` / `INDEPENDENT`، کسر هوشمند عمق یونیت جزیره، عرض طبقات کافی‌بار، عرض کابینت‌های کناری هود، بررسی فنی DFM، خروجی واقعی DXF با کد قوس `42` (Bulge) و تبدیل مستقیم به `StudioRow`.

@@ -57,6 +57,10 @@ async function bootstrap() {
   const privateLan =
     /^https?:\/\/(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/;
   const tauri = /^(tauri:\/\/localhost|http:\/\/tauri\.localhost)$/;
+  const codespaces =
+    process.env.CODESPACES === 'true'
+      ? /^https:\/\/[a-z0-9-]+-\d+\.app\.github\.dev$/
+      : null;
 
   app.enableCors({
     origin: (
@@ -72,7 +76,8 @@ async function bootstrap() {
         ? allowedOrigins.includes(origin)
         : loopback.test(origin) ||
           privateLan.test(origin) ||
-          tauri.test(origin);
+          tauri.test(origin) ||
+          (codespaces ? codespaces.test(origin) : false);
       return cb(null, ok);
     },
     credentials: true,
