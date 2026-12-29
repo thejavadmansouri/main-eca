@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio S6 — Build and resize linear kitchen runs with base units, wall units, doors and shelves.
+
 - Studio S5 — Draw a custom arch in its own tab and place it on a resizable Cafe Bar.
 
 - Studio S4 — Persist profile dimensions and safely rebuild anchored fronts after resizing.

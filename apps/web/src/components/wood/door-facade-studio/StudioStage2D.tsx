@@ -1,5 +1,6 @@
 'use client';
 
+import { KitchenDesigner } from './KitchenDesigner';
 import { GuidedDesign } from './GuidedDesign';
 import { ZoomContext } from './workspace/Menus';
 import * as React from 'react';
@@ -172,7 +173,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         >
         <Ruler className="mb-2 h-8 w-8 text-[#38bdf8]" />
         <h3 className="text-sm font-semibold text-[#f3f4f6]">چه چیزی می‌خواهی بسازی؟</h3>
-        <div className="mt-3"><GuidedDesign /></div>
+        <div className="mt-3 flex flex-wrap justify-center gap-2"><GuidedDesign /><KitchenDesigner /></div>
         <p className="mt-4 text-xs text-slate-300">یا با یک نمونهٔ آماده شروع کن</p>
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <button

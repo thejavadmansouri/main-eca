@@ -2,6 +2,7 @@
 
 import { savedDesign } from './guided-design';
 import { DesignEditor } from './GuidedDesign';
+import { KitchenDesigner } from './KitchenDesigner';
 import { DrawArch } from './DesignControls';
 import { pasteSize } from './paste-size';
 import * as React from 'react';
@@ -304,6 +305,7 @@ export function StudioDocumentTabBar({
         {/* Left: Cross-Tab Copy / Paste & Open From Other Project */}
         <div className="flex shrink-0 items-center gap-1">
           {!isShapeStudioOpen && <DrawArch/>}
+          {!isShapeStudioOpen && !!activeMainRow && <KitchenDesigner compact row={activeMainRow}/>}
           {guide && <button type="button" data-testid="edit-guide" className="rounded border border-sky-700 px-2 py-1 text-xs text-sky-200" onClick={()=>setGuideOpen(true)}>اندازه و نما</button>}
           {!isShapeStudioOpen && !guide && activeMainRow && (
             <button
