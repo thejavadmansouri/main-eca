@@ -2175,6 +2175,7 @@ export type StudioGridActionDetail =
   | { type: 'openColumnManager' }
   | { type: 'openSettings' }
   | { type: 'openSelectiveCopy'; rowId: string }
+  | { type: 'openRowDetails'; rowId: string }
   | { type: 'toggleExpandedDrawer'; rowId: string };
 
 export function dispatchGridAction(detail: StudioGridActionDetail): void {

@@ -149,11 +149,7 @@ function makeTabSpec(params: {
   };
 }
 
-function createInitialTabs(): { tabs: ShapeStudioTab[]; clipboard: ShapeClipboardItem } {
-  const arch = getTemplate('arch_three_center');
-  const islandCut = getTemplate('cab_island_end');
-  const hoodSemi = getTemplate('hood_semi');
-
+function createInitialTabs(): { tabs: ShapeStudioTab[]; clipboard: null } {
   const tabs: ShapeStudioTab[] = [
     makeTabSpec({
       id: 'shape-tab-1',
@@ -162,81 +158,13 @@ function createInitialTabs(): { tabs: ShapeStudioTab[]; clipboard: ShapeClipboar
       initialShapeId: 'arch_three_center',
     }),
     makeTabSpec({
-      id: 'shape-tab-2',
-      titleFa: 'کافی‌بار',
-      kind: 'COFFEE_BAR',
-      initialLayer: {
-        id: 'shape-lyr-1',
-        nameFa: arch.nameFa,
-        op: 'SUBTRACT',
-        visible: true,
-        locked: false,
-        xMm: 0,
-        yMm: -220,
-        widthMm: 1260,
-        heightMm: 920,
-        rotDeg: 0,
-        depthMode: 'THROUGH',
-        skinMethod: '5+3',
-        normGeom: clonePolyarcGeom(arch.geom),
-      },
-    }),
-    makeTabSpec({
-      id: 'shape-tab-3',
-      titleFa: 'جزیره آشپزخانه',
-      kind: 'ISLAND',
-      initialLayer: {
-        id: 'shape-lyr-2',
-        nameFa: islandCut.nameFa,
-        op: 'SUBTRACT',
-        visible: true,
-        locked: false,
-        xMm: 0,
-        yMm: -240,
-        widthMm: 900,
-        heightMm: 420,
-        rotDeg: 0,
-        depthMode: 'THROUGH',
-        skinMethod: '3+3+3',
-        normGeom: clonePolyarcGeom(islandCut.geom),
-      },
-    }),
-    makeTabSpec({
-      id: 'shape-tab-4',
-      titleFa: 'باکس بالای گاز',
-      kind: 'HOOD',
-      initialLayer: {
-        id: 'shape-lyr-3',
-        nameFa: hoodSemi.nameFa,
-        op: 'ADD',
-        visible: true,
-        locked: false,
-        xMm: 0,
-        yMm: -280,
-        widthMm: 980,
-        heightMm: 340,
-        rotDeg: 0,
-        depthMode: 'THROUGH',
-        skinMethod: 'Kerf 16+3',
-        normGeom: clonePolyarcGeom(hoodSemi.geom),
-      },
-    }),
-    makeTabSpec({
       id: 'shape-tab-5',
       titleFa: 'درب و نمای CNC',
       kind: 'DOOR_PANEL',
     }),
   ];
 
-  const clipboard: ShapeClipboardItem = {
-    nameFa: arch.nameFa,
-    normGeom: clonePolyarcGeom(arch.geom),
-    widthMm: arch.defaultWidthMm,
-    heightMm: arch.defaultHeightMm,
-    sourceTabTitle: 'بوم طراحی شکل',
-  };
-
-  return { tabs, clipboard };
+  return { tabs, clipboard: null };
 }
 
 export interface PasteShapeOptions {
@@ -347,7 +275,7 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
   addNewTab: (kind = 'SHAPE_CANVAS', titleFa) => {
     const id = `shape-tab-${tabCounter++}`;
     const label = titleFa?.trim() || `طرح جدید ${tabCounter - 10}`;
-    const tab = makeTabSpec({ id, titleFa: label, kind, initialShapeId: 'cab_island_end' });
+    const tab = makeTabSpec({ id, titleFa: label, kind, initialShapeId: 'door_rect' });
     set(s => ({ tabs: [...s.tabs, tab], activeTabId: id }));
     return id;
   },

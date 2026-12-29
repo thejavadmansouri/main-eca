@@ -429,6 +429,7 @@ describe("Phase 1 Multi-Part Control, Draggable HUD & Monochrome Icon Bulk Bar",
 
     render(<DoorFacadeStudio orderId="test-grid-multi" />);
 
+    fireEvent.click(screen.getByTestId("studio-menu-view"));
     const gridBtn = screen.getByTestId("toggle-cad-grid");
     fireEvent.mouseEnter(gridBtn);
 

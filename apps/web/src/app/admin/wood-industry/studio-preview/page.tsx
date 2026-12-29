@@ -29,10 +29,6 @@ import { StudioOrderSummaryTable } from "@/components/wood/door-facade-studio/St
 import { StudioTemplatePickerDialog } from "@/components/wood/door-facade-studio/StudioTemplatePickerDialog";
 import { StudioViewer3DLazy } from "@/components/wood/door-facade-studio/StudioViewer3DLazy";
 import { studioPlanToWizardNestingParts } from "@/components/wood/door-facade-studio/studio-wizard-adapter";
-import {
-  createKardoWorkshopStandards,
-  createPresetRow,
-} from "@/components/wood/door-facade-studio/studio-presets";
 import { CAD_THEME } from "@/components/wood/door-facade-studio/cad-theme";
 import type { AutosaveStatus } from "@/components/wood/door-facade-studio/ProjectDefaultsBar";
 import { useStudioStore } from "@/components/wood/door-facade-studio/studio-store";
@@ -70,68 +66,7 @@ import {
 import { StudioApprovalBar } from "@/components/studio-agent/StudioApprovalBar";
 import { cn } from "@/lib/utils";
 
-export function createPreviewSampleDraft(): StudioDraft {
-  return {
-    draftVersion: 2,
-    orderId: "STUDIO-PREVIEW-1",
-    workshopStandards: createKardoWorkshopStandards(),
-    projectDefaults: {
-      materialId: "mdf_raw_18",
-      materialType: "ام‌دی‌اف خام ۱۸ میل",
-      thicknessMm: 18,
-      pressOversizePerSideMm: { state: "VALUE", value: 10 },
-      cncTrimOversizePerSideMm: { state: "VALUE", value: 0 },
-      edgeBandsMm: { state: "VALUE", value: { L1: 2, L2: 2, W1: 2, W2: 2 } },
-      options: {
-        "finish.coating": { state: "VALUE", value: "POLYURETHANE" },
-        "allowance.pressOversizePerSideMm": { state: "VALUE", value: 10 },
-      },
-    },
-    rows: [
-      createPresetRow("col_customer_6stave", {
-        rowId: "preview-col-6stave",
-        rowOrder: 0,
-        thicknessMm: 16,
-      }),
-      createPresetRow("col_rect_filleted_r100", {
-        rowId: "preview-col-fillet",
-        rowOrder: 1,
-        thicknessMm: 18,
-      }),
-      createPresetRow("door_shaker", {
-        rowId: "preview-door-1",
-        rowOrder: 2,
-        thicknessMm: 18,
-      }),
-      createPresetRow("hood_canopy_convex", {
-        rowId: "preview-curve-1",
-        rowOrder: 3,
-        thicknessMm: 18,
-      }),
-    ],
-  };
-}
-
-export function createEmptyFreeEntryDraft(
-  projectId = createNewFreeEntryProjectId(),
-  projectTitle = "پروژه جدید",
-): StudioDraft {
-  return {
-    draftVersion: 2,
-    orderId: projectId,
-    projectTitle,
-    workshopStandards: createKardoWorkshopStandards(),
-    projectDefaults: {
-      materialId: "raw_mdf_16",
-      materialType: "ام‌دی‌اف خام ۱۶ میل",
-      thicknessMm: 16,
-      pressOversizePerSideMm: { state: "INHERITED" },
-      cncTrimOversizePerSideMm: { state: "INHERITED" },
-      edgeBandsMm: { state: "INHERITED" },
-    },
-    rows: [],
-  };
-}
+import {createPreviewSampleDraft,createEmptyFreeEntryDraft} from "./preview-drafts";
 
 function StudioPreviewPageContent() {
   const searchParams = useSearchParams();
@@ -819,35 +754,17 @@ function StudioPreviewPageContent() {
 
   const activeTitle = (draft.projectTitle ?? "پروژه جدید").trim() || "پروژه جدید";
 
-  return (
-    <div
-      dir="rtl"
-      data-testid="studio-preview-page"
-      className="flex w-full min-w-0 max-w-full flex-col gap-2 overflow-x-hidden"
-    >
-      <header
-        className={cn(
-          "flex min-h-[30px] w-full min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-[3px] border px-2 py-0.5",
-          CAD_THEME.ribbonBg,
-        )}
-      >
-        <div className="flex flex-wrap items-center gap-2">
+  const editing = !showStartScreen && activeView === "studio" && !isApprovalLocked;
+  const navigation = (
+    <div className="flex max-w-full flex-wrap items-center gap-1.5">
+      <h1 className="sr-only">استودیو طراحی کاردو</h1>
           <Link
             href="/admin/wood-industry"
-            className="inline-flex h-6 items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#36383e] px-2 text-[10.5px] font-medium text-[#e8e9ec] hover:bg-[#43464e]"
+            className="inline-flex h-7 items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#36383e] px-2 text-[10.5px] font-medium text-[#e8e9ec] hover:bg-[#43464e]"
           >
             <ArrowRight className="size-3" />
             <span>بازگشت</span>
           </Link>
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="size-3 text-[#5ca7f8]" />
-            <h1 className="text-[11px] font-bold text-[#e8e9ec]">
-              استودیو تخصصی درب، نما، هلال هود، کافی‌بار و ستون کاردو
-            </h1>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
           <div
             role="tablist"
             aria-label="حالت صفحه استودیو و چیدمان"
@@ -863,14 +780,14 @@ function StudioPreviewPageContent() {
                 setActiveView("studio");
               }}
               className={cn(
-                "inline-flex h-6 items-center gap-1 border-l border-[#2e3036] px-2.5 text-[10.5px] font-medium transition-colors",
+                "inline-flex h-7 items-center gap-1 border-l border-[#2e3036] px-2.5 text-[10.5px] font-medium transition-colors",
                 activeView === "studio"
                   ? "bg-[#114c86] font-semibold text-white"
                   : "text-[#b2b5bd] hover:text-white",
               )}
             >
               <PencilRuler className="size-3" />
-              <span>استودیو طراحی</span>
+              <span>طراحی</span>
             </button>
             <button
               type="button"
@@ -879,7 +796,7 @@ function StudioPreviewPageContent() {
               data-testid="preview-tab-nesting"
               onClick={handleEnterNesting}
               className={cn(
-                "inline-flex h-6 items-center gap-1 px-2.5 text-[10.5px] font-medium transition-colors",
+                "inline-flex h-7 items-center gap-1 px-2.5 text-[10.5px] font-medium transition-colors",
                 activeView === "nesting"
                   ? "bg-[#114c86] font-semibold text-white"
                   : "text-[#b2b5bd] hover:text-white",
@@ -889,22 +806,26 @@ function StudioPreviewPageContent() {
               <span>چیدمان و برش ({nestingResult.nestableRawParts.length})</span>
             </button>
           </div>
-
+      {!showStartScreen && (
           <Button
             type="button"
             variant="outline"
             size="sm"
             data-testid="preview-clear-canvas-btn"
             onClick={() => startNewEmptyProject("پروژه جدید")}
-            className="h-6 gap-1 rounded-[2px] border-[#4a4d55] bg-[#36383e] px-2 text-[10.5px] text-[#e8e9ec] hover:bg-[#43464e]"
+            className="h-7 gap-1 rounded-[2px] border-[#4a4d55] bg-[#36383e] px-2 text-[10.5px] text-[#e8e9ec] hover:bg-[#43464e]"
           >
             <Eraser className="size-3" />
             <span>بوم خالی</span>
           </Button>
+      )}
+    </div>
+  );
+  const sampleAction = (
 
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             onClick={() => {
               const sampleDraft = createPreviewSampleDraft();
@@ -923,13 +844,25 @@ function StudioPreviewPageContent() {
               setShowStartScreen(false);
               setActiveView("studio");
             }}
-            className="h-6 gap-1 rounded-[2px] border-[#4a4d55] bg-[#36383e] px-2 text-[10.5px] text-[#e8e9ec] hover:bg-[#43464e]"
+            className="h-8 w-full justify-start gap-1 px-2.5 text-[11px] text-[#e8e9ec] hover:bg-[#114c86] hover:text-white"
           >
             <RotateCcw className="size-3" />
-            <span>نمونه استاندارد ({rowsCount})</span>
+            <span>باز کردن نمونه استاندارد</span>
           </Button>
-        </div>
-      </header>
+  );
+
+  return (
+    <div
+      dir="rtl"
+      data-testid="studio-preview-page"
+      className="flex w-full min-w-0 max-w-full flex-col gap-2 overflow-x-hidden"
+    >
+      {!editing && (
+        <header className={cn("flex min-h-9 flex-wrap items-center justify-between gap-2 rounded border px-2 py-1", CAD_THEME.ribbonBg)}>
+          {navigation}
+          <div>{sampleAction}</div>
+        </header>
+      )}
 
       {remoteDraftId && (
         <StudioApprovalBar
@@ -1222,6 +1155,8 @@ function StudioPreviewPageContent() {
         <div className={cn(isApprovalLocked && "pointer-events-none opacity-90 select-none")}>
         <StudioErrorBoundary>
           <DoorFacadeStudio
+            projectNavigation={editing ? navigation : undefined}
+            projectFileActions={editing ? sampleAction : undefined}
             orderId={projectId}
             projectTitle={activeTitle}
             customerName={assignedCustomer?.fullName}

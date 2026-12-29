@@ -203,6 +203,8 @@ export type StudioStage2DViewMode =
   | 'seam_plan'
   | 'cnc_section';
 export type StudioInspectorTabId =
+  | 'selected_part'
+  | 'composite_project'
   | 'volumes'
   | 'options'
   | 'face_canvas'

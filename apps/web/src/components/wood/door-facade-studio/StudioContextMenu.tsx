@@ -1,6 +1,11 @@
 'use client';
 
 import * as React from 'react';
+import type { ParametricAssemblySpec } from '@warehouse-os/wood-engine';
+import { getContextSections } from './StudioInspector';
+import { ContextPartEditor } from './ContextPartEditor';
+import { findParametricPartForKey } from './scene-visibility';
+import { deriveFaceIdFrom3DPartKey, isPlate3DPartKey } from './scene-part-labels';
 import {
   ArrowDown,
   ArrowLeft,
@@ -82,6 +87,9 @@ export interface StudioContextMenuTarget {
   y: number;
   rowId: string | null;
   faceId: string | null;
+  partId?: string;
+  partKey?: string;
+  partLabel?: string;
   staveId?: string | null;
   colKey?: string | null;
   cellOptionId?: string | null;
@@ -91,6 +99,7 @@ export interface StudioContextMenuTarget {
 export interface StudioContextMenuProps {
   target: StudioContextMenuTarget | null;
   onClose: () => void;
+  onOpenRowDetails?: (rowId: string) => void;
   onToggleFullscreen: () => void;
   has3DViewer?: boolean;
 }
@@ -118,6 +127,7 @@ export { isNativeEditableTarget };
 export function StudioContextMenu({
   target,
   onClose,
+  onOpenRowDetails,
   onToggleFullscreen,
   has3DViewer = false,
 }: StudioContextMenuProps): React.JSX.Element | null {
@@ -159,6 +169,11 @@ export function StudioContextMenu({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        const back = menuRef.current?.querySelector<HTMLButtonElement>('[data-testid="ctx-editor-close"]');
+        if (back) {
+          back.click();
+          return;
+        }
         onClose();
       }
     };
@@ -196,17 +211,27 @@ export function StudioContextMenu({
     colSpec && Array.isArray((colSpec.columnSpec as { staves?: StaveSpec[] } | undefined)?.staves)
       ? ((colSpec.columnSpec as { staves: StaveSpec[] }).staves)
       : [];
-  const activeStave: StaveSpec | null =
-    target.staveId && staves.length > 0
-      ? (staves.find(s => s.id === target.staveId) ?? null)
-      : target.faceId && staves.length > 0
-        ? (staves.find(s => s.id === target.faceId) ?? null)
-        : null;
+  // The viewer may normalize a chain key like stave-4 to face-4. Use the real
+  // stave ID for edits so that a face never resizes the entire chain.
+  const activeStave = staves.find(s => s.id === target.staveId)
+    ?? staves.find(s => s.id === target.partKey)
+    ?? staves.find(s => s.id === target.faceId)
+    ?? null;
 
-  const effectiveFaceId = target.faceId ?? activeStave?.id ?? null;
-  const isFaceMode = Boolean(row && row.kind === 'COLUMN' && (target.staveId || effectiveFaceId));
+  const part = row?.kind === 'PARAMETRIC_ASSEMBLY'
+    ? findParametricPartForKey(row.spec as unknown as ParametricAssemblySpec, target.partKey, target.partId)
+    : undefined;
+  const effectiveFaceId = part ? `part:${part.partId}:FRONT` :
+    activeStave?.id ?? target.faceId ?? (target.partKey ? deriveFaceIdFrom3DPartKey(target.partKey) : null);
+  const isPlate = row?.kind === 'COLUMN' && isPlate3DPartKey(target.partKey ?? effectiveFaceId ?? '');
+  const isFaceMode = Boolean(row?.kind === 'COLUMN' && effectiveFaceId && !isPlate);
+  const partOnly = isPlate || Boolean((row?.kind === 'PARAMETRIC_ASSEMBLY' || row?.kind === 'COMPOSITE_PROJECT')
+    && (target.partKey || effectiveFaceId || target.partId));
+  const sections = row ? getContextSections(row.kind).filter(s =>
+    s.id !== 'selected_part' || effectiveFaceId?.startsWith('part:')) : [];
+  const primary = sections.find(s => s.id === 'selected_part') ?? sections.find(s => s.defaultOpen) ?? sections[0];
   const isCellMode = Boolean(row && target.cellOptionId && cellOptionMeta && !isFaceMode);
-  const isRowMode = Boolean(row && !isCellMode && !isFaceMode);
+  const isRowMode = Boolean(row && !isCellMode && !isFaceMode && !partOnly);
 
   const currentRowType: QuickEntryPartType | null = row ? detectRowQuickEntryType(row) : null;
   const isFaceHidden = Boolean(
@@ -218,7 +243,7 @@ export function StudioContextMenu({
   const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
   const menuW = 276;
-  const approxH = isRowMode ? 430 : isFaceMode ? 360 : isCellMode ? 330 : 310;
+  const approxH = row ? Math.min(570, winH - 20) : 310;
   const leftPx = Math.max(8, Math.min(target.x, Math.max(8, winW - menuW - 12)));
   const topPx = Math.max(8, Math.min(target.y, Math.max(8, winH - approxH - 12)));
 
@@ -303,17 +328,41 @@ export function StudioContextMenu({
       role="menu"
       aria-label="منوی اختصاصی استودیو کاردو"
       data-testid="studio-context-menu"
-      style={{ top: `${topPx}px`, left: `${leftPx}px`, width: `${menuW}px` }}
-      onContextMenu={e => e.preventDefault()}
-      className="fixed z-[120] overflow-hidden rounded-lg border border-[#454a54] bg-[#24262b] p-1 text-[11.5px] text-[#f3f4f6] shadow-2xl"
+      onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}
+      style={{ top: topPx, left: leftPx, width: Math.min(menuW, winW - 16),
+        maxHeight: `calc(100dvh - ${topPx + 8}px)`, scrollbarWidth: 'thin' }}
+      className="fixed z-[220] overflow-y-auto overscroll-contain rounded border border-[#454a54] bg-[#24262b] p-1 text-[11.5px] text-[#f3f4f6] shadow-2xl"
     >
       {/* Context-Aware Header */}
       <div className="mb-1 flex items-center justify-between border-b border-[#3a3d45] px-2 py-1 text-[10.5px] text-[#9ca3af]">
-        <span className="truncate font-semibold text-[#7dd3fc]">{menuTitle}</span>
+        <span className="truncate font-semibold text-[#7dd3fc]">{target.partLabel || menuTitle}</span>
         <span className="shrink-0 rounded border border-[#3c3e45] bg-[#18191c] px-1.5 py-px font-mono text-[9.5px] text-[#b2b5bd]">
-          {contextTag}
+          {partOnly ? 'قطعه' : contextTag}
         </span>
       </div>
+
+      {row && primary && (
+        <div className="mb-1 border-b border-[#454a54] pb-1">
+          <button type="button" role="menuitem" data-testid="ctx-part-settings"
+            className="flex w-full items-center gap-2 rounded-sm bg-[#114c86] px-2 py-1.5 text-white hover:bg-[#1865ae]"
+            onClick={() => actAndClose(() => focusPartForEditing({
+              rowId: row.studioRowId, faceId: effectiveFaceId, tab: primary.id,
+            }))}>
+            <Settings size={14} />همه تنظیمات قطعه
+          </button>
+          <ContextPartEditor key={JSON.stringify([row.studioRowId, effectiveFaceId, target.partKey, target.x, target.y])}
+            row={row} faceId={effectiveFaceId} stave={activeStave} part={part} sections={sections}
+            openInspector={tab => actAndClose(() => focusPartForEditing({
+              rowId: row.studioRowId, faceId: effectiveFaceId, tab,
+            }))} />
+          {onOpenRowDetails && (
+            <button type="button" role="menuitem" data-testid="ctx-row-details" className={itemCls}
+              onClick={() => actAndClose(() => onOpenRowDetails(row.studioRowId))}>
+              ابعاد و مشخصات کامل ردیف<Ruler size={13} />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 1. COLUMN HEADER CONTEXT MENU */}
       {isColHeaderMode && target.colKey && (
@@ -1010,7 +1059,8 @@ export function StudioContextMenu({
               actAndClose(() =>
                 focusPartForEditing({
                   rowId: row.studioRowId,
-                  tab: row.kind === 'FLAT_PANEL' ? 'face_canvas' : 'column_curve',
+                  faceId: effectiveFaceId,
+                  tab: row.kind === 'FLAT_PANEL' ? 'face_canvas' : primary?.id,
                 }),
               )
             }
@@ -1410,7 +1460,7 @@ export function StudioContextMenu({
       )}
 
       {/* 5. GLOBAL CANVAS CONTEXT MENU */}
-      {!isColHeaderMode && !isCellMode && !isFaceMode && !isRowMode && (
+      {!isColHeaderMode && !row && (
         <div className="space-y-0.5">
           <div className="grid grid-cols-3 gap-1 px-1 py-0.5">
             <button

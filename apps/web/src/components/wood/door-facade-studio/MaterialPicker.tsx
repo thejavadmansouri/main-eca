@@ -24,6 +24,7 @@ export interface MaterialPickerProps {
   onChange: (profile: WoodMaterialProfile) => void;
   disabled?: boolean;
   compact?: boolean;
+  inline?: boolean;
   label?: string;
   className?: string;
   "data-testid"?: string;
@@ -55,6 +56,7 @@ export function MaterialPicker({
   onChange,
   disabled = false,
   compact = false,
+  inline = false,
   label = "متریال ورق",
   className,
   "data-testid": testId = "material-picker",
@@ -62,7 +64,7 @@ export function MaterialPicker({
   const [loadedMaterials, setLoadedMaterials] = React.useState<WoodMaterialProfile[]>(() =>
     controlledMaterials ?? getFallbackMaterialProfiles(),
   );
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(inline);
   const [query, setQuery] = React.useState("");
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const dropdownRef = React.useRef<HTMLDivElement | null>(null);
@@ -90,7 +92,7 @@ export function MaterialPicker({
   }, []);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || inline) return;
     updateDropdownCoords();
     const handlePointerDown = (ev: MouseEvent) => {
       const target = ev.target as Node | null;
@@ -115,7 +117,7 @@ export function MaterialPicker({
       window.removeEventListener("resize", updateDropdownCoords);
       window.removeEventListener("scroll", updateDropdownCoords, true);
     };
-  }, [open, updateDropdownCoords]);
+  }, [open, inline, updateDropdownCoords]);
 
   React.useEffect(() => {
     if (controlledMaterials) {
@@ -200,9 +202,9 @@ export function MaterialPicker({
       ref={dropdownRef}
       dir="rtl"
       data-testid={`${testId}-dropdown`}
-      style={{ top: `${coords.top}px`, right: `${coords.right}px` }}
+      style={inline ? undefined : { top: `${coords.top}px`, right: `${coords.right}px` }}
       className={cn(
-        "fixed z-[140] w-72 rounded-[2px] border border-[#4a4d55] p-1.5 shadow-2xl",
+        inline ? "w-full" : "fixed z-[240] w-72 rounded-[2px] border border-[#4a4d55] p-1.5 shadow-2xl",
         CAD_THEME.panelBg,
       )}
     >
@@ -236,10 +238,11 @@ export function MaterialPicker({
               <button
                 key={mat.id}
                 type="button"
+                disabled={disabled}
                 data-testid={`${testId}-option-${mat.id}`}
                 onClick={() => {
                   onChange(mat);
-                  setOpen(false);
+                  if (!inline) setOpen(false);
                 }}
                 className={cn(
                   "flex w-full flex-col gap-0.5 rounded-[2px] border px-2 py-1 text-right transition",
@@ -284,6 +287,7 @@ export function MaterialPicker({
     </div>
   ) : null;
 
+  if (inline && dropdownNode) return dropdownNode;
   return (
     <div dir="rtl" data-testid={testId} className={cn("relative", !compact && "space-y-1", className)}>
       {label && !compact && <div className="text-[10px] text-[#c4c9d4]">{label}</div>}

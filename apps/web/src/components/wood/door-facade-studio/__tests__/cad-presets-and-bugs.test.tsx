@@ -3,7 +3,8 @@ import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { compileStudioDraftToOrderPlan, type StudioDraft } from "@warehouse-os/wood-engine";
-import StudioPreviewPage, { createPreviewSampleDraft } from "@/app/admin/wood-industry/studio-preview/page";
+import StudioPreviewPage from "@/app/admin/wood-industry/studio-preview/page";
+import { createPreviewSampleDraft } from "@/app/admin/wood-industry/studio-preview/preview-drafts";
 import { DoorFacadeStudio } from "../DoorFacadeStudio";
 import { InspectorDfmRevisionsTab } from "../InspectorDfmRevisionsTab";
 import { Stage2DBlueprintSvg } from "../Stage2DBlueprintSvg";
@@ -31,6 +32,24 @@ vi.mock("@/lib/api", () => ({
 }));
 
 describe("CAD Studio Presets & Bogus Error Fixes", () => {
+  it("searches across categories, closes with Escape and opens the blank assembly inspector", () => {
+    render(<><StudioToolDockRight /><StudioInspector orderId="draft-order" /></>);
+    fireEvent.click(screen.getByLabelText("جستجوی همه مدل‌ها"));
+    const input = screen.getByLabelText("جستجوی مدل");
+    fireEvent.change(input, { target: { value: "door_shaker" } });
+    expect(screen.getByTestId("tool-preset-door_shaker")).toBeTruthy();
+    expect(screen.queryByTestId("tool-preset-cab_base_gola")).toBeNull();
+    fireEvent.change(input, { target: { value: "cab_base_gola" } });
+    expect(screen.getByTestId("tool-preset-cab_base_gola")).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("tool-dock-flyout-all")).toBeNull();
+    fireEvent.click(screen.getByTestId("dock-blank-assembly"));
+    expect(useStudioStore.getState().isInspectorOpen).toBe(true);
+    expect(screen.getByTestId("inspector-quick-jump-options")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("رفتن به بخش مونتاژ"), { target: { value: "8" } });
+    expect(document.activeElement).toBe(screen.getByTestId("parametric-add-custom-part-btn"));
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     useStudioStore.getState().loadDraft(createDefaultStudioDraft());
@@ -200,7 +219,9 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
 
     // Inspector is closed by default; open via "تکمیل خصایص"
     expect(screen.queryByTestId("studio-inspector")).toBeNull();
-    fireEvent.click(screen.getByTestId("toggle-inspector-btn"));
+    fireEvent.click(screen.getByTestId("kw-manager"));
+    fireEvent.click(screen.getByTestId("kw-toggle-inspector"));
+    fireEvent.click(screen.getByTestId("kw-manager"));
     expect(screen.getByTestId("studio-inspector")).toBeTruthy();
 
     // Arsham must NOT exist in catalog picker at all
@@ -398,7 +419,9 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     render(<DoorFacadeStudio orderId="draft-order" />);
 
     expect(screen.queryByTestId("inspector-dock")).toBeNull();
-    fireEvent.click(screen.getByTestId("toggle-inspector-btn"));
+    fireEvent.click(screen.getByTestId("kw-manager"));
+    fireEvent.click(screen.getByTestId("kw-toggle-inspector"));
+    fireEvent.click(screen.getByTestId("kw-manager"));
 
     const dock = screen.getByTestId("inspector-dock") as HTMLDivElement;
     const handle = screen.getByTestId("inspector-resize-handle");

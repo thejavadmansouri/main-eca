@@ -62,6 +62,7 @@ export interface Stage2DBlueprintSvgProps {
   onSelectZone: (zoneId: string | null) => void;
   displayUnit: StudioDisplayUnit;
   className?: string;
+  fitViewport?: boolean;
 }
 
 function fmtDim(mm: number, unit: StudioDisplayUnit, fixedTenths = false): string {
@@ -179,6 +180,11 @@ function getSvgPoint(
   viewH: number,
 ): { x: number; y: number } {
   if (!svg) return { x: 0, y: 0 };
+  // Account for letterboxing and the stage zoom transform during pointer edits.
+  const matrix = svg.getScreenCTM?.();
+  if (matrix) {
+    return new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+  }
   const rect = svg.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
   return {
@@ -248,6 +254,7 @@ export function Stage2DBlueprintSvg({
   onSelectZone,
   displayUnit,
   className,
+  fitViewport = false,
 }: Stage2DBlueprintSvgProps): React.JSX.Element {
   const storeRow = useStudioStore(s =>
     rowProp ? s.draft.rows.find(r => r.studioRowId === rowProp.studioRowId) : undefined,
@@ -1022,7 +1029,7 @@ export function Stage2DBlueprintSvg({
   };
 
   return (
-    <div data-testid="stage2d-blueprint" className={cn('relative space-y-2', className)}>
+    <div data-testid="stage2d-blueprint" className={cn('relative space-y-2', fitViewport && 'flex h-full flex-col', className)}>
       {/* Top readout strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#c4c9d4]" dir="rtl">
         <div className="flex flex-wrap items-center gap-3">
@@ -1182,8 +1189,9 @@ export function Stage2DBlueprintSvg({
         })}
       </div>
 
-      <div className="relative">
+      <div className={cn('relative', fitViewport && 'flex min-h-0 flex-1 flex-col')}>
         <BlueprintMeasure
+          fitViewport={fitViewport}
           key={[row.studioRowId, activeFaceId, targetBom?.partId, finPxW, finPxH, scale].join(':')}
           width={finishedDims.widthMm} height={finishedDims.heightMm}
           viewBox={`0 0 ${viewW} ${viewH}`} scale={scale} left={finX} top={finY}
@@ -1195,7 +1203,7 @@ export function Stage2DBlueprintSvg({
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
           onPointerLeave={handleSvgPointerUp}
-          className="w-full touch-none rounded border border-[#3a3d45] bg-[#1c1e22]"
+          className={cn('w-full touch-none rounded border border-[#3a3d45] bg-[#1c1e22]', fitViewport && 'absolute inset-0 h-full')}
           role="img"
           aria-label="2D CAD Blueprint"
         >

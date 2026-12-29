@@ -8,6 +8,9 @@ import type * as React from 'react';
  */
 export const CAD_CSS_VARS = {
   '--background': '#18191c',
+  // Keep the admin preview's generic aside rules on the CAD palette.
+  '--sidebar': 'var(--background)',
+  '--sidebar-border': 'var(--separator)',
   '--foreground': '#e8e9ec',
   '--card': '#28292d',
   '--card-foreground': '#e8e9ec',
@@ -30,6 +33,7 @@ export const CAD_CSS_VARS = {
 
 export const CAD_THEME = {
   shellBg: 'bg-[#18191c] text-[#e8e9ec]',
+  sidePanel: 'bg-background text-foreground border-[#141517] [color-scheme:dark]',
   ribbonBg: 'bg-[#303237] border-[#141517] text-[#e8e9ec]',
   optionBarBg: 'bg-[#28292d] border-[#141517] text-[#e8e9ec]',
   panelBg: 'bg-[#28292d] border-[#141517] text-[#e8e9ec]',

@@ -63,6 +63,12 @@ export type InspectorSectionId =
   | "linear_trim"
   | "composite_project";
 
+export const sectionLabels: Record<InspectorSectionId, string> = {
+  selected_part: "قطعه", volumes: "حجم", options: "متریال", face_canvas: "بوم",
+  column_curve: "هندسه", joints_constraints: "اتصالات", parametric_builder: "ساختار",
+  linear_trim: "پروفیل", composite_project: "اجزا",
+};
+
 interface SectionMeta {
   id: InspectorSectionId;
   titleFa: string;
@@ -80,7 +86,7 @@ const ROW_KIND_LABELS: Record<string, string> = {
   ACCESSORY: "اکسسوری / یراق",
 };
 
-function getContextSections(rowKind: string | undefined): SectionMeta[] {
+export function getContextSections(rowKind: string | undefined): SectionMeta[] {
   if (rowKind === "FLAT_PANEL") {
     return [
       {
@@ -246,6 +252,29 @@ function buildDefaultOpenMap(sections: SectionMeta[]): Partial<Record<InspectorS
   return map;
 }
 
+export const renderSectionBody = (secId: InspectorSectionId): React.ReactNode => {
+    switch (secId) {
+      case "selected_part":
+        return <InspectorParametricPartCard />;
+      case "volumes":
+        return <InspectorVolumeStackPanel />;
+      case "options":
+        return <InspectorOptionsTab />;
+      case "face_canvas":
+        return <InspectorFaceCanvasTab />;
+      case "column_curve":
+        return <InspectorColumnCurveTab />;
+      case "joints_constraints":
+        return <InspectorJointsTab />;
+      case "parametric_builder":
+        return <InspectorParametricAssemblyTab />;
+      case "linear_trim":
+        return <InspectorLinearTrimTab />;
+      case "composite_project":
+        return <InspectorCompositeProjectTab />;
+    }
+  };
+
 export function StudioInspector({
   orderId,
   className,
@@ -374,6 +403,19 @@ export function StudioInspector({
 
     if (!kindChanged && !tabChanged && !explicitJump && !partSelectedChanged) return;
 
+    if (explicitJump) {
+      setDockMode("PROPERTIES");
+      setDfmDrawerOpen(activeTab === "dfm_revisions");
+      if (activeTab !== "dfm_revisions") {
+        // Wait for a hidden inspector to reopen and the requested section to expand.
+        window.requestAnimationFrame?.(() => {
+          if (useStudioStore.getState().explicitFocusNonce === explicitFocusNonce) {
+            sectionRefs.current[activeTab]?.scrollIntoView?.({ block: "start", inline: "nearest" });
+          }
+        });
+      }
+    }
+
     if (kindChanged) {
       const defaults = buildDefaultOpenMap(visibleSections);
       if (
@@ -402,7 +444,7 @@ export function StudioInspector({
         setDfmDrawerOpen(true);
       } else if (visibleSections.some((s) => s.id === activeTab)) {
         setOpenSections((prev) => ({ ...prev, [activeTab]: true }));
-        sectionRefs.current[activeTab]?.scrollIntoView?.({ block: "nearest" });
+        if (!explicitJump) sectionRefs.current[activeTab]?.scrollIntoView?.({ block: "nearest" });
       }
     }
   }, [activeRow?.kind, activeTab, explicitFocusNonce, visibleSections, activeParametricPart?.partId]);
@@ -429,28 +471,6 @@ export function StudioInspector({
     }
   };
 
-  const renderSectionBody = (secId: InspectorSectionId): React.ReactNode => {
-    switch (secId) {
-      case "selected_part":
-        return <InspectorParametricPartCard />;
-      case "volumes":
-        return <InspectorVolumeStackPanel />;
-      case "options":
-        return <InspectorOptionsTab />;
-      case "face_canvas":
-        return <InspectorFaceCanvasTab />;
-      case "column_curve":
-        return <InspectorColumnCurveTab />;
-      case "joints_constraints":
-        return <InspectorJointsTab />;
-      case "parametric_builder":
-        return <InspectorParametricAssemblyTab />;
-      case "linear_trim":
-        return <InspectorLinearTrimTab />;
-      case "composite_project":
-        return <InspectorCompositeProjectTab />;
-    }
-  };
 
   return (
     <aside
@@ -459,7 +479,7 @@ export function StudioInspector({
       style={CAD_CSS_VARS}
       className={cn(
         "flex h-full min-h-0 flex-col overflow-hidden border",
-        CAD_THEME.panelBg,
+        CAD_THEME.sidePanel,
         className,
       )}
     >
@@ -561,7 +581,7 @@ export function StudioInspector({
       {/* Photoshop-style Compact Quick Dock Panel Switcher Bar */}
       <div
         data-testid="inspector-dock-switcher"
-        className="flex min-h-[26px] shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[#141517] bg-[#303237] px-1.5 py-0.5 text-[9.5px]"
+        className="flex max-h-24 shrink-0 flex-wrap items-center gap-1 overflow-y-auto border-b border-[#141517] bg-background p-1.5 text-[11px]"
       >
         <CadTip label="مشخصات و تنظیمات کامل قطعه" side="bottom">
           <button
@@ -581,7 +601,7 @@ export function StudioInspector({
           </button>
         </CadTip>
 
-        {visibleSections.slice(0, 3).map((sec) => (
+        {visibleSections.map((sec) => (
           <CadTip key={`jump-${sec.id}`} label={sec.titleFa} side="bottom">
             <button
               type="button"
@@ -594,11 +614,11 @@ export function StudioInspector({
                   setActiveTab(sec.id);
                 }
                 requestAnimationFrame(() => {
-                  sectionRefs.current[sec.id]?.scrollIntoView?.({ block: "nearest" });
+                  sectionRefs.current[sec.id]?.scrollIntoView?.({ block: "start" });
                 });
               }}
               className={cn(
-                "inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border transition-colors",
+                "inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded border px-1.5 transition-colors",
                 dockMode === "PROPERTIES" && openSections[sec.id]
                   ? "border-[#4a4d55] bg-[#28292d] text-[#e1e3e8]"
                   : "border-transparent text-[#8d939e] hover:bg-[#36383e] hover:text-[#e1e3e8]",
@@ -609,6 +629,7 @@ export function StudioInspector({
               ) : (
                 sec.icon
               )}
+              <span>{sectionLabels[sec.id]}</span>
             </button>
           </CadTip>
         ))}
@@ -627,6 +648,7 @@ export function StudioInspector({
             )}
           >
             <History className="size-3" />
+            <span>تاریخچه</span>
             {undoStack.length > 0 && (
               <span className="rounded-[2px] bg-[#1d1e21] px-1 font-mono text-[8.5px] text-[#9fa5b0]">
                 {undoStack.length}
@@ -640,7 +662,7 @@ export function StudioInspector({
       {dockMode === "HISTORY" ? (
         <div
           data-testid="inspector-history-panel"
-          className="min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-[#28292d] p-2 text-[11px] text-[#e1e3e8]"
+          className="min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-background p-2 text-[11px] text-[#e1e3e8]"
         >
           <div className="flex items-center justify-between border-b border-[#3c3e45] pb-1.5">
             <span className="flex items-center gap-1 text-[10.5px] font-semibold text-[#e1e3e8]">
@@ -731,7 +753,7 @@ export function StudioInspector({
         </div>
       ) : (
         /* Context-Aware Accordion Body */
-        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-[#28292d] p-1.5 text-[#e1e3e8]">
+        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-background p-1.5 text-[#e1e3e8]">
           {visibleSections.map((sec) => {
             const isOpen = Boolean(openSections[sec.id]);
             return (

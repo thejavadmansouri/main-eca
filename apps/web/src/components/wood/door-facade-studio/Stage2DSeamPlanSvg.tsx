@@ -112,6 +112,7 @@ function PolygonCrossSectionView({
               <g
                 key={b.partId}
                 data-testid={`seam-face-F${idx + 1}`}
+                data-ctx-face-id={faceId}
                 onClick={() => onSelectFace(faceId)}
                 className="cursor-pointer"
               >
@@ -335,6 +336,7 @@ function PolygonCrossSectionView({
             <g
               key={`${faceId}-${idx}`}
               data-testid={`seam-face-F${idx + 1}`}
+              data-ctx-face-id={faceId}
               onClick={() => onSelectFace(faceId)}
               className="cursor-pointer"
             >
@@ -1026,6 +1028,7 @@ function RectFilletedCrossSectionView({
             <g
               key={st.id}
               data-testid={`rect-filleted-flat-${st.id}`}
+              data-ctx-face-id={st.faceId}
               onClick={() => onSelectFace(st.faceId)}
               className="cursor-pointer"
             >

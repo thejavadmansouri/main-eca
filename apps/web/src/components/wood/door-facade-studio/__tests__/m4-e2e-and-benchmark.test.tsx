@@ -10,7 +10,8 @@ import {
   type ParametricAssemblySpec,
   type StudioDraft,
 } from "@warehouse-os/wood-engine";
-import StudioPreviewPage, { createEmptyFreeEntryDraft } from "@/app/admin/wood-industry/studio-preview/page";
+import StudioPreviewPage from "@/app/admin/wood-industry/studio-preview/page";
+import { createEmptyFreeEntryDraft } from "@/app/admin/wood-industry/studio-preview/preview-drafts";
 import { BUILTIN_KARDO_DEFAULT_TEMPLATES } from "@/lib/studio-templates-api";
 import { DesignLayersPanel } from "../DesignLayersPanel";
 import { StudioCommandGrid } from "../StudioCommandGrid";
@@ -99,12 +100,28 @@ describe("M4 Acceptance & Challenge Suite (E01, E03, E04, E09)", () => {
     fireEvent.click(screen.getByTestId("start-new-project-btn"));
     const firstId = useStudioStore.getState().draft.orderId;
     expect(firstId).toMatch(/^free-/);
+    const projectBar = screen.getByTestId("studio-project-bar");
+    const workspaceBar = screen.getByTestId("studio-workspace-bar");
+    expect(projectBar.contains(screen.getByTestId("preview-tab-nesting"))).toBe(true);
+    expect(workspaceBar.contains(screen.getByTestId("studio-document-tab-bar"))).toBe(true);
+    fireEvent.click(screen.getByTestId("studio-menu-view"));
+    expect(screen.getByTestId("studio-menu-dropdown-view").contains(screen.getByTestId("toggle-cad-grid"))).toBe(true);
+    fireEvent.click(screen.getByTestId("studio-menu-file"));
+    expect(screen.getAllByRole("button", { name: "ذخیره پروژه" })).toHaveLength(1);
+    expect(screen.getByTestId("studio-menu-dropdown-file")).toBeTruthy();
+    fireEvent.keyDown(screen.getByTestId("studio-menu-file"), { key: "Escape" });
+    expect(screen.queryByTestId("studio-menu-dropdown-file")).toBeNull();
+    fireEvent.click(screen.getByTestId("studio-menu-settings"));
+    expect(screen.getByTestId("studio-settings-btn")).toBeTruthy();
+    fireEvent.keyDown(screen.getByTestId("studio-settings-btn"), { key: "Escape" });
+    expect(screen.queryByTestId("studio-menu-dropdown-settings")).toBeNull();
 
     act(() => {
       useStudioStore.getState().addRow(buildKardoSampleRow("KS01", "ks01-e03"));
     });
 
     // Click manual save while API fails -> must show error banner, NEVER "ذخیره شد"
+    fireEvent.click(screen.getByTestId("studio-menu-file"));
     fireEvent.click(screen.getByTestId("studio-manual-save-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("studio-save-error-banner")).toBeTruthy();

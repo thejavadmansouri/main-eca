@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { CadTip } from './StudioTooltip';
+import { contextHits } from './workspace/part-hit';
 import type { ParametricAssemblySpec } from '@warehouse-os/wood-engine';
 import {
   countHiddenSceneItems,
@@ -554,9 +555,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       downX = ev.clientX;
       downY = ev.clientY;
     };
-    const onPointerUp = (ev: PointerEvent) => {
-      if (ev.button !== 0 && ev.button !== 2) return;
-      if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+    const pick = (ev: MouseEvent) => {
+      const context = ev.type === 'contextmenu';
+      if (context) contextHits.set(ev,null);
+      else if (ev.button !== 0 || Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
       const built = builtSceneRef.current;
       if (!built || !cameraRef.current) return;
       const rect = renderer.domElement.getBoundingClientRect();
@@ -573,7 +575,9 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         while (obj && !obj.userData?.partKey) {
           obj = obj.parent;
         }
-        if (obj && !obj.visible) continue;
+        let parent: THREE.Object3D | null = hit.object;
+        while (parent?.visible) parent = parent.parent;
+        if (parent) continue;
         if (obj?.userData?.studioRowId && obj.userData?.partKey) {
           const rId = String(obj.userData.studioRowId);
           const pKey = String(obj.userData.partKey);
@@ -617,6 +621,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             }
           }
 
+          if(context){
+            contextHits.set(ev,{rowId:rId,partKey:pKey,partLabel:labelFa,faceId:isPlate?pKey:faceId});
+            return;
+          }
           const hitRef: StudioPartRef = {
             rowId: rId,
             partKey: pKey,
@@ -640,12 +648,14 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       }
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointerup', pick);
+    renderer.domElement.addEventListener('contextmenu', pick);
 
     return () => {
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointerup', pick);
+      renderer.domElement.removeEventListener('contextmenu', pick);
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;

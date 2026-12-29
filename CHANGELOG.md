@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Studio S1 — start an empty counter with three dimensions. Open sample projects on demand.
+
+- Studio — fit the 2D blueprint to the available viewport and give the canvas more room in fresh default layouts.
+
+- Studio — panel paste uses the existing surface converter for curved profiles, with explicit through or blind depth and separate project part actions. New sessions start with an empty shape clipboard.
+
+- Studio — edit dimensions, material and inspector sections in compact right-click submenus.
+
+- Studio — top-bar fullscreen and part-specific settings from the context menu.
+
+- Studio — compact submenu headers with minimize, maximize, restore, close and individual workspace display preferences.
+
+- Studio — grouped View and Settings controls, per-workspace menu order and overflow, optional manufacturing defaults bar.
+
+- Studio — dockable panel groups, floating windows, panel recovery, Canvas Focus, user layouts and validated workspace import/export.
+
+- Studio groups project actions, workspace views and manufacturing defaults into three top bars. Project settings and the sample project are in File. Undo and redo follow the active editor.
+
+- Studio now has a collapsible labeled tool dock, cross-category model search, direct blank assembly creation and shortcuts to inspector sections.
+
 - Studio M2 adds blank parametric assemblies and nested furniture editing. Composite merges retain quantities and edge options. Rebuilds preserve manual joints, constraints and dimension overrides, and removed dependencies require review before production.
 
 - HR now supports attendance-based payroll defaults, period finalization, treasury-backed salary and advance payments, employee payslip printing and a five-sheet period workbook.

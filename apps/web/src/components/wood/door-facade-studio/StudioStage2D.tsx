@@ -1,5 +1,7 @@
 'use client';
 
+import { GuidedDesign } from './GuidedDesign';
+import { ZoomContext } from './workspace/Menus';
 import * as React from 'react';
 import {
   AlertTriangle,
@@ -75,7 +77,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
   const selectPartForPairing = useStudioStore(s => s.selectPartForPairing);
 
   const [diffIssue, setDiffIssue] = React.useState<DfmIssue | null>(null);
-  const [zoomPct, setZoomPct] = React.useState<number>(100);
+  const [localZoom, setLocalZoom] = React.useState<number>(100);
+  const sharedZoom = React.useContext(ZoomContext);
+  const zoomPct = sharedZoom?.zoom ?? localZoom;
+  const setZoomPct = sharedZoom?.setZoom ?? setLocalZoom;
   const [show3DInCombined, setShow3DInCombined] = React.useState<boolean>(true);
   const viewMode = stage2DViewMode;
   const setViewMode = setStage2DViewMode;
@@ -157,7 +162,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         data-testid="studio-stage-2d"
         dir="rtl"
         className={cn(
-          'flex h-full min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-[#3d414a] bg-[#1c1e22] p-6 text-center text-[#f3f4f6]',
+          'flex h-full min-h-0 overflow-auto flex-col items-center justify-center rounded-lg border border-dashed border-[#3d414a] bg-[#1c1e22] p-6 text-center text-[#f3f4f6]',
           className,
         )}
       >
@@ -166,10 +171,9 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
           className="flex flex-col items-center justify-center"
         >
         <Ruler className="mb-2 h-8 w-8 text-[#38bdf8]" />
-        <h3 className="text-sm font-semibold text-[#f3f4f6]">بوم طراحی مهندسی آماده است</h3>
-        <p className="mt-1 max-w-md text-xs text-[#b4bac5]">
-          برای شروع طراحی، یکی از الگوهای آماده زیر را با ۱ کلیک اضافه کنید یا از نوار ابزار سمت راست و خط فرمان پایین استفاده کنید:
-        </p>
+        <h3 className="text-sm font-semibold text-[#f3f4f6]">چه چیزی می‌خواهی بسازی؟</h3>
+        <div className="mt-3"><GuidedDesign /></div>
+        <p className="mt-4 text-xs text-slate-300">یا با یک نمونهٔ آماده شروع کن</p>
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
@@ -310,7 +314,8 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* CAD Zoom Controls */}
+          {/* Standalone viewers keep their own zoom controls. */}
+          {(!sharedZoom || sharedZoom.inline) && <>
           <div className="inline-flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[#454a54] bg-[#1c1e22] px-1 font-mono text-[9.5px] text-[#d1d5db]">
             <CadTip label="بزرگ‌نمایی" side="bottom">
               <button
@@ -357,6 +362,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
 
           <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
 
+          </>}
           {/* Interactive SVG View Tabs (Icon-first + Hover Tooltip) */}
           <div className="flex flex-wrap items-center gap-0.5" role="tablist" aria-label="نماهای ۲بعدی">
             {tabs.map(t => {
@@ -392,6 +398,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         className="relative min-h-0 flex-1 overflow-auto rounded bg-[#1a1c20] p-1"
       >
         <div
+          className={viewMode === 'blueprint' ? 'h-full' : undefined}
           style={
             zoomPct === 100
               ? undefined
@@ -528,6 +535,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
           )}
           {viewMode === 'blueprint' && (
             <Stage2DBlueprintSvg
+              fitViewport
               row={activeRow}
               compiledRow={compiledRow}
               activeFaceId={activeFaceId}

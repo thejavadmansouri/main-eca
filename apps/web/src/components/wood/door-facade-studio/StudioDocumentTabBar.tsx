@@ -5,10 +5,10 @@ import * as React from 'react';
 import {
   CABINET_SHAPES_LIBRARY,
   clonePolyarcGeom,
+  convertLayerToSurfaceEntry,
   convertShapeDocumentToStudioRow,
   scalePolyarcToBox,
   type ShapeDocumentSpec,
-  type StaveSurfaceSpec,
   type StudioFlatPanelSpec,
 } from '@warehouse-os/wood-engine';
 import {
@@ -57,7 +57,7 @@ export function StudioDocumentTabBar({
   const [projectModalOpen, setProjectModalOpen] = React.useState(false);
 
   const activeMainRow = React.useMemo(
-    () => draft.rows.find(r => r.studioRowId === activeRowId) ?? draft.rows[0] ?? null,
+    () => draft.rows.find(r => r.studioRowId === activeRowId) ?? null,
     [draft.rows, activeRowId],
   );
   const activeShapeTab = React.useMemo(
@@ -101,59 +101,44 @@ export function StudioDocumentTabBar({
         return;
       }
 
-      // Pasting directly into Main Project tab (useStudioStore)
       const mainStore = useStudioStore.getState();
-      if (
-        (opts.op === 'SUBTRACT' || opts.op === 'FRAME') &&
-        activeMainRow &&
-        activeMainRow.kind === 'FLAT_PANEL'
-      ) {
+      if (opts.op === 'SUBTRACT' || opts.op === 'FRAME') {
+        if (activeMainRow?.kind !== 'FLAT_PANEL') return;
         const sp = activeMainRow.spec as StudioFlatPanelSpec;
-        const panelW = sp.widthMm ?? 600;
-        const panelH = sp.heightMm ?? 900;
+        const panelW = sp.widthMm ?? 0;
+        const panelH = sp.heightMm ?? 0;
+        const thickness = sp.thicknessMm ?? mainStore.draft.projectDefaults?.thicknessMm;
         const size = pasteSize(clip, panelW, panelH, opts.placement === 'INSCRIBED');
         if (!size || size.widthMm > panelW || size.heightMm > panelH) {
           window.alert('ابعاد شکل یا پنل را بررسی کنید. برای شکل بزرگ‌تر از حالت محاطی استفاده کنید.');
           return;
         }
-        const { widthMm: cutW, heightMm: cutH } = size;
-        const xMm = (panelW - cutW) / 2;
-        const yMm = opts.placement === 'FRONT_EDGE' ? 0 : (panelH - cutH) / 2;
-        const featId = `cut-${mainPasteCounter++}`;
-        const prevSurface: StaveSurfaceSpec = sp.surface ?? {};
+        if (!clip.normGeom.closed || !thickness || thickness <= 0 ||
+            (opts.depthMode === 'BLIND' && !(opts.blindDepthMm && opts.blindDepthMm > 0 && opts.blindDepthMm < thickness))) {
+          window.alert('مسیر بسته و ضخامت معتبر لازم است. عمق برش باید کمتر از ضخامت پنل باشد.');
+          return;
+        }
+        const prevSurface = sp.surface ?? {};
         const prevFeatures = prevSurface.faceFeatures ?? [];
-        const isThrough = opts.depthMode === 'THROUGH' && opts.op === 'SUBTRACT';
-        const blindDepth = Math.min(
-          Math.max(4, (sp.thicknessMm ?? 18) - 4),
-          opts.blindDepthMm ?? 10,
-        );
-
+        let id: string;
+        do {
+          id = `cut-${mainPasteCounter++}`;
+        } while (prevFeatures.some(f => f.id === id));
+        const { feature } = convertLayerToSurfaceEntry({
+          id, nameFa: clip.nameFa, op: opts.op, visible: true, locked: false,
+          xMm: 0, yMm: 0, rotDeg: 0, ...size,
+          depthMode: opts.depthMode, blindDepthMm: opts.blindDepthMm,
+          skinMethod: opts.skinMethod, normGeom: clip.normGeom,
+        }, sp, panelW / 2, opts.placement === 'FRONT_EDGE' ? size.heightMm / 2 : panelH / 2, thickness);
+        if (!feature) {
+          window.alert('تبدیل این مسیر به برش ممکن نیست.');
+          return;
+        }
         mainStore.updateRow(activeMainRow.studioRowId, prev => ({
           ...prev,
           spec: {
             ...prev.spec,
-            surface: {
-              ...prevSurface,
-              faceFeatures: [
-                ...prevFeatures,
-                {
-                  id: featId,
-                  kind: opts.op === 'FRAME' ? 'WINDOW_OPENING' : 'RECT_CUTOUT',
-                  refEdgeX: 'LEFT',
-                  refEdgeY: 'BOTTOM',
-                  xMm,
-                  yMm,
-                  centered: false,
-                  widthMm: cutW,
-                  heightMm: cutH,
-                  cornerRadiusMm: Math.min(12, Math.floor(Math.min(cutW, cutH) / 4)),
-                  face: 'FRONT',
-                  through: isThrough,
-                  ...(isThrough ? {} : { depthMm: blindDepth }),
-                  label: clip.nameFa,
-                },
-              ],
-            },
+            surface: { ...prevSurface, faceFeatures: [...prevFeatures, feature] },
           },
         }));
         setPasteModalOpen(false);
@@ -216,12 +201,12 @@ export function StudioDocumentTabBar({
         dir="rtl"
         data-testid="studio-document-tab-bar"
         className={cn(
-          'flex shrink-0 items-end justify-between gap-2 border-b border-[#141517] bg-[#202125] px-2 pt-1',
+          'flex min-w-0 items-center justify-between gap-2 overflow-x-auto border-b border-[#141517] bg-[#202125] px-2 pt-1',
           className,
         )}
       >
         {/* Right: Unified Photoshop-Style Document Tab Strip */}
-        <div className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto">
+        <div className="flex min-w-32 flex-1 items-end gap-0.5 overflow-x-auto">
           {/* Tab 0: Main Project */}
           <button
             type="button"
@@ -241,7 +226,7 @@ export function StudioDocumentTabBar({
                 !isShapeStudioOpen ? 'text-[#5ca7f8]' : 'text-[#7d818b]',
               )}
             />
-            <span className="max-w-[140px] truncate">{projectTitle}</span>
+            <span title={projectTitle}>مونتاژ اصلی</span>
             <span className="rounded-[2px] bg-[#36383e] px-1 font-mono text-[9px] text-[#d4d6dc]">
               {draft.rows.length}
             </span>
@@ -305,12 +290,12 @@ export function StudioDocumentTabBar({
             className="mb-1 mr-1 inline-flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border border-dashed border-[#4a4d55] px-1.5 text-[9.5px] text-[#b2b5bd] hover:border-[#2f7fe0] hover:text-white"
           >
             <Plus className="h-3 w-3" />
-            <span>تب جدید</span>
+            <span>شکل جدید</span>
           </button>
         </div>
 
         {/* Left: Cross-Tab Copy / Paste & Open From Other Project */}
-        <div className="mb-1 flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {!isShapeStudioOpen && activeMainRow && (
             <button
               type="button"
@@ -323,17 +308,18 @@ export function StudioDocumentTabBar({
               title="باز کردن ردیف فعال در تب طراحی شکل"
             >
               <Pencil className="h-2.5 w-2.5" />
-              <span>باز کردن در تب</span>
+              <span>ویرایش در تب</span>
             </button>
           )}
           <button
             type="button"
             data-testid="studio-doc-open-project-btn"
+            aria-label="باز کردن از پروژه دیگر"
             onClick={() => setProjectModalOpen(true)}
             className={`inline-flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] ${CAD_THEME.pillIdle}`}
           >
             <FolderOpen className="h-2.5 w-2.5" />
-            <span className="hidden md:inline">باز کردن از پروژه دیگر</span>
+            <span className="hidden xl:inline">از پروژه دیگر</span>
           </button>
           <div className="mx-0.5 h-3.5 w-px bg-[#3c3e45]" />
           <button
@@ -361,6 +347,11 @@ export function StudioDocumentTabBar({
       </div>
 
       <ShapePasteModal
+        key={isShapeStudioOpen ? 'shape' : activeMainRow?.studioRowId ?? 'project'}
+        mainTarget={isShapeStudioOpen ? undefined : activeMainRow?.kind === 'FLAT_PANEL'
+          ? { label: activeMainRow.label || (activeMainRow.spec as StudioFlatPanelSpec).partName || `ردیف ${draft.rows.indexOf(activeMainRow) + 1}`,
+              thickness: (activeMainRow.spec as StudioFlatPanelSpec).thicknessMm ?? draft.projectDefaults?.thicknessMm }
+          : null}
         open={pasteModalOpen}
         clipboard={clipboard}
         targetTabTitle={pasteTargetTitle}

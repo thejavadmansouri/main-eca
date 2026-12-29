@@ -146,6 +146,7 @@ export function Stage2DTopPlanSvg({
               stroke={activeFaceId === bhInset.bulkheadId ? '#38bdf8' : '#94a3b8'}
               strokeWidth={activeFaceId === bhInset.bulkheadId ? 2 : 1.1}
               strokeDasharray="3 2"
+              data-ctx-face-id={bhInset.bulkheadId}
               onClick={() => onSelectFace(bhInset.bulkheadId)}
               className="cursor-pointer"
             />
@@ -163,6 +164,7 @@ export function Stage2DTopPlanSvg({
               stroke={activeFaceId === overhangCap.bulkheadId ? '#fbbf24' : '#f59e0b'}
               strokeWidth={activeFaceId === overhangCap.bulkheadId ? 2.2 : 1.3}
               strokeDasharray="4 2"
+              data-ctx-face-id={overhangCap.bulkheadId}
               onClick={() => onSelectFace(overhangCap.bulkheadId)}
               className="cursor-pointer"
             />
@@ -358,6 +360,7 @@ export function Stage2DTopPlanSvg({
               stroke={activeFaceId === bhInset.bulkheadId ? '#38bdf8' : '#94a3b8'}
               strokeWidth={activeFaceId === bhInset.bulkheadId ? 2 : 1.1}
               strokeDasharray="3 2"
+              data-ctx-face-id={bhInset.bulkheadId}
               onClick={() => onSelectFace(bhInset.bulkheadId)}
               className="cursor-pointer"
             />
@@ -375,6 +378,7 @@ export function Stage2DTopPlanSvg({
               stroke={activeFaceId === overhangCap.bulkheadId ? '#fbbf24' : '#f59e0b'}
               strokeWidth={activeFaceId === overhangCap.bulkheadId ? 2.2 : 1.3}
               strokeDasharray="4 2"
+              data-ctx-face-id={overhangCap.bulkheadId}
               onClick={() => onSelectFace(overhangCap.bulkheadId)}
               className="cursor-pointer"
             />

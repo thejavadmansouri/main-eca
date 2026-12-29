@@ -13,6 +13,8 @@ import {
   exportShapeDocumentDxf,
   solveShapeDocument,
   mirrorPolyarc,
+  normalizePolyarc,
+  scalePolyarcToBox,
   transformPolyarc,
   type CabinetShapeCategory,
   type PolyarcGeom,
@@ -597,9 +599,7 @@ export function ShapeStudioWorkspace({
                         onClick={() =>
                           store.copyShape({
                             nameFa: s.nameFa,
-                            normGeom: s.geom,
-                            widthMm: s.defaultWidthMm,
-                            heightMm: s.defaultHeightMm,
+                            ...normalizePolyarc(scalePolyarcToBox(s.geom, s.defaultWidthMm, s.defaultHeightMm)),
                             sourceTabTitle: 'بانک اشکال',
                           })
                         }

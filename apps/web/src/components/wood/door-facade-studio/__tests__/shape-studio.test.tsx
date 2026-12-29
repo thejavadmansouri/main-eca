@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { StudioFlatPanelSpec } from '@warehouse-os/wood-engine';
+import { loadLocalFreeEntryProject, saveLocalFreeEntryProject } from '@/lib/studio-free-entry-api';
+import { StudioDocumentTabBar } from '../StudioDocumentTabBar';
 import { DoorFacadeStudio } from '../DoorFacadeStudio';
 import { ShapeStudioCanvas3D } from '../shape-studio/ShapeStudioCanvas3D';
 import { ShapeStudioWorkspace } from '../shape-studio/ShapeStudioWorkspace';
@@ -62,7 +65,7 @@ describe('Shape & Volumetric Studio (Unified Multi-Tab CAD Workspace)', () => {
     fireEvent.wheel(canvas!, { deltaY: -120 });
   });
 
-  it('renders a single unified document tab bar inside DoorFacadeStudio with main project + 5 shape tabs', () => {
+  it('renders a single unified document tab bar inside DoorFacadeStudio with main project and two editing tabs', () => {
     render(<DoorFacadeStudio orderId="SHAPE-STUDIO-TEST-1" projectTitle="پروژه تست" />);
 
     expect(screen.getByTestId('studio-document-tab-bar')).toBeTruthy();
@@ -99,15 +102,60 @@ describe('Shape & Volumetric Studio (Unified Multi-Tab CAD Workspace)', () => {
     expect(useStudioStore.getState().draft.rows[0]?.kind).toBe('CURVE_ARCH');
   });
 
+  it.each(['', '6'])('pastes a centred Cafe Bar arch at depth "%s" and preserves it through history and local storage', depth => {
+    const state = useStudioStore.getState;
+    state().addRow({
+      kind: 'FLAT_PANEL', studioRowId: 'front', label: 'Front', rowOrder: 0, quantity: 1,
+      spec: { widthMm: 1800, heightMm: 900, thicknessMm: 16 },
+    });
+    const panel = () => state().draft.rows[0]!.spec as StudioFlatPanelSpec;
+    render(<><StudioDocumentTabBar projectTitle="Cafe Bar" /><ShapeStudioWorkspace /></>);
+    const click = (id: string) => fireEvent.click(screen.getByTestId(id));
+    expect((screen.getByTestId('studio-doc-paste-btn') as HTMLButtonElement).disabled).toBe(true);
+    click('studio-doc-new-tab-btn');
+    click('shape-copy-lib-arch_three_center');
+    click('studio-doc-tab-main');
+    click('studio-doc-paste-btn');
+    const change = (value: string) =>
+      fireEvent.change(screen.getByTestId('panel-cut-depth'), { target: { value } });
+    const before = state().draft;
+    change('16');
+    click('paste-confirm-btn');
+    expect(state().draft).toBe(before);
+    change(depth);
+    click('paste-confirm-btn');
+    expect(state().draft.rows).toHaveLength(1);
+    const feature = panel().surface?.faceFeatures?.[0];
+    if (feature?.kind !== 'CUSTOM_POLYGON') throw Error('Missing arch contour');
+    expect(feature.through).toBe(!depth);
+    expect(feature.depthMm).toBe(depth ? 6 : undefined);
+    const xs = feature.vertices.map(v => v.xMm);
+    const ys = feature.vertices.map(v => v.yMm);
+    expect(new Set(ys).size).toBeGreaterThan(6);
+    const bounds = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    [240, 1560, 40, 860].forEach((n, i) => expect(Math.abs(bounds[i]! - n)).toBeLessThan(0.1));
+    act(() => { state().undo(); });
+    expect(panel().surface?.faceFeatures).toBeUndefined();
+    act(() => { state().redo(); });
+    expect(panel().surface?.faceFeatures).toEqual([feature]);
+    saveLocalFreeEntryProject({
+      id: 'cafe', title: 'Cafe', projectTitle: 'Cafe', revision: 1,
+      isFreeEntry: true, updatedAt: new Date().toISOString(), draft: state().draft,
+    });
+    const saved = loadLocalFreeEntryProject('cafe')!;
+    act(() => { state().loadDraft(saved.draft); });
+    expect(panel().surface?.faceFeatures).toEqual([feature]);
+  });
+
   it('opens another project directly as a new tab from the unified tab bar', () => {
     render(<DoorFacadeStudio orderId="SHAPE-STUDIO-TEST-1" projectTitle="پروژه تست" />);
 
-    expect(useShapeStudioStore.getState().tabs.length).toBe(5);
+    expect(useShapeStudioStore.getState().tabs.length).toBe(2);
     fireEvent.click(screen.getByTestId('studio-doc-open-project-btn'));
     expect(screen.getByTestId('open-project-tab-modal')).toBeTruthy();
     fireEvent.click(screen.getByTestId('open-project-preset-prj_hood'));
 
-    expect(useShapeStudioStore.getState().tabs.length).toBe(6);
+    expect(useShapeStudioStore.getState().tabs.length).toBe(3);
     expect(useStudioStore.getState().isShapeStudioOpen).toBe(true);
     expect(screen.getByTestId('shape-studio-workspace')).toBeTruthy();
   });
