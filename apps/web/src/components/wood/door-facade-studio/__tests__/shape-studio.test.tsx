@@ -129,6 +129,35 @@ describe('Shape & Volumetric Studio (Unified Multi-Tab CAD Workspace)', () => {
     expect(grid.querySelectorAll('[data-testid^="shape-card-"]').length).toBe(1);
   });
 
+  it('moves, rotates, mirrors and copies a pasted cut with undo', () => {
+    render(<ShapeStudioWorkspace />);
+
+    fireEvent.click(screen.getByTestId('shape-copy-lib-arch_pointed'));
+    expect(screen.getByTestId('shape-clipboard-badge').textContent).toContain('طاق جناغی');
+
+    fireEvent.click(screen.getByTestId('shape-tab-shape-tab-5'));
+    fireEvent.click(screen.getByTestId('shape-paste-btn'));
+    expect(screen.getByTestId('shape-paste-modal')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('paste-op-option-SUBTRACT'));
+    fireEvent.click(screen.getByTestId('paste-confirm-btn'));
+
+    const layers = () => useShapeStudioStore.getState().tabs.find(t => t.doc.id === 'shape-tab-5')!.doc.layers;
+    const original = layers()[0]!;
+    const x = screen.getByLabelText('X (mm)');
+    fireEvent.change(x, { target: { value: '-15.25' } });
+    fireEvent.blur(x);
+    expect(layers()[0]!.xMm).toBe(-15.25);
+    fireEvent.click(screen.getByText('چرخش 90°'));
+    expect(layers()[0]!.rotDeg).toBe(90);
+    fireEvent.click(screen.getByText('قرینه افقی'));
+    expect(layers()[0]!.normGeom).not.toBe(original.normGeom);
+    fireEvent.click(screen.getByText(/کپی با جابه/));
+    expect(layers()).toHaveLength(2);
+    expect(layers()[1]).toMatchObject({ xMm: 24.75, rotDeg: 90, op: 'SUBTRACT' });
+    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByTestId('shape-undo-btn'));
+    expect(layers()).toEqual([original]);
+  });
+
   it('supports cross-tab Copy/Paste modal with Undo/Redo between shape tabs', () => {
     render(<ShapeStudioWorkspace />);
 

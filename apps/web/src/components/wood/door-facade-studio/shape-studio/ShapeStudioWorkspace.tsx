@@ -12,6 +12,7 @@ import {
   evalPolyarcSegment,
   exportShapeDocumentDxf,
   solveShapeDocument,
+  mirrorPolyarc,
   transformPolyarc,
   type CabinetShapeCategory,
   type PolyarcGeom,
@@ -997,28 +998,62 @@ export function ShapeStudioWorkspace({
                     ))}
                   </select>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                  {([
-                    ['عرض (mm)', 'widthMm', 80, 2200],
-                    ['ارتفاع (mm)', 'heightMm', 60, 1600],
-                    ['X (mm)', 'xMm', -1100, 1100],
-                    ['Y (mm)', 'yMm', -900, 1100],
-                  ] as const).map(([lbl, key, min, max]) => (
-                    <label key={key} className="space-y-0.5 text-[#b2b5bd]">
-                      <span>{lbl}</span>
-                      <input
-                        type="number"
-                        min={min}
-                        max={max}
-                        value={Math.round(selectedLayer[key])}
-                        onChange={e => store.updateLayer(selectedLayer.id, { [key]: Number(e.target.value) || 0 }, false)}
-                        className={`h-6 w-full rounded-[2px] border px-1.5 font-mono text-[10px] ${CAD_THEME.inputBg}`}
-                        dir="ltr"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </section>
+                <fieldset disabled={selectedLayer.locked} className="space-y-2 disabled:opacity-50">
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      {([
+                        ['عرض (mm)', 'widthMm', 0.01],
+                        ['ارتفاع (mm)', 'heightMm', 0.01],
+                        ['X (mm)', 'xMm', undefined],
+                        ['Y (mm)', 'yMm', undefined],
+                        ['زاویه (°)', 'rotDeg', undefined],
+                      ] as const).map(([label, key, min]) => {
+                        const value = selectedLayer[key] ?? 0;
+                        return (
+                          <label key={key} className="space-y-0.5 text-[#b2b5bd]">
+                            <span>{label}</span>
+                            <input
+                              key={[selectedLayer.id, key, value].join(':')}
+                              type="number" dir="ltr" step="any" min={min}
+                              defaultValue={value}
+                              onKeyDown={e => {
+                                if (e.key === 'Escape') e.currentTarget.value = String(value);
+                                if (e.key === 'Enter' || e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                              onBlur={e => {
+                                const next = e.currentTarget.valueAsNumber;
+                                if (!Number.isFinite(next) || !e.currentTarget.validity.valid) {
+                                  e.currentTarget.value = String(value);
+                                } else if (next !== value) {
+                                  store.updateLayer(selectedLayer.id, { [key]: next }, true);
+                                }
+                              }}
+                              className="h-7 w-full rounded border border-[#535965] bg-[#202329] px-1 font-mono text-white"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 text-[11px] text-white">
+                      {[-90, 90].map(delta => (
+                        <button key={delta} type="button" dir="ltr" className="rounded bg-[#414650] py-1 hover:bg-[#53647b]"
+                          onClick={() => store.updateLayer(selectedLayer.id, { rotDeg: ((selectedLayer.rotDeg ?? 0) + delta) % 360 }, true)}>
+                          چرخش {delta}°
+                        </button>
+                      ))}
+                      {(['H', 'V'] as const).map(axis => (
+                        <button key={axis} type="button" className="rounded bg-[#414650] py-1 hover:bg-[#53647b]"
+                          onClick={() => store.updateLayer(selectedLayer.id, { normGeom: mirrorPolyarc(selectedLayer.normGeom, axis) }, true)}>
+                          {axis === 'H' ? 'قرینه افقی' : 'قرینه عمودی'}
+                        </button>
+                      ))}
+                      <button type="button" className="col-span-2 rounded bg-[#32547a] py-1 hover:bg-[#416999]"
+                        onClick={() => store.duplicateLayer(selectedLayer.id)}>کپی با جابه‌جایی ۴۰ میلی‌متر در X و Y</button>
+                    </div>
+                  </fieldset>
+                </section>
             )}
 
             {/* DFM Validation */}
