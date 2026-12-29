@@ -80,6 +80,29 @@ export function packPartsOntoSheets(
   const effectiveKerfMm = sheet.zeroGap ? 0 : rawKerfMm;
   const globalAllowRotation = sheet.allowRotation ?? false;
 
+  // This low-level helper packs one stock type. Partition before calling it.
+  function checkMm(value: number, field: string, allowZero = false) {
+    if (!Number.isFinite(value) || !Number.isSafeInteger(toUm(value)) ||
+        value < 0 || (toUm(value) === 0 && !(allowZero && value === 0))) {
+      throw new RangeError(`Invalid ${field} for sheet packing`);
+    }
+  }
+  checkMm(sheet.widthMm, 'sheet width');
+  checkMm(sheet.heightMm, 'sheet height');
+  checkMm(marginMm, 'margin', true);
+  checkMm(rawKerfMm, 'kerf', true);
+  for (const p of parts) {
+    checkMm(p.widthMm, 'part width');
+    checkMm(p.heightMm, 'part height');
+    if (p.thicknessMm != null) checkMm(p.thicknessMm, 'thickness');
+    if (!Number.isSafeInteger(p.quantity) || p.quantity < 1) {
+      throw new RangeError('Invalid part quantity for sheet packing');
+    }
+    if (p.materialId !== parts[0]!.materialId || p.thicknessMm !== parts[0]!.thicknessMm) {
+      throw new RangeError('Separate material and thickness groups before sheet packing');
+    }
+  }
+
   const sheetWUm = toUm(sheet.widthMm);
   const sheetHUm = toUm(sheet.heightMm);
   const marginUm = toUm(marginMm);
@@ -260,12 +283,28 @@ export function packPartsOntoSheets(
         placements: [],
         usedAreaUm2: 0,
       };
-      tryPlaceInSheet(fresh, piece);
+      if (!tryPlaceInSheet(fresh, piece)) throw new Error('Fresh sheet placement failed');
       openSheets.push(fresh);
     }
   }
 
   const usableAreaUm2 = usableWUm * usableHUm;
+  // Sweep the shorter active set instead of comparing every pair on large sheets.
+  for (const { placements } of openSheets) {
+    let active: { right: number; top: number; bottom: number }[] = [];
+    for (const p of [...placements].sort((a, b) => a.xMm - b.xMm)) {
+      const x = toUm(p.xMm), y = toUm(p.yMm);
+      const right = x + toUm(p.widthMm), bottom = y + toUm(p.heightMm);
+      if (x < marginUm || y < marginUm || right > sheetWUm - marginUm || bottom > sheetHUm - marginUm) {
+        throw new Error('Placement outside usable sheet');
+      }
+      active = active.filter(a => a.right + kerfUm > x);
+      if (active.some(a => a.bottom + kerfUm > y && bottom + kerfUm > a.top)) {
+        throw new Error('Overlapping placements or insufficient kerf');
+      }
+      active.push({ right, top: y, bottom });
+    }
+  }
   const sheets: PackedSheet[] = openSheets.map((st, idx) => ({
     sheetIndex: idx + 1,
     widthMm: sheet.widthMm,

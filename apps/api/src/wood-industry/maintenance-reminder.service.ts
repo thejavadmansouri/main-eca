@@ -76,7 +76,7 @@ export class MaintenanceReminderService {
 
     // ① برنامه‌های سرویس دستگاه
     const machinePlans = await this.prisma.machineServicePlan.findMany({
-      where: { active: true },
+      where: { active: true, machine: { deletedAt: null } },
       include: {
         machine: {
           select: { id: true, code: true, name: true, stationCode: true, currentUsage: true },
@@ -139,10 +139,10 @@ export class MaintenanceReminderService {
 
     // ② برنامه‌های نگهداری ابزار
     const toolPlans = await this.prisma.toolMaintenance.findMany({
-      where: { active: true },
+      where: { active: true, tool: { deletedAt: null } },
       include: {
         tool: {
-          select: { id: true, code: true, name: true, currentUsage: true, unit: true },
+          select: { assignedEmployee: { select: { user: { select: { id: true } } } }, id: true, code: true, name: true, currentUsage: true, unit: true },
         },
       },
     });
@@ -156,8 +156,8 @@ export class MaintenanceReminderService {
       const message = `«${plan.title}» روی ابزار ${plan.tool.name} (${plan.tool.code}) سررسید شده است.`;
 
       await this.prisma.staffNotification.createMany({
-        data: managers.map((u) => ({
-          recipientId: u.id,
+        data: Array.from(new Set([...managers.map(u => u.id), ...(plan.tool.assignedEmployee?.user ? [plan.tool.assignedEmployee.user.id] : [])])).map(recipientId => ({
+          recipientId,
           title,
           message,
           type: 'WARNING',

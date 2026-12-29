@@ -65,6 +65,8 @@ import { ApiException } from "@/lib/api-error-messages";
 import { amount, faDate, faToEn, money, parseNum, toFa } from "@/lib/format";
 import { bpToPercent, percentToBp } from "@/lib/cheque-charge";
 import { useAuthStore } from "@/lib/auth-store";
+import { getCrmLeads, getCrmTickets, getAfterSalesFollowUps } from "@/lib/api";
+import { getAppointments } from "@/lib/appointments";
 import { CustomerChequesTab } from "./_components/customer-cheques-tab";
 import { CustomerWoodTab } from "./_components/customer-wood-tab";
 import { CustomerInstallationsTab } from "./_components/customer-installations-tab";
@@ -666,6 +668,8 @@ export default function CustomerPage() {
           )}
         </div>
       </div>
+
+      <CustomerRelations customerId={id} />
 
       {/* تب‌های پرونده ۳۶۰ مشتری: فاکتورها، دفتر معین، چک‌ها، سفارشات ساخت چوب، و سوابق نصب و تحویل */}
       <div className="flex shrink-0 items-center gap-1 border-b bg-muted/30 px-3 py-1.5 overflow-x-auto">
@@ -2038,5 +2042,33 @@ function ManagerActions({
         </div>
       </div>
     </Card>
+  );
+}
+
+function CustomerRelations({ customerId }: { customerId: string }) {
+  const [open, setOpen] = React.useState(false);
+  const leads = useQuery({ queryKey: ["crm-leads", { customerId }], queryFn: () => getCrmLeads({ customerId, pageSize: 5 }), enabled: open });
+  const tickets = useQuery({ queryKey: ["crm-tickets", { customerId }], queryFn: () => getCrmTickets({ customerId, pageSize: 5 }), enabled: open });
+  const followUps = useQuery({ queryKey: ["crm-after-sales-followups", { customerId }], queryFn: () => getAfterSalesFollowUps({ customerId, includeCompleted: true }), enabled: open });
+  const appointments = useQuery({ queryKey: ["appointments", { customerId }], queryFn: () => getAppointments({ customerId }), enabled: open });
+  const sections = [
+    { label: "فرصت‌های فروش", query: leads, items: leads.data?.map(l => l.title) },
+    { label: "تیکت‌ها", query: tickets, items: tickets.data?.map(t => t.subject) },
+    { label: "موعد پیگیری خدمات", query: followUps, items: followUps.data?.map(f => new Date(f.dueAt).toLocaleDateString("fa-IR")) },
+    { label: "قرارها", query: appointments, items: appointments.data?.map(a => a.title + " · " + new Date(a.startTime).toLocaleString("fa-IR")) },
+  ];
+  return (
+    <details className="rounded-xl border bg-card p-4" onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer font-bold">فروش، پشتیبانی و قرارهای مشتری</summary>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {sections.map(({ label, query, items }) => (
+          <section className="space-y-2 text-sm" key={label}>
+            <h3 className="font-bold">{label}</h3>
+            {query.isError ? "دریافت اطلاعات انجام نشد" : !items ? "در حال دریافت…" : !items.length ? "موردی ثبت نشده" :
+              items.slice(0, 5).map((item, index) => <p key={index}>{item}</p>)}
+          </section>
+        ))}
+      </div>
+    </details>
   );
 }

@@ -878,7 +878,24 @@ model VoiceRecord {
 /// پارسیان/سپیدار که سرفصل باز می‌دهند و در ازایش آموزش می‌خواهند.
 ///
 /// عمداً فقط همین‌ها: صندوق‌دار هیچ‌وقت «کدینگی» نمی‌بیند و نمی‌سازد.
+model FixedAsset {
+  id String @id @default(uuid())
+  number Int @unique @default(autoincrement())
+  name String
+  category String
+  cost Float
+  residual Float
+  usefulMonths Int
+  postedMonths Int @default(0)
+  accumulated Float @default(0)
+  startedAt DateTime
+  disposedAt DateTime?
+  createdAt DateTime @default(now())
+}
+
 enum FixedAccount {
+  FIXED_ASSETS
+  ACCUMULATED_DEPRECIATION
   CASH // صندوق (نقد + کارت‌خوانِ همان لحظه)
   BANK // بانک — چک‌های سپرده‌شده این‌جا می‌نشینند (فاز ۲)
   CHEQUES // چک‌های دریافتی (در جریان وصول)
@@ -3846,6 +3863,7 @@ model PayrollSlip {
 
   netPayable        Float   @default(0) // خالص پرداختی
   totalEmployerCost Float   @default(0) // هزینه کل برای کارفرما (ناخالص + ۲۳٪ بیمه)
+  attendanceDerived Boolean @default(false)
   isManuallyEdited  Boolean @default(false)
 
   status           String    @default("DRAFT") // DRAFT, CONFIRMED, PAID
@@ -5382,6 +5400,7 @@ model PaintMixingBatch {
 /// ═══════════════════════════════════════════════════════════════════════════
 
 model WorkshopTool {
+  deletedAt DateTime?
   id              String    @id @default(uuid())
   code            String    @unique // BLD-01, SCR-01, CNC-02
   name            String // نام ابزار مثلاً «تیغ‌اره ۳۰۰ دیسکی فرود»، «مته لولا گازور ۳۵»
@@ -5465,6 +5484,7 @@ model ToolMaintenance {
 
 /// خود دستگاه (پانل‌بر، CNC، لبه‌چسبان، ...) — جدا از تیغ/مته
 model Machine {
+  deletedAt DateTime?
   id                String    @id @default(uuid())
   code              String    @unique // MCH-01
   name              String // «پانل‌بر کاتینگ پایون ۱»
@@ -6031,6 +6051,7 @@ enum GoogleSyncStatus {
 
 /// نوع قرار — داده‌ی قابل تنظیمِ هر نصب. مدت، فاصلهٔ قبل/بعد و رنگ هر نوع.
 model AppointmentType {
+  publicBookingLinks AppointmentBookingLink[]
   id                  String   @id @default(uuid())
   code                String   @unique
   title               String
@@ -6048,6 +6069,7 @@ model AppointmentType {
 
 /// منبع مشترک (نیرو، اتاق، شوروم، نصاب) که روی آن تداخل کنترل می‌شود.
 model AppointmentResource {
+  publicBookingLinks AppointmentBookingLink[]
   id         String                  @id @default(uuid())
   name       String
   kind       AppointmentResourceKind @default(STAFF)
@@ -6339,6 +6361,10 @@ model AppointmentGoogleSync {
 
 /// لینک رزرو/تأیید/لغو/تغییر زمان — محدود به همان دعوت، قابل ابطال و دارای انقضا.
 model AppointmentBookingLink {
+  typeId String?
+  resourceId String?
+  type AppointmentType? @relation(fields: [typeId], references: [id], onDelete: Restrict)
+  resource AppointmentResource? @relation(fields: [resourceId], references: [id], onDelete: Restrict)
   id            String             @id @default(uuid())
   token         String             @unique
   appointmentId String?
@@ -6460,6 +6486,7 @@ model WoodOrderDraft {
   managerApprovedById    String?
   managerApprovedBy      User?     @relation("UserWoodOrderDraftsManagerApproved", fields: [managerApprovedById], references: [id], onDelete: SetNull)
   managerApprovedAt      DateTime?
+  managerApprovedPlanHash String?
   managerNote            String?
   createdByAgent         Boolean   @default(false)
   createdAt       DateTime         @default(now())

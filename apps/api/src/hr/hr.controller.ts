@@ -417,6 +417,23 @@ export class HrController {
     return this.hrService.upsertPayrollSetting(year, dto);
   }
 
+  @Get('payroll-periods/:id/export.xlsx')
+  @HrPermission('payroll')
+  @Roles(Role.ADMIN)
+  async payrollWorkbook(@Param('id') id:string,@Res({passthrough:true}) res:Response) {
+    res.setHeader('Cache-Control','private, no-store');
+    return new StreamableFile(await this.hrService.payrollWorkbook(id), {
+      type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition:'attachment; filename="hr.xlsx"',
+    });
+  }
+
+  @Post('payroll-periods/:id/finalize')
+  @HrPermission('payroll')
+  finalizePayrollPeriod(@Param('id') id: string) {
+    return this.hrService.finalizePayrollPeriod(id);
+  }
+
   @Get('payroll-periods/:id/slips')
   @HrPermission('payroll')
   async getPayrollSlips(@Param('id') periodId: string) {
@@ -449,7 +466,11 @@ export class HrController {
   async updatePayrollSlip(
     @Param('id') id: string,
     @Body() dto: UpdatePayrollSlipDto,
+    @Req() req: HrRequest,
   ) {
+    if (dto.status === 'PAID') {
+      return this.hrSummary!.paySalary(this.summaryActor(req), id, dto.treasuryAccountId, dto.paymentReference);
+    }
     return this.hrService.updatePayrollSlip(id, dto);
   }
 
@@ -560,6 +581,7 @@ export class HrController {
     @Body() dto: UpdateSalaryAdvanceStatusDto,
     @Req() req: HrRequest,
   ) {
+    if (dto.status === 'PAID') return this.hrSummary!.markAdvancePaid(this.summaryActor(req), id, { paidDate:dto.paidDate, treasuryAccountId:dto.treasuryAccountId });
     return this.hrService.updateSalaryAdvanceStatus(id, dto, req.user);
   }
 
@@ -675,6 +697,13 @@ export class HrController {
     @Req() req: HrRequest,
   ) {
     return this.hrSummary!.decideAdvanceWorkflow(this.summaryActor(req), id, dto);
+  }
+
+  @Get('payroll-accounts')
+  @HrPermission('self')
+  @Roles(Role.ADMIN,Role.MANAGER,Role.STAFF,Role.SALES)
+  payrollAccounts(@Req() req: HrRequest) {
+    return this.hrSummary!.payrollAccounts(this.summaryActor(req));
   }
 
   @Post('advances/:id/pay')

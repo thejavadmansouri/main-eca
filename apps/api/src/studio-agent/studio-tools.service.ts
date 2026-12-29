@@ -97,6 +97,26 @@ const APPROVAL_LOCKED_STATUSES = new Set([
   'MANAGER_APPROVED',
 ]);
 
+function approvalWriteFailed(error: unknown): never {
+  if ((error as { code?: string } | null)?.code === 'P2025') {
+    throw new ConflictException('نسخه یا وضعیت تأیید تغییر کرده است. طرح را دوباره باز کنید.');
+  }
+  throw error;
+}
+
+function approvalWhere(
+  row: { id: string; revision: number; approvalStatus: string; updatedAt: Date },
+  expectedRevision?: number,
+) {
+  if (expectedRevision !== undefined && expectedRevision !== row.revision) {
+    throw new ConflictException('نسخه نمایش داده شده قدیمی است. طرح را دوباره باز کنید.');
+  }
+  return {
+    id: row.id, revision: row.revision, approvalStatus: row.approvalStatus,
+    updatedAt: row.updatedAt, deletedAt: null, convertedOrderId: null, isAutoSave: false,
+  };
+}
+
 function hashApprovalToken(rawToken: string): string {
   return createHash('sha256').update(rawToken).digest('hex');
 }
@@ -351,14 +371,8 @@ export class StudioToolsService {
       actor,
     );
 
-    const nextApprovalStatus =
-      row.approvalStatus === 'CHANGES_REQUESTED' ? 'DRAFT' : row.approvalStatus;
-    if (row.approvalStatus === 'CHANGES_REQUESTED') {
-      await this.prisma.woodOrderDraft.update({
-        where: { id: row.id },
-        data: { approvalStatus: 'DRAFT' },
-      });
-    }
+    // updateOrderDraft invalidates pending approvals atomically.
+    const nextApprovalStatus = 'DRAFT';
 
     const revisionAfter = Number(updated.revision ?? row.revision + 1);
     const studioUrl = this.buildStudioDraftUrl(row.id);
@@ -640,12 +654,7 @@ export class StudioToolsService {
             isFreeEntry: true,
             projectId,
           },
-        });
-
-        await this.prisma.woodOrderDraft.update({
-          where: { id: created.id },
-          data: { createdByAgent: true },
-        });
+        }, true);
 
         draftId = created.id;
         revisionAfter = Number(created.revision ?? 1);
@@ -853,12 +862,7 @@ export class StudioToolsService {
             isFreeEntry: true,
             projectId,
           },
-        });
-
-        await this.prisma.woodOrderDraft.update({
-          where: { id: created.id },
-          data: { createdByAgent: true },
-        });
+        }, true);
 
         draftId = created.id;
         revisionAfter = Number(created.revision ?? 1);
@@ -1031,12 +1035,7 @@ export class StudioToolsService {
             isFreeEntry: true,
             projectId,
           },
-        });
-
-        await this.prisma.woodOrderDraft.update({
-          where: { id: created.id },
-          data: { createdByAgent: true },
-        });
+        }, true);
 
         draftId = created.id;
         revisionAfter = Number(created.revision ?? 1);
@@ -1139,23 +1138,26 @@ export class StudioToolsService {
               revision: true,
               deletedAt: true,
               approvalStatus: true,
+              updatedAt: true,
             },
           });
           if (!row || row.deletedAt) {
             throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
           }
-          if (row.approvalStatus === 'MANAGER_APPROVED') {
+          if (APPROVAL_LOCKED_STATUSES.has(row.approvalStatus)) {
             throw new ConflictException(
               'این پیش‌نویس قبلاً توسط مدیر تأیید شده است.',
             );
           }
           await this.prisma.woodOrderDraft.update({
-            where: { id: row.id },
+            where: approvalWhere(row),
             data: {
               approvalStatus: 'PENDING_APPROVAL',
+              approvalTokenHash: null,
+              approvalTokenExpiresAt: null,
               ...(input.note ? { managerNote: input.note } : {}),
             },
-          });
+          }).catch(approvalWriteFailed);
           draftId = row.id;
           result = {
             tool: toolName,
@@ -1197,7 +1199,7 @@ export class StudioToolsService {
   async createApprovalLink(
     draftId: string,
     actor: StudioToolActor,
-    opts?: { expiresInDays?: number; note?: string },
+    opts?: { expiresInDays?: number; note?: string; expectedRevision?: number },
   ) {
     this.assertDesignerOrManager(actor);
     const existing = await this.prisma.woodOrderDraft.findUnique({
@@ -1207,12 +1209,13 @@ export class StudioToolsService {
         revision: true,
         deletedAt: true,
         approvalStatus: true,
+        updatedAt: true,
       },
     });
     if (!existing || existing.deletedAt) {
       throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
     }
-    if (existing.approvalStatus === 'MANAGER_APPROVED') {
+    if (APPROVAL_LOCKED_STATUSES.has(existing.approvalStatus)) {
       throw new ConflictException(
         'پیش‌نویس تأیید مدیر دارد و نیازی به لینک جدید نیست.',
       );
@@ -1224,14 +1227,14 @@ export class StudioToolsService {
     const expiresAt = new Date(Date.now() + expiresDays * 86_400_000);
 
     await this.prisma.woodOrderDraft.update({
-      where: { id: draftId },
+      where: approvalWhere(existing, opts?.expectedRevision),
       data: {
         approvalStatus: 'PENDING_APPROVAL',
         approvalTokenHash: tokenHash,
         approvalTokenExpiresAt: expiresAt,
         ...(opts?.note ? { handoverNote: opts.note } : {}),
       },
-    });
+    }).catch(approvalWriteFailed);
 
     return {
       draftId,
@@ -1334,6 +1337,7 @@ export class StudioToolsService {
         approvalStatus: true,
         approvalTokenExpiresAt: true,
         revision: true,
+        updatedAt: true,
       },
     });
     if (!draft || draft.deletedAt) {
@@ -1345,16 +1349,19 @@ export class StudioToolsService {
     ) {
       throw new BadRequestException('مهلت این لینک تأیید منقضی شده است.');
     }
-    if (draft.approvalStatus === 'MANAGER_APPROVED') {
+    if (draft.approvalStatus !== 'PENDING_APPROVAL') {
       throw new ConflictException(
-        'این طرح توسط مدیر تأیید نهایی و قفل شده است.',
+        'این لینک دیگر در انتظار پاسخ نیست.',
       );
     }
 
     const nextStatus =
       body.decision === 'approve' ? 'CLIENT_APPROVED' : 'CHANGES_REQUESTED';
     const updated = await this.prisma.woodOrderDraft.update({
-      where: { id: draft.id },
+      where: {
+        ...approvalWhere(draft), approvalTokenHash: tokenHash,
+        approvalTokenExpiresAt: { gt: new Date() },
+      },
       data: {
         approvalStatus: nextStatus,
         clientApprovedName: body.name.trim(),
@@ -1371,7 +1378,7 @@ export class StudioToolsService {
         clientApprovedAt: true,
         clientNote: true,
       },
-    });
+    }).catch(approvalWriteFailed);
 
     return updated;
   }
@@ -1380,6 +1387,7 @@ export class StudioToolsService {
     draftId: string,
     actor: StudioToolActor,
     note?: string,
+    expectedRevision?: number,
   ) {
     const role = String(actor.role ?? '').toUpperCase();
     if (role !== Role.ADMIN && role !== Role.MANAGER) {
@@ -1394,15 +1402,25 @@ export class StudioToolsService {
         deletedAt: true,
         revision: true,
         approvalStatus: true,
+        updatedAt: true,
+        payload: true,
       },
     });
     if (!draft || draft.deletedAt) {
       throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
     }
+    const where = approvalWhere(draft, expectedRevision);
+    if (draft.approvalStatus === 'MANAGER_APPROVED' || draft.approvalStatus === 'CHANGES_REQUESTED') {
+      throw new ConflictException('برای تأیید دوباره ابتدا طرح را بازگشایی کنید.');
+    }
+    const managerApprovedPlanHash = await this.woodService.computeDraftApprovalDigest(
+      draft.id, draft.revision, draft.payload,
+    );
     return this.prisma.woodOrderDraft.update({
-      where: { id: draftId },
+      where,
       data: {
         approvalStatus: 'MANAGER_APPROVED',
+        managerApprovedPlanHash,
         managerApprovedById: actor.userId,
         managerApprovedAt: new Date(),
         managerNote: note?.trim() || null,
@@ -1414,13 +1432,14 @@ export class StudioToolsService {
         managerApprovedAt: true,
         managerNote: true,
       },
-    });
+    }).catch(approvalWriteFailed);
   }
 
   async reopenDraftApproval(
     draftId: string,
     actor: StudioToolActor,
     note?: string,
+    expectedRevision?: number,
   ) {
     const role = String(actor.role ?? '').toUpperCase();
     if (role !== Role.ADMIN && role !== Role.MANAGER) {
@@ -1430,25 +1449,32 @@ export class StudioToolsService {
     }
     const draft = await this.prisma.woodOrderDraft.findUnique({
       where: { id: draftId },
-      select: { id: true, deletedAt: true },
+      select: { id: true, deletedAt: true, updatedAt: true, revision: true, approvalStatus: true },
     });
     if (!draft || draft.deletedAt) {
       throw new NotFoundException('پیش‌نویس مورد نظر یافت نشد.');
     }
     return this.prisma.woodOrderDraft.update({
-      where: { id: draftId },
+      where: approvalWhere(draft, expectedRevision),
       data: {
         approvalStatus: 'DRAFT',
+        managerApprovedPlanHash: null,
+        approvalTokenHash: null,
+        approvalTokenExpiresAt: null,
+        clientApprovedAt: null,
+        clientApprovedName: null,
+        clientSignature: null,
+        clientNote: null,
         managerApprovedById: null,
         managerApprovedAt: null,
-        ...(note ? { managerNote: note.trim() } : {}),
+        managerNote: note?.trim() || null,
       },
       select: {
         id: true,
         revision: true,
         approvalStatus: true,
       },
-    });
+    }).catch(approvalWriteFailed);
   }
 
   /**

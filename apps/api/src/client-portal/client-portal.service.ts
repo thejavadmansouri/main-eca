@@ -269,6 +269,16 @@ export class ClientPortalService {
             },
           })
         : [];
+    const upcomingAppointments = await this.prisma.appointment.findMany({
+      where: {
+        customerId,
+        startTime: { gte: new Date() },
+        status: { in: ['SCHEDULED', 'CONFIRMED'] },
+      },
+      orderBy: { startTime: 'asc' },
+      take: 10,
+      select: { id: true, startTime: true, endTime: true, type: { select: { title: true } } },
+    });
     const satisfactionByOrderId: Record<string, any> = {};
     for (const row of satisfactionRows) {
       if (row.productionOrderId && !satisfactionByOrderId[row.productionOrderId]) {
@@ -292,6 +302,7 @@ export class ClientPortalService {
       },
       activeOrdersCount,
       openTicketsCount,
+      upcomingAppointments,
       satisfactionByOrderId,
       recentOrders: orders.map((o) => ({
         id: o.id,

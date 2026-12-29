@@ -220,7 +220,13 @@ export function FreeformNestingWorkspace({
     if (!file) return;
     const text = await file.text();
     const ext = file.name.toLowerCase();
-    const parsed = ext.endsWith(".svg") ? parseFreeformSvg(text) : parseFreeformDxf(text);
+    let parsed: ReturnType<typeof parseFreeformDxf>;
+    try {
+      parsed = ext.endsWith(".svg") ? parseFreeformSvg(text) : parseFreeformDxf(text);
+    } catch {
+      toast.error("ورود فایل متوقف شد. واحد میلی‌متر و مسیرهای بسته با قوس معتبر را بررسی کنید.");
+      return;
+    }
     if (parsed.length === 0) {
       toast.error("شکل هندسی بسته‌ای در فایل پیدا نشد.");
     } else {

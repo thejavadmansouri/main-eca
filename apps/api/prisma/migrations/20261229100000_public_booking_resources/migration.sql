@@ -1,0 +1,3 @@
+ALTER TABLE "AppointmentBookingLink"
+  ADD COLUMN "typeId" TEXT REFERENCES "AppointmentType"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  ADD COLUMN "resourceId" TEXT REFERENCES "AppointmentResource"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

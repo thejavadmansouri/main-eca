@@ -185,6 +185,7 @@ export class AppointmentsRemindersService {
     const expired = await this.prisma.appointmentReminder.updateMany({
       where: {
         status: ReminderStatus.QUEUED,
+        purpose: { not: 'CANCELLED' },
         appointment: {
           OR: [
             { endTime: { lte: now } },
@@ -234,6 +235,10 @@ export class AppointmentsRemindersService {
             include: {
               type: true,
               guests: true,
+              bookingLinks: {
+                where: { revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+                orderBy: { createdAt: 'desc' },
+              },
               customer: { include: { phones: true } },
               crmLead: true,
             },
@@ -248,10 +253,11 @@ export class AppointmentsRemindersService {
         const appointment = reminder.appointment;
         if (
           !appointment ||
+          (reminder.purpose === 'CANCELLED' ? appointment.status !== 'CANCELLED' : (
           appointment.status === 'CANCELLED' ||
           appointment.status === 'COMPLETED' ||
           appointment.status === 'NO_SHOW' ||
-          appointment.endTime.getTime() <= now.getTime()
+          appointment.endTime.getTime() <= now.getTime()))
         ) {
           await this.prisma.appointmentReminder.update({
             where: { id: reminder.id },
@@ -354,7 +360,7 @@ export class AppointmentsRemindersService {
     if (!email) {
       return { ok: false, detail: 'NO_EMAIL', permanent: true };
     }
-    const subject = `قرار «${reminder.appointment.title}»`;
+    const subject = `${reminder.purpose === 'CANCELLED' ? 'لغو ' : ''}قرار «${reminder.appointment.title}»`;
     const body = await this.renderBody(reminder, 'EMAIL');
 
     const { id } = await this.emailService.queue({
@@ -613,15 +619,14 @@ export class AppointmentsRemindersService {
       RESCHEDULED: 'appointment_rescheduled',
       CANCELLED: 'appointment_cancelled',
     };
-    const templateKey =
-      channel === 'SMS'
-        ? purposeMap[reminder.purpose] ?? 'appointment_reminder'
-        : 'appointment_reminder';
+    const templateKey = purposeMap[reminder.purpose] ?? 'appointment_reminder';
 
     const template = await this.prisma.smsTemplate
       .findUnique({ where: { key: templateKey } })
       .catch(() => null);
-    const body = template?.body ?? 'قرار «{title}» در تاریخ {date} ساعت {time}.';
+    const body = template?.body ?? (reminder.purpose === 'CANCELLED'
+      ? 'قرار «{title}» در تاریخ {date} ساعت {time} لغو شد.'
+      : 'قرار «{title}» در تاریخ {date} ساعت {time}.');
 
     const date = new Intl.DateTimeFormat('fa-IR', {
       timeZone: appointment.timezone,
@@ -635,7 +640,8 @@ export class AppointmentsRemindersService {
       minute: '2-digit',
     }).format(new Date(appointment.startTime));
 
-    const guest = appointment.guests?.[0];
+    const guest = appointment.guests?.find((g: any) => channel === 'EMAIL'
+      ? g.email && g.email === this.primaryGuestEmail(appointment) : /^09\d{9}$/.test(normalizePhone(g.phone) ?? ''));
     const customerFullName = appointment.customer
       ? [appointment.customer.firstName, appointment.customer.lastName]
           .filter(Boolean)
@@ -645,13 +651,26 @@ export class AppointmentsRemindersService {
       guest?.name ??
       (customerFullName || appointment.crmLead?.contactName || '');
 
-    return renderTemplate(body, {
+    const shop = await this.prisma.shopSettings?.findUnique({
+      where: { id: 'singleton' }, select: { name: true },
+    });
+    const rendered = renderTemplate(body, {
       customer,
       title: appointment.title,
       date,
       time,
-      shop: '',
+      shop: shop?.name || 'کاردو',
     });
+    const base = process.env.WEB_PUBLIC_URL?.replace(/\/+$/, '');
+    if (!guest?.id || !base || reminder.purpose === 'CANCELLED') return rendered;
+    // Share only links already authorized for this recipient.
+    const lines = [rendered];
+    for (const [purpose, label] of Object.entries({ CONFIRM: 'تأیید', CANCEL: 'لغو', RESCHEDULE: 'تغییر زمان' })) {
+      const link = appointment.bookingLinks?.find((item: any) => item.purpose === purpose &&
+        (item.guestId === guest.id || (!item.guestId && appointment.guests.length === 1)));
+      if (link) lines.push(label + ' ' + base + '/book/' + encodeURIComponent(link.token));
+    }
+    return lines.join('\n');
   }
 
   private resolveRecipientPhone(appointment: any): {

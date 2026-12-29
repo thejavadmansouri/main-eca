@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { BlueprintMeasure } from './BlueprintMeasure';
 import {
   type CompiledStudioRow,
   type DfmIssue,
@@ -266,6 +267,7 @@ export function Stage2DBlueprintSvg({
   const activeEdgeCode = useStudioStore(s => s.activeEdgeCode);
   const setActiveEdge = useStudioStore(s => s.setActiveEdge);
   const showGrid = useStudioStore(s => s.showGrid);
+  const snapStep = useStudioStore(s => s.snapToMm);
   const projectDefaults = useStudioStore(s => s.draft.projectDefaults);
   const svgRef = React.useRef<SVGSVGElement | null>(null);
 
@@ -476,6 +478,14 @@ export function Stage2DBlueprintSvg({
     return isScenePartHidden(draft, row, targetBom?.partKey ?? null, targetBom?.partId ?? null);
   }, [draft, row, activeFaceId, targetBom?.partKey, targetBom?.partId]);
 
+  const effectiveCanvas =
+    liveCanvasSolve && liveCanvasSolve.status !== 'BLOCKED'
+      ? liveCanvasSolve
+      : (resolvedCanvasFromEngine ?? fallbackCanvasSolve);
+  const isTargetFaceLocked = React.useMemo(
+    () => !!row && isPartOrLayerLocked(draft, row.studioRowId, activeFaceId ?? effectiveCanvas?.faceId ?? null),
+    [draft, row, activeFaceId, effectiveCanvas?.faceId],
+  );
   if (!row || !compiledRow) {
     return (
       <div
@@ -490,17 +500,9 @@ export function Stage2DBlueprintSvg({
     );
   }
 
-  const effectiveCanvas =
-    liveCanvasSolve && liveCanvasSolve.status !== 'BLOCKED'
-      ? liveCanvasSolve
-      : (resolvedCanvasFromEngine ?? fallbackCanvasSolve);
   const effectiveRawCanvas = dragCanvasState
     ? dragCanvasState.previewCanvas
     : (rawCanvas ?? doorVisuals.fallbackCanvas);
-  const isTargetFaceLocked = React.useMemo(
-    () => isPartOrLayerLocked(draft, row.studioRowId, activeFaceId ?? effectiveCanvas?.faceId ?? null),
-    [draft, row.studioRowId, activeFaceId, effectiveCanvas?.faceId],
-  );
 
   if (isDrawnPartHiddenInScene) {
     return (
@@ -1181,6 +1183,12 @@ export function Stage2DBlueprintSvg({
       </div>
 
       <div className="relative">
+        <BlueprintMeasure
+          key={[row.studioRowId, activeFaceId, targetBom?.partId, finPxW, finPxH, scale].join(':')}
+          width={finishedDims.widthMm} height={finishedDims.heightMm}
+          viewBox={`0 0 ${viewW} ${viewH}`} scale={scale} left={finX} top={finY}
+          step={snapStep} cm={displayUnit === 'cm'} disabled={!!editingField || !!editingMarginSide}
+        >
         <svg
           ref={svgRef}
           viewBox={`0 0 ${viewW} ${viewH}`}
@@ -2058,6 +2066,7 @@ export function Stage2DBlueprintSvg({
             </g>
           )}
         </svg>
+        </BlueprintMeasure>
 
         {/* Inline Dimension Edit Overlay */}
         {editingField && (

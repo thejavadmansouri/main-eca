@@ -149,6 +149,7 @@ describe('HrService', () => {
         ),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    employeeAttendance: { findMany: jest.fn().mockResolvedValue([]) },
     employeeLeave: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
@@ -184,6 +185,23 @@ describe('HrService', () => {
     jest.clearAllMocks();
     // پیش‌فرض: حسابی به پروندهٔ پرسنلی متصل نیست (تست‌های سلف‌سرویس خودشان مقدار می‌دهند).
     mockPrisma.employee.findFirst.mockResolvedValue(null);
+  });
+
+  it('uses attendance only for omitted inputs and honors explicit zero', async () => {
+    const row={workDate:new Date('2026-11-22'),status:'UNAUTHORIZED_ABSENCE',delayMinutes:30,overtimeMinutes:90};
+    mockPrisma.employeeAttendance.findMany.mockResolvedValueOnce([row]).mockResolvedValueOnce([row]);
+    const input={periodId:'period-1',employeeId:'emp-1'};
+    expect(await service.calculatePayrollSlip(input)).toMatchObject({overtimeHours:1.5,delayHours:0.5,absenceDays:1});
+    const overrides={overtimeHours:0,delayHours:0,absenceDays:0};
+    expect(await service.calculatePayrollSlip({...input,...overrides})).toMatchObject(overrides);
+  });
+
+  it('blocks finalization for drafts and locks confirmed periods',async()=>{
+    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce([{status:'DRAFT'}]);
+    await expect(service.finalizePayrollPeriod('period-1')).rejects.toThrow();
+    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce([{status:'CONFIRMED'}]);
+    await service.finalizePayrollPeriod('period-1');
+    expect(mockPrisma.payrollPeriod.update).toHaveBeenCalledWith({where:{id:'period-1'},data:{status:'FINALIZED'}});
   });
 
   it('clips approved leave at the Persian month boundary and includes hourly leave', async () => {

@@ -1317,6 +1317,10 @@ export class CreateWorkshopToolDto {
   machineName?: string;
 
   @IsOptional()
+  @IsString()
+  machineId?: string | null;
+
+  @IsOptional()
   @IsNumber() @Min(0.01)
   maxThreshold?: number;
 
@@ -1383,6 +1387,10 @@ export class UpdateWorkshopToolDto {
   @IsOptional()
   @IsString() @MaxLength(120)
   machineName?: string;
+
+  @IsOptional()
+  @IsString()
+  machineId?: string | null;
 
   @IsOptional()
   @IsNumber() @Min(0.01)

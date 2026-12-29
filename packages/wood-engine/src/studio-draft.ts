@@ -7482,6 +7482,8 @@ function compileSingleStudioRow(
           studioRowId: `${row.studioRowId}__${sub.subItemId}`,
           quantity: 1,
           kind: sub.kind,
+          options: sub.options,
+          partEdges: sub.partEdges,
           spec: {
             ...(proj.materialId && sub.spec.materialId === undefined ? { materialId: proj.materialId } : {}),
             ...(proj.materialType && sub.spec.materialType === undefined ? { materialType: proj.materialType } : {}),
@@ -7724,6 +7726,23 @@ function compileSingleStudioRow(
         });
         rowParametricAssembly = solvedAsm;
         rowIssues.push(...solvedAsm.issues);
+        if (solvedAsm.parts.length === 0) {
+          rowIssues.push({
+            code: 'EMPTY_ASSEMBLY',
+            severity: 'BLOCKED',
+            message: 'برای تولید، حداقل یک قطعه به مونتاژ اضافه کنید.',
+            anchor: { field: 'parts' },
+          });
+        }
+        for (const conflict of solvedAsm.overrideConflicts) {
+          if (conflict.field !== 'part') continue;
+          rowIssues.push({
+            code: 'PART_OVERRIDE_CONFLICT',
+            severity: 'BLOCKED',
+            message: conflict.reason,
+            anchor: { partId: conflict.partId, field: 'overrideConflicts' },
+          });
+        }
 
         const qty = row.quantity;
         const asmMatId = parsedAsm.data.materialId ?? defaultMaterialId;

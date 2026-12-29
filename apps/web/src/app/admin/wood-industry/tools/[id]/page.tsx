@@ -39,7 +39,7 @@ import {
 
 import {
   getWorkshopTool,
-  updateWorkshopTool,
+  getMachines, updateWorkshopTool,
   deleteWorkshopTool,
   recordToolUsage,
   sendToolToSharpening,
@@ -176,6 +176,7 @@ export default function WorkshopToolDossierPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id as string;
   const queryClient = useQueryClient();
+  const {data: machines=[]} = useQuery({queryKey:['machines','tool-picker'],queryFn:()=>getMachines()});
   const { toast } = useToast();
 
   // ── حالت‌ها ──
@@ -206,7 +207,7 @@ export default function WorkshopToolDossierPage() {
     code: "",
     name: "",
     toolType: "MAIN_SAW",
-    machineName: "",
+    machineId: "", machineName: "",
     maxThreshold: 1500,
     unit: "METERS",
     status: "ACTIVE",
@@ -279,7 +280,7 @@ export default function WorkshopToolDossierPage() {
       code: t.code ?? "",
       name: t.name ?? "",
       toolType: t.toolType ?? "MAIN_SAW",
-      machineName: t.machineName ?? "",
+      machineId: t.machineId ?? "", machineName: t.machineName ?? "",
       maxThreshold: t.maxThreshold ?? 1500,
       unit: t.unit ?? "METERS",
       status: t.status ?? "ACTIVE",
@@ -1021,7 +1022,10 @@ export default function WorkshopToolDossierPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">دستگاه مستقر</label>
-                <Input value={f.machineName} onChange={(e) => setF({ ...f, machineName: e.target.value })} className="mt-1 h-9" />
+                <select aria-label="دستگاه" className="w-full rounded border bg-background p-2" value={f.machineId} onChange={e=>setF({...f,machineId:e.target.value,machineName:machines.find(m=>m.id===e.target.value)?.name??""})}>
+                  <option value="">بدون اتصال</option>{machines.map(m=><option key={m.id} value={m.id}>{m.code} - {m.name}</option>)}
+                </select>
+                <Input disabled={!!f.machineId} value={f.machineName} onChange={(e) => setF({ ...f, machineName: e.target.value })} className="mt-1 h-9" />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-muted-foreground">آستانه تیزکاری</label>
@@ -1117,7 +1121,7 @@ export default function WorkshopToolDossierPage() {
                   code: f.code,
                   name: f.name,
                   toolType: f.toolType,
-                  machineName: f.machineName || undefined,
+                  machineId: f.machineId || null, machineName: f.machineName || undefined,
                   maxThreshold: f.maxThreshold,
                   unit: f.unit,
                   status: f.status,
@@ -1304,10 +1308,10 @@ export default function WorkshopToolDossierPage() {
         <DialogContent className="w-[92vw] max-w-md p-6 border border-border shadow-2xl">
           <DialogHeader>
             <DialogTitle className="text-base font-bold flex items-center gap-1.5 text-red-600">
-              <TriangleAlert className="size-4" /> حذف ابزار
+              <TriangleAlert className="size-4" /> بایگانی ابزار
             </DialogTitle>
             <DialogDescription className="text-xs mt-1">
-              «{t.name} ({t.code})» به‌همراه تاریخچهٔ آن از سیستم حذف می‌شود. عکس‌ها حذف نمی‌شوند ولی از پرونده عزل می‌گردند.
+              «{t.name} ({t.code})» بایگانی می‌شود. تاریخچه و عکس‌ها در پرونده باقی می‌مانند.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">

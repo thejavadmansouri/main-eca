@@ -482,6 +482,7 @@ export function AppointmentsSettingsPanel({
 }
 
 export interface AppointmentsSettingsDialogProps {
+  children?: React.ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   settings: AppointmentSettingsRow;
@@ -494,6 +495,7 @@ export interface AppointmentsSettingsDialogProps {
 }
 
 export function AppointmentsSettingsDialog({
+  children,
   open,
   onOpenChange,
   settings,
@@ -527,6 +529,7 @@ export function AppointmentsSettingsDialog({
             onDisconnectGoogle={onDisconnectGoogle}
             active={open}
           />
+          {children}
         </div>
 
         <DialogFooter className="shrink-0 border-t px-5 py-3">

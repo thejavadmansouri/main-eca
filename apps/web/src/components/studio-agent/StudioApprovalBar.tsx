@@ -20,6 +20,8 @@ import { STUDIO_AGENT_DRAFT_CHANGED_EVENT } from "./agent-context-store";
 
 export interface StudioApprovalBarProps {
   remoteDraftId: string | null;
+  expectedRevision?: number;
+  hasUnsavedChanges?: boolean;
   approvalStatus: string;
   clientApprovedName?: string | null;
   clientApprovedAt?: string | null;
@@ -56,6 +58,8 @@ const STATUS_META: Record<string, { labelFa: string; cls: string }> = {
 
 export function StudioApprovalBar({
   remoteDraftId,
+  expectedRevision,
+  hasUnsavedChanges = false,
   approvalStatus,
   clientApprovedName,
   clientApprovedAt,
@@ -113,7 +117,7 @@ export function StudioApprovalBar({
         approvalStatus: string;
       }>(`/wood-industry/order-drafts/${encodeURIComponent(remoteDraftId)}/approval-link`, {
         method: "POST",
-        body: { expiresInDays: 7 },
+        body: { expiresInDays: 7, expectedRevision },
       });
       const browserOrigin =
         typeof window !== "undefined" ? window.location.origin : "";
@@ -136,7 +140,7 @@ export function StudioApprovalBar({
         managerApprovedAt: string;
       }>(`/wood-industry/order-drafts/${encodeURIComponent(remoteDraftId)}/manager-approve`, {
         method: "POST",
-        body: {},
+        body: { expectedRevision },
       });
       onStatusUpdated({
         approvalStatus: res.approvalStatus,
@@ -155,7 +159,7 @@ export function StudioApprovalBar({
     try {
       const res = await apiFetch<{ approvalStatus: string }>(
         `/wood-industry/order-drafts/${encodeURIComponent(remoteDraftId)}/reopen-approval`,
-        { method: "POST", body: {} },
+        { method: "POST", body: { expectedRevision } },
       );
       onStatusUpdated({ approvalStatus: res.approvalStatus, managerApprovedAt: null });
       toast.success("قفل پیش‌نویس باز شد و آماده ویرایش است.");
@@ -211,12 +215,13 @@ export function StudioApprovalBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {approvalStatus !== "MANAGER_APPROVED" && (
+        {!isLocked && (
           <Button
             type="button"
             size="sm"
             variant="outline"
-            disabled={busy}
+            disabled={busy || hasUnsavedChanges}
+            title={hasUnsavedChanges ? "ابتدا تغییرات را روی سرور ذخیره کنید" : undefined}
             data-testid="studio-send-approval-link-btn"
             onClick={() => void handleCreateClientLink()}
             className="h-6 gap-1 rounded-[2px] border-sky-500/40 bg-sky-950/50 px-2 text-[10.5px] text-sky-200 hover:bg-sky-900/60"
@@ -226,11 +231,12 @@ export function StudioApprovalBar({
           </Button>
         )}
 
-        {isManager && approvalStatus !== "MANAGER_APPROVED" && (
+        {isManager && approvalStatus !== "MANAGER_APPROVED" && approvalStatus !== "CHANGES_REQUESTED" && (
           <Button
             type="button"
             size="sm"
-            disabled={busy}
+            disabled={busy || hasUnsavedChanges}
+            title={hasUnsavedChanges ? "ابتدا تغییرات را روی سرور ذخیره کنید" : undefined}
             data-testid="studio-manager-approve-btn"
             onClick={() => void handleManagerApprove()}
             className="h-6 gap-1 rounded-[2px] bg-emerald-700 px-2 text-[10.5px] text-white hover:bg-emerald-600"

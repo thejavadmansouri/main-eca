@@ -77,6 +77,11 @@ export class CreateAgentTokenDto {
 
 export class CreateApprovalLinkDto {
   @IsOptional()
+  @IsInt()
+  @Min(1)
+  expectedRevision?: number;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -109,6 +114,11 @@ export class RespondDraftApprovalDto {
 }
 
 export class ManagerApproveDraftDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expectedRevision?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(1000)

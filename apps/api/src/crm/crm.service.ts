@@ -22,7 +22,16 @@ import {
   ReplyTicketDto,
 } from './dto/crm.dto';
 
+function paging({ page, pageSize }: { page?: number; pageSize?: number }): { skip?: number; take?: number } {
+  if (!pageSize && !page) return {};
+  const take = Math.min(100, Math.max(1, Math.floor(pageSize || 25)));
+  const index = Math.min(1000000, Math.max(0, Math.floor(page || 1) - 1));
+  return { skip: index * take, take };
+}
+
 export interface LeadFilters {
+  page?: number;
+  pageSize?: number;
   stage?: string;
   search?: string;
   customerId?: string;
@@ -32,6 +41,8 @@ export interface LeadFilters {
 }
 
 export interface TicketFilters {
+  page?: number;
+  pageSize?: number;
   customerId?: string;
   status?: string;
   priority?: string;
@@ -69,7 +80,7 @@ export class CrmService {
 
   async getLeads(filters: LeadFilters = {}) {
     const term = filters.search?.trim();
-    return this.prisma.crmLead.findMany({
+    const leads = await this.prisma.crmLead.findMany({
       where: {
         ...(filters.includeArchived ? {} : { archivedAt: null }),
         ...(filters.stage ? { stage: filters.stage } : {}),
@@ -106,7 +117,8 @@ export class CrmService {
             }
           : {}),
       },
-      orderBy: { createdAt: 'desc' },
+      ...paging(filters),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: {
         ...this.leadInclude,
         activities: {
@@ -127,6 +139,20 @@ export class CrmService {
         },
       },
     });
+    if (!leads.length) return [];
+    // Keep daily completion independent of the five most recent activities.
+    const actions = await this.prisma.crmLeadActivity.findMany({
+      where: {
+        leadId: { in: leads.map(l => l.id) },
+        activityType: { in: ['AGENDA_DONE', 'AGENDA_REOPEN'] },
+        createdAt: { gte: new Date(Date.now() - 48 * 3600_000) },
+      },
+      orderBy: { createdAt: 'desc' },
+      distinct: ['leadId'],
+      select: { leadId: true, activityType: true, createdAt: true },
+    });
+    const byLead = new Map(actions.map(a => [a.leadId, a]));
+    return leads.map(l => ({ ...l, agendaAction: byLead.get(l.id) ?? null }));
   }
 
   async getLeadById(id: string) {
@@ -574,7 +600,8 @@ export class CrmService {
             }
           : {}),
       },
-      orderBy: { createdAt: 'desc' },
+      ...paging(filters),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: this.ticketInclude,
     });
   }

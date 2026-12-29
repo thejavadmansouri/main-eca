@@ -630,6 +630,22 @@ export default function UserProfilePage() {
                       {payrollSlips.map((slip: any) => (
                         <tr key={slip.id} className="hover:bg-muted/30">
                           <td className="py-3 px-4 font-bold text-foreground">
+                            <button className="print:hidden underline mx-2" onClick={e=>{
+                              const row=e.currentTarget.closest("tr");
+                              const win=window.open("","_blank");
+                              if(!win||!row)return;
+                              win.opener=null;
+                              win.document.dir="rtl";
+                              win.document.title="فیش حقوقی";
+                              const table=win.document.createElement("table");
+                              table.cellPadding="10";
+                              const head=row.closest("table")?.tHead;
+                              if(head)table.append(head.cloneNode(true));
+                              table.append(row.cloneNode(true));
+                              table.querySelector("button")?.remove();
+                              win.document.body.append(table);
+                              win.print();
+                            }}>چاپ / PDF</button>
                             {slip.period?.title || `${slip.period?.month || "—"} / ${slip.period?.year || "۱۴۰۵"}`}
                           </td>
                           <td className="py-3 px-3 font-mono">{toFa(slip.workingDays)} روز</td>

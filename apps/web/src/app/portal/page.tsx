@@ -389,6 +389,20 @@ export default function ClientPortalDashboardPage() {
         {/* ──────── TAB 1: پیشخوان و وضعیت عضویت ──────── */}
         {activeTab === "overview" && (
           <div className="space-y-6">
+            {!!dashboard.upcomingAppointments?.length && (
+              <section className="rounded-2xl border bg-card p-5">
+                <h2 className="font-bold">قرارهای پیش رو (به وقت تهران)</h2>
+                {dashboard.upcomingAppointments.map(item => (
+                  <div key={item.id} className="flex flex-wrap justify-between gap-2 border-b py-3 last:border-0">
+                    <span>{item.type.title}</span>
+                    <time dateTime={item.startTime}>
+                      {new Date(item.startTime).toLocaleString("fa-IR", { timeZone: "Asia/Tehran", dateStyle: "full", timeStyle: "short" })}
+                      {" تا "}{new Date(item.endTime).toLocaleTimeString("fa-IR", { timeZone: "Asia/Tehran", timeStyle: "short" })}
+                    </time>
+                  </div>
+                ))}
+              </section>
+            )}
             {/* ردیف کارت عضویت VIP و خلاصه مالی */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* کارت دیجیتال وفاداری مشتری */}

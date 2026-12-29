@@ -9,6 +9,7 @@ import { ApiException } from "@/lib/api-error-messages";
 import { toJalali } from "@/lib/jalali";
 
 const apiMocks = vi.hoisted(() => ({
+  getPayrollAccounts: vi.fn().mockResolvedValue([]),
   getLeaves: vi.fn(),
   getLeaveBalance: vi.fn(),
   createLeave: vi.fn(),

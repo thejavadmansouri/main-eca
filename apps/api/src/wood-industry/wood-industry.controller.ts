@@ -1,3 +1,4 @@
+import { RegisterAssetDto, AssetActionDto } from './fixed-assets';
 import { randomUUID } from 'node:crypto';
 import { EventsGateway } from '../realtime/events.gateway';
 import { FinishPackingDto } from './dto/wood-industry.dto';
@@ -1067,6 +1068,22 @@ export class WoodIndustryController {
   }
 
   // ───────────────────────── ابزارآلات — پایش استهلاک + پرونده ─────────────────────────
+  @Roles(Role.ADMIN)
+  @Get('fixed-assets')
+  listAssets(){ return this.woodService.listAssets(); }
+
+  @Roles(Role.ADMIN)
+  @Post('fixed-assets')
+  registerAsset(@Body() dto:RegisterAssetDto,@Req() req:{user:{userId:string}}){
+    return this.woodService.registerAsset(req.user.userId,dto);
+  }
+
+  @Roles(Role.ADMIN)
+  @Post('fixed-assets/:id/actions')
+  postAsset(@Param('id') id:string,@Body() dto:AssetActionDto,@Req() req:{user:{userId:string}}){
+    return this.woodService.postAsset(req.user.userId,id,dto);
+  }
+
   @Get('tools')
   async getWorkshopTools() {
     return this.woodService.getWorkshopTools();
@@ -1078,6 +1095,7 @@ export class WoodIndustryController {
     return this.woodService.resolveWorkshopToolByScan(decodeURIComponent(scan));
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('tools')
   async createWorkshopTool(
     @Body() dto: CreateWorkshopToolDto,
@@ -1092,6 +1110,7 @@ export class WoodIndustryController {
     return this.woodService.getWorkshopTool(id);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Patch('tools/:id')
   async updateWorkshopTool(
     @Param('id') id: string,
@@ -1101,6 +1120,7 @@ export class WoodIndustryController {
     return this.woodService.updateWorkshopTool(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Delete('tools/:id')
   async deleteWorkshopTool(@Param('id') id: string) {
     return this.woodService.deleteWorkshopTool(id);
@@ -1115,6 +1135,7 @@ export class WoodIndustryController {
     return this.woodService.recordToolUsage(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('tools/:id/sharpen')
   async sendToolToSharpening(
     @Param('id') id: string,
@@ -1124,6 +1145,7 @@ export class WoodIndustryController {
     return this.woodService.sendToolToSharpening(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('tools/:id/return')
   async returnToolFromSharpening(
     @Param('id') id: string,
@@ -1149,6 +1171,7 @@ export class WoodIndustryController {
   }
 
   // ───────────────────────── تحویل / پس‌گرفتن ابزار (Check-out / Check-in) ─────────────────────────
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('tools/:id/assign')
   async assignTool(
     @Param('id') id: string,
@@ -1158,6 +1181,7 @@ export class WoodIndustryController {
     return this.woodService.assignTool(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('tools/:id/release')
   async releaseTool(
     @Param('id') id: string,
@@ -1168,6 +1192,7 @@ export class WoodIndustryController {
   }
 
   // ───────────────────────── نگهداری پیشگیرانهٔ ابزار (PM) ─────────────────────────
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('tools/:id/maintenance')
   async createToolMaintenance(
     @Param('id') id: string,
@@ -1177,6 +1202,7 @@ export class WoodIndustryController {
     return this.woodService.createToolMaintenance(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Patch('tools/maintenance/:maintenanceId')
   async updateToolMaintenance(
     @Param('maintenanceId') maintenanceId: string,
@@ -1185,11 +1211,13 @@ export class WoodIndustryController {
     return this.woodService.updateToolMaintenance(maintenanceId, dto);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Delete('tools/maintenance/:maintenanceId')
   async deleteToolMaintenance(@Param('maintenanceId') maintenanceId: string) {
     return this.woodService.deleteToolMaintenance(maintenanceId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('tools/maintenance/:maintenanceId/complete')
   async completeToolMaintenance(
     @Param('maintenanceId') maintenanceId: string,
@@ -1211,6 +1239,7 @@ export class WoodIndustryController {
   }
 
   /** اجرای دستی چرخهٔ یادآور سررسید (تست و دکمهٔ مدیر) */
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('machines/reminders/run')
   async runMaintenanceReminders() {
     return this.reminders.runReminderCycle();
@@ -1235,6 +1264,7 @@ export class WoodIndustryController {
     return this.woodService.getMachine(id);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('machines')
   async createMachine(
     @Body() dto: CreateMachineDto,
@@ -1243,6 +1273,7 @@ export class WoodIndustryController {
     return this.woodService.createMachine(dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Patch('machines/:id')
   async updateMachine(
     @Param('id') id: string,
@@ -1252,6 +1283,7 @@ export class WoodIndustryController {
     return this.woodService.updateMachine(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Delete('machines/:id')
   async deleteMachine(@Param('id') id: string) {
     return this.woodService.deleteMachine(id);
@@ -1278,6 +1310,7 @@ export class WoodIndustryController {
   }
 
   /** افزودن برنامهٔ سرویس دوره‌ای */
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('machines/:id/service-plans')
   async createMachineServicePlan(
     @Param('id') id: string,
@@ -1287,6 +1320,7 @@ export class WoodIndustryController {
     return this.woodService.createMachineServicePlan(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Patch('machines/service-plans/:planId')
   async updateMachineServicePlan(
     @Param('planId') planId: string,
@@ -1295,12 +1329,14 @@ export class WoodIndustryController {
     return this.woodService.updateMachineServicePlan(planId, dto);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Delete('machines/service-plans/:planId')
   async deleteMachineServicePlan(@Param('planId') planId: string) {
     return this.woodService.deleteMachineServicePlan(planId);
   }
 
   /** ثبت انجام شدن سرویس — چک‌لیست + هزینه + عکس + تکنسین */
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('machines/service-plans/:planId/complete')
   async completeMachineService(
     @Param('planId') planId: string,
@@ -1312,6 +1348,7 @@ export class WoodIndustryController {
   }
 
   /** سرویس موردی/رفع خرابی بدون برنامهٔ دوره‌ای */
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('machines/:id/service-runs')
   async completeAdHocMachineService(
     @Param('id') id: string,
@@ -1334,13 +1371,14 @@ export class WoodIndustryController {
   // ───────────────────────── دستور کار تعمیرات (Work Order) ─────────────────────────
   /** دستور کارهای باز — لیست و داشبورد */
   @Get('work-orders')
-  async listWorkOrders(@Query('status') status?: string) {
+  async listWorkOrders(@Query('status') status?: string, @Query('machineId') machineId?: string) {
     const statuses = status
       ? status.split(',').map((s) => s.toUpperCase().trim())
       : undefined;
-    return this.woodService.listWorkOrders(statuses);
+    return this.woodService.listWorkOrders(statuses, machineId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Post('machines/:id/work-orders')
   async createWorkOrder(
     @Param('id') id: string,
@@ -1350,6 +1388,7 @@ export class WoodIndustryController {
     return this.woodService.createWorkOrder(id, dto, req.user?.userId);
   }
 
+  @Roles(Role.ADMIN, Role.MANAGER)
   @Patch('machines/work-orders/:workOrderId')
   async updateWorkOrder(
     @Param('workOrderId') workOrderId: string,

@@ -379,6 +379,7 @@ function StudioPreviewPageContent() {
         lastAutosavedDraftRef.current = latestDraft;
         setRemoteDraftId(saved.id);
         setRevision(saved.revision);
+        setApprovalState({ approvalStatus: "DRAFT" });
         setLastSavedAtIso(saved.updatedAt);
         setAutosaveStatus("saved");
         setConflictMessage(null);
@@ -398,7 +399,7 @@ function StudioPreviewPageContent() {
         broadcastChannelSave(curProjectId, saved.revision);
       } catch (err) {
         if (seq !== saveSeqRef.current) return;
-        lastAutosavedDraftRef.current = latestDraft;
+        // A local recovery copy does not establish a new server revision.
         if (isRevisionConflictError(err)) {
           const errPayload =
             typeof err === "object" && err !== null && "payload" in err
@@ -517,6 +518,8 @@ function StudioPreviewPageContent() {
         managerApprovedAt: rec.managerApprovedAt ?? null,
       });
       loadDraft(nextDraft);
+      lastAutosavedDraftRef.current = useStudioStore.getState().draft;
+      setAutosaveStatus("saved");
       setShowStartScreen(false);
       setActiveView("studio");
     },
@@ -727,6 +730,7 @@ function StudioPreviewPageContent() {
         saveSeqRef.current += 1;
         revisionRef.current = res.revision;
         setRevision(res.revision);
+        setApprovalState({ approvalStatus: "DRAFT" });
       }
       assignedCustomerRef.current = res.customer;
       setAssignedCustomer(res.customer);
@@ -779,6 +783,8 @@ function StudioPreviewPageContent() {
         lastAutosavedDraftRef.current = latestDraft;
         setRemoteDraftId(saved.id);
         setRevision(saved.revision);
+        setApprovalState({ approvalStatus: "DRAFT" });
+        setAutosaveStatus("saved");
       }
       const res = await convertFreeDraftToOrder({
         draftId: targetDraftId,
@@ -927,21 +933,25 @@ function StudioPreviewPageContent() {
 
       {remoteDraftId && (
         <StudioApprovalBar
+          key={remoteDraftId}
+          expectedRevision={revision}
+          hasUnsavedChanges={draft !== lastAutosavedDraftRef.current || autosaveStatus === "saving" || autosaveStatus === "error"}
           remoteDraftId={remoteDraftId}
           approvalStatus={approvalState.approvalStatus}
           clientApprovedName={approvalState.clientApprovedName}
           clientApprovedAt={approvalState.clientApprovedAt}
           clientNote={approvalState.clientNote}
           managerApprovedAt={approvalState.managerApprovedAt}
-          onStatusUpdated={(next) =>
+          onStatusUpdated={(next) => {
+            if (remoteDraftId !== remoteDraftIdRef.current || revision !== revisionRef.current) return;
             setApprovalState((prev) => ({
-              ...prev,
+              ...(next.approvalStatus === "DRAFT" ? {} : prev),
               approvalStatus: next.approvalStatus,
               ...(next.managerApprovedAt !== undefined
                 ? { managerApprovedAt: next.managerApprovedAt }
                 : {}),
-            }))
-          }
+            }));
+          }}
         />
       )}
 

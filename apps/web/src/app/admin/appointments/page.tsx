@@ -82,6 +82,7 @@ import {
   type AppointmentFormDefaults,
 } from "./_components/appointment-form";
 import { AppointmentDetailDialog } from "./_components/appointment-detail";
+import { CalendarTools } from "./_components/calendar-tools";
 import { AppointmentsSettingsDialog } from "./_components/appointments-settings";
 import { VoiceAppointmentDialog } from "./_components/voice-appointment-dialog";
 import {
@@ -214,7 +215,8 @@ export default function AppointmentsPage() {
   });
 
   const types = typesQuery.data ?? [];
-  const resources = resourcesQuery.data ?? [];
+  const allResources = resourcesQuery.data ?? [];
+  const resources = allResources.filter(resource => resource.isActive !== false);
   const settings = settingsQuery.data ?? DEFAULT_APPOINTMENT_SETTINGS;
   const connections = googleQuery.data ?? [];
   const appointments = appointmentsQuery.data ?? [];
@@ -852,7 +854,9 @@ export default function AppointmentsPage() {
         onDisconnectGoogle={async (connectionId) => {
           await disconnectMutation.mutateAsync(connectionId);
         }}
-      />
+      >
+        <CalendarTools types={types} resources={allResources} connections={connections} />
+      </AppointmentsSettingsDialog>
       )}
     </div>
   );

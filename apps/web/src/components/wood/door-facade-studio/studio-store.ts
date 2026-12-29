@@ -754,6 +754,27 @@ export function isPartOrLayerLocked(
   return false;
 }
 
+function findLockedChildChange(draft: StudioDraft, parent: StudioRow, updated: StudioRow): string | null {
+  if (parent.kind !== 'COMPOSITE_PROJECT') return null;
+  const before = (parent.spec as unknown as StudioCompositeProjectSpec).subItems ?? [];
+  const after = (updated.spec as unknown as StudioCompositeProjectSpec).subItems ?? [];
+  const byId = new Map(after.map(child => [child.subItemId, child]));
+  for (const child of before) {
+    const next = byId.get(child.subItemId);
+    if (child.spec.locked && (!next || canonicalJsonStringify(child) !== canonicalJsonStringify(next))) {
+      return child.label || child.subItemId;
+    }
+    if (child.kind !== 'PARAMETRIC_ASSEMBLY') continue;
+    const label = findMutatedLockedPartLabel(
+      { ...draft, rows: [{ ...parent, kind: child.kind, spec: child.spec }] },
+      parent.studioRowId, child.spec as unknown as ParametricAssemblySpec,
+      (next?.kind === child.kind ? next.spec : {}) as unknown as ParametricAssemblySpec,
+    );
+    if (label) return label;
+  }
+  return null;
+}
+
 function getPartStructuralSignature(part: ParametricPart): string {
   return canonicalJsonStringify({
     layerId: part.layerId,
@@ -2196,6 +2217,10 @@ export function createStudioStore(
                   ? { options: { ...(current.options ?? {}), ...deepClone(updater.options) } }
                   : {}),
               };
+        if (findLockedChildChange(prev, prevRow, updated)) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         if (prevRow.kind === 'PARAMETRIC_ASSEMBLY' && updated.kind === 'PARAMETRIC_ASSEMBLY') {
           const lockedLabel = findMutatedLockedPartLabel(
             prev,
@@ -2239,6 +2264,11 @@ export function createStudioStore(
                     ? { options: { ...(current.options ?? {}), ...deepClone(updater.options) } }
                     : {}),
                 };
+          const lockedChild = findLockedChildChange(prev, r, updated);
+          if (lockedChild) {
+            blockedLabel = lockedChild;
+            return r;
+          }
           if (r.kind === 'PARAMETRIC_ASSEMBLY' && updated.kind === 'PARAMETRIC_ASSEMBLY') {
             const lockedLabel = findMutatedLockedPartLabel(
               prev,
@@ -3728,6 +3758,9 @@ export function createStudioStore(
 
       addCompositeSubItem: (rowId, subItem) => {
         const prev = get().draft;
+        const parent = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'COMPOSITE_PROJECT');
+        if (!parent || !subItem.subItemId ||
+            (parent.spec as unknown as StudioCompositeProjectSpec).subItems?.some(s => s.subItemId === subItem.subItemId)) return;
         if (isExplicitRowLocked(prev, rowId)) {
           set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
           return;
@@ -3745,7 +3778,13 @@ export function createStudioStore(
 
       removeCompositeSubItem: (rowId, subItemId) => {
         const prev = get().draft;
-        if (isExplicitRowLocked(prev, rowId)) {
+        const parent = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'COMPOSITE_PROJECT');
+        if (!parent) return;
+        const child = (parent.spec as unknown as StudioCompositeProjectSpec).subItems?.find(s => s.subItemId === subItemId);
+        if (!child) return;
+        if (isPartOrLayerLocked(prev, rowId) || child.spec.locked ||
+            (child.kind === 'PARAMETRIC_ASSEMBLY' &&
+              isPartOrLayerLocked({ ...prev, rows: [{ ...parent, kind: child.kind, spec: child.spec }] }, rowId))) {
           set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
           return;
         }
@@ -3808,17 +3847,27 @@ export function createStudioStore(
 
       updateCompositeSubItemSpec: (rowId, subItemId, updater) => {
         const prev = get().draft;
+        const parent = prev.rows.find(r => r.studioRowId === rowId && r.kind === 'COMPOSITE_PROJECT');
+        if (!parent) return;
+        const child = (parent.spec as unknown as StudioCompositeProjectSpec).subItems?.find(s => s.subItemId === subItemId);
+        if (!child) return;
         if (isPartOrLayerLocked(prev, rowId, subItemId)) {
           set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
           return;
         }
+        const updated = updater(deepClone(child));
+        if (updated.subItemId !== subItemId || updated.kind !== child.kind) return;
+        if (child.spec.locked || (child.kind === 'PARAMETRIC_ASSEMBLY' && findMutatedLockedPartLabel(
+          { ...prev, rows: [{ ...parent, kind: child.kind, spec: child.spec }] },
+          rowId, child.spec as unknown as ParametricAssemblySpec, updated.spec as unknown as ParametricAssemblySpec,
+        ))) {
+          set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
+          return;
+        }
         const rows = prev.rows.map(r => {
-          if (r.studioRowId !== rowId || r.kind !== 'COMPOSITE_PROJECT') return r;
+          if (r !== parent) return r;
           const sp = deepClone(r.spec as unknown as StudioCompositeProjectSpec);
-          if (!Array.isArray(sp.subItems)) return r;
-          sp.subItems = sp.subItems.map(sub =>
-            sub.subItemId === subItemId ? updater(deepClone(sub)) : sub,
-          );
+          sp.subItems = sp.subItems.map(sub => sub.subItemId === subItemId ? updated : sub);
           return { ...r, spec: sp as unknown as Record<string, unknown> };
         });
         commitDraft(`ویرایش زیربخش ${subItemId}`, { ...prev, rows }, true);
@@ -3877,7 +3926,8 @@ export function createStudioStore(
           'LINEAR_TRIM',
         ]);
         const targetRows = prev.rows.filter(r => idSet.has(r.studioRowId) && mergeableKinds.has(r.kind));
-        if (targetRows.length < 2) return null;
+        if (targetRows.length < 2 || targetRows.length !== idSet.size ||
+            targetRows.some(r => !Number.isSafeInteger(r.quantity) || r.quantity < 1)) return null;
         if (targetRows.some(r => isExplicitRowLocked(prev, r.studioRowId))) {
           set({ lockBlockedMessage: DEFAULT_LOCK_BLOCKED_FA });
           return null;
@@ -3899,16 +3949,19 @@ export function createStudioStore(
           }
           const spanW = Number.isFinite(minX) && Number.isFinite(maxX) ? Math.max(100, maxX - minX) : 600;
           const localCenterShift = Number.isFinite(minX) && Number.isFinite(maxX) ? -(minX + maxX) / 2 : 0;
-          const xCenter = Math.round((cursorX + spanW / 2 + localCenterShift) * 100) / 100;
-          cursorX += spanW;
-
-          subItems.push({
-            subItemId: `sub-${idx + 1}-${r.studioRowId.slice(0, 18)}`,
-            label: r.label ?? `بخش ${idx + 1}`,
-            kind: r.kind as CompositeProjectSubItem['kind'],
-            spec: deepClone(r.spec),
-            transform3D: { xMm: xCenter, yMm: 0, zMm: 0, rotYDeg: 0 },
-          });
+          for (let copy = 0; copy < r.quantity; copy++) {
+            const xCenter = Math.round((cursorX + spanW / 2 + localCenterShift) * 100) / 100;
+            cursorX += spanW;
+            subItems.push({
+              subItemId: `sub-${idx + 1}-${r.studioRowId.slice(0, 18)}${copy ? '-' + copy : ''}`,
+              label: r.label ?? `بخش ${idx + 1}`,
+              kind: r.kind as CompositeProjectSubItem['kind'],
+              spec: deepClone(r.spec),
+              ...(r.options ? { options: deepClone(r.options) } : {}),
+              ...(r.partEdges ? { partEdges: deepClone(r.partEdges) } : {}),
+              transform3D: { xMm: xCenter, yMm: 0, zMm: 0, rotYDeg: 0 },
+            });
+          }
         }
 
         // Center the merged group around X = 0

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { getPayrollAccounts } from "@/lib/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Calculator,
@@ -97,6 +98,8 @@ function EditSlipDialogInner({
   const [loanDeductions, setLoanDeductions] = React.useState<number>(slip.loanDeductions ?? 0);
   const [otherDeductions, setOtherDeductions] = React.useState<number>(slip.otherDeductions ?? 0);
   const [slipStatus, setSlipStatus] = React.useState<string>(slip.status ?? "CONFIRMED");
+  const [treasuryAccountId,setAccount]=React.useState("");
+  const accounts=useQuery({queryKey:["treasury-accounts","hr"],queryFn:()=>getPayrollAccounts(), enabled:slipStatus==="PAID"});
   const [paymentReference, setPaymentReference] = React.useState<string>(slip.paymentReference ?? "");
 
   const emp = slip.employee;
@@ -254,6 +257,10 @@ function EditSlipDialogInner({
 
   const mutation = useMutation({
     mutationFn: () => {
+      if (slipStatus === "PAID") {
+        if (!treasuryAccountId) throw new Error("حساب پرداخت را انتخاب کنید.");
+        return updatePayrollSlip(slip.id, { status: "PAID", paymentReference, treasuryAccountId });
+      }
       return updatePayrollSlip(slip.id, {
         workingDays,
         overtimeHours,
@@ -273,7 +280,7 @@ function EditSlipDialogInner({
     onSuccess: () => {
       toast({
         title: "فیش حقوقی با موفقیت به‌روزرسانی شد",
-        description: `خالص پرداختی ${formatHrRial(liveNetPayable)} ${unitLabel(panelUnit)} مجدداً محاسبه و اعمال گردید.`,
+        description: slipStatus === "PAID" ? "پرداخت مبلغ نهایی فیش در خزانه ثبت شد." : `خالص پرداختی ${formatHrRial(liveNetPayable)} ${unitLabel(panelUnit)} مجدداً محاسبه و اعمال گردید.`,
       });
       queryClient.invalidateQueries({ queryKey: ["payroll-slips"] });
       queryClient.invalidateQueries({ queryKey: ["payroll-periods"] });
@@ -525,6 +532,12 @@ function EditSlipDialogInner({
                 <label className="font-semibold text-muted-foreground block mb-1">
                   شناسه پیگیری واریز بانک:
                 </label>
+                {slipStatus==="PAID" && <p className="my-2">فقط مبلغ نهایی ذخیره‌شده فیش ({formatHrRial(slip.netPayable)} {unitLabel(panelUnit)}) پرداخت می‌شود. تغییرات ذخیره‌نشده در پرداخت اعمال نمی‌شود.</p>}
+                {accounts.error && <p role="alert">{String(accounts.error)}</p>}
+                {slipStatus==="PAID" && <select className="w-full border rounded p-2 bg-background" aria-label="حساب پرداخت" value={treasuryAccountId} onChange={e=>setAccount(e.target.value)}>
+                  <option value="">حساب پرداخت را انتخاب کنید</option>
+                  {accounts.data?.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+                </select>}
                 <Input
                   value={paymentReference}
                   onChange={(e) => setPaymentReference(e.target.value)}

@@ -1,3 +1,4 @@
+import { postStaffPayment } from './hr-payment';
 import {
   BadRequestException,
   ConflictException,
@@ -998,7 +999,7 @@ export class HrSummaryService {
         },
       }),
       this.prisma.workshopTool.findMany({
-        where: { assignedToEmployeeId: employeeId },
+        where: { deletedAt: null, assignedToEmployeeId: employeeId },
         select: {
           id: true,
           code: true,
@@ -2100,6 +2101,44 @@ export class HrSummaryService {
     };
   }
 
+  async payrollAccounts(actor: HrSummaryActor) {
+    const caps = this.caps(actor);
+    if (!(caps.canPayTreasuryPayroll || caps.isAdmin)) throw new ForbiddenException('مجوز پرداخت حقوق لازم است.');
+    return this.prisma.treasuryAccount.findMany({
+      where:{isActive:true}, select:{id:true,name:true}, orderBy:{name:'asc'},
+    });
+  }
+
+  async paySalary(actor: HrSummaryActor, id: string, accountId?: string, reference?: string) {
+    const caps = this.caps(actor);
+    if (!(caps.canPayTreasuryPayroll || caps.isAdmin)) throw new ForbiddenException('مجوز پرداخت حقوق لازم است.');
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "PayrollSlip" WHERE "id" = ${id} FOR UPDATE`;
+      const slip = await tx.payrollSlip.findUnique({where:{id}});
+      if (!slip) throw new BadRequestException('فیش یافت نشد.');
+      if (slip.status === 'PAID') return slip;
+      const periodId = slip.periodId;
+      await tx.$queryRaw`SELECT "id" FROM "PayrollPeriod" WHERE "id" = ${periodId} FOR UPDATE`;
+      const period = await tx.payrollPeriod.findUnique({where:{id:periodId}});
+      if (period?.status !== 'FINALIZED' || slip.status !== 'CONFIRMED') {
+        throw new BadRequestException('ابتدا دوره را نهایی کنید.');
+      }
+      const advances = await tx.salaryAdvance.aggregate({
+        where: { payrollSlipId: id, status: 'DEDUCTED' }, _sum: {amount:true}
+      });
+      const paidAt = new Date();
+      const voucherId = await postStaffPayment(tx, {
+        id, kind:'salary', accountId, userId:actor.userId, amount:slip.netPayable,
+        recovered:advances._sum.amount??0, date:paidAt, reference,
+      });
+      const paid = await tx.payrollSlip.update({where:{id},data:{status:'PAID',paidAt,voucherId,paymentReference:reference}});
+      if (!(await tx.payrollSlip.count({where:{periodId,status:{not:'PAID'}}}))) {
+        await tx.payrollPeriod.update({where:{id:periodId},data:{status:'PAID'}});
+      }
+      return paid;
+    });
+  }
+
   async markAdvancePaid(
     actor: HrSummaryActor,
     advanceId: string,
@@ -2185,6 +2224,10 @@ export class HrSummaryService {
         managerNotes: dto.managerNotes?.trim() || advance.managerNotes || null,
       };
 
+      await postStaffPayment(tx, {
+        kind:'advance', id:advanceId, amount:advance.amount, accountId:dto.treasuryAccountId,
+        userId:actor.userId, date:paidDate, reference:dto.trackingCode,
+      });
       let updatedRecord: any;
       if (typeof tx.salaryAdvance?.updateMany === 'function') {
         const res = await tx.salaryAdvance.updateMany({

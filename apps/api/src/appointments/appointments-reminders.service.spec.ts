@@ -176,6 +176,25 @@ describe('AppointmentsRemindersService.scheduleForAppointment', () => {
 });
 
 describe('AppointmentsRemindersService.dispatchDue & cleanup', () => {
+  it.each([
+    ['CANCELLED', 'CANCELLED', 1],
+    ['REMINDER', 'CANCELLED', 0],
+    ['CANCELLED', 'SCHEDULED', 0],
+  ])('dispatches %s for %s only when appropriate', async (purpose, status, sent) => {
+    const db = makeDispatchDb([{
+      id: 'r', purpose, channel: 'SMS', status: 'QUEUED', attemptCount: 0,
+      appointment: {
+        id: 'a', title: 'visit', status, timezone: 'Asia/Tehran',
+        startTime: new Date(Date.now() + 3600000), endTime: new Date(Date.now() + 7200000),
+        guests: [], customer: { firstName: 'Test', phones: [{ phone: '09123334455', isPrimary: true }] },
+      },
+    }]);
+    const sendText = jest.fn().mockResolvedValue({ ok: true, provider: 'console', providerId: '1' });
+    const svc = new AppointmentsRemindersService(db, { sendText } as any, emailService);
+    await svc.dispatchDue();
+    expect(sendText).toHaveBeenCalledTimes(sent);
+  });
+
   function makeDispatchDb(dueRows: any[]) {
     return {
       appointmentReminder: {
@@ -384,4 +403,27 @@ describe('AppointmentsRemindersService.dispatchDue & cleanup', () => {
     expect(res).toEqual({ expired: 1, legacyPermanent: 4 });
     expect(db.appointmentReminder.updateMany).toHaveBeenCalledTimes(2);
   });
+});
+
+it('only includes links scoped to the message recipient', async () => {
+  const previous = process.env.WEB_PUBLIC_URL;
+  process.env.WEB_PUBLIC_URL = 'https://example.test';
+  try {
+    const { db } = makeDb();
+    const svc = new AppointmentsRemindersService(db, smsSender, emailService);
+    const body = await (svc as any).renderBody({ purpose: 'REMINDER', appointment: {
+      title: 'Visit', startTime: new Date(), timezone: 'Asia/Tehran',
+      guests: [{ id: 'a', phone: '09123334455' }, { id: 'b' }],
+      bookingLinks: [
+        { guestId: 'a', purpose: 'CONFIRM', token: 'allowed' },
+        { guestId: 'b', purpose: 'CANCEL', token: 'private' },
+        { guestId: null, purpose: 'RESCHEDULE', token: 'unscoped' },
+      ],
+    } }, 'SMS');
+    expect(body).toContain('/book/allowed');
+    expect(body).not.toMatch(/private|unscoped/);
+  } finally {
+    if (previous === undefined) delete process.env.WEB_PUBLIC_URL;
+    else process.env.WEB_PUBLIC_URL = previous;
+  }
 });

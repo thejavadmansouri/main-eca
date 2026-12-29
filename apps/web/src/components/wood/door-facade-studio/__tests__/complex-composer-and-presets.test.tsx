@@ -4,11 +4,13 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import {
   buildParametricFurnitureAssembly,
   compileStudioDraftToOrderPlan,
+  createBlankFurnitureAssembly,
   type ParametricAssemblySpec,
   type StudioCompositeProjectSpec,
   type StudioDraft,
 } from "@warehouse-os/wood-engine";
 import { InspectorCompositeProjectTab } from "../InspectorCompositeProjectTab";
+import { StudioCommandGrid } from "../StudioCommandGrid";
 import { InspectorParametricAssemblyTab } from "../InspectorParametricAssemblyTab";
 import {
   createKardoWorkshopStandards,
@@ -89,6 +91,64 @@ describe("Complex Architectural Composer, Parametric UI & 9 Cabinet/Island Prese
       expect(built.scene.children.length).toBeGreaterThan(0);
       disposeThreeHierarchy(built.scene);
     }
+  });
+
+  it("M2 opens a blank assembly from the grid and toggles carcass boards independently", () => {
+    const state = useStudioStore.getState;
+    state().loadDraft(makeDraftWithRows([]));
+    render(<><StudioCommandGrid /><InspectorParametricAssemblyTab /></>);
+    fireEvent.click(screen.getByTestId("grid-add-blank-assembly-btn"));
+    expect(state().activeInspectorTab).toBe("parametric_builder");
+    const parts = () => (state().draft.rows[0]!.spec as unknown as ParametricAssemblySpec).parts;
+    expect(parts()).toHaveLength(0);
+    fireEvent.click(screen.getByLabelText("سقف بدنه"));
+    expect(parts().map(p => p.partId)).toEqual(["part-top"]);
+    fireEvent.click(screen.getByLabelText("کف بدنه"));
+    fireEvent.click(screen.getByLabelText("سقف بدنه"));
+    expect(parts().map(p => p.partId)).toEqual(["part-bottom"]);
+  });
+
+  it("M2 edits independent copies from blank, keeps edges, blocks locked mutations and restores deleted parts", () => {
+    const state = useStudioStore.getState;
+    state().loadDraft(makeDraftWithRows([]));
+    state().addRow({
+      studioRowId: "blank", kind: "PARAMETRIC_ASSEMBLY", quantity: 2,
+      spec: createBlankFurnitureAssembly() as unknown as Record<string, unknown>,
+      options: { thicknessMm: { state: "VALUE", value: 18 } },
+      partEdges: { L1: { edgeBandMm: { state: "EXPLICIT_ZERO" } } },
+    });
+    state().addRow(createPresetRow("cab_base_gola", { rowId: "other" }));
+    const parent = state().mergeRowsIntoCompositeProject(["blank", "other"])!;
+    const children = () => (state().draft.rows[0]!.spec as unknown as StudioCompositeProjectSpec).subItems;
+    const assembly = (n = 0) => children()[n]!.spec as unknown as ParametricAssemblySpec;
+    expect(new Set(children().map(s => s.subItemId)).size).toBe(3);
+    expect(children()[1]!.options?.thicknessMm).toEqual({ state: "VALUE", value: 18 });
+    expect(children()[1]!.partEdges?.L1?.edgeBandMm?.state).toBe("EXPLICIT_ZERO");
+    const unit = children()[0]!.subItemId;
+    state().setActiveSubItem(unit);
+    const view = render(<InspectorCompositeProjectTab />);
+    fireEvent.click(screen.getByTestId("parametric-add-custom-part-btn"));
+    const part = assembly().parts[0]!;
+    expect(part.partId).toMatch(/^part-custom-/);
+    expect(assembly(1).parts).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("parametric-delete-custom-part-" + part.partId.slice("part-custom-".length)));
+    expect(assembly().parts).toHaveLength(0);
+    act(() => { state().undo(); });
+    expect(assembly().parts[0]!.partId).toBe(part.partId);
+    view.unmount();
+    state().loadDraft(JSON.parse(JSON.stringify(state().draft)));
+    expect(assembly().parts[0]!.partId).toBe(part.partId);
+    state().updateCompositeSubItemSpec(parent, unit, sub => {
+      (sub.spec as unknown as ParametricAssemblySpec).parts[0]!.locked = true;
+      return sub;
+    });
+    state().updateCompositeSubItemSpec(parent, unit, sub => ({ ...sub, spec: { ...sub.spec, parts: [] } }));
+    expect(assembly().parts[0]!.locked).toBe(true);
+    state().updateRowsBulk([parent], { spec: { subItems: children().slice(1) } });
+    expect(children()).toHaveLength(3);
+    state().removeCompositeSubItem(parent, unit);
+    expect(children()).toHaveLength(3);
+    expect(state().lockBlockedMessage).toBeTruthy();
   });
 
   it("supports store composite sub-item CRUD, snap align, and multi-row merge into COMPOSITE_PROJECT", () => {

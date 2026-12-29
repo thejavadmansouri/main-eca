@@ -1014,10 +1014,44 @@ function parseSimpleSvgPath(d: string): Point2D[] {
 /**
  * استخراج اشکال بسته و دایره‌ها از فایل DXF برای نستینگ آزاد CNC
  */
+// Freeform nesting consumes polygons. Subdivide DXF arcs to <= 0.01 mm
+// chord error instead of silently replacing them with their endpoint chord.
+function expandDxfArcs(vertices: Point2D[], bulges: number[]): Point2D[] {
+  const result: Point2D[] = [];
+  vertices.forEach((a, i) => {
+    result.push(a);
+    const b = vertices[(i + 1) % vertices.length]!;
+    const k = bulges[i] ?? 0;
+    if (k === 0) return;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const chord = Math.hypot(dx, dy);
+    const radius = chord * (1 + k * k) / (4 * Math.abs(k));
+    const sweep = 4 * Math.atan(k);
+    const offset = (1 - k * k) / (4 * k);
+    const cx = (a.x + b.x) / 2 - dy * offset;
+    const cy = (a.y + b.y) / 2 + dx * offset;
+    const angle = Math.atan2(a.y - cy, a.x - cx);
+    const step = 2 * Math.acos(Math.max(0, 1 - 0.01 / radius));
+    const count = Math.max(2, Math.ceil(Math.abs(sweep) / step));
+    if (!(radius > 0 && Number.isFinite(radius) && result.length + count <= 100000)) {
+      throw new RangeError('Invalid or oversized DXF arc');
+    }
+    for (let j = 1; j < count; j++) {
+      const phi = angle + sweep * j / count;
+      result.push({ x: cx + radius * Math.cos(phi), y: cy + radius * Math.sin(phi) });
+    }
+  });
+  return result;
+}
+
 export function parseFreeformDxf(dxfContent: string): FreeformPartInput[] {
   const lines = dxfContent.split(/\r?\n/).map((l) => l.trim());
   const parts: FreeformPartInput[] = [];
   let inEntities = false;
+  let bulges: number[] = [];
+  let pendingBulge = 0;
+  let readingUnits = false;
+  let closed: boolean | undefined;
   let entity = '';
   let layer = '0';
   let pts: Point2D[] = [];
@@ -1027,6 +1061,20 @@ export function parseFreeformDxf(dxfContent: string): FreeformPartInput[] {
   let idx = 1;
 
   const commit = () => {
+    if (entity === 'LWPOLYLINE' || entity === 'POLYLINE') {
+      if (layer.toUpperCase().startsWith('OP_')) {
+        throw new RangeError('Machining layers cannot be nested as independent parts');
+      }
+      const first = pts[0], last = pts[pts.length - 1];
+      if (!first || !last || tx !== null || ty !== null ||
+          (closed === false && (first.x !== last.x || first.y !== last.y))) {
+        throw new RangeError('Incomplete or open DXF polyline');
+      }
+    }
+    if (bulges.some(Boolean)) pts = expandDxfArcs(pts, bulges);
+    bulges = [];
+    pendingBulge = 0;
+    closed = undefined;
     if ((entity === 'LWPOLYLINE' || entity === 'POLYLINE') && pts.length >= 3) {
       const area = polygonAreaMm2(pts);
       if (area >= 100) {
@@ -1056,18 +1104,27 @@ export function parseFreeformDxf(dxfContent: string): FreeformPartInput[] {
   for (let i = 0; i + 1 < lines.length; i += 2) {
     const code = parseInt(lines[i], 10);
     const val = lines[i + 1];
+    if (readingUnits && code === 70 && val !== '4' && val !== '0') {
+      throw new RangeError('Expected DXF units in mm');
+    }
+    readingUnits = code === 9 && val === '$INSUNITS';
     if (code === 2 && val === 'ENTITIES') {
       inEntities = true;
       continue;
     }
     if (code === 0 && val === 'ENDSEC') {
       commit();
+      entity = '';
       inEntities = false;
       continue;
     }
     if (!inEntities) continue;
 
     if (code === 0) {
+      if (entity === 'POLYLINE' && val === 'VERTEX') continue;
+      if (['ARC', 'ELLIPSE', 'SPLINE', 'INSERT'].includes(val)) {
+        throw new RangeError('Unsupported DXF entity: ' + val);
+      }
       commit();
       entity = val;
       layer = '0';
@@ -1079,11 +1136,25 @@ export function parseFreeformDxf(dxfContent: string): FreeformPartInput[] {
     }
 
     if (entity === 'LWPOLYLINE' || entity === 'POLYLINE') {
-      if (code === 10) tx = parseFloat(val);
+      if (code === 70 && closed === undefined) closed = (Number(val) & 1) === 1;
+      if (code === 42) {
+        const k = Number(val);
+        if (!Number.isFinite(k)) throw new RangeError('Invalid DXF bulge');
+        if (tx !== null) pendingBulge = k;
+        else if (pts.length) bulges[pts.length - 1] = k;
+        else throw new RangeError('Missing DXF vertex');
+      }
+      if (code === 10) {
+        if (tx !== null || !val || !Number.isFinite(Number(val))) throw new RangeError('Invalid DXF vertex X');
+        tx = Number(val);
+      }
       if (code === 20) {
-        ty = parseFloat(val);
+        if (tx === null || !val || !Number.isFinite(Number(val))) throw new RangeError('Invalid DXF vertex Y');
+        ty = Number(val);
         if (tx != null && Number.isFinite(tx) && Number.isFinite(ty)) {
           pts.push({ x: tx, y: ty });
+          bulges.push(pendingBulge);
+          pendingBulge = 0;
           tx = null;
           ty = null;
         }

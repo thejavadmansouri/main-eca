@@ -409,7 +409,25 @@ export function computePolyarcBounds(geom: PolyarcGeom): {
   cx: number;
   cy: number;
 } {
-  const pts = samplePolyarcPoints(geom, 14);
+  // Endpoints and cardinal extrema give exact bounds, including major arcs.
+  const pts = [...geom.nodes];
+  const tau = 2 * Math.PI;
+  const count = geom.closed ? geom.nodes.length : geom.nodes.length - 1;
+  for (let i = 0; i < count; i++) {
+    const arc = evalPolyarcSegment(geom.nodes[i]!, geom.nodes[(i + 1) % geom.nodes.length]!, geom.segments[i]?.bulge ?? 0);
+    if (!arc.center) continue;
+    for (let k = 0; k < 4; k++) {
+      const angle = k * Math.PI / 2;
+      const delta = (angle - arc.startAngle) * Math.sign(arc.sweepRad);
+      const distance = ((delta % tau) + tau) % tau;
+      if (distance <= Math.abs(arc.sweepRad)) {
+        pts.push({
+          xMm: arc.center.xMm + arc.radiusMm * Math.cos(angle),
+          yMm: arc.center.yMm + arc.radiusMm * Math.sin(angle),
+        });
+      }
+    }
+  }
   if (pts.length === 0) {
     return { minX: 0, maxX: 0, minY: 0, maxY: 0, widthMm: 0, heightMm: 0, cx: 0, cy: 0 };
   }
@@ -501,6 +519,71 @@ export function normalizePolyarc(geom: PolyarcGeom): {
   };
 }
 
+// Stretch only on explicit construction/resize. Saved world coordinates remain authoritative.
+// An anisotropically scaled arc is elliptical. Fit short circular arcs through
+// its endpoints and midpoint so DXF and the editor retain curved segments.
+function stretchPolyarc(geom: PolyarcGeom, width: number, height: number): PolyarcGeom {
+  const box = computePolyarcBounds(geom);
+  if (!(box.widthMm > 0 && box.heightMm > 0)) throw new RangeError('Degenerate polyarc bounds');
+  const sx = width / box.widthMm, sy = height / box.heightMm;
+  const project = (p: PolyarcNode) => ({
+    xMm: (p.xMm - box.cx) * sx, yMm: (p.yMm - box.cy) * sy,
+  });
+  const nodes: PolyarcNode[] = [];
+  const segments: PolyarcSegment[] = [];
+  const count = geom.closed ? geom.nodes.length : geom.nodes.length - 1;
+  for (let i = 0; i < count; i++) {
+    const a = geom.nodes[i]!, b = geom.nodes[(i + 1) % geom.nodes.length]!;
+    const arc = evalPolyarcSegment(a, b, geom.segments[i]?.bulge ?? 0);
+    const center = arc.center;
+    if (!center || Math.abs(sx - sy) < 1e-9) {
+      nodes.push(project(a));
+      segments.push({ bulge: arc.bulge });
+      continue;
+    }
+    const at = (t: number) => {
+      const angle = arc.startAngle + t * arc.sweepRad;
+      return project({
+        xMm: center.xMm + arc.radiusMm * Math.cos(angle),
+        yMm: center.yMm + arc.radiusMm * Math.sin(angle),
+      });
+    };
+    function fit(lo: number, hi: number, start: PolyarcNode, end: PolyarcNode, level: number) {
+      const mid = (lo + hi) / 2, m = at(mid);
+      const ax = start.xMm - m.xMm, ay = start.yMm - m.yMm;
+      const bx = end.xMm - m.xMm, by = end.yMm - m.yMm;
+      const turn = Math.atan2(ax * by - ay * bx, -ax * bx - ay * by);
+      const bulge = Math.tan(turn / 2);
+      const candidate = evalPolyarcSegment(start, end, bulge);
+      const error = (t: number) => {
+        const p = at(t);
+        if (!candidate.center) {
+          return Math.abs((p.xMm - start.xMm) * (end.yMm - start.yMm) -
+            (p.yMm - start.yMm) * (end.xMm - start.xMm)) / candidate.chordMm;
+        }
+        return Math.abs(Math.hypot(p.xMm - candidate.center.xMm, p.yMm - candidate.center.yMm) - candidate.radiusMm);
+      };
+      if (Math.abs(arc.sweepRad * (hi - lo)) > Math.PI / 2 || Math.abs(turn) > Math.PI / 4 ||
+          Math.max(error((lo + mid) / 2), error((hi + mid) / 2), error(mid)) > 0.01) {
+        if (level >= 16) throw new RangeError('Arc fit precision exceeded');
+        fit(lo, mid, start, m, level + 1);
+        fit(mid, hi, m, end, level + 1);
+      } else {
+        nodes.push(start);
+        segments.push({ bulge: candidate.bulge });
+      }
+    }
+    fit(0, 1, project(a), project(b), 0);
+  }
+  if (!geom.closed) nodes.push(project(geom.nodes[count]!));
+  const result = { nodes, segments, closed: geom.closed };
+  const bounds = computePolyarcBounds(result);
+  if (!(Math.abs(bounds.widthMm - width) <= 0.05 && Math.abs(bounds.heightMm - height) <= 0.05)) {
+    throw new RangeError('Stretched polyarc exceeds dimensional tolerance');
+  }
+  return result;
+}
+
 export function scalePolyarcToBox(
   normGeom: PolyarcGeom,
   widthMm: number,
@@ -509,9 +592,10 @@ export function scalePolyarcToBox(
 ): PolyarcGeom {
   const safeW = Math.max(10, widthMm);
   const safeH = Math.max(10, heightMm);
+  if (fitMode === 'STRETCH') return stretchPolyarc(normGeom, safeW, safeH);
   let sx = safeW;
   let sy = safeH;
-  if (fitMode !== 'STRETCH') {
+  {
     const b = computePolyarcBounds(normGeom);
     const nw = Math.max(0.01, b.widthMm);
     const nh = Math.max(0.01, b.heightMm);

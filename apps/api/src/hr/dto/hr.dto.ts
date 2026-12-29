@@ -660,6 +660,10 @@ export class CalculateSlipDto {
 
 export class UpdatePayrollSlipDto {
   @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
+
+  @IsOptional()
   @IsNumber()
   @Min(0)
   @Max(31)
@@ -851,6 +855,10 @@ export class CreateSalaryAdvanceDto {
 }
 
 export class UpdateSalaryAdvanceStatusDto {
+  @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
+
   @IsIn(ADVANCE_STATUSES)
   status: string;
 
@@ -877,6 +885,12 @@ export class PayrollTaxBracketDto {
 
 /** نرخ‌ها، ضرایب و قوانین حقوق و دستمزد یک سال شمسی — قابل ویرایش توسط مدیر کل / ادمین. */
 export class UpdatePayrollSettingDto {
+  @IsOptional()
+  @IsArray()
+  @IsString({each:true})
+  @MaxLength(100,{each:true})
+  shiftDefinitions?: string[];
+
   @IsNumber()
   @Min(1)
   minimumDailyWage: number;

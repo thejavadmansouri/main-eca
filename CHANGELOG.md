@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Studio M2 adds blank parametric assemblies and nested furniture editing. Composite merges retain quantities and edge options. Rebuilds preserve manual joints, constraints and dimension overrides, and removed dependencies require review before production.
+
+- HR now supports attendance-based payroll defaults, period finalization, treasury-backed salary and advance payments, employee payslip printing and a five-sheet period workbook.
+- Workshop tools and machines now support archival, equipment links, assigned-user reminders and repair orders. Added an admin opening fixed-asset register with monthly straight-line depreciation and scrap vouchers. Apply the equipment, fixed-asset and payroll attendance migrations before deployment.
+
+- Studio M0 validates sheet inputs and placements, fits curved presets to their requested bounds, and preserves DXF bulges during freeform nesting import.
+- Studio M1 binds manager approval to the compiled plan and revision, revokes stale links on edits, and requires manager approval for agent-created drafts. Apply migration 20261229031500_studio_approval_plan before deployment. Reopen and approve previously locked, unconverted manager drafts before conversion.
+
+- Fix public appointment responses, booking lead time, cancellation delivery, SMTP TLS and CRM refresh. Add calendar resource, reminder and email settings, manual Google pull, watch renewal, daily CRM actions, Kanban drag and drop, and after-sales assignment. Add customer CRM summaries, upcoming portal appointments, scoped reminder links, optional Google auto-sync and paginated CRM APIs. Standalone public bookings require migration 20261229100000_public_booking_resources.
+
+- Studio 2D blueprint adds temporary distance, angle and rectangular area measurements with snapping and axis locking.
+
 ## v0.1
 
 - Initial Project

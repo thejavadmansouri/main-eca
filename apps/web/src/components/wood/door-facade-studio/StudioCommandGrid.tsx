@@ -68,6 +68,7 @@ import {
 import { getSuggestedCabinetColors } from '@/lib/ral-colors';
 import {
   buildParametricFurnitureAssembly,
+  createBlankFurnitureAssembly,
   type CanonicalBomItem,
   type CompiledStudioRow,
   type DfmIssue,
@@ -269,7 +270,13 @@ function measureCompositeBoundsMm(sp: StudioCompositeProjectSpec): {
     let subW = 400;
     let subH = 800;
     let subD = 300;
-    if (sub.kind === 'FLAT_PANEL') {
+    if (sub.kind === 'PARAMETRIC_ASSEMBLY') {
+      const spec = sub.spec as unknown as ParametricAssemblySpec;
+      const cfg = spec.furnitureConfig as Partial<ParametricFurnitureConfig> | undefined;
+      subW = cfg?.totalLengthMm ?? spec.overallDimsMm?.lengthMm ?? subW;
+      subH = cfg?.totalHeightMm ?? spec.overallDimsMm?.heightMm ?? subH;
+      subD = cfg?.totalDepthMm ?? spec.overallDimsMm?.depthMm ?? subD;
+    } else if (sub.kind === 'FLAT_PANEL') {
       subW = Number(s.widthMm ?? 400);
       subH = Number(s.heightMm ?? 800);
       subD = Number(s.thicknessMm ?? 18);
@@ -413,10 +420,11 @@ function readRowDims(row: StudioRow): {
   if (row.kind === 'PARAMETRIC_ASSEMBLY') {
     const asm = row.spec as unknown as ParametricAssemblySpec;
     const hasConstrained = Array.isArray(asm?.constraints) && asm.constraints.length > 0;
+    const furniture = asm?.furnitureConfig as Partial<ParametricFurnitureConfig> | undefined;
     return {
-      wMm: asm?.overallDimsMm?.lengthMm,
-      hMm: asm?.overallDimsMm?.heightMm,
-      dMm: asm?.overallDimsMm?.depthMm,
+      wMm: furniture?.totalLengthMm ?? asm?.overallDimsMm?.lengthMm,
+      hMm: furniture?.totalHeightMm ?? asm?.overallDimsMm?.heightMm,
+      dMm: furniture?.totalDepthMm ?? asm?.overallDimsMm?.depthMm,
       dim1Label: 'طول',
       dim2Label: 'ارتفاع',
       dim3Label: 'عمق',
@@ -2274,6 +2282,16 @@ export function StudioCommandGrid({
               }
             : sub.transform3D;
           const s = { ...(sub.spec as Record<string, unknown>) };
+          if (sub.kind === 'PARAMETRIC_ASSEMBLY' && s.furnitureConfig) {
+            const cfg = s.furnitureConfig as ParametricFurnitureConfig;
+            const rebuilt = buildParametricFurnitureAssembly({
+              ...cfg,
+              totalLengthMm: round3(cfg.totalLengthMm * scaleX),
+              totalHeightMm: round3(cfg.totalHeightMm * scaleY),
+              totalDepthMm: round3(cfg.totalDepthMm * scaleZ),
+            }, sub.spec as unknown as ParametricAssemblySpec, draft.workshopStandards?.cabinetCalc);
+            return { ...sub, transform3D: nextT, spec: rebuilt.spec as unknown as Record<string, unknown> };
+          }
           if (sub.kind === 'FLAT_PANEL') {
             if (which === 'dim1' && typeof s.widthMm === 'number') s.widthMm = Math.max(20, round3(s.widthMm * scaleX));
             if (which === 'dim2' && typeof s.heightMm === 'number') s.heightMm = Math.max(20, round3(s.heightMm * scaleY));
@@ -2342,11 +2360,11 @@ export function StudioCommandGrid({
         if (fMeta && typeof fMeta === 'object') {
           const nextCfg: ParametricFurnitureConfig = {
             ...fMeta,
-            totalLengthMm: nextOverall.lengthMm,
-            totalDepthMm: nextOverall.depthMm,
-            totalHeightMm: nextOverall.heightMm,
+            totalLengthMm: which === 'dim1' ? mm : fMeta.totalLengthMm,
+            totalDepthMm: which === 'dim3' ? mm : fMeta.totalDepthMm,
+            totalHeightMm: which === 'dim2' ? mm : fMeta.totalHeightMm,
           };
-          const rebuilt = buildParametricFurnitureAssembly(nextCfg, asm);
+          const rebuilt = buildParametricFurnitureAssembly(nextCfg, asm, draft.workshopStandards?.cabinetCalc);
           const nextSpec = {
             ...rebuilt.spec,
             furnitureConfig: nextCfg as unknown as Record<string, unknown>,
@@ -2384,7 +2402,7 @@ export function StudioCommandGrid({
       return { ...current, spec: sp as unknown as Record<string, unknown> };
     });
   },
-    [updateRow],
+    [updateRow, draft.workshopStandards?.cabinetCalc],
   );
 
   return (
@@ -2603,6 +2621,20 @@ export function StudioCommandGrid({
               className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[#3c3e45] bg-[#28292d] text-[#d9dde4] hover:border-[#2f7fe0]/70 hover:bg-[#36383e] hover:text-white"
             >
               <LayoutPanelTop className="h-3.5 w-3.5" />
+            </button>
+          </CadTip>
+          <CadTip label="افزودن مونتاژ خالی" side="top">
+            <button type="button" data-testid="grid-add-blank-assembly-btn" aria-label="افزودن مونتاژ خالی"
+              onClick={() => {
+                addRow({
+                  kind: 'PARAMETRIC_ASSEMBLY', studioRowId: createRowId('assembly'), quantity: 1,
+                  label: 'مونتاژ سفارشی',
+                  spec: createBlankFurnitureAssembly(draft.projectDefaults.thicknessMm, draft.projectDefaults.materialId) as unknown as Record<string, unknown>,
+                });
+                useStudioStore.getState().setActiveInspectorTab('parametric_builder');
+              }}
+              className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[#3c3e45] bg-[#28292d] text-[#d9dde4] hover:border-[#2f7fe0]">
+              <Plus className="h-3.5 w-3.5" />
             </button>
           </CadTip>
           <CadTip label="افزودن پروژه ترکیبی کافی‌بار" side="top">

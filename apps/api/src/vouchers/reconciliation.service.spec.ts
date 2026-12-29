@@ -367,8 +367,8 @@ describe('ReconciliationService — تستِ تطبیقِ سندری', () => {
     const report = await service.reconcile();
 
     expect(report.ok).toBe(true);
-    // هر ۱۶ حسابِ ثابت در گزارش هستند.
-    expect(report.accounts).toHaveLength(16);
+    // همه حساب‌های ثابت در گزارش هستند.
+    expect(report.accounts).toHaveLength(Object.values(FixedAccount).length);
     expect(report.journal).toEqual({ vouchers: 13, unbalanced: 0 });
 
     // حساب‌هایِ با مدلِ عملیاتی — اختلاف صفر.

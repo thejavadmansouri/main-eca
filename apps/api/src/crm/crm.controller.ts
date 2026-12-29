@@ -93,9 +93,12 @@ export class CrmController {
     @Query('assignedUserId') assignedUserId?: string,
     @Query('priority') priority?: string,
     @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
     @Query('includeArchived') includeArchived?: string,
   ) {
     return this.crmService.getLeads({
+      page: Number(page), pageSize: Number(pageSize),
       stage,
       customerId,
       assignedUserId,
@@ -183,8 +186,11 @@ export class CrmController {
     @Query('category') category?: string,
     @Query('assignedUserId') assignedUserId?: string,
     @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
   ) {
     return this.crmService.getTickets({
+      page: Number(page), pageSize: Number(pageSize),
       customerId,
       status,
       priority,

@@ -16,6 +16,8 @@ export const ACCOUNT_LABELS: Record<FixedAccount, string> = {
   INVENTORY: 'موجودی انبار',
   COGS: 'بهای تمام‌شده',
   FINANCE_CHARGE: 'درآمد فروش مدت‌دار',
+  FIXED_ASSETS: 'اموال ثابت',
+  ACCUMULATED_DEPRECIATION: 'استهلاک انباشته',
   STAFF_ADVANCE: 'مساعده و تنخواه پرسنل',
   OPERATING_EXPENSE: 'هزینه‌های عملیاتی و پرسنلی',
 };

@@ -201,7 +201,7 @@ export class UploadsService {
    */
   async uploadToolImage(toolId: string, file: Express.Multer.File) {
     const tool = await this.prisma.workshopTool.findUnique({
-      where: { id: toolId },
+      where: { deletedAt: null, id: toolId },
       select: { id: true },
     });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد');
@@ -238,7 +238,7 @@ export class UploadsService {
    */
   async uploadMachineImage(machineId: string, file: Express.Multer.File) {
     const machine = await this.prisma.machine.findUnique({
-      where: { id: machineId },
+      where: { deletedAt: null, id: machineId },
       select: { id: true },
     });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد');

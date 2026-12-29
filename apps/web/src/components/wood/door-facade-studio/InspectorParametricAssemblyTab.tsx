@@ -7,6 +7,8 @@ import {
   type LinerLocation,
   type ParametricAssemblySpec,
   type ParametricFurnitureConfig,
+  type StudioCompositeProjectSpec,
+  resolvePartOverrideConflict,
   solveParametricAssembly,
 } from "@warehouse-os/wood-engine";
 import { AlertTriangle, BookmarkPlus, Equal, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
@@ -131,20 +133,26 @@ function extractFurnitureConfig(asm: ParametricAssemblySpec): ParametricFurnitur
   return fallback;
 }
 
-export function InspectorParametricAssemblyTab(): React.JSX.Element {
+export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: string } = {}): React.JSX.Element {
   const draft = useStudioStore((s) => s.draft);
   const activeRowId = useStudioStore((s) => s.activeRowId);
   const displayUnit = useStudioStore((s) => s.displayUnit);
   const updateParametricAssembly = useStudioStore((s) => s.updateParametricAssembly);
   const applyTemplateSnapshot = useStudioStore((s) => s.applyTemplateSnapshot);
-  const resetParametricPartOverride = useStudioStore((s) => s.resetParametricPartOverride);
+  const updateChild = useStudioStore((s) => s.updateCompositeSubItemSpec);
   const [templateSaveOpen, setTemplateSaveOpen] = React.useState(false);
 
-  const activeRow = React.useMemo(
+  const parentRow = React.useMemo(
     () => draft.rows.find((r) => r.studioRowId === activeRowId) ?? draft.rows[0],
     [draft.rows, activeRowId],
   );
 
+  const nested = subItemId && parentRow?.kind === "COMPOSITE_PROJECT"
+    ? (parentRow.spec as unknown as StudioCompositeProjectSpec).subItems.find(s => s.subItemId === subItemId)
+    : undefined;
+  const activeRow = subItemId
+    ? (nested?.kind === "PARAMETRIC_ASSEMBLY" && parentRow ? { ...parentRow, kind: nested.kind, spec: nested.spec } : undefined)
+    : parentRow;
   if (!activeRow || activeRow.kind !== "PARAMETRIC_ASSEMBLY") {
     return (
       <div
@@ -170,14 +178,21 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
     defaultThicknessMm: draft.projectDefaults.thicknessMm,
   });
 
+  const updateAssembly = (change: (current: ParametricAssemblySpec) => ParametricAssemblySpec) => {
+    if (!subItemId) return updateParametricAssembly(activeRow.studioRowId, change);
+    updateChild(activeRow.studioRowId, subItemId, sub => ({
+      ...sub,
+      spec: change(sub.spec as unknown as ParametricAssemblySpec) as unknown as Record<string, unknown>,
+    }));
+  };
   const applyFurniturePatch = (patch: Partial<ParametricFurnitureConfig>) => {
-    updateParametricAssembly(activeRow.studioRowId, (currentAsm) => {
+    updateAssembly((currentAsm) => {
       const baseCfg = extractFurnitureConfig(currentAsm);
       const nextCfg: ParametricFurnitureConfig = {
         ...baseCfg,
         ...patch,
       };
-      const built = buildParametricFurnitureAssembly(nextCfg, currentAsm);
+      const built = buildParametricFurnitureAssembly(nextCfg, currentAsm, draft.workshopStandards?.cabinetCalc);
       return {
         ...built.spec,
         furnitureConfig: nextCfg as unknown as Record<string, unknown>,
@@ -191,7 +206,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
         <span className="font-semibold text-[#7dd3fc]">
           سازنده ۱۲ جزئی پارامتریک ({displayUnit})
         </span>
-        <button
+        {!subItemId && <button
           type="button"
           data-testid="parametric-save-template-btn"
           onClick={() => setTemplateSaveOpen(true)}
@@ -199,7 +214,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
         >
           <BookmarkPlus className="size-3" />
           <span>ذخیره به‌عنوان الگو</span>
-        </button>
+        </button>}
       </div>
 
       {/* Per-part Override Conflicts (`T20`) */}
@@ -212,7 +227,15 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
             <AlertTriangle className="size-4 text-amber-400" />
             <span>تعارض تغییر دستی قطعه با ابعاد مجموعه</span>
           </div>
-          {solved.overrideConflicts.map((c) => (
+          {solved.overrideConflicts.map((c) => c.field === "part" ? (
+            <div key={c.conflictId}>
+              قطعه {c.partLabel ?? c.partId} حذف شده و تغییرات یا وابستگی داشته است. برای بازیابی از تاریخچه استفاده کنید.
+              <button type="button" className="rounded border px-2 py-1"
+                onClick={() => updateAssembly(current => resolvePartOverrideConflict(current, c.conflictId, "remove"))}>
+                تأیید حذف و قطع وابستگی‌ها
+              </button>
+            </div>
+          ) : (
             <div key={`${c.partId}-${c.field}`} className="space-y-1 border-t border-amber-500/30 pt-1 text-[11px]">
               <div>
                 قطعه {c.partLabel ?? "قطعه"} ({OVERRIDE_FIELD_LABELS_FA[c.field] ?? "ویژگی"}): تغییر دستی با ابعاد جدید مجموعه هم‌خوانی ندارد.
@@ -220,14 +243,14 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
               <div className="flex gap-1.5">
                 <button
                   type="button"
-                  onClick={() => resetParametricPartOverride(activeRow.studioRowId, c.partId, c.field, "keep")}
+                  onClick={() => updateAssembly(current => resolvePartOverrideConflict(current, c.conflictId, "keep_detached"))}
                   className="rounded border border-amber-400/50 px-2 py-0.5 text-[10px]"
                 >
                   نگه‌داشتن دستی
                 </button>
                 <button
                   type="button"
-                  onClick={() => resetParametricPartOverride(activeRow.studioRowId, c.partId, c.field, "reset")}
+                  onClick={() => updateAssembly(current => resolvePartOverrideConflict(current, c.conflictId, "revert_to_default"))}
                   className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[10px] text-white"
                 >
                   <RotateCcw className="size-2.5" /> بازگشت به پارامتریک
@@ -481,6 +504,12 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 4 & 5. Top Style & Lower Form */}
+      <div className="flex gap-4">
+        <label><input type="checkbox" checked={cfg.includeTop !== false}
+          onChange={e => applyFurniturePatch({ includeTop: e.target.checked })} /> سقف بدنه</label>
+        <label><input type="checkbox" checked={cfg.includeBottom !== false}
+          onChange={e => applyFurniturePatch({ includeBottom: e.target.checked })} /> کف بدنه</label>
+      </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="space-y-1.5 rounded border border-[#3a3d45] bg-[#1c1e22] p-2">
           <span className="font-semibold text-white">۴. فرم تاج / بالا</span>
@@ -2047,7 +2076,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
                     orientation: "HORIZONTAL_BOARD",
                     widthMm: 600,
                     heightMm: 260,
-                    thicknessMm: 18,
+                    thicknessMm: draft.projectDefaults.thicknessMm ?? 18,
                     xMm: 0,
                     yMm: Math.round(cfg.totalHeightMm * 0.6),
                     zMm: 0,
@@ -2179,7 +2208,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
         })}
       </div>
 
-      {templateSaveOpen && (
+      {!subItemId && templateSaveOpen && (
         <StudioTemplatePickerDialog
           open={templateSaveOpen}
           onOpenChange={setTemplateSaveOpen}

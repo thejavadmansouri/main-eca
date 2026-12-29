@@ -1,0 +1,2 @@
+ALTER TABLE "WorkshopTool" ADD COLUMN "deletedAt" TIMESTAMP(3);
+ALTER TABLE "Machine" ADD COLUMN "deletedAt" TIMESTAMP(3);

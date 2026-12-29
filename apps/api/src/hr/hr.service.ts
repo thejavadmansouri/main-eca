@@ -1248,6 +1248,9 @@ export class HrService {
       taxBrackets: normalizeTaxBrackets(setting.taxBrackets),
       taminWorkshopCode: setting.taminWorkshopCode ?? null,
       taminWorkshopName: setting.taminWorkshopName ?? null,
+      longTermLeaveThresholdDays: setting.longTermLeaveThresholdDays,
+      maxHourlyLeaveHoursPerDay: setting.maxHourlyLeaveHoursPerDay,
+      shiftDefinitions: setting.shiftDefinitions,
       isCustom: true,
       updatedAt: setting.updatedAt,
     };
@@ -1336,6 +1339,7 @@ export class HrService {
         dto.annualLeaveEntitlementDays ??
         existing?.annualLeaveEntitlementDays ??
         defaults.annualLeaveEntitlementDays,
+      ...(dto.shiftDefinitions !== undefined ? { shiftDefinitions: dto.shiftDefinitions } : {}),
       ...(dto.longTermLeaveThresholdDays !== undefined
         ? { longTermLeaveThresholdDays: Math.round(dto.longTermLeaveThresholdDays) }
         : {}),
@@ -1916,8 +1920,12 @@ export class HrService {
       : standardDays;
     const workingDays = dto.workingDays ?? autoWorkingDays;
 
-    const overtimeHours = dto.overtimeHours ?? 0;
-    const delayHours = Math.max(0, dto.delayHours ?? 0);
+    const attendance = await this.prisma.employeeAttendance.findMany({
+      where: { employeeId: dto.employeeId, workDate: { gte: new Date(activeWindow.activeStartMs), lt: new Date(activeWindow.activeEndMs) } },
+      select: { workDate: true, delayMinutes: true, overtimeMinutes: true, status: true },
+    });
+    const overtimeHours = dto.overtimeHours ?? attendance.reduce((n, row) => n + Math.max(0, row.overtimeMinutes ?? 0), 0) / 60;
+    const delayHours = Math.max(0, dto.delayHours ?? attendance.reduce((n, row) => n + Math.max(0, row.delayMinutes ?? 0), 0) / 60);
     const leaveDays =
       dto.leaveDays ??
       (await this.approvedLeaveDays(
@@ -1927,7 +1935,7 @@ export class HrService {
         undefined,
         dailyHours,
       ));
-    const absenceDays = dto.absenceDays ?? 0;
+    const absenceDays = dto.absenceDays ?? new Set(attendance.filter(row => row.status === 'UNAUTHORIZED_ABSENCE').map(row => row.workDate.getTime())).size;
 
     // مرخصی بدون حقوق و غیبت از کارکرد کسر می‌شود (حقوق و مزایای وابسته به کارکرد).
     const unpaidLeaveDays = await this.approvedLeaveDays(
@@ -1951,6 +1959,7 @@ export class HrService {
         `;
       }
 
+      await this.lockPayrollPeriod(tx, dto.periodId);
       // فیش پرداخت‌شده نباید با محاسبهٔ دوباره به «تأییدشده» برگردد.
       const existingSlip = await tx.payrollSlip.findUnique({
         where: {
@@ -2008,7 +2017,8 @@ export class HrService {
       const slipData = {
         contractId: contractPack.primaryContract.id,
         ...computed,
-        isManuallyEdited: false,
+        attendanceDerived: dto.overtimeHours == null && dto.delayHours == null && dto.absenceDays == null,
+        isManuallyEdited: dto.overtimeHours != null || dto.delayHours != null || dto.absenceDays != null,
         status: 'CONFIRMED',
       };
 
@@ -2116,6 +2126,10 @@ export class HrService {
         );
       }
 
+      const locked = await this.lockPayrollPeriod(tx, existing.periodId, dto.status === 'PAID');
+      if (locked && Object.entries(dto).some(([key,value]) => key !== 'status' && value !== undefined)) {
+        throw new BadRequestException('برای دوره نهایی فقط ثبت پرداخت مجاز است.');
+      }
       const period = existing.period;
       const employee = existing.employee;
       const { startMs: periodStartMs, endMs: periodEndMs } =
@@ -2380,6 +2394,7 @@ export class HrService {
         bonusAndPerks: true,
         loanDeductions: true,
         overtimeHours: true,
+        attendanceDerived: true,
         delayHours: true,
         absenceDays: true,
         holidayHours: true,
@@ -2465,9 +2480,11 @@ export class HrService {
         hasManualLoan ||
         hasCustomBonus ||
         hasCustomLeave ||
-        (s.overtimeHours ?? 0) > 0 ||
-        (s.delayHours ?? 0) > 0 ||
-        (s.absenceDays ?? 0) > 0 ||
+        (!s.attendanceDerived && (
+          (s.overtimeHours ?? 0) > 0 ||
+          (s.delayHours ?? 0) > 0 ||
+          (s.absenceDays ?? 0) > 0
+        )) ||
         (s.holidayHours ?? 0) > 0 ||
         (s.nightShiftHours ?? 0) > 0 ||
         (s.missionAllowance ?? 0) > 0 ||
@@ -2513,6 +2530,54 @@ export class HrService {
     };
   }
 
+  private async lockPayrollPeriod(tx: any, id: string, payment = false) {
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT "id" FROM "PayrollPeriod" WHERE "id" = ${id} FOR UPDATE`;
+    }
+    const row = await tx.payrollPeriod.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('دوره یافت نشد.');
+    if (payment && row.status === 'FINALIZED') return true;
+    if (['FINALIZED','PAID','LOCKED'].includes(row.status)) throw new BadRequestException('دوره بسته است.');
+    return false;
+  }
+
+  async payrollWorkbook(id: string) {
+    const period = await this.prisma.payrollPeriod.findUnique({where:{id}});
+    if (!period) throw new NotFoundException('دوره پیدا نشد.');
+    const {startDate,endDate} = this.getJalaliMonthBoundsUtc(period.year, period.month);
+    const {year,month}=period;
+    const [employees,attendance,leaves,advances,slips] = await this.prisma.$transaction([
+      this.prisma.employee.findMany({select:{id:true,personnelCode:true,firstName:true,lastName:true,jobTitle:true,isActive:true}}),
+      this.prisma.employeeAttendance.findMany({where:{workDate:{gte:startDate,lt:endDate}},select:{employeeId:true,workDate:true,workedMinutes:true,delayMinutes:true,overtimeMinutes:true,status:true}}),
+      this.prisma.employeeLeave.findMany({where:{startDate:{lt:endDate},endDate:{gte:startDate}},select:{employeeId:true,startDate:true,endDate:true,leaveType:true,status:true,days:true,hours:true}}),
+      this.prisma.salaryAdvance.findMany({where:{periodYear:year,periodMonth:month},select:{employeeId:true,amount:true,status:true,paidDate:true}}),
+      this.prisma.payrollSlip.findMany({where:{periodId:id},select:{employeeId:true,status:true,workingDays:true,totalGrossSalary:true,workerInsurance:true,incomeTax:true,loanDeductions:true,otherDeductions:true,netPayable:true}}),
+    ]);
+    const XLSX = await import('xlsx');
+    const book = XLSX.utils.book_new();
+    const codes = new Map(employees.map(e=>[e.id,e.personnelCode]));
+    const sheet=(title:string, headers:string[],rows:unknown[][])=>{
+      XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([headers,...rows]),title);
+    };
+    sheet('پرسنل',['کد','نام','نام خانوادگی','سمت','فعال'],employees.map(e=>[e.personnelCode,e.firstName,e.lastName,e.jobTitle,e.isActive]));
+    sheet('تردد',['کد','روز','کارکرد دقیقه','تأخیر دقیقه','اضافه دقیقه','وضعیت'],attendance.map(e=>[codes.get(e.employeeId),e.workDate,e.workedMinutes,e.delayMinutes,e.overtimeMinutes,e.status]));
+    sheet('مرخصی',['کد','شروع','پایان','نوع','وضعیت','روز','ساعت'],leaves.map(e=>[codes.get(e.employeeId),e.startDate,e.endDate,e.leaveType,e.status,e.days,e.hours]));
+    sheet('مساعده',['کد','مبلغ','وضعیت','پرداخت'],advances.map(e=>[codes.get(e.employeeId),e.amount,e.status,e.paidDate]));
+    sheet('حقوق',['کد','وضعیت','کارکرد','ناخالص','بیمه','مالیات','وام','سایر کسورات','خالص'],slips.map(e=>[codes.get(e.employeeId),e.status,e.workingDays,e.totalGrossSalary,e.workerInsurance,e.incomeTax,e.loanDeductions,e.otherDeductions,e.netPayable]));
+    return XLSX.write(book,{type:'buffer',bookType:'xlsx'}) as Buffer;
+  }
+
+  async finalizePayrollPeriod(id: string) {
+    return this.prisma.$transaction(async tx => {
+      await this.lockPayrollPeriod(tx, id);
+      const slips = await tx.payrollSlip.findMany({where:{periodId:id}, select:{status:true}});
+      if (!slips.length || slips.some(s=>!['CONFIRMED','PAID'].includes(s.status))) {
+        throw new BadRequestException('دوره باید دارای فیش باشد و همه فیش‌ها تأیید شده باشند.');
+      }
+      return tx.payrollPeriod.update({where:{id},data:{status:slips.every(s=>s.status==='PAID')?'PAID':'FINALIZED'}});
+    });
+  }
+
   private async updatePeriodAggregates(periodId: string, client: any = this.prisma) {
     const slips = await client.payrollSlip.findMany({
       where: { periodId },
@@ -2529,9 +2594,12 @@ export class HrService {
     );
     const totalIncomeTax = slips.reduce((sum: number, s: any) => sum + s.incomeTax, 0);
 
+    const period = await client.payrollPeriod.findUnique({ where: { id: periodId } });
+    const paid = slips.length > 0 && slips.every((s: {status:string}) => s.status === 'PAID');
     await client.payrollPeriod.update({
       where: { id: periodId },
       data: {
+        status: paid ? 'PAID' : period?.status === 'FINALIZED' ? 'FINALIZED' : 'CALCULATED',
         totalGrossPay,
         totalNetPay,
         totalWorkerInsurance,

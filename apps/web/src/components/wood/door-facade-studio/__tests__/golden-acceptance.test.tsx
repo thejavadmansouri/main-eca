@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   CALIBRATION_KEYS,
   compileStudioDraftToOrderPlan,
@@ -366,9 +366,11 @@ describe('M6-Web Golden Acceptance Suite (All 8 Scenarios + Phase 7 Adapters)', 
         <StudioCommandGrid />
       </div>,
     );
-    await waitFor(() => {
-      expect(screen.getByTestId('studio-viewer-3d')).toBeTruthy();
-    });
+    // The viewer is a cold dynamic import in the full suite. Keep the selection
+    // assertions synchronous once the actual viewer (not its fallback) mounts.
+    const mountStart = performance.now();
+    await screen.findByTestId('studio-viewer-3d', {}, { timeout: 10_000 });
+    console.info(`[v63] viewer ready in ${(performance.now() - mountStart).toFixed(1)}ms`);
 
     fireEvent.click(screen.getByTestId('top-plan-stave-F4'));
     expect(screen.getByTestId('top-plan-stave-F4').getAttribute('data-active')).toBe('true');

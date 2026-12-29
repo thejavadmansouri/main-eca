@@ -35,7 +35,7 @@ import {
 } from "lucide-react";
 
 import {
-  getMachine,
+  createWorkOrder, updateWorkOrder, listWorkOrders, getMachine,
   updateMachine,
   deleteMachine,
   toggleMachineWorkstation,
@@ -199,6 +199,12 @@ export default function MachineDossierPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id as string;
   const queryClient = useQueryClient();
+  const [orderTitle,setOrderTitle]=React.useState("");
+  const orders=useQuery({queryKey:["work-orders",id], enabled:!!id, queryFn:()=>listWorkOrders(undefined,id)});
+  const saveOrder=useMutation({
+    mutationFn:(change?:{orderId:string,status:"IN_PROGRESS"|"BLOCKED"|"DONE"|"CANCELED"})=>change?updateWorkOrder(change.orderId,{status:change.status}):createWorkOrder(id,{title:orderTitle.trim()}),
+    onSuccess:(_,change)=>{if(!change)setOrderTitle("");return orders.refetch()}
+  });
   const { toast } = useToast();
 
   const fileRef = React.useRef<HTMLInputElement>(null);
@@ -580,6 +586,17 @@ export default function MachineDossierPage() {
                 {m.code}
               </span>
               <h1 className="text-sm font-black">{m.name}</h1>
+              <details className="my-2 text-xs">
+                <summary className="cursor-pointer">دستورهای تعمیرات</summary>
+                <form className="my-2 flex gap-2" onSubmit={e=>{e.preventDefault();saveOrder.mutate(undefined)}}>
+                  <input aria-label="عنوان دستور تعمیر" className="border rounded p-2 bg-background" placeholder="عنوان دستور تعمیر" value={orderTitle} onChange={e=>setOrderTitle(e.target.value)}/>
+                  <button disabled={saveOrder.isPending||!orderTitle.trim()}>ثبت دستور</button>
+                </form>
+                {(orders.error||saveOrder.error)&&<p role="alert">{String(orders.error||saveOrder.error)}</p>}
+                {orders.data?.filter(o=>o.machineId===id).map(o=><div className="flex flex-wrap gap-2 py-1" key={o.id}>{o.title} ({o.status})
+                  {([["IN_PROGRESS","شروع"],["BLOCKED","توقف"],["DONE","اتمام"],["CANCELED","لغو"]] as const).map(([status,label])=><button className="border rounded px-2" key={status} disabled={saveOrder.isPending||status===o.status} onClick={()=>saveOrder.mutate({orderId:o.id,status})}>{label}</button>)}
+                </div>)}
+              </details>
               <Badge variant="outline" className={`text-[10px] ${statusBadgeClass}`}>
                 {MACHINE_STATUS_LABELS[m.status] ?? m.status}
               </Badge>
@@ -1737,10 +1754,10 @@ export default function MachineDossierPage() {
         <DialogContent className="w-[92vw] max-w-md p-6 border border-border shadow-2xl">
           <DialogHeader>
             <DialogTitle className="text-base font-bold flex items-center gap-1.5 text-red-600">
-              <TriangleAlert className="size-4" /> حذف دستگاه
+              <TriangleAlert className="size-4" /> بایگانی دستگاه
             </DialogTitle>
             <DialogDescription className="text-xs mt-1">
-              «{m.name} ({m.code})» حذف می‌شود؛ تیغ‌ها و عکس‌ها عزل می‌شوند ولی از بین نمی‌روند.
+              «{m.name} ({m.code})» بایگانی می‌شود. اتصال تیغ‌ها قطع و تاریخچه و عکس‌ها حفظ می‌شوند.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">

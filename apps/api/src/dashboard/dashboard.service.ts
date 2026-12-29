@@ -82,15 +82,15 @@ export class DashboardService {
           })
         : Promise.resolve({ _sum: { refundAmount: 0 } }),
       this.prisma.productionOrder.count({ where: { status: 'IN_PROGRESS' } }),
-      this.prisma.machine.count({ where: { status: { in: ['DOWN', 'MAINTENANCE'] } } }),
-      this.prisma.machineWorkOrder.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS', 'BLOCKED'] } } }),
+      this.prisma.machine.count({ where: { deletedAt: null, status: { in: ['DOWN', 'MAINTENANCE'] } } }),
+      this.prisma.machineWorkOrder.count({ where: { machine: { deletedAt: null }, status: { in: ['OPEN', 'IN_PROGRESS', 'BLOCKED'] } } }),
       this.prisma.productShortage.count({ where: { status: 'OPEN', ...warehouseFilter } }),
       this.prisma.machineServicePlan.findMany({
-        where: { active: true },
+        where: { active: true, machine: { deletedAt: null } },
         include: { machine: { select: { id: true, code: true, name: true, currentUsage: true } } },
       }),
       this.prisma.toolMaintenance.findMany({
-        where: { active: true },
+        where: { active: true, tool: { deletedAt: null } },
         include: { tool: { select: { id: true, code: true, name: true, currentUsage: true } } },
       }),
       this.prisma.inventoryLot.findMany({

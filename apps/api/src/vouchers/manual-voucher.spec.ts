@@ -231,14 +231,14 @@ describe('Manual Accounting Vouchers (POST /vouchers)', () => {
     expect(posting.post).not.toHaveBeenCalled();
   });
 
-  it('VouchersController فقط برای نقش‌های ADMIN و MANAGER مجاز است و همه ۱۶ حساب ثابت پوشش دارند', () => {
+  it('VouchersController فقط برای نقش‌های ADMIN و MANAGER مجاز است و همه ۱۸ حساب ثابت پوشش دارند', () => {
     const reflector = new Reflector();
     const roles = reflector.getAllAndOverride<Role[]>(ROLES_KEY, [
       VouchersController.prototype.createManual,
       VouchersController,
     ]);
     expect(roles).toEqual([Role.ADMIN, Role.MANAGER]);
-    expect(Object.keys(FixedAccount)).toHaveLength(16);
+    expect(Object.keys(FixedAccount)).toHaveLength(18);
   });
 
   it('سند دستی با treasuryAccountId روی CASH/BANK موجودی و تراکنش خزانه را هم‌گام می‌کند', async () => {
