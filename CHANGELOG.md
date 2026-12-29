@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio S3 — Attach profiles to the front with explicit edge anchors and flush joints.
+
 - Studio S2 — Extrude closed relief profiles and single polygon pockets with a solid floor.
 
 - Studio S1 — start an empty counter with three dimensions. Open sample projects on demand.
