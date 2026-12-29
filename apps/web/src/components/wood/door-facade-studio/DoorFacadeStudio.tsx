@@ -49,6 +49,7 @@ import {
 } from './StudioContextMenu';
 import { StudioToolDockRight } from './StudioToolDockRight';
 import { StudioDocumentTabBar } from './StudioDocumentTabBar';
+import { useShapeStudioStore } from './shape-studio/shape-studio-store';
 import { ShapeStudioWorkspace } from './shape-studio/ShapeStudioWorkspace';
 import {
   applyCopyFaceToAllFacesMacro,
@@ -721,6 +722,7 @@ export function DoorFacadeStudio({
   // text undo untouched while typing inside inputs, selects, textareas or editable text.
   useEffect(() => {
     const onUndoRedoKey = (e: KeyboardEvent) => {
+      if (useStudioStore.getState().isShapeStudioOpen) return;
       if (e.defaultPrevented || e.altKey) return;
       if (!(e.ctrlKey || e.metaKey)) return;
       if (isNativeEditableTarget(e.target)) return;
@@ -999,7 +1001,7 @@ export function DoorFacadeStudio({
                         <button
                           type="button"
                           onClick={() => {
-                            useStudioStore.getState().undo();
+                            (isShapeStudioOpen ? useShapeStudioStore.getState() : useStudioStore.getState()).undo();
                             setOpenMenu(null);
                           }}
                           className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
@@ -1010,7 +1012,7 @@ export function DoorFacadeStudio({
                         <button
                           type="button"
                           onClick={() => {
-                            useStudioStore.getState().redo();
+                            (isShapeStudioOpen ? useShapeStudioStore.getState() : useStudioStore.getState()).redo();
                             setOpenMenu(null);
                           }}
                           className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"

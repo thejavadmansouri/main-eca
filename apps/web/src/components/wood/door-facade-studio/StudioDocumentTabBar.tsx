@@ -1,5 +1,6 @@
 'use client';
 
+import { pasteSize } from './paste-size';
 import * as React from 'react';
 import {
   CABINET_SHAPES_LIBRARY,
@@ -108,14 +109,16 @@ export function StudioDocumentTabBar({
         activeMainRow.kind === 'FLAT_PANEL'
       ) {
         const sp = activeMainRow.spec as StudioFlatPanelSpec;
-        const panelW = Math.max(120, sp.widthMm ?? 600);
-        const panelH = Math.max(120, sp.heightMm ?? 900);
-        const cutW = Math.round(Math.max(40, Math.min(panelW - 40, clip.widthMm * 0.7)));
-        const cutH = Math.round(Math.max(40, Math.min(panelH - 40, clip.heightMm * 0.7)));
-        const xMm = Math.round(Math.max(20, (panelW - cutW) / 2));
-        const yMm = Math.round(
-          opts.placement === 'FRONT_EDGE' ? 20 : Math.max(20, (panelH - cutH) / 2),
-        );
+        const panelW = sp.widthMm ?? 600;
+        const panelH = sp.heightMm ?? 900;
+        const size = pasteSize(clip, panelW, panelH, opts.placement === 'INSCRIBED');
+        if (!size || size.widthMm > panelW || size.heightMm > panelH) {
+          window.alert('ابعاد شکل یا پنل را بررسی کنید. برای شکل بزرگ‌تر از حالت محاطی استفاده کنید.');
+          return;
+        }
+        const { widthMm: cutW, heightMm: cutH } = size;
+        const xMm = (panelW - cutW) / 2;
+        const yMm = opts.placement === 'FRONT_EDGE' ? 0 : (panelH - cutH) / 2;
         const featId = `cut-${mainPasteCounter++}`;
         const prevSurface: StaveSurfaceSpec = sp.surface ?? {};
         const prevFeatures = prevSurface.faceFeatures ?? [];

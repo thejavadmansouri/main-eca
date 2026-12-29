@@ -1,3 +1,4 @@
+import { pasteSize } from '../paste-size';
 import { create } from 'zustand';
 import {
   CABINET_SHAPES_LIBRARY,
@@ -538,17 +539,12 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
     if (!tab) return null;
 
     const hostH = tab.doc.kind === 'ISLAND' || tab.doc.kind === 'HOOD' ? tab.doc.depthMm : tab.doc.heightMm;
-    let widthMm = Math.min(tab.doc.widthMm * 0.9, clip.widthMm);
-    let heightMm = Math.min(hostH * 0.85, clip.heightMm);
-    let yMm = 0;
-
-    if (opts.placement === 'FRONT_EDGE') {
-      yMm = -hostH / 2 + heightMm / 2 - (opts.op === 'ADD' ? heightMm * 0.45 : 0);
-    } else if (opts.placement === 'INSCRIBED') {
-      widthMm = Math.round(tab.doc.widthMm * 0.78);
-      heightMm = Math.round(hostH * 0.56);
-      yMm = 0;
-    }
+    const size = pasteSize(clip, tab.doc.widthMm, hostH, opts.placement === 'INSCRIBED');
+    if (!size) return;
+    const { widthMm, heightMm } = size;
+    const yMm = opts.placement === 'FRONT_EDGE'
+      ? (heightMm - hostH) / 2 - (opts.op === 'ADD' ? heightMm * 0.45 : 0)
+      : 0;
 
     const newLayer: ShapeLayerSpec = {
       id: `shape-lyr-${layerCounter++}`,
@@ -557,9 +553,9 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
       visible: true,
       locked: false,
       xMm: 0,
-      yMm: Math.round(yMm),
-      widthMm: Math.round(Math.max(100, widthMm)),
-      heightMm: Math.round(Math.max(80, heightMm)),
+      yMm,
+      widthMm,
+      heightMm,
       rotDeg: 0,
       depthMode: opts.depthMode,
       ...(opts.depthMode === 'BLIND' && opts.blindDepthMm ? { blindDepthMm: opts.blindDepthMm } : {}),

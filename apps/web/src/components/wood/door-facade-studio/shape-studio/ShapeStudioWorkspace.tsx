@@ -252,22 +252,23 @@ export function ShapeStudioWorkspace({
   // Scoped keyboard shortcuts (Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, Escape)
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.altKey || (e.target instanceof HTMLElement && e.target.isContentEditable)) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
         e.preventDefault();
         store.copyActiveSelection();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      } else if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyV' || e.key.toLowerCase() === 'v')) {
         if (clipboard) {
           e.preventDefault();
           setPasteModalOpen(true);
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      } else if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.key.toLowerCase() === 'z') && !e.shiftKey) {
         e.preventDefault();
         store.undo();
-      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+      } else if ((e.ctrlKey || e.metaKey) && ((e.code === 'KeyY' || e.key.toLowerCase() === 'y') || (e.shiftKey && (e.code === 'KeyZ' || e.key.toLowerCase() === 'z')))) {
         e.preventDefault();
         store.redo();
       } else if (e.key === 'Escape') {
