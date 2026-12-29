@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio S5 — Draw a custom arch in its own tab and place it on a resizable Cafe Bar.
+
 - Studio S4 — Persist profile dimensions and safely rebuild anchored fronts after resizing.
 
 - Studio S3 — Attach profiles to the front with explicit edge anchors and flush joints.

@@ -24,10 +24,12 @@ export interface ShapeClipboardItem {
   widthMm: number;
   heightMm: number;
   sourceTabTitle: string;
+  archDepth?: number;
 }
 
 export interface ShapeStudioTab {
   doc: ShapeDocumentSpec;
+  archDepth?: number;
   selectedLayerId: string | null;
   selectedSegIndex: number;
   selectedVertexIndex: number;
@@ -189,6 +191,7 @@ export interface ShapeStudioStoreState {
 
   setActiveTab: (tabId: string) => void;
   addNewTab: (kind?: ShapeHostKind, titleFa?: string) => string;
+  openArch: (geom:PolyarcGeom,depth:number)=>void;
   openProjectPresetAsTab: (presetId: string) => string;
   openExternalProjectAsTab: (params: {
     id: string;
@@ -278,6 +281,15 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
     const tab = makeTabSpec({ id, titleFa: label, kind, initialShapeId: 'door_rect' });
     set(s => ({ tabs: [...s.tabs, tab], activeTabId: id }));
     return id;
+  },
+
+  openArch: (geom,depth) => {
+    const id = `shape-tab-${tabCounter++}`;
+    const tab = makeTabSpec({id, titleFa:'قوس من', kind:'SHAPE_CANVAS'});
+    tab.doc.canvasGeom=clonePolyarcGeom(geom);
+    tab.doc.canvasShapeName='قوس من';
+    tab.archDepth=depth;
+    set(s=>({tabs:[...s.tabs,tab],activeTabId:id}));
   },
 
   openProjectPresetAsTab: presetId => {
@@ -438,9 +450,10 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
       set({
         clipboard: {
           nameFa: tab.doc.canvasShapeName,
+          archDepth: tab.archDepth,
           normGeom: norm.normGeom,
-          widthMm: Math.round(norm.widthMm),
-          heightMm: Math.round(norm.heightMm),
+          widthMm: norm.widthMm,
+          heightMm: norm.heightMm,
           sourceTabTitle: tab.doc.titleFa,
         },
       });

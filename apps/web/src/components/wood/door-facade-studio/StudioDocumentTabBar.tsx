@@ -1,5 +1,8 @@
 'use client';
 
+import { savedDesign } from './guided-design';
+import { DesignEditor } from './GuidedDesign';
+import { DrawArch } from './DesignControls';
 import { pasteSize } from './paste-size';
 import * as React from 'react';
 import {
@@ -60,6 +63,10 @@ export function StudioDocumentTabBar({
     () => draft.rows.find(r => r.studioRowId === activeRowId) ?? null,
     [draft.rows, activeRowId],
   );
+  const [guideOpen,setGuideOpen]=React.useState(false);
+  const guide=React.useMemo(()=>activeMainRow?.kind==='PARAMETRIC_ASSEMBLY' && !isShapeStudioOpen
+    ? savedDesign(activeMainRow.spec) : undefined,[activeMainRow,isShapeStudioOpen]);
+
   const activeShapeTab = React.useMemo(
     () => tabs.find(t => t.doc.id === activeTabId) ?? tabs[0] ?? null,
     [tabs, activeTabId],
@@ -296,7 +303,9 @@ export function StudioDocumentTabBar({
 
         {/* Left: Cross-Tab Copy / Paste & Open From Other Project */}
         <div className="flex shrink-0 items-center gap-1">
-          {!isShapeStudioOpen && activeMainRow && (
+          {!isShapeStudioOpen && <DrawArch/>}
+          {guide && <button type="button" data-testid="edit-guide" className="rounded border border-sky-700 px-2 py-1 text-xs text-sky-200" onClick={()=>setGuideOpen(true)}>اندازه و نما</button>}
+          {!isShapeStudioOpen && !guide && activeMainRow && (
             <button
               type="button"
               data-testid="studio-doc-edit-row-tab-btn"
@@ -346,7 +355,10 @@ export function StudioDocumentTabBar({
         </div>
       </div>
 
-      <ShapePasteModal
+      {guide && activeMainRow && (guideOpen || pasteModalOpen) ? (
+        <DesignEditor key={activeMainRow.studioRowId} initial={guide} row={activeMainRow} clip={pasteModalOpen?clipboard??undefined:undefined}
+          close={()=>{setGuideOpen(false);setPasteModalOpen(false)}}/>
+      ) : <ShapePasteModal
         key={isShapeStudioOpen ? 'shape' : activeMainRow?.studioRowId ?? 'project'}
         mainTarget={isShapeStudioOpen ? undefined : activeMainRow?.kind === 'FLAT_PANEL'
           ? { label: activeMainRow.label || (activeMainRow.spec as StudioFlatPanelSpec).partName || `ردیف ${draft.rows.indexOf(activeMainRow) + 1}`,
@@ -357,7 +369,7 @@ export function StudioDocumentTabBar({
         targetTabTitle={pasteTargetTitle}
         onConfirm={handleConfirmPaste}
         onClose={() => setPasteModalOpen(false)}
-      />
+      />}
 
       <OpenProjectTabModal
         open={projectModalOpen}
