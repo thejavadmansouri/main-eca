@@ -56,6 +56,7 @@ import {
   DEFAULT_SUPPORTED_CNC_EXPORT_OPS,
 } from './geometry/surface/face-features.js';
 import type { PositiveVolumeBomPartSpec } from './geometry/surface/positive-volumes.js';
+import type { ShapeDocumentSpec } from './geometry/shape-composer/shape-boolean-solver.js';
 import {
   type ColumnSpec,
   solvePolygonColumn,
@@ -492,6 +493,7 @@ export interface StudioFlatPanelSpec {
   cncBedId?: string;
   itemKind?: string;
   doorControlSpecs?: Record<string, unknown>;
+  shapeDocument?: ShapeDocumentSpec;
 }
 
 export interface StudioColumnFaceOverride {
@@ -561,6 +563,7 @@ export interface StudioCurveArchRowSpec {
   curveArchSpec?: CurveArchSpec | Record<string, unknown>;
   materialId?: string;
   materialType?: string;
+  finish?: string;
   substructureMaterialId?: string;
   substructureMaterialType?: string;
   layerMaterialIds?: Record<number, string>;
@@ -577,6 +580,7 @@ export interface StudioCurveArchRowSpec {
   sheetId?: string;
   cncBedId?: string;
   slotCouplings?: Record<string, unknown>[];
+  shapeDocument?: ShapeDocumentSpec;
 }
 
 export const studioRowSchema = z.strictObject({
