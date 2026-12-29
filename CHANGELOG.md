@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CRM — sales tasks, stage history, pipelines, goals, reports, inquiry forms and optional coaching. No-call reminders check activity since entry into the current stage.
+
 - Studio — isolate template and sample projects, guard unsaved work, count physical blanks, show blocking DFM issues before nesting and export a part-local machining review report.
 
 - Studio S7 — Render on demand with preview finishes, lighting, shadows and downloadable PNG.

@@ -15,6 +15,8 @@ datasource db {
 }
 
 model User {
+  crmTasks CrmSalesTask[]
+  crmGoals CrmSalesGoal[]
   id                           String                     @id @default(uuid())
   username                     String                     @unique
   password                     String
@@ -5763,6 +5765,17 @@ model CustomerTicketMessage {
 /// ═══════════════════════════════════════════════════════════════════════════
 
 model CrmLead {
+  stageSince DateTime? @default(now())
+  salesStepId String?
+  salesStep CrmSalesStep? @relation(fields: [salesStepId], references: [id])
+  salesFields Json?
+  salesTasks CrmSalesTask[]
+  salesHistory CrmSalesTransition[]
+  salesContacts CrmSalesContact[]
+  campaignId String?
+  campaign CrmSalesCampaign? @relation(fields: [campaignId], references: [id])
+  @@index([salesStepId])
+  @@index([campaignId])
   id             String    @id @default(uuid())
   title          String // مثلاً «پروژه کابینت برج نیاوران - مهندس کریمی»
   customerId     String? // ارجاع به مشتری موجود (در صورت وجود)
@@ -5812,6 +5825,103 @@ model CrmLeadActivity {
   lead CrmLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
   @@index([leadId])
+}
+
+model CrmSalesTransition {
+  id String @id @default(uuid())
+  leadId String
+  lead CrmLead @relation(fields: [leadId], references: [id])
+  stage String
+  enteredAt DateTime @default(now())
+  @@index([leadId, enteredAt])
+}
+
+model CrmSalesTask {
+  id String @id @default(uuid())
+  leadId String
+  lead CrmLead @relation(fields: [leadId], references: [id])
+  ownerId String
+  owner User @relation(fields: [ownerId], references: [id])
+  title String
+  priority String
+  dueAt DateTime
+  duration Int
+  repeatDays Int @default(0)
+  remindMinutes Int @default(0)
+  doneAt DateTime?
+  result String?
+  origin String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([ownerId, doneAt, dueAt])
+  @@index([leadId])
+}
+
+model CrmSalesPipeline {
+  id String @id @default(uuid())
+  name String @unique
+  steps CrmSalesStep[]
+}
+
+model CrmSalesStep {
+  id String @id @default(uuid())
+  pipelineId String
+  pipeline CrmSalesPipeline @relation(fields: [pipelineId], references: [id])
+  name String
+  stage String
+  color String
+  probability Int
+  maxDays Int
+  requiredField String?
+  leads CrmLead[]
+  createdAt DateTime @default(now())
+  @@unique([pipelineId,name])
+}
+
+model CrmSalesContact {
+  id String @id @default(uuid())
+  leadId String
+  lead CrmLead @relation(fields: [leadId], references: [id])
+  company String
+  name String
+  position String
+  phone String
+  email String?
+  @@unique([leadId, phone])
+}
+
+model CrmSalesGoal {
+  id String @id @default(uuid())
+  ownerId String
+  owner User @relation(fields: [ownerId], references: [id])
+  team String
+  period String
+  amount Float
+  calls Int
+  deals Int
+  commission Float
+  @@unique([period, ownerId])
+}
+
+model CrmSalesRule {
+  id String @id @default(uuid())
+  title String
+  stage String
+  delayHours Int
+  action String
+  ownerId String?
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+}
+
+model CrmSalesCampaign {
+  id String @id @default(uuid())
+  name String @unique
+  cost Float
+  field String?
+  active Boolean @default(true)
+  leads CrmLead[]
+  createdAt DateTime @default(now())
 }
 
 /// ═══════════════════════════════════════════════════════════════════════════
