@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio S2 — Extrude closed relief profiles and single polygon pockets with a solid floor.
+
 - Studio S1 — start an empty counter with three dimensions. Open sample projects on demand.
 
 - Studio — fit the 2D blueprint to the available viewport and give the canvas more room in fresh default layouts.

@@ -7832,6 +7832,14 @@ function compileSingleStudioRow(
           if (sp.visibilityFlags.excludeFromBuild) continue;
 
           const childPartId = partId(orderId, row.studioRowId, sp.partId);
+          if (sp.metadata?.reliefContourMm !== undefined) {
+            rowIssues.push({
+              severity: 'BLOCKED',
+              code: 'RELIEF_TOOLPATH_REQUIRED',
+              anchor: { partId: childPartId, field: 'metadata.reliefContourMm' },
+              message: 'مسیر برش دور قطعهٔ برجسته هنوز برای تولید تأیید نشده است.',
+            });
+          }
           const hasExplicitPartMat = Boolean(sp.overrides?.materialId?.isOverridden);
           const isGlassPart = Boolean(sp.isGlass || sp.semanticRole === 'GLASS_INFILL');
           const isHardwarePart = Boolean(sp.isHardwareAccessory);

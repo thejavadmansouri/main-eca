@@ -1,3 +1,4 @@
+import { profileSolid, validProfile } from './profile-solid';
 import * as THREE from 'three';
 import type {
   AssemblyPlacement3D,
@@ -1288,6 +1289,8 @@ function buildPlacementNode(
       curvatureDirection,
       arcSign,
     });
+  } else if (validProfile(partMeta.reliefContourMm)) {
+    geometry = profileSolid(partMeta.reliefContourMm, widthMm, heightMm, depthMm);
   } else if (archContourMeta && archContourMeta.chordMm && archContourMeta.sagittaMm) {
     geometry = buildArchFasciaGeometry({
       widthMm,
@@ -1948,6 +1951,13 @@ function buildExtrudedPanelGeometryWithFeatures(
 ): THREE.BufferGeometry {
   const halfW = widthMm / 2;
   const halfH = heightMm / 2;
+  const pocket = solved.polygons[0];
+  if (pocket && !pocket.through && !pocket.hidden && solved.polygons.length === 1 &&
+      !solved.rectOpenings.length && !solved.holes.length && !solved.cornerModifiers.length &&
+      pocket.depthMm > 0 && pocket.depthMm < depthMm && validProfile(pocket.vertices) &&
+      pocket.vertices.every(p => p.xMm > 0 && p.xMm < widthMm && p.yMm > 0 && p.yMm < heightMm)) {
+    return profileSolid(pocket.vertices,widthMm,heightMm,depthMm,{depth:pocket.depthMm,back:pocket.face==='BACK'});
+  }
   const contour = solved.outerContour;
   const shape = new THREE.Shape();
   if (contour.length >= 3) {
