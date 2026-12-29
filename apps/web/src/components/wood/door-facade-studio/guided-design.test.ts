@@ -44,7 +44,9 @@ it.each(['through', 'pocket', 'relief'] as const)('builds a flush front and %s w
     const draft = createEmptyFreeEntryDraft('guide-check');
     draft.rows.push({ studioRowId: 'bar', kind: 'PARAMETRIC_ASSEMBLY', spec: { ...spec }, quantity: 1 });
     const plan = compileStudioDraftToOrderPlan(draft, { orderId: draft.orderId! });
-    expect(JSON.stringify(plan)).toContain('CUSTOM_POLYGON');
+    expect(plan.bomItems.flatMap(part=>part.cncOps)).toContainEqual(expect.objectContaining({
+      type:'CUSTOM_POLYGON',opId:'guide-profile',face:'FRONT'
+    }));
     expect(front.faces.FRONT!.surface?.faceFeatures?.[0]).toMatchObject({ through: op === 'through' });
   }
 });
@@ -107,10 +109,12 @@ it('stores the drawn arch and rebuilds its actual CNC operation after local reop
   expect(savedDesign(original)).toEqual(design);
   expect(rebuildDesign(original, design)).toEqual(original);
   const plan = compileStudioDraftToOrderPlan(restored, { orderId: restored.orderId! });
-  expect(JSON.stringify(plan)).toContain('CUSTOM_POLYGON');
+  expect(plan.bomItems.flatMap(part=>part.cncOps)).toContainEqual(expect.objectContaining({
+      type:'CUSTOM_POLYGON',opId:'guide-profile',face:'FRONT'
+    }));
   const raised = { ...design, attachment: { ...attachment, op: 'relief' as const } };
   restored.rows[0]!.spec = { ...rebuildDesign(original, raised) };
   const relief = compileStudioDraftToOrderPlan(restored, { orderId: restored.orderId! });
-  expect(JSON.stringify(relief)).toContain('RELIEF_TOOLPATH_REQUIRED');
+  expect(relief.dfm.issues).toContainEqual(expect.objectContaining({code:'RELIEF_TOOLPATH_REQUIRED',severity:'BLOCKED'}));
   expect(() => archGeometry(300, 200, 180)).toThrow();
 });
