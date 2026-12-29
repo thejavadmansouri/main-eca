@@ -1,4 +1,6 @@
 'use client';
+import {RenderDialog} from './RenderDialog';
+import {renderStill} from './studio-still';
 
 import * as React from 'react';
 import * as THREE from 'three';
@@ -468,7 +470,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         canvas,
         antialias: true,
         alpha: false,
-        powerPreference: 'high-performance',
+        powerPreference: 'low-power',
       });
     } catch {
       setWebglUnavailable(true);
@@ -516,7 +518,16 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       lastFramedContextKeyRef.current = ctxKey;
     }
 
+    const requestFrame = () => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        controls.update();
+        if (builtSceneRef.current) renderer.render(builtSceneRef.current.scene, camera);
+      });
+    };
     const onControlsChange = () => {
+      requestFrame();
       const ctxKey = cameraContextKeyRef.current;
       if (lastFramedContextKeyRef.current === ctxKey) {
         persistCameraPose(ctxKey);
@@ -534,18 +545,12 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         cameraRef.current.aspect = w / h;
         cameraRef.current.updateProjectionMatrix();
         rendererRef.current.setSize(w, h, false);
+        requestFrame();
       });
       resizeObserver.observe(container);
     }
 
-    const animate = () => {
-      rafIdRef.current = window.requestAnimationFrame(animate);
-      controls.update();
-      if (builtSceneRef.current) {
-        renderer.render(builtSceneRef.current.scene, camera);
-      }
-    };
-    rafIdRef.current = window.requestAnimationFrame(animate);
+    requestFrame();
 
     // 3D click raycasting (distinguishes click vs orbit drag via <5px travel)
     const raycaster = new THREE.Raycaster();
@@ -696,6 +701,12 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     >
       {/* 3D Viewer Monochrome CAD HUD Toolbar */}
       <div className="flex min-h-[26px] flex-wrap items-center justify-between gap-1 border-b border-[#141517] bg-[#212226] px-2 py-0.5 text-[9.5px]">
+        {hasRows && !webglUnavailable && <RenderDialog capture={(light,finish,hd)=>{
+          const renderer=rendererRef.current,camera=cameraRef.current,built=builtSceneRef.current;
+          if(!renderer||!camera||!built) throw Error('Viewer unavailable');
+          try { return renderStill(renderer,built.rootGroup,camera,light,finish,hd); }
+          finally { renderer.render(built.scene,camera); }
+        }}/>}
         {/* Display Modes (Icon-First + Hover Tooltip) */}
         <div
           role="tablist"

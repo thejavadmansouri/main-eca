@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio S7 — Render on demand with preview finishes, lighting, shadows and downloadable PNG.
+
 - Studio S6 — Build and resize linear kitchen runs with base units, wall units, doors and shelves.
 
 - Studio S5 — Draw a custom arch in its own tab and place it on a resizable Cafe Bar.
