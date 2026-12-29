@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { solveParametricAssembly, compileStudioDraftToOrderPlan } from '@warehouse-os/wood-engine';
 import { createEmptyFreeEntryDraft } from '@/app/admin/wood-industry/studio-preview/preview-drafts';
-import { makeBody } from './guided-design';
+import { buildDesign, savedDesign, rebuildDesign, makeBody } from './guided-design';
 import { attachFront,positionProfile,type Attachment } from './face-attachment';
 
 const body={width:1800,height:900,depth:600,thickness:16,materialId:'raw_mdf_16'};
@@ -32,4 +32,23 @@ it('rejects invalid depth without mutating the host',()=>{
  const base=makeBody(body);
  expect(()=>attachFront(base,16,{...arch,op:'pocket',depth:16})).toThrow();
  expect(base.parts).toHaveLength(4);
+});
+it('rebuilds after reload with proportional dimensions and no drift',()=>{
+ const design={body,front:true,attachment:arch,proportional:{width:1800,height:900}};
+ const spec=JSON.parse(JSON.stringify(buildDesign(design)));
+ const next={...savedDesign(spec)!,body:{...body,width:2100,height:1200}};
+ const result=rebuildDesign(spec,next);
+ const cut=result.parts.find(p=>p.partId==='guide-front')!.faces.FRONT!.surface!.faceFeatures![0]!;
+ if(cut.kind!=='CUSTOM_POLYGON')throw Error('missing contour');
+ expect(cut.vertices[0]!.xMm).toBeCloseTo(280);
+ expect(rebuildDesign({...result},next)).toEqual(result);
+ expect(result.joints.map(j=>j.jointId)).toEqual(spec.joints.map((j:{jointId:string})=>j.jointId));
+ spec.parts[0].locked=true;
+ expect(()=>rebuildDesign(spec,next)).toThrow();
+});
+it('keeps the previous valid design if a fixed profile no longer fits',()=>{
+ const design={body,front:true,attachment:arch};
+ const spec=buildDesign(design);
+ expect(()=>rebuildDesign({...spec},{...design,body:{...body,width:1000}})).toThrow();
+ expect(spec.overallDimsMm.lengthMm).toBe(1800);
 });
