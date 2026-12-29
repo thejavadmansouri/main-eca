@@ -50,7 +50,6 @@ import {
   isRevisionConflictError,
   listLocalFreeEntryProjects,
   listRemoteFreeEntryDrafts,
-  loadLocalFreeEntryProject,
   loadRemoteFreeEntryDraft,
   saveFreeEntryDraftRemote,
   saveLocalFreeEntryProject,
@@ -66,6 +65,8 @@ import {
 import { StudioApprovalBar } from "@/components/studio-agent/StudioApprovalBar";
 import { cn } from "@/lib/utils";
 
+import { MachiningReport } from "./MachiningReport";
+import { templateStartRow } from "./template-start";
 import {createPreviewSampleDraft,createEmptyFreeEntryDraft} from "./preview-drafts";
 
 function StudioPreviewPageContent() {
@@ -79,7 +80,6 @@ function StudioPreviewPageContent() {
   const rowsCount = draft.rows.length;
   const compiledPlan = useStudioStore((s) => s.compiledPlan);
   const loadDraft = useStudioStore((s) => s.loadDraft);
-  const addRow = useStudioStore((s) => s.addRow);
   const setProjectTitle = useStudioStore((s) => s.setProjectTitle);
 
   const initialPreloadedRef = React.useRef<boolean>(
@@ -270,7 +270,7 @@ function StudioPreviewPageContent() {
       const seq = ++saveSeqRef.current;
       const nowIso = new Date().toISOString();
 
-      saveLocalFreeEntryProject({
+      const localCopy = saveLocalFreeEntryProject({
         id: curProjectId,
         title,
         projectTitle: title,
@@ -285,6 +285,11 @@ function StudioPreviewPageContent() {
       });
 
       if (!opts?.syncRemote || curConverted) {
+        if (!localCopy) {
+          setAutosaveStatus("error");
+          setSaveErrorMessage("ذخیرهٔ محلی ناموفق بود. فضای مرورگر را بررسی کنید یا روی سرور ذخیره کنید.");
+          return;
+        }
         lastAutosavedDraftRef.current = latestDraft;
         setLastSavedAtIso(nowIso);
         setAutosaveStatus("saved");
@@ -351,7 +356,7 @@ function StudioPreviewPageContent() {
         }
         setAutosaveStatus("error");
         setSaveErrorMessage(
-          "خطا در ذخیره خودکار پروژه روی سرور (تغییرات شما در حافظه محلی محفوظ است).",
+          localCopy ? "ذخیره روی سرور ناموفق بود. یک نسخهٔ محلی دارید." : "ذخیره روی سرور و مرورگر ناموفق بود. پروژه را نبندید.",
         );
       }
     },
@@ -366,7 +371,7 @@ function StudioPreviewPageContent() {
   React.useEffect(() => {
     if (skipNextAutosaveRef.current) {
       skipNextAutosaveRef.current = false;
-      lastAutosavedDraftRef.current = draft;
+      if (autosaveStatus !== "error") lastAutosavedDraftRef.current = draft;
       return;
     }
     if (
@@ -385,10 +390,29 @@ function StudioPreviewPageContent() {
     return () => window.clearTimeout(timer);
   }, [draft, persistCurrentProject, showStartScreen, isApprovalLocked]);
 
-  const startNewEmptyProject = React.useCallback(
-    (title = "پروژه جدید") => {
+  const canLeaveDraft = () => {
+    if (showStartScreen || isApprovalLocked || convertedOrderInfo || draft === lastAutosavedDraftRef.current) return true;
+    if (remoteDraftIdRef.current || autosaveStatus === "saving") {
+      toast.error("برای تغییر پروژه ابتدا ذخیره روی سرور را کامل کنید.");
+      return false;
+    }
+    // Local persistence completes synchronously before the remote branch.
+    void persistCurrentProject({ syncRemote: false });
+    if (lastAutosavedDraftRef.current === draft) return true;
+    toast.error("ذخیره نشد. پیش از تغییر پروژه فضای مرورگر را بررسی کنید.");
+    return false;
+  };
+
+  const startNewEmptyProject = (title = "پروژه جدید", rows: StudioDraft["rows"] = [], source?: StudioDraft) => {
       const nextId = createNewFreeEntryProjectId();
-      const emptyDraft = createEmptyFreeEntryDraft(nextId, title);
+      if (!canLeaveDraft()) return;
+      const emptyDraft = { ...(source ?? createEmptyFreeEntryDraft(nextId, title)), orderId: nextId, projectTitle: title, rows };
+      loadDraft(emptyDraft);
+      setApprovalState({ approvalStatus: "DRAFT" });
+      setLastSavedAtIso(null);
+      setAllowExperimentalConvert(false);
+      conflictServerRevisionRef.current = null;
+      setStartTab("home");
       saveSeqRef.current += 1;
       skipNextAutosaveRef.current = true;
       initialPreloadedRef.current = false;
@@ -406,8 +430,7 @@ function StudioPreviewPageContent() {
       setConflictMessage(null);
       setSaveErrorMessage(null);
       setAutosaveStatus("idle");
-      loadDraft(emptyDraft);
-      saveLocalFreeEntryProject({
+      const localCopy = saveLocalFreeEntryProject({
         id: nextId,
         title,
         projectTitle: title,
@@ -416,11 +439,13 @@ function StudioPreviewPageContent() {
         updatedAt: new Date().toISOString(),
         draft: emptyDraft,
       });
+      if (!localCopy) {
+        setAutosaveStatus("error");
+        setSaveErrorMessage("پروژه در مرورگر ذخیره نشد. پیش از خروج روی سرور ذخیره کنید.");
+      }
       setShowStartScreen(false);
       setActiveView("studio");
-    },
-    [loadDraft],
-  );
+    };
 
   const openSavedProject = React.useCallback(
     (rec: FreeEntryDraftRecord) => {
@@ -438,6 +463,9 @@ function StudioPreviewPageContent() {
       revisionRef.current = rec.revision;
       assignedCustomerRef.current = rec.customer ?? null;
       convertedOrderInfoRef.current = nextConverted;
+      setAllowExperimentalConvert(false);
+      conflictServerRevisionRef.current = null;
+      setLastSavedAtIso(rec.updatedAt);
       setProjectId(rec.id);
       setRemoteDraftId(nextRemoteId);
       setRevision(rec.revision);
@@ -696,7 +724,13 @@ function StudioPreviewPageContent() {
     }
   };
 
+  const blocked = compiledPlan.dfm.status === "BLOCKED";
+  const conversionProblem = convertedOrderInfo ? "این پروژه قبلاً به سفارش تبدیل شده است."
+    : !rowsCount ? "ابتدا یک قطعه بسازید."
+    : blocked ? "پیش از تولید، خطاهای ساخت را برطرف کنید." : null;
+
   const handleConvertToOrderSubmit = async () => {
+    if (conversionProblem || convertBusy) return;
     setConvertBusy(true);
     setConvertError(null);
     try {
@@ -765,7 +799,7 @@ function StudioPreviewPageContent() {
             <ArrowRight className="size-3" />
             <span>بازگشت</span>
           </Link>
-          <div
+          {!showStartScreen && <div
             role="tablist"
             aria-label="حالت صفحه استودیو و چیدمان"
             className="inline-flex overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1c1d20]"
@@ -803,9 +837,9 @@ function StudioPreviewPageContent() {
               )}
             >
               <Layers className="size-3" />
-              <span>چیدمان و برش ({nestingResult.nestableRawParts.length})</span>
+              <span>چیدمان و برش ({nestingResult.summary.totalEligiblePhysicalPieces})</span>
             </button>
-          </div>
+          </div>}
       {!showStartScreen && (
           <Button
             type="button"
@@ -829,20 +863,7 @@ function StudioPreviewPageContent() {
             size="sm"
             onClick={() => {
               const sampleDraft = createPreviewSampleDraft();
-              saveSeqRef.current += 1;
-              skipNextAutosaveRef.current = true;
-              lastAutosavedDraftRef.current = sampleDraft;
-              remoteDraftIdRef.current = null;
-              revisionRef.current = 1;
-              assignedCustomerRef.current = null;
-              convertedOrderInfoRef.current = null;
-              setRemoteDraftId(null);
-              setRevision(1);
-              setAssignedCustomer(null);
-              setConvertedOrderInfo(null);
-              loadDraft(sampleDraft);
-              setShowStartScreen(false);
-              setActiveView("studio");
+              startNewEmptyProject("نمونه استاندارد", sampleDraft.rows, sampleDraft);
             }}
             className="h-8 w-full justify-start gap-1 px-2.5 text-[11px] text-[#e8e9ec] hover:bg-[#114c86] hover:text-white"
           >
@@ -860,11 +881,11 @@ function StudioPreviewPageContent() {
       {!editing && (
         <header className={cn("flex min-h-9 flex-wrap items-center justify-between gap-2 rounded border px-2 py-1", CAD_THEME.ribbonBg)}>
           {navigation}
-          <div>{sampleAction}</div>
+          {!showStartScreen && <div>{sampleAction}</div>}
         </header>
       )}
 
-      {remoteDraftId && (
+      {!showStartScreen && remoteDraftId && (
         <StudioApprovalBar
           key={remoteDraftId}
           expectedRevision={revision}
@@ -888,7 +909,7 @@ function StudioPreviewPageContent() {
         />
       )}
 
-      {isApprovalLocked && (
+      {!showStartScreen && isApprovalLocked && (
         <div
           data-testid="studio-approval-locked-banner"
           className="rounded-[3px] border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 text-[11px] text-amber-200"
@@ -897,7 +918,7 @@ function StudioPreviewPageContent() {
         </div>
       )}
 
-      {convertedOrderInfo && (
+      {!showStartScreen && convertedOrderInfo && (
         <div
           data-testid="converted-order-banner"
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200"
@@ -919,19 +940,19 @@ function StudioPreviewPageContent() {
       {showStartScreen && activeView === "studio" ? (
         <section
           data-testid="studio-start-screen"
-          className="w-full min-w-0 max-w-full overflow-x-hidden rounded-lg border border-[#3a3d45] bg-[#1e1f23] p-6 text-[#f3f4f6]"
+          className="w-full min-w-0 max-w-full overflow-x-hidden rounded-lg border border-[#3a3d45] bg-[#1e1f23] p-4 sm:p-7 text-[#f3f4f6]"
         >
           <div className="mx-auto max-w-4xl space-y-5">
             <div className="space-y-1">
               <h2 className="text-base font-bold text-white">
-                شروع طراحی آزاد در استودیو کاردو
+                استودیو طراحی کاردو
               </h2>
               <p className="text-xs text-[#c4c9d4]">
-                بدون نیاز به ثبت سفارش اولیه طراحی کنید؛ پروژه‌ها به‌صورت مجزا ذخیره می‌شوند و هر زمان قابل نسبت‌دادن به مشتری یا تبدیل به سفارش هستند.
+                از یک طرح خالی شروع کنید یا پروژه‌ای را باز کنید. انتخاب مشتری و ثبت سفارش را می‌توانید به بعد موکول کنید.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
               <button
                 type="button"
                 data-testid="start-new-project-btn"
@@ -941,23 +962,24 @@ function StudioPreviewPageContent() {
                 <Plus className="size-5 text-[#2dd4bf]" />
                 <span className="text-sm font-bold text-white">پروژه جدید</span>
                 <span className="text-[11px] text-[#c4c9d4]">
-                  بوم خالی با شناسه یکتا و تنظیمات استاندارد کارگاه
+                  رسم قطعه، کافه‌بار یا آشپزخانه
                 </span>
               </button>
 
               <button
                 type="button"
                 data-testid="start-resume-projects-btn"
+                aria-expanded={startTab === "resume"}
                 onClick={() => {
-                  setStartTab("resume");
+                  setStartTab(startTab === "resume" ? "home" : "resume");
                   void refreshSavedProjectsList();
                 }}
-                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
+                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right aria-expanded:border-sky-400 aria-expanded:bg-sky-950 hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
               >
                 <FolderOpen className="size-5 text-[#38bdf8]" />
                 <span className="text-sm font-bold text-white">ادامه طراحی</span>
                 <span className="text-[11px] text-[#c4c9d4]">
-                  بازگشایی پروژه‌های ذخیره‌شده بدون تداخل تاریخچه
+                  باز کردن پروژه‌های ذخیره‌شده
                 </span>
               </button>
 
@@ -965,25 +987,26 @@ function StudioPreviewPageContent() {
                 type="button"
                 data-testid="start-from-template-btn"
                 onClick={() => setTemplateDialogOpen(true)}
-                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
+                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right aria-expanded:border-sky-400 aria-expanded:bg-sky-950 hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
               >
                 <LayoutTemplate className="size-5 text-amber-300" />
                 <span className="text-sm font-bold text-white">از روی الگو</span>
                 <span className="text-[11px] text-[#c4c9d4]">
-                  انتخاب الگوهای ذخیره کارگاه و دسته‌های جدید
+                  ساخت پروژه با الگوهای کارگاه
                 </span>
               </button>
 
               <button
                 type="button"
                 data-testid="start-samples-btn"
-                onClick={() => setStartTab("samples")}
-                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
+                aria-expanded={startTab === "samples"}
+                onClick={() => setStartTab(startTab === "samples" ? "home" : "samples")}
+                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right aria-expanded:border-sky-400 aria-expanded:bg-sky-950 hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
               >
                 <Sparkles className="size-5 text-violet-300" />
-                <span className="text-sm font-bold text-white">نمونه‌ها (KS01–KS14)</span>
+                <span className="text-sm font-bold text-white">نمونه‌ها</span>
                 <span className="text-[11px] text-[#c4c9d4]">
-                  ۱۴ نمونه استاندارد آزمایشی کاردو آماده ویرایش
+                  ۱۴ طرح آماده برای تمرین و ویرایش
                 </span>
               </button>
             </div>
@@ -1038,28 +1061,7 @@ function StudioPreviewPageContent() {
                       type="button"
                       data-testid={`start-sample-${sample.code}`}
                       onClick={() => {
-                        const nextId = createNewFreeEntryProjectId();
-                        const nextDraft = createEmptyFreeEntryDraft(
-                          nextId,
-                          `${sample.nameFa} (${sample.code})`,
-                        );
-                        nextDraft.rows = [sample.buildRow()];
-                        saveSeqRef.current += 1;
-                        skipNextAutosaveRef.current = true;
-                        lastAutosavedDraftRef.current = nextDraft;
-                        projectIdRef.current = nextId;
-                        remoteDraftIdRef.current = null;
-                        revisionRef.current = 1;
-                        assignedCustomerRef.current = null;
-                        convertedOrderInfoRef.current = null;
-                        setProjectId(nextId);
-                        setRemoteDraftId(null);
-                        setRevision(1);
-                        setAssignedCustomer(null);
-                        setConvertedOrderInfo(null);
-                        loadDraft(nextDraft);
-                        setShowStartScreen(false);
-                        setActiveView("studio");
+                        startNewEmptyProject(sample.nameFa + " (" + sample.code + ")", [sample.buildRow()]);
                       }}
                       className="flex flex-col items-start gap-1 rounded border border-[#40444e] bg-[#1c1e22] p-2.5 text-right hover:border-[#38bdf8]"
                     >
@@ -1098,8 +1100,8 @@ function StudioPreviewPageContent() {
               <Layers className="size-4 text-emerald-400" />
               <span className="font-semibold">چیدمان و برش قطعات استودیو</span>
               <span className="text-[11px] text-[#9ca3af]">
-                ({nestingResult.nestableRawParts.length} قطعه قابل چیدمان روی ورق ·{" "}
-                {nestingResult.excludedParts.length} مورد غیرورق/مونتاژی مستثنی‌شده)
+                ({nestingResult.summary.totalEligiblePhysicalPieces} قطعه قابل چیدمان روی ورق ·{" "}
+                {nestingResult.summary.totalExcludedPhysicalPieces} مورد غیرورق/مونتاژی مستثنی‌شده)
               </span>
             </div>
             <Button
@@ -1128,7 +1130,8 @@ function StudioPreviewPageContent() {
                 type="button"
                 size="sm"
                 data-testid="nesting-proceed-convert-order-btn"
-                disabled={rowsCount === 0}
+                disabled={Boolean(conversionProblem)}
+                title={conversionProblem ?? undefined}
                 onClick={() => {
                   setConvertIdemKey(createNewFreeEntryProjectId());
                   setConvertError(null);
@@ -1142,14 +1145,32 @@ function StudioPreviewPageContent() {
             }
           />
 
+          {compiledPlan.dfm.issues.length > 0 && (
+            <details open={blocked} className="rounded-lg border border-amber-500/40 p-3 text-xs leading-6 text-amber-100">
+              <summary className="cursor-pointer">کنترل ساخت · {compiledPlan.dfm.issues.length} مورد</summary>
+              <ul className="list-inside list-disc">
+                {compiledPlan.dfm.issues.map((issue, index) => (
+                  <li key={index}>{issue.severity === "BLOCKED" ? "مانع ساخت" : "هشدار"} · {issue.anchor.partId} {issue.message}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <MachiningReport parts={nestingResult.nestableRawParts} projectId={projectId} revision={revision} />
+          {blocked || !nestingResult.nestableRawParts.length ? (
+            <p role="status" data-testid="nesting-unavailable" className="p-3 text-sm text-amber-200">
+              {blocked ? "تا رفع خطاهای ساخت، چیدمان و خروجی CNC در دسترس نیست." : "هنوز قطعهٔ ورقی برای چیدمان ندارید."}
+            </p>
+          ) : (
           <div className="rounded-lg bg-background p-2">
             <NestingPanel
               parts={nestingResult.nestableRawParts}
               orderName={activeTitle}
               orderCode={projectId}
+              sourceOrderId={convertedOrderInfo?.orderId}
               availableOffcuts={[]}
             />
           </div>
+          )}
         </div>
       ) : (
         <div className={cn(isApprovalLocked && "pointer-events-none opacity-90 select-none")}>
@@ -1168,11 +1189,14 @@ function StudioPreviewPageContent() {
             onManualSave={() => void persistCurrentProject({ syncRemote: true })}
             onRetrySave={() => void persistCurrentProject({ syncRemote: true })}
             onReloadConflict={() => {
-              const localRec = loadLocalFreeEntryProject(projectId);
-              if (localRec) {
-                openSavedProject(localRec);
-              }
-              setConflictMessage(null);
+              const id = remoteDraftIdRef.current;
+              if (!id) return;
+              const seq = saveSeqRef.current;
+              void loadRemoteFreeEntryDraft(id).then((rec) => {
+                if (seq !== saveSeqRef.current || id !== remoteDraftIdRef.current) return;
+                if (rec && useStudioStore.getState().draft === draft) openSavedProject(rec);
+                else toast.error("پروژه تغییر کرد یا نسخهٔ سرور در دسترس نیست.");
+              }).catch(() => toast.error("دریافت نسخهٔ سرور ناموفق بود."));
             }}
             onOverwriteConflict={() =>
               void persistCurrentProject({ forceOverwrite: true, syncRemote: true })
@@ -1187,7 +1211,8 @@ function StudioPreviewPageContent() {
               setConvertDialogOpen(true);
             }}
             onOpenStartScreen={() => {
-              void refreshSavedProjectsList();
+              if (!canLeaveDraft()) return;
+              setStartTab("home");
               setShowStartScreen(true);
             }}
             onEnterNesting={handleEnterNesting}
@@ -1210,167 +1235,14 @@ function StudioPreviewPageContent() {
         onOpenChange={setTemplateDialogOpen}
         category="ALL"
         allowCategorySwitch
-        onApply={(snapshot, record) => {
-          const p = (snapshot.payloadSnapshot ?? {}) as Record<string, unknown>;
-          const rowId = `tpl-${record.code.toLowerCase()}-${Date.now().toString(36)}`;
-          if (p.studioRow && typeof p.studioRow === "object") {
-            addRow({
-              ...(p.studioRow as StudioDraft["rows"][number]),
-              studioRowId: rowId,
-            });
-          } else if (typeof p.kind === "string" && p.spec && typeof p.spec === "object") {
-            const rawRow = p as unknown as StudioDraft["rows"][number];
-            addRow({
-              ...rawRow,
-              studioRowId: rowId,
-              label: rawRow.label ?? record.nameFa,
-              quantity: typeof rawRow.quantity === "number" ? rawRow.quantity : 1,
-            });
-          } else if (record.category === "PARAMETRIC_ASSEMBLY") {
-            addRow({
-              studioRowId: rowId,
-              label: record.nameFa,
-              quantity: 1,
-              kind: "PARAMETRIC_ASSEMBLY",
-              spec: p,
-            });
-          } else if (record.category === "COMPOSITE_PROJECT") {
-            addRow({
-              studioRowId: rowId,
-              label: record.nameFa,
-              quantity: 1,
-              kind: "COMPOSITE_PROJECT",
-              spec: p,
-            });
-          } else if (record.category === "CURVE_PRESET") {
-            addRow({
-              studioRowId: rowId,
-              label: record.nameFa,
-              quantity: 1,
-              kind: "CURVE_ARCH",
-              spec: { curveArchSpec: p.curveArchSpec ?? p },
-            });
-          } else if (record.category === "COLUMN_PRESET") {
-            addRow({
-              studioRowId: rowId,
-              label: record.nameFa,
-              quantity: 1,
-              kind: "COLUMN",
-              spec: { columnSpec: p.columnSpec ?? p },
-            });
-          } else if (record.category === "FACE_CANVAS") {
-            addRow({
-              studioRowId: rowId,
-              label: record.nameFa,
-              quantity: 1,
-              kind: "FLAT_PANEL",
-              spec: {
-                productCategory: "DOOR",
-                partName: record.nameFa,
-                widthMm: 450,
-                heightMm: 720,
-                canvas: p,
-              },
-            });
+        projectStart
+        onApply={(snapshot, record, dims) => {
+          const row = templateStartRow(record, snapshot, dims);
+          if (!row) {
+            toast.error("این الگو به قطعهٔ موجود نیاز دارد. ابتدا یک پروژه باز کنید.");
+            return;
           }
-          setShowStartScreen(false);
-          setActiveView("studio");
-        }}
-        onNewProjectFromTemplate={(snapshot, record) => {
-          const nextId = createNewFreeEntryProjectId();
-          const nextDraft = createEmptyFreeEntryDraft(
-            nextId,
-            snapshot.nameFa ?? "پروژه از الگو",
-          );
-          const p = (snapshot.payloadSnapshot ?? {}) as Record<string, unknown>;
-          const rowId = `tpl-${record.code.toLowerCase()}-${Date.now().toString(36)}`;
-          if (p.studioRow && typeof p.studioRow === "object") {
-            nextDraft.rows = [
-              { ...(p.studioRow as StudioDraft["rows"][number]), studioRowId: rowId },
-            ];
-          } else if (typeof p.kind === "string" && p.spec && typeof p.spec === "object") {
-            const rawRow = p as unknown as StudioDraft["rows"][number];
-            nextDraft.rows = [
-              {
-                ...rawRow,
-                studioRowId: rowId,
-                label: rawRow.label ?? record.nameFa,
-                quantity: typeof rawRow.quantity === "number" ? rawRow.quantity : 1,
-              },
-            ];
-          } else if (record.category === "PARAMETRIC_ASSEMBLY") {
-            nextDraft.rows = [
-              {
-                studioRowId: rowId,
-                label: record.nameFa,
-                quantity: 1,
-                kind: "PARAMETRIC_ASSEMBLY",
-                spec: p,
-              },
-            ];
-          } else if (record.category === "COMPOSITE_PROJECT") {
-            nextDraft.rows = [
-              {
-                studioRowId: rowId,
-                label: record.nameFa,
-                quantity: 1,
-                kind: "COMPOSITE_PROJECT",
-                spec: p,
-              },
-            ];
-          } else if (record.category === "CURVE_PRESET") {
-            nextDraft.rows = [
-              {
-                studioRowId: rowId,
-                label: record.nameFa,
-                quantity: 1,
-                kind: "CURVE_ARCH",
-                spec: { curveArchSpec: p.curveArchSpec ?? p },
-              },
-            ];
-          } else if (record.category === "COLUMN_PRESET") {
-            nextDraft.rows = [
-              {
-                studioRowId: rowId,
-                label: record.nameFa,
-                quantity: 1,
-                kind: "COLUMN",
-                spec: { columnSpec: p.columnSpec ?? p },
-              },
-            ];
-          } else if (record.category === "FACE_CANVAS") {
-            nextDraft.rows = [
-              {
-                studioRowId: rowId,
-                label: record.nameFa,
-                quantity: 1,
-                kind: "FLAT_PANEL",
-                spec: {
-                  productCategory: "DOOR",
-                  partName: record.nameFa,
-                  widthMm: 450,
-                  heightMm: 720,
-                  canvas: p,
-                },
-              },
-            ];
-          }
-          saveSeqRef.current += 1;
-          skipNextAutosaveRef.current = true;
-          lastAutosavedDraftRef.current = nextDraft;
-          projectIdRef.current = nextId;
-          remoteDraftIdRef.current = null;
-          revisionRef.current = 1;
-          assignedCustomerRef.current = null;
-          convertedOrderInfoRef.current = null;
-          setProjectId(nextId);
-          setRemoteDraftId(null);
-          setRevision(1);
-          setAssignedCustomer(null);
-          setConvertedOrderInfo(null);
-          loadDraft(nextDraft);
-          setShowStartScreen(false);
-          setActiveView("studio");
+          startNewEmptyProject(record.nameFa, [row]);
         }}
       />
 
@@ -1501,6 +1373,7 @@ function StudioPreviewPageContent() {
                 مجاز بودن استفاده از متریال‌های آزمایشی (متریال‌هایی که هنوز به کالای انبار متصل نشده‌اند)
               </span>
             </label>
+            {conversionProblem && <p role="alert" className="text-amber-300">{conversionProblem}</p>}
             {convertError && <div className="text-rose-400">{convertError}</div>}
             <div className="flex items-center justify-end gap-2">
               <Button
@@ -1513,7 +1386,7 @@ function StudioPreviewPageContent() {
               </Button>
               <Button
                 type="button"
-                disabled={convertBusy || rowsCount === 0}
+                disabled={convertBusy || Boolean(conversionProblem)}
                 data-testid="convert-order-confirm-btn"
                 onClick={() => void handleConvertToOrderSubmit()}
                 className="bg-[#0f766e] text-xs font-semibold text-white hover:bg-[#0d9488]"

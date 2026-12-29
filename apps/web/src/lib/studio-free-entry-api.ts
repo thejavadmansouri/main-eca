@@ -443,7 +443,7 @@ export function listLocalFreeEntryProjects(): FreeEntryDraftRecord[] {
   }
 }
 
-export function saveLocalFreeEntryProject(record: FreeEntryDraftRecord): FreeEntryDraftRecord {
+export function saveLocalFreeEntryProject(record: FreeEntryDraftRecord): FreeEntryDraftRecord | null {
   if (typeof window === "undefined") return record;
   try {
     window.localStorage.setItem(`${FREE_PROJECT_PREFIX}${record.id}`, JSON.stringify(record));
@@ -452,7 +452,7 @@ export function saveLocalFreeEntryProject(record: FreeEntryDraftRecord): FreeEnt
     const nextIds = Array.from(new Set([record.id, ...ids])).slice(0, 50);
     window.localStorage.setItem(FREE_INDEX_STORAGE_KEY, JSON.stringify(nextIds));
   } catch {
-    // Ignore storage quota errors
+    return null;
   }
   return record;
 }

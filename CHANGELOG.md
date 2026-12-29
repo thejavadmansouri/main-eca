@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio — isolate template and sample projects, guard unsaved work, count physical blanks, show blocking DFM issues before nesting and export a part-local machining review report.
+
 - Studio S7 — Render on demand with preview finishes, lighting, shadows and downloadable PNG.
 
 - Studio S6 — Build and resize linear kitchen runs with base units, wall units, doors and shelves.
