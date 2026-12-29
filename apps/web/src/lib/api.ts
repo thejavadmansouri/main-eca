@@ -4603,8 +4603,9 @@ export function getTaminDiskette(periodId: string): Promise<T.TaminDisketteResul
   return apiFetch<T.TaminDisketteResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/tamin-diskette`);
 }
 
-export function getPayaPaymentFile(periodId: string): Promise<T.PayaPaymentFileResult> {
-  return apiFetch<T.PayaPaymentFileResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/paya-file`);
+export function getPayaPaymentFile(periodId: string, repeatAfter?: string): Promise<T.PayaPaymentFileResult> {
+  const query = repeatAfter ? `?repeatAfter=${encodeURIComponent(repeatAfter)}` : "";
+  return apiFetch<T.PayaPaymentFileResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/paya-file${query}`);
 }
 
 // =====================================================

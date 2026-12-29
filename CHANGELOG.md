@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Payroll — separate salary and advance voucher sources, guard manual reversals, reconcile eligibility at finalization, settle zero-net slips and log validated Paya exports.
+- Payroll — separate salary and advance voucher sources, guard manual reversals, reconcile eligibility at finalization, settle zero-net slips and require confirmation for overlapping Paya exports and log each issued file.
 
 - CRM — sales tasks, stage history, pipelines, goals, reports, inquiry forms and optional coaching. No-call reminders check activity since entry into the current stage.
 

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Optional,
   Param,
   ParseIntPipe,
@@ -482,8 +483,13 @@ export class HrController {
 
   @Get('payroll-periods/:id/paya-file')
   @HrPermission('payroll')
-  async getPayaPaymentFile(@Param('id') periodId: string, @Req() req: HrRequest) {
-    return this.hrService.generatePayaPaymentFile(periodId, this.summaryActor(req).userId);
+  @Header('Cache-Control', 'private, no-store')
+  async getPayaPaymentFile(
+    @Param('id') periodId: string,
+    @Req() req: HrRequest,
+    @Query('repeatAfter') repeatAfter?: string,
+  ) {
+    return this.hrService.generatePayaPaymentFile(periodId, this.summaryActor(req).userId, repeatAfter);
   }
 
   // ───────────────────────── مدیریت مرخصی پرسنل ─────────────────────────

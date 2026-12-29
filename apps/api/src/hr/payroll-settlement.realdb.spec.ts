@@ -74,11 +74,26 @@ suite('payroll settlement on disposable PostgreSQL', () => {
       'نهایی',
     );
     await hr.finalizePayrollPeriod(period.id);
-    const file = await hr.generatePayaPaymentFile(period.id);
+    const exports = await Promise.allSettled([
+      hr.generatePayaPaymentFile(period.id),
+      hr.generatePayaPaymentFile(period.id),
+    ]);
+    const success = exports.find(result => result.status === 'fulfilled');
+    if (!success || success.status !== 'fulfilled') throw new Error('Expected one export');
+    const file = success.value;
+    expect(exports.filter(r => r.status === 'rejected')).toHaveLength(1);
+    expect(exports.find(r => r.status === 'rejected')).toMatchObject({
+      reason: { status: 409, response: { error: 'PAYROLL_EXPORT_OVERLAP', repeatedCount: 1 } },
+    });
     expect(file.recordCount).toBe(1);
     expect(file.totalAmount).toBe(300);
     const audit = await db.auditLog.findFirstOrThrow({where:{entityId:period.id,action:'HR_PAYA_EXPORT'}});
     expect(file.fileName).toContain(audit.id);
+    const repeat = await hr.generatePayaPaymentFile(period.id, undefined, audit.id);
+    expect(repeat.fileName).not.toBe(file.fileName);
+    expect(repeat.csvContent).toBe(file.csvContent);
+    await expect(hr.generatePayaPaymentFile(period.id, undefined, audit.id)).rejects.toMatchObject({ status: 409 });
+    expect(await db.auditLog.count({where:{entityId:period.id,action:'HR_PAYA_EXPORT'}})).toBe(2);
     await summary.paySalary(actor, zero.id);
     expect(
       await db.treasuryTransaction.count({
@@ -118,5 +133,38 @@ suite('payroll settlement on disposable PostgreSQL', () => {
     expect(vouchers).toHaveLength(2);
     for (const v of vouchers)
       expect(v.lines.reduce((sum, l) => sum + l.amount, 0)).toBe(0);
+  }, 30000);
+
+  it('posts one balanced advance and one debit on concurrent retries', async () => {
+    const actor = { userId: randomUUID(), role: 'ADMIN', permissions: ['*'] };
+    await db.user.create({ data: {
+      id: actor.userId, username: randomUUID(), password: 'disabled', fullName: 'Test', role: 'ADMIN',
+    } });
+    const summary = new HrSummaryService(db);
+    const bank = await db.treasuryAccount.create({
+      data: { name: randomUUID(), type: 'BANK', balance: 1000 },
+    });
+    const employee = await db.employee.create({ data: {
+      personnelCode: randomUUID(), firstName: 'Test', lastName: 'Only',
+      nationalId: randomUUID(), mobile: '00000000001', jobTitle: 'QA',
+    } });
+    const advance = await db.salaryAdvance.create({data:{
+      employeeId: employee.id, amount: 150, status: 'APPROVED', periodYear: 1404, periodMonth: 4,
+    }});
+    const dto = { treasuryAccountId: bank.id, idempotencyKey: randomUUID() };
+    const pay = () => summary.markAdvancePaid(actor, advance.id, dto);
+    const both = await Promise.all([pay(), pay()]);
+    expect(both.filter(r => r.deduplicated)).toHaveLength(1);
+    await expect(summary.markAdvancePaid(actor, advance.id, {
+      ...dto, idempotencyKey: randomUUID(),
+    })).rejects.toMatchObject({ status: 409 });
+    expect((await db.treasuryAccount.findUniqueOrThrow({where:{id:bank.id}})).balance).toBe(850);
+    expect(await db.treasuryTransaction.count({where:{sourceAccountId:bank.id}})).toBe(1);
+    const vouchers = await db.voucher.findMany({
+      where: {sourceType:'PAYROLL_ADVANCE', sourceId: advance.id}, include:{ lines:true },
+    });
+    expect(vouchers).toHaveLength(1);
+    expect(vouchers[0].lines.reduce((sum,line) => sum + line.amount, 0)).toBe(0);
+    expect((await db.salaryAdvance.findUniqueOrThrow({where:{id:advance.id}})).status).toBe('PAID');
   }, 30000);
 });

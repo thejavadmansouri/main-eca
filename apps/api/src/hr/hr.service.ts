@@ -2766,8 +2766,21 @@ export class HrService {
   }
 
   // ───────────────────────── فایل واریز گروهی شبا بانکی (پایا / ساتنا) ─────────────────────────
-  async generatePayaPaymentFile(periodId: string, userId?: string) {
-    const period = await this.prisma.payrollPeriod.findUnique({
+  async generatePayaPaymentFile(periodId: string, userId?: string, repeatAfter?: string) {
+    return this.prisma.$transaction(async tx => {
+      // Serialize exports with each other and with paySalary before reading the eligible slips.
+      await tx.$queryRaw`SELECT "id" FROM "PayrollPeriod" WHERE "id" = ${periodId} FOR UPDATE`;
+      return this.buildPayaFile(tx, periodId, userId, repeatAfter);
+    });
+  }
+
+  private async buildPayaFile(
+    tx: Prisma.TransactionClient,
+    periodId: string,
+    userId?: string,
+    repeatAfter?: string,
+  ) {
+    const period = await tx.payrollPeriod.findUnique({
       where: { id: periodId },
       include: {
         slips: {
@@ -2837,10 +2850,39 @@ export class HrService {
     }
 
     const totalAmount = withIban.reduce((sum, s) => sum + s.netPayable, 0);
-    const audit = await this.prisma.auditLog.create({
+    if (!Number.isSafeInteger(totalAmount)) {
+      throw new BadRequestException('مجموع مبلغ فایل خارج از محدودهٔ مجاز است.');
+    }
+    const scope = { action: 'HR_PAYA_EXPORT', entity: 'PayrollPeriod', entityId: periodId };
+    const history = await tx.auditLog.findMany({
+      where: scope, select: { id: true, newData: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    const slipIds = withIban.map(s => s.id);
+    const current = new Set(slipIds);
+    const repeated = new Set<string>();
+    for (const entry of history) {
+      const ids = (entry.newData as Prisma.JsonObject | null)?.slipIds;
+      if (Array.isArray(ids)) {
+        for (const id of ids) if (typeof id === 'string' && current.has(id)) repeated.add(id);
+      }
+    }
+    const previous = history[0];
+    if (repeated.size && repeatAfter !== previous.id) {
+      throw new ConflictException({
+        error: 'PAYROLL_EXPORT_OVERLAP', previousId: previous.id, repeatedCount: repeated.size,
+        message: 'برخی فیش‌ها قبلاً در فایل پایا صادر شده‌اند. ابتدا نتیجهٔ پرداخت قبلی را بررسی کنید.',
+      });
+    }
+    const audit = await tx.auditLog.create({
       data: {
-        userId: userId || null, action: 'HR_PAYA_EXPORT', entity: 'PayrollPeriod', entityId: periodId,
-        newData: { totalAmount, slipIds: withIban.map(s => s.id), excludedSlipIds: missingIban.map(s => s.id) },
+        ...scope, userId: userId || null,
+        // PostgreSQL's default now() is the transaction start, which may precede a lock wait.
+        createdAt: new Date(Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1)),
+        newData: {
+          totalAmount, slipIds, excludedSlipIds: missingIban.map(s => s.id),
+          ...(repeated.size ? { repeatAfter: previous.id, repeatedCount: repeated.size } : {}),
+        },
       },
     });
 

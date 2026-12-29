@@ -58,7 +58,11 @@ describe('HrService', () => {
   };
 
   const mockPrisma = {
-    auditLog: {create: jest.fn().mockResolvedValue({id:'export-1'})},
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    auditLog: {
+      create: jest.fn().mockResolvedValue({id:'export-1'}),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     department: {
       findMany: jest.fn().mockResolvedValue([mockDepartment]),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -206,9 +210,14 @@ describe('HrService', () => {
   });
 
   it('keeps a period open when a covered employee lacks a slip', async () => {
-    mockPrisma.employee.findMany.mockResolvedValueOnce([mockEmployee, {...mockEmployee,id:'missing',personnelCode:'EMP-02'}]);
-    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce([{status:'CONFIRMED',employeeId:'emp-1'}]);
-    await expect(service.finalizePayrollPeriod('period-1')).rejects.toThrow('EMP-02');
+    const employees = Array.from({length: 30}, (_, i) => ({
+      ...mockEmployee, id: 'employee-' + i, personnelCode: 'EMP-' + (i + 1),
+    }));
+    mockPrisma.employee.findMany.mockResolvedValueOnce(employees);
+    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce(
+      employees.slice(0, 28).map(e => ({status:'CONFIRMED', employeeId:e.id})),
+    );
+    await expect(service.finalizePayrollPeriod('period-1')).rejects.toThrow('EMP-29، EMP-30');
     expect(mockPrisma.payrollPeriod.update).not.toHaveBeenCalled();
   });
 

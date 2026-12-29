@@ -1,5 +1,6 @@
 "use client";
 
+import { requestPayaExport } from "./paya-export";
 import { usePageTab } from "@/hooks/use-page-tab";
 import * as React from "react";
 import Link from "next/link";
@@ -238,7 +239,11 @@ export default function HrPage() {
     if (!effectivePeriodId) return;
     setIsDownloadingPaya(true);
     try {
-      const res = await getPayaPaymentFile(effectivePeriodId);
+      const res = await requestPayaExport(
+        previousId => getPayaPaymentFile(effectivePeriodId, previousId),
+        message => window.confirm(message),
+      );
+      if (!res) return;
       triggerDownload(res.csvContent, res.fileName, "text/csv;charset=utf-8");
       toast({
         title: "فایل واریز گروهی شبا (پایا) دانلود شد",
