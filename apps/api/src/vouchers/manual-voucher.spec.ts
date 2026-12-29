@@ -535,6 +535,10 @@ describe('Manual Accounting Vouchers (POST /vouchers)', () => {
       (controller as any).reverseManual('v-m-orig', {}, { user: { userId: 'u-1' } }),
     ).rejects.toMatchObject({ status: 409 });
 
+    for (const idempotencyKey of ['HR-salary-slip', 'HR-advance-request']) {
+      prisma.voucher.findUnique.mockResolvedValueOnce({ ...manualVoucher, idempotencyKey });
+      await expect(controller.reverseManual('v-m-orig', {})).rejects.toThrow('پرسنلی');
+    }
     // سند غیردستی رد می‌شود
     prisma.voucher.findUnique.mockResolvedValueOnce({
       ...manualVoucher,

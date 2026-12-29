@@ -25,14 +25,35 @@ export async function postStaffPayment(
     recovered = 0,
   } = payment;
   if (
-    !accountId ||
     !Number.isSafeInteger(amount) ||
-    amount <= 0 ||
+    amount < 0 ||
+    (amount === 0 && kind !== 'salary') ||
+    (amount > 0 && !accountId) ||
     !Number.isSafeInteger(recovered) ||
     recovered < 0 ||
     !Number.isSafeInteger(amount + recovered)
   ) {
     throw new BadRequestException('حساب پرداخت و مبلغ صحیح ریالی الزامی است.');
+  }
+  const key = 'HR-' + kind + '-' + id;
+  if (amount === 0) {
+    if (!recovered) return null;
+    const settlement = await tx.voucher.create({
+      data: {
+        sourceType: 'PAYROLL_SALARY',
+        sourceId: id,
+        userId,
+        note: 'تسویه مساعده از حقوق بدون انتقال وجه ' + id,
+        idempotencyKey: key,
+        lines: {
+          create: [
+            { account: 'OPERATING_EXPENSE', amount: recovered },
+            { account: 'STAFF_ADVANCE', amount: -recovered },
+          ],
+        },
+      },
+    });
+    return settlement.id;
   }
   const account = await tx.treasuryAccount.findUnique({
     where: { id: accountId },
@@ -45,11 +66,10 @@ export async function postStaffPayment(
   });
   if (debit.count !== 1)
     throw new BadRequestException('موجودی حساب کافی نیست.');
-  const key = 'HR-' + kind + '-' + id;
   const note = (kind === 'salary' ? 'پرداخت حقوق ' : 'پرداخت مساعده ') + id;
   const voucher = await tx.voucher.create({
     data: {
-      sourceType: 'MANUAL',
+      sourceType: kind === 'salary' ? 'PAYROLL_SALARY' : 'PAYROLL_ADVANCE',
       sourceId: id,
       userId,
       note,

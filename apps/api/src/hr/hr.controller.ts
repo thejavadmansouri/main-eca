@@ -482,8 +482,8 @@ export class HrController {
 
   @Get('payroll-periods/:id/paya-file')
   @HrPermission('payroll')
-  async getPayaPaymentFile(@Param('id') periodId: string) {
-    return this.hrService.generatePayaPaymentFile(periodId);
+  async getPayaPaymentFile(@Param('id') periodId: string, @Req() req: HrRequest) {
+    return this.hrService.generatePayaPaymentFile(periodId, this.summaryActor(req).userId);
   }
 
   // ───────────────────────── مدیریت مرخصی پرسنل ─────────────────────────

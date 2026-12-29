@@ -2123,6 +2123,9 @@ export class HrSummaryService {
       if (period?.status !== 'FINALIZED' || slip.status !== 'CONFIRMED') {
         throw new BadRequestException('ابتدا دوره را نهایی کنید.');
       }
+      if (slip.totalDeductions > slip.totalGrossSalary) {
+        throw new BadRequestException('کسورات بیشتر از ناخالص است. پیش از تسویه، مانده را بررسی کنید.');
+      }
       const advances = await tx.salaryAdvance.aggregate({
         where: { payrollSlipId: id, status: 'DEDUCTED' }, _sum: {amount:true}
       });
@@ -2131,7 +2134,7 @@ export class HrSummaryService {
         id, kind:'salary', accountId, userId:actor.userId, amount:slip.netPayable,
         recovered:advances._sum.amount??0, date:paidAt, reference,
       });
-      const paid = await tx.payrollSlip.update({where:{id},data:{status:'PAID',paidAt,voucherId,paymentReference:reference}});
+      const paid = await tx.payrollSlip.update({where:{id},data:{status:'PAID',paidAt,voucherId,paymentReference:slip.netPayable === 0 ? null : reference}});
       if (!(await tx.payrollSlip.count({where:{periodId,status:{not:'PAID'}}}))) {
         await tx.payrollPeriod.update({where:{id:periodId},data:{status:'PAID'}});
       }

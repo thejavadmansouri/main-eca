@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Payroll — separate salary and advance voucher sources, guard manual reversals, reconcile eligibility at finalization, settle zero-net slips and log validated Paya exports.
+
 - CRM — sales tasks, stage history, pipelines, goals, reports, inquiry forms and optional coaching. No-call reminders check activity since entry into the current stage.
 
 - Studio — isolate template and sample projects, guard unsaved work, count physical blanks, show blocking DFM issues before nesting and export a part-local machining review report.

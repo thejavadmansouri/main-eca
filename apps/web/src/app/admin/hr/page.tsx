@@ -247,7 +247,7 @@ export default function HrPage() {
           (res.skippedPaidCount && res.skippedPaidCount > 0
             ? ` (${toFa(res.skippedPaidCount)} فیش پرداخت‌شده قبلی حذف شد)`
             : "") +
-          (res.missingIbanCount > 0 ? ` (توجه: ${toFa(res.missingIbanCount)} نفر فاقد شماره شبا بودند)` : ""),
+          (res.missingIbanCount > 0 ? ` (توجه: ${toFa(res.missingIbanCount)} نفر شبای معتبر نداشتند و به فایل اضافه نشدند)` : ""),
       });
     } catch (err: any) {
       toast({
@@ -1419,9 +1419,9 @@ export default function HrPage() {
                     size="sm"
                     variant="outline"
                     onClick={handleDownloadPayaFile}
-                    disabled={isDownloadingPaya || slips.length === 0}
+                    disabled={isDownloadingPaya || activePeriod.status !== "FINALIZED" || !slips.some(s => s.status === "CONFIRMED" && s.netPayable > 0)}
                     className="h-8.5 text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10 shadow-2xs"
-                    title="دانلود فایل CSV شبا جهت واریز گروهی بانک (پایا/ساتنا)"
+                    title={activePeriod.status !== "FINALIZED" ? "ابتدا دوره را نهایی کنید" : "دانلود فایل پایا برای فیش‌های تأییدشده و پرداخت‌نشده"}
                   >
                     <CreditCard className="size-3.5" />
                     {isDownloadingPaya ? "در حال ایجاد..." : "فایل واریز شبا (پایا)"}

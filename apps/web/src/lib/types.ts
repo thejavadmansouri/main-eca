@@ -3201,6 +3201,8 @@ export type VoucherSourceType =
   | "PROJECT_PAYMENT"
   | "PROJECT_CONTRACT"
   | "MANUAL"
+  | "PAYROLL_SALARY"
+  | "PAYROLL_ADVANCE"
   | "EMPLOYEE_RECEIPT";
 
 export interface ManualVoucherLineInput {

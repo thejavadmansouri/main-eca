@@ -26,6 +26,7 @@ describe('postStaffPayment', () => {
     const tx = fixture();
     await postStaffPayment(tx as never, payment);
     const data = tx.voucher.create.mock.calls[0][0].data;
+    expect(data.sourceType).toBe('PAYROLL_SALARY');
     expect(data.idempotencyKey).toBe('HR-salary-slip-1');
     expect(data.lines.create).toEqual([
       { account: 'OPERATING_EXPENSE', amount: 1000 },
@@ -37,6 +38,30 @@ describe('postStaffPayment', () => {
       voucherId: 'voucher',
       sourceAccountId: 'bank',
     });
+  });
+  it('settles zero net without a treasury transaction or an empty voucher', async () => {
+    const tx = fixture();
+    const zero = { ...payment, accountId: undefined, amount: 0, recovered: 0 };
+    expect(await postStaffPayment(tx as never, zero)).toBeNull();
+    expect(tx.voucher.create).not.toHaveBeenCalled();
+    await postStaffPayment(tx as never, { ...zero, recovered: 250 });
+    expect(tx.voucher.create.mock.calls[0][0].data.lines.create).toEqual([
+      { account: 'OPERATING_EXPENSE', amount: 250 },
+      { account: 'STAFF_ADVANCE', amount: -250 },
+    ]);
+    expect(tx.treasuryAccount.updateMany).not.toHaveBeenCalled();
+    expect(tx.treasuryTransaction.create).not.toHaveBeenCalled();
+  });
+  it('labels an advance separately and rejects a zero advance', async () => {
+    const tx = fixture();
+    const advance = { ...payment, kind: 'advance' as const, recovered: 0 };
+    await postStaffPayment(tx as never, advance);
+    expect(tx.voucher.create.mock.calls[0][0].data.sourceType).toBe(
+      'PAYROLL_ADVANCE',
+    );
+    await expect(
+      postStaffPayment(tx as never, { ...advance, amount: 0 }),
+    ).rejects.toThrow();
   });
   it('rejects an insufficient balance before posting', async () => {
     const tx = fixture(0);

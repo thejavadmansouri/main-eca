@@ -918,6 +918,8 @@ enum FixedAccount {
 
 /// نوعِ سندِ مبدأ — لینک «چی به چی» از هر سند به فاکتور/رسید/مرجوعیِ سازنده‌اش.
 enum VoucherSourceType {
+  PAYROLL_SALARY
+  PAYROLL_ADVANCE
   SALE_INVOICE
   SALE_CANCEL
   RECEIPT
