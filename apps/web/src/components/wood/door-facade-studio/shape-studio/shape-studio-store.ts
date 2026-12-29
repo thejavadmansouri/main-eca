@@ -540,7 +540,7 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
 
     const hostH = tab.doc.kind === 'ISLAND' || tab.doc.kind === 'HOOD' ? tab.doc.depthMm : tab.doc.heightMm;
     const size = pasteSize(clip, tab.doc.widthMm, hostH, opts.placement === 'INSCRIBED');
-    if (!size) return;
+    if (!size) return null;
     const { widthMm, heightMm } = size;
     const yMm = opts.placement === 'FRONT_EDGE'
       ? (heightMm - hostH) / 2 - (opts.op === 'ADD' ? heightMm * 0.45 : 0)
