@@ -253,10 +253,12 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
   const panelRotation = activeCompiledRow?.kind === 'FLAT_PANEL'
     ? activeCompiledRow.placements3D.find(p => p.partKey === 'panel')?.rotationRad : undefined;
   const panelView = panelRotation?.x ? ':top' : panelRotation?.y ? (panelRotation.y < 0 ? ':left' : ':right') : '';
+  const assembly = activeCompiledRow?.kind === 'FLAT_PANEL'
+    ? activeCompiledRow.placements3D.find(p => p.parentAssemblyId?.startsWith('board:'))?.parentAssemblyId : null;
   const cameraContextKey =
     scope === 'whole_order'
       ? `whole_order:${effectiveCurveOrientation}`
-      : `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}${panelView}`;
+      : assembly ?? `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}${panelView}`;
 
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const rendererRef = React.useRef<THREE.WebGLRenderer | null>(null);
@@ -750,10 +752,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             aria-label="محدوده نمایش سه‌بعدی"
             className="inline-flex h-[22px] overflow-hidden rounded-[2px] border border-[#3c3e45] bg-[#1d1e21]"
           >
-            <CadTip label="فقط ردیف فعال" side="bottom">
+            <CadTip label={assembly ? 'مونتاژ فعال' : 'فقط ردیف فعال'} side="bottom">
               <button
                 type="button"
-                aria-label="ردیف فعال"
+                aria-label={assembly ? 'مونتاژ فعال' : 'ردیف فعال'}
                 aria-pressed={scope === 'active_row'}
                 data-testid="viewer3d-scope-active"
                 onClick={() => setScope('active_row')}

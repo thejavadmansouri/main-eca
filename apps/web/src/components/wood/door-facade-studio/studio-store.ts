@@ -344,7 +344,7 @@ export interface StudioStoreState {
     rowIds: string[],
     updater: Partial<StudioRow> | ((row: StudioRow) => StudioRow),
   ) => void;
-  replaceBoardPanels: (sources: StudioRow[], results: StudioRow[]) => boolean;
+  replaceBoardPanels: (sources: StudioRow[], results: StudioRow[], mode?: 'mount') => boolean;
   deleteRows: (rowIds: string[]) => void;
   reorderRows: (orderedRowIds: string[]) => void;
   duplicateRow: (sourceStudioRowId: string, newStudioRowId?: string) => string;
@@ -2306,15 +2306,22 @@ export function createStudioStore(
         commitDraft('updateRowsBulk', { ...prev, rows }, true);
       },
 
-      replaceBoardPanels: (sources, results) => {
+      replaceBoardPanels: (sources, results, mode) => {
         const prev = get().draft;
         if (!sources.length || !results.length || sources.some(r =>
           r.kind !== 'FLAT_PANEL' || !prev.rows.includes(r) || isPartOrLayerLocked(prev, r.studioRowId))) return false;
-        const rows = prev.rows.flatMap(r => r === sources[0] ? results : sources.includes(r) ? [] : [r])
-          .map((r, rowOrder) => ({ ...r, rowOrder }));
+        const replacements = new Map(results.map(r => [r.studioRowId, r]));
+        if (mode === 'mount' && (replacements.size !== results.length ||
+            sources.some(r => !replacements.has(r.studioRowId)) ||
+            prev.rows.some(r => replacements.has(r.studioRowId) && !sources.includes(r)))) return false;
+        const next = mode === 'mount'
+          ? [...prev.rows.map(r => replacements.get(r.studioRowId) ?? r),
+             ...results.filter(r => !sources.some(src => src.studioRowId === r.studioRowId))]
+          : prev.rows.flatMap(r => r === sources[0] ? results : sources.includes(r) ? [] : [r]);
+        const rows = next.map((r, rowOrder) => ({ ...r, rowOrder }));
         if (new Set(rows.map(r => r.studioRowId)).size !== rows.length) return false;
         const id = results[0]!.studioRowId;
-        commitDraft('combinePanels', { ...prev, rows }, true, id);
+        commitDraft(mode === 'mount' ? 'boardMount' : 'combinePanels', { ...prev, rows }, true, id);
         set({ selectedRowIds: [id], activeFaceId: null, activeSubItemId: null, selectedParts: [], selectedPartPair: null, pairAnchorPart: null });
         return true;
       },

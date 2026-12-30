@@ -3071,6 +3071,8 @@ export function buildStudioScene(
   rootGroup.name = 'studio-root';
   scene.add(rootGroup);
 
+  const assemblyId = (r: CompiledStudioRow) => r.kind === 'FLAT_PANEL'
+    ? r.placements3D.find(p => p.parentAssemblyId?.startsWith('board:'))?.parentAssemblyId : null;
   let targetRows: CompiledStudioRow[];
   if (scope === 'whole_order') {
     targetRows = plan.rows;
@@ -3079,13 +3081,14 @@ export function buildStudioScene(
       (options.activeRowId
         ? plan.rows.find(r => r.studioRowId === options.activeRowId)
         : undefined) ?? plan.rows[0];
-    targetRows = active ? [active] : [];
+    const group = active && assemblyId(active);
+    targetRows = group ? plan.rows.filter(r => assemblyId(r) === group) : active ? [active] : [];
   }
 
   const rowGroups: THREE.Group[] = [];
   let placementCount = 0;
   let componentCount = 0;
-  let cursorX = 0;
+  const units = new Map<string, THREE.Group[]>();
 
   for (let i = 0; i < targetRows.length; i++) {
     const compiledRow = targetRows[i]!;
@@ -3113,21 +3116,26 @@ export function buildStudioScene(
       }
     }
 
-    if (scope === 'whole_order' && targetRows.length > 1) {
-      const localBox = new THREE.Box3().setFromObject(rowGroup);
-      if (!localBox.isEmpty()) {
-        const minX = localBox.min.x;
-        if (i > 0) {
-          rowGroup.position.x = cursorX - minX;
-        }
-        cursorX = rowGroup.position.x + localBox.max.x + rowGapMm;
-      }
+    if (scope === 'whole_order') {
+      const key = assemblyId(compiledRow) ?? 'row:' + compiledRow.studioRowId;
+      if (!units.has(key)) units.set(key, []);
+      units.get(key)!.push(rowGroup);
     }
 
     rootGroup.add(rowGroup);
     rowGroups.push(rowGroup);
   }
 
+  // A mounted set occupies a single slot even if its rows are interleaved.
+  let cursorX: number | undefined;
+  for (const unit of units.values()) {
+    const box = new THREE.Box3();
+    for (const group of unit) box.expandByObject(group);
+    if (box.isEmpty()) continue;
+    const offset = cursorX === undefined ? 0 : cursorX - box.min.x;
+    for (const group of unit) group.position.x += offset;
+    cursorX = box.max.x + offset + rowGapMm;
+  }
   applySceneDisplayMode(rootGroup, displayMode, explosionPct);
 
   const bounds = new THREE.Box3().setFromObject(rootGroup);

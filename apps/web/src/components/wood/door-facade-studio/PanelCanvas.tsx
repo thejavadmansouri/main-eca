@@ -8,6 +8,7 @@ import { centerOf, panelAngle, resizeRotated, rotatedBox } from './panel-layout'
 import { HistoryButtons, commandBar } from './BoardControls';
 import type { ShapeKind } from './board-sketch';
 import { STANDARD_COLOR_MAP } from '@/lib/ral-colors';
+import { BoardMountDialog } from './BoardMountDialog';
 import { NewBody, BoardFurniture } from './BoardFurniture';
 import { boardBody } from './board-furniture';
 import { BoardShapes } from './BoardShapes';
@@ -294,6 +295,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
           if (e.key === 'Escape') e.currentTarget.value = title;
           if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
         }}/>
+      {!body && panels.length > 0 && <BoardMountDialog show={id => {
+        switchView(id);
+        setView(fit(useStudioStore.getState().draft.rows));
+        setShow3D(true);
+      }}/>}
       <NewBody created={() => switchView(useStudioStore.getState().activeRowId)}/>
       <button type="button" className={tool} data-testid="board-save" onClick={save} disabled={saving} title="Ctrl+S">
         {saved ? <Check size={16}/> : <Save size={16}/>}{saving ? 'در حال ذخیره' : saved ? 'ذخیره شد' : 'ذخیره'}

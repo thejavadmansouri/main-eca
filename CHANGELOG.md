@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio's drawing board now assembles a shelf between two side panels, with generated or existing sides, additional shelves, an optional countertop and a front. Mounted groups stay together in 3D and retain independent machining and nesting rows. Missing parts and interference block manufacturing until repaired or detached.
+
 - Loose sketches can become shelves, left or right sides, countertops or door fronts on the Studio board. The 3D properties panel uses the same part type and dimensions as the drawing, with local contours and machining preserved for nesting.
 
 - Studio's drawing board now supports per-shape names, quantities, materials, finishes, grain and rectangular edge and hardware settings. Coffee bars and islands can be built from dimensions alongside loose panels, edited by part and face, viewed in 3D and sent to the shared nesting plan. New bodies use the selected stock thickness for the base, doors and plinth.

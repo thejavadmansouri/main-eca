@@ -1,3 +1,4 @@
+import { resolveBoardMounts, type BoardMount } from './manufacturing/board-mount.js';
 import { z } from 'zod';
 import {
   type Dimensions,
@@ -477,6 +478,7 @@ export function validPanelOutline(value: unknown, w: number, h: number): value i
 }
 
 export interface StudioFlatPanelSpec {
+  boardMount?: BoardMount;
   panelRole?: BoardPanelRole;
   panelOutlineMm?: { xMm: number; yMm: number }[];
   productCategory?: 'DOOR' | 'DRAWER' | 'PANEL' | 'GENERAL';
@@ -772,6 +774,7 @@ export function duplicateStudioRow(
           targetId,
         ).spec as unknown as Record<string, unknown>)
       : (stripInstanceRefs(deepClone(source.spec)) as Record<string, unknown>);
+  if (source.kind === 'FLAT_PANEL') delete clonedSpec.boardMount;
   const clonedRow: StudioRow = {
     ...deepClone(source),
     studioRowId: targetId,
@@ -8932,6 +8935,8 @@ function compileSingleStudioRow(
 }
 
 function finalizeOrderPlan(opts: {
+  rows: StudioRow[];
+  stock?: number;
   orderId: string;
   revision: number;
   standards: WorkshopStandards;
@@ -8939,7 +8944,13 @@ function finalizeOrderPlan(opts: {
   globalIssues: DfmIssue[];
 }): CanonicalOrderPlan {
   const { orderId, revision, standards, rowOutputs, globalIssues } = opts;
+  // Resolve dependent rows after the incremental cache. Never modify cached placements.
+  const mounts = resolveBoardMounts(opts.rows, opts.stock);
   const allPriorIssues: DfmIssue[] = [
+    ...Array.from(mounts.issues, ([key, message]): DfmIssue => ({
+      code: 'INVALID_DIMENSIONS', severity: 'BLOCKED', message,
+      anchor: { partId: partId(orderId, key, 'panel'), field: 'boardMount' },
+    })),
     ...globalIssues,
     ...rowOutputs.flatMap(ro => ro.rowIssues),
   ];
@@ -8975,8 +8986,10 @@ function finalizeOrderPlan(opts: {
       return false;
     });
     const rowDfm = aggregateDfmIssues(matchedIssues);
+    const mount = mounts.placements.get(cRow.studioRowId);
     return {
       ...cRow,
+      ...(mount ? { placements3D: cRow.placements3D.map(p => p.partKey === 'panel' ? { ...p, ...mount } : p) } : {}),
       dfmStatus: rowDfm.status,
       dfmIssues: rowDfm.issues,
     };
@@ -9161,6 +9174,7 @@ export function compileStudioDraftToOrderPlan(
   }
 
   return finalizeOrderPlan({
+    rows: parsedDraft.rows, stock: defaults.thicknessMm,
     orderId,
     revision,
     standards,
@@ -9412,6 +9426,7 @@ export function compileStudioDraftIncremental(
   }
 
   const plan = finalizeOrderPlan({
+    rows: rowMeta.map(m => m.row), stock: defaults.thicknessMm,
     orderId,
     revision,
     standards,
