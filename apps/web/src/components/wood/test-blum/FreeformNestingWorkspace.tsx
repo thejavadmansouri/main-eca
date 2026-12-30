@@ -42,6 +42,7 @@ import {
   convertOrderPartsToFreeformParts,
   type UnsupportedCncGeometry,
 } from "./cnc-order-parts";
+import { projectSheetOperations } from "./sheet-operations";
 import type { RawPartItem } from "./edge-deduction";
 
 const SHAPE_LABELS: Record<FreeformShapeKind, string> = {
@@ -177,6 +178,21 @@ export function FreeformNestingWorkspace({
 
   const safeSheetIdx = activeSheetIdx < result.sheets.length ? activeSheetIdx : 0;
   const activeSheet = result.sheets[safeSheetIdx] || result.sheets[0] || null;
+
+  const [showOperations, setShowOperations] = React.useState(true);
+  const { operations, skipped } = React.useMemo(
+    () => activeSheet ? projectSheetOperations(activeSheet, orderParts ?? []) : { operations: [], skipped: [] },
+    [activeSheet, orderParts],
+  );
+  const exportReview = async () => {
+    if (!activeSheet || skipped.length) return;
+    try {
+      const file = await buildFreeformSheetDxf(activeSheet, {}, operations);
+      triggerTextDownload(file.filename, file.content);
+    } catch {
+      toast.error("فایل بازبینی ساخته نشد. هندسهٔ ورق را بررسی کنید.");
+    }
+  };
 
   const handleAddShape = () => {
     const safeW = Number.isFinite(newW) && newW > 0 ? newW : 100;
@@ -505,6 +521,32 @@ export function FreeformNestingWorkspace({
                 <span>ورق شماره {toFa(activeSheet.sheetNumber)} — {activeSheet.widthMm}×{activeSheet.heightMm} mm</span>
                 <span className="font-mono text-emerald-400">{toFa(activeSheet.parts.length)} شکل · راندمان {toFa(activeSheet.efficiency)}%</span>
               </div>
+              {activeSheet.parts.length > 0 && (
+                <div className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs leading-6 text-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {operations.length > 0 ? <label className="flex cursor-pointer items-center gap-2 font-semibold">
+                      <input type="checkbox" checked={showOperations} data-testid="toggle-operations"
+                        onChange={event => setShowOperations(event.target.checked)} disabled={!operations.length} />
+                      نمایش عملیات روی ورق
+                    </label> : <span>بازبینی مرزهای بسته</span>}
+                    <Button type="button" data-testid="review-dxf" size="sm" variant="outline"
+                      className="border-sky-700 bg-sky-950 text-sky-100" onClick={exportReview}
+                      disabled={!!skipped.length}>DXF بازبینی ArtCAM</Button>
+                  </div>
+                  {skipped.length > 0 && (
+                    <p role="status" className="text-amber-300">
+                      خروجی بازبینی بسته است. جهت، ابعاد یا نوع عملیات این قطعات قابل نمایش نیست: {skipped.join("، ")}
+                    </p>
+                  )}
+                  {operations.map((op,index) => (
+                    <p key={index} className={op.through ? "text-rose-200" : "text-amber-200"}>
+                      {op.part} · {op.through ? "برش کامل" : "حفره"} · عمق {toFa(op.depth)} · باقی‌مانده {toFa(op.remaining)} میلی‌متر
+                    </p>
+                  ))}
+                  {activeSheet.exclusionZones.length > 0 && <p className="text-amber-200">لایهٔ EXCLUSION_ZONES محل ممنوعه است. برای آن مسیر برش تعریف نکنید.</p>}
+                  <p className="text-slate-300">مبدأ پایین چپ ورق است. اندازهٔ مدل را در ArtCAM برابر <bdi>{activeSheet.widthMm} × {activeSheet.heightMm} mm</bdi> بگذارید. کادر ورق و نوشته‌ها در فایل بازبینی نیستند. لایه‌های OP_REVIEW برای بررسی عمق هستند.</p>
+                </div>
+              )}
               <svg viewBox={`0 0 ${activeSheet.widthMm} ${activeSheet.heightMm}`} className="w-full h-auto max-h-[500px] block">
                 <rect x="0" y="0" width={activeSheet.widthMm} height={activeSheet.heightMm} fill="#090d16" stroke="#334155" strokeWidth="4" />
                 <rect
@@ -532,6 +574,15 @@ export function FreeformNestingWorkspace({
                   return (
                     <g key={p.id} data-part-id={p.id} data-source-part-id={p.sourcePartId} data-piece-index={p.pieceIndex}>
                       <polygon points={pts} fill={p.color} fillOpacity="0.82" stroke="#ffffff" strokeWidth="2.5" />
+                      {showOperations && operations.filter(op => op.pieceId === p.id).map((op,index) => (
+                        <polygon key={index} data-testid="sheet-operation"
+                          points={op.vertices.map(v => `${v.x},${v.y}`).join(" ")}
+                          stroke={op.through ? "#fda4af" : "#fde047"} strokeWidth="2"
+                          vectorEffect="non-scaling-stroke" strokeDasharray={op.through ? undefined : "6 3"}
+                          fill="#020617" fillOpacity={op.through ? 0.85 : 0.45}>
+                          <title>{op.part} · {toFa(op.depth)} میلی‌متر</title>
+                        </polygon>
+                      ))}
                       <text x={cx} y={cy} fill="#ffffff" fontSize={Math.max(14, Math.min(26, Math.min(p.bboxWidth, p.bboxHeight) / 6))} fontWeight="bold" textAnchor="middle" dominantBaseline="middle">
                         {p.name}
                       </text>

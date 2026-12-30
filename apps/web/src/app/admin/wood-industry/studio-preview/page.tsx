@@ -3,22 +3,16 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import {
-  KARDO_BUILT_IN_SAMPLES,
-  type StudioDraft,
-} from "@warehouse-os/wood-engine";
+import type { StudioDraft } from "@warehouse-os/wood-engine";
+import { StudioStart } from "./StudioStart";
 import {
   ArrowRight,
   Eraser,
-  FolderOpen,
   Layers,
-  LayoutTemplate,
   PencilRuler,
-  Plus,
   RotateCcw,
   Search,
   ShoppingCart,
-  Sparkles,
   UserPlus,
 } from "lucide-react";
 import { DoorFacadeStudio } from "@/components/wood/door-facade-studio/DoorFacadeStudio";
@@ -32,7 +26,7 @@ import { studioPlanToWizardNestingParts } from "@/components/wood/door-facade-st
 import { CAD_THEME } from "@/components/wood/door-facade-studio/cad-theme";
 import type { AutosaveStatus } from "@/components/wood/door-facade-studio/ProjectDefaultsBar";
 import { useStudioStore } from "@/components/wood/door-facade-studio/studio-store";
-import { NestingPanel } from "@/components/wood/test-blum/NestingPanel";
+import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -182,12 +176,23 @@ function StudioPreviewPageContent() {
     }
   }, [loadDraft, projectId]);
 
+  const projectListSequence = React.useRef(0);
+  React.useEffect(() => {
+    if (showStartScreen && startTab === "home") {
+      projectListSequence.current++;
+      setLoadingProjects(false);
+      setSavedProjects(listLocalFreeEntryProjects());
+    }
+  }, [showStartScreen, startTab]);
+
   const refreshSavedProjectsList = React.useCallback(async () => {
+    const request = ++projectListSequence.current;
     setLoadingProjects(true);
     const localList = listLocalFreeEntryProjects();
     setSavedProjects(localList);
     try {
       const remoteList = await listRemoteFreeEntryDrafts();
+      if (request !== projectListSequence.current) return;
       if (remoteList.length > 0) {
         const merged = new Map<string, FreeEntryDraftRecord>();
         for (const item of localList) merged.set(item.id, item);
@@ -199,7 +204,7 @@ function StudioPreviewPageContent() {
         );
       }
     } finally {
-      setLoadingProjects(false);
+      if (request === projectListSequence.current) setLoadingProjects(false);
     }
   }, []);
 
@@ -408,6 +413,7 @@ function StudioPreviewPageContent() {
       if (!canLeaveDraft()) return;
       const emptyDraft = { ...(source ?? createEmptyFreeEntryDraft(nextId, title)), orderId: nextId, projectTitle: title, rows };
       loadDraft(emptyDraft);
+      if (rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
       setApprovalState({ approvalStatus: "DRAFT" });
       setLastSavedAtIso(null);
       setAllowExperimentalConvert(false);
@@ -416,7 +422,7 @@ function StudioPreviewPageContent() {
       saveSeqRef.current += 1;
       skipNextAutosaveRef.current = true;
       initialPreloadedRef.current = false;
-      lastAutosavedDraftRef.current = emptyDraft;
+      lastAutosavedDraftRef.current = null;
       projectIdRef.current = nextId;
       remoteDraftIdRef.current = null;
       revisionRef.current = 1;
@@ -439,7 +445,9 @@ function StudioPreviewPageContent() {
         updatedAt: new Date().toISOString(),
         draft: emptyDraft,
       });
-      if (!localCopy) {
+      if (localCopy) {
+        lastAutosavedDraftRef.current = useStudioStore.getState().draft;
+      } else {
         setAutosaveStatus("error");
         setSaveErrorMessage("پروژه در مرورگر ذخیره نشد. پیش از خروج روی سرور ذخیره کنید.");
       }
@@ -481,6 +489,7 @@ function StudioPreviewPageContent() {
         managerApprovedAt: rec.managerApprovedAt ?? null,
       });
       loadDraft(nextDraft);
+      if (nextDraft.rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
       lastAutosavedDraftRef.current = useStudioStore.getState().draft;
       setAutosaveStatus("saved");
       setShowStartScreen(false);
@@ -788,17 +797,24 @@ function StudioPreviewPageContent() {
 
   const activeTitle = (draft.projectTitle ?? "پروژه جدید").trim() || "پروژه جدید";
 
+  const showProjects = () => {
+    if (!canLeaveDraft()) return;
+    setActiveView("studio");
+    setStartTab("home");
+    setShowStartScreen(true);
+  };
+
   const editing = !showStartScreen && activeView === "studio" && !isApprovalLocked;
   const navigation = (
     <div className="flex max-w-full flex-wrap items-center gap-1.5">
       <h1 className="sr-only">استودیو طراحی کاردو</h1>
-          <Link
-            href="/admin/wood-industry"
+          <button
+            type="button" data-testid="studio-projects-home" onClick={showProjects}
             className="inline-flex h-7 items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#36383e] px-2 text-[10.5px] font-medium text-[#e8e9ec] hover:bg-[#43464e]"
           >
             <ArrowRight className="size-3" />
-            <span>بازگشت</span>
-          </Link>
+            <span>پروژه‌ها</span>
+          </button>
           {!showStartScreen && <div
             role="tablist"
             aria-label="حالت صفحه استودیو و چیدمان"
@@ -878,7 +894,7 @@ function StudioPreviewPageContent() {
       data-testid="studio-preview-page"
       className="flex w-full min-w-0 max-w-full flex-col gap-2 overflow-x-hidden"
     >
-      {!editing && (
+      {!editing && !showStartScreen && (
         <header className={cn("flex min-h-9 flex-wrap items-center justify-between gap-2 rounded border px-2 py-1", CAD_THEME.ribbonBg)}>
           {navigation}
           {!showStartScreen && <div>{sampleAction}</div>}
@@ -938,158 +954,9 @@ function StudioPreviewPageContent() {
       )}
 
       {showStartScreen && activeView === "studio" ? (
-        <section
-          data-testid="studio-start-screen"
-          className="w-full min-w-0 max-w-full overflow-x-hidden rounded-lg border border-[#3a3d45] bg-[#1e1f23] p-4 sm:p-7 text-[#f3f4f6]"
-        >
-          <div className="mx-auto max-w-4xl space-y-5">
-            <div className="space-y-1">
-              <h2 className="text-base font-bold text-white">
-                استودیو طراحی کاردو
-              </h2>
-              <p className="text-xs text-[#c4c9d4]">
-                از یک طرح خالی شروع کنید یا پروژه‌ای را باز کنید. انتخاب مشتری و ثبت سفارش را می‌توانید به بعد موکول کنید.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
-              <button
-                type="button"
-                data-testid="start-new-project-btn"
-                onClick={() => startNewEmptyProject("پروژه جدید")}
-                className="flex flex-col items-start gap-2 rounded-lg border border-[#0f766e] bg-[#0f766e]/20 p-4 text-right hover:bg-[#0f766e]/35 focus-visible:outline-2 focus-visible:outline-[#2dd4bf]"
-              >
-                <Plus className="size-5 text-[#2dd4bf]" />
-                <span className="text-sm font-bold text-white">پروژه جدید</span>
-                <span className="text-[11px] text-[#c4c9d4]">
-                  رسم قطعه، کافه‌بار یا آشپزخانه
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="start-resume-projects-btn"
-                aria-expanded={startTab === "resume"}
-                onClick={() => {
-                  setStartTab(startTab === "resume" ? "home" : "resume");
-                  void refreshSavedProjectsList();
-                }}
-                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right aria-expanded:border-sky-400 aria-expanded:bg-sky-950 hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
-              >
-                <FolderOpen className="size-5 text-[#38bdf8]" />
-                <span className="text-sm font-bold text-white">ادامه طراحی</span>
-                <span className="text-[11px] text-[#c4c9d4]">
-                  باز کردن پروژه‌های ذخیره‌شده
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="start-from-template-btn"
-                onClick={() => setTemplateDialogOpen(true)}
-                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right aria-expanded:border-sky-400 aria-expanded:bg-sky-950 hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
-              >
-                <LayoutTemplate className="size-5 text-amber-300" />
-                <span className="text-sm font-bold text-white">از روی الگو</span>
-                <span className="text-[11px] text-[#c4c9d4]">
-                  ساخت پروژه با الگوهای کارگاه
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="start-samples-btn"
-                aria-expanded={startTab === "samples"}
-                onClick={() => setStartTab(startTab === "samples" ? "home" : "samples")}
-                className="flex flex-col items-start gap-2 rounded-lg border border-[#454a54] bg-[#2a2d34] p-4 text-right aria-expanded:border-sky-400 aria-expanded:bg-sky-950 hover:border-[#38bdf8] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
-              >
-                <Sparkles className="size-5 text-violet-300" />
-                <span className="text-sm font-bold text-white">نمونه‌ها</span>
-                <span className="text-[11px] text-[#c4c9d4]">
-                  ۱۴ طرح آماده برای تمرین و ویرایش
-                </span>
-              </button>
-            </div>
-
-            {startTab === "resume" && (
-              <div className="space-y-2 rounded-lg border border-[#3a3d45] bg-[#24262b] p-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-white">پروژه‌های آزاد ذخیره‌شده</h3>
-                  {loadingProjects && (
-                    <span className="text-[11px] text-[#9ca3af]">در حال دریافت...</span>
-                  )}
-                </div>
-                {savedProjects.length === 0 ? (
-                  <p className="text-xs text-[#9ca3af]">
-                    هنوز پروژه ذخیره‌شده‌ای یافت نشد. روی «پروژه جدید» کلیک کنید.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {savedProjects.map((rec) => (
-                      <button
-                        key={rec.id}
-                        type="button"
-                        data-testid={`resume-project-item-${rec.id}`}
-                        onClick={() => openSavedProject(rec)}
-                        className="flex items-center justify-between rounded border border-[#40444e] bg-[#1c1e22] px-3 py-2 text-right hover:border-[#38bdf8]"
-                      >
-                        <div>
-                          <div className="text-xs font-semibold text-white">
-                            {rec.projectTitle}
-                          </div>
-                          <div className="text-[10px] text-[#9ca3af]">
-                            {rec.draft.rows.length} ردیف · نسخه {rec.revision}
-                          </div>
-                        </div>
-                        <span className="text-[10px] text-[#38bdf8]">بازکردن</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {startTab === "samples" && (
-              <div className="space-y-2 rounded-lg border border-[#3a3d45] bg-[#24262b] p-4">
-                <h3 className="text-xs font-bold text-white">
-                  نمونه‌های آماده مهندسی کاردو (KS01–KS14)
-                </h3>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {KARDO_BUILT_IN_SAMPLES.map((sample) => (
-                    <button
-                      key={sample.code}
-                      type="button"
-                      data-testid={`start-sample-${sample.code}`}
-                      onClick={() => {
-                        startNewEmptyProject(sample.nameFa + " (" + sample.code + ")", [sample.buildRow()]);
-                      }}
-                      className="flex flex-col items-start gap-1 rounded border border-[#40444e] bg-[#1c1e22] p-2.5 text-right hover:border-[#38bdf8]"
-                    >
-                      <div className="flex w-full items-center justify-between">
-                        <span className="text-xs font-semibold text-white">
-                          {sample.nameFa}
-                        </span>
-                        <span className="rounded bg-[#0f766e]/30 px-1.5 py-0.5 font-mono text-[10px] text-[#2dd4bf]">
-                          {sample.code}
-                        </span>
-                      </div>
-                      <span className="text-[10.5px] text-[#9ca3af]">
-                        {sample.descriptionFa}
-                      </span>
-                      <span
-                        dir="ltr"
-                        style={{ unicodeBidi: "isolate" }}
-                        className="font-mono text-[10px] text-[#7dd3fc]"
-                      >
-                        {sample.dimensionsSummaryMm} mm
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
+        <StudioStart tab={startTab} records={savedProjects} loading={loadingProjects}
+          change={tab => { setStartTab(tab); if (tab === "resume") void refreshSavedProjectsList(); }}
+          start={startNewEmptyProject} resume={openSavedProject} templates={()=>setTemplateDialogOpen(true)} />
       ) : activeView === "nesting" ? (
         <div
           data-testid="studio-preview-nesting-view"
@@ -1210,11 +1077,7 @@ function StudioPreviewPageContent() {
               setConvertError(null);
               setConvertDialogOpen(true);
             }}
-            onOpenStartScreen={() => {
-              if (!canLeaveDraft()) return;
-              setStartTab("home");
-              setShowStartScreen(true);
-            }}
+            onOpenStartScreen={showProjects}
             onEnterNesting={handleEnterNesting}
             stage2DSlot={<StudioStage2D />}
             inspectorSlot={<StudioInspector orderId={projectId} />}
@@ -1408,3 +1271,8 @@ export default function StudioPreviewPage() {
     </React.Suspense>
   );
 }
+
+const NestingPanel = dynamic(
+  () => import("@/components/wood/test-blum/NestingPanel").then(m => ({ default: m.NestingPanel })),
+  { loading: () => <p role="status" className="p-4 text-sm text-white">در حال آماده‌سازی چیدمان ورق…</p> },
+);

@@ -1,0 +1,68 @@
+import { parseArtcamHierarchicalDxf } from "./workshop-cnc-importer";
+import { parseFreeformDxf } from "./freeform-nesting";
+import { expect, it } from "vitest";
+import { convertOrderPartsToFreeformParts } from "./cnc-order-parts";
+import { optimizeFreeformNesting } from "./freeform-nesting";
+import { projectSheetOperations } from "./sheet-operations";
+import { buildFreeformSheetDxf } from "./sheet-dxf-exporter";
+
+const op = {
+  type: "CUSTOM_POLYGON", face: "FRONT", through: false, depthMm: 6,
+  vertices: [{xMm:10,yMm:15},{xMm:70,yMm:15},{xMm:50,yMm:55}],
+};
+const input = {
+  id:"A", name:"front", width:180, height:90, thickness:16, count:1, cncOps:[op],
+};
+function nest(width:number,height:number, count=1) {
+  const {parts} = convertOrderPartsToFreeformParts([{...input,count}]);
+  return optimizeFreeformNesting(parts,{sheetWidthMm:width,sheetHeightMm:height,edgeClearanceMm:10}).sheets[0];
+}
+
+it("maps the bottom left face into the actual rotated rectangle and preserves mm in DXF", async()=>{
+  const sheet = nest(120,220);
+  const p = sheet.parts[0];
+  expect(p.rotationDeg).toBe(90);
+  const {operations,skipped} = projectSheetOperations(sheet,[input]);
+  expect(skipped).toEqual([]);
+  expect(operations[0]).toMatchObject({depth:6,remaining:10,through:false});
+  const v = operations[0].vertices[0];
+  expect(v.x).toBeCloseTo(p.x + 15,3);
+  expect(v.y).toBeCloseTo(p.y + 10,3);
+  const file = await buildFreeformSheetDxf(sheet,{},operations);
+  const lines = file.content.replace(/\r/g,"").split("\n").map(l => l.trim());
+  expect(lines).toContain("OP_REVIEW_POCKET_6MM");
+  expect(lines.filter(l => l === 'POLYLINE')).toHaveLength(2);
+  expect(lines).not.toContain("SHEET_BORDER");
+  const restored = parseArtcamHierarchicalDxf(file.content, file.filename);
+  expect(restored.parts).toHaveLength(1);
+  expect(restored.parts[0].designSnapshot?.geometry.primitives).toHaveLength(2);
+  expect(() => parseFreeformDxf(file.content)).toThrow(/Machining layers/);
+  const chunk = file.content.replace(/\r/g,"").split("\n0\nPOLYLINE\n").find(c=>c.startsWith("8\nOP_REVIEW_"))!;
+  const parsed = [...chunk.matchAll(/\n10\n([^\n]+)\n20\n([^\n]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
+  expect(parsed).toHaveLength(3);
+  for (const q of operations[0].vertices) {
+    expect(parsed.some(([x,y]) => Math.hypot(x-q.x,y-(sheet.heightMm-q.y)) < 0.0001)).toBe(true);
+  }
+  expect((await buildFreeformSheetDxf(sheet)).content).not.toContain("REVIEW_POCKET");
+});
+it("maps each physical copy independently and distinguishes full cuts", async()=>{
+  const sheet = nest(500,120,2);
+  const {operations} = projectSheetOperations(sheet,[{...input,cncOps:[{...op,through:true,depthMm:16}]}]);
+  expect(operations).toHaveLength(2);
+  for (const [i,path] of operations.entries()) {
+    expect(path.remaining).toBe(0);
+    expect(path.vertices[0].x).toBeCloseTo(sheet.parts[i].x+10,3);
+    expect(path.vertices[0].y).toBeCloseTo(sheet.parts[i].y+75,3);
+  }
+  expect((await buildFreeformSheetDxf(sheet,{},operations)).content).toContain("REVIEW_THROUGH_16MM");
+});
+it("refuses uncertain offsets, back faces, invalid geometry and ambiguous IDs without changing the input",()=>{
+  const sheet = nest(500,120);
+  for (const rows of [[input,input],[{...input,finishedWidth:185}],
+    ...[{face:"BACK"},{depthMm:16},{depthMm:-1},{vertices:[...op.vertices,{xMm:200,yMm:80}]}]
+      .map(change=>[{...input,cncOps:[{...op,...change}]}])]) {
+    const before = JSON.stringify(rows);
+    expect(projectSheetOperations(sheet,rows)).toEqual({operations:[],skipped:["front"]});
+    expect(JSON.stringify(rows)).toBe(before);
+  }
+});

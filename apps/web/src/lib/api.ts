@@ -4543,9 +4543,17 @@ export function getPayrollSlip(id: string): Promise<T.PayrollSlipRow> {
   return apiFetch<T.PayrollSlipRow>(`/hr/payroll-slips/${encodeURIComponent(id)}`);
 }
 
+export function reverseSalaryPayment(id: string, voucherId: string, reason: string) {
+  return apiFetch<{ reversalId: string; replay: boolean }>(
+    `/hr/payroll-slips/${encodeURIComponent(id)}/reverse-payment`,
+    { method: "POST", body: { voucherId, reason } },
+  );
+}
+
 export function updatePayrollSlip(
   id: string,
   body: {
+    expectedUpdatedAt?: string;
     treasuryAccountId?: string;
     workingDays?: number;
     overtimeHours?: number;

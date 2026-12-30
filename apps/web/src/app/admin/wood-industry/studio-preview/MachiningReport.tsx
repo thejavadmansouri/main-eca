@@ -17,13 +17,13 @@ export function MachiningReport({ parts, projectId, revision }: {
     triggerTextDownload("studio-machining-r" + revision + ".json", JSON.stringify(report, null, 2), "application/json");
   }
   return (
-    <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-800 bg-sky-950/40 p-3 text-xs leading-6">
+    <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-800 bg-sky-950 p-3 text-sky-50 text-xs leading-6">
       <div>
         <h3 className="font-bold text-sky-200">ماشین‌کاری روی {machined.reduce((n, p) => n + p.quantity, 0)} قطعه</h3>
-        <p>DXF چیدمان فقط مرز برش ورق را نشان می‌دهد. مسیرهای داخلی و عمق‌ها را در گزارش قطعه بررسی کنید.</p>
+        <p>در تب نستینگ اشکال CNC، مسیرهای داخلی پشتیبانی‌شده و عمق آن‌ها را روی هر ورق بررسی کنید.</p>
         <p>مختصات گزارش نسبت به خود قطعه است. برای اجرای دستگاه به برنامهٔ تأییدشدهٔ کارگاه نیاز دارید.</p>
       </div>
-      <button type="button" data-testid="machining-report" className="rounded-md border border-sky-600 px-3 py-1.5 hover:bg-sky-900" onClick={download}>دریافت گزارش عملیات (JSON)</button>
+      <button type="button" data-testid="machining-report" className="rounded-md border border-sky-400 bg-sky-900 px-3 py-1.5 text-white hover:bg-sky-800" onClick={download}>دریافت گزارش عملیات (JSON)</button>
     </section>
   );
 }

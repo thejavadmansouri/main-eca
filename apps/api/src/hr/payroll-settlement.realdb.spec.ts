@@ -20,6 +20,9 @@ suite('payroll settlement on disposable PostgreSQL', () => {
   });
   it('settles a zero slip and a positive slip once and balances both vouchers', async () => {
     const actor = { userId: randomUUID(), role: 'ADMIN', permissions: ['*'] };
+    await db.user.create({ data: {
+      id: actor.userId, username: randomUUID(), password: 'disabled', fullName: 'Manager', role: 'ADMIN',
+    } });
     const hr = new HrService(db, {} as never);
     const summary = new HrSummaryService(db);
     const bank = await db.treasuryAccount.create({
@@ -133,6 +136,48 @@ suite('payroll settlement on disposable PostgreSQL', () => {
     expect(vouchers).toHaveLength(2);
     for (const v of vouchers)
       expect(v.lines.reduce((sum, l) => sum + l.amount, 0)).toBe(0);
+    const original = vouchers.find(v => v.sourceId === positive.id)!;
+    const recovery = vouchers.find(v => v.sourceId === zero.id)!;
+    const reverse = () => summary.reverseSalaryPayment(actor, positive.id, original.id, 'returned in full');
+    await expect(summary.reverseSalaryPayment(
+      { ...actor, role: 'STAFF', permissions: ['treasury:payroll_pay'] },
+      positive.id, original.id, 'returned in full',
+    )).rejects.toMatchObject({status:403});
+    await expect(summary.reverseSalaryPayment(actor, positive.id, recovery.id, 'wrong voucher'))
+      .rejects.toMatchObject({status:409});
+    await db.treasuryAccount.update({where:{id:bank.id},data:{isActive:false}});
+    await expect(reverse()).rejects.toMatchObject({status:409});
+    expect(await db.voucher.count({where:{reversesVoucherId:original.id}})).toBe(0);
+    await db.treasuryAccount.update({where:{id:bank.id},data:{isActive:true}});
+    const both = await Promise.all([reverse(),reverse()]);
+    expect(both[0].reversalId).toBe(both[1].reversalId);
+    expect(both.filter(r=>r.replay)).toHaveLength(1);
+    const balance = async () => (await db.treasuryAccount.findUniqueOrThrow({where:{id:bank.id}})).balance;
+    expect(await balance()).toBe(1000);
+    expect(await db.treasuryTransaction.count({where:{targetAccountId:bank.id}})).toBe(1);
+    expect(await db.auditLog.count({where:{action:'HR_SALARY_REVERSED',entityId:positive.id}})).toBe(1);
+    const reversed = await db.voucher.findUniqueOrThrow({
+      where:{id:both[0].reversalId},include:{lines:true},
+    });
+    for (const line of original.lines) expect(reversed.lines).toContainEqual(expect.objectContaining({
+      account:line.account, amount:-line.amount, treasuryAccountId:line.treasuryAccountId,
+    }));
+    const reopened = await db.payrollSlip.findUniqueOrThrow({where:{id:positive.id},include:{period:true}});
+    expect(reopened).toMatchObject({status:'CONFIRMED',paidAt:null,voucherId:null,period:{status:'FINALIZED'}});
+    await expect(summary.paySalary(actor,positive.id,bank.id)).rejects.toMatchObject({status:409});
+    await expect(summary.paySalary(actor,positive.id,bank.id,undefined,positive.updatedAt.toISOString()))
+      .rejects.toMatchObject({status:409});
+    const repaid = await summary.paySalary(actor,positive.id,bank.id,'new',reopened.updatedAt.toISOString());
+    expect(repaid.voucherId).not.toBe(original.id);
+    expect((await reverse()).replay).toBe(true);
+    expect(await balance()).toBe(700);
+    await summary.reverseSalaryPayment(actor,zero.id,recovery.id,'undo recovery');
+    const zeroAgain = await db.payrollSlip.findUniqueOrThrow({where:{id:zero.id},include:{advances:true}});
+    expect(zeroAgain.advances).toHaveLength(1);
+    expect(zeroAgain.advances[0].status).toBe('DEDUCTED');
+    await summary.paySalary(actor,zero.id,undefined,undefined,zeroAgain.updatedAt.toISOString());
+    expect(await balance()).toBe(700);
+    expect((await db.payrollPeriod.findUniqueOrThrow({where:{id:period.id}})).status).toBe('PAID');
   }, 30000);
 
   it('posts one balanced advance and one debit on concurrent retries', async () => {

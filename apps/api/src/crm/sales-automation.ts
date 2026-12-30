@@ -33,9 +33,8 @@ export class SalesAutomation {
             archivedAt: null,
             stageSince: { gte: rule.createdAt, lte: cutoff },
             ...(assign ? { assignedUserId: null } : {}),
-            ...(rule.action === 'NO_CALL'
-              ? { activities: { none: { activityType: 'CALL' } } }
-              : {}),
+            // A call from an earlier stage does not satisfy this rule. The transaction
+            // below compares the call timestamp with this specific lead's stageSince.
           },
           select: { id: true, stageSince: true, assignedUserId: true },
           orderBy: [{ stageSince: 'asc' }, { id: 'asc' }],

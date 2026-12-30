@@ -1,5 +1,6 @@
 "use client";
 
+import { PayaReviewDialog } from "./paya-review-dialog";
 import { requestPayaExport } from "./paya-export";
 import { usePageTab } from "@/hooks/use-page-tab";
 import * as React from "react";
@@ -97,6 +98,7 @@ import { EmployeeDialog } from "./employee-dialog";
 import { DecreeDialog } from "./decree-dialog";
 import { DecreePrintDialog } from "./decree-print-dialog";
 import { PayslipPrintDialog } from "./payslip-print-dialog";
+import { ReverseSalaryDialog } from "./reverse-salary-dialog";
 import { EditSlipDialog } from "./edit-slip-dialog";
 import { PayrollSettingsDialog } from "./payroll-settings-dialog";
 import { LeavesTab } from "./leaves-tab";
@@ -186,6 +188,7 @@ export default function HrPage() {
 
   // دیالوگ‌های فیش حقوقی
   const [printSlip, setPrintSlip] = React.useState<PayrollSlipRow | null>(null);
+  const [returnSlip, setReturnSlip] = React.useState<PayrollSlipRow | null>(null);
   const [editingSlip, setEditingSlip] = React.useState<PayrollSlipRow | null>(null);
   const [isCalcSlipOpen, setIsCalcSlipOpen] = React.useState(false);
   const [selectedEmployeeForSlip, setSelectedEmployeeForSlip] = React.useState<string>("");
@@ -1407,7 +1410,10 @@ export default function HrPage() {
                   <strong className="text-emerald-700 dark:text-emerald-300 text-sm font-black">{money(activePeriod.totalNetPay)}</strong>
                 </div>
 
-                <div className="flex items-center gap-2 mr-auto font-sans">
+                <div className="flex flex-wrap items-center gap-2 mr-auto font-sans">
+                  {["FINALIZED","PAID"].includes(activePeriod.status) && (
+                    <PayaReviewDialog key={activePeriod.id} year={activePeriod.year} month={activePeriod.month} />
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
@@ -1538,6 +1544,10 @@ export default function HrPage() {
                           </td>
                           <td className="py-3 px-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
+                              {user?.role === "ADMIN" && slip.status === "PAID" && slip.voucherId && (
+                                <Button variant="outline" size="sm" className="h-7 text-xs text-destructive"
+                                  onClick={() => setReturnSlip(slip)}>برگشت پرداخت</Button>
+                              )}
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -1628,6 +1638,7 @@ export default function HrPage() {
       />
 
       {/* ۴.۱ مودال تنظیم و ویرایش دقیق جزئیات فیش حقوقی */}
+      {returnSlip && <ReverseSalaryDialog slip={returnSlip} close={() => setReturnSlip(null)} />}
       <EditSlipDialog
         slip={editingSlip}
         open={!!editingSlip}

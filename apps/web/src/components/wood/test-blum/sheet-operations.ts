@@ -1,0 +1,65 @@
+import { validProfile } from "../door-facade-studio/profile-solid";
+import type { RawPartItem } from "./edge-deduction";
+import type { FreeformSheetResult, Point2D } from "./freeform-nesting";
+
+type SourcePart = RawPartItem & { cncOps?: Record<string, unknown>[] };
+export type SheetOperation = {
+  part: string;
+  pieceId: string;
+  depth: number;
+  through: boolean;
+  remaining: number;
+  vertices: Point2D[];
+};
+
+export function projectSheetOperations(sheet: FreeformSheetResult, inputs: SourcePart[]) {
+  const operations: SheetOperation[] = [];
+  const skipped = new Set<string>();
+  const lookup = new Map<string, SourcePart[]>();
+  for (const input of inputs) {
+    const key = input.id || input.baseId;
+    if (key) lookup.set(key, [...(lookup.get(key) ?? []), input]);
+  }
+  for (const piece of sheet.parts) {
+    const matches = lookup.get(piece.sourcePartId ?? "") ?? [];
+    if (!matches.some(p => p.cncOps?.length)) continue;
+    const source = matches[0];
+    const w = source.width, h = source.height, t = source.thickness;
+    const [a,b,c,d] = piece.vertices;
+    if (matches.length !== 1 || piece.kind !== "rect" || piece.geometryProvenance !== "order" ||
+        piece.vertices.length !== 4 || !h || !t || ![w,h,t].every(n => Number.isFinite(n) && n > 0) ||
+        (source.finishedWidth ?? w) !== w || (source.finishedHeight ?? h) !== h) {
+      skipped.add(piece.name);
+      continue;
+    }
+    // Sheet vertices are the rotated top-left, top-right, bottom-right and bottom-left.
+    // Face features are measured from bottom-left. Keep the same rotation and translation.
+    const rad = piece.rotationDeg * Math.PI / 180;
+    const sin = Math.sin(rad), cos = Math.cos(rad);
+    const project = (x: number, y: number) => ({
+      x: d.x + x * cos + y * sin, y: d.y + x * sin - y * cos,
+    });
+    const close = (p: Point2D, q: Point2D) => Math.hypot(p.x-q.x, p.y-q.y) < 0.003;
+    if (!close(a,project(0,h)) || !close(b,project(w,h)) || !close(c,project(w,0))) {
+      skipped.add(piece.name);
+      continue;
+    }
+    for (const op of source.cncOps ?? []) {
+      const { vertices, depthMm, through } = op;
+      if (op.type !== "CUSTOM_POLYGON" || op.face !== "FRONT" ||
+          typeof through !== "boolean" || typeof depthMm !== "number" ||
+          !Number.isFinite(depthMm) || depthMm <= 0 || (through ? depthMm !== t : depthMm >= t) ||
+          !validProfile(vertices) ||
+          vertices.some(p => p.xMm <= 0 || p.xMm >= w || p.yMm <= 0 || p.yMm >= h)) {
+        skipped.add(piece.name);
+        continue;
+      }
+      operations.push({
+        pieceId: piece.id, part: piece.name, through, depth: depthMm,
+        remaining: Number((t-depthMm).toFixed(3)),
+        vertices: vertices.map(p => project(p.xMm,p.yMm)),
+      });
+    }
+  }
+  return { operations, skipped: [...skipped] };
+}

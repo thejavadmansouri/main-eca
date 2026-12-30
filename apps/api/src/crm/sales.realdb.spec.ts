@@ -77,7 +77,24 @@ const url = process.env.CRM_DISPOSABLE_TEST_URL;
       reason: '',
     };
     await expect(sales.move(lead.id, move, actor)).rejects.toThrow();
+    const callRule = await sales.rule(
+      { title: 'quote follow-up', stage: 'QUOTATION', action: 'NO_CALL', delayHours: 0 },
+      actor,
+    );
+    await db.crmLeadActivity.create({
+      data: {
+        leadId: lead.id, title: 'call before quote', activityType: 'CALL',
+        createdAt: new Date(Date.now() - 60000),
+      },
+    });
     await sales.move(lead.id, { ...move, value: '20' }, actor);
+    const afterMove = new Date(Date.now() + 1000);
+    await automation.scan(afterMove);
+    await automation.scan(afterMove);
+    expect(await db.crmSalesTask.count({
+      where: { leadId: lead.id, title: 'quote follow-up' },
+    })).toBe(1);
+    await sales.toggle(callRule.id, { active: false }, actor);
     const task = await sales.task(
       lead.id,
       {

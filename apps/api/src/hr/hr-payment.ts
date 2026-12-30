@@ -12,6 +12,7 @@ export async function postStaffPayment(
     date: Date;
     reference?: string | null;
     recovered?: number;
+    afterReversalId?: string;
   },
 ) {
   const {
@@ -35,7 +36,7 @@ export async function postStaffPayment(
   ) {
     throw new BadRequestException('حساب پرداخت و مبلغ صحیح ریالی الزامی است.');
   }
-  const key = 'HR-' + kind + '-' + id;
+  const key = 'HR-' + kind + '-' + id + (payment.afterReversalId ? '-after-' + payment.afterReversalId : '');
   if (amount === 0) {
     if (!recovered) return null;
     const settlement = await tx.voucher.create({

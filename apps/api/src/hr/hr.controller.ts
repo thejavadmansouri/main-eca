@@ -54,6 +54,7 @@ import {
   UpdateSalaryAdvanceStatusDto,
   UpdatePayrollSettingDto,
   UpdatePayrollSlipDto,
+  ReverseSalaryDto,
 } from './dto/hr.dto';
 import { HrService } from './hr.service';
 import { HrSummaryService } from './hr-summary.service';
@@ -462,6 +463,16 @@ export class HrController {
     return this.hrService.getPayrollSlipById(id);
   }
 
+  @Post('payroll-slips/:id/reverse-payment')
+  @HrPermission('payroll')
+  async reverseSalaryPayment(
+    @Param('id') id: string,
+    @Body() dto: ReverseSalaryDto,
+    @Req() req: HrRequest,
+  ) {
+    return this.hrSummary!.reverseSalaryPayment(this.summaryActor(req), id, dto.voucherId, dto.reason);
+  }
+
   @Patch('payroll-slips/:id')
   @HrPermission('payroll')
   async updatePayrollSlip(
@@ -470,7 +481,7 @@ export class HrController {
     @Req() req: HrRequest,
   ) {
     if (dto.status === 'PAID') {
-      return this.hrSummary!.paySalary(this.summaryActor(req), id, dto.treasuryAccountId, dto.paymentReference);
+      return this.hrSummary!.paySalary(this.summaryActor(req), id, dto.treasuryAccountId, dto.paymentReference, dto.expectedUpdatedAt);
     }
     return this.hrService.updatePayrollSlip(id, dto);
   }

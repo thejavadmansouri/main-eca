@@ -263,9 +263,9 @@ function EditSlipDialogInner({
   const mutation = useMutation({
     mutationFn: () => {
       if (slipStatus === "PAID") {
-        if (slip.netPayable === 0) return updatePayrollSlip(slip.id, { status: "PAID" });
+        if (slip.netPayable === 0) return updatePayrollSlip(slip.id, { expectedUpdatedAt: slip.updatedAt, status: "PAID" });
         if (!treasuryAccountId) throw new Error("حساب پرداخت را انتخاب کنید.");
-        return updatePayrollSlip(slip.id, { status: "PAID", paymentReference, treasuryAccountId });
+        return updatePayrollSlip(slip.id, { expectedUpdatedAt: slip.updatedAt, status: "PAID", paymentReference, treasuryAccountId });
       }
       return updatePayrollSlip(slip.id, {
         workingDays,

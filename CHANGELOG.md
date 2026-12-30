@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Studio — interactive Cafe Bar starter, searchable projects and samples, quick focus and project switching, on-demand nesting, and closed DXF contours for ArtCAM review.
+- CRM — allow a no-call task when the only calls happened before the lead entered its current stage.
+- HR — coordinated salary voucher reversals for administrators and local comparison of payroll exports with configurable bank response columns and statuses.
+
 - Payroll — separate salary and advance voucher sources, guard manual reversals, reconcile eligibility at finalization, settle zero-net slips and require confirmation for overlapping Paya exports and log each issued file.
 
 - CRM — sales tasks, stage history, pipelines, goals, reports, inquiry forms and optional coaching. No-call reminders check activity since entry into the current stage.

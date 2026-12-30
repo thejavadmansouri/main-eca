@@ -1491,7 +1491,7 @@ export function DoorFacadeStudio({
             </div>
         )}
       </div>
-      <div className="pr-6" hidden={ws.focus || ws.minimized}>
+      <div className="pr-6 lg:pr-20" hidden={ws.focus || ws.minimized}>
       {/* Bottom AutoCAD Status & Command Strip */}
       <StudioBottomBar
         onEnterNesting={onEnterNesting}
@@ -1503,7 +1503,7 @@ export function DoorFacadeStudio({
       </div>
 
       {!ws.minimized && <button type="button" className="kw-edge" title={'تمرکز روی بوم '+ws.book.shortcut} data-testid="kw-edge"
-        aria-label="تغییر حالت تمرکز بوم" aria-pressed={ws.focus} onClick={ws.toggleFocus}><Focus size={13}/></button>}
+        aria-label="تغییر حالت تمرکز بوم" aria-pressed={ws.focus} onClick={ws.toggleFocus}><Focus size={13}/><span className={ws.focus ? '' : 'hidden lg:inline'}>{ws.focus ? 'بازگشت به پنل‌ها' : 'تمرکز'}</span></button>}
 
       {/* Custom App Right-Click Context Menu */}
       <StudioContextMenu
