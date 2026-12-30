@@ -1051,9 +1051,24 @@ function StudioPreviewPageContent() {
             <details open={blocked} className="rounded-lg border border-amber-500/40 p-3 text-xs leading-6 text-amber-100">
               <summary className="cursor-pointer">کنترل ساخت · {compiledPlan.dfm.issues.length} مورد</summary>
               <ul className="list-inside list-disc">
-                {compiledPlan.dfm.issues.map((issue, index) => (
-                  <li key={index}>{issue.severity === "BLOCKED" ? "مانع ساخت" : "هشدار"} · {issue.anchor.partId} {issue.message}</li>
-                ))}
+                {compiledPlan.dfm.issues.map((issue, index) => {
+                  const owner = compiledPlan.rows.find(row => row.dfmIssues.includes(issue) ||
+                    row.bomItems.some(item => item.partId === issue.anchor.partId));
+                  const rowIndex = draft.rows.findIndex(r => r.studioRowId === owner?.studioRowId);
+                  return <li key={index} className="break-words">
+                    {issue.severity === "BLOCKED" ? "مانع ساخت" : "هشدار"} · {issue.code === "UNVERIFIED_WORKSHOP_STANDARDS"
+                      ? "تنظیمات پیش‌فرض کارگاه هنوز کالیبره نشده‌اند." : issue.message}
+                    {owner && rowIndex >= 0 && !isApprovalLocked && !convertedOrderInfo &&
+                      <button type="button" data-testid="review-edit-row"
+                        className="mx-2 rounded-md border border-teal-700 bg-teal-950 px-2 text-teal-100 hover:border-teal-300"
+                        onClick={() => {
+                          useStudioStore.getState().focusPartForEditing({
+                            rowId: owner.studioRowId, faceId: issue.anchor.faceId ?? null, tab: "dfm_revisions",
+                          });
+                          setActiveView("studio");
+                        }}>ویرایش ردیف {rowIndex+1}</button>}
+                  </li>;
+                })}
               </ul>
             </details>
           )}
@@ -1066,6 +1081,11 @@ function StudioPreviewPageContent() {
           <div className="rounded-lg bg-background p-2">
             <NestingPanel
               parts={nestingResult.nestableRawParts}
+              reviewProject={{
+                projectId, revision, engineVersion: compiledPlan.engineVersion, planRevision: compiledPlan.revision,
+                minRemainingWebMm: compiledPlan.workshopStandards.minRemainingWebMm,
+                warnings: compiledPlan.dfm.issues.map(i => i.message),
+              }}
               orderName={activeTitle}
               orderCode={projectId}
               sourceOrderId={convertedOrderInfo?.orderId}

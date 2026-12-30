@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Freeform CNC nesting separates stock by material and thickness. Studio checks every sheet against the project piece list and offers a review-only ArtCAM ZIP with closed contours, machining layers and a per-sheet manifest. Manufacturing issues linked to a row now reopen that row for editing.
+
 - Rectangular drawing board panels can snap to parallel edges and attach to six faces in 3D. Saved connections follow edits to the base panel. The preview highlights overlapping panel bounds and blocks conflicting connections. Missing references and collisions after edits appear in manufacturing checks.
 
 - The drawing board now lays out editable hinge cups on rectangular panels and cabinet doors and paired slide holes on drawer sides. Finished dimensions drive the bore centers, 3D markers and machining records. The ArtCAM review DXF keeps bores as circles and labels front and back layers separately, viewed from the front without flipping. Check drilling dimensions against the actual fittings and workshop settings.

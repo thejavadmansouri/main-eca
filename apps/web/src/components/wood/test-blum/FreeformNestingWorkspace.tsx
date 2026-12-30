@@ -42,6 +42,7 @@ import {
   convertOrderPartsToFreeformParts,
   type UnsupportedCncGeometry,
 } from "./cnc-order-parts";
+import { buildArtcamReviewFiles, checkArtcamOrder, type ReviewProject } from "./artcam-review";
 import { projectSheetOperations } from "./sheet-operations";
 import type { RawPartItem } from "./edge-deduction";
 
@@ -65,6 +66,7 @@ const PROVENANCE_LABELS: Record<FreeformGeometryProvenance, string> = {
 };
 
 interface FreeformNestingWorkspaceProps {
+  reviewProject?: ReviewProject;
   orderName?: string;
   /** ردیف‌های واقعی سفارش جاری؛ وقتی از NestingPanel باز می‌شود ارسال می‌شود. */
   orderParts?: RawPartItem[];
@@ -74,6 +76,7 @@ interface FreeformNestingWorkspaceProps {
 }
 
 export function FreeformNestingWorkspace({
+  reviewProject,
   orderName = "پروژه نستینگ CNC",
   orderParts,
   sourceOrderId,
@@ -131,6 +134,10 @@ export function FreeformNestingWorkspace({
         count: p.count,
         allowRotation: p.allowRotation,
         vertices: p.vertices,
+        material: p.material,
+        materialId: p.materialId,
+        materialProductId: p.materialProductId,
+        thicknessMm: p.thicknessMm,
       })),
     });
   }, [orderConversion, sourceOrderId]);
@@ -180,9 +187,27 @@ export function FreeformNestingWorkspace({
   const activeSheet = result.sheets[safeSheetIdx] || result.sheets[0] || null;
 
   const [showOperations, setShowOperations] = React.useState(true);
+  const needsReview = !!reviewProject;
+  const review = React.useMemo(() => needsReview && orderParts && orderConversion
+    ? checkArtcamOrder(result, orderParts, orderConversion) : undefined,
+    [result, orderParts, orderConversion, needsReview]);
+  const [packing, setPacking] = React.useState(false);
+  const exportReviewPack = async () => {
+    if (!reviewProject || !review || review.issues.length || packing) return;
+    setPacking(true);
+    try {
+      const files = await buildArtcamReviewFiles(review, reviewProject);
+      triggerBinaryDownload("artcam-review-r" + reviewProject.revision + ".zip", buildZipArchive(files));
+    } catch {
+      toast.error("بسته ساخته نشد. مرزهای بسته و عملیات ورق‌ها را بررسی کنید.");
+    } finally {
+      setPacking(false);
+    }
+  };
   const { operations, skipped } = React.useMemo(
-    () => activeSheet ? projectSheetOperations(activeSheet, orderParts ?? []) : { operations: [], skipped: [] },
-    [activeSheet, orderParts],
+    () => review?.sheets[safeSheetIdx] ?? (activeSheet
+      ? projectSheetOperations(activeSheet, orderParts ?? []) : { operations: [], skipped: [] }),
+    [review, safeSheetIdx, activeSheet, orderParts],
   );
   const operationGroups = React.useMemo(() => {
     const groups = new Map<string, { op: typeof operations[number]; count: number }>();
@@ -272,7 +297,7 @@ export function FreeformNestingWorkspace({
   };
 
   const handleExportAllZip = async () => {
-    if (!result.sheets.length) return;
+    if (!result.sheets.length || review?.issues.length) return;
     const files = await buildFreeformZipFiles(result);
     const zipBytes = buildZipArchive(files.map((f) => ({ name: f.filename, content: f.content })));
     triggerBinaryDownload(`kardo-freeform-dxf-${result.totalSheets}sheets.zip`, zipBytes);
@@ -342,11 +367,11 @@ export function FreeformNestingWorkspace({
             variant="outline"
             size="sm"
             onClick={handleExportAllZip}
-            disabled={!result.sheets.length}
+            disabled={!result.sheets.length || !!review?.issues.length}
             className="text-xs rounded-xl gap-1.5"
           >
             <Archive className="size-3.5" />
-            ZIP همه ورق‌ها
+            {review ? "ZIP فقط مرز قطعات" : "ZIP همه ورق‌ها"}
           </Button>
           <Button
             type="button"
@@ -360,6 +385,33 @@ export function FreeformNestingWorkspace({
           </Button>
         </div>
       </div>
+
+      {review && orderConversion && (
+        <section data-testid="review-check" className="rounded-xl border border-slate-700 bg-[#152735] p-3 text-xs text-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 leading-6">
+              <h3 className="font-semibold text-teal-200">بازبینی ArtCAM</h3>
+              <span>{toFa(review.matched)} از {toFa(review.required)} قطعه</span>
+              <span>{toFa(review.operationCount)} عملیات</span>
+              <span>{toFa(review.sheets.length)} فایل DXF و فهرست قطعات</span>
+            </div>
+            <Button type="button" data-testid="review-zip" onClick={exportReviewPack}
+              disabled={packing || !!review.issues.length}
+              className="gap-2 rounded-lg bg-teal-300 text-xs font-bold text-slate-950 hover:bg-teal-200">
+              <Archive className="size-4"/>{packing ? "در حال ساخت…" : "ZIP بازبینی ArtCAM"}
+            </Button>
+          </div>
+          {review.issues.length > 0 && <div role="status" className="mt-2 border-t border-slate-600 pt-2 leading-6 text-amber-200">
+            {review.issues.map(issue => <p key={issue} className="break-words">{issue}</p>)}
+            {parts.filter(p => p.sourcePartId).length !== orderConversion.parts.length &&
+              <button type="button" data-testid="review-restore" className="mt-1 rounded border border-teal-700 px-2 text-teal-200"
+                onClick={() => {
+                  setParts(prev => [...orderConversion.parts, ...prev.filter(p => !p.sourcePartId)]);
+                  setActiveSheetIdx(0);
+                }}>بازیابی قطعات پروژه</button>}
+          </div>}
+        </section>
+      )}
 
       {unsupportedParts.length > 0 && (
         <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs space-y-2 text-rose-700 dark:text-rose-300">
@@ -463,6 +515,8 @@ export function FreeformNestingWorkspace({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    aria-label={"حذف از چیدمان · " + p.name}
+                    data-testid="remove-sheet-part"
                     onClick={() => setParts((prev) => prev.filter((_, i) => i !== idx))}
                     className="size-7 text-destructive"
                   >
@@ -518,10 +572,12 @@ export function FreeformNestingWorkspace({
                   type="button"
                   size="sm"
                   variant={idx === safeSheetIdx ? "default" : "outline"}
+                  data-testid={"cnc-sheet-"+s.sheetNumber}
+                  aria-pressed={idx === safeSheetIdx}
                   onClick={() => setActiveSheetIdx(idx)}
                   className="text-xs rounded-xl"
                 >
-                  ورق {toFa(s.sheetNumber)} ({toFa(s.efficiency)}%)
+                  ورق {toFa(s.sheetNumber)} {s.stock?.thicknessMm ? "· " + toFa(s.stock.thicknessMm) + " میلی‌متر" : ""} ({toFa(s.efficiency)}%)
                 </Button>
               ))}
             </div>
@@ -533,6 +589,9 @@ export function FreeformNestingWorkspace({
                 <span>ورق شماره {toFa(activeSheet.sheetNumber)} — {activeSheet.widthMm}×{activeSheet.heightMm} mm</span>
                 <span className="font-mono text-emerald-400">{toFa(activeSheet.parts.length)} شکل · راندمان {toFa(activeSheet.efficiency)}%</span>
               </div>
+              {activeSheet.stock?.material && <p data-testid="sheet-stock" className="break-words text-xs text-teal-200">
+                {activeSheet.stock.material} · ضخامت {activeSheet.stock.thicknessMm ? toFa(activeSheet.stock.thicknessMm) + " میلی‌متر" : "نامشخص"}
+              </p>}
               {activeSheet.parts.length > 0 && (
                 <div className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs leading-6 text-slate-200">
                   <div className="flex flex-wrap items-center justify-between gap-2">

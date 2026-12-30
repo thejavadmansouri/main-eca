@@ -23,6 +23,7 @@ import { TabbedSheetsView } from "./TabbedSheetsView";
 import { Label5x5Modal } from "./Label5x5Modal";
 import { generatePartLabelData, type LabelData } from "./print-label-5x5";
 import { SawOptimizerToolbar, type SawOptimizerState } from "./SawOptimizerToolbar";
+import type { ReviewProject } from "./artcam-review";
 import { FreeformNestingWorkspace } from "./FreeformNestingWorkspace";
 import { LinearOptimizerWorkspace } from "./LinearOptimizerWorkspace";
 import type { LinearPartInput } from "./linear-optimizer";
@@ -84,6 +85,7 @@ export function extractLinearPartsFromCutlist(parts: RawPartItem[]): LinearPartI
 }
 
 export interface NestingPanelProps {
+  reviewProject?: ReviewProject;
   parts: RawPartItem[];
   orderName?: string;
   orderCode?: string;
@@ -98,6 +100,7 @@ export interface NestingPanelProps {
 }
 
 export function NestingPanel({
+  reviewProject,
   parts = [],
   orderName = "پروژه صنایع چوب کاردو",
   orderCode = "",
@@ -382,6 +385,7 @@ export function NestingPanel({
         <FreeformNestingWorkspace
           orderName={orderName}
           orderParts={parts}
+          reviewProject={reviewProject}
           sourceOrderId={sourceOrderId}
           sheetWidthMm={sawState.sheetWidth}
           sheetHeightMm={sawState.sheetHeight}

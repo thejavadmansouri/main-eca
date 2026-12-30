@@ -51,6 +51,9 @@ export interface FreeformPartInput {
   apexRatio?: number;
   vertices?: Point2D[];
   material?: string;
+  materialId?: string;
+  materialProductId?: string;
+  thicknessMm?: number;
   color?: string;
   allowRotation?: boolean;
   rotationStepDeg?: number;
@@ -99,7 +102,14 @@ export interface PlacedFreeformPart {
   notes?: string;
 }
 
+export type SheetStock = Pick<FreeformPartInput, 'material' | 'materialId' | 'materialProductId' | 'thicknessMm'>;
+
+export function sheetStockKey(stock: SheetStock) {
+  return JSON.stringify([stock.materialProductId, stock.materialId, stock.material, stock.thicknessMm]);
+}
+
 export interface FreeformSheetResult {
+  stock?: SheetStock;
   sheetNumber: number;
   widthMm: number;
   heightMm: number;
@@ -500,6 +510,7 @@ export function optimizeFreeformNesting(
     rotStep: number;
     notes?: string;
     inputRef: FreeformPartInput;
+    stockKey: string;
   }
 
   const expanded: ExpandedShape[] = [];
@@ -529,6 +540,7 @@ export function optimizeFreeformNesting(
         rotStep,
         notes: inp.notes,
         inputRef: inp,
+        stockKey: sheetStockKey(inp),
       });
     }
   });
@@ -537,6 +549,8 @@ export function optimizeFreeformNesting(
   expanded.sort((a, b) => b.areaMm2 - a.areaMm2);
 
   interface SheetState {
+    stockKey: string;
+    stock: SheetStock;
     sheetNumber: number;
     parts: PlacedFreeformPart[];
     obstacles: ObstacleEntry[];
@@ -546,7 +560,9 @@ export function optimizeFreeformNesting(
   const sheetStates: SheetState[] = [];
   const unplacedParts: FreeformUnplacedPart[] = [];
 
-  const createSheetState = (sheetNumber: number): SheetState => {
+  const createSheetState = (sheetNumber: number, piece: ExpandedShape): SheetState => {
+    const { material, materialId, materialProductId, thicknessMm } = piece.inputRef;
+    const stock = { material, materialId, materialProductId, thicknessMm };
     const zones = exclusionZones.filter(
       (z) => z.sheetIndex == null || z.sheetIndex === sheetNumber,
     );
@@ -554,7 +570,7 @@ export function optimizeFreeformNesting(
       const poly = zoneToPolygon(z);
       return { poly, bbox: getPolygonBBox(poly), minSep: 1 };
     });
-    return { sheetNumber, parts: [], obstacles, zones };
+    return { sheetNumber, stockKey: piece.stockKey, stock, parts: [], obstacles, zones };
   };
 
   const gridStep = Math.max(12, Math.min(32, Math.round(Math.min(sheetWidthMm, sheetHeightMm) / 50)));
@@ -726,13 +742,14 @@ export function optimizeFreeformNesting(
 
     let placed = false;
     for (const st of sheetStates) {
+      if (st.stockKey !== piece.stockKey) continue;
       if (tryPlaceOnSheet(piece, st)) {
         placed = true;
         break;
       }
     }
     if (!placed) {
-      const nextSheet = createSheetState(sheetStates.length + 1);
+      const nextSheet = createSheetState(sheetStates.length + 1, piece);
       if (tryPlaceOnSheet(piece, nextSheet)) {
         sheetStates.push(nextSheet);
       } else {
@@ -757,6 +774,7 @@ export function optimizeFreeformNesting(
     totalPartsPlaced += st.parts.length;
     return {
       sheetNumber: st.sheetNumber,
+      stock: st.stock,
       widthMm: sheetWidthMm,
       heightMm: sheetHeightMm,
       edgeClearanceMm,
