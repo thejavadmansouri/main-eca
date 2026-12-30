@@ -419,6 +419,10 @@ export class VouchersController {
       if (!original) {
         throw new NotFoundException('سند مورد نظر یافت نشد.');
       }
+      // Pre-migration salary and advance payments also used MANUAL.
+      if (/^HR-(salary|advance)-/.test(original.idempotencyKey)) {
+        throw new BadRequestException('سند حقوق و مساعده به پروندهٔ پرسنلی متصل است و جداگانه قابل ابطال نیست.');
+      }
       if (original.sourceType !== VoucherSourceType.MANUAL) {
         throw new BadRequestException(
           'فقط اسناد حسابداری دستی از این مسیر قابل ابطال هستند.',

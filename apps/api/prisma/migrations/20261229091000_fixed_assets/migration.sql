@@ -1,0 +1,17 @@
+ALTER TYPE "FixedAccount" ADD VALUE 'FIXED_ASSETS';
+ALTER TYPE "FixedAccount" ADD VALUE 'ACCUMULATED_DEPRECIATION';
+CREATE TABLE "FixedAsset" (
+  "id" TEXT PRIMARY KEY,
+  "number" SERIAL NOT NULL,
+  "name" TEXT NOT NULL,
+  "category" TEXT NOT NULL,
+  "cost" DOUBLE PRECISION NOT NULL,
+  "residual" DOUBLE PRECISION NOT NULL,
+  "usefulMonths" INTEGER NOT NULL,
+  "postedMonths" INTEGER NOT NULL DEFAULT 0,
+  "accumulated" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  "startedAt" TIMESTAMP(3) NOT NULL,
+  "disposedAt" TIMESTAMP(3),
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX "FixedAsset_number_key" ON "FixedAsset"("number");

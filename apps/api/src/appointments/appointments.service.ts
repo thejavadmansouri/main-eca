@@ -15,6 +15,7 @@ import {
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../realtime/events.gateway';
+import { AppointmentsGoogleService } from './appointments-google.service';
 import { AppointmentsRemindersService } from './appointments-reminders.service';
 import { effectiveRange, intervalsOverlap } from './appointments-overlap';
 import {
@@ -63,9 +64,21 @@ export class AppointmentsService {
     private readonly prisma: PrismaService,
     private readonly reminders: AppointmentsRemindersService,
     @Optional() private readonly events?: EventsGateway,
+    @Optional() private readonly google?: AppointmentsGoogleService,
   ) {}
 
+  private readonly pushes = new Map<string, Promise<unknown>>();
+
   private emitChanged(appointmentId?: string | null) {
+    if (appointmentId && this.google && process.env.GOOGLE_CALENDAR_AUTO_SYNC === 'true') {
+      const previous = this.pushes.get(appointmentId) ?? Promise.resolve();
+      const pending = previous.then(() => this.google?.pushAppointment(appointmentId))
+        .catch(() => this.log.warn('Google calendar push failed'))
+        .finally(() => {
+          if (this.pushes.get(appointmentId) === pending) this.pushes.delete(appointmentId);
+        });
+      this.pushes.set(appointmentId, pending);
+    }
     this.events?.broadcast({
       type: 'appointment.changed',
       appointmentId: appointmentId ?? null,
@@ -844,7 +857,12 @@ export class AppointmentsService {
         nextStatus === AppointmentStatus.COMPLETED ||
         nextStatus === AppointmentStatus.NO_SHOW
       ) {
-        await this.reminders.cancelQueuedForAppointment(id, tx);
+        if (cancelledNow || nextStatus !== AppointmentStatus.CANCELLED) {
+          await this.reminders.cancelQueuedForAppointment(id, tx);
+        }
+        if (cancelledNow) {
+          await this.reminders.scheduleForAppointment(id, { version: newVersion, purpose: 'CANCELLED' }, tx);
+        }
       } else if (
         timeChanged ||
         dto.inviteChannels !== undefined ||
@@ -1030,6 +1048,7 @@ export class AppointmentsService {
   async cancel(id: string, dto: { reason?: string; version: number }, actor?: any) {
     const existing = await this.prisma.appointment.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('قرار یافت نشد');
+    if (existing.status === AppointmentStatus.CANCELLED) return this.getById(id);
 
     await this.prisma.$transaction(async (tx) => {
       const updated = await tx.appointment.updateMany({
@@ -1051,6 +1070,7 @@ export class AppointmentsService {
         },
       });
       await this.reminders.cancelQueuedForAppointment(id, tx);
+      await this.reminders.scheduleForAppointment(id, { version: dto.version + 1, purpose: 'CANCELLED' }, tx);
 
       if (existing.crmLeadId) {
         await this.syncCrmOnAppointmentEvent(tx, {
@@ -1248,7 +1268,9 @@ export class AppointmentsService {
     const free: Array<{ startTime: string; endTime: string }> = [];
     let cursor = from.getTime();
 
+    const earliest = Date.now() + (settings?.bookingLeadMinutes ?? 0) * 60_000;
     const withinWorkingHours = (ms: number): boolean => {
+      if (ms < earliest) return false;
       return this.slotWithinWorkingHours(new Date(ms), duration, settings);
     };
 
@@ -1369,11 +1391,31 @@ export class AppointmentsService {
 
   // ───────────────────────── لینک رزرو ─────────────────────────
 
-  createBookingLink(dto: CreateBookingLinkDto) {
+  private async publicTemplate(typeId?: string | null, resourceId?: string | null) {
+    if (!typeId || !resourceId) throw new BadRequestException('نوع قرار و منبع رزرو را تعیین کنید');
+    const [type, resource, settings] = await Promise.all([
+      this.prisma.appointmentType.findUnique({ where: { id: typeId } }),
+      this.prisma.appointmentResource.findUnique({ where: { id: resourceId } }),
+      this.getSettings(),
+    ]);
+    if (!type?.isActive || !resource?.isActive) throw new BadRequestException('این زمان‌بندی فعال نیست');
+    return {
+      type, typeId, title: type.title, responsibleUserId: resource.userId,
+      address: null, timezone: settings.timezone, resourceAssignments: [{ resourceId }],
+    };
+  }
+
+  async createBookingLink(dto: CreateBookingLinkDto) {
+    if (!dto.appointmentId) {
+      if (dto.purpose !== 'BOOK' || dto.guestId) throw new BadRequestException('قرار الزامی است');
+      await this.publicTemplate(dto.typeId, dto.resourceId);
+    }
     const token = randomBytes(24).toString('hex');
     return this.prisma.appointmentBookingLink.create({
       data: {
         token,
+        typeId: dto.appointmentId ? null : dto.typeId,
+        resourceId: dto.appointmentId ? null : dto.resourceId,
         appointmentId: dto.appointmentId ?? null,
         guestId: dto.guestId ?? null,
         purpose: dto.purpose as any,
@@ -1382,9 +1424,9 @@ export class AppointmentsService {
     });
   }
 
-  listBookingLinks(appointmentId?: string) {
+  listBookingLinks(appointmentId?: string, standalone = false) {
     return this.prisma.appointmentBookingLink.findMany({
-      where: appointmentId ? { appointmentId } : undefined,
+      where: standalone ? { appointmentId: null, typeId: { not: null }, revokedAt: null } : appointmentId ? { appointmentId } : undefined,
       orderBy: { createdAt: 'desc' },
     });
   }
@@ -1406,7 +1448,9 @@ export class AppointmentsService {
   async resolveBookingLink(token: string) {
     const link = await this.validLink(token);
     if (!link.appointmentId) {
+      const { type } = await this.publicTemplate(link.typeId, link.resourceId);
       return {
+        type: { title: type.title, durationMinutes: type.durationMinutes },
         token: link.token,
         purpose: link.purpose,
         expiresAt: link.expiresAt,
@@ -1446,7 +1490,7 @@ export class AppointmentsService {
   /** ساعت‌های آزاد برای رزرو عمومی — فقط بازه‌های مجاز، بدون جزئیاتِ قرارهای دیگر. */
   async publicAvailability(token: string, from: string, to: string) {
     const link = await this.validLink(token);
-    if (!link.appointmentId) throw new BadRequestException('لینک رزرو نامعتبر است');
+
     const fromDate = new Date(from);
     const toDate = new Date(to);
     if (
@@ -1462,10 +1506,12 @@ export class AppointmentsService {
         ? new Date(fromDate.getTime() + maxSpanMs).toISOString()
         : to;
 
-    const context = await this.prisma.appointment.findUnique({
-      where: { id: link.appointmentId },
-      include: { type: true, resourceAssignments: true },
-    });
+    const context = link.appointmentId
+      ? await this.prisma.appointment.findUnique({
+          where: { id: link.appointmentId },
+          include: { type: true, resourceAssignments: true },
+        })
+      : await this.publicTemplate(link.typeId, link.resourceId);
     if (!context) throw new NotFoundException('قرار یافت نشد');
     const resourceIds = context.resourceAssignments.map((r) => r.resourceId);
     const { free } = await this.availability({
@@ -1478,6 +1524,13 @@ export class AppointmentsService {
   }
 
   /** ثبت نهایی عمومی — همان کنترل تداخل داخلی را اجرا می‌کند. */
+  private async checkBookingStart(start: Date) {
+    const settings = await this.getSettings();
+    if (!Number.isFinite(start.getTime()) || start.getTime() <= Date.now() + (settings?.bookingLeadMinutes ?? 0) * 60_000) {
+      throw new BadRequestException('برای رزرو این ساعت دیر شده است. زمان دیگری انتخاب کنید.');
+    }
+  }
+
   async publicBook(token: string, dto: {
     startTime: string;
     endTime?: string;
@@ -1488,12 +1541,14 @@ export class AppointmentsService {
   }) {
     const link = await this.validLink(token);
     if (link.purpose !== 'BOOK') throw new BadRequestException('این لینک برای رزرو نیست');
-    if (!link.appointmentId) throw new BadRequestException('لینک رزرو نامعتبر است');
 
-    const context = await this.prisma.appointment.findUnique({
-      where: { id: link.appointmentId },
-      include: { type: true, resourceAssignments: true },
-    });
+
+    const context = link.appointmentId
+      ? await this.prisma.appointment.findUnique({
+          where: { id: link.appointmentId },
+          include: { type: true, resourceAssignments: true },
+        })
+      : await this.publicTemplate(link.typeId, link.resourceId);
     if (!context) throw new NotFoundException('قرار یافت نشد');
 
     const start = new Date(dto.startTime);
@@ -1503,8 +1558,13 @@ export class AppointmentsService {
     if (end.getTime() <= start.getTime()) {
       throw new BadRequestException('پایان قرار باید بعد از شروع آن باشد');
     }
-    if (start.getTime() <= Date.now()) {
-      throw new BadRequestException('زمان انتخابی گذشته است — ساعت دیگری انتخاب کنید');
+    await this.checkBookingStart(start);
+    if (!link.appointmentId) {
+      const settings = await this.getSettings();
+      if (end.getTime() - start.getTime() !== context.type.durationMinutes * 60000 ||
+          !this.slotWithinWorkingHours(start, context.type.durationMinutes, settings)) {
+        throw new BadRequestException('زمان رزرو مجاز نیست');
+      }
     }
 
     const resourceIds = context.resourceAssignments.map((r) => r.resourceId);
@@ -1587,14 +1647,17 @@ export class AppointmentsService {
     const guest = await this.guestForLink(link);
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.appointment.update({
-        where: { id: guest.appointmentId },
-        data: { status: AppointmentStatus.CANCELLED },
+      const changed = await tx.appointment.updateMany({
+        where: { id: guest.appointmentId, status: { not: AppointmentStatus.CANCELLED } },
+        data: { status: AppointmentStatus.CANCELLED, version: { increment: 1 } },
       });
+      if (!changed.count) return;
+      const { version } = await tx.appointment.findUniqueOrThrow({ where: { id: guest.appointmentId } });
       await tx.appointmentHistory.create({
         data: { appointmentId: guest.appointmentId, changeType: 'CANCELLED', note: 'لغو توسط مهمان' },
       });
       await this.reminders.cancelQueuedForAppointment(guest.appointmentId, tx);
+      await this.reminders.scheduleForAppointment(guest.appointmentId, { version, purpose: 'CANCELLED' }, tx);
     });
     this.emitChanged(guest.appointmentId);
     return { cancelled: true };
@@ -1625,6 +1688,7 @@ export class AppointmentsService {
       throw new BadRequestException('پایان قرار باید بعد از شروع آن باشد');
     }
 
+    await this.checkBookingStart(start);
     const resourceIds = existing.resourceAssignments.map((r) => r.resourceId);
 
     await this.prisma.$transaction(async (tx) => {

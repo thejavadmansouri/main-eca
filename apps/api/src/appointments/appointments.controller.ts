@@ -210,8 +210,8 @@ export class AppointmentsController {
 
   @Get('booking-links')
   @AppointmentsPermission('view')
-  listBookingLinks(@Query('appointmentId') appointmentId?: string) {
-    return this.service.listBookingLinks(appointmentId);
+  listBookingLinks(@Query('appointmentId') appointmentId?: string, @Query('standalone') standalone?: string) {
+    return this.service.listBookingLinks(appointmentId, standalone === '1');
   }
 
   /** پردازش صوت یا متن قرار (پیشنهاد هوشمند + کنترل تداخل — ذخیره اختیاری صدا). */
@@ -315,7 +315,7 @@ export class AppointmentsController {
     @Param('id') id: string,
     @Body() dto: { guestId?: string; purpose: string; expiresAt?: string },
   ) {
-    return this.service.createBookingLink({ appointmentId: id, ...dto });
+    return this.service.createBookingLink({ ...dto, appointmentId: id });
   }
 
   @Post('booking-links/:id/revoke')

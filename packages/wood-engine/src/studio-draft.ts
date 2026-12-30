@@ -1,3 +1,6 @@
+import type { BoardMate } from './manufacturing/board-mate.js';
+import { compileHardwareDrilling, type HardwareDrilling } from './geometry/hardware-drilling.js';
+import { resolveBoardMounts, type BoardMount } from './manufacturing/board-mount.js';
 import { z } from 'zod';
 import {
   type Dimensions,
@@ -53,9 +56,11 @@ import type { StaveSurfaceSpec } from './geometry/surface/surface-schema.js';
 import { solveSurfaceSpec } from './geometry/surface/surface-solver.js';
 import {
   checkCncExporterSupport,
+  isPolygonSelfIntersecting,
   DEFAULT_SUPPORTED_CNC_EXPORT_OPS,
 } from './geometry/surface/face-features.js';
 import type { PositiveVolumeBomPartSpec } from './geometry/surface/positive-volumes.js';
+import type { ShapeDocumentSpec } from './geometry/shape-composer/shape-boolean-solver.js';
 import {
   type ColumnSpec,
   solvePolygonColumn,
@@ -119,6 +124,9 @@ import {
   buildCompositeColumnPlacements3D,
   buildCurveArchPlacements3D,
   buildFlatPanelPlacements3D,
+  boardPanelRole,
+  boardPanelRoles,
+  type BoardPanelRole,
   buildPolygonColumnPlacements3D,
   buildRectFilletedColumnPlacements3D,
   type CurveChildPlacementRecord,
@@ -453,7 +461,29 @@ export const studioRowKindSchema = z.enum([
 ]);
 export type StudioRowKind = z.infer<typeof studioRowKindSchema>;
 
+// A closed external trim path on the finished face, in mm from bottom left.
+// The blank remains rectangular for saw placement and stock accounting.
+export function validPanelOutline(value: unknown, w: number, h: number): value is {xMm:number; yMm:number}[] {
+  if (!Array.isArray(value) || value.length < 3 || value.length > 2048 ||
+    !value.every(p => Number.isFinite(p?.xMm) && Number.isFinite(p?.yMm) &&
+      p.xMm >= 0 && p.xMm <= w && p.yMm >= 0 && p.yMm <= h)) return false;
+  const xs = value.map(p => p.xMm), ys = value.map(p => p.yMm);
+  if (Math.min(...xs) !== 0 || Math.min(...ys) !== 0 ||
+      Math.abs(Math.max(...xs)-w) > 1e-6 || Math.abs(Math.max(...ys)-h) > 1e-6) return false;
+  let area = 0;
+  for (let i=0;i<value.length;i++) {
+    const a = value[i], b = value[(i+1)%value.length];
+    if (a.xMm === b.xMm && a.yMm === b.yMm) return false;
+    area += a.xMm*b.yMm - a.yMm*b.xMm;
+  }
+  return Math.abs(area) > 1e-6 && !isPolygonSelfIntersecting(value);
+}
+
 export interface StudioFlatPanelSpec {
+  boardMount?: BoardMount;
+  boardMate?: BoardMate;
+  panelRole?: BoardPanelRole;
+  panelOutlineMm?: { xMm: number; yMm: number }[];
   productCategory?: 'DOOR' | 'DRAWER' | 'PANEL' | 'GENERAL';
   partName?: string;
   widthMm?: number;
@@ -479,6 +509,7 @@ export interface StudioFlatPanelSpec {
   preserveExplicitOrder?: boolean;
   miterTiming?: MiterTiming;
   frontGrooveDepthMm?: number;
+  boardDrilling?: HardwareDrilling;
   hingeCupDepthMm?: number;
   hasHingeCup?: boolean;
   hingeCount?: number;
@@ -492,9 +523,16 @@ export interface StudioFlatPanelSpec {
   cncBedId?: string;
   itemKind?: string;
   doorControlSpecs?: Record<string, unknown>;
+  shapeDocument?: ShapeDocumentSpec;
 }
 
 export interface StudioColumnFaceOverride {
+  /** Door-grid fields on the manufactured panel, independent of the column path. */
+  panelOptions?: StudioRow['options'];
+  panelLabel?: string;
+  panelQuantity?: number;
+  panelRole?: MaterialRole;
+  productCategory?: StudioFlatPanelSpec['productCategory'];
   faceId?: string;
   role?: ColumnFaceRole;
   canvas?: FaceCanvas;
@@ -561,6 +599,7 @@ export interface StudioCurveArchRowSpec {
   curveArchSpec?: CurveArchSpec | Record<string, unknown>;
   materialId?: string;
   materialType?: string;
+  finish?: string;
   substructureMaterialId?: string;
   substructureMaterialType?: string;
   layerMaterialIds?: Record<number, string>;
@@ -577,6 +616,7 @@ export interface StudioCurveArchRowSpec {
   sheetId?: string;
   cncBedId?: string;
   slotCouplings?: Record<string, unknown>[];
+  shapeDocument?: ShapeDocumentSpec;
 }
 
 export const studioRowSchema = z.strictObject({
@@ -738,6 +778,10 @@ export function duplicateStudioRow(
           targetId,
         ).spec as unknown as Record<string, unknown>)
       : (stripInstanceRefs(deepClone(source.spec)) as Record<string, unknown>);
+  if (source.kind === 'FLAT_PANEL') {
+    delete clonedSpec.boardMount;
+    delete clonedSpec.boardMate;
+  }
   const clonedRow: StudioRow = {
     ...deepClone(source),
     studioRowId: targetId,
@@ -2291,7 +2335,7 @@ function prepareColumnHeightAndPlatesContext(opts: {
   if (heightPlan.staveHeightMm > 0 && overlayDeductMm > 0) {
     adjustedColSpec = {
       ...adjustedColSpec,
-      ...(adjustedColSpec.heightMm !== undefined || adjustedColSpec.kind === 'STAVE_CHAIN' || adjustedColSpec.kind === 'COMPOSITE_STRIPS'
+      ...(adjustedColSpec.heightMm !== undefined || adjustedColSpec.kind === 'COMPOSITE_STRIPS'
         ? { heightMm: heightPlan.staveHeightMm }
         : {}),
       ...(stavesArr.length > 0
@@ -2899,6 +2943,15 @@ interface CompiledSingleRowOutput {
   rowIssues: DfmIssue[];
 }
 
+function cupAnchors(ops: Record<string, unknown>[], dims: Dimensions, thickness: number): AssemblyPlacement3D['jointAnchors'] {
+  return ops.filter(op => op.type === 'CIRCULAR_HOLE' && op.hardware === 'hinge').map((op, index) => ({
+    anchorId: 'hinge-cup-' + (index+1), jointKind: 'HINGE_CUP',
+    localPosMm: { x: Number(op.centerXMm) - dims.widthMm / 2,
+      y: Number(op.centerYMm) - dims.heightMm / 2, z: -thickness / 2 },
+    normal: { x: 0, y: 0, z: -1 },
+  }));
+}
+
 function resolveCncToolDiameterMm(toolId?: string): number | undefined {
   if (!toolId) return undefined;
   const match = /(\d+(?:\.\d+)?)\s*MM/i.exec(toolId.trim());
@@ -3013,7 +3066,14 @@ function compileSingleStudioRow(
         ? (resolvedRowOptionTree['grain.direction'].effectiveValue as SkinGrainDirection)
         : undefined;
     const baseGrain: SkinGrainDirection = sp.grainDirection ?? grainFromOption ?? 'NONE';
-    const isFacadeFlat = sp.productCategory === 'DOOR' || sp.productCategory === 'DRAWER' || sp.productCategory === 'PANEL';
+    const panelRole = boardPanelRole(sp);
+    const isFacadeFlat = sp.productCategory === 'DOOR' || sp.productCategory === 'DRAWER' || (sp.productCategory === 'PANEL' && !panelRole);
+    const roleName = panelRole ? boardPanelRoles[panelRole].labelFa : row.spec.boardOriginMm
+      ? sp.productCategory === 'DOOR' ? 'درب' : sp.productCategory === 'DRAWER' ? 'جلوکشو' : undefined
+      : undefined;
+    const name = sp.partName || row.label;
+    const panelName = roleName ? (name && name !== roleName ? `${name} · ${roleName}` : roleName)
+      : name ?? `${sp.productCategory ?? 'PANEL'} (${row.studioRowId})`;
     const grainDirection: SkinGrainDirection =
       activeCalc?.edgeAndCutting.grainPolicy === 'FREE_ALL'
         ? 'NONE'
@@ -3171,7 +3231,33 @@ function compileSingleStudioRow(
           });
         }
 
-        const cncOps = hasExplicitCncOps ? sp.cncOps! : surfacePlan.cncOps;
+        const cncOps = [...(hasExplicitCncOps ? sp.cncOps! : surfacePlan.cncOps)];
+        if (sp.panelOutlineMm !== undefined) {
+          if (!validPanelOutline(sp.panelOutlineMm, finishedDims.widthMm, finishedDims.heightMm)) {
+            rowIssues.push({ code: 'INVALID_DIMENSIONS', severity: 'BLOCKED',
+              message: 'مرز بیرونی با ابعاد قطعه سازگار نیست.', anchor: { partId: pId, field: 'panelOutlineMm' } });
+          } else {
+            cncOps.push({ type: 'PANEL_OUTLINE', opId: 'outer', face: 'FRONT', through: true,
+              depthMm: thicknessMm, vertices: sp.panelOutlineMm });
+          }
+        }
+        if (sp.boardDrilling !== undefined) {
+          // The advanced inspector owns the side and count. Replace generic
+          // option markers with the actual bores, never emit both.
+          const pattern = { ...sp.boardDrilling, side: effectiveHingeSide, count: effectiveHingeCount, depthMm: hingeCupDepthMm };
+          for (let i = cncOps.length - 1; i >= 0; i--) {
+            if (cncOps[i]!.type === 'HINGE_CUP_DRILL' || cncOps[i]!.type === 'HINGE_CUP_COUNT') cncOps.splice(i, 1);
+          }
+          if (effectiveHingeSide !== 'none') {
+            const drilling = compileHardwareDrilling(pattern, {
+              partId: pId, ...finishedDims, thicknessMm, role: 'DOOR', otherOps: cncOps,
+              frontDepthMm: sp.frontGrooveDepthMm ?? surfacePlan.maxFrontDepthMm,
+              minRemainingWebMm: sp.minRemainingWebMm ?? standards.minRemainingWebMm, toolDiameterMm: projectToolDiameterMm,
+            });
+            rowIssues.push(...drilling.issues);
+            cncOps.push(...drilling.cncOps);
+          }
+        }
         const effectiveHasMiter45 = Boolean(sp.hasMiter45) || optionOutputs.hasMiter;
         const frontGrooveDepthMm = sp.frontGrooveDepthMm ?? surfacePlan.maxFrontDepthMm;
         const requiresCnc =
@@ -3271,7 +3357,7 @@ function compileSingleStudioRow(
           doublingEntry?.enabled
             ? solvePanelDoublingParts({
                 partId: pId,
-                baseLabel: sp.partName ?? row.label ?? `${sp.productCategory ?? 'PANEL'} (${row.studioRowId})`,
+                baseLabel: panelName,
                 panelWidthMm: finishedDims.widthMm,
                 panelHeightMm: finishedDims.heightMm,
                 baseThicknessMm: thicknessMm,
@@ -3318,7 +3404,7 @@ function compileSingleStudioRow(
           studioRowId: row.studioRowId,
           partId: pId,
           partKey: 'panel',
-          partName: sp.partName ?? row.label ?? `${sp.productCategory ?? 'PANEL'} (${row.studioRowId})`,
+          partName: panelName,
           partKind: 'COMPONENT',
           bomKind: 'SHEET_PART',
           materialRole: role,
@@ -3525,6 +3611,7 @@ function compileSingleStudioRow(
         );
 
         rowPlacements3D = buildFlatPanelPlacements3D({
+          panelRole,
           studioRowId: row.studioRowId,
           partId: pId,
           pieceInstanceIds: pieceIds,
@@ -3536,6 +3623,9 @@ function compileSingleStudioRow(
           hingeCount: effectiveHingeCount,
           hingeSide: effectiveHingeSide,
         });
+        if (sp.boardDrilling) {
+          for (const placement of rowPlacements3D) placement.jointAnchors = cupAnchors(cncOps, finishedDims, thicknessMm);
+        }
 
         dfmParts.push({
           partId: pId,
@@ -3600,6 +3690,105 @@ function compileSingleStudioRow(
   } else if (row.kind === 'COLUMN') {
     const sp = row.spec as StudioColumnRowSpec;
     const colCount = row.quantity;
+    function panelCut(
+      original: Dimensions,
+      raw: Dimensions,
+      treeInput: OptionTreeInput,
+      faceTree: Record<string, ResolvedOptionEntry>,
+      pId: string,
+      opts?: StudioRow['options'],
+    ): { cutDims: Dimensions; edgeBandsMm: EdgeBands } {
+      const unchanged = { cutDims: original, edgeBandsMm: {} };
+      if (!opts) return unchanged;
+      const specified = (key: string) => opts[key] && opts[key]?.state !== 'INHERITED';
+      const bands = specified('edge.bandsMm') || specified('edge.thicknessMm') || treeInput.faceEdges
+        ? resolveFlatPanelEdgeBands({
+            sp: {}, row: { ...row, options: opts }, defaults, scopedProjOpts, faceTree, treeInput,
+          })
+        : {};
+      const press = 'allowance.pressOversizePerSideMm';
+      const trim = 'allowance.cncTrimOversizePerSideMm';
+      const customAllowance = specified(press) || specified(trim);
+      const mm = (key: string, fallback = 0) => {
+        const entry = faceTree[key];
+        return entry?.enabled && typeof entry.effectiveValue === 'number' ? entry.effectiveValue : fallback;
+      };
+      const result = calculateCutDimensions({
+        finishedDims: customAllowance ? raw : original,
+        edgeBandsMm: activeCalc && !activeCalc.edgeAndCutting.deductEdgeBandFromCut ? {} : bands,
+        pressOversizePerSideMm: customAllowance ? mm(press) : 0,
+        cncTrimOversizePerSideMm: customAllowance ? mm(trim) : 0,
+        ignoreUnderMm: mm('allowance.ignoreUnderMm', 0.5),
+      });
+      if (result.status === 'BLOCKED') {
+        rowIssues.push(...result.issues.map(issue => ({ ...issue, anchor: { ...issue.anchor, partId: pId } })));
+        return unchanged;
+      }
+      return { cutDims: result.cutDims, edgeBandsMm: activeCalc && !activeCalc.edgeAndCutting.deductEdgeBandFromCut
+        ? bands : result.edgeBandsMm };
+    }
+
+    const appendSurfaceParts = (
+      surfacePlan: ReturnType<typeof solveSurfaceSpec>,
+      key: string,
+      resolvedFaceId: string,
+      thicknessMm: number,
+      faceMatId: string,
+      faceMatType: string,
+      faceGrain: SkinGrainDirection,
+      faceFinish?: string,
+      quantity = colCount,
+    ) => {
+      for (const cons of surfacePlan.consumables) {
+        const consKey = `${key}-consumable-${cons.id}`;
+        rowBom.push(
+          createConsumableBomItem({
+            studioRowId: row.studioRowId,
+            partId: partId(orderId, row.studioRowId, consKey),
+            partKey: consKey,
+            consumable: cons,
+            quantity,
+            faceId: resolvedFaceId,
+          }),
+        );
+      }
+
+      for (const acc of surfacePlan.accessories) {
+        const accKey = `${key}-accessory-${acc.id}`;
+        rowBom.push(
+          createAccessoryBomItem({
+            studioRowId: row.studioRowId,
+            partId: partId(orderId, row.studioRowId, accKey),
+            partKey: accKey,
+            accessory: acc,
+            rowQuantity: quantity,
+            defaultMaterialId: faceMatId,
+            defaultMaterialType: faceMatType,
+            defaultThicknessMm: thicknessMm,
+            faceId: resolvedFaceId,
+          }),
+        );
+      }
+
+      for (const pvPart of surfacePlan.positiveVolumeBomParts) {
+        const pvKey = `${key}-${pvPart.partKey}`;
+        rowBom.push(
+          createPositiveVolumeBomItem({
+            studioRowId: row.studioRowId,
+            partId: partId(orderId, row.studioRowId, pvKey),
+            partKey: pvKey,
+            partSpec: pvPart,
+            rowQuantity: quantity,
+            defaultMaterialId: faceMatId,
+            defaultMaterialType: faceMatType,
+            defaultGrainDirection: faceGrain,
+            faceId: resolvedFaceId,
+            coating: faceFinish,
+            issues: rowIssues,
+          }),
+        );
+      }
+    };
     const bindingMode = sp.bindingMode ?? defaultBindingMode;
     const materialId = sp.materialId ?? defaultMaterialId;
     const materialType = sp.materialType ?? defaultMaterialType;
@@ -3947,7 +4136,9 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? specOv?.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' ? finishFromOpt : undefined) ??
+                specOv?.finish ?? sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
@@ -4768,6 +4959,8 @@ function compileSingleStudioRow(
               string,
               {
                 pId: string;
+                edgeBandsMm: EdgeBands;
+                quantity: number;
                 edgeBevelsDeg: Partial<Record<EdgeCode, number>>;
                 route: Route;
                 finishedDims: Dimensions;
@@ -4799,22 +4992,30 @@ function compileSingleStudioRow(
               const resolvedFaceId = override?.faceId ?? stave.id;
               const effectiveFaceRole: ColumnFaceRole = override?.role ?? stave.role;
               const role: MaterialRole =
-                effectiveFaceRole === 'HIDDEN_WALL' ? 'HIDDEN_SUBSTRUCTURE' : 'VISIBLE_FACADE';
+                override?.panelRole ?? (effectiveFaceRole === 'HIDDEN_WALL' ? 'HIDDEN_SUBSTRUCTURE' : 'VISIBLE_FACADE');
               const pId = partId(orderId, row.studioRowId, `stave-${stave.id}`);
               const faceCanvas = override?.canvas ?? stave.spec.canvas ?? stave.spec.surface?.faceCanvas;
               const effectiveSurface = override?.surface ?? stave.spec.surface;
+              const panelOptions = override?.panelOptions;
+              const copies = override?.panelQuantity ?? 1;
+              const panelQuantity = colCount * (Number.isSafeInteger(copies) && copies > 0 ? copies : 1);
               const faceTreeInput: OptionTreeInput = {
-                rowKind: row.kind,
+                rowKind: panelOptions ? 'FLAT_PANEL' : row.kind,
                 workshopStandards: standards,
                 projectDefaults: { ...defaults, options: scopedProjOpts },
-                rowOptions: row.options,
+                rowOptions: panelOptions ? { ...row.options, ...panelOptions } : row.options,
                 partEdges: row.partEdges,
                 faceOptions: faceCanvas?.options,
                 faceEdges: faceCanvas?.faceEdges,
               };
-              const faceTree = faceCanvas
+              const faceTree = faceCanvas || panelOptions
                 ? resolveOptionTree(faceTreeInput)
                 : resolvedRowOptionTree;
+              if (panelOptions) {
+                rowIssues.push(...validateOptionsAgainstRegistry(panelOptions, 'ROW', 'FLAT_PANEL', {
+                  partId: pId, resolvedContextValues: faceTree,
+                }));
+              }
               rowIssues.push(...collectCanvasTreeOptionsIssues(faceCanvas, row.kind, pId, faceTree, faceTreeInput));
 
               const wCheck = validatePositiveCutDimensionMm(stave.cutWidthWithOversizeMm, 'widthMm', pId);
@@ -4825,10 +5026,14 @@ function compileSingleStudioRow(
                 continue;
               }
 
-              const cutDims: Dimensions = { widthMm: wCheck.valueMm, heightMm: hCheck.valueMm };
+              const { cutDims, edgeBandsMm } = panelCut(
+                { widthMm: wCheck.valueMm, heightMm: hCheck.valueMm },
+                { widthMm: stave.rawCutWidthMm, heightMm: stave.heightMm },
+                faceTreeInput, faceTree, pId, panelOptions,
+              );
               const finishedDims: Dimensions = {
                 widthMm: roundToCutPrecisionMm(stave.finishedWidthMm),
-                heightMm: cutDims.heightMm,
+                heightMm: hCheck.valueMm,
               };
               const faceMatId =
                 override?.materialId ??
@@ -4844,19 +5049,22 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? stave.spec.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' || panelOptions?.['finish.coating']?.state === 'VALUE' ? finishFromOpt : undefined) ??
+                stave.spec.finish ?? sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
                   ? (faceTree['grain.direction'].effectiveValue as SkinGrainDirection)
                   : undefined;
               const faceGrain: SkinGrainDirection =
-                override?.grainDirection ?? stave.spec.grainDirection ?? grainFromOption ?? 'NONE';
+                override?.grainDirection ?? (panelOptions?.['grain.direction']?.state === 'VALUE' ? grainFromOption : undefined) ??
+                stave.spec.grainDirection ?? grainFromOption ?? 'NONE';
               const faceBookmatch = override?.bookmatchGroup ?? stave.spec.bookmatchGroup;
               const faceGrainSeq = override?.grainSequence ?? stave.spec.grainSequence;
 
               const optionOutputs = collectOptionOutputs(faceTree, row.partEdges, {
-                rowKind: row.kind,
+                rowKind: faceTreeInput.rowKind,
                 partId: pId,
                 faceId: resolvedFaceId,
                 widthMm: finishedDims.widthMm,
@@ -4893,10 +5101,11 @@ function compileSingleStudioRow(
                     }]
                   : [];
 
-              const hingeCupDepthMm =
-                override?.hasHingeCup || override?.hingeCupDepthMm !== undefined
-                  ? (override.hingeCupDepthMm ?? 12.5)
-                  : 0;
+              const hasHingeCup = override?.hasHingeCup === true ||
+                optionOutputs.cncOps.some(op => op.type === 'HINGE_CUP_DRILL');
+              const hingeCupDepthMm = hasHingeCup || override?.hingeCupDepthMm !== undefined
+                ? (override?.hingeCupDepthMm ?? activeCalc?.drawersAndHardware.hingeCupDepthMm ?? 12.5)
+                : 0;
 
               const hasOverrideCnc = Array.isArray(override?.cncOps) && override.cncOps.length > 0;
               const surfacePlan = solveSurfaceSpec({
@@ -4966,7 +5175,7 @@ function compileSingleStudioRow(
                   coating: faceFinish,
                   miterTiming: groupMeta.miterTiming,
                   profile: faceProfile,
-                  hasEdgeBanding: false,
+                  hasEdgeBanding: hasActiveEdgeBand(edgeBandsMm),
                   requiresCnc,
                   hasMiter: false,
                   partId: pId,
@@ -4993,7 +5202,7 @@ function compileSingleStudioRow(
                     preserveExplicitOrder: preserveOrder,
                     coating: faceFinish,
                     miterTiming: groupMeta.miterTiming,
-                    hasEdgeBanding: false,
+                    hasEdgeBanding: hasActiveEdgeBand(edgeBandsMm),
                     requiresCnc,
                     hasMiter: effectiveHasMiter45,
                     partId: pId,
@@ -5023,55 +5232,8 @@ function compileSingleStudioRow(
                 });
               }
 
-              for (const cons of surfacePlan.consumables) {
-                const consKey = `stave-${stave.id}-consumable-${cons.id}`;
-                rowBom.push(
-                  createConsumableBomItem({
-                    studioRowId: row.studioRowId,
-                    partId: partId(orderId, row.studioRowId, consKey),
-                    partKey: consKey,
-                    consumable: cons,
-                    quantity: colCount,
-                    faceId: resolvedFaceId,
-                  }),
-                );
-              }
-
-              for (const acc of surfacePlan.accessories) {
-                const accKey = `stave-${stave.id}-accessory-${acc.id}`;
-                rowBom.push(
-                  createAccessoryBomItem({
-                    studioRowId: row.studioRowId,
-                    partId: partId(orderId, row.studioRowId, accKey),
-                    partKey: accKey,
-                    accessory: acc,
-                    rowQuantity: colCount,
-                    defaultMaterialId: faceMatId,
-                    defaultMaterialType: faceMatType,
-                    defaultThicknessMm: stave.thicknessMm,
-                    faceId: resolvedFaceId,
-                  }),
-                );
-              }
-
-              for (const pvPart of surfacePlan.positiveVolumeBomParts) {
-                const pvKey = `stave-${stave.id}-${pvPart.partKey}`;
-                rowBom.push(
-                  createPositiveVolumeBomItem({
-                    studioRowId: row.studioRowId,
-                    partId: partId(orderId, row.studioRowId, pvKey),
-                    partKey: pvKey,
-                    partSpec: pvPart,
-                    rowQuantity: colCount,
-                    defaultMaterialId: faceMatId,
-                    defaultMaterialType: faceMatType,
-                    defaultGrainDirection: faceGrain,
-                    faceId: resolvedFaceId,
-                    coating: faceFinish,
-                    issues: rowIssues,
-                  }),
-                );
-              }
+              appendSurfaceParts(surfacePlan, `stave-${stave.id}`, resolvedFaceId,
+                stave.thicknessMm, faceMatId, faceMatType, faceGrain, faceFinish, panelQuantity);
 
               const effThickness: Thickness = override?.thickness ?? {
                 measurementStatus: 'NOMINAL_ONLY',
@@ -5104,8 +5266,8 @@ function compileSingleStudioRow(
                 grainLocked: faceGrain !== 'NONE',
                 thicknessMm: stave.thicknessMm,
                 frontGrooveDepthMm: frontGrooveDepthMm > 0 ? frontGrooveDepthMm : override?.frontGrooveDepthMm,
-                hingeCupDepthMm: override?.hingeCupDepthMm,
-                hasHingeCup: override?.hasHingeCup,
+                hingeCupDepthMm: hasHingeCup ? hingeCupDepthMm : override?.hingeCupDepthMm,
+                hasHingeCup,
                 minRemainingWebMm: override?.minRemainingWebMm,
                 bevelEdgeInterference: override?.bevelEdgeInterference,
                 hasPrecisionCncSlot: override?.hasPrecisionCncSlot,
@@ -5114,6 +5276,8 @@ function compileSingleStudioRow(
               });
 
               resolvedStaveExtras.set(stave.id, {
+                edgeBandsMm,
+                quantity: panelQuantity,
                 pId,
                 edgeBevelsDeg: explicitMiterOff ? {} : stave.edgeBevelsDeg,
                 route: staveRoute,
@@ -5131,7 +5295,7 @@ function compileSingleStudioRow(
                 requiresCnc,
                 hasMiter45: effectiveHasMiter45,
                 faceId: resolvedFaceId,
-                ...(stave.label ? { label: stave.label } : {}),
+                label: override?.panelLabel ?? stave.label,
               });
 
               blankStaveInputs.push({
@@ -5141,7 +5305,7 @@ function compileSingleStudioRow(
                 index: stave.index,
                 finishedWidthMm: stave.finishedWidthMm,
                 rawCutWidthMm: stave.rawCutWidthMm,
-                cutWidthWithOversizeMm: stave.cutWidthWithOversizeMm,
+                cutWidthWithOversizeMm: cutDims.widthMm,
                 heightMm: stave.heightMm,
                 thicknessMm: stave.thicknessMm,
                 materialId: faceMatId,
@@ -5301,11 +5465,11 @@ function compileSingleStudioRow(
                 cutDims: ex.cutDims,
                 rawCutDims: ex.rawCutDims,
                 thicknessMm: stave.thicknessMm,
-                quantity: colCount,
+                quantity: ex.quantity,
                 materialId: ex.materialId,
                 materialType: ex.materialType,
                 grainDirection: ex.grain,
-                edgeBandsMm: {},
+                edgeBandsMm: ex.edgeBandsMm,
                 edgeBevelsDeg: ex.edgeBevelsDeg,
                 route: ex.route,
                 requiresCnc: ex.requiresCnc,
@@ -5592,7 +5756,9 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' ? finishFromOpt : undefined) ??
+                sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
@@ -6008,21 +6174,29 @@ function compileSingleStudioRow(
               const resolvedFaceId = override?.faceId ?? stave.faceId;
               const effectiveFaceRole: ColumnFaceRole = override?.role ?? stave.role;
               const role: MaterialRole =
-                effectiveFaceRole === 'HIDDEN_WALL' ? 'HIDDEN_SUBSTRUCTURE' : 'VISIBLE_FACADE';
+                override?.panelRole ?? (effectiveFaceRole === 'HIDDEN_WALL' ? 'HIDDEN_SUBSTRUCTURE' : 'VISIBLE_FACADE');
               const pId = partId(orderId, row.studioRowId, stave.partKey);
               const faceCanvas = override?.canvas ?? polySpec.faces?.[sIdx];
+              const panelOptions = override?.panelOptions;
+              const copies = override?.panelQuantity ?? 1;
+              const panelQuantity = colCount * (Number.isSafeInteger(copies) && copies > 0 ? copies : 1);
               const faceTreeInput: OptionTreeInput = {
-                rowKind: row.kind,
+                rowKind: panelOptions ? 'FLAT_PANEL' : row.kind,
                 workshopStandards: standards,
                 projectDefaults: { ...defaults, options: scopedProjOpts },
-                rowOptions: row.options,
+                rowOptions: panelOptions ? { ...row.options, ...panelOptions } : row.options,
                 partEdges: row.partEdges,
                 faceOptions: faceCanvas?.options,
                 faceEdges: faceCanvas?.faceEdges,
               };
-              const faceTree = faceCanvas
+              const faceTree = faceCanvas || panelOptions
                 ? resolveOptionTree(faceTreeInput)
                 : resolvedRowOptionTree;
+              if (panelOptions) {
+                rowIssues.push(...validateOptionsAgainstRegistry(panelOptions, 'ROW', 'FLAT_PANEL', {
+                  partId: pId, resolvedContextValues: faceTree,
+                }));
+              }
               rowIssues.push(...collectCanvasTreeOptionsIssues(faceCanvas, row.kind, pId, faceTree, faceTreeInput));
 
               const wCheck = validatePositiveCutDimensionMm(stave.widthMm, 'widthMm', pId);
@@ -6033,6 +6207,7 @@ function compileSingleStudioRow(
                 continue;
               }
               const staveDims: Dimensions = { widthMm: wCheck.valueMm, heightMm: hCheck.valueMm };
+              const { cutDims, edgeBandsMm } = panelCut(staveDims, staveDims, faceTreeInput, faceTree, pId, panelOptions);
               const faceMatId =
                 override?.materialId ?? (role === 'HIDDEN_SUBSTRUCTURE' ? subMaterialId : materialId);
               const faceMatType =
@@ -6043,7 +6218,9 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' || panelOptions?.['finish.coating']?.state === 'VALUE' ? finishFromOpt : undefined) ??
+                sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
@@ -6074,7 +6251,7 @@ function compileSingleStudioRow(
               }
 
               const optionOutputs = collectOptionOutputs(faceTree, row.partEdges, {
-                rowKind: row.kind,
+                rowKind: faceTreeInput.rowKind,
                 partId: pId,
                 faceId: resolvedFaceId,
                 widthMm: staveDims.widthMm,
@@ -6112,17 +6289,58 @@ function compileSingleStudioRow(
                 heightMm: z.heightMm,
                 ...(z.depthMm !== undefined ? { depthMm: z.depthMm } : {}),
               }));
-              const cncOps =
-                Array.isArray(override?.cncOps) && override.cncOps.length > 0
+              const hasHingeCup = override?.hasHingeCup === true ||
+                optionOutputs.cncOps.some(op => op.type === 'HINGE_CUP_DRILL');
+              const hingeCupDepthMm = hasHingeCup || override?.hingeCupDepthMm !== undefined
+                ? (override?.hingeCupDepthMm ?? activeCalc?.drawersAndHardware.hingeCupDepthMm ?? 12.5)
+                : 0;
+              const hasOverrideCnc = Array.isArray(override?.cncOps) && override.cncOps.length > 0;
+              const surfacePlan = override?.surface ? solveSurfaceSpec({
+                faceId: resolvedFaceId,
+                partId: pId,
+                panelWidthMm: staveDims.widthMm,
+                panelHeightMm: staveDims.heightMm,
+                panelThicknessMm: stave.thicknessMm,
+                minRemainingWebMm: override?.minRemainingWebMm ?? standards.minRemainingWebMm,
+                ...(projectToolDiameterMm !== undefined ? { toolDiameterMm: projectToolDiameterMm } : {}),
+                bevels: explicitMiterOff
+                  ? undefined
+                  : {
+                      leftDeg: stave.leftBevelDeg,
+                      rightDeg: stave.rightBevelDeg,
+                      topDeg: 0,
+                      bottomDeg: 0,
+                    },
+                hingeCupDepthMm,
+                canvas: faceCanvas,
+                surface: override.surface,
+                optionCncOps: hasOverrideCnc ? undefined : optionOutputs.cncOps,
+                overrideCncOps: hasOverrideCnc
                   ? [
-                      ...(explicitMiterOff || override.cncOps.some(op => op.type === 'MITER_STAVE')
+                      ...(explicitMiterOff || override!.cncOps!.some(op => op.type === 'MITER_STAVE')
                         ? []
                         : baseBevelOps),
-                      ...override.cncOps,
+                      ...override!.cncOps!,
                     ]
-                  : [...baseBevelOps, ...zoneOps, ...optionOutputs.cncOps];
+                  : undefined,
+                explicitBevelInterference: override?.bevelEdgeInterference,
+              }) : undefined;
+              if (surfacePlan) {
+                rowIssues.push(...surfacePlan.issues);
+                rowSurfaceSummaries.push({ studioRowId: row.studioRowId, ...surfacePlan.summary });
+                appendSurfaceParts(surfacePlan, stave.partKey, resolvedFaceId,
+                  stave.thicknessMm, faceMatId, faceMatType, faceGrain, faceFinish, panelQuantity);
+              }
+              const cncOps = hasOverrideCnc
+                ? surfacePlan?.cncOps ?? [
+                    ...(explicitMiterOff || override!.cncOps!.some(op => op.type === 'MITER_STAVE')
+                      ? [] : baseBevelOps),
+                    ...override!.cncOps!,
+                  ]
+                : [...baseBevelOps, ...(surfacePlan?.cncOps ?? [...zoneOps, ...optionOutputs.cncOps])];
 
-              const frontGrooveDepthMm = override?.frontGrooveDepthMm ?? resolvedZonesInfo.maxDepthMm;
+              const frontGrooveDepthMm =
+                override?.frontGrooveDepthMm ?? surfacePlan?.maxFrontDepthMm ?? resolvedZonesInfo.maxDepthMm;
               const faceProfile = override?.routeProfile ?? null;
               const faceProfilePreset = faceProfile ? ROUTE_PROFILES[faceProfile] : null;
               const hasCustomSteps = Boolean(override?.customWorkflowSteps?.length);
@@ -6151,7 +6369,7 @@ function compileSingleStudioRow(
                   preserveExplicitOrder: preserveOrder,
                   coating: faceFinish,
                   miterTiming: override?.miterTiming ?? sp.miterTiming,
-                  hasEdgeBanding: false,
+                  hasEdgeBanding: hasActiveEdgeBand(edgeBandsMm),
                   requiresCnc: true,
                   hasMiter: hasCustomSteps ? false : effectiveHasMiter45,
                   partId: pId,
@@ -6184,20 +6402,20 @@ function compileSingleStudioRow(
                 studioRowId: row.studioRowId,
                 partId: pId,
                 partKey: stave.partKey,
-                partName: `لت ستون ${resolvedFaceId}`,
+                partName: override?.panelLabel || `لت ستون ${resolvedFaceId}`,
                 partKind: 'COMPONENT',
                 materialRole: role,
                 sheetNestable: true,
                 materialCostExempt: false,
                 finishedDims: staveDims,
-                cutDims: staveDims,
+                cutDims,
                 rawCutDims: { widthMm: stave.widthMm, heightMm: stave.heightMm },
                 thicknessMm: stave.thicknessMm,
-                quantity: colCount,
+                quantity: panelQuantity,
                 materialId: faceMatId,
                 materialType: faceMatType,
                 grainDirection: faceGrain,
-                edgeBandsMm: {},
+                edgeBandsMm,
                 route: staveRoute,
                 requiresCnc: true,
                 hasMiter45: effectiveHasMiter45,
@@ -6223,10 +6441,6 @@ function compileSingleStudioRow(
                 nominalThicknessMm: stave.thicknessMm,
                 measuredThicknessMm: null,
               };
-              const hingeCupDepthMm =
-                override?.hasHingeCup || override?.hingeCupDepthMm !== undefined
-                  ? (override.hingeCupDepthMm ?? 12.5)
-                  : 0;
 
               rowMetrics.push(
                 buildCrossSectionMetrics({
@@ -6237,12 +6451,15 @@ function compileSingleStudioRow(
                   frontGrooveDepthMm,
                   hingeCupDepthMm,
                   slotClearanceMm: standards.slotClearanceMm,
+                  maxPositiveHeightMm: surfacePlan?.maxFrontProtrusionMm,
+                  maxBackPositiveHeightMm: surfacePlan?.maxBackProtrusionMm,
+                  maxBackDepthMm: surfacePlan?.maxBackDepthMm,
                 }),
               );
 
               dfmParts.push({
                 partId: pId,
-                cutDims: staveDims,
+                cutDims,
                 materialId: faceMatId,
                 sheetId,
                 cncBedId,
@@ -6250,8 +6467,8 @@ function compileSingleStudioRow(
                 grainLocked: faceGrain !== 'NONE',
                 thicknessMm: stave.thicknessMm,
                 frontGrooveDepthMm: frontGrooveDepthMm > 0 ? frontGrooveDepthMm : override?.frontGrooveDepthMm,
-                hingeCupDepthMm: override?.hingeCupDepthMm,
-                hasHingeCup: override?.hasHingeCup,
+                hingeCupDepthMm: hasHingeCup ? hingeCupDepthMm : override?.hingeCupDepthMm,
+                hasHingeCup,
                 minRemainingWebMm: override?.minRemainingWebMm,
                 bevelEdgeInterference: bevelInterference,
                 hasPrecisionCncSlot: override?.hasPrecisionCncSlot,
@@ -7478,6 +7695,8 @@ function compileSingleStudioRow(
           studioRowId: `${row.studioRowId}__${sub.subItemId}`,
           quantity: 1,
           kind: sub.kind,
+          options: sub.options,
+          partEdges: sub.partEdges,
           spec: {
             ...(proj.materialId && sub.spec.materialId === undefined ? { materialId: proj.materialId } : {}),
             ...(proj.materialType && sub.spec.materialType === undefined ? { materialType: proj.materialType } : {}),
@@ -7720,6 +7939,23 @@ function compileSingleStudioRow(
         });
         rowParametricAssembly = solvedAsm;
         rowIssues.push(...solvedAsm.issues);
+        if (solvedAsm.parts.length === 0) {
+          rowIssues.push({
+            code: 'EMPTY_ASSEMBLY',
+            severity: 'BLOCKED',
+            message: 'برای تولید، حداقل یک قطعه به مونتاژ اضافه کنید.',
+            anchor: { field: 'parts' },
+          });
+        }
+        for (const conflict of solvedAsm.overrideConflicts) {
+          if (conflict.field !== 'part') continue;
+          rowIssues.push({
+            code: 'PART_OVERRIDE_CONFLICT',
+            severity: 'BLOCKED',
+            message: conflict.reason,
+            anchor: { partId: conflict.partId, field: 'overrideConflicts' },
+          });
+        }
 
         const qty = row.quantity;
         const asmMatId = parsedAsm.data.materialId ?? defaultMaterialId;
@@ -7809,6 +8045,14 @@ function compileSingleStudioRow(
           if (sp.visibilityFlags.excludeFromBuild) continue;
 
           const childPartId = partId(orderId, row.studioRowId, sp.partId);
+          if (sp.metadata?.reliefContourMm !== undefined) {
+            rowIssues.push({
+              severity: 'BLOCKED',
+              code: 'RELIEF_TOOLPATH_REQUIRED',
+              anchor: { partId: childPartId, field: 'metadata.reliefContourMm' },
+              message: 'مسیر برش دور قطعهٔ برجسته هنوز برای تولید تأیید نشده است.',
+            });
+          }
           const hasExplicitPartMat = Boolean(sp.overrides?.materialId?.isOverridden);
           const isGlassPart = Boolean(sp.isGlass || sp.semanticRole === 'GLASS_INFILL');
           const isHardwarePart = Boolean(sp.isHardwareAccessory);
@@ -8017,6 +8261,16 @@ function compileSingleStudioRow(
                 );
               }
             }
+          }
+
+          if (sp.metadata?.boardDrilling !== undefined) {
+            const drilling = compileHardwareDrilling(sp.metadata.boardDrilling, {
+              partId: childPartId, ...finishedDims, thicknessMm: sp.effectiveThicknessMm,
+              role: sp.semanticRole, otherOps: childCncOps, frontDepthMm: maxFrontDepthMm,
+              minRemainingWebMm: standards.minRemainingWebMm, toolDiameterMm: projectToolDiameterMm,
+            });
+            rowIssues.push(...drilling.issues);
+            childCncOps.push(...drilling.cncOps);
           }
 
           const appliedParamEdgeBands: EdgeBands =
@@ -8232,7 +8486,7 @@ function compileSingleStudioRow(
               frontFaceNormal: { x: 0, y: 0, z: 1 },
               grainAxis: childGrain === 'LENGTHWISE' ? 'Y' : childGrain === 'WIDTHWISE' ? 'X' : 'NONE',
               parentAssemblyId: pInstId,
-              jointAnchors: [],
+              jointAnchors: cupAnchors(childCncOps, finishedDims, sp.effectiveThicknessMm),
               explosionVector: { dx: 0, dy: 0, dz: 0 },
             });
           }
@@ -8727,6 +8981,8 @@ function compileSingleStudioRow(
 }
 
 function finalizeOrderPlan(opts: {
+  rows: StudioRow[];
+  stock?: number;
   orderId: string;
   revision: number;
   standards: WorkshopStandards;
@@ -8734,7 +8990,22 @@ function finalizeOrderPlan(opts: {
   globalIssues: DfmIssue[];
 }): CanonicalOrderPlan {
   const { orderId, revision, standards, rowOutputs, globalIssues } = opts;
+  // Resolve dependent rows after the incremental cache. Never modify cached placements.
+  const mounts = resolveBoardMounts(opts.rows, opts.stock);
   const allPriorIssues: DfmIssue[] = [
+    ...Array.from(mounts.mates.errors, ([key, message]): DfmIssue => ({
+      code: 'INVALID_DIMENSIONS', severity: 'BLOCKED', message,
+      anchor: { partId: partId(orderId,key,'panel'), field: 'boardMate' },
+    })),
+    ...mounts.mates.collisions.map(({a,b,message}): DfmIssue => ({
+      code: 'PART_COLLISION', severity: 'BLOCKED', message,
+      anchor: { partId: partId(orderId,a,'panel'), field: 'boardMate' },
+      suggestedFix: { action:'change', field:'boardMate', alternatives:[partId(orderId,a,'panel'),partId(orderId,b,'panel')] },
+    })),
+    ...Array.from(mounts.issues, ([key, message]): DfmIssue => ({
+      code: 'INVALID_DIMENSIONS', severity: 'BLOCKED', message,
+      anchor: { partId: partId(orderId, key, 'panel'), field: 'boardMount' },
+    })),
     ...globalIssues,
     ...rowOutputs.flatMap(ro => ro.rowIssues),
   ];
@@ -8770,8 +9041,10 @@ function finalizeOrderPlan(opts: {
       return false;
     });
     const rowDfm = aggregateDfmIssues(matchedIssues);
+    const mount = mounts.placements.get(cRow.studioRowId);
     return {
       ...cRow,
+      ...(mount ? { placements3D: cRow.placements3D.map(p => p.partKey === 'panel' ? { ...p, ...mount } : p) } : {}),
       dfmStatus: rowDfm.status,
       dfmIssues: rowDfm.issues,
     };
@@ -8956,6 +9229,7 @@ export function compileStudioDraftToOrderPlan(
   }
 
   return finalizeOrderPlan({
+    rows: parsedDraft.rows, stock: defaults.thicknessMm,
     orderId,
     revision,
     standards,
@@ -9207,6 +9481,7 @@ export function compileStudioDraftIncremental(
   }
 
   const plan = finalizeOrderPlan({
+    rows: rowMeta.map(m => m.row), stock: defaults.thicknessMm,
     orderId,
     revision,
     standards,

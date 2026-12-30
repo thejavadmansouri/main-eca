@@ -1810,12 +1810,13 @@ export class NotificationsService {
         ? (this.prisma as any).machine.findMany({
             where: rawQ
               ? {
+                  deletedAt: null,
                   OR: [
                     { code: { contains: latinQ, mode: 'insensitive' } },
                     { name: { contains: rawQ, mode: 'insensitive' } },
                   ],
                 }
-              : undefined,
+              : { deletedAt: null },
             orderBy: { updatedAt: 'desc' },
             take: Math.min(perKind, 5),
             select: {
@@ -5312,6 +5313,7 @@ export class NotificationsService {
       domainTasks.push(
         this.safeQuery(async () => {
           const sharpWhere: Prisma.WorkshopToolWhereInput = {
+            deletedAt: null,
             status: 'NEEDS_SHARPENING',
             ...cutoffFilter('/admin/wood-industry?tab=tools', 'updatedAt'),
             ...idExcludeFilter('tool-sharp:'),
@@ -5328,7 +5330,7 @@ export class NotificationsService {
                 }),
             ),
             this.prisma.toolMaintenance.findMany({
-              where: { active: true },
+              where: { active: true, tool: { deletedAt: null } },
               include: {
                 tool: { select: { id: true, code: true, name: true, currentUsage: true } },
               },
@@ -5385,11 +5387,13 @@ export class NotificationsService {
       domainTasks.push(
         this.safeQuery(async () => {
           const machineDownWhere: Prisma.MachineWhereInput = {
+            deletedAt: null,
             status: { in: ['DOWN', 'MAINTENANCE'] },
             ...cutoffFilter('/admin/machines', 'updatedAt'),
             ...idExcludeFilter('machine-down:'),
           };
           const machineWoWhere: Prisma.MachineWorkOrderWhereInput = {
+            machine: { deletedAt: null },
             status: { in: ['OPEN', 'IN_PROGRESS', 'BLOCKED'] },
             ...cutoffFilter('/admin/machines'),
             ...idExcludeFilter('machine-wo:'),
@@ -5423,7 +5427,7 @@ export class NotificationsService {
                 }),
             ),
             this.prisma.machineServicePlan.findMany({
-              where: { active: true },
+              where: { active: true, machine: { deletedAt: null } },
               include: {
                 machine: { select: { id: true, code: true, name: true, currentUsage: true } },
               },

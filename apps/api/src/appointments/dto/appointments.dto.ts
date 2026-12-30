@@ -564,6 +564,14 @@ export class VoiceAppointmentIntakeDto {
 export class CreateBookingLinkDto {
   @IsOptional()
   @IsUUID()
+  typeId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  resourceId?: string;
+
+  @IsOptional()
+  @IsUUID()
   appointmentId?: string;
 
   @IsOptional()

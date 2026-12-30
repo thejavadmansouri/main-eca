@@ -1,5 +1,7 @@
 "use client";
 
+import { PayaReviewDialog } from "./paya-review-dialog";
+import { requestPayaExport } from "./paya-export";
 import { usePageTab } from "@/hooks/use-page-tab";
 import * as React from "react";
 import Link from "next/link";
@@ -45,10 +47,11 @@ import {
 
 import {
   calculatePayrollSlip,
-  batchCalculatePayrollSlips,
+  downloadPayrollWorkbook, finalizePayrollPeriod, batchCalculatePayrollSlips,
   createDepartment,
   updateDepartment,
   createPayrollPeriod,
+  getAvailableEmployeeAccounts,
   getDepartments,
   getEmployees,
   getContracts,
@@ -95,6 +98,7 @@ import { EmployeeDialog } from "./employee-dialog";
 import { DecreeDialog } from "./decree-dialog";
 import { DecreePrintDialog } from "./decree-print-dialog";
 import { PayslipPrintDialog } from "./payslip-print-dialog";
+import { ReverseSalaryDialog } from "./reverse-salary-dialog";
 import { EditSlipDialog } from "./edit-slip-dialog";
 import { PayrollSettingsDialog } from "./payroll-settings-dialog";
 import { LeavesTab } from "./leaves-tab";
@@ -184,6 +188,7 @@ export default function HrPage() {
 
   // دیالوگ‌های فیش حقوقی
   const [printSlip, setPrintSlip] = React.useState<PayrollSlipRow | null>(null);
+  const [returnSlip, setReturnSlip] = React.useState<PayrollSlipRow | null>(null);
   const [editingSlip, setEditingSlip] = React.useState<PayrollSlipRow | null>(null);
   const [isCalcSlipOpen, setIsCalcSlipOpen] = React.useState(false);
   const [selectedEmployeeForSlip, setSelectedEmployeeForSlip] = React.useState<string>("");
@@ -237,7 +242,11 @@ export default function HrPage() {
     if (!effectivePeriodId) return;
     setIsDownloadingPaya(true);
     try {
-      const res = await getPayaPaymentFile(effectivePeriodId);
+      const res = await requestPayaExport(
+        previousId => getPayaPaymentFile(effectivePeriodId, previousId),
+        message => window.confirm(message),
+      );
+      if (!res) return;
       triggerDownload(res.csvContent, res.fileName, "text/csv;charset=utf-8");
       toast({
         title: "فایل واریز گروهی شبا (پایا) دانلود شد",
@@ -246,7 +255,7 @@ export default function HrPage() {
           (res.skippedPaidCount && res.skippedPaidCount > 0
             ? ` (${toFa(res.skippedPaidCount)} فیش پرداخت‌شده قبلی حذف شد)`
             : "") +
-          (res.missingIbanCount > 0 ? ` (توجه: ${toFa(res.missingIbanCount)} نفر فاقد شماره شبا بودند)` : ""),
+          (res.missingIbanCount > 0 ? ` (توجه: ${toFa(res.missingIbanCount)} نفر شبای معتبر نداشتند و به فایل اضافه نشدند)` : ""),
       });
     } catch (err: any) {
       toast({
@@ -264,7 +273,7 @@ export default function HrPage() {
     name: "",
     code: "",
     description: "",
-    managerName: "",
+    managerUserId: "", managerName: "",
   });
 
   const [periodForm, setPeriodForm] = React.useState({
@@ -275,9 +284,7 @@ export default function HrPage() {
 
   const [slipForm, setSlipForm] = React.useState({
     workingDays: "",
-    overtimeHours: 0,
-    delayHours: 0,
-    absenceDays: 0,
+    overtimeHours: "", delayHours: "", absenceDays: "", holidayHours: "", nightShiftHours: "", missionAllowance: "", bonusAndPerks: "",
     loanDeductions: 0,
     otherDeductions: 0,
   });
@@ -314,6 +321,13 @@ export default function HrPage() {
     enabled: canViewHr,
   });
 
+  const {data: freeAccounts=[]}=useQuery({
+    queryKey:["hr-free-accounts"],queryFn:()=>getAvailableEmployeeAccounts(),enabled:isNewDepartmentOpen,
+  });
+  const managerOptions=[
+    ...employees.filter(e=>e.userId).map(e=>({id:e.userId!,name:e.firstName+" "+e.lastName})),
+    ...freeAccounts.map(u=>({id:u.id,name:u.fullName||u.username})),
+  ];
   const { data: departments = [], refetch: refetchDepartments } = useQuery({
     queryKey: ["departments"],
     queryFn: getDepartments,
@@ -366,9 +380,7 @@ export default function HrPage() {
     setSelectedEmployeeForSlip("");
     setSlipForm({
       workingDays: "",
-      overtimeHours: 0,
-      delayHours: 0,
-      absenceDays: 0,
+      overtimeHours: "", delayHours: "", absenceDays: "", holidayHours: "", nightShiftHours: "", missionAllowance: "", bonusAndPerks: "",
       loanDeductions: 0,
       otherDeductions: 0,
     });
@@ -417,7 +429,7 @@ export default function HrPage() {
       queryClient.invalidateQueries({ queryKey: ["hr-stats"] });
       setIsNewDepartmentOpen(false);
       setEditingDepartment(null);
-      setDepForm({ name: "", code: "", description: "", managerName: "" });
+      setDepForm({ name: "", code: "", description: "", managerUserId: "", managerName: "" });
       toast({ title: "واحد سازمانی ثبت/ویرایش شد" });
     },
   });
@@ -443,9 +455,7 @@ export default function HrPage() {
         ...(slipForm.workingDays.trim() !== ""
           ? { workingDays: Number(slipForm.workingDays) }
           : {}),
-        overtimeHours: Number(slipForm.overtimeHours),
-        delayHours: Number(slipForm.delayHours),
-        absenceDays: Number(slipForm.absenceDays),
+        ...Object.fromEntries(Object.entries(slipForm).filter(([key,value])=>key!=="workingDays" && value!=="").map(([key,value])=>[key,Number(value)])),
         loanDeductions: Number(slipForm.loanDeductions),
         otherDeductions: Number(slipForm.otherDeductions),
       });
@@ -572,7 +582,7 @@ export default function HrPage() {
                 size="sm"
                 onClick={() => {
                   setEditingDepartment(null);
-                  setDepForm({ name: "", code: "", description: "", managerName: "" });
+                  setDepForm({ name: "", code: "", description: "", managerUserId: "", managerName: "" });
                   setIsNewDepartmentOpen(true);
                 }}
                 className="gap-1.5 text-xs h-8 bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-xs"
@@ -1287,10 +1297,10 @@ export default function HrPage() {
                   size="sm"
                   onClick={async () => {
                     const defaults = [
-                      { name: "خط برش و CNC", code: "CUT-01", description: "ایستگاه برش چوب، ورق ام‌دی‌اف و خدمات CNC", managerName: "" },
-                      { name: "نوارکاری و لبه‌چسبان", code: "EDG-01", description: "ایستگاه نوارکاری پی‌وی‌سی و ابزار زنی", managerName: "" },
-                      { name: "مونتاژ و یراق‌آلات", code: "ASY-01", description: "ایستگاه مونتاژ باکس و نصب یراق‌آلات", managerName: "" },
-                      { name: "انبار مواد و یراق", code: "WHS-01", description: "انبار متریال اولیه چوب و اتصالات", managerName: "" },
+                      { name: "خط برش و CNC", code: "CUT-01", description: "ایستگاه برش چوب، ورق ام‌دی‌اف و خدمات CNC", managerUserId: "", managerName: "" },
+                      { name: "نوارکاری و لبه‌چسبان", code: "EDG-01", description: "ایستگاه نوارکاری پی‌وی‌سی و ابزار زنی", managerUserId: "", managerName: "" },
+                      { name: "مونتاژ و یراق‌آلات", code: "ASY-01", description: "ایستگاه مونتاژ باکس و نصب یراق‌آلات", managerUserId: "", managerName: "" },
+                      { name: "انبار مواد و یراق", code: "WHS-01", description: "انبار متریال اولیه چوب و اتصالات", managerUserId: "", managerName: "" },
                     ];
                     try {
                       for (const dep of defaults) {
@@ -1312,7 +1322,7 @@ export default function HrPage() {
                   size="sm"
                   onClick={() => {
                     setEditingDepartment(null);
-                    setDepForm({ name: "", code: "", description: "", managerName: "" });
+                    setDepForm({ name: "", code: "", description: "", managerUserId: "", managerName: "" });
                     setIsNewDepartmentOpen(true);
                   }}
                   className="gap-1.5 text-xs"
@@ -1335,6 +1345,7 @@ export default function HrPage() {
                       </div>
                     </div>
                     <h3 className="mt-2.5 text-base font-black text-foreground">{dep.name}</h3>
+                    <Button variant="outline" size="sm" onClick={()=>{setEditingDepartment(dep); setDepForm({name:dep.name,code:dep.code,description:dep.description??"",managerName:dep.managerName??"",managerUserId:dep.managerUserId??""});setIsNewDepartmentOpen(true)}}>ویرایش واحد</Button>
                     <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed line-clamp-2">
                       {dep.description || "بدون شرح وظایف تعریف‌شده"}
                     </p>
@@ -1380,6 +1391,12 @@ export default function HrPage() {
 
             {activePeriod && (
               <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+                {activePeriod.status}
+                {user?.role==="ADMIN" && <Button variant="outline" size="sm" onClick={()=>downloadPayrollWorkbook(activePeriod.id).catch(e=>alert(e.message))}>اکسل دوره</Button>}
+                {["DRAFT","CALCULATED"].includes(activePeriod.status) && slips.length>0 && <Button size="sm" onClick={async()=>{
+                  if(!confirm("با نهایی شدن دوره امکان تغییر فیش‌ها وجود ندارد. ادامه می‌دهید؟")) return;
+                  try{await finalizePayrollPeriod(activePeriod.id);await queryClient.invalidateQueries({queryKey:["payroll-periods"]})}catch(error){alert(String(error))}
+                }}>نهایی کردن دوره</Button>}
                 <div className="p-2 rounded-lg bg-muted/60 border border-border/60">
                   <span className="text-[10px] text-muted-foreground font-sans block">جمع ناخالص کل:</span>
                   <strong className="text-foreground text-xs">{money(activePeriod.totalGrossPay)}</strong>
@@ -1393,7 +1410,10 @@ export default function HrPage() {
                   <strong className="text-emerald-700 dark:text-emerald-300 text-sm font-black">{money(activePeriod.totalNetPay)}</strong>
                 </div>
 
-                <div className="flex items-center gap-2 mr-auto font-sans">
+                <div className="flex flex-wrap items-center gap-2 mr-auto font-sans">
+                  {["FINALIZED","PAID"].includes(activePeriod.status) && (
+                    <PayaReviewDialog key={activePeriod.id} year={activePeriod.year} month={activePeriod.month} />
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
@@ -1410,9 +1430,9 @@ export default function HrPage() {
                     size="sm"
                     variant="outline"
                     onClick={handleDownloadPayaFile}
-                    disabled={isDownloadingPaya || slips.length === 0}
+                    disabled={isDownloadingPaya || activePeriod.status !== "FINALIZED" || !slips.some(s => s.status === "CONFIRMED" && s.netPayable > 0)}
                     className="h-8.5 text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10 shadow-2xs"
-                    title="دانلود فایل CSV شبا جهت واریز گروهی بانک (پایا/ساتنا)"
+                    title={activePeriod.status !== "FINALIZED" ? "ابتدا دوره را نهایی کنید" : "دانلود فایل پایا برای فیش‌های تأییدشده و پرداخت‌نشده"}
                   >
                     <CreditCard className="size-3.5" />
                     {isDownloadingPaya ? "در حال ایجاد..." : "فایل واریز شبا (پایا)"}
@@ -1524,6 +1544,10 @@ export default function HrPage() {
                           </td>
                           <td className="py-3 px-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
+                              {user?.role === "ADMIN" && slip.status === "PAID" && slip.voucherId && (
+                                <Button variant="outline" size="sm" className="h-7 text-xs text-destructive"
+                                  onClick={() => setReturnSlip(slip)}>برگشت پرداخت</Button>
+                              )}
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -1614,6 +1638,7 @@ export default function HrPage() {
       />
 
       {/* ۴.۱ مودال تنظیم و ویرایش دقیق جزئیات فیش حقوقی */}
+      {returnSlip && <ReverseSalaryDialog slip={returnSlip} close={() => setReturnSlip(null)} />}
       <EditSlipDialog
         slip={editingSlip}
         open={!!editingSlip}
@@ -1736,7 +1761,7 @@ export default function HrPage() {
       <Dialog open={isNewDepartmentOpen} onOpenChange={setIsNewDepartmentOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>تعریف واحد سازمانی جدید</DialogTitle>
+            <DialogTitle>{editingDepartment?"ویرایش واحد سازمانی":"تعریف واحد سازمانی جدید"}</DialogTitle>
           </DialogHeader>
           <div className="flex flex-col gap-3 text-xs">
             <div>
@@ -1759,6 +1784,14 @@ export default function HrPage() {
             </div>
             <div>
               <label className="font-semibold block mb-1">مدیر یا سرپرست واحد</label>
+              <select aria-label="حساب کاربری مدیر" className="w-full rounded border bg-background p-2" value={depForm.managerUserId} onChange={e=>{
+                const manager=managerOptions.find(row=>row.id===e.target.value);
+                setDepForm({...depForm,managerUserId:e.target.value,managerName:manager?.name??""})
+              }}>
+                <option value="">بدون حساب کاربری</option>
+                {depForm.managerUserId && !managerOptions.some(row=>row.id===depForm.managerUserId) && <option value={depForm.managerUserId}>{depForm.managerName || "مدیر فعلی"}</option>}
+                {managerOptions.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+              </select>
               <Input
                 placeholder="نام مدیر..."
                 value={depForm.managerName}
@@ -1786,7 +1819,7 @@ export default function HrPage() {
               disabled={createDepMutation.isPending || !depForm.name || !depForm.code}
               className="bg-primary text-primary-foreground font-bold"
             >
-              ثبت واحد
+              {editingDepartment?"ذخیره تغییرات":"ثبت واحد"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1870,21 +1903,7 @@ export default function HrPage() {
                   className="h-8.5 font-mono"
                 />
               </div>
-              <div>
-                <label className="font-semibold block mb-1">ساعات اضافه‌کاری:</label>
-                <Input
-                  type="number"
-                  min={0}
-                  value={slipForm.overtimeHours}
-                  onChange={(e) =>
-                    setSlipForm({
-                      ...slipForm,
-                      overtimeHours: Math.max(0, Number(e.target.value) || 0),
-                    })
-                  }
-                  className="h-8.5 font-mono"
-                />
-              </div>
+              {([["overtimeHours","اضافه‌کاری (ساعت)"],["delayHours","تأخیر (ساعت)"],["absenceDays","غیبت (روز)"],["holidayHours","تعطیل‌کاری (ساعت)"],["nightShiftHours","شب‌کاری (ساعت)"],["missionAllowance","مأموریت (ریال)"],["bonusAndPerks","پاداش (ریال)"]] as const).map(([key,label])=><label key={key}>{label}<Input type="number" min={0} step="any" placeholder="خودکار" value={slipForm[key]} onChange={e=>setSlipForm({...slipForm,[key]:e.target.value})}/></label>)}
               <div>
                 <label className="font-semibold block mb-1">کسر وام و مساعده (ریال):</label>
                 <Input

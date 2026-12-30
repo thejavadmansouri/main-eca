@@ -58,6 +58,11 @@ describe('HrService', () => {
   };
 
   const mockPrisma = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    auditLog: {
+      create: jest.fn().mockResolvedValue({id:'export-1'}),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     department: {
       findMany: jest.fn().mockResolvedValue([mockDepartment]),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -149,6 +154,7 @@ describe('HrService', () => {
         ),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    employeeAttendance: { findMany: jest.fn().mockResolvedValue([]) },
     employeeLeave: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
@@ -184,6 +190,45 @@ describe('HrService', () => {
     jest.clearAllMocks();
     // پیش‌فرض: حسابی به پروندهٔ پرسنلی متصل نیست (تست‌های سلف‌سرویس خودشان مقدار می‌دهند).
     mockPrisma.employee.findFirst.mockResolvedValue(null);
+  });
+
+  it('uses attendance only for omitted inputs and honors explicit zero', async () => {
+    const row={workDate:new Date('2026-11-22'),status:'UNAUTHORIZED_ABSENCE',delayMinutes:30,overtimeMinutes:90};
+    mockPrisma.employeeAttendance.findMany.mockResolvedValueOnce([row]).mockResolvedValueOnce([row]);
+    const input={periodId:'period-1',employeeId:'emp-1'};
+    expect(await service.calculatePayrollSlip(input)).toMatchObject({overtimeHours:1.5,delayHours:0.5,absenceDays:1});
+    const overrides={overtimeHours:0,delayHours:0,absenceDays:0};
+    expect(await service.calculatePayrollSlip({...input,...overrides})).toMatchObject(overrides);
+  });
+
+  it('blocks finalization for drafts and locks confirmed periods',async()=>{
+    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce([{status:'DRAFT'}]);
+    await expect(service.finalizePayrollPeriod('period-1')).rejects.toThrow();
+    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce([{status:'CONFIRMED',employeeId:'emp-1'}]);
+    await service.finalizePayrollPeriod('period-1');
+    expect(mockPrisma.payrollPeriod.update).toHaveBeenCalledWith({where:{id:'period-1'},data:{status:'FINALIZED'}});
+  });
+
+  it('keeps a period open when a covered employee lacks a slip', async () => {
+    const employees = Array.from({length: 30}, (_, i) => ({
+      ...mockEmployee, id: 'employee-' + i, personnelCode: 'EMP-' + (i + 1),
+    }));
+    mockPrisma.employee.findMany.mockResolvedValueOnce(employees);
+    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce(
+      employees.slice(0, 28).map(e => ({status:'CONFIRMED', employeeId:e.id})),
+    );
+    await expect(service.finalizePayrollPeriod('period-1')).rejects.toThrow('EMP-29، EMP-30');
+    expect(mockPrisma.payrollPeriod.update).not.toHaveBeenCalled();
+  });
+
+  it('does not close a period with excess deductions hidden by the zero floor', async () => {
+    mockPrisma.payrollSlip.findMany.mockResolvedValueOnce([{status:'CONFIRMED',employeeId:'emp-1',totalGrossSalary:50,totalDeductions:51}]);
+    await expect(service.finalizePayrollPeriod('period-1')).rejects.toThrow('کسورات');
+  });
+
+  it('rejects a Paya download while pay can still change', async () => {
+    mockPrisma.payrollPeriod.findUnique.mockResolvedValueOnce({...mockPeriod,status:'CALCULATED',slips:[]});
+    await expect(service.generatePayaPaymentFile('period-1')).rejects.toThrow('نهایی');
   });
 
   it('clips approved leave at the Persian month boundary and includes hourly leave', async () => {
@@ -888,6 +933,7 @@ describe('HrService', () => {
   it('فایل پایا فیش‌های PAID و DRAFT را حذف می‌کند و اگر فیش CONFIRMED نباشد خطا می‌دهد (#4)', async () => {
     mockPrisma.payrollPeriod.findUnique.mockResolvedValueOnce({
       ...mockPeriod,
+      status: "FINALIZED",
       slips: [
         {
           id: 's-paid',
@@ -905,7 +951,7 @@ describe('HrService', () => {
           id: 's-conf',
           status: 'CONFIRMED',
           netPayable: 60000000,
-          employee: { ...mockEmployee, id: 'emp-3', personnelCode: 'EMP-3', iban: 'IR333333333333333333333333' },
+          employee: { ...mockEmployee, id: 'emp-3', personnelCode: 'EMP-3', iban: 'IR220121111111111111111111' },
         },
       ],
     });
@@ -913,11 +959,16 @@ describe('HrService', () => {
     const paya = await service.generatePayaPaymentFile('period-1');
     expect(paya.recordCount).toBe(1);
     expect(paya.totalAmount).toBe(60000000);
+    expect(paya.fileName).toContain('export-1');
+    expect(mockPrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action:'HR_PAYA_EXPORT',newData: {totalAmount:60000000,slipIds:['s-conf'],excludedSlipIds:[]} }),
+    }));
     expect(paya.skippedPaidCount).toBe(1);
     expect(paya.skippedDraftCount).toBe(1);
 
     mockPrisma.payrollPeriod.findUnique.mockResolvedValueOnce({
       ...mockPeriod,
+      status: "FINALIZED",
       slips: [
         {
           id: 's-paid',
@@ -1620,7 +1671,9 @@ describe('HrService', () => {
     expect(batchRes.count).toBe(0);
     expect(mockPrisma.payrollSlip.upsert).not.toHaveBeenCalled();
 
-    // updatePayrollSlip: تغییر وضعیت به PAID پاداش دستی قبلی را پاک نمی‌کند
+    await expect(service.updatePayrollSlip('slip-bonus', {status:'PAID'})).rejects.toThrow('مسیر تسویه');
+    expect(mockPrisma.payrollSlip.update).not.toHaveBeenCalled();
+    // تأیید فیش بدون تغییر پاداش دستی قبلی
     mockPrisma.payrollSlip.findUnique.mockResolvedValueOnce({
       id: 'slip-bonus',
       periodId: 'period-1',
@@ -1642,10 +1695,10 @@ describe('HrService', () => {
       employee: mockEmployee,
     });
     mockPrisma.salaryAdvance.findMany.mockResolvedValueOnce([{ amount: 2_000_000 }]);
-    const paidUpdated = await service.updatePayrollSlip('slip-bonus', {
-      status: 'PAID',
+    const confirmed = await service.updatePayrollSlip('slip-bonus', {
+      status: 'CONFIRMED',
     });
-    expect(paidUpdated.bonusAndPerks).toBe(25_000_000);
+    expect(confirmed.bonusAndPerks).toBe(25_000_000);
 
     // updatePayrollSlip: کاهش loanDeductions به کمتر از مساعده‌های DEDUCTED رد می‌شود
     mockPrisma.payrollSlip.findUnique.mockResolvedValueOnce({

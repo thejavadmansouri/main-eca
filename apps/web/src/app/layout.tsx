@@ -8,10 +8,8 @@ import { QueryProvider } from "@/components/query-provider";
 import { ServiceWorkerRegister } from "@/components/sw-register";
 import { UiScaleProvider, uiScaleBootScript } from "@/components/ui-scale-provider";
 import { BackupCloseGuard } from "@/components/backup-close-guard";
-import {
-  KardoDesignPreviewBar,
-  kardoDesignPreviewBootScript,
-} from "@/components/design-preview/kardo-design-preview-bar";
+import { PreviewNotifications } from "@/components/design-preview/preview-notifications";
+import { kardoDesignPreviewBootScript } from "@/components/design-preview/design-preview-config";
 
 const isDesignPreviewEnabled =
   process.env.NEXT_PUBLIC_KARDO_DESIGN_PREVIEW === "1";
@@ -76,7 +74,7 @@ export default function RootLayout({
             <UiScaleProvider />
             {/* در مرورگر بی‌اثر است؛ فقط داخل قاب دسکتاپ فعال می‌شود. */}
             <BackupCloseGuard />
-            {isDesignPreviewEnabled ? <KardoDesignPreviewBar /> : null}
+            {isDesignPreviewEnabled ? <PreviewNotifications /> : null}
           </QueryProvider>
         </ThemeProvider>
       </body>

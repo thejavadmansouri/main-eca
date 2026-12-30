@@ -94,12 +94,10 @@ describe('StudioAgentModule', () => {
     expect(created.data.draftId).toBe('draft-1');
     expect(created.data.revision).toBe(1);
     expect(String(created.data.studioUrl)).toContain('draftId=draft-1');
-    expect(mockPrisma.woodOrderDraft.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'draft-1' },
-        data: { createdByAgent: true },
-      }),
+    expect(mockWoodService.createOrderDraft).toHaveBeenCalledWith(
+      actor.userId, expect.objectContaining({ isFreeEntry: true }), true,
     );
+    expect(mockPrisma.woodOrderDraft.update).not.toHaveBeenCalled();
 
     // Revision conflict
     savedRow.revision = 3;

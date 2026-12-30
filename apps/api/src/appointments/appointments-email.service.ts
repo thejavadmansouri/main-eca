@@ -79,6 +79,7 @@ export class AppointmentsEmailService {
     const existing = await this.prisma.emailConfig.findFirst();
     if (existing) {
       return this.prisma.emailConfig.update({
+      omit: { password: true },
         where: { id: existing.id },
         data: {
           ...(dto.host !== undefined ? { host: dto.host } : {}),
@@ -93,6 +94,7 @@ export class AppointmentsEmailService {
       });
     }
     return this.prisma.emailConfig.create({
+      omit: { password: true },
       data: {
         host: dto.host ?? '',
         port: dto.port ?? 587,
@@ -262,6 +264,10 @@ async function smtpSend(
   const from = cfg.fromAddress || cfg.username;
   if (!from) return { ok: false, detail: 'NO_FROM_ADDRESS' };
 
+  if ([from, cfg.fromName, msg.toAddress, msg.subject].some(value => /[\r\n]/.test(value ?? ''))) {
+    return { ok: false, detail: 'INVALID_EMAIL_HEADER' };
+  }
+  const body = msg.body.replace(/\r\n|\r|\n/g, '\r\n').replace(/^\./gm, '..');
   const content =
     `From: ${cfg.fromName ? `"${cfg.fromName}" <` : ''}${from}${cfg.fromName ? '>' : ''}\r\n` +
     `To: <${msg.toAddress}>\r\n` +
@@ -270,9 +276,12 @@ async function smtpSend(
     `Content-Type: text/${msg.html ? 'html' : 'plain'}; charset="utf-8"\r\n` +
     `Date: ${new Date().toUTCString()}\r\n` +
     `\r\n` +
-    `${msg.body}\r\n`;
+    `${body}\r\n`;
 
-  const raw: Socket = connect({ host: cfg.host, port: cfg.port });
+  const raw: Socket = cfg.secure
+    ? tlsConnect({ host: cfg.host, port: cfg.port, servername: cfg.host })
+    : connect({ host: cfg.host, port: cfg.port });
+  // Connection errors must reject the pending SMTP operation, never crash the worker.
   const session = smtpSession(raw);
 
   try {
@@ -282,7 +291,7 @@ async function smtpSend(
 
     if (!cfg.secure) {
       await session.command('STARTTLS\r\n', 220);
-      const tls = tlsConnect({ socket: raw as any, rejectUnauthorized: false });
+      const tls = tlsConnect({ socket: raw, servername: cfg.host });
       await withTimeout(
         new Promise<void>((resolve, reject) => {
           tls.once('secureConnect', resolve);
@@ -315,8 +324,14 @@ async function smtpSend(
 }
 
 /** یک نشستِ SMTP با یک خوانندهٔ پایدار برای خطوط پاسخ. */
-function smtpSession(socket: Socket) {
-  let buf = '';
+export function smtpSession(socket: Socket) {
+  let failure: Error | undefined;
+  const fail = (err: Error) => {
+    failure = err;
+    for (const wake of waiters.splice(0)) wake('');
+  };
+  socket.on('error', fail);
+    let buf = '';
   const queue: string[] = [];
   const waiters: ((line: string) => void)[] = [];
 
@@ -334,6 +349,7 @@ function smtpSession(socket: Socket) {
   socket.on('data', onData);
 
   const next = (): Promise<string> => {
+    if (failure) return Promise.reject(failure);
     if (queue.length) return Promise.resolve(queue.shift()!);
     return new Promise<string>((resolve) => waiters.push(resolve));
   };
@@ -341,7 +357,12 @@ function smtpSession(socket: Socket) {
   return {
     attach(s: Socket) {
       // پس از STARTTLS رویداد data روی سوکتِ TLS است، نه سوکتِ ساده.
-      s.on('data', onData);
+      socket.off('data', onData);
+      socket = s;
+      socket.on('error', fail);
+      buf = '';
+      queue.length = 0;
+      socket.on('data', onData);
     },
     async command(data: string, code: number) {
       await new Promise<void>((resolve, reject) => {
@@ -352,8 +373,9 @@ function smtpSession(socket: Socket) {
     async expect(code: number) {
       for (let i = 0; i < 40; i++) {
         const line = await withTimeout(next(), 15_000);
+        if (failure) throw failure;
         const c = Number(line.slice(0, 3));
-        if (c === code) return;
+        if (c === code && line[3] !== '-') return;
         if (c >= 400) throw new Error(`SMTP_${c}`);
       }
       throw new Error('SMTP_NO_REPLY');
@@ -362,10 +384,9 @@ function smtpSession(socket: Socket) {
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
-    p,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error('TIMEOUT')), ms),
-    ),
-  ]);
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('TIMEOUT')), ms);
+  });
+  return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
 }

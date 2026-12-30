@@ -76,7 +76,7 @@ function getGrainOption(part: ParametricPart): "NONE" | "LENGTHWISE" | "WIDTHWIS
   return part.grainDirection ?? "NONE";
 }
 
-export function InspectorParametricPartCard(): React.JSX.Element {
+export function InspectorParametricPartCard({ onOpenFace }: { onOpenFace?: () => void } = {}): React.JSX.Element {
   const draft = useStudioStore((s) => s.draft);
   const compiledPlan = useStudioStore((s) => s.compiledPlan);
   const activeRowId = useStudioStore((s) => s.activeRowId);
@@ -218,7 +218,8 @@ export function InspectorParametricPartCard(): React.JSX.Element {
           <button
             type="button"
             data-testid="part-editor-open-face-canvas"
-            onClick={() => setActiveInspectorTab("face_canvas")}
+            disabled={!!onOpenFace && isLocked}
+            onClick={onOpenFace ?? (() => setActiveInspectorTab("face_canvas"))}
             className="rounded border border-[#38bdf8]/40 bg-[#0284c7]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#7dd3fc] hover:bg-[#0284c7]/30"
           >
             ویرایش بوم / شیار این وجه

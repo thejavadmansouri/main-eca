@@ -3,6 +3,9 @@
 import * as React from 'react';
 import {
   Bookmark,
+  Plus,
+  Search,
+  PanelRight,
   ClipboardPaste,
   DoorClosed,
   FlipHorizontal2,
@@ -18,7 +21,8 @@ import {
   Table2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { CAD_THEME } from './cad-theme';
+import { addBlankAssembly } from './add-blank-assembly';
+import { CAD_CSS_VARS, CAD_THEME } from './cad-theme';
 import { CadTip } from './StudioTooltip';
 import { SmartPasteDialog } from './smart-paste-dialog';
 import { StudioTemplatePickerDialog } from './StudioTemplatePickerDialog';
@@ -40,7 +44,11 @@ export interface StudioToolDockRightProps {
   className?: string;
 }
 
-type FlyoutKey = StudioPresetCategory | null;
+type FlyoutKey = StudioPresetCategory | 'all' | null;
+
+function normalizeQuery(value: string) {
+  return value.toLowerCase().replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c_-]/g, '');
+}
 
 const CATEGORY_TITLES_FA: Record<StudioPresetCategory, string> = {
   curve_arch: 'انواع هلال هود، کافی‌بار و قوس',
@@ -69,6 +77,9 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
   } = store;
 
   const [openFlyout, setOpenFlyout] = React.useState<FlyoutKey>(null);
+  const [compact, setCompact] = React.useState(false);
+  const [query, setQuery] = React.useState('');
+  React.useEffect(() => { setQuery(''); }, [openFlyout]);
   const [smartPasteOpen, setSmartPasteOpen] = React.useState(false);
   const [templatesOpen, setTemplatesOpen] = React.useState(false);
   const dockRef = React.useRef<HTMLDivElement | null>(null);
@@ -102,8 +113,13 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
   };
 
   const flyoutPresets = React.useMemo(
-    () => (openFlyout ? STUDIO_PRESETS.filter(p => p.category === openFlyout) : []),
-    [openFlyout],
+    () => {
+      if (!openFlyout) return [];
+      const needle = normalizeQuery(query);
+      return STUDIO_PRESETS.filter(p => (openFlyout === 'all' || p.category === openFlyout) &&
+        normalizeQuery([p.titleFa, p.subtitleFa, p.id, CATEGORY_TITLES_FA[p.category]].join(' ')).includes(needle));
+    },
+    [openFlyout, query],
   );
 
   const activeRow = draft.rows.find(r => r.studioRowId === activeRowId) ?? draft.rows[0] ?? null;
@@ -113,13 +129,38 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
       ref={dockRef}
       dir="rtl"
       data-testid="studio-tool-dock-right"
+      style={CAD_CSS_VARS}
       aria-label="نوار ابزار طراحی اتوکدی"
       className={cn(
-        'relative flex w-9 shrink-0 flex-col items-center gap-0.5 border-l border-[#141517] py-1.5 select-none',
-        CAD_THEME.panelBg,
+        'relative flex min-h-0 w-11 shrink-0 flex-col border-l border-[#141517] select-none',
+        !compact && 'lg:w-36',
+        CAD_THEME.sidePanel,
         className,
       )}
     >
+      <div className={cn(
+        'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 [scrollbar-width:thin] [&>span>button]:h-8 [&>span>button]:w-full [&>span>button]:rounded [&_.dock-label]:hidden',
+        !compact && 'lg:[&_.dock-label]:inline lg:[&>span>button]:justify-start lg:[&>span>button]:gap-2 lg:[&>span>button]:px-2 lg:[&>span>button]:font-sans lg:[&>span>button]:text-[11px]',
+      )}>
+      <button type="button" aria-label="نمایش نام ابزارها" aria-pressed={!compact}
+        className="hidden h-7 shrink-0 items-center justify-between rounded px-2 text-[11px] text-slate-300 hover:bg-white/10 lg:flex"
+        onClick={() => setCompact(v => !v)}>
+        {!compact && <span>ابزار طراحی</span>}<PanelRight size={15} />
+      </button>
+      <CadTip label="افزودن مونتاژ خالی" side="left">
+        <button type="button" data-testid="dock-blank-assembly" aria-label="مونتاژ خالی"
+          onClick={() => { setOpenFlyout(null); addBlankAssembly(); }}
+          className={cn('flex items-center justify-center border font-medium', CAD_THEME.primaryCta)}>
+          <Plus size={16} /><span className="dock-label">مونتاژ خالی</span>
+        </button>
+      </CadTip>
+      <CadTip label="جستجوی همه مدل‌ها" side="left">
+        <button type="button" aria-expanded={openFlyout === 'all'} aria-label="جستجوی همه مدل‌ها"
+          onClick={() => setOpenFlyout(prev => prev === 'all' ? null : 'all')}
+          className={cn('flex items-center justify-center border', openFlyout === 'all' ? CAD_THEME.toolBtnActive : CAD_THEME.pillIdle)}>
+          <Search size={15} /><span className="dock-label">جستجوی مدل</span>
+        </button>
+      </CadTip>
       {/* 1. Select / Direct Edit */}
       <CadTip label="انتخاب و ویرایش مستقیم" shortcut="V" side="left">
         <button
@@ -137,10 +178,11 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <MousePointer2 className="h-3.5 w-3.5" />
+          <span className="dock-label">انتخاب</span>
         </button>
       </CadTip>
 
-      <div className="my-0.5 h-px w-5 bg-[#3c3e45]" />
+      <div className="my-1 h-px shrink-0 bg-[#454952]" />
 
       {/* 2. Curve & Hood Arch Presets */}
       <CadTip label="هلال هود، کافی‌بار و انواع قوس" shortcut="Alt+3" side="left">
@@ -162,6 +204,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
         >
           <Spline className="h-3.5 w-3.5" />
           <span className="absolute bottom-0.5 left-0.5 h-0 w-0 border-b-[4px] border-r-[4px] border-b-[#8a8e99] border-r-transparent" />
+          <span className="dock-label">هلال و قوس</span>
         </button>
       </CadTip>
 
@@ -181,6 +224,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <Shapes className="h-3.5 w-3.5 text-[#5ca7f8]" />
+          <span className="dock-label">طراحی شکل</span>
         </button>
       </CadTip>
 
@@ -204,6 +248,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
         >
           <Hexagon className="h-3.5 w-3.5" />
           <span className="absolute bottom-0.5 left-0.5 h-0 w-0 border-b-[4px] border-r-[4px] border-b-[#8a8e99] border-r-transparent" />
+          <span className="dock-label">ستون</span>
         </button>
       </CadTip>
 
@@ -227,6 +272,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
         >
           <DoorClosed className="h-3.5 w-3.5" />
           <span className="absolute bottom-0.5 left-0.5 h-0 w-0 border-b-[4px] border-r-[4px] border-b-[#8a8e99] border-r-transparent" />
+          <span className="dock-label">درب و نما</span>
         </button>
       </CadTip>
 
@@ -250,6 +296,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
         >
           <Layers className="h-3.5 w-3.5" />
           <span className="absolute bottom-0.5 left-0.5 h-0 w-0 border-b-[4px] border-r-[4px] border-b-[#8a8e99] border-r-transparent" />
+          <span className="dock-label">کافی‌بار و جزیره</span>
         </button>
       </CadTip>
 
@@ -273,6 +320,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
         >
           <Table2 className="h-3.5 w-3.5" />
           <span className="absolute bottom-0.5 left-0.5 h-0 w-0 border-b-[4px] border-r-[4px] border-b-[#8a8e99] border-r-transparent" />
+          <span className="dock-label">کابینت</span>
         </button>
       </CadTip>
 
@@ -296,10 +344,11 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
         >
           <Ruler className="h-3.5 w-3.5" />
           <span className="absolute bottom-0.5 left-0.5 h-0 w-0 border-b-[4px] border-r-[4px] border-b-[#8a8e99] border-r-transparent" />
+          <span className="dock-label">تاج و پاخور</span>
         </button>
       </CadTip>
 
-      <div className="my-0.5 h-px w-5 bg-[#3c3e45]" />
+      <div className="my-1 h-px shrink-0 bg-[#454952]" />
 
       {/* 5. FaceCanvas / CNC Frame Mode */}
       <CadTip label="ویرایش قاب و ابزار داخلی (FaceCanvas)" side="left">
@@ -318,6 +367,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <LayoutGrid className="h-3.5 w-3.5" />
+          <span className="dock-label">قاب و بوم</span>
         </button>
       </CadTip>
 
@@ -347,6 +397,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           ±
+          <span className="dock-label">حجم مثبت و منفی</span>
         </button>
       </CadTip>
 
@@ -376,6 +427,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <Link2 className="h-3.5 w-3.5" />
+          <span className="dock-label">اتصال</span>
         </button>
       </CadTip>
 
@@ -395,6 +447,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <FlipHorizontal2 className="h-3.5 w-3.5" />
+          <span className="dock-label">قرینه</span>
         </button>
       </CadTip>
 
@@ -414,6 +467,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <Rows3 className="h-3.5 w-3.5" />
+          <span className="dock-label">تقسیم کشو</span>
         </button>
       </CadTip>
 
@@ -433,6 +487,7 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <ClipboardPaste className="h-3.5 w-3.5" />
+          <span className="dock-label">ورود اکسل</span>
         </button>
       </CadTip>
 
@@ -452,10 +507,11 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <Bookmark className="h-3.5 w-3.5" />
+          <span className="dock-label">الگوهای من</span>
         </button>
       </CadTip>
 
-      <div className="mt-auto h-px w-5 bg-[#3c3e45]" />
+      <div className="mt-auto h-px shrink-0 bg-[#454952]" />
 
       {/* 9. Toggle Bottom Parts Table Drawer */}
       <CadTip label={isBottomDrawerOpen ? 'بستن جدول قطعات' : 'باز کردن جدول قطعات'} side="left">
@@ -471,17 +527,26 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
           )}
         >
           <Table2 className="h-3.5 w-3.5" />
+          <span className="dock-label">جدول قطعات</span>
         </button>
       </CadTip>
 
+      </div>
       {/* Flyout Menu (opens cleanly to the left of the Right Tool Dock in RTL) */}
       {openFlyout && (
         <div
           data-testid={`tool-dock-flyout-${openFlyout}`}
-          className="absolute top-8 right-full z-50 mr-1 w-64 rounded-[2px] border border-[#4a4d55] bg-[#25262a] p-1.5 shadow-2xl"
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              dockRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus();
+              setOpenFlyout(null);
+            }
+          }}
+          className="absolute top-1 right-full z-50 mr-1 flex max-h-[calc(100%-8px)] w-72 max-w-[calc(100vw-68px)] flex-col rounded-lg border border-[#4a4d55] bg-[#25262a] p-2 shadow-2xl"
         >
           <div className="mb-1 flex items-center justify-between border-b border-[#3c3e45] pb-1 text-[9.5px] font-bold text-[#e8e9ec]">
-            <span>{CATEGORY_TITLES_FA[openFlyout]}</span>
+            <span>{openFlyout === 'all' ? 'همه مدل‌ها' : CATEGORY_TITLES_FA[openFlyout]} ({flyoutPresets.length})</span>
             <button
               type="button"
               onClick={() => setOpenFlyout(null)}
@@ -490,7 +555,11 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
               بستن
             </button>
           </div>
-          <div className="max-h-80 space-y-0.5 overflow-y-auto">
+          <input key={openFlyout} autoFocus type="search" value={query} aria-label="جستجوی مدل"
+            placeholder="نام مدل یا کد آن را بنویسید" onChange={event => setQuery(event.target.value)}
+            className="mb-2 h-9 shrink-0 rounded border border-slate-600 bg-[#17191e] px-2 text-xs text-white focus:border-sky-400" />
+          <div className="min-h-0 space-y-1 overflow-y-auto overscroll-contain">
+            {!flyoutPresets.length && <p role="status" className="p-3 text-xs text-slate-300">مدلی پیدا نشد.</p>}
             {flyoutPresets.map(preset => (
               <button
                 key={preset.id}
@@ -499,11 +568,11 @@ export function StudioToolDockRight({ className }: StudioToolDockRightProps): Re
                 onClick={() =>
                   handleCreatePreset(
                     preset.id,
-                    openFlyout === 'curve_arch'
+                    preset.category === 'curve_arch'
                       ? 'curve_arch'
-                      : openFlyout === 'column'
+                      : preset.category === 'column'
                         ? 'column'
-                        : openFlyout === 'linear_trim'
+                        : preset.category === 'linear_trim'
                           ? 'linear_trim'
                           : 'door',
                   )

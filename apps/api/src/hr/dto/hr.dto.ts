@@ -1,6 +1,8 @@
 import {
   ArrayMinSize,
   IsArray,
+  IsDateString,
+  IsUUID,
   IsBoolean,
   IsIn,
   IsNumber,
@@ -658,7 +660,25 @@ export class CalculateSlipDto {
   otherDeductions?: number;
 }
 
+export class ReverseSalaryDto {
+  @IsUUID()
+  voucherId!: string;
+
+  @IsString()
+  @MinLength(5)
+  @MaxLength(500)
+  reason!: string;
+}
+
 export class UpdatePayrollSlipDto {
+  @IsOptional()
+  @IsDateString()
+  expectedUpdatedAt?: string;
+
+  @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
+
   @IsOptional()
   @IsNumber()
   @Min(0)
@@ -851,6 +871,10 @@ export class CreateSalaryAdvanceDto {
 }
 
 export class UpdateSalaryAdvanceStatusDto {
+  @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
+
   @IsIn(ADVANCE_STATUSES)
   status: string;
 
@@ -877,6 +901,12 @@ export class PayrollTaxBracketDto {
 
 /** نرخ‌ها، ضرایب و قوانین حقوق و دستمزد یک سال شمسی — قابل ویرایش توسط مدیر کل / ادمین. */
 export class UpdatePayrollSettingDto {
+  @IsOptional()
+  @IsArray()
+  @IsString({each:true})
+  @MaxLength(100,{each:true})
+  shiftDefinitions?: string[];
+
   @IsNumber()
   @Min(1)
   minimumDailyWage: number;

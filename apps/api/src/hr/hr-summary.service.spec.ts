@@ -126,6 +126,29 @@ describe('HrSummaryService (Phase 6)', () => {
   // ۱) خلاصهٔ پرونده، ACL، داده‌های ناموجود و عدم اختلاط مالی/کیفیت
   // ══════════════════════════════════════════════════════════════════════════
 
+  it('posts a salary only once and closes the last paid period',async()=>{
+      const {prisma,service}=buildMocks();
+      const treasuryPayer: HrSummaryActor={userId:'payer',role:'STAFF',permissions:['treasury:payroll_pay']};
+      Object.assign(prisma, {
+        treasuryAccount:{findUnique:jest.fn().mockResolvedValue({isActive:true,type:'BANK'}),updateMany:jest.fn().mockResolvedValue({count:1})},
+        voucher:{findFirst:jest.fn().mockResolvedValue(null),create:jest.fn().mockResolvedValue({id:'voucher'})},
+        treasuryTransaction:{create:jest.fn()},
+      });
+      const paidSlip = {id:'s',periodId:'p',status:'PAID',voucherId:'voucher'};
+      Object.assign(prisma, {
+        $queryRaw:jest.fn(),
+        payrollSlip:{findUnique:jest.fn().mockResolvedValueOnce({id:'s',periodId:'p',status:'CONFIRMED',netPayable:10000}).mockResolvedValue(paidSlip),update:jest.fn().mockResolvedValue(paidSlip),count:jest.fn().mockResolvedValue(0)},
+        payrollPeriod:{findUnique:jest.fn().mockResolvedValue({status:'FINALIZED'}),update:jest.fn()},
+      });
+      Object.assign(prisma.salaryAdvance,{aggregate:jest.fn().mockResolvedValue({_sum:{amount:0}})});
+      const paidOnce=await service.paySalary(treasuryPayer,'s','bank');
+      const replay=await service.paySalary(treasuryPayer,'s','bank');
+      expect(replay).toEqual(paidOnce);
+      expect((prisma as any).treasuryAccount.updateMany).toHaveBeenCalledTimes(1);
+      expect((prisma as any).payrollPeriod.update).toHaveBeenCalledWith({where:{id:'p'},data:{status:'PAID'}});
+
+  });
+
   describe('getEmployeeSummary', () => {
     it('برای کاربر نامرتبط بدون مجوز hr:view خطای ForbiddenException می‌دهد', async () => {
       const { prisma, service } = buildMocks();
@@ -861,10 +884,15 @@ describe('HrSummaryService (Phase 6)', () => {
         service.markAdvancePaid(treasuryPayer, 'adv-already-paid'),
       ).rejects.toThrow(ConflictException);
 
+      Object.assign(prisma, {
+        treasuryAccount:{findUnique:jest.fn().mockResolvedValue({isActive:true,type:'BANK'}),updateMany:jest.fn().mockResolvedValue({count:1})},
+        voucher:{create:jest.fn().mockResolvedValue({id:'voucher'})},
+        treasuryTransaction:{create:jest.fn()},
+      });
       // پرداخت معتبر از APPROVED -> PAID
       prisma.salaryAdvance.findUnique
         .mockResolvedValueOnce({
-          id: 'adv-ok',
+          id: 'adv-ok', amount: 10000,
           employeeId: 'emp-1',
           status: 'APPROVED',
           paymentMethod: 'TRANSFER',
@@ -881,6 +909,7 @@ describe('HrSummaryService (Phase 6)', () => {
         });
 
       const paid = await service.markAdvancePaid(treasuryPayer, 'adv-ok', {
+        treasuryAccountId:'bank',
         paidDate: '2026-05-15',
         trackingCode: 'TRK-9988',
         paymentMethod: 'TRANSFER',

@@ -5,14 +5,26 @@ import {
   defaultCabinetCalcSettings,
 } from '../../workshop-standards/cabinet-calc.js';
 import { developCurveSkin } from '../../manufacturing/layer-development.js';
-import type { StudioRow } from '../../studio-draft.js';
+import type { MaterialRole } from '../../offcut-matching/index.js';
+import type {
+  StudioCurveArchRowSpec,
+  StudioFlatPanelSpec,
+  StudioRow,
+} from '../../studio-draft.js';
+import type { FaceFeatureOp } from '../surface/face-features.js';
+import type { PositiveVolumeOp } from '../surface/positive-volumes.js';
+import type { StaveSurfaceSpec } from '../surface/surface-schema.js';
 import {
   type PolyarcGeom,
   polyarcGeomSchema,
+  clonePolyarcGeom,
   computePolyarcAreaMm2,
   computePolyarcBounds,
   computePolyarcMetrics,
+  evalPolyarcSegment,
+  normalizePolyarc,
   samplePolyarcPoints,
+  scalePolyarcToBox,
   transformPolyarc,
 } from './shape-library.js';
 
@@ -57,6 +69,10 @@ export const shapeLayerSpecSchema = z.strictObject({
   blindDepthMm: z.number().positive().optional(),
   skinMethod: shapeSkinMethodSchema.default('5+3'),
   normGeom: polyarcGeomSchema,
+  face: z.enum(['FRONT', 'BACK']).optional(),
+  materialId: z.string().trim().min(1).optional(),
+  materialType: z.string().trim().min(1).optional(),
+  finish: z.string().trim().min(1).optional(),
 });
 export type ShapeLayerSpec = z.infer<typeof shapeLayerSpecSchema>;
 
@@ -74,6 +90,12 @@ export const shapeDocumentSpecSchema = z.strictObject({
   canvasGeom: polyarcGeomSchema,
   layers: z.array(shapeLayerSpecSchema),
   sourceProjectId: z.string().trim().min(1).optional(),
+  materialId: z.string().trim().min(1).optional(),
+  materialType: z.string().trim().min(1).optional(),
+  finish: z.string().trim().min(1).optional(),
+  role: z.enum(['VISIBLE_FACADE', 'HIDDEN_SUBSTRUCTURE', 'LAMINATION_CORE']).optional(),
+  productCategory: z.enum(['DOOR', 'DRAWER', 'PANEL', 'GENERAL']).optional(),
+  layerId: z.string().trim().min(1).optional(),
 });
 export type ShapeDocumentSpec = z.infer<typeof shapeDocumentSpecSchema>;
 
@@ -726,80 +748,1014 @@ export function exportShapeDocumentDxf(doc: ShapeDocumentSpec): string {
   return lines.join('\n');
 }
 
+const round3 = (v: number): number => Math.round((v + Number.EPSILON) * 1000) / 1000;
+
+const DEFAULT_FLAT_MATERIAL_ID = 'mdf_raw_18';
+const DEFAULT_FLAT_MATERIAL_TYPE = 'ام‌دی‌اف خام ۱۸ میل';
+const DEFAULT_CURVE_MATERIAL_ID = 'mdf_raw_3';
+const DEFAULT_CURVE_MATERIAL_TYPE = 'ام‌دی‌اف خام خم‌شو';
+
+export interface ConvertShapeDocumentOptions {
+  rowId?: string;
+  rowOrder?: number;
+  quantity?: number;
+  thicknessMm?: number;
+  materialId?: string;
+  materialType?: string;
+  finish?: string;
+  role?: MaterialRole;
+  productCategory?: 'DOOR' | 'DRAWER' | 'PANEL' | 'GENERAL';
+  layerId?: string;
+}
+
+function cloneShapeLayer(layer: ShapeLayerSpec): ShapeLayerSpec {
+  return {
+    ...layer,
+    normGeom: clonePolyarcGeom(layer.normGeom),
+  };
+}
+
+function cloneShapeDocument(doc: ShapeDocumentSpec): ShapeDocumentSpec {
+  return {
+    ...doc,
+    canvasGeom: clonePolyarcGeom(doc.canvasGeom),
+    layers: doc.layers.map(cloneShapeLayer),
+  };
+}
+
+function makeCenteredRectPolyarc(w: number, h: number): PolyarcGeom {
+  const hw = w / 2;
+  const hh = h / 2;
+  return {
+    nodes: [
+      { xMm: -hw, yMm: -hh },
+      { xMm: hw, yMm: -hh },
+      { xMm: hw, yMm: hh },
+      { xMm: -hw, yMm: hh },
+    ],
+    segments: [{ bulge: 0 }, { bulge: 0 }, { bulge: 0 }, { bulge: 0 }],
+    closed: true,
+  };
+}
+
+function makeCenteredRoundedRectPolyarc(w: number, h: number, cornerRadiusMm: number): PolyarcGeom {
+  const hw = w / 2;
+  const hh = h / 2;
+  const r = Math.max(0.5, Math.min(cornerRadiusMm, hw * 0.9, hh * 0.9));
+  const k = -0.41421356;
+  return {
+    nodes: [
+      { xMm: -hw + r, yMm: -hh },
+      { xMm: hw - r, yMm: -hh },
+      { xMm: hw, yMm: -hh + r },
+      { xMm: hw, yMm: hh - r },
+      { xMm: hw - r, yMm: hh },
+      { xMm: -hw + r, yMm: hh },
+      { xMm: -hw, yMm: hh - r },
+      { xMm: -hw, yMm: -hh + r },
+    ],
+    segments: [
+      { bulge: 0 },
+      { bulge: k },
+      { bulge: 0 },
+      { bulge: k },
+      { bulge: 0 },
+      { bulge: k },
+      { bulge: 0 },
+      { bulge: k },
+    ],
+    closed: true,
+  };
+}
+
+function makeCenteredCirclePolyarc(): PolyarcGeom {
+  const k = -0.41421356;
+  return {
+    nodes: [
+      { xMm: -0.5, yMm: 0 },
+      { xMm: 0, yMm: -0.5 },
+      { xMm: 0.5, yMm: 0 },
+      { xMm: 0, yMm: 0.5 },
+    ],
+    segments: [{ bulge: k }, { bulge: k }, { bulge: k }, { bulge: k }],
+    closed: true,
+  };
+}
+
+function isRightAngleMultiple(rotDeg: number): boolean {
+  const mod = ((rotDeg % 90) + 90) % 90;
+  return mod < 1e-3 || Math.abs(mod - 90) < 1e-3;
+}
+
+function isCirclePolyarc(geom: PolyarcGeom): boolean {
+  if (!geom.closed || geom.nodes.length < 3) return false;
+  if (geom.segments.some(s => Math.abs(s.bulge) < 0.05)) return false;
+  const b = computePolyarcBounds(geom);
+  if (b.widthMm <= 1e-4 || b.heightMm <= 1e-4) return false;
+  const maxDim = Math.max(b.widthMm, b.heightMm);
+  if (Math.abs(b.widthMm - b.heightMm) / maxDim > 0.025) return false;
+  const rExpected = (b.widthMm + b.heightMm) / 4;
+  const pts = samplePolyarcPoints(geom, 12);
+  if (pts.length < 6) return false;
+  const tol = Math.max(0.05, rExpected * 0.025);
+  for (const p of pts) {
+    const d = Math.hypot(p.xMm - b.cx, p.yMm - b.cy);
+    if (Math.abs(d - rExpected) > tol) return false;
+  }
+  return true;
+}
+
+function isAxisAlignedRectPolyarc(geom: PolyarcGeom): boolean {
+  if (!geom.closed || geom.nodes.length !== 4) return false;
+  if (geom.segments.some(s => Math.abs(s.bulge) > 1e-4)) return false;
+  let prevHoriz: boolean | null = null;
+  for (let i = 0; i < 4; i++) {
+    const a = geom.nodes[i]!;
+    const b = geom.nodes[(i + 1) % 4]!;
+    const dx = Math.abs(b.xMm - a.xMm);
+    const dy = Math.abs(b.yMm - a.yMm);
+    const isHoriz = dy <= 1e-3 && dx > 1e-3;
+    const isVert = dx <= 1e-3 && dy > 1e-3;
+    if (!isHoriz && !isVert) return false;
+    if (prevHoriz !== null && prevHoriz === isHoriz) return false;
+    prevHoriz = isHoriz;
+  }
+  return true;
+}
+
+function detectRoundedRectCornerRadiusMm(worldGeom: PolyarcGeom): number | null {
+  if (!worldGeom.closed || worldGeom.nodes.length !== 8 || worldGeom.segments.length < 8) {
+    return null;
+  }
+  const radii: number[] = [];
+  let straightParity: number | null = null;
+  for (let i = 0; i < 8; i++) {
+    const a = worldGeom.nodes[i]!;
+    const b = worldGeom.nodes[(i + 1) % 8]!;
+    const bulge = worldGeom.segments[i]?.bulge ?? 0;
+    const absB = Math.abs(bulge);
+    if (absB <= 1e-4) {
+      const dx = Math.abs(b.xMm - a.xMm);
+      const dy = Math.abs(b.yMm - a.yMm);
+      if (dx > 1e-2 && dy > 1e-2) return null;
+      if (straightParity === null) straightParity = i % 2;
+      else if (straightParity !== i % 2) return null;
+    } else {
+      if (absB < 0.36 || absB > 0.47) return null;
+      const info = evalPolyarcSegment(a, b, bulge);
+      if (!info.isArc || !Number.isFinite(info.radiusMm)) return null;
+      radii.push(info.radiusMm);
+    }
+  }
+  if (radii.length !== 4) return null;
+  const avg = radii.reduce((s, r) => s + r, 0) / 4;
+  if (radii.some(r => Math.abs(r - avg) > Math.max(0.5, avg * 0.05))) return null;
+  return round3(avg);
+}
+
+function sampleWorldPolygonVertices(
+  worldGeom: PolyarcGeom,
+  offsetX: number,
+  offsetY: number,
+): Array<{ xMm: number; yMm: number }> {
+  const raw = samplePolyarcPoints(worldGeom, 12);
+  const out: Array<{ xMm: number; yMm: number }> = [];
+  for (const p of raw) {
+    const pt = { xMm: round3(offsetX + p.xMm), yMm: round3(offsetY + p.yMm) };
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(pt.xMm - prev.xMm, pt.yMm - prev.yMm) > 1e-3) {
+      out.push(pt);
+    }
+  }
+  if (out.length > 2) {
+    const first = out[0]!;
+    const last = out[out.length - 1]!;
+    if (Math.hypot(first.xMm - last.xMm, first.yMm - last.yMm) <= 1e-3) {
+      out.pop();
+    }
+  }
+  return out;
+}
+
+function resolveFlatPanelFrame(doc: ShapeDocumentSpec): {
+  panelW: number;
+  panelH: number;
+  offsetX: number;
+  offsetY: number;
+  canvasIsCustomContour: boolean;
+} {
+  if (doc.kind === 'SHAPE_CANVAS') {
+    const b = computePolyarcBounds(doc.canvasGeom);
+    const panelW = b.widthMm > 1e-3 ? round3(b.widthMm) : round3(doc.widthMm);
+    const panelH = b.heightMm > 1e-3 ? round3(b.heightMm) : round3(doc.heightMm);
+    return {
+      panelW,
+      panelH,
+      offsetX: panelW / 2 - b.cx,
+      offsetY: panelH / 2 - b.cy,
+      canvasIsCustomContour: !isAxisAlignedRectPolyarc(doc.canvasGeom),
+    };
+  }
+  if (doc.kind === 'ISLAND') {
+    const panelW = round3(doc.widthMm);
+    const panelH = round3(doc.depthMm);
+    return {
+      panelW,
+      panelH,
+      offsetX: panelW / 2,
+      offsetY: panelH / 2,
+      canvasIsCustomContour: false,
+    };
+  }
+  const panelW = round3(doc.widthMm);
+  const panelH = round3(doc.heightMm);
+  return {
+    panelW,
+    panelH,
+    offsetX: panelW / 2,
+    offsetY: panelH / 2,
+    canvasIsCustomContour: false,
+  };
+}
+
+export function convertLayerToSurfaceEntry(
+  layer: ShapeLayerSpec,
+  doc: Pick<ShapeDocumentSpec, 'materialId' | 'materialType'>,
+  offsetX: number,
+  offsetY: number,
+  panelThicknessMm: number,
+): { feature?: FaceFeatureOp; positiveVolume?: PositiveVolumeOp } {
+  const face = layer.face ?? 'FRONT';
+  const through = layer.depthMode === 'THROUGH';
+  const blindDepthMm = round3(
+    layer.blindDepthMm ?? Math.min(10, Math.max(1, panelThicknessMm / 2)),
+  );
+  const worldGeom = transformPolyarc(layer.normGeom, layer);
+  const worldBounds = computePolyarcBounds(worldGeom);
+  const cx = round3(offsetX + worldBounds.cx);
+  const cy = round3(offsetY + worldBounds.cy);
+  const hiddenProps = layer.visible === false ? { hidden: true as const } : {};
+  const lockedProps = layer.locked === true ? { locked: true as const } : {};
+
+  if (layer.op === 'SUBTRACT') {
+    if (isCirclePolyarc(worldGeom)) {
+      return {
+        feature: {
+          id: layer.id,
+          kind: 'CIRCULAR_HOLE',
+          refEdgeX: 'LEFT',
+          refEdgeY: 'BOTTOM',
+          xMm: cx,
+          yMm: cy,
+          diameterMm: round3((worldBounds.widthMm + worldBounds.heightMm) / 2),
+          face,
+          through,
+          ...(through ? {} : { depthMm: blindDepthMm }),
+          label: layer.nameFa,
+          ...hiddenProps,
+          ...lockedProps,
+        },
+      };
+    }
+
+    const roundedRadius = isRightAngleMultiple(layer.rotDeg)
+      ? detectRoundedRectCornerRadiusMm(worldGeom)
+      : null;
+    if (
+      isRightAngleMultiple(layer.rotDeg) &&
+      (isAxisAlignedRectPolyarc(worldGeom) || roundedRadius !== null)
+    ) {
+      return {
+        feature: {
+          id: layer.id,
+          kind: 'RECT_CUTOUT',
+          refEdgeX: 'LEFT',
+          refEdgeY: 'BOTTOM',
+          xMm: cx,
+          yMm: cy,
+          centered: true,
+          widthMm: round3(worldBounds.widthMm),
+          heightMm: round3(worldBounds.heightMm),
+          cornerRadiusMm: roundedRadius ?? 0,
+          face,
+          through,
+          ...(through ? {} : { depthMm: blindDepthMm }),
+          label: layer.nameFa,
+          ...hiddenProps,
+          ...lockedProps,
+        },
+      };
+    }
+
+    const vertices = sampleWorldPolygonVertices(worldGeom, offsetX, offsetY);
+    if (vertices.length >= 3) {
+      return {
+        feature: {
+          id: layer.id,
+          kind: 'CUSTOM_POLYGON',
+          vertices,
+          face,
+          through,
+          ...(through ? {} : { depthMm: blindDepthMm }),
+          label: layer.nameFa,
+          ...hiddenProps,
+          ...lockedProps,
+        },
+      };
+    }
+    return {};
+  }
+
+  if (layer.op === 'FRAME') {
+    const roundedRadius = isRightAngleMultiple(layer.rotDeg)
+      ? detectRoundedRectCornerRadiusMm(worldGeom)
+      : null;
+    if (
+      isRightAngleMultiple(layer.rotDeg) &&
+      (isAxisAlignedRectPolyarc(worldGeom) || roundedRadius !== null)
+    ) {
+      return {
+        feature: {
+          id: layer.id,
+          kind: 'WINDOW_OPENING',
+          refEdgeX: 'LEFT',
+          refEdgeY: 'BOTTOM',
+          xMm: cx,
+          yMm: cy,
+          centered: true,
+          widthMm: round3(worldBounds.widthMm),
+          heightMm: round3(worldBounds.heightMm),
+          cornerRadiusMm: roundedRadius ?? 0,
+          face,
+          through,
+          ...(through
+            ? { glassInfill: { enabled: true, clearanceMm: 2, thicknessMm: 4 } }
+            : { depthMm: blindDepthMm }),
+          purpose: 'WINDOW',
+          label: layer.nameFa,
+          ...hiddenProps,
+          ...lockedProps,
+        },
+      };
+    }
+
+    if (isCirclePolyarc(worldGeom)) {
+      return {
+        feature: {
+          id: layer.id,
+          kind: 'CIRCULAR_HOLE',
+          refEdgeX: 'LEFT',
+          refEdgeY: 'BOTTOM',
+          xMm: cx,
+          yMm: cy,
+          diameterMm: round3((worldBounds.widthMm + worldBounds.heightMm) / 2),
+          face,
+          through,
+          ...(through ? {} : { depthMm: blindDepthMm }),
+          label: layer.nameFa,
+          ...hiddenProps,
+          ...lockedProps,
+        },
+      };
+    }
+
+    const vertices = sampleWorldPolygonVertices(worldGeom, offsetX, offsetY);
+    if (vertices.length >= 3) {
+      return {
+        feature: {
+          id: layer.id,
+          kind: 'CUSTOM_POLYGON',
+          vertices,
+          face,
+          through,
+          ...(through ? {} : { depthMm: blindDepthMm }),
+          label: layer.nameFa,
+          ...hiddenProps,
+          ...lockedProps,
+        },
+      };
+    }
+    return {};
+  }
+
+  if (layer.op === 'ADD') {
+    const unrotGeom = transformPolyarc(layer.normGeom, {
+      xMm: layer.xMm,
+      yMm: layer.yMm,
+      widthMm: layer.widthMm,
+      heightMm: layer.heightMm,
+      rotDeg: 0,
+    });
+    const unrotBounds = computePolyarcBounds(unrotGeom);
+    const cornerRadiusMm = detectRoundedRectCornerRadiusMm(unrotGeom) ?? 0;
+    const padWidthMm = round3(Math.max(1, unrotBounds.widthMm));
+    const padHeightMm = round3(Math.max(1, unrotBounds.heightMm));
+    const padThicknessMm = round3(layer.blindDepthMm ?? panelThicknessMm);
+    const rotDeg = round3(layer.rotDeg ?? 0);
+    const matId = layer.materialId ?? doc.materialId;
+    const matType = layer.materialType ?? doc.materialType;
+
+    return {
+      positiveVolume: {
+        id: layer.id,
+        kind: 'RAISED_PAD',
+        refEdgeX: 'LEFT',
+        refEdgeY: 'BOTTOM',
+        xMm: round3(offsetX + unrotBounds.cx),
+        yMm: round3(offsetY + unrotBounds.cy),
+        centered: true,
+        widthMm: padWidthMm,
+        heightMm: padHeightMm,
+        thicknessMm: padThicknessMm,
+        cornerRadiusMm,
+        face,
+        mountMethod: 'GLUE_PRESS',
+        ...(matId ? { materialId: matId } : {}),
+        ...(matType ? { materialType: matType } : {}),
+        label: layer.nameFa,
+        ...hiddenProps,
+        ...lockedProps,
+        ...(Math.abs(rotDeg) > 1e-4 ? { rotDeg } : {}),
+      },
+    };
+  }
+
+  return {};
+}
+
+function buildSurfaceSpecFromShapeDocument(
+  doc: ShapeDocumentSpec,
+  offsetX: number,
+  offsetY: number,
+  panelThicknessMm: number,
+): StaveSurfaceSpec | undefined {
+  const faceFeatures: FaceFeatureOp[] = [];
+  const positiveVolumes: PositiveVolumeOp[] = [];
+
+  for (const layer of doc.layers) {
+    const converted = convertLayerToSurfaceEntry(
+      layer,
+      doc,
+      offsetX,
+      offsetY,
+      panelThicknessMm,
+    );
+    if (converted.feature) faceFeatures.push(converted.feature);
+    if (converted.positiveVolume) positiveVolumes.push(converted.positiveVolume);
+  }
+
+  if (faceFeatures.length === 0 && positiveVolumes.length === 0) {
+    return undefined;
+  }
+
+  return {
+    ...(faceFeatures.length > 0 ? { faceFeatures } : {}),
+    ...(positiveVolumes.length > 0 ? { positiveVolumes } : {}),
+  };
+}
+
+function convertFaceFeatureToShapeLayer(
+  feat: FaceFeatureOp,
+  panelW: number,
+  panelH: number,
+): ShapeLayerSpec | null {
+  const offsetX = panelW / 2;
+  const offsetY = panelH / 2;
+  const visible = feat.hidden !== true;
+  const locked = feat.locked === true;
+
+  if (feat.kind === 'CIRCULAR_HOLE') {
+    const cx = feat.refEdgeX === 'RIGHT' ? panelW - feat.xMm : feat.xMm;
+    const cy = feat.refEdgeY === 'TOP' ? panelH - feat.yMm : feat.yMm;
+    const through = feat.through !== false;
+    return {
+      id: feat.id,
+      nameFa: feat.label ?? 'سوراخ گرد',
+      op: 'SUBTRACT',
+      visible,
+      locked,
+      xMm: round3(cx - offsetX),
+      yMm: round3(cy - offsetY),
+      widthMm: round3(feat.diameterMm),
+      heightMm: round3(feat.diameterMm),
+      rotDeg: 0,
+      depthMode: through ? 'THROUGH' : 'BLIND',
+      ...(!through && feat.depthMm !== undefined ? { blindDepthMm: feat.depthMm } : {}),
+      skinMethod: '5+3',
+      normGeom: makeCenteredCirclePolyarc(),
+      ...(feat.face && feat.face !== 'FRONT' ? { face: feat.face } : {}),
+    };
+  }
+
+  if (feat.kind === 'RECT_CUTOUT' || feat.kind === 'WINDOW_OPENING') {
+    const centered = feat.centered === true;
+    const rawX = feat.refEdgeX === 'RIGHT'
+      ? panelW - feat.xMm - (centered ? 0 : feat.widthMm)
+      : feat.xMm;
+    const rawY = feat.refEdgeY === 'TOP'
+      ? panelH - feat.yMm - (centered ? 0 : feat.heightMm)
+      : feat.yMm;
+    const cx = centered ? rawX : rawX + feat.widthMm / 2;
+    const cy = centered ? rawY : rawY + feat.heightMm / 2;
+    const through = feat.through !== false;
+    const r = feat.cornerRadiusMm ?? 0;
+    const unitRect = r > 0
+      ? normalizePolyarc(makeCenteredRoundedRectPolyarc(feat.widthMm, feat.heightMm, r)).normGeom
+      : makeCenteredRectPolyarc(1, 1);
+
+    return {
+      id: feat.id,
+      nameFa: feat.label ?? (feat.kind === 'WINDOW_OPENING' ? 'قاب بازشو' : 'برش مستطیلی'),
+      op: feat.kind === 'WINDOW_OPENING' ? 'FRAME' : 'SUBTRACT',
+      visible,
+      locked,
+      xMm: round3(cx - offsetX),
+      yMm: round3(cy - offsetY),
+      widthMm: round3(feat.widthMm),
+      heightMm: round3(feat.heightMm),
+      rotDeg: 0,
+      depthMode: through ? 'THROUGH' : 'BLIND',
+      ...(!through && feat.depthMm !== undefined ? { blindDepthMm: feat.depthMm } : {}),
+      skinMethod: '5+3',
+      normGeom: unitRect,
+      ...(feat.face && feat.face !== 'FRONT' ? { face: feat.face } : {}),
+    };
+  }
+
+  if (feat.kind === 'CUSTOM_POLYGON' && feat.vertices.length >= 3) {
+    const centeredPoly: PolyarcGeom = {
+      nodes: feat.vertices.map(v => ({
+        xMm: round3(v.xMm - offsetX),
+        yMm: round3(v.yMm - offsetY),
+      })),
+      segments: feat.vertices.map(() => ({ bulge: 0 })),
+      closed: true,
+    };
+    const bounds = computePolyarcBounds(centeredPoly);
+    const norm = normalizePolyarc(centeredPoly);
+    const through = feat.through !== false;
+    return {
+      id: feat.id,
+      nameFa: feat.label ?? 'برش چندضلعی',
+      op: 'SUBTRACT',
+      visible,
+      locked,
+      xMm: round3(bounds.cx),
+      yMm: round3(bounds.cy),
+      widthMm: Math.max(1, norm.widthMm),
+      heightMm: Math.max(1, norm.heightMm),
+      rotDeg: 0,
+      depthMode: through ? 'THROUGH' : 'BLIND',
+      ...(!through && feat.depthMm !== undefined ? { blindDepthMm: feat.depthMm } : {}),
+      skinMethod: '5+3',
+      normGeom: norm.normGeom,
+      ...(feat.face && feat.face !== 'FRONT' ? { face: feat.face } : {}),
+    };
+  }
+
+  return null;
+}
+
+function convertPositiveVolumeToShapeLayer(
+  vol: PositiveVolumeOp,
+  panelW: number,
+  panelH: number,
+): ShapeLayerSpec | null {
+  if (vol.kind !== 'RAISED_PAD') return null;
+  const offsetX = panelW / 2;
+  const offsetY = panelH / 2;
+  const centered = vol.centered === true;
+  const rawX = vol.refEdgeX === 'RIGHT'
+    ? panelW - vol.xMm - (centered ? 0 : vol.widthMm)
+    : vol.xMm;
+  const rawY = vol.refEdgeY === 'TOP'
+    ? panelH - vol.yMm - (centered ? 0 : vol.heightMm)
+    : vol.yMm;
+  const cx = centered ? rawX : rawX + vol.widthMm / 2;
+  const cy = centered ? rawY : rawY + vol.heightMm / 2;
+  const r = vol.cornerRadiusMm ?? 0;
+  const unitRect = r > 0
+    ? normalizePolyarc(makeCenteredRoundedRectPolyarc(vol.widthMm, vol.heightMm, r)).normGeom
+    : makeCenteredRectPolyarc(1, 1);
+
+  return {
+    id: vol.id,
+    nameFa: vol.label ?? 'پد برجسته',
+    op: 'ADD',
+    visible: vol.hidden !== true,
+    locked: vol.locked === true,
+    xMm: round3(cx - offsetX),
+    yMm: round3(cy - offsetY),
+    widthMm: round3(vol.widthMm),
+    heightMm: round3(vol.heightMm),
+    rotDeg: round3(vol.rotDeg ?? 0),
+    depthMode: 'BLIND',
+    blindDepthMm: round3(vol.thicknessMm),
+    skinMethod: '5+3',
+    normGeom: unitRect,
+    ...(vol.face && vol.face !== 'FRONT' ? { face: vol.face } : {}),
+    ...(vol.materialId ? { materialId: vol.materialId } : {}),
+    ...(vol.materialType ? { materialType: vol.materialType } : {}),
+  };
+}
+
 /**
- * Converts a ShapeDocumentSpec into a compilable StudioRow for DoorFacadeStudio's main project draft.
+ * Converts a ShapeDocumentSpec into a compilable StudioRow for DoorFacadeStudio's main project draft,
+ * preserving original geometry, boolean operations (ADD/SUBTRACT/FRAME), rotation, dimensions,
+ * depth, materials, and layer IDs.
  */
 export function convertShapeDocumentToStudioRow(
   doc: ShapeDocumentSpec,
-  opts?: { rowId?: string; rowOrder?: number; thicknessMm?: number },
+  opts?: ConvertShapeDocumentOptions,
 ): StudioRow {
   const rowId = opts?.rowId ?? `shape-row-${doc.id}`;
   const rowOrder = opts?.rowOrder ?? 0;
-  const thicknessMm = opts?.thicknessMm ?? 18;
+  const quantity = opts?.quantity ?? 1;
+  const thicknessMm = round3(
+    opts?.thicknessMm ?? (doc.kind === 'ISLAND' ? 36 : doc.depthMm),
+  );
+
+  const embeddedDoc = cloneShapeDocument(doc);
+  if (opts?.materialId !== undefined) embeddedDoc.materialId = opts.materialId;
+  if (opts?.materialType !== undefined) embeddedDoc.materialType = opts.materialType;
+  if (opts?.finish !== undefined) embeddedDoc.finish = opts.finish;
+  if (opts?.role !== undefined) embeddedDoc.role = opts.role;
+  if (opts?.productCategory !== undefined) embeddedDoc.productCategory = opts.productCategory;
+  if (opts?.layerId !== undefined) embeddedDoc.layerId = opts.layerId;
+
+  const effectiveLayerId = opts?.layerId ?? doc.layerId;
   const visibleLayers = doc.layers.filter(l => l.visible);
   const primaryCurveLayer = visibleLayers.find(l => l.op === 'ADD' || l.op === 'SUBTRACT');
 
   if (doc.kind === 'HOOD' || (doc.kind === 'COFFEE_BAR' && primaryCurveLayer)) {
+    const curveThicknessMm = opts?.thicknessMm ?? 18;
     const chordMm = Math.max(200, Math.round(primaryCurveLayer?.widthMm ?? Math.min(900, doc.widthMm * 0.7)));
     const sagittaMm = Math.max(80, Math.round(Math.min(chordMm * 0.45, (primaryCurveLayer?.heightMm ?? 260) * 0.5)));
     const radiusMm = Math.round((chordMm * chordMm) / (8 * sagittaMm) + sagittaMm / 2);
     const skinMethod = primaryCurveLayer?.skinMethod ?? '5+3';
     const skinSpec =
       skinMethod === 'SEGMENTED_FACETED'
-        ? { method: 'SEGMENTED_FACETED' as const, segmentCount: 6, segmentThicknessMm: thicknessMm }
+        ? { method: 'SEGMENTED_FACETED' as const, segmentCount: 6, segmentThicknessMm: curveThicknessMm }
         : { method: skinMethod };
+
+    const materialId = opts?.materialId ?? doc.materialId ?? DEFAULT_CURVE_MATERIAL_ID;
+    const materialType = opts?.materialType ?? doc.materialType ?? DEFAULT_CURVE_MATERIAL_TYPE;
+    const finish = opts?.finish ?? doc.finish;
+
+    const spec: StudioCurveArchRowSpec = {
+      partName: doc.titleFa,
+      materialId,
+      materialType,
+      ...(finish !== undefined ? { finish } : {}),
+      curveArchSpec: {
+        kind: doc.kind === 'COFFEE_BAR' ? 'CONCAVE_ARCH' : 'SINGLE_EDGE',
+        heightMm: doc.heightMm,
+        arc: {
+          geometryMode: 'CHORD_SAGITTA',
+          chordMm,
+          sagittaMm,
+          finishedRadiusMm: radiusMm,
+          curveStartMm: 0,
+          curveEndMm: chordMm,
+          curvatureDirection: doc.kind === 'COFFEE_BAR' ? 'CONCAVE' : 'CONVEX',
+          skin: skinSpec,
+        },
+        seams: {
+          minStaggerMm: 300,
+          support: 'VERTICAL_STUD_CENTER',
+        },
+        generateSubstructure: true,
+      },
+      shapeDocument: embeddedDoc,
+    };
 
     return {
       studioRowId: rowId,
       rowOrder,
       label: doc.titleFa,
-      quantity: 1,
+      quantity,
       kind: 'CURVE_ARCH',
-      spec: {
-        partName: doc.titleFa,
-        materialId: 'mdf_raw_3',
-        materialType: 'ام‌دی‌اف خام خم‌شو',
-        curveArchSpec: {
-          kind: doc.kind === 'COFFEE_BAR' ? 'CONCAVE_ARCH' : 'SINGLE_EDGE',
-          heightMm: doc.heightMm,
-          arc: {
-            geometryMode: 'CHORD_SAGITTA',
-            chordMm,
-            sagittaMm,
-            finishedRadiusMm: radiusMm,
-            curveStartMm: 0,
-            curveEndMm: chordMm,
-            curvatureDirection: doc.kind === 'COFFEE_BAR' ? 'CONCAVE' : 'CONVEX',
-            skin: skinSpec,
-          },
-          seams: {
-            minStaggerMm: 300,
-            support: 'VERTICAL_STUD_CENTER',
-          },
-          generateSubstructure: true,
-        },
-      },
+      spec: spec as Record<string, unknown>,
+      ...(effectiveLayerId ? { layerId: effectiveLayerId } : {}),
     };
   }
 
-  // FLAT_PANEL fallback (safe for DOOR_PANEL, SHAPE_CANVAS, and ISLAND tabletop CNC export)
-  const panelW = Math.max(120, Math.round(doc.kind === 'SHAPE_CANVAS' ? Math.max(400, computePolyarcBounds(doc.canvasGeom).widthMm) : doc.widthMm));
-  const panelH = Math.max(120, Math.round(doc.kind === 'ISLAND' ? doc.depthMm : doc.kind === 'SHAPE_CANVAS' ? Math.max(400, computePolyarcBounds(doc.canvasGeom).heightMm) : doc.heightMm));
+  const { panelW, panelH, offsetX, offsetY, canvasIsCustomContour } = resolveFlatPanelFrame(doc);
+  const surface = buildSurfaceSpecFromShapeDocument(doc, offsetX, offsetY, thicknessMm);
+  const materialId = opts?.materialId ?? doc.materialId ?? DEFAULT_FLAT_MATERIAL_ID;
+  const materialType = opts?.materialType ?? doc.materialType ?? DEFAULT_FLAT_MATERIAL_TYPE;
+  const finish = opts?.finish ?? doc.finish;
+  const role = opts?.role ?? doc.role;
+  const productCategory =
+    opts?.productCategory ??
+    doc.productCategory ??
+    (doc.kind === 'DOOR_PANEL' ? 'DOOR' : 'PANEL');
+  const requiresCnc =
+    canvasIsCustomContour ||
+    Boolean(surface?.faceFeatures && surface.faceFeatures.length > 0);
+
+  const spec: StudioFlatPanelSpec = {
+    productCategory,
+    partName: doc.titleFa,
+    widthMm: panelW,
+    heightMm: panelH,
+    thicknessMm,
+    materialId,
+    materialType,
+    ...(finish !== undefined ? { finish } : {}),
+    ...(role !== undefined ? { role } : {}),
+    ...(requiresCnc ? { requiresCnc: true } : {}),
+    ...(surface ? { surface } : {}),
+    shapeDocument: embeddedDoc,
+  };
 
   return {
     studioRowId: rowId,
     rowOrder,
     label: doc.titleFa,
-    quantity: 1,
+    quantity,
     kind: 'FLAT_PANEL',
-    spec: {
-      productCategory: doc.kind === 'DOOR_PANEL' ? 'DOOR' : 'PANEL',
-      partName: doc.titleFa,
-      widthMm: panelW,
-      heightMm: panelH,
-      thicknessMm: doc.kind === 'ISLAND' ? 36 : thicknessMm,
-      materialId: 'mdf_raw_18',
-      materialType: 'ام‌دی‌اف خام ۱۸ میل',
-    },
+    spec: spec as Record<string, unknown>,
+    ...(effectiveLayerId ? { layerId: effectiveLayerId } : {}),
+  };
+}
+
+/**
+ * Extracts and validates the lossless ShapeDocumentSpec embedded inside a StudioRow, if present.
+ */
+export function extractShapeDocumentFromStudioRow(row: StudioRow): ShapeDocumentSpec | null {
+  const sp = row.spec as Record<string, unknown> | undefined;
+  if (!sp || !sp.shapeDocument) return null;
+  const parsed = shapeDocumentSpecSchema.safeParse(sp.shapeDocument);
+  if (!parsed.success) return null;
+  return cloneShapeDocument(parsed.data);
+}
+
+/**
+ * Converts a StudioRow back into a ShapeDocumentSpec.
+ * Uses the lossless embedded ShapeDocumentSpec when present (synchronizing any edits made on the StudioRow),
+ * and falls back to reconstructing a ShapeDocumentSpec from legacy FLAT_PANEL / CURVE_ARCH StudioRows.
+ */
+export function convertStudioRowToShapeDocument(row: StudioRow): ShapeDocumentSpec {
+  const stored = extractShapeDocumentFromStudioRow(row);
+  if (stored) {
+    const sp = row.spec as Record<string, unknown>;
+    if (row.label && row.label.trim() && row.label !== stored.titleFa) {
+      stored.titleFa = row.label.trim();
+    }
+    if (row.layerId !== undefined) {
+      stored.layerId = row.layerId;
+    }
+
+    const defaultMatId =
+      row.kind === 'CURVE_ARCH' ? DEFAULT_CURVE_MATERIAL_ID : DEFAULT_FLAT_MATERIAL_ID;
+    const defaultMatType =
+      row.kind === 'CURVE_ARCH' ? DEFAULT_CURVE_MATERIAL_TYPE : DEFAULT_FLAT_MATERIAL_TYPE;
+
+    if (typeof sp.materialId === 'string' && sp.materialId.trim()) {
+      if (stored.materialId !== undefined || sp.materialId !== defaultMatId) {
+        stored.materialId = sp.materialId;
+      }
+    }
+    if (typeof sp.materialType === 'string' && sp.materialType.trim()) {
+      if (stored.materialType !== undefined || sp.materialType !== defaultMatType) {
+        stored.materialType = sp.materialType;
+      }
+    }
+    if (typeof sp.finish === 'string' && sp.finish.trim()) {
+      stored.finish = sp.finish;
+    }
+
+    if (row.kind === 'FLAT_PANEL') {
+      const flat = sp as StudioFlatPanelSpec;
+      if (typeof flat.role === 'string') {
+        stored.role = flat.role as MaterialRole;
+      }
+      if (
+        flat.productCategory &&
+        (stored.productCategory !== undefined ||
+          flat.productCategory !== (stored.kind === 'DOOR_PANEL' ? 'DOOR' : 'PANEL'))
+      ) {
+        stored.productCategory = flat.productCategory;
+      }
+
+      const { panelW: origW, panelH: origH, offsetX, offsetY } = resolveFlatPanelFrame(stored);
+      const origThickness = stored.kind === 'ISLAND' ? 36 : stored.depthMm;
+
+      if (typeof flat.widthMm === 'number' && flat.widthMm > 0 && Math.abs(flat.widthMm - origW) > 1e-4) {
+        stored.widthMm = flat.widthMm;
+      }
+      if (typeof flat.heightMm === 'number' && flat.heightMm > 0 && Math.abs(flat.heightMm - origH) > 1e-4) {
+        if (stored.kind === 'ISLAND') {
+          stored.depthMm = flat.heightMm;
+        } else {
+          stored.heightMm = flat.heightMm;
+        }
+      }
+      if (
+        typeof flat.thicknessMm === 'number' &&
+        flat.thicknessMm > 0 &&
+        Math.abs(flat.thicknessMm - origThickness) > 1e-4 &&
+        stored.kind !== 'ISLAND'
+      ) {
+        stored.depthMm = flat.thicknessMm;
+      }
+
+      const expectedSurface = buildSurfaceSpecFromShapeDocument(
+        stored,
+        offsetX,
+        offsetY,
+        origThickness,
+      );
+      const actualSurface = flat.surface
+        ? {
+            ...(flat.surface.faceFeatures && flat.surface.faceFeatures.length > 0
+              ? { faceFeatures: flat.surface.faceFeatures }
+              : {}),
+            ...(flat.surface.positiveVolumes && flat.surface.positiveVolumes.length > 0
+              ? { positiveVolumes: flat.surface.positiveVolumes }
+              : {}),
+          }
+        : undefined;
+
+      if (JSON.stringify(actualSurface ?? null) !== JSON.stringify(expectedSurface ?? null)) {
+        const curW = typeof flat.widthMm === 'number' && flat.widthMm > 0 ? flat.widthMm : origW;
+        const curH = typeof flat.heightMm === 'number' && flat.heightMm > 0 ? flat.heightMm : origH;
+        const curT =
+          typeof flat.thicknessMm === 'number' && flat.thicknessMm > 0
+            ? flat.thicknessMm
+            : origThickness;
+
+        const storedById = new Map(stored.layers.map(l => [l.id, l]));
+        const expectedById = new Map<string, string>();
+        for (const f of expectedSurface?.faceFeatures ?? []) {
+          expectedById.set(f.id, JSON.stringify(f));
+        }
+        for (const v of expectedSurface?.positiveVolumes ?? []) {
+          expectedById.set(v.id, JSON.stringify(v));
+        }
+
+        const nextLayers: ShapeLayerSpec[] = [];
+        for (const l of stored.layers) {
+          if (l.op === 'INTERSECT' || l.op === 'INDEPENDENT') {
+            nextLayers.push(cloneShapeLayer(l));
+          }
+        }
+        for (const feat of flat.surface?.faceFeatures ?? []) {
+          const prev = storedById.get(feat.id);
+          if (prev && expectedById.get(feat.id) === JSON.stringify(feat)) {
+            nextLayers.push(cloneShapeLayer(prev));
+          } else {
+            const converted = convertFaceFeatureToShapeLayer(feat, curW, curH);
+            if (converted) {
+              if (prev) {
+                converted.skinMethod = prev.skinMethod;
+                if (prev.rotDeg !== 0 && converted.rotDeg === 0 && feat.kind !== 'CUSTOM_POLYGON') {
+                  converted.rotDeg = prev.rotDeg;
+                }
+              }
+              nextLayers.push(converted);
+            }
+          }
+        }
+        for (const vol of flat.surface?.positiveVolumes ?? []) {
+          const prev = storedById.get(vol.id);
+          if (prev && expectedById.get(vol.id) === JSON.stringify(vol)) {
+            nextLayers.push(cloneShapeLayer(prev));
+          } else {
+            const converted = convertPositiveVolumeToShapeLayer(vol, curW, curH);
+            if (converted) {
+              if (prev) converted.skinMethod = prev.skinMethod;
+              nextLayers.push(converted);
+            }
+          }
+        }
+        stored.layers = nextLayers;
+        void curT;
+      }
+    }
+
+    return stored;
+  }
+
+  // Backward compatibility: reconstruct ShapeDocumentSpec from legacy StudioRow
+  const sp = row.spec as Record<string, unknown>;
+  const titleFa =
+    row.label?.trim() ||
+    (typeof sp.partName === 'string' && sp.partName.trim()) ||
+    row.studioRowId;
+
+  if (row.kind === 'CURVE_ARCH') {
+    const curveSpec = (sp.curveArchSpec as Record<string, unknown> | undefined) ?? {};
+    const arc = (curveSpec.arc as Record<string, unknown> | undefined) ?? {};
+    const isConcave = curveSpec.kind === 'CONCAVE_ARCH';
+    const chordMm =
+      typeof arc.chordMm === 'number' && arc.chordMm > 0 ? arc.chordMm : 900;
+    const sagittaMm =
+      typeof arc.sagittaMm === 'number' && arc.sagittaMm > 0 ? arc.sagittaMm : 200;
+    const heightMm =
+      typeof curveSpec.heightMm === 'number' && curveSpec.heightMm > 0
+        ? curveSpec.heightMm
+        : 900;
+    const widthMm = Math.max(1200, Math.round(chordMm + 600));
+    const depthMm = isConcave ? 450 : 360;
+    const skinRaw = (arc.skin as Record<string, unknown> | undefined)?.method;
+    const skinMethod: ShapeSkinMethod =
+      skinRaw === '3+3+3' || skinRaw === 'Kerf 16+3' || skinRaw === 'SEGMENTED_FACETED'
+        ? skinRaw
+        : '5+3';
+    const bulge = round3((isConcave ? 1 : -1) * Math.min(1.5, (2 * sagittaMm) / chordMm));
+    const normGeom: PolyarcGeom = {
+      nodes: [
+        { xMm: -0.5, yMm: -0.5 },
+        { xMm: 0.5, yMm: -0.5 },
+        { xMm: 0.5, yMm: 0.2 },
+        { xMm: -0.5, yMm: 0.2 },
+      ],
+      segments: [{ bulge: 0 }, { bulge: 0 }, { bulge }, { bulge: 0 }],
+      closed: true,
+    };
+
+    return {
+      id: `shape-from-${row.studioRowId}`,
+      titleFa,
+      kind: isConcave ? 'COFFEE_BAR' : 'HOOD',
+      widthMm,
+      depthMm,
+      heightMm,
+      fixedOverallWidth: true,
+      lockLeftCabinet: false,
+      lockRightCabinet: false,
+      canvasShapeName: titleFa,
+      canvasGeom: scalePolyarcToBox(normGeom, chordMm, sagittaMm * 2),
+      layers: [
+        {
+          id: `${row.studioRowId}-arc`,
+          nameFa: titleFa,
+          op: isConcave ? 'SUBTRACT' : 'ADD',
+          visible: true,
+          locked: false,
+          xMm: 0,
+          yMm: 0,
+          widthMm: chordMm,
+          heightMm: Math.max(100, sagittaMm * 2),
+          rotDeg: 0,
+          depthMode: 'THROUGH',
+          skinMethod,
+          normGeom,
+        },
+      ],
+      ...(typeof sp.materialId === 'string' && sp.materialId.trim()
+        ? { materialId: sp.materialId }
+        : {}),
+      ...(typeof sp.materialType === 'string' && sp.materialType.trim()
+        ? { materialType: sp.materialType }
+        : {}),
+      ...(typeof sp.finish === 'string' && sp.finish.trim() ? { finish: sp.finish } : {}),
+      ...(row.layerId ? { layerId: row.layerId } : {}),
+    };
+  }
+
+  const flat = sp as StudioFlatPanelSpec;
+  const widthMm =
+    typeof flat.widthMm === 'number' && flat.widthMm > 0 ? flat.widthMm : 600;
+  const heightMm =
+    typeof flat.heightMm === 'number' && flat.heightMm > 0 ? flat.heightMm : 900;
+  const depthMm =
+    typeof flat.thicknessMm === 'number' && flat.thicknessMm > 0 ? flat.thicknessMm : 18;
+
+  const layers: ShapeLayerSpec[] = [];
+  for (const feat of flat.surface?.faceFeatures ?? []) {
+    const lyr = convertFaceFeatureToShapeLayer(feat, widthMm, heightMm);
+    if (lyr) layers.push(lyr);
+  }
+  for (const vol of flat.surface?.positiveVolumes ?? []) {
+    const lyr = convertPositiveVolumeToShapeLayer(vol, widthMm, heightMm);
+    if (lyr) layers.push(lyr);
+  }
+
+  return {
+    id: `shape-from-${row.studioRowId}`,
+    titleFa,
+    kind: 'DOOR_PANEL',
+    widthMm,
+    depthMm,
+    heightMm,
+    fixedOverallWidth: true,
+    lockLeftCabinet: false,
+    lockRightCabinet: false,
+    canvasShapeName: titleFa,
+    canvasGeom: makeCenteredRectPolyarc(widthMm, heightMm),
+    layers,
+    ...(typeof flat.materialId === 'string' && flat.materialId.trim()
+      ? { materialId: flat.materialId }
+      : {}),
+    ...(typeof flat.materialType === 'string' && flat.materialType.trim()
+      ? { materialType: flat.materialType }
+      : {}),
+    ...(typeof flat.finish === 'string' && flat.finish.trim() ? { finish: flat.finish } : {}),
+    ...(flat.role ? { role: flat.role } : {}),
+    ...(flat.productCategory ? { productCategory: flat.productCategory } : {}),
+    ...(row.layerId ? { layerId: row.layerId } : {}),
   };
 }

@@ -4543,9 +4543,18 @@ export function getPayrollSlip(id: string): Promise<T.PayrollSlipRow> {
   return apiFetch<T.PayrollSlipRow>(`/hr/payroll-slips/${encodeURIComponent(id)}`);
 }
 
+export function reverseSalaryPayment(id: string, voucherId: string, reason: string) {
+  return apiFetch<{ reversalId: string; replay: boolean }>(
+    `/hr/payroll-slips/${encodeURIComponent(id)}/reverse-payment`,
+    { method: "POST", body: { voucherId, reason } },
+  );
+}
+
 export function updatePayrollSlip(
   id: string,
   body: {
+    expectedUpdatedAt?: string;
+    treasuryAccountId?: string;
     workingDays?: number;
     overtimeHours?: number;
     holidayHours?: number;
@@ -4568,6 +4577,10 @@ export function updatePayrollSlip(
 }
 
 export function calculatePayrollSlip(body: {
+  holidayHours?: number;
+  nightShiftHours?: number;
+  missionAllowance?: number;
+  bonusAndPerks?: number;
   periodId: string;
   employeeId: string;
   workingDays?: number;
@@ -4598,8 +4611,9 @@ export function getTaminDiskette(periodId: string): Promise<T.TaminDisketteResul
   return apiFetch<T.TaminDisketteResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/tamin-diskette`);
 }
 
-export function getPayaPaymentFile(periodId: string): Promise<T.PayaPaymentFileResult> {
-  return apiFetch<T.PayaPaymentFileResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/paya-file`);
+export function getPayaPaymentFile(periodId: string, repeatAfter?: string): Promise<T.PayaPaymentFileResult> {
+  const query = repeatAfter ? `?repeatAfter=${encodeURIComponent(repeatAfter)}` : "";
+  return apiFetch<T.PayaPaymentFileResult>(`/hr/payroll-periods/${encodeURIComponent(periodId)}/paya-file${query}`);
 }
 
 // =====================================================
@@ -6026,8 +6040,11 @@ export function getMaintenanceReport(from?: string, to?: string): Promise<T.Main
 }
 
 // ───────────────────────── دستور کار تعمیرات (Work Order) ─────────────────────────
-export function listWorkOrders(status?: string): Promise<T.MachineWorkOrderRow[]> {
-  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+export function listWorkOrders(status?: string, machineId?: string): Promise<T.MachineWorkOrderRow[]> {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (machineId) params.set("machineId", machineId);
+  const qs = params.size ? "?"+params.toString() : "";
   return apiFetch<T.MachineWorkOrderRow[]>(`/wood-industry/work-orders${qs}`);
 }
 
@@ -7673,7 +7690,7 @@ export function decideAdvanceWorkflow(
 
 export function markAdvancePaid(
   advanceId: string,
-  body: { paidDate?: string; trackingCode?: string; paymentMethod?: string; managerNotes?: string },
+  body: { treasuryAccountId?: string; paidDate?: string; trackingCode?: string; paymentMethod?: string; managerNotes?: string },
 ): Promise<any> {
   return apiFetch(`/hr/advances/${encodeURIComponent(advanceId)}/pay`, { method: 'POST', body });
 }
@@ -8655,6 +8672,8 @@ export function backfillInstalledToClub(): Promise<{ scanned: number; newlyEnrol
 
 // ───────────────────────── مدیریت ارتباط با مشتریان (CRM) ─────────────────────────
 export function getCrmLeads(filters?: {
+  page?: number;
+  pageSize?: number;
   stage?: string;
   customerId?: string;
   assignedUserId?: string;
@@ -8663,6 +8682,8 @@ export function getCrmLeads(filters?: {
   includeArchived?: boolean;
 }): Promise<T.CrmLeadRow[]> {
   const query = new URLSearchParams();
+  if (filters?.page) query.set('page', String(filters.page));
+  if (filters?.pageSize) query.set('pageSize', String(filters.pageSize));
   if (filters?.stage) query.set('stage', filters.stage);
   if (filters?.customerId) query.set('customerId', filters.customerId);
   if (filters?.assignedUserId) query.set('assignedUserId', filters.assignedUserId);
@@ -8815,6 +8836,8 @@ export function getCrmAnalytics(): Promise<T.CrmAnalyticsResult> {
 }
 
 export function getCrmTickets(filters?: {
+  page?: number;
+  pageSize?: number;
   status?: string;
   customerId?: string;
   priority?: string;
@@ -8823,6 +8846,8 @@ export function getCrmTickets(filters?: {
   search?: string;
 }): Promise<T.CustomerTicketRow[]> {
   const query = new URLSearchParams();
+  if (filters?.page) query.set('page', String(filters.page));
+  if (filters?.pageSize) query.set('pageSize', String(filters.pageSize));
   if (filters?.status) query.set('status', filters.status);
   if (filters?.customerId) query.set('customerId', filters.customerId);
   if (filters?.priority) query.set('priority', filters.priority);
@@ -8900,6 +8925,7 @@ export function getAfterSalesSummary(): Promise<T.AfterSalesSummary> {
 }
 
 export function getAfterSalesFollowUps(filters?: {
+  assignedUserId?: string;
   type?: string;
   status?: string;
   priority?: string;
@@ -8908,6 +8934,7 @@ export function getAfterSalesFollowUps(filters?: {
   includeCompleted?: boolean;
 }): Promise<T.AfterSalesFollowUpRow[]> {
   const query = new URLSearchParams();
+  if (filters?.assignedUserId) query.set('assignedUserId', filters.assignedUserId);
   if (filters?.type) query.set('type', filters.type);
   if (filters?.status) query.set('status', filters.status);
   if (filters?.priority) query.set('priority', filters.priority);
@@ -8919,6 +8946,7 @@ export function getAfterSalesFollowUps(filters?: {
 }
 
 export function createAfterSalesFollowUp(body: {
+  assignedUserId?: string;
   customerId: string;
   type: T.AfterSalesFollowUpRow['type'];
   productionOrderId?: string;
@@ -9625,3 +9653,35 @@ export function updateCustomField(
 }
 
 export * from "./shift-checklists-api";
+
+export function finalizePayrollPeriod(id:string){
+  return apiFetch('/hr/payroll-periods/'+encodeURIComponent(id)+'/finalize',{method:'POST'});
+}
+
+export async function downloadPayrollWorkbook(id:string) {
+  const token = useAuthStore.getState().token;
+  const res = await fetch(apiUrl()+'/hr/payroll-periods/'+encodeURIComponent(id)+'/export.xlsx',{
+    credentials:'include',headers:token?{Authorization:'Bearer '+token}:{},
+  });
+  if(!res.ok) throw new Error('دریافت گزارش ناموفق بود. دسترسی ادمین لازم است.');
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(await res.blob());
+  link.download='hr-'+id+'.xlsx';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+}
+
+export interface FixedAssetRow {
+  id:string; number:number; name:string; category:string; cost:number; residual:number;
+  usefulMonths:number; postedMonths:number; accumulated:number; startedAt:string; disposedAt:string|null;
+}
+const assetPath="/wood-industry/fixed-assets";
+export const listFixedAssets=()=>apiFetch<FixedAssetRow[]>(assetPath);
+export const registerFixedAsset=(body:Pick<FixedAssetRow,"name"|"category"|"cost"|"residual"|"usefulMonths"|"startedAt">)=>
+  apiFetch<FixedAssetRow>(assetPath,{method:"POST",body});
+export const postFixedAsset=(asset:FixedAssetRow,action:"DEPRECIATE"|"SCRAP")=>
+  apiFetch<FixedAssetRow>(assetPath+"/"+encodeURIComponent(asset.id)+"/actions",{method:"POST",body:{action,postedMonths:asset.postedMonths}});
+
+export function getPayrollAccounts() {
+  return apiFetch<Array<{id:string;name:string}>>("/hr/payroll-accounts");
+}

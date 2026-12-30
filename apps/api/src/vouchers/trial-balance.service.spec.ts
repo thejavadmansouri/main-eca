@@ -267,8 +267,8 @@ describe('TrialBalanceService', () => {
         expect(k.moeins.length).toBeGreaterThan(0);
       }
     }
-    // مپینگ باید شامل تمام ۱۶ حساب ثابت باشد
-    expect(Object.keys(coa.mapping).length).toBe(16);
+    // مپینگ باید شامل تمام حساب ثابت باشد
+    expect(Object.keys(coa.mapping).sort()).toEqual(Object.values(FixedAccount).sort());
   });
 
   it('#61: فیلتر to به‌صورت تاریخ تنها (YYYY-MM-DD) اسناد همان روز را هم دربرمی‌گیرد', async () => {

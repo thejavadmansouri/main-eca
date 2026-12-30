@@ -1,22 +1,41 @@
 {
   "name": "Kardo (Warehouse OS)",
-  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/kardo",
   "features": {
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
+  "containerEnv": {
+    "NODE_OPTIONS": "--max-old-space-size=3072",
+    "NEXT_TELEMETRY_DISABLED": "1",
+    "CHOKIDAR_USEPOLLING": "false"
+  },
   "forwardPorts": [3000, 3001],
   "portsAttributes": {
-    "3000": { "label": "Kardo API (NestJS)" },
-    "3001": { "label": "Kardo Web (Next.js)" }
+    "3000": {
+      "label": "Kardo API (NestJS)",
+      "visibility": "private",
+      "onAutoForward": "silent"
+    },
+    "3001": {
+      "label": "Kardo Web (Next.js)",
+      "visibility": "private",
+      "onAutoForward": "openBrowser"
+    }
   },
-  "postCreateCommand": "git config core.hooksPath .githooks && npm ci --no-audit --fund=false && npm --prefix \"test blum\" ci --no-audit --fund=false && npm run db:generate && ([ -f .env ] || cp .env.example .env) && ([ -f apps/api/.env ] || cp apps/api/.env.example apps/api/.env)",
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
   "customizations": {
     "vscode": {
       "extensions": [
         "Prisma.prisma",
         "dbaeumer.vscode-eslint",
         "esbenp.prettier-vscode"
-      ]
+      ],
+      "settings": {
+        "typescript.tsdk": "node_modules/typescript/lib",
+        "editor.formatOnSave": false
+      }
     }
   }
 }

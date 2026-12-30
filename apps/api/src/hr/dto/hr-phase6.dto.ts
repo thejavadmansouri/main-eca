@@ -279,6 +279,10 @@ export class DecideHrWorkflowDto {
 
 export class MarkAdvancePaidDto {
   @IsOptional()
+  @IsString()
+  treasuryAccountId?: string;
+
+  @IsOptional()
   @IsISO8601({}, { message: 'تاریخ پرداخت باید فرمت معتبر ISO داشته باشد.' })
   paidDate?: string;
 

@@ -15,6 +15,8 @@ datasource db {
 }
 
 model User {
+  crmTasks CrmSalesTask[]
+  crmGoals CrmSalesGoal[]
   id                           String                     @id @default(uuid())
   username                     String                     @unique
   password                     String
@@ -878,7 +880,24 @@ model VoiceRecord {
 /// پارسیان/سپیدار که سرفصل باز می‌دهند و در ازایش آموزش می‌خواهند.
 ///
 /// عمداً فقط همین‌ها: صندوق‌دار هیچ‌وقت «کدینگی» نمی‌بیند و نمی‌سازد.
+model FixedAsset {
+  id String @id @default(uuid())
+  number Int @unique @default(autoincrement())
+  name String
+  category String
+  cost Float
+  residual Float
+  usefulMonths Int
+  postedMonths Int @default(0)
+  accumulated Float @default(0)
+  startedAt DateTime
+  disposedAt DateTime?
+  createdAt DateTime @default(now())
+}
+
 enum FixedAccount {
+  FIXED_ASSETS
+  ACCUMULATED_DEPRECIATION
   CASH // صندوق (نقد + کارت‌خوانِ همان لحظه)
   BANK // بانک — چک‌های سپرده‌شده این‌جا می‌نشینند (فاز ۲)
   CHEQUES // چک‌های دریافتی (در جریان وصول)
@@ -899,6 +918,8 @@ enum FixedAccount {
 
 /// نوعِ سندِ مبدأ — لینک «چی به چی» از هر سند به فاکتور/رسید/مرجوعیِ سازنده‌اش.
 enum VoucherSourceType {
+  PAYROLL_SALARY
+  PAYROLL_ADVANCE
   SALE_INVOICE
   SALE_CANCEL
   RECEIPT
@@ -3846,6 +3867,7 @@ model PayrollSlip {
 
   netPayable        Float   @default(0) // خالص پرداختی
   totalEmployerCost Float   @default(0) // هزینه کل برای کارفرما (ناخالص + ۲۳٪ بیمه)
+  attendanceDerived Boolean @default(false)
   isManuallyEdited  Boolean @default(false)
 
   status           String    @default("DRAFT") // DRAFT, CONFIRMED, PAID
@@ -5382,6 +5404,7 @@ model PaintMixingBatch {
 /// ═══════════════════════════════════════════════════════════════════════════
 
 model WorkshopTool {
+  deletedAt DateTime?
   id              String    @id @default(uuid())
   code            String    @unique // BLD-01, SCR-01, CNC-02
   name            String // نام ابزار مثلاً «تیغ‌اره ۳۰۰ دیسکی فرود»، «مته لولا گازور ۳۵»
@@ -5465,6 +5488,7 @@ model ToolMaintenance {
 
 /// خود دستگاه (پانل‌بر، CNC، لبه‌چسبان، ...) — جدا از تیغ/مته
 model Machine {
+  deletedAt DateTime?
   id                String    @id @default(uuid())
   code              String    @unique // MCH-01
   name              String // «پانل‌بر کاتینگ پایون ۱»
@@ -5743,6 +5767,17 @@ model CustomerTicketMessage {
 /// ═══════════════════════════════════════════════════════════════════════════
 
 model CrmLead {
+  stageSince DateTime? @default(now())
+  salesStepId String?
+  salesStep CrmSalesStep? @relation(fields: [salesStepId], references: [id])
+  salesFields Json?
+  salesTasks CrmSalesTask[]
+  salesHistory CrmSalesTransition[]
+  salesContacts CrmSalesContact[]
+  campaignId String?
+  campaign CrmSalesCampaign? @relation(fields: [campaignId], references: [id])
+  @@index([salesStepId])
+  @@index([campaignId])
   id             String    @id @default(uuid())
   title          String // مثلاً «پروژه کابینت برج نیاوران - مهندس کریمی»
   customerId     String? // ارجاع به مشتری موجود (در صورت وجود)
@@ -5792,6 +5827,103 @@ model CrmLeadActivity {
   lead CrmLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
   @@index([leadId])
+}
+
+model CrmSalesTransition {
+  id String @id @default(uuid())
+  leadId String
+  lead CrmLead @relation(fields: [leadId], references: [id])
+  stage String
+  enteredAt DateTime @default(now())
+  @@index([leadId, enteredAt])
+}
+
+model CrmSalesTask {
+  id String @id @default(uuid())
+  leadId String
+  lead CrmLead @relation(fields: [leadId], references: [id])
+  ownerId String
+  owner User @relation(fields: [ownerId], references: [id])
+  title String
+  priority String
+  dueAt DateTime
+  duration Int
+  repeatDays Int @default(0)
+  remindMinutes Int @default(0)
+  doneAt DateTime?
+  result String?
+  origin String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([ownerId, doneAt, dueAt])
+  @@index([leadId])
+}
+
+model CrmSalesPipeline {
+  id String @id @default(uuid())
+  name String @unique
+  steps CrmSalesStep[]
+}
+
+model CrmSalesStep {
+  id String @id @default(uuid())
+  pipelineId String
+  pipeline CrmSalesPipeline @relation(fields: [pipelineId], references: [id])
+  name String
+  stage String
+  color String
+  probability Int
+  maxDays Int
+  requiredField String?
+  leads CrmLead[]
+  createdAt DateTime @default(now())
+  @@unique([pipelineId,name])
+}
+
+model CrmSalesContact {
+  id String @id @default(uuid())
+  leadId String
+  lead CrmLead @relation(fields: [leadId], references: [id])
+  company String
+  name String
+  position String
+  phone String
+  email String?
+  @@unique([leadId, phone])
+}
+
+model CrmSalesGoal {
+  id String @id @default(uuid())
+  ownerId String
+  owner User @relation(fields: [ownerId], references: [id])
+  team String
+  period String
+  amount Float
+  calls Int
+  deals Int
+  commission Float
+  @@unique([period, ownerId])
+}
+
+model CrmSalesRule {
+  id String @id @default(uuid())
+  title String
+  stage String
+  delayHours Int
+  action String
+  ownerId String?
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+}
+
+model CrmSalesCampaign {
+  id String @id @default(uuid())
+  name String @unique
+  cost Float
+  field String?
+  active Boolean @default(true)
+  leads CrmLead[]
+  createdAt DateTime @default(now())
 }
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -6031,6 +6163,7 @@ enum GoogleSyncStatus {
 
 /// نوع قرار — داده‌ی قابل تنظیمِ هر نصب. مدت، فاصلهٔ قبل/بعد و رنگ هر نوع.
 model AppointmentType {
+  publicBookingLinks AppointmentBookingLink[]
   id                  String   @id @default(uuid())
   code                String   @unique
   title               String
@@ -6048,6 +6181,7 @@ model AppointmentType {
 
 /// منبع مشترک (نیرو، اتاق، شوروم، نصاب) که روی آن تداخل کنترل می‌شود.
 model AppointmentResource {
+  publicBookingLinks AppointmentBookingLink[]
   id         String                  @id @default(uuid())
   name       String
   kind       AppointmentResourceKind @default(STAFF)
@@ -6339,6 +6473,10 @@ model AppointmentGoogleSync {
 
 /// لینک رزرو/تأیید/لغو/تغییر زمان — محدود به همان دعوت، قابل ابطال و دارای انقضا.
 model AppointmentBookingLink {
+  typeId String?
+  resourceId String?
+  type AppointmentType? @relation(fields: [typeId], references: [id], onDelete: Restrict)
+  resource AppointmentResource? @relation(fields: [resourceId], references: [id], onDelete: Restrict)
   id            String             @id @default(uuid())
   token         String             @unique
   appointmentId String?
@@ -6460,6 +6598,7 @@ model WoodOrderDraft {
   managerApprovedById    String?
   managerApprovedBy      User?     @relation("UserWoodOrderDraftsManagerApproved", fields: [managerApprovedById], references: [id], onDelete: SetNull)
   managerApprovedAt      DateTime?
+  managerApprovedPlanHash String?
   managerNote            String?
   createdByAgent         Boolean   @default(false)
   createdAt       DateTime         @default(now())

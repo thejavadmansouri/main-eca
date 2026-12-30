@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { optionValueSchema, type OptionValue } from '../../options/types.js';
 import {
   identifier,
+  edgeCodeSchema,
   nonNegativeMm,
   positiveMm,
 } from '../../validation/geometry-validation.js';
@@ -226,8 +228,12 @@ export const compositeProjectSubItemKindSchema = z.enum([
 ]);
 export type CompositeProjectSubItemKind = z.infer<typeof compositeProjectSubItemKindSchema>;
 
+const childOptions = z.record(z.string(), optionValueSchema(z.custom<unknown>(() => true)) as z.ZodType<OptionValue<unknown>>);
+
 export const compositeProjectSubItemSchema = z.strictObject({
   subItemId: identifier,
+  options: childOptions.optional(),
+  partEdges: z.partialRecord(edgeCodeSchema, childOptions).optional(),
   label: z.string().trim().min(1).optional(),
   kind: compositeProjectSubItemKindSchema,
   spec: z.record(z.string(), z.unknown()),

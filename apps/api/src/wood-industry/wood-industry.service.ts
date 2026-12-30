@@ -1,3 +1,4 @@
+import { registerAsset, postAsset, RegisterAssetDto, AssetActionDto } from './fixed-assets';
 import { validDimensions } from '@warehouse-os/wood-engine/dimensions';
 import {
   aggregateDfmIssues,
@@ -6218,7 +6219,7 @@ export class WoodIndustryService implements OnModuleInit {
   > {
     const machines = this.prisma.machine?.findMany
       ? await this.prisma.machine.findMany({
-          where: { status: { not: 'RETIRED' } },
+          where: { deletedAt: null, status: { not: 'RETIRED' } },
           orderBy: { code: 'asc' },
           select: {
             id: true,
@@ -6378,9 +6379,9 @@ export class WoodIndustryService implements OnModuleInit {
     const machineIdsToLoad = new Set<string>();
     const totalMachineCount =
       typeof (this.prisma.machine as any)?.count === 'function'
-        ? await (this.prisma.machine as any).count()
+        ? await (this.prisma.machine as any).count({where:{deletedAt:null}})
         : typeof this.prisma.machine?.findMany === 'function'
-          ? (await this.prisma.machine.findMany({ select: { id: true } })).length
+          ? (await this.prisma.machine.findMany({ where:{deletedAt:null}, select: { id: true } })).length
           : 0;
 
     for (const itemReq of submittedItems) {
@@ -6475,7 +6476,7 @@ export class WoodIndustryService implements OnModuleInit {
     const machines =
       machineIds.length > 0
         ? await this.prisma.machine.findMany({
-            where: { id: { in: machineIds } },
+            where: { deletedAt: null, id: { in: machineIds } },
             select: { id: true, status: true, name: true, code: true },
           })
         : [];
@@ -9594,19 +9595,19 @@ export class WoodIndustryService implements OnModuleInit {
     // ① اگر QR آدرس پرونده را اسکن کرده باشد، شناسه از انتهای مسیر در می‌آید.
     const urlMatch = raw.match(/\/tools\/([0-9a-fA-F-]{36})\/?$/);
     if (urlMatch) {
-      const tool = await this.prisma.workshopTool.findUnique({ where: { id: urlMatch[1] } });
+      const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id: urlMatch[1] } });
       if (tool) return this.getWorkshopTool(tool.id);
     }
 
     // ② بارکد ذخیره‌شده روی ابزار
     const byBarcode = await this.prisma.workshopTool.findFirst({
-      where: { barcode: raw },
+      where: { deletedAt: null, barcode: raw },
     });
     if (byBarcode) return this.getWorkshopTool(byBarcode.id);
 
     // ③ کد ابزار
     const byCode = await this.prisma.workshopTool.findUnique({
-      where: { code: raw.toUpperCase() },
+      where: { deletedAt: null, code: raw.toUpperCase() },
     });
     if (byCode) return this.getWorkshopTool(byCode.id);
 
@@ -9617,8 +9618,21 @@ export class WoodIndustryService implements OnModuleInit {
    * لیست ابزارها + شاخص استهلاک. دیتای دمو خودکار ساخته نمی‌شود (سیدِ دستی
    * مسئولِ ادمین است، نه side-effect یک متدِ خواندنی در محیط production).
    */
+  listAssets() {
+    return this.prisma.fixedAsset.findMany({orderBy:{number:'desc'}});
+  }
+
+  registerAsset(userId:string,dto:RegisterAssetDto) {
+    return this.prisma.$transaction(tx=>registerAsset(tx,userId,dto));
+  }
+
+  postAsset(userId:string,id:string,dto:AssetActionDto) {
+    return this.prisma.$transaction(tx=>postAsset(tx,userId,id,dto));
+  }
+
   async getWorkshopTools() {
     const tools = await this.prisma.workshopTool.findMany({
+      where: { deletedAt: null },
       orderBy: { code: 'asc' },
       include: this.toolIncludeForList,
     });
@@ -9637,7 +9651,7 @@ export class WoodIndustryService implements OnModuleInit {
   /** پروندهٔ کامل یک ابزار: شناسنامه + عکس‌ها + تاریخچه + نگهداری پیشگیرانه. */
   async getWorkshopTool(id: string) {
     const tool = await this.prisma.workshopTool.findUnique({
-      where: { id },
+      where: { deletedAt: null, id },
       include: {
         assets: {
           where: { type: 'TOOL_IMAGE' },
@@ -9680,6 +9694,13 @@ export class WoodIndustryService implements OnModuleInit {
     };
   }
 
+  private async toolMachine(machineId?: string | null, name?: string) {
+    if (!machineId) return { machineId: null, machineName: name?.trim() || null };
+    const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id: machineId } });
+    if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
+    return { machineId, machineName: machine.name };
+  }
+
   async createWorkshopTool(dto: CreateWorkshopToolDto, userId?: string) {
     const code = dto.code.toUpperCase().trim();
     const existing = await this.prisma.workshopTool.findUnique({ where: { code } });
@@ -9698,7 +9719,7 @@ export class WoodIndustryService implements OnModuleInit {
         code,
         name: dto.name,
         toolType: dto.toolType,
-        machineName: dto.machineName?.trim() || null,
+        ...(await this.toolMachine(dto.machineId, dto.machineName)),
         maxThreshold: dto.maxThreshold ?? 1500,
         notes: dto.notes || null,
         unit: dto.unit || 'METERS',
@@ -9730,7 +9751,7 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async updateWorkshopTool(id: string, dto: UpdateWorkshopToolDto, userId?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
 
     if (dto.code && dto.code.toUpperCase().trim() !== tool.code) {
@@ -9752,7 +9773,8 @@ export class WoodIndustryService implements OnModuleInit {
     if (dto.code !== undefined) data.code = dto.code.toUpperCase().trim();
     if (dto.name !== undefined) data.name = dto.name;
     if (dto.toolType !== undefined) data.toolType = dto.toolType;
-    if (dto.machineName !== undefined) data.machineName = dto.machineName || null;
+    if (dto.machineId !== undefined) Object.assign(data, await this.toolMachine(dto.machineId, dto.machineName));
+    else if (dto.machineName !== undefined) data.machineName = dto.machineName || null;
     if (dto.maxThreshold !== undefined) data.maxThreshold = dto.maxThreshold;
     if (dto.notes !== undefined) data.notes = dto.notes || null;
     if (dto.unit !== undefined) data.unit = dto.unit;
@@ -9796,14 +9818,13 @@ export class WoodIndustryService implements OnModuleInit {
     return this.withToolHealth(updated);
   }
 
-  /** حذف کامل ابزار — عکس‌ها عزل (فایل می‌ماند) و رویدادها با خود ابزار حذف می‌شوند. */
+  /** بایگانی ابزار با حفظ عکس‌ها و سوابق */
   async deleteWorkshopTool(id: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
 
     await this.prisma.$transaction([
-      this.prisma.asset.updateMany({ where: { workshopToolId: id }, data: { workshopToolId: null } }),
-      this.prisma.workshopTool.delete({ where: { id } }),
+      this.prisma.workshopTool.update({ where: { id }, data: { deletedAt: new Date() } }),
     ]);
     this.notifyTool(id);
     return { deleted: true, id };
@@ -9814,7 +9835,7 @@ export class WoodIndustryService implements OnModuleInit {
    * و هر ثبت، یک رویداد USAGE در تاریخچهٔ پرونده می‌گذارد.
    */
   async recordToolUsage(id: string, dto: RecordToolUsageDto, userId?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
     if (tool.status === 'IN_SHARPENING')
       throw new BadRequestException('ابزار در تیزکاری است — کارکرد ثبت نمی‌شود.');
@@ -9859,7 +9880,7 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async sendToolToSharpening(id: string, dto: SharpenToolDto, userId?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
     if (tool.status === 'IN_SHARPENING')
       throw new BadRequestException('ابزار قبلاً به تیزکاری ارسال شده است.');
@@ -9885,7 +9906,7 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async returnToolFromSharpening(id: string, userId?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
     if (tool.status !== 'IN_SHARPENING')
       throw new BadRequestException('ابزار در تیزکاری نیست — ابتدا آن را ارسال کنید.');
@@ -9915,7 +9936,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   /** افزودن دستی رویداد به پرونده: خرابی، تعمیر، یادداشت و… */
   async addToolEvent(id: string, dto: CreateToolEventDto, userId?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
 
     const event = await this.prisma.toolEvent.create({
@@ -9937,7 +9958,7 @@ export class WoodIndustryService implements OnModuleInit {
    * تحویل ابزار به پرسنل (Check-out) — مسئولیت انتقال می‌یابد و در پرونده ثبت می‌شود.
    */
   async assignTool(id: string, dto: AssignToolDto, userId?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
     if (tool.status === 'RETIRED')
       throw new BadRequestException('ابزار بازنشسته است — ابتدا آن را به سرویس برگردانید.');
@@ -9970,7 +9991,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   /** پس‌گرفتن ابزار از پرسنل (Check-in). */
   async releaseTool(id: string, dto: ReleaseToolDto, userId?: string) {
-    const tool = await this.prisma.workshopTool.findUnique({ where: { id } });
+    const tool = await this.prisma.workshopTool.findUnique({ where: { deletedAt: null, id } });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
     if (!tool.assignedToEmployeeId)
       throw new BadRequestException('این ابزار به کسی تحویل نشده است.');
@@ -9995,7 +10016,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   /** افزودن برنامهٔ نگهداری پیشگیرانه (PM) به پروندهٔ ابزار. */
   async createToolMaintenance(id: string, dto: CreateToolMaintenanceDto, userId?: string) {    const tool = await this.prisma.workshopTool.findUnique({
-      where: { id },
+      where: { deletedAt: null, id },
       select: { id: true },
     });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
@@ -10027,7 +10048,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   async updateToolMaintenance(maintenanceId: string, dto: UpdateToolMaintenanceDto) {
     const schedule = await this.prisma.toolMaintenance.findUnique({
-      where: { id: maintenanceId },
+      where: { tool: { deletedAt: null }, id: maintenanceId },
     });
     if (!schedule) throw new NotFoundException('برنامهٔ نگهداری پیدا نشد.');
 
@@ -10045,7 +10066,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   async deleteToolMaintenance(maintenanceId: string) {
     const schedule = await this.prisma.toolMaintenance.findUnique({
-      where: { id: maintenanceId },
+      where: { tool: { deletedAt: null }, id: maintenanceId },
     });
     if (!schedule) throw new NotFoundException('برنامهٔ نگهداری پیدا نشد.');
 
@@ -10057,7 +10078,7 @@ export class WoodIndustryService implements OnModuleInit {
   /** ثبت انجام شدنِ نگهداری پیشگیرانه — کنتور/تاریخ مرجع از این لحظه دوباره شمرده می‌شود. */
   async completeToolMaintenance(maintenanceId: string, userId?: string) {
     const schedule = await this.prisma.toolMaintenance.findUnique({
-      where: { id: maintenanceId },
+      where: { tool: { deletedAt: null }, id: maintenanceId },
       include: { tool: { select: { id: true, currentUsage: true } } },
     });
     if (!schedule) throw new NotFoundException('برنامهٔ نگهداری پیدا نشد.');
@@ -10085,7 +10106,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   async listToolEvents(id: string, limit = 100) {
     const tool = await this.prisma.workshopTool.findUnique({
-      where: { id },
+      where: { deletedAt: null, id },
       select: { id: true },
     });
     if (!tool) throw new NotFoundException('ابزار پیدا نشد.');
@@ -10280,7 +10301,7 @@ export class WoodIndustryService implements OnModuleInit {
 
     const pieceCount = Math.max(1, Number(params.pieceCount) || 1);
     const allActiveMachines: any[] = await db.machine.findMany({
-      where: { status: 'ACTIVE' },
+      where: { deletedAt: null, status: 'ACTIVE' },
       include: {
         workstation: { select: { id: true, code: true } },
       },
@@ -10366,7 +10387,7 @@ export class WoodIndustryService implements OnModuleInit {
         typeof db?.workshopTool?.update === 'function'
       ) {
         const mountedTools: any[] = await db.workshopTool.findMany({
-          where: {
+          where: { deletedAt: null,
             machineId: machine.id,
             status: { in: ['ACTIVE', 'NEEDS_SHARPENING'] },
           },
@@ -10488,7 +10509,7 @@ export class WoodIndustryService implements OnModuleInit {
         ? Promise.resolve(machines.filter((m) => m.status === 'ACTIVE'))
         : typeof this.prisma?.machine?.findMany === 'function'
           ? this.prisma.machine.findMany({
-              where: { status: 'ACTIVE' },
+              where: { deletedAt: null, status: 'ACTIVE' },
               select: {
                 id: true,
                 code: true,
@@ -10619,7 +10640,7 @@ export class WoodIndustryService implements OnModuleInit {
   async getMachines(stationCode?: string) {
     const [machines, costGroups] = await Promise.all([
       this.prisma.machine.findMany({
-        where: stationCode ? { stationCode } : undefined,
+        where: { deletedAt: null, ...(stationCode ? { stationCode } : {}) },
         orderBy: { code: 'asc' },
         include: {
           workstation: {
@@ -10655,6 +10676,7 @@ export class WoodIndustryService implements OnModuleInit {
             },
           },
           tools: {
+            where: { deletedAt: null },
             select: {
               id: true,
               code: true,
@@ -10698,7 +10720,7 @@ export class WoodIndustryService implements OnModuleInit {
   /** پروندهٔ کامل دستگاه: شناسنامه + تیغ‌ها + برنامه‌ها + سابقهٔ سرویس + عکس‌ها + رویدادها */
   async getMachine(id: string) {
     const machine = await this.prisma.machine.findUnique({
-      where: { id },
+      where: { deletedAt: null, id },
       include: {
         workstation: {
           select: {
@@ -10729,6 +10751,7 @@ export class WoodIndustryService implements OnModuleInit {
           },
         },
         tools: {
+          where: { deletedAt: null },
           orderBy: { code: 'asc' },
           select: {
             id: true, code: true, name: true, toolType: true, status: true,
@@ -10771,14 +10794,14 @@ export class WoodIndustryService implements OnModuleInit {
 
     const urlMatch = raw.match(/\/machines\/([0-9a-fA-F-]{36})\/?$/);
     if (urlMatch) {
-      const machine = await this.prisma.machine.findUnique({ where: { id: urlMatch[1] } });
+      const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id: urlMatch[1] } });
       if (machine) return this.getMachine(machine.id);
     }
 
-    const bySerial = await this.prisma.machine.findFirst({ where: { serialNumber: raw } });
+    const bySerial = await this.prisma.machine.findFirst({ where: { deletedAt: null, serialNumber: raw } });
     if (bySerial) return this.getMachine(bySerial.id);
 
-    const byCode = await this.prisma.machine.findUnique({ where: { code: raw.toUpperCase() } });
+    const byCode = await this.prisma.machine.findUnique({ where: { deletedAt: null, code: raw.toUpperCase() } });
     if (byCode) return this.getMachine(byCode.id);
 
     throw new NotFoundException('هیچ دستگاهی با این بارکد/کد پیدا نشد.');
@@ -10839,7 +10862,7 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async updateMachine(id: string, dto: UpdateMachineDto, userId?: string) {
-    const machine = await this.prisma.machine.findUnique({ where: { id } });
+    const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id } });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
 
     if (dto.code && dto.code.toUpperCase().trim() !== machine.code) {
@@ -10930,7 +10953,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   /** فعال یا غیرفعال‌کردن ایستگاه کاری مستقلِ اختصاصی برای یک دستگاه */
   async toggleMachineWorkstation(machineId: string, enabled: boolean) {
-    const machine = await this.prisma.machine.findUnique({ where: { id: machineId } });
+    const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id: machineId } });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
 
     if (enabled) {
@@ -10958,7 +10981,7 @@ export class WoodIndustryService implements OnModuleInit {
   /** ایجاد و همگام‌سازی ایستگاه کاری مستقل برای تمام دستگاه‌های تولیدی موجود فاقد ایستگاه */
   async backfillDedicatedMachineWorkstations() {
     const machines = await this.prisma.machine.findMany({
-      where: { hasOwnWorkstation: true, workstationId: null, status: { not: 'RETIRED' } },
+      where: { deletedAt: null, hasOwnWorkstation: true, workstationId: null, status: { not: 'RETIRED' } },
       orderBy: { code: 'asc' },
     });
 
@@ -10980,14 +11003,13 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async deleteMachine(id: string) {
-    const machine = await this.prisma.machine.findUnique({ where: { id } });
+    const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id } });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
 
     const txOps: any[] = [
       // تیغ‌ها عزل می‌شوند ولی حذف نمی‌شوند — فقط رابطه پاک می‌شود
-      this.prisma.workshopTool.updateMany({ where: { machineId: id }, data: { machineId: null } }),
-      this.prisma.asset.updateMany({ where: { machineId: id }, data: { machineId: null } }),
-      this.prisma.machine.delete({ where: { id } }),
+      this.prisma.workshopTool.updateMany({ where: { machineId: id }, data: { machineId: null, machineName: null } }),
+      this.prisma.machine.update({ where: { id }, data: { deletedAt: new Date() } }),
     ];
     if (machine.workstationId && this.prisma.workstation) {
       txOps.unshift(
@@ -11004,7 +11026,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   /** ثبت کارکرد دستگاه (ساعت/متر) — کنتور فقط جلو می‌رود */
   async recordMachineUsage(id: string, dto: RecordMachineUsageDto, userId?: string) {
-    const machine = await this.prisma.machine.findUnique({ where: { id } });
+    const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id } });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
     if (machine.status === 'RETIRED')
       throw new BadRequestException('دستگاه بازنشسته است.');
@@ -11033,7 +11055,7 @@ export class WoodIndustryService implements OnModuleInit {
   /** افزودن برنامهٔ سرویس دوره‌ای به دستگاه */
   async createMachineServicePlan(machineId: string, dto: CreateMachineServicePlanDto, userId?: string) {
     const machine = await this.prisma.machine.findUnique({
-      where: { id: machineId },
+      where: { deletedAt: null, id: machineId },
       select: { id: true },
     });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
@@ -11081,7 +11103,7 @@ export class WoodIndustryService implements OnModuleInit {
   /** فقط شناسه و دستگاهِ برنامهٔ سرویس — برای کامل‌کردن سرویس از کنترلر */
   async getMachineServicePlan(planId: string) {
     const plan = await this.prisma.machineServicePlan.findUnique({
-      where: { id: planId },
+      where: { machine: { deletedAt: null }, id: planId },
       select: { id: true, machineId: true },
     });
     if (!plan) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
@@ -11089,7 +11111,7 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async updateMachineServicePlan(planId: string, dto: UpdateMachineServicePlanDto) {
-    const plan = await this.prisma.machineServicePlan.findUnique({ where: { id: planId } });
+    const plan = await this.prisma.machineServicePlan.findUnique({ where: { machine: { deletedAt: null }, id: planId } });
     if (!plan) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
 
     const data: Prisma.MachineServicePlanUpdateInput = {};
@@ -11125,7 +11147,7 @@ export class WoodIndustryService implements OnModuleInit {
   }
 
   async deleteMachineServicePlan(planId: string) {
-    const plan = await this.prisma.machineServicePlan.findUnique({ where: { id: planId } });
+    const plan = await this.prisma.machineServicePlan.findUnique({ where: { machine: { deletedAt: null }, id: planId } });
     if (!plan) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
 
     await this.prisma.machineServicePlan.delete({ where: { id: planId } });
@@ -11197,12 +11219,12 @@ export class WoodIndustryService implements OnModuleInit {
    * دورهٔ بعدی از همین لحظه شروع می‌شود. اگر سرویس حاصل خرابی باشد BREAKDOWN ثبت می‌شود.
    */
   async completeMachineService(planId: string | null, machineId: string, dto: CompleteMachineServiceDto, userId?: string) {
-    const machine = await this.prisma.machine.findUnique({ where: { id: machineId } });
+    const machine = await this.prisma.machine.findUnique({ where: { deletedAt: null, id: machineId } });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
 
     let plan: { id: string; title: string; kind: string; checklist: Prisma.JsonValue | null } | null = null;
     if (planId) {
-      const p = await this.prisma.machineServicePlan.findUnique({ where: { id: planId } });
+      const p = await this.prisma.machineServicePlan.findUnique({ where: { machine: { deletedAt: null }, id: planId } });
       if (!p) throw new NotFoundException('برنامهٔ سرویس پیدا نشد.');
       if (p.machineId !== machineId) throw new BadRequestException('این برنامه متعلق به این دستگاه نیست.');
       plan = { id: p.id, title: p.title, kind: p.kind, checklist: p.checklist };
@@ -11277,7 +11299,7 @@ export class WoodIndustryService implements OnModuleInit {
   /** ثبت رویداد دستی روی پروندهٔ دستگاه: خرابی، یادداشت و… */
   async addMachineEvent(machineId: string, dto: CreateMachineEventDto, userId?: string) {
     const machine = await this.prisma.machine.findUnique({
-      where: { id: machineId },
+      where: { deletedAt: null, id: machineId },
       select: { id: true },
     });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
@@ -11387,13 +11409,13 @@ export class WoodIndustryService implements OnModuleInit {
   // ───────────────────────── دستور کار تعمیرات (Work Order) ─────────────────────────
 
   /** دستور کارهای باز (برای لیست و داشبورد) */
-  async listWorkOrders(statuses?: string[]) {
+  async listWorkOrders(statuses?: string[], machineId?: string) {
     const where = statuses?.length
       ? { status: { in: statuses } }
       : { status: { in: ['OPEN', 'IN_PROGRESS', 'BLOCKED'] } };
 
     return this.prisma.machineWorkOrder.findMany({
-      where,
+      where: { ...where, ...(machineId ? { machineId } : {}), machine: { deletedAt: null } },
       orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
       take: 100,
       include: {
@@ -11407,7 +11429,7 @@ export class WoodIndustryService implements OnModuleInit {
 
   async createWorkOrder(machineId: string, dto: CreateWorkOrderDto, userId?: string) {
     const machine = await this.prisma.machine.findUnique({
-      where: { id: machineId },
+      where: { deletedAt: null, id: machineId },
       select: { id: true, code: true, name: true },
     });
     if (!machine) throw new NotFoundException('دستگاه پیدا نشد.');
@@ -11459,7 +11481,7 @@ export class WoodIndustryService implements OnModuleInit {
    */
   async updateWorkOrder(id: string, dto: UpdateWorkOrderDto, userId?: string) {
     const wo = await this.prisma.machineWorkOrder.findUnique({
-      where: { id },
+      where: { machine: { deletedAt: null }, id },
       include: { machine: { select: { id: true, code: true, name: true } } },
     });
     if (!wo) throw new NotFoundException('دستور کار پیدا نشد.');
@@ -12199,7 +12221,7 @@ export class WoodIndustryService implements OnModuleInit {
       loadAllWorkstationTeamRosters(this.prisma),
       typeof (this.prisma as any).machine?.findMany === 'function'
         ? this.prisma.machine.findMany({
-            where: { status: { not: 'RETIRED' } },
+            where: { deletedAt: null, status: { not: 'RETIRED' } },
             select: {
               id: true,
               code: true,
@@ -20657,7 +20679,21 @@ export class WoodIndustryService implements OnModuleInit {
     return this.serializeDraftSummary(draft);
   }
 
-  async createOrderDraft(userId: string, dto: SaveWoodOrderDraftDto) {
+  private static readonly RESET_DRAFT_APPROVAL = {
+    approvalStatus: 'DRAFT',
+    approvalTokenHash: null,
+    approvalTokenExpiresAt: null,
+    clientApprovedAt: null,
+    clientApprovedName: null,
+    clientSignature: null,
+    clientNote: null,
+    managerApprovedPlanHash: null,
+    managerApprovedAt: null,
+    managerApprovedById: null,
+    managerNote: null,
+  } as const;
+
+  async createOrderDraft(userId: string, dto: SaveWoodOrderDraftDto, createdByAgent = false) {
     const meta = this.normalizeDraftMetadata(dto);
     const title = this.resolveDraftTitle(dto);
     const created = await this.prisma.woodOrderDraft.create({
@@ -20665,6 +20701,7 @@ export class WoodIndustryService implements OnModuleInit {
         title,
         isAutoSave: false,
         ...meta,
+        createdByAgent,
         handoverNote: meta.handoverNote ?? null,
         createdById: userId,
         updatedById: userId,
@@ -20735,11 +20772,14 @@ export class WoodIndustryService implements OnModuleInit {
           id,
           deletedAt: null,
           revision: expectedRevision,
+          approvalStatus: existing.approvalStatus,
+          convertedOrderId: null,
           ...(!existing.isAutoSave ? this.buildDraftUnlockedOrMineWhere(userId) : {}),
         },
         data: {
           title: nextTitle,
           ...meta,
+          ...WoodIndustryService.RESET_DRAFT_APPROVAL,
           revision: { increment: 1 },
           updatedById: userId,
           ...(!existing.isAutoSave
@@ -20853,9 +20893,11 @@ export class WoodIndustryService implements OnModuleInit {
           deletedAt: null,
           isAutoSave: false,
           revision: expectedRevision,
+          approvalStatus: existing.approvalStatus,
+          convertedOrderId: null,
           ...this.buildDraftUnlockedOrMineWhere(userId),
         },
-        data,
+        data: { ...data, ...WoodIndustryService.RESET_DRAFT_APPROVAL },
       });
 
       if (casResult.count === 0) {
@@ -21181,9 +21223,12 @@ export class WoodIndustryService implements OnModuleInit {
           deletedAt: null,
           isAutoSave: false,
           revision: expectedRevision,
+          approvalStatus: existing.approvalStatus,
+          convertedOrderId: null,
           ...this.buildDraftUnlockedOrMineWhere(userId),
         },
         data: {
+          ...WoodIndustryService.RESET_DRAFT_APPROVAL,
           customerId: customer.id,
           customerName,
           customerPhone,
@@ -21315,6 +21360,29 @@ export class WoodIndustryService implements OnModuleInit {
     return refs;
   }
 
+  private approvalDigest(plan: CanonicalOrderPlan, revision: number) {
+    // Exclude timestamps and presentation state. Only the server computes this baseline.
+    return canonicalPayloadHash({
+      revision, draftId: plan.orderId, engine: plan.engineVersion,
+      standards: plan.workshopStandards, parts: plan.approvedPartsSnapshot,
+      bom: plan.bomItems, nesting: plan.nestingParts, route: plan.orderRoute,
+      bindings: plan.assemblyBindings, placements: plan.placements3D, cutlist: plan.cutlist,
+    });
+  }
+
+  async computeDraftApprovalDigest(id: string, revision: number, payload: unknown) {
+    const raw = this.extractStudioDraftFromDraftPayload(payload);
+    if (!raw) throw new BadRequestException('طرح مهندسی موجود نیست.');
+    const draft = await this.validateAndPrepareStudioDraftForOrderInTx(
+      this.prisma, raw, { allowExperimentalMaterials: true },
+    );
+    const plan = compileStudioDraftToOrderPlan(draft, { orderId: id });
+    if (plan.dfm.status === 'BLOCKED') {
+      throw new BadRequestException({ error: 'DFM_BLOCKED', issues: plan.dfm.issues });
+    }
+    return this.approvalDigest(plan, revision);
+  }
+
   async convertOrderDraftToOrder(
     id: string,
     userId: string,
@@ -21366,6 +21434,9 @@ export class WoodIndustryService implements OnModuleInit {
           include: this.orderCreateInclude,
         });
         if (existingByReq) {
+          if (existingByReq.sourceDraftId !== draft.id) {
+            throw new ConflictException('شناسه درخواست به پیش‌نویس دیگری تعلق دارد.');
+          }
           return {
             orderId: existingByReq.id,
             orderCode: existingByReq.code,
@@ -21413,6 +21484,14 @@ export class WoodIndustryService implements OnModuleInit {
       const compiledPlan = compileStudioDraftToOrderPlan(studioDraftForCompile, {
         orderId: draft.id,
       });
+
+      if (draft.createdByAgent && draft.approvalStatus !== 'MANAGER_APPROVED') {
+        throw new ConflictException('تبدیل طرح دستیار به سفارش به تأیید مدیر نیاز دارد.');
+      }
+      if (draft.approvalStatus === 'MANAGER_APPROVED' &&
+          draft.managerApprovedPlanHash !== this.approvalDigest(compiledPlan, currentRev)) {
+        throw new ConflictException('نسخه یا خروجی مهندسی با تأیید ثبت‌شده تطابق ندارد. طرح را بازگشایی و دوباره تأیید کنید.');
+      }
 
       if (compiledPlan.dfm.status === 'BLOCKED') {
         const firstBlocked = compiledPlan.dfm.issues.find((i) => i.severity === 'BLOCKED');

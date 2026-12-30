@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { getPayrollAccounts } from "@/lib/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Calculator,
@@ -47,12 +48,14 @@ interface EditSlipDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   periodYear?: number;
+  finalized?: boolean;
 }
 
 export function EditSlipDialog({
   slip,
   open,
   onOpenChange,
+  finalized = false,
   periodYear = toJalali(new Date()).jy,
 }: EditSlipDialogProps) {
   if (!open || !slip || !slip.employee) return null;
@@ -64,6 +67,7 @@ export function EditSlipDialog({
       open={open}
       onOpenChange={onOpenChange}
       periodYear={periodYear}
+      finalized={finalized}
     />
   );
 }
@@ -72,12 +76,14 @@ function EditSlipDialogInner({
   slip,
   open,
   onOpenChange,
+  finalized = false,
   periodYear = toJalali(new Date()).jy,
 }: {
   slip: PayrollSlipRow;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   periodYear: number;
+  finalized: boolean;
 }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -97,6 +103,8 @@ function EditSlipDialogInner({
   const [loanDeductions, setLoanDeductions] = React.useState<number>(slip.loanDeductions ?? 0);
   const [otherDeductions, setOtherDeductions] = React.useState<number>(slip.otherDeductions ?? 0);
   const [slipStatus, setSlipStatus] = React.useState<string>(slip.status ?? "CONFIRMED");
+  const [treasuryAccountId,setAccount]=React.useState("");
+  const accounts=useQuery({queryKey:["treasury-accounts","hr"],queryFn:()=>getPayrollAccounts(), enabled:slipStatus==="PAID" && slip.netPayable > 0});
   const [paymentReference, setPaymentReference] = React.useState<string>(slip.paymentReference ?? "");
 
   const emp = slip.employee;
@@ -254,6 +262,11 @@ function EditSlipDialogInner({
 
   const mutation = useMutation({
     mutationFn: () => {
+      if (slipStatus === "PAID") {
+        if (slip.netPayable === 0) return updatePayrollSlip(slip.id, { expectedUpdatedAt: slip.updatedAt, status: "PAID" });
+        if (!treasuryAccountId) throw new Error("حساب پرداخت را انتخاب کنید.");
+        return updatePayrollSlip(slip.id, { expectedUpdatedAt: slip.updatedAt, status: "PAID", paymentReference, treasuryAccountId });
+      }
       return updatePayrollSlip(slip.id, {
         workingDays,
         overtimeHours,
@@ -273,7 +286,7 @@ function EditSlipDialogInner({
     onSuccess: () => {
       toast({
         title: "فیش حقوقی با موفقیت به‌روزرسانی شد",
-        description: `خالص پرداختی ${formatHrRial(liveNetPayable)} ${unitLabel(panelUnit)} مجدداً محاسبه و اعمال گردید.`,
+        description: slipStatus === "PAID" ? (slip.netPayable === 0 ? "فیش بدون انتقال وجه تسویه شد." : "پرداخت مبلغ نهایی فیش در خزانه ثبت شد.") : `خالص پرداختی ${formatHrRial(liveNetPayable)} ${unitLabel(panelUnit)} مجدداً محاسبه و اعمال گردید.`,
       });
       queryClient.invalidateQueries({ queryKey: ["payroll-slips"] });
       queryClient.invalidateQueries({ queryKey: ["payroll-periods"] });
@@ -517,7 +530,7 @@ function EditSlipDialogInner({
                 >
                   <option value="DRAFT">پیش‌نویس (DRAFT)</option>
                   <option value="CONFIRMED">تأیید شده نهایی (CONFIRMED)</option>
-                  <option value="PAID">واریز شده به حساب (PAID)</option>
+                  <option value="PAID" disabled={!finalized || slip.status !== "CONFIRMED"}>{slip.netPayable === 0 ? "تسویه بدون انتقال وجه" : "پرداخت از خزانه"}</option>
                 </select>
               </div>
 
@@ -525,7 +538,14 @@ function EditSlipDialogInner({
                 <label className="font-semibold text-muted-foreground block mb-1">
                   شناسه پیگیری واریز بانک:
                 </label>
+                {slipStatus==="PAID" && <p className="my-2">فقط مبلغ نهایی ذخیره‌شده فیش ({formatHrRial(slip.netPayable)} {unitLabel(panelUnit)}) پرداخت می‌شود. تغییرات ذخیره‌نشده در پرداخت اعمال نمی‌شود.</p>}
+                {accounts.error && <p role="alert">{String(accounts.error)}</p>}
+                {slipStatus==="PAID" && slip.netPayable > 0 && <select className="w-full border rounded p-2 bg-background" aria-label="حساب پرداخت" value={treasuryAccountId} onChange={e=>setAccount(e.target.value)}>
+                  <option value="">حساب پرداخت را انتخاب کنید</option>
+                  {accounts.data?.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+                </select>}
                 <Input
+                  disabled={slipStatus === "PAID" && slip.netPayable === 0}
                   value={paymentReference}
                   onChange={(e) => setPaymentReference(e.target.value)}
                   placeholder="PAYA-987412"
@@ -654,11 +674,11 @@ function EditSlipDialogInner({
           <Button
             size="sm"
             onClick={() => mutation.mutate()}
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || slip.status === "PAID" || (finalized && slipStatus !== "PAID")}
             className="bg-primary text-primary-foreground font-bold text-xs gap-1.5 shadow-sm"
           >
             <CheckCircle2 className="size-4" />
-            {mutation.isPending ? "در حال ذخیره..." : "ذخیره و اعمال نهایی روی فیش"}
+            {mutation.isPending ? "در حال ذخیره..." : slip.status === "PAID" ? "قبلاً تسویه شده" : finalized && slipStatus !== "PAID" ? "وضعیت تسویه را انتخاب کنید" : slipStatus === "PAID" ? (slip.netPayable === 0 ? "تسویه بدون انتقال وجه" : "ثبت پرداخت") : "ذخیره و اعمال نهایی روی فیش"}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -541,7 +541,9 @@ describe("2.4 StudioInspector & 4 Engineering Tabs", () => {
     expect(screen.getByTestId("studio-stage-2d")).toBeTruthy();
     // Inspector is closed by default (progressive disclosure) and opens via "تکمیل خصایص"
     expect(screen.queryByTestId("studio-inspector")).toBeNull();
-    fireEvent.click(screen.getByTestId("toggle-inspector-btn"));
+    fireEvent.click(screen.getByTestId("kw-manager"));
+    fireEvent.click(screen.getByTestId("kw-toggle-inspector"));
+    fireEvent.click(screen.getByTestId("kw-manager"));
     expect(screen.getByTestId("studio-inspector")).toBeTruthy();
     fireEvent.click(screen.getByTestId("inspector-close-btn"));
     expect(screen.queryByTestId("studio-inspector")).toBeNull();

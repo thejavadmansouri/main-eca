@@ -7,6 +7,8 @@ import {
   type LinerLocation,
   type ParametricAssemblySpec,
   type ParametricFurnitureConfig,
+  type StudioCompositeProjectSpec,
+  resolvePartOverrideConflict,
   solveParametricAssembly,
 } from "@warehouse-os/wood-engine";
 import { AlertTriangle, BookmarkPlus, Equal, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
@@ -131,20 +133,29 @@ function extractFurnitureConfig(asm: ParametricAssemblySpec): ParametricFurnitur
   return fallback;
 }
 
-export function InspectorParametricAssemblyTab(): React.JSX.Element {
+const groupNames = ["ابعاد کلی","دیواره‌ها","سقف و کف","صفحه و پاخور","تقسیم‌بندی","طبقات و جداکننده‌ها","جاگیلاسی و نور","تاج و پروفیل","قطعات سفارشی"];
+
+export function InspectorParametricAssemblyTab({ subItemId }: { subItemId?: string } = {}): React.JSX.Element {
   const draft = useStudioStore((s) => s.draft);
   const activeRowId = useStudioStore((s) => s.activeRowId);
   const displayUnit = useStudioStore((s) => s.displayUnit);
   const updateParametricAssembly = useStudioStore((s) => s.updateParametricAssembly);
   const applyTemplateSnapshot = useStudioStore((s) => s.applyTemplateSnapshot);
-  const resetParametricPartOverride = useStudioStore((s) => s.resetParametricPartOverride);
+  const updateChild = useStudioStore((s) => s.updateCompositeSubItemSpec);
+  const groups = React.useRef<(HTMLDivElement | null)[]>([]);
   const [templateSaveOpen, setTemplateSaveOpen] = React.useState(false);
 
-  const activeRow = React.useMemo(
+  const parentRow = React.useMemo(
     () => draft.rows.find((r) => r.studioRowId === activeRowId) ?? draft.rows[0],
     [draft.rows, activeRowId],
   );
 
+  const nested = subItemId && parentRow?.kind === "COMPOSITE_PROJECT"
+    ? (parentRow.spec as unknown as StudioCompositeProjectSpec).subItems.find(s => s.subItemId === subItemId)
+    : undefined;
+  const activeRow = subItemId
+    ? (nested?.kind === "PARAMETRIC_ASSEMBLY" && parentRow ? { ...parentRow, kind: nested.kind, spec: nested.spec } : undefined)
+    : parentRow;
   if (!activeRow || activeRow.kind !== "PARAMETRIC_ASSEMBLY") {
     return (
       <div
@@ -170,14 +181,21 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
     defaultThicknessMm: draft.projectDefaults.thicknessMm,
   });
 
+  const updateAssembly = (change: (current: ParametricAssemblySpec) => ParametricAssemblySpec) => {
+    if (!subItemId) return updateParametricAssembly(activeRow.studioRowId, change);
+    updateChild(activeRow.studioRowId, subItemId, sub => ({
+      ...sub,
+      spec: change(sub.spec as unknown as ParametricAssemblySpec) as unknown as Record<string, unknown>,
+    }));
+  };
   const applyFurniturePatch = (patch: Partial<ParametricFurnitureConfig>) => {
-    updateParametricAssembly(activeRow.studioRowId, (currentAsm) => {
+    updateAssembly((currentAsm) => {
       const baseCfg = extractFurnitureConfig(currentAsm);
       const nextCfg: ParametricFurnitureConfig = {
         ...baseCfg,
         ...patch,
       };
-      const built = buildParametricFurnitureAssembly(nextCfg, currentAsm);
+      const built = buildParametricFurnitureAssembly(nextCfg, currentAsm, draft.workshopStandards?.cabinetCalc);
       return {
         ...built.spec,
         furnitureConfig: nextCfg as unknown as Record<string, unknown>,
@@ -191,7 +209,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
         <span className="font-semibold text-[#7dd3fc]">
           سازنده ۱۲ جزئی پارامتریک ({displayUnit})
         </span>
-        <button
+        {!subItemId && <button
           type="button"
           data-testid="parametric-save-template-btn"
           onClick={() => setTemplateSaveOpen(true)}
@@ -199,7 +217,25 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
         >
           <BookmarkPlus className="size-3" />
           <span>ذخیره به‌عنوان الگو</span>
-        </button>
+        </button>}
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <select aria-label="رفتن به بخش مونتاژ" value="" className="h-8 min-w-0 flex-1 rounded border border-slate-600 bg-[#20232a] px-2 text-[11px]"
+          onChange={event => {
+            const target = groups.current[Number(event.target.value)];
+            target?.scrollIntoView?.({ block: "start" });
+            target?.querySelector<HTMLElement>("input,select,button")?.focus({ preventScroll: true });
+          }}>
+          <option value="" disabled>رفتن به بخش…</option>
+          {groupNames.map((name, index) => <option key={name} value={index}>{name}</option>)}
+        </select>
+        <button type="button" className="h-8 rounded bg-teal-700 px-2 text-[11px] text-white hover:bg-teal-600"
+          onClick={() => {
+            const target = groups.current[8];
+            target?.scrollIntoView?.({ block: "start" });
+            target?.querySelector("button")?.focus({ preventScroll: true });
+          }}>قطعات سفارشی</button>
       </div>
 
       {/* Per-part Override Conflicts (`T20`) */}
@@ -212,7 +248,15 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
             <AlertTriangle className="size-4 text-amber-400" />
             <span>تعارض تغییر دستی قطعه با ابعاد مجموعه</span>
           </div>
-          {solved.overrideConflicts.map((c) => (
+          {solved.overrideConflicts.map((c) => c.field === "part" ? (
+            <div key={c.conflictId}>
+              قطعه {c.partLabel ?? c.partId} حذف شده و تغییرات یا وابستگی داشته است. برای بازیابی از تاریخچه استفاده کنید.
+              <button type="button" className="rounded border px-2 py-1"
+                onClick={() => updateAssembly(current => resolvePartOverrideConflict(current, c.conflictId, "remove"))}>
+                تأیید حذف و قطع وابستگی‌ها
+              </button>
+            </div>
+          ) : (
             <div key={`${c.partId}-${c.field}`} className="space-y-1 border-t border-amber-500/30 pt-1 text-[11px]">
               <div>
                 قطعه {c.partLabel ?? "قطعه"} ({OVERRIDE_FIELD_LABELS_FA[c.field] ?? "ویژگی"}): تغییر دستی با ابعاد جدید مجموعه هم‌خوانی ندارد.
@@ -220,14 +264,14 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
               <div className="flex gap-1.5">
                 <button
                   type="button"
-                  onClick={() => resetParametricPartOverride(activeRow.studioRowId, c.partId, c.field, "keep")}
+                  onClick={() => updateAssembly(current => resolvePartOverrideConflict(current, c.conflictId, "keep_detached"))}
                   className="rounded border border-amber-400/50 px-2 py-0.5 text-[10px]"
                 >
                   نگه‌داشتن دستی
                 </button>
                 <button
                   type="button"
-                  onClick={() => resetParametricPartOverride(activeRow.studioRowId, c.partId, c.field, "reset")}
+                  onClick={() => updateAssembly(current => resolvePartOverrideConflict(current, c.conflictId, "revert_to_default"))}
                   className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 text-[10px] text-white"
                 >
                   <RotateCcw className="size-2.5" /> بازگشت به پارامتریک
@@ -239,7 +283,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       )}
 
       {/* 1. Envelope & SubKind */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[0] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="font-bold text-white">۱. نوع سازه و ابعاد کلی</div>
         <select
           data-testid="parametric-subkind-select"
@@ -313,7 +357,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 2 & 3. Left & Right Side Walls (Waterfall / Volumetric Column / Single Layer) */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div ref={el => { groups.current[1] = el; }} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {(
           [
             ["leftWall", "۲. دیواره چپ"],
@@ -481,6 +525,12 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 4 & 5. Top Style & Lower Form */}
+      <div ref={el => { groups.current[2] = el; }} className="flex gap-4">
+        <label><input type="checkbox" checked={cfg.includeTop !== false}
+          onChange={e => applyFurniturePatch({ includeTop: e.target.checked })} /> سقف بدنه</label>
+        <label><input type="checkbox" checked={cfg.includeBottom !== false}
+          onChange={e => applyFurniturePatch({ includeBottom: e.target.checked })} /> کف بدنه</label>
+      </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="space-y-1.5 rounded border border-[#3a3d45] bg-[#1c1e22] p-2">
           <span className="font-semibold text-white">۴. فرم تاج / بالا</span>
@@ -771,7 +821,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 6. Island Countertop Overhangs & Plinth */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[3] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">۶. صفحه تاپس / جزیره و پاخور</span>
           <label className="inline-flex cursor-pointer items-center gap-1 text-[11px]">
@@ -1162,7 +1212,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 7. Zones / Bays */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[4] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">۷. دهانه‌ها و درب/کشوها ({cfg.zones.length})</span>
           <button
@@ -1434,7 +1484,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 8 & 9. Shelves & Dividers */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[5] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex flex-wrap items-center justify-between gap-1">
           <span className="font-bold text-white">۸. طبقات ({cfg.shelves.length}) و جداکننده‌ها ({cfg.dividers.length})</span>
           <div className="flex flex-wrap gap-1">
@@ -1679,7 +1729,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 10 & 11. Stemware Racks (3 Modes) & Lighting Liners */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[6] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">۹. جاگیلاسی ({cfg.stemwareRacks.length})</span>
           <button
@@ -1878,7 +1928,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 11. Attached Linear Trims (Crown / Plinth Trim / Under-Light) */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[7] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="font-bold text-white">۱۱. تاج، پاخور و زیرچراغی متصل</div>
         <div className="space-y-1.5 text-[10.5px]">
           <label className="inline-flex cursor-pointer items-center gap-1.5">
@@ -2028,7 +2078,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
       </div>
 
       {/* 12. Custom Freeform Parts */}
-      <div className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
+      <div ref={el => { groups.current[8] = el; }} className="space-y-2 rounded border border-[#3a3d45] bg-[#1c1e22] p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-bold text-white">
             ۱۲. قطعات آزاد سفارشی ({(cfg.customParts ?? []).length})
@@ -2047,7 +2097,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
                     orientation: "HORIZONTAL_BOARD",
                     widthMm: 600,
                     heightMm: 260,
-                    thicknessMm: 18,
+                    thicknessMm: draft.projectDefaults.thicknessMm ?? 18,
                     xMm: 0,
                     yMm: Math.round(cfg.totalHeightMm * 0.6),
                     zMm: 0,
@@ -2179,7 +2229,7 @@ export function InspectorParametricAssemblyTab(): React.JSX.Element {
         })}
       </div>
 
-      {templateSaveOpen && (
+      {!subItemId && templateSaveOpen && (
         <StudioTemplatePickerDialog
           open={templateSaveOpen}
           onOpenChange={setTemplateSaveOpen}

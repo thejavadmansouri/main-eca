@@ -24,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { createPresetRow } from "./studio-presets";
 import { StudioNumberInput } from "./StudioNumberInput";
+import { InspectorParametricAssemblyTab } from "./InspectorParametricAssemblyTab";
 import { useStudioStore } from "./studio-store";
 
 type SubItemPresetChoice =
@@ -415,6 +416,12 @@ export function InspectorCompositeProjectTab(): React.JSX.Element | null {
           );
         })}
       </div>
+      {subItems.some(sub => sub.subItemId === activeSubItemId && sub.kind === "PARAMETRIC_ASSEMBLY" && sub.spec.furnitureConfig) && activeSubItemId && (
+        <details key={activeSubItemId} className="space-y-2">
+          <summary className="cursor-pointer text-[#7dd3fc]">ویرایش اجزای یونیت انتخاب‌شده</summary>
+          <InspectorParametricAssemblyTab subItemId={activeSubItemId} />
+        </details>
+      )}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { GoogleSyncStatus } from '@prisma/client';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -231,7 +232,7 @@ export class AppointmentsGoogleService {
       });
       await this.prisma.googleCalendarConnection.update({
         where: { id: conn.id },
-        data: { lastSyncAt: new Date(), syncStatus: GoogleSyncStatus.SYNCED, lastError: null },
+        data: { syncStatus: GoogleSyncStatus.SYNCED, lastError: null },
       });
       return { connectionId: conn.id, eventId, status: 'SYNCED' };
     } catch (e: any) {
@@ -442,6 +443,23 @@ export class AppointmentsGoogleService {
   }
 
   /** تمدید اشتراکِ رو به انقضا. */
+  @Cron('0 */20 * * * *')
+  async maintainWatches() {
+    // Refresh subscriptions independently of scheduled pulls.
+    if (this.oauthConfigured && process.env.GOOGLE_WEBHOOK_URL) await this.renewWatches();
+  }
+
+  @Cron('0 */15 * * * *', { waitForCompletion: true })
+  async pullActiveCalendars() {
+    if (!this.oauthConfigured || process.env.GOOGLE_CALENDAR_AUTO_SYNC !== 'true') return;
+    const active = await this.prisma.googleCalendarConnection.findMany({
+      where: { isActive: true, syncEnabled: true }, select: { id: true },
+    });
+    for (const { id } of active) {
+      await this.pullFromGoogle(id).catch(() => this.log.warn('Google calendar pull failed'));
+    }
+  }
+
   async renewWatches() {
     const expiring = await this.prisma.googleCalendarConnection.findMany({
       where: {

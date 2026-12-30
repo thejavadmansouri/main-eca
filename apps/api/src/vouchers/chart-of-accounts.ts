@@ -34,6 +34,19 @@ export interface AccountGroupDefinition {
  */
 export const CHART_OF_ACCOUNTS: AccountGroupDefinition[] = [
   {
+    groupCode: '2',
+    groupName: 'دارایی‌های غیرجاری',
+    nature: 'DEBIT',
+    category: 'BALANCE_SHEET',
+    kols: [{
+      kolCode: '201', kolName: 'اموال ثابت', nature: 'DEBIT', category: 'BALANCE_SHEET',
+      moeins: [
+        { moeinCode:'20101', moeinName:'بهای اموال ثابت', fixedAccount:FixedAccount.FIXED_ASSETS, nature:'DEBIT', category:'BALANCE_SHEET', description:'ارزش اولیه اموال ثابت' },
+        { moeinCode:'20102', moeinName:'استهلاک انباشته', fixedAccount:FixedAccount.ACCUMULATED_DEPRECIATION, nature:'CREDIT', category:'BALANCE_SHEET', description:'استهلاک ثبت شده اموال ثابت' },
+      ],
+    }],
+  },
+  {
     groupCode: '1',
     groupName: 'دارایی‌های جاری',
     nature: 'DEBIT',

@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { apiFetch } from "@/lib/api";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CalendarClock,
@@ -142,6 +143,13 @@ export function AppointmentDetailDialog({
     queryKey: ["appointment", appointment?.id],
     queryFn: () => getAppointment(appointment!.id),
     enabled: open && !!appointment,
+  });
+  const push = useMutation({
+    mutationFn: async (id: string) => {
+      const result = await apiFetch<{ status: string }[] | { skipped: boolean }>("/appointments/" + encodeURIComponent(id) + "/google/push", { method: "POST" });
+      if (!Array.isArray(result) || !result.length || result.some(r => r.status !== "SYNCED")) throw new Error("Google sync failed");
+    },
+    onSettled: () => { void detail.refetch(); },
   });
   const reminders = useQuery({
     queryKey: ["appointment-reminders", appointment?.id],
@@ -581,6 +589,8 @@ export function AppointmentDetailDialog({
             </Section>
 
             <Section title="همگام‌سازی گوگل" icon={RefreshCw}>
+              <Button type="button" variant="outline" disabled={push.isPending} onClick={() => push.mutate(row.id)}>ارسال به تقویم گوگل</Button>
+              <p role="status">{push.isError ? "ارسال انجام نشد. اتصال و دسترسی گوگل را بررسی کنید." : push.isSuccess ? "ارسال شد" : ""}</p>
               {row.googleSyncs?.length ? (
                 <ul className="space-y-1 text-xs">
                   {row.googleSyncs.map((sync) => (

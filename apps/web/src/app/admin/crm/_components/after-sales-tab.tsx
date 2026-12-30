@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import {
+  getCrmAssignees, createAfterSalesFollowUp, searchCustomers,
   getAfterSalesSummary,
   getAfterSalesFollowUps,
   recordInstallScheduling,
@@ -175,10 +176,20 @@ export function AfterSalesTab() {
     queryFn: getAfterSalesSummary,
   });
 
+  const [owner, setOwner] = React.useState("");
+  const [customerSearch, setCustomerSearch] = React.useState("");
+  const { data: users = [] } = useQuery({ queryKey: ["crm-assignees"], queryFn: () => getCrmAssignees() });
+  const { data: matches = [] } = useQuery({
+    queryKey: ["after-sales-customers", customerSearch],
+    queryFn: () => searchCustomers(customerSearch.trim(), 25),
+    enabled: customerSearch.trim().length >= 2,
+  });
+  const userOptions = users.map(u => <option key={u.id} value={u.id}>{u.fullName || u.username}</option>);
   const { data: followUps = [], isLoading } = useQuery({
-    queryKey: ["crm-after-sales-followups", typeFilter, search, includeCompleted],
+    queryKey: ["crm-after-sales-followups", owner, typeFilter, search, includeCompleted],
     queryFn: () =>
       getAfterSalesFollowUps({
+        assignedUserId: owner || undefined,
         ...(typeFilter !== "ALL" ? { type: typeFilter } : {}),
         ...(search.trim() ? { search: search.trim() } : {}),
         includeCompleted,
@@ -192,6 +203,16 @@ export function AfterSalesTab() {
     queryClient.invalidateQueries({ queryKey: ["crm-leads"] });
     queryClient.invalidateQueries({ queryKey: ["customer-club-members"] });
   };
+
+  const createFollowUp = useMutation({
+    mutationFn: createAfterSalesFollowUp,
+    onSuccess: () => {
+      refreshAll();
+      setCustomerSearch("");
+      toast({ title: "پیگیری ثبت شد" });
+    },
+    onError: () => toast({ variant: "destructive", title: "ثبت پیگیری انجام نشد" }),
+  });
 
   const scanMutation = useMutation({
     mutationFn: scanAfterSalesFollowUps,
@@ -362,6 +383,36 @@ export function AfterSalesTab() {
 
   return (
     <div className="space-y-4">
+      <details className="rounded-xl border bg-card p-4">
+        <summary className="cursor-pointer font-bold">ثبت پیگیری جدید</summary>
+        <form className="mt-3 grid gap-3 sm:grid-cols-2" onSubmit={event => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          createFollowUp.mutate({
+            customerId: String(data.get("customerId")),
+            assignedUserId: String(data.get("assignedUserId")) || undefined,
+            type: data.get("type") as AfterSalesFollowUpRow["type"],
+            dueAt: new Date(String(data.get("due"))).toISOString(),
+          });
+        }}>
+          <input className="rounded-lg border bg-background p-2" aria-label="جستجوی مشتری" placeholder="نام یا شماره مشتری (حداقل دو حرف)" value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} />
+          <select className="rounded-lg border bg-background p-2" key={customerSearch} name="customerId" required aria-label="مشتری">
+            <option value="">انتخاب مشتری</option>
+            {matches.map(m => <option key={m.id} value={m.id}>{m.firstName} {m.lastName}</option>)}
+          </select>
+          <select className="rounded-lg border bg-background p-2" name="type" aria-label="نوع پیگیری">
+            {Object.entries(TYPE_META).map(([value, meta]) => <option key={value} value={value}>{meta.label}</option>)}
+          </select>
+          <select className="rounded-lg border bg-background p-2" name="assignedUserId" aria-label="مسئول پیگیری">
+            <option value="">بدون مسئول</option>{userOptions}
+          </select>
+          <label>موعد پیگیری <input className="rounded-lg border bg-background p-2" type="datetime-local" name="due" required /></label>
+          <button className="rounded-lg bg-primary p-2 text-primary-foreground" disabled={createFollowUp.isPending}>ثبت پیگیری</button>
+        </form>
+      </details>
+      <select aria-label="فیلتر مسئول پیگیری" className="rounded-lg border bg-background p-2" value={owner} onChange={e => setOwner(e.target.value)}>
+        <option value="">همه مسئولان</option>{userOptions}
+      </select>
       {/* نوار شاخص‌های کلیدی خدمات پس از فروش */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div className="bg-card border border-border/80 rounded-2xl p-3.5 shadow-xs">

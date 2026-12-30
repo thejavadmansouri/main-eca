@@ -161,6 +161,7 @@ export class UsersService {
               take: 5,
             },
             payrollSlips: {
+              where: { status: { in: ['CONFIRMED','PAID'] }, period: { status: { in: ['FINALIZED','PAID'] } } },
               include: {
                 period: true,
               },

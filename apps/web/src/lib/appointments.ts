@@ -818,6 +818,13 @@ export function confirmPublicAppointment(
   );
 }
 
+export function respondPublicAppointment(token: string, response: "DECLINED" | "TENTATIVE") {
+  return publicFetch<unknown>(
+    `/appointments/public/${encodeURIComponent(token)}/respond`,
+    { method: "POST", body: { response } },
+  );
+}
+
 export function cancelPublicAppointment(
   token: string,
   body: { reason?: string } = {},

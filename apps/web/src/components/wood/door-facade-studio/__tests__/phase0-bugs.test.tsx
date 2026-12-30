@@ -15,7 +15,7 @@ import { StudioCommandGrid } from '../StudioCommandGrid';
 import { convertStudioRowType, parseShorthandRowInput } from '../shorthand-parser';
 import { createPresetRow } from '../studio-presets';
 import { createDefaultStudioDraft, resolveRowFaceCanvas, useStudioStore } from '../studio-store';
-import { createPreviewSampleDraft } from '@/app/admin/wood-industry/studio-preview/page';
+import { createPreviewSampleDraft } from "@/app/admin/wood-industry/studio-preview/preview-drafts";
 
 function makeCalibratedStandards(): WorkshopStandards {
   const std = initialWorkshopStandards();

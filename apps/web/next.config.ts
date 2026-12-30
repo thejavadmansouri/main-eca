@@ -40,6 +40,8 @@ const nextConfig: NextConfig = {
     "*.a.free.pinggy.link",
     "linux.ferdowsi.cloud",
     "*.ferdowsi.cloud",
+    "*.app.github.dev",
+    "*.github.dev",
     "185.239.2.252",
     "95.38.177.36",
   ],

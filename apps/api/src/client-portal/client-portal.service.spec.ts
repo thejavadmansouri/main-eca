@@ -9,6 +9,7 @@ function makePrismaMock() {
     customer: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     customerClubSettings: { findUnique: jest.fn() },
     customerLedger: { aggregate: jest.fn(), findMany: jest.fn() },
+    appointment: { findMany: jest.fn().mockResolvedValue([]) },
     productionOrder: { findMany: jest.fn() },
     saleInvoice: { findMany: jest.fn() },
     receipt: { findMany: jest.fn() },
@@ -380,6 +381,10 @@ describe('ClientPortalService — Auth & Data Isolation (#14, #16)', () => {
     prisma.customerTicket.count.mockResolvedValueOnce(0);
 
     await service.getDashboardData('cust-1');
+    expect(prisma.appointment.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ customerId: 'cust-1', status: { in: ['SCHEDULED', 'CONFIRMED'] } }),
+      select: { id: true, startTime: true, endTime: true, type: { select: { title: true } } },
+    }));
 
     expect(prisma.productionOrder.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -409,6 +414,7 @@ describe('ClientPortalService — Auth & Data Isolation (#14, #16)', () => {
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(24),
       },
+      appointment: { findMany: jest.fn().mockResolvedValue([]) },
       productionOrder: {
         findMany: jest.fn().mockResolvedValue([
           { id: 'o-1', status: 'CANCELLED', createdAt: new Date() },

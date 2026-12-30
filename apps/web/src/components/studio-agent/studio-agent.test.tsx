@@ -106,6 +106,13 @@ describe("Studio Agent Frontend", () => {
     expect(screen.queryByTestId("studio-agent-panel")).toBeNull();
   });
 
+  it("does not submit unsaved edits for approval", () => {
+    render(<StudioApprovalBar remoteDraftId="unsaved" expectedRevision={3} approvalStatus="DRAFT"
+      hasUnsavedChanges onStatusUpdated={vi.fn()} />);
+    expect(screen.getByTestId("studio-manager-approve-btn").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByTestId("studio-send-approval-link-btn").hasAttribute("disabled")).toBe(true);
+  });
+
   it("renders StudioApprovalBar and allows manager approval", async () => {
     mocks.apiFetch.mockResolvedValue({
       approvalStatus: "MANAGER_APPROVED",
@@ -116,6 +123,7 @@ describe("Studio Agent Frontend", () => {
     render(
       <StudioApprovalBar
         remoteDraftId="draft-123"
+        expectedRevision={7}
         approvalStatus="PENDING_APPROVAL"
         onStatusUpdated={onStatusUpdated}
       />,
@@ -127,7 +135,7 @@ describe("Studio Agent Frontend", () => {
     await waitFor(() => {
       expect(mocks.apiFetch).toHaveBeenCalledWith(
         "/wood-industry/order-drafts/draft-123/manager-approve",
-        { method: "POST", body: {} },
+        { method: "POST", body: { expectedRevision: 7 } },
       );
       expect(onStatusUpdated).toHaveBeenCalledWith(
         expect.objectContaining({ approvalStatus: "MANAGER_APPROVED" }),

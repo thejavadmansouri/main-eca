@@ -33,6 +33,7 @@ export type StudioPartKind = "COMPONENT" | "SUB_ASSEMBLY";
 export type StudioMaterialRole = MaterialRole;
 
 export interface StudioRawPartItem extends RawPartItem {
+  faceInsetMm?: number;
   studioRowId: string;
   partId: string;
   partKey?: string;
@@ -934,7 +935,7 @@ export function adaptCanonicalOrderPlanForNesting(
       item.accessoryMeta?.mode === "HARDWARE_ACCESSORY" ||
       Boolean(item.parentBlankId && item.splitStage && item.splitStage !== "NONE");
 
-    return buildStudioRawPartItem({
+    const part = buildStudioRawPartItem({
       studioRowId: item.studioRowId,
       partId: item.partId,
       partKey: item.partKey,
@@ -977,6 +978,16 @@ export function adaptCanonicalOrderPlanForNesting(
       plateKind: item.plateKind,
       finish: item.finish,
     });
+    // FLAT_PANEL raw blanks add press/trim allowance equally to all four sides.
+    // Never infer origin from a rounded, banded, split or imported blank.
+    if (item.partKey === "panel" && item.rawCutDims && item.cncOps?.length &&
+        !item.parentBlankId && !item.hasMiter45 &&
+        !Object.values(item.edgeBandsMm ?? {}).some(Boolean) &&
+        item.rawCutDims.widthMm === part.width && item.rawCutDims.heightMm === part.height) {
+      const extra = part.width - item.finishedDims.widthMm;
+      if (extra > 0 && extra === part.height - item.finishedDims.heightMm) part.faceInsetMm = extra / 2;
+    }
+    return part;
   });
 
   return buildAdaptationResult(allRawParts);

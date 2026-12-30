@@ -159,6 +159,7 @@ export const furnitureZoneSchema = z.strictObject({
   front: z.enum(['OPEN', 'DOOR', 'GLASS_DOOR']).default('OPEN'),
   leafCount: z.number().int().positive().default(1),
   drawerCount: z.number().int().nonnegative().default(0),
+  boardShelfCount: z.number().int().min(0).max(8).optional(),
   drawerHeightsMm: z.array(z.number().positive()).optional(),
   doorOuterGapMm: z.number().nonnegative().default(2),
   doorCenterGapMm: z.number().nonnegative().default(2),
@@ -268,6 +269,11 @@ export const furnitureCustomPartSchema = z.strictObject({
 export type FurnitureCustomPartConfig = z.infer<typeof furnitureCustomPartSchema>;
 
 export const parametricFurnitureConfigSchema = z.strictObject({
+  // Local stock for the bottom, plinth and fronts, including subsequent rebuilds.
+  boardThicknessMm: z.number().positive().optional(),
+  boardUnits: z.boolean().optional(),
+  includeTop: z.boolean().optional(),
+  includeBottom: z.boolean().optional(),
   subKind: z.enum(['COFFEE_BAR', 'DECOR', 'ISLAND']).default('COFFEE_BAR'),
   partName: z.string().trim().min(1).optional(),
   totalLengthMm: z.number().positive(),
@@ -334,6 +340,16 @@ export const parametricFurnitureConfigSchema = z.strictObject({
 export type ParametricFurnitureConfig = z.infer<typeof parametricFurnitureConfigSchema>;
 export type ParametricFurnitureConfigInput = z.input<typeof parametricFurnitureConfigSchema>;
 
+export function createBlankFurnitureAssembly(thicknessMm = 18, materialId?: string): ParametricAssemblySpec {
+  return buildParametricFurnitureAssembly({
+    subKind: 'DECOR', partName: 'مونتاژ سفارشی',
+    totalLengthMm: 1000, totalDepthMm: 500, totalHeightMm: 900,
+    materialId, plinthHeightMm: 0, includeTop: false, includeBottom: false,
+    topStyle: { thicknessMm }, leftWall: { kind: 'NONE', thicknessMm },
+    rightWall: { kind: 'NONE', thicknessMm }, back: { mode: 'NONE' },
+  }).spec;
+}
+
 export interface BuiltFurnitureMetadata {
   carcassEnvelopeMm: {
     lengthMm: number;
@@ -397,7 +413,7 @@ export function buildParametricFurnitureAssembly(
     : fromUm(toUm(H) - toUm(plinthH));
 
   const bottomMountBetween = calc?.carcass.bottomMountMode === 'BETWEEN_SIDES';
-  const boardT = calc?.units.boardThicknessMm ?? 18;
+  const boardT = cfg.boardThicknessMm ?? calc?.units.boardThicknessMm ?? 18;
   const leftOccupied = bottomMountBetween
     ? resolveSideOccupiedWidth(cfg.leftWall)
     : resolveSideOccupiedWidth(cfg.leftWall);
@@ -407,12 +423,16 @@ export function buildParametricFurnitureAssembly(
     ? (bottomMountBetween ? innerWidthMm : carcassLengthMm)
     : innerWidthMm;
   const carcassCenterX = (topOvL - topOvR) / 2;
-  const carcassCenterZ = (topOvF - topOvB) / 2;
+  // Z increases towards the front. A longer rear overhang shifts the body forward.
+  const carcassCenterZ = cfg.boardThicknessMm ? (topOvB - topOvF) / 2 : (topOvF - topOvB) / 2;
 
   const prevPartById = new Map<string, ParametricPart>();
+  const prevPartByKey = new Map<string, ParametricPart>();
+  const instanceIds = new Map<string, string>();
   if (previousSpec) {
     for (const pp of previousSpec.parts) {
       prevPartById.set(pp.partId, pp);
+      prevPartByKey.set(pp.partKey, pp);
     }
   }
 
@@ -445,6 +465,8 @@ export function buildParametricFurnitureAssembly(
     }
     return {
       ...part,
+      layerId: prev.layerId,
+      ...(prev.edgeBandsMm !== undefined ? { edgeBandsMm: prev.edgeBandsMm } : {}),
       dimsMm: {
         widthMm: prev.overrides?.widthMm?.isOverridden ? prev.dimsMm.widthMm : part.dimsMm.widthMm,
         heightMm: prev.overrides?.heightMm?.isOverridden ? prev.dimsMm.heightMm : part.dimsMm.heightMm,
@@ -462,15 +484,28 @@ export function buildParametricFurnitureAssembly(
         ? { grainDirection: prev.grainDirection }
         : {}),
       ...(prev.materialRole !== undefined ? { materialRole: prev.materialRole } : {}),
-      ...(prev.overrides ? { overrides: prev.overrides } : {}),
+      ...(prev.overrides ? {
+        overrides: Object.fromEntries(Object.entries(prev.overrides).map(([key, value]) => {
+          // Reset must target the current generated size, not the pre-resize size.
+          if (key === 'widthMm' || key === 'heightMm' || key === 'thicknessMm') {
+            return [key, { ...value, baseValue: part.dimsMm[key] }];
+          }
+          return [key, value];
+        })),
+      } : {}),
       visibilityFlags: { ...prev.visibilityFlags },
       locked: prev.locked,
       faces: mergedFaces,
+      ...(prev.metadata?.boardDrilling !== undefined
+        ? { metadata: { ...part.metadata, boardDrilling: prev.metadata.boardDrilling } } : {}),
     };
   };
 
   const addPart = (p: ParametricPart) => {
-    parts.push(mergeManualPartState(p));
+    // Duplicated assemblies have instance-specific IDs but retain the generator's partKey.
+    const prior = prevPartByKey.get(p.partKey);
+    if (prior && prior.partId !== p.partId) instanceIds.set(p.partId, prior.partId);
+    parts.push(mergeManualPartState(prior ? { ...p, partId: prior.partId } : p));
   };
 
   // 1. Countertop (Island)
@@ -987,7 +1022,9 @@ export function buildParametricFurnitureAssembly(
   const innerCenterX = carcassCenterX + (leftOccupied - rightOccupied) / 2;
   const topBoardT = cfg.topStyle.thicknessMm;
 
-  addPart({
+  const topInset = cfg.includeTop === false ? 0 : topBoardT;
+  const bottomInset = cfg.includeBottom === false ? 0 : boardT;
+  if (cfg.includeTop !== false) addPart({
     partId: 'part-top',
     partKey: 'top-panel',
     label: 'سقف بدنه',
@@ -1009,7 +1046,7 @@ export function buildParametricFurnitureAssembly(
     faces: {},
   });
 
-  addPart({
+  if (cfg.includeBottom !== false) addPart({
     partId: 'part-bottom',
     partKey: 'bottom-panel',
     label: 'کف بدنه',
@@ -1210,9 +1247,45 @@ export function buildParametricFurnitureAssembly(
   }
 
   // 6. Dividers
-  for (let dIdx = 0; dIdx < cfg.dividers.length; dIdx++) {
-    const div = cfg.dividers[dIdx]!;
-    const divH = (div.topYMm ?? (plinthH + carcassHeightMm - topBoardT)) - Math.max(plinthH + 18, div.bottomYMm);
+  // Keep only the layout intent in the config. Resolve clear openings from
+  // the current carcass on every rebuild, including an advanced width edit.
+  const boardZones = cfg.boardUnits && cfg.zones.every(z => z.side === 'FRONT' &&
+    z.widthMode === 'FLEX' && z.startXMm === undefined && z.bottomElevationMm === undefined)
+    ? cfg.zones : [];
+  const innerBase = plinthH + bottomInset;
+  const workTop = cfg.shelves.find(sh => sh.id === 'work')?.elevationFromFloorMm;
+  const innerCeiling = Math.min(workTop ?? Infinity, plinthH + carcassHeightMm - topInset);
+  const clearHeight = innerCeiling - innerBase;
+  const backReserve = cfg.back.mode === 'NONE' ? 0 : cfg.back.thicknessMm +
+    (cfg.back.mode === 'FULL_OVERLAY' ? 0 : calc?.carcass.backSetbackMm ?? cfg.back.setbackFromRearMm);
+  const usableDepth = Math.max(1, carcassDepthMm - backReserve);
+  const dividers = [...cfg.dividers];
+  const shelves = [...cfg.shelves];
+  const openings = new Map<string, { start: number; width: number }>();
+  const openingSpan = innerWidthMm - boardT * (boardZones.length - 1);
+  const sumWeight = boardZones.reduce((sum, z) => sum + z.weight, 0);
+  let weight = 0;
+  for (const [index, zone] of boardZones.entries()) {
+    const start = fromUm(Math.round(toUm(openingSpan) * weight / sumWeight)) + index * boardT;
+    weight += zone.weight;
+    const end = fromUm(Math.round(toUm(openingSpan) * weight / sumWeight)) + index * boardT;
+    openings.set(zone.id, { start, width: Math.max(1, end - start) });
+    if (index > 0) dividers.push({
+      id: 'bay-' + zone.id, xMm: start - boardT / 2, thicknessMm: boardT, depthMm: usableDepth,
+      bottomYMm: innerBase, topYMm: innerCeiling,
+    });
+    const count = zone.kind === 'DRAWER_STACK' || zone.drawerCount ? 0 : zone.boardShelfCount ?? 0;
+    for (let n = 1; n <= count; n++) {
+      shelves.push({
+        id: 'bay-' + zone.id + '-' + n, kind: 'SHELF', zoneId: zone.id,
+        elevationFromFloorMm: innerBase + fromUm(Math.round(toUm(clearHeight + boardT) * n / (count + 1))) - boardT,
+        thicknessMm: boardT, frontSetbackMm: 0, depthMm: usableDepth,
+      });
+    }
+  }
+  for (let dIdx = 0; dIdx < dividers.length; dIdx++) {
+    const div = dividers[dIdx]!;
+    const divH = (div.topYMm ?? (plinthH + carcassHeightMm - topInset)) - Math.max(plinthH + bottomInset, div.bottomYMm);
     const divD = div.depthMm ?? carcassDepthMm;
     addPart({
       partId: `part-divider-${div.id}`,
@@ -1224,8 +1297,8 @@ export function buildParametricFurnitureAssembly(
       dimsMm: { widthMm: Math.max(10, divH), heightMm: divD, thicknessMm: div.thicknessMm },
       localTransformMm: {
         xMm: innerCenterX - innerWidthMm / 2 + div.xMm,
-        yMm: elevationToWorldY(Math.max(plinthH + 18, div.bottomYMm), Math.max(10, divH), 'BOTTOM'),
-        zMm: carcassCenterZ,
+        yMm: elevationToWorldY(Math.max(plinthH + bottomInset, div.bottomYMm), Math.max(10, divH), 'BOTTOM'),
+        zMm: carcassCenterZ + (dIdx >= cfg.dividers.length ? backReserve / 2 : 0),
         rotXDeg: 0,
         rotYDeg: 0,
         rotZDeg: 0,
@@ -1261,11 +1334,12 @@ export function buildParametricFurnitureAssembly(
     for (let zIdx = 0; zIdx < sideZones.length; zIdx++) {
       const zone = sideZones[zIdx]!;
       const isPositioned = isZonePositioned(zone);
-      const zoneStartXLocal = zone.startXMm ?? 0;
-      const zoneStartAbsX = isPositioned
+      const opening = openings.get(zone.id);
+      const zoneStartXLocal = opening?.start ?? zone.startXMm ?? 0;
+      const zoneStartAbsX = opening || isPositioned
         ? (innerCenterX - innerWidthMm / 2) + zoneStartXLocal
         : zoneCursorX;
-      const zoneW = isPositioned
+      const zoneW = opening ? opening.width : isPositioned
         ? Math.min(zone.widthMm ?? innerWidthMm, Math.max(40, innerWidthMm - zoneStartXLocal))
         : zone.widthMode === 'FIXED_MM'
           ? Math.max(40, Math.round((zone.widthMm ?? innerWidthMm) * fixedScale))
@@ -1275,8 +1349,11 @@ export function buildParametricFurnitureAssembly(
       const zoneCenterX = zoneStartAbsX + zoneW / 2;
       zoneBounds.set(zone.id, { startX: zoneStartAbsX - (innerCenterX - innerWidthMm / 2), widthMm: zoneW });
 
-      const frontHeightMm = zone.heightMm ?? Math.max(100, cfg.lowerHeightMm - 18);
-      const zoneBottomY = zone.bottomElevationMm ?? plinthH;
+      const boardDrawers = opening && (zone.kind === 'DRAWER_STACK' || zone.drawerCount > 0);
+      const frontHeightMm = zone.heightMm ?? (opening
+        ? Math.max(1, clearHeight + (boardDrawers ? 0 : bottomInset))
+        : Math.max(100, cfg.lowerHeightMm - (cfg.boardThicknessMm ?? 18)));
+      const zoneBottomY = zone.bottomElevationMm ?? (boardDrawers ? innerBase : plinthH);
       const zoneDepth = Math.min(carcassDepthMm, zone.depthMm ?? carcassDepthMm);
       const doorPlaneZ = isBackSide
         ? carcassCenterZ - carcassDepthMm / 2 - boardT / 2
@@ -1290,7 +1367,7 @@ export function buildParametricFurnitureAssembly(
       };
 
       // Doors / Glass Doors
-      if (zone.front === 'DOOR' || zone.front === 'GLASS_DOOR') {
+      if (!boardDrawers && (zone.front === 'DOOR' || zone.front === 'GLASS_DOOR')) {
         const leafCount = zone.leafCount;
         const doorOuterGap = calc ? calc.doors.widthGapMm / 2 : zone.doorOuterGapMm;
         const doorCenterGap = calc ? calc.doors.widthGapMm : zone.doorCenterGapMm;
@@ -1398,10 +1475,11 @@ export function buildParametricFurnitureAssembly(
           const drawerBotThick = calc ? calc.drawersAndHardware.drawerBottomThicknessMm : 8;
           const drawerBotClear = calc ? calc.drawersAndHardware.drawerBottomClearanceMm : 14;
           const boxW = Math.max(80, zoneW - slideClearanceTotal);
-          const boxD = Math.max(120, zoneDepth - drawerBackDeduct);
+          const boxD = Math.max(120, boardDrawers
+            ? Math.min(usableDepth, zoneDepth - drawerBackDeduct) : zoneDepth - drawerBackDeduct);
           const boxCenterZ = isBackSide
             ? carcassCenterZ - carcassDepthMm / 2 + boxD / 2 + 10
-            : carcassCenterZ + carcassDepthMm / 2 - boxD / 2 - 10;
+            : carcassCenterZ + carcassDepthMm / 2 - boxD / 2 - (boardDrawers ? 0 : 10);
           const drawerBackZ = isBackSide
             ? boxCenterZ + boxD / 2 - drawerSideThick / 2
             : boxCenterZ - boxD / 2 + drawerSideThick / 2;
@@ -1550,8 +1628,8 @@ export function buildParametricFurnitureAssembly(
 
   // 8. Interior & Floating Shelves
   const hasUnderShelfLiner = cfg.linerLocations.includes('UNDER_SHELF');
-  for (let sIdx = 0; sIdx < cfg.shelves.length; sIdx++) {
-    const sh = cfg.shelves[sIdx]!;
+  for (let sIdx = 0; sIdx < shelves.length; sIdx++) {
+    const sh = shelves[sIdx]!;
     let shelfStartX = 0;
     let shelfWidthMm = innerWidthMm;
 
@@ -1564,7 +1642,10 @@ export function buildParametricFurnitureAssembly(
       shelfWidthMm = Math.max(20, sh.endXMm - sh.startXMm);
     }
 
-    const shelfD = sh.depthMm ?? Math.max(100, carcassDepthMm - (calc ? calc.carcass.baseShelfDepthDeductionMm : sh.frontSetbackMm));
+    const boardShelf = sIdx >= cfg.shelves.length ||
+      (!!cfg.boardThicknessMm && !sh.depthMm && (sh.id === 'work' || sh.id === 'display'));
+    const shelfD = sh.depthMm ?? (boardShelf ? Math.max(1, usableDepth - sh.frontSetbackMm)
+      : Math.max(100, carcassDepthMm - (calc ? calc.carcass.baseShelfDepthDeductionMm : sh.frontSetbackMm)));
     const shelfPartId = `part-shelf-${sh.id}`;
     const worldX = (innerCenterX - innerWidthMm / 2) + shelfStartX + shelfWidthMm / 2;
 
@@ -1579,7 +1660,7 @@ export function buildParametricFurnitureAssembly(
       localTransformMm: {
         xMm: worldX,
         yMm: elevationToWorldY(sh.elevationFromFloorMm, sh.thicknessMm, 'BOTTOM'),
-        zMm: carcassCenterZ - sh.frontSetbackMm / 2,
+        zMm: carcassCenterZ + ((boardShelf ? backReserve : 0) - sh.frontSetbackMm) / 2,
         rotXDeg: 0,
         rotYDeg: 0,
         rotZDeg: 0,
@@ -1657,7 +1738,10 @@ export function buildParametricFurnitureAssembly(
     const boardThick = isHardware
       ? rack.heightMm
       : ([16, 18, 25, 32].includes(rack.heightMm) ? rack.heightMm : 18);
-    const rackElevMm = rack.yMm !== undefined ? rack.yMm : plinthH + carcassHeightMm - 400;
+    const host = cfg.boardUnits && isHardware && rack.shelfId
+      ? parts.find(p => p.partKey === 'shelf-' + rack.shelfId) : undefined;
+    const rackElevMm = host ? host.localTransformMm.yMm - host.dimsMm.thicknessMm / 2 - boardThick
+      : rack.yMm ?? plinthH + carcassHeightMm - 400;
     const rackXMm = rack.xMm !== undefined ? (innerCenterX - innerWidthMm / 2) + rack.xMm : innerCenterX;
     addPart({
       partId: rackPartId,
@@ -1694,7 +1778,7 @@ export function buildParametricFurnitureAssembly(
       : (cfg.back.mode === 'FULL_OVERLAY' ? carcassLengthMm : fromUm(toUm(innerWidthMm) + 2 * toUm(eng)));
     const totalBackH = calc
       ? Math.max(60, carcassHeightMm - calc.carcass.backHeightDeductionBaseMm + 2 * eng)
-      : (cfg.back.mode === 'FULL_OVERLAY' ? carcassHeightMm : fromUm(toUm(carcassHeightMm - topBoardT - 18) + 2 * toUm(eng)));
+      : (cfg.back.mode === 'FULL_OVERLAY' ? carcassHeightMm : fromUm(toUm(carcassHeightMm - topInset - bottomInset) + 2 * toUm(eng)));
     const backZones = cfg.zones.filter(z => (z.side ?? 'FRONT') === 'BACK');
     const maxBackZoneDepth = backZones.length > 0
       ? Math.min(carcassDepthMm - backT - 40, Math.max(...backZones.map(z => z.depthMm ?? Math.round(carcassDepthMm * 0.35))))
@@ -1720,7 +1804,7 @@ export function buildParametricFurnitureAssembly(
         dimsMm: { widthMm: backW, heightMm: splitH1, thicknessMm: backT },
         localTransformMm: {
           xMm: innerCenterX,
-          yMm: elevationToWorldY(plinthH + 18, splitH1, 'BOTTOM'),
+          yMm: elevationToWorldY(plinthH + bottomInset, splitH1, 'BOTTOM'),
           zMm: zBack,
           rotXDeg: 0,
           rotYDeg: 0,
@@ -1744,7 +1828,7 @@ export function buildParametricFurnitureAssembly(
         dimsMm: { widthMm: backW, heightMm: splitH2, thicknessMm: backT },
         localTransformMm: {
           xMm: innerCenterX,
-          yMm: elevationToWorldY(plinthH + 18 + splitH1, splitH2, 'BOTTOM'),
+          yMm: elevationToWorldY(plinthH + bottomInset + splitH1, splitH2, 'BOTTOM'),
           zMm: zBack,
           rotXDeg: 0,
           rotYDeg: 0,
@@ -1769,7 +1853,7 @@ export function buildParametricFurnitureAssembly(
         dimsMm: { widthMm: backW, heightMm: totalBackH, thicknessMm: backT },
         localTransformMm: {
           xMm: innerCenterX,
-          yMm: elevationToWorldY(plinthH + 18, totalBackH, 'BOTTOM'),
+          yMm: elevationToWorldY(plinthH + bottomInset, totalBackH, 'BOTTOM'),
           zMm: zBack,
           rotXDeg: 0,
           rotYDeg: 0,
@@ -1951,7 +2035,7 @@ export function buildParametricFurnitureAssembly(
     );
     solvedAttachedTrims.underLight = solvedUnderLight;
     const underElevMm = Math.max(
-      plinthH + 18 + 10,
+      plinthH + bottomInset + 10,
       H - cfg.topStyle.fasciaHeightMm - ul.thicknessMm - 4,
     );
     addPart({
@@ -2012,28 +2096,58 @@ export function buildParametricFurnitureAssembly(
 
   // Detect `PART_OVERRIDE_CONFLICT` if a previously customized part was removed by config change (`T20`)
   const nextPartIds = new Set(parts.map(p => p.partId));
-  const overrideConflicts: PartOverrideConflict[] = [];
+  if (nextPartIds.size !== parts.length) throw new Error('Duplicate parametric part ID');
+  const removed = new Set([...prevPartById.keys()].filter(id => !nextPartIds.has(id)));
+  const detached = new Set<string>();
+  function referencesSurvive(ids: Array<string | undefined>) {
+    const missing = ids.filter((id): id is string => !!id && removed.has(id));
+    for (const id of missing) detached.add(id);
+    return missing.length === 0;
+  }
+  const constraints = (previousSpec?.constraints ?? []).filter(c =>
+    referencesSurvive([c.targetPartId, c.referencePartId, ...(c.targetPartIds ?? []), ...(c.referencePartIds ?? [])]),
+  );
+  for (const joint of joints) {
+    joint.partAId = instanceIds.get(joint.partAId) ?? joint.partAId;
+    joint.partBId = instanceIds.get(joint.partBId) ?? joint.partBId;
+    const prior = previousSpec?.joints.find(j =>
+      j.partAId === joint.partAId && j.partBId === joint.partBId &&
+      j.edgeOrFaceA === joint.edgeOrFaceA && j.edgeOrFaceB === joint.edgeOrFaceB && j.kind === joint.kind);
+    if (prior) joint.jointId = prior.jointId;
+  }
+  const generatedIds = new Set(joints.map(j => j.jointId));
+  for (const joint of previousSpec?.joints ?? []) {
+    // These connections are derived from the wall mode. Never revive them after a mode change.
+    if (generatedIds.has(joint.jointId) ||
+        /^joint-(waterfall-(left|right)|(left|right)-col-(outer|inner)-front)$/.test(joint.jointId)) continue;
+    if (referencesSurvive([joint.partAId, joint.partBId])) joints.push(joint);
+  }
+  const overrideConflicts: PartOverrideConflict[] = [...(previousSpec?.overrideConflicts ?? [])];
   if (previousSpec) {
     for (const prev of previousSpec.parts) {
       if (nextPartIds.has(prev.partId)) continue;
       const hasCustomWork =
+        detached.has(prev.partId) ||
+        prev.metadata?.boardDrilling !== undefined ||
+        Boolean(prev.edgeBandsMm) ||
         Boolean(prev.overrides && Object.keys(prev.overrides).length > 0) ||
         Object.values(prev.faces ?? {}).some(
           f =>
             Boolean(f.canvas) ||
+            Boolean(f.cncOps?.length) ||
             Boolean(f.surface?.machiningOperations?.length) ||
             Boolean(f.surface?.surfaceElements?.length) ||
             Boolean(f.features?.length),
         );
-      if (hasCustomWork) {
+      if (hasCustomWork && !overrideConflicts.some(c => c.conflictId === `conflict-${prev.partId}`)) {
         overrideConflicts.push({
           conflictId: `conflict-${prev.partId}`,
           partId: prev.partId,
           partLabel: prev.label,
           semanticRole: prev.semanticRole,
           field: 'part',
-          reason: `Part "${prev.label}" (${prev.partId}) has custom design/operations but is no longer generated by the updated assembly parameters.`,
-          resolutionActions: ['keep_detached', 'adapt', 'remove', 'revert_to_default'],
+          reason: `Removed part "${prev.label}" (${prev.partId}) had manual edits or dependent references. Review before production.`,
+          resolutionActions: ['remove'],
         });
       }
     }
@@ -2050,7 +2164,7 @@ export function buildParametricFurnitureAssembly(
             : 'INSET',
     thicknessMm: cfg.back.thicknessMm,
     grooveEngagementMm: cfg.back.grooveEngagementMm,
-    setbackFromRearMm: cfg.back.setbackFromRearMm,
+    setbackFromRearMm: cfg.boardThicknessMm ? calc?.carcass.backSetbackMm ?? cfg.back.setbackFromRearMm : cfg.back.setbackFromRearMm,
     veneerOrientation: 'NONE',
     affectsOverallDepth: false,
     exteriorVisible: cfg.back.exteriorVisible || cfg.back.doubleSided || cfg.back.mode === 'DECORATIVE',
@@ -2073,7 +2187,7 @@ export function buildParametricFurnitureAssembly(
     layers: previousSpec?.layers ?? createDefaultDesignLayers(),
     parts,
     joints,
-    constraints: [],
+    constraints,
     furnitureConfig: cfg as unknown as Record<string, unknown>,
     ...(overrideConflicts.length > 0 ? { overrideConflicts } : {}),
     ...commonMat,

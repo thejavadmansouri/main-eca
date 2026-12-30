@@ -1,5 +1,6 @@
 'use client';
 
+import { ignoreStudioKey } from '../use-row-editing';
 import * as React from 'react';
 import {
   CABINET_SHAPES_LIBRARY,
@@ -12,6 +13,9 @@ import {
   evalPolyarcSegment,
   exportShapeDocumentDxf,
   solveShapeDocument,
+  mirrorPolyarc,
+  normalizePolyarc,
+  scalePolyarcToBox,
   transformPolyarc,
   type CabinetShapeCategory,
   type PolyarcGeom,
@@ -120,7 +124,9 @@ export function ShapeStudioWorkspace({
   );
   const { doc } = activeTab;
 
-  const [sidePane, setSidePane] = React.useState<'LIBRARY' | 'TOOLS'>('LIBRARY');
+  const [panes, setPanes] = React.useState<Record<string, 'LIBRARY' | 'TOOLS'>>({});
+  const sidePane = panes[doc.id] ?? (doc.kind === 'SHAPE_CANVAS' ? 'LIBRARY' : 'TOOLS');
+  const setSidePane = (pane: 'LIBRARY' | 'TOOLS') => setPanes(all => ({ ...all, [doc.id]: pane }));
   const [libCategory, setLibCategory] = React.useState<CabinetShapeCategory | 'ALL'>('ALL');
   const [libSearch, setLibSearch] = React.useState('');
   const [filletRadiusMm, setFilletRadiusMm] = React.useState(60);
@@ -132,6 +138,7 @@ export function ShapeStudioWorkspace({
   const svgRef = React.useRef<SVGSVGElement | null>(null);
   const dragRef = React.useRef<{
     kind: 'NODE' | 'BULGE' | 'LAYER';
+    recorded?: boolean;
     idx?: number;
     layerId?: string;
     startX?: number;
@@ -210,7 +217,10 @@ export function ShapeStudioWorkspace({
       setCursorText(`X: ${Math.round(wp.xMm)}  Y: ${Math.round(wp.yMm)}`);
 
       if (d.kind === 'NODE' && d.idx !== undefined) {
-        store.updateCanvasNode(d.idx, wp.xMm, wp.yMm, false);
+        const node = doc.canvasGeom.nodes[d.idx];
+        if (!node || (node.xMm === wp.xMm && node.yMm === wp.yMm)) return;
+        store.updateCanvasNode(d.idx, wp.xMm, wp.yMm, !d.recorded);
+        d.recorded = true;
       } else if (d.kind === 'BULGE' && d.idx !== undefined) {
         const g = doc.canvasGeom;
         const a = g.nodes[d.idx];
@@ -224,18 +234,19 @@ export function ShapeStudioWorkspace({
             const my = (a.yMm + b.yMm) / 2;
             const sag = (wp.xMm - mx) * (-dy / ch) + (wp.yMm - my) * (dx / ch);
             const bulge = Math.abs(sag) < 10 ? 0 : Math.round(((2 * sag) / ch) * 100) / 100;
-            store.updateCanvasSegmentBulge(d.idx, bulge, false);
+            if (doc.canvasGeom.segments[d.idx]?.bulge === bulge) return;
+            store.updateCanvasSegmentBulge(d.idx, bulge, !d.recorded);
+            d.recorded = true;
           }
         }
       } else if (d.kind === 'LAYER' && d.layerId && d.startX !== undefined && d.startY !== undefined) {
-        store.updateLayer(
-          d.layerId,
-          {
-            xMm: Math.round(((d.origX ?? 0) + (wp.xMm - d.startX)) / Math.max(1, snap)) * Math.max(1, snap),
-            yMm: Math.round(((d.origY ?? 0) + (wp.yMm - d.startY)) / Math.max(1, snap)) * Math.max(1, snap),
-          },
-          false,
-        );
+        const grid = Math.max(1, snap);
+        const xMm = Math.round(((d.origX ?? 0) + wp.xMm - d.startX) / grid) * grid;
+        const yMm = Math.round(((d.origY ?? 0) + wp.yMm - d.startY) / grid) * grid;
+        const layer = doc.layers.find(l => l.id === d.layerId);
+        if (!layer || layer.locked || (layer.xMm === xMm && layer.yMm === yMm)) return;
+        store.updateLayer(d.layerId, { xMm, yMm }, !d.recorded);
+        d.recorded = true;
       }
     };
     const onUp = () => {
@@ -243,31 +254,44 @@ export function ShapeStudioWorkspace({
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-  }, [activeTab.snapMm, doc.canvasGeom, getPointerWorld, store]);
+  }, [activeTab.snapMm, doc, getPointerWorld, store]);
 
   // Scoped keyboard shortcuts (Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, Escape)
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+      if (ignoreStudioKey(e) || pasteModalOpen || projectModalOpen || dragRef.current) return;
+      if (!e.ctrlKey && !e.metaKey && (e.code === 'KeyG' || ['1','2','3'].includes(e.key))) {
+        e.preventDefault();
+        if (e.code === 'KeyG') store.toggleGrid();
+        else store.setViewportMode(e.key === '1' ? 'SPLIT' : e.key === '2' ? '2D' : '3D');
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        if (e.repeat) return;
+        const layer = doc.layers.find(l => l.id === activeTab.selectedLayerId);
+        if (layer && !layer.locked) store.deleteLayer(layer.id);
+        else if (!layer && doc.kind === 'SHAPE_CANVAS') store.deleteCanvasNode();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
         e.preventDefault();
         store.copyActiveSelection();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      } else if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyV' || e.key.toLowerCase() === 'v')) {
         if (clipboard) {
           e.preventDefault();
           setPasteModalOpen(true);
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      } else if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.key.toLowerCase() === 'z') && !e.shiftKey) {
         e.preventDefault();
         store.undo();
-      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+      } else if ((e.ctrlKey || e.metaKey) && ((e.code === 'KeyY' || e.key.toLowerCase() === 'y') || (e.shiftKey && (e.code === 'KeyZ' || e.key.toLowerCase() === 'z')))) {
         e.preventDefault();
         store.redo();
       } else if (e.key === 'Escape') {
@@ -277,7 +301,7 @@ export function ShapeStudioWorkspace({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [clipboard, store]);
+  }, [activeTab, clipboard, doc, pasteModalOpen, projectModalOpen, store]);
 
   const handleDownloadDxf = () => {
     const dxf = exportShapeDocumentDxf(doc);
@@ -311,7 +335,6 @@ export function ShapeStudioWorkspace({
   const clipId = `shape-clip-${doc.id}`;
 
   const canvasBounds = computePolyarcBounds(doc.canvasGeom);
-  const dxfSnippet = React.useMemo(() => exportShapeDocumentDxf(doc).split('\n').slice(0, 18).join('\n'), [doc]);
 
   return (
     <div
@@ -406,7 +429,7 @@ export function ShapeStudioWorkspace({
 
       {/* CAD Option Ribbon */}
       <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2 py-1 text-[10px] ${CAD_THEME.optionBarBg}`}>
-        <div className="flex flex-wrap items-center gap-1">
+        {!embedded && <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             data-testid="shape-undo-btn"
@@ -445,15 +468,15 @@ export function ShapeStudioWorkspace({
             className={`inline-flex h-6 items-center gap-1 rounded-[2px] border px-2 disabled:opacity-40 ${CAD_THEME.primaryCta}`}
           >
             <ClipboardPaste className="h-3 w-3" />
-            <span>پیست در تب فعلی</span>
+            <span>چسباندن</span>
           </button>
           <span
             data-testid="shape-clipboard-badge"
             className="rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-2 py-0.5 text-[10px] text-[#b2b5bd]"
           >
-            کلیپ‌بورد: {clipboard ? clipboard.nameFa : 'خالی'}
+            {clipboard?.nameFa}
           </span>
-        </div>
+        </div>}
 
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex h-6 items-center overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1d1e21]">
@@ -541,7 +564,7 @@ export function ShapeStudioWorkspace({
                   data-testid="shape-library-search"
                   value={libSearch}
                   onChange={e => setLibSearch(e.target.value)}
-                  placeholder="جستجو در ۶۰ شکل استاندارد..."
+                  placeholder="جست‌وجوی شکل"
                   className={`h-7 w-full rounded-[2px] border pr-7 pl-2 text-[10.5px] focus:outline-none ${CAD_THEME.inputBg}`}
                 />
               </div>
@@ -595,9 +618,7 @@ export function ShapeStudioWorkspace({
                         onClick={() =>
                           store.copyShape({
                             nameFa: s.nameFa,
-                            normGeom: s.geom,
-                            widthMm: s.defaultWidthMm,
-                            heightMm: s.defaultHeightMm,
+                            ...normalizePolyarc(scalePolyarcToBox(s.geom, s.defaultWidthMm, s.defaultHeightMm)),
                             sourceTabTitle: 'بانک اشکال',
                           })
                         }
@@ -612,8 +633,9 @@ export function ShapeStudioWorkspace({
             </div>
           ) : (
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5 text-[10.5px]">
+              {doc.kind === 'SHAPE_CANVAS' ? <>
               <section className="space-y-1.5">
-                <h3 className="font-semibold text-white">ویرایش مسیر خط و قوس</h3>
+                <h3 className="font-semibold text-white">ویرایش مسیر</h3>
                 <div className="grid grid-cols-2 gap-1">
                   <button type="button" onClick={() => store.addCanvasNode()} className={`h-6 rounded-[2px] border ${CAD_THEME.pillIdle}`}>+ افزودن نقطه</button>
                   <button type="button" onClick={() => store.splitCanvasSegment()} className={`h-6 rounded-[2px] border ${CAD_THEME.pillIdle}`}>تقسیم ضلع</button>
@@ -635,7 +657,7 @@ export function ShapeStudioWorkspace({
               </section>
 
               <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
-                <h3 className="font-semibold text-white">گردکردن گوشه گره (Fillet)</h3>
+                <h3 className="font-semibold text-white">گردی گوشه</h3>
                 <label className="flex items-center justify-between gap-2 text-[#b2b5bd]">
                   <span>شعاع (mm)</span>
                   <input
@@ -664,7 +686,7 @@ export function ShapeStudioWorkspace({
                   </div>
                   <label className="block space-y-1">
                     <div className="flex justify-between text-[#b2b5bd]">
-                      <span>خیز نسبی (Bulge)</span>
+                      <span>خیز</span>
                       <span dir="ltr" className="font-mono text-[#e8e9ec]">{segInfo.bulge.toFixed(2)}</span>
                     </div>
                     <input
@@ -692,6 +714,23 @@ export function ShapeStudioWorkspace({
                 </section>
               )}
 
+              </> : <section className="space-y-3" data-testid="shape-host-properties">
+                <h3 className="font-semibold text-white">{SHAPE_HOST_DEFAULTS[doc.kind].labelFa}</h3>
+                {(['widthMm','heightMm','depthMm'] as const).map(field => <label key={doc.id + field + doc[field]}
+                  className="flex items-center justify-between gap-2 text-xs">
+                  {{widthMm:'عرض', heightMm:'ارتفاع', depthMm:'عمق'}[field]}
+                  <input type="number" dir="ltr" min={1} defaultValue={doc[field]} className={`h-8 w-20 rounded border px-2 ${CAD_THEME.inputBg}`}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') e.currentTarget.value = String(doc[field]);
+                      if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                    }}
+                    onBlur={e => {
+                      const value = e.currentTarget.valueAsNumber;
+                      if (Number.isFinite(value) && value >= 1 && value !== doc[field]) store.updateActiveDocMeta({[field]:value});
+                      else e.currentTarget.value = String(doc[field]);
+                    }}/>
+                </label>)}
+              </section>}
               {doc.kind === 'HOOD' && (
                 <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
                   <h3 className="font-semibold text-white">قفل کابینت‌های کناری هود</h3>
@@ -882,6 +921,7 @@ export function ShapeStudioWorkspace({
                             style={{ cursor: 'move' }}
                             onPointerDown={e => {
                               e.stopPropagation();
+                              store.setSelectedLayerId(null);
                               store.setSelectedSegIndex(i);
                               dragRef.current = { kind: 'BULGE', idx: i };
                             }}
@@ -902,6 +942,7 @@ export function ShapeStudioWorkspace({
                             style={{ cursor: 'grab' }}
                             onPointerDown={e => {
                               e.stopPropagation();
+                              store.setSelectedLayerId(null);
                               store.setSelectedVertexIndex(ni);
                               dragRef.current = { kind: 'NODE', idx: ni };
                             }}
@@ -937,7 +978,7 @@ export function ShapeStudioWorkspace({
             {/* Non-destructive Layers Stack */}
             <section className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white">پنل لایه‌ها (غیرتخریبی)</h3>
+                <h3 className="font-bold text-white">لایه‌ها</h3>
                 <span dir="ltr" className="rounded-[2px] bg-[#36383e] px-1.5 py-0.5 font-mono text-[9.5px] text-[#d4d6dc]">
                   {1 + doc.layers.length}
                 </span>
@@ -996,28 +1037,62 @@ export function ShapeStudioWorkspace({
                     ))}
                   </select>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                  {([
-                    ['عرض (mm)', 'widthMm', 80, 2200],
-                    ['ارتفاع (mm)', 'heightMm', 60, 1600],
-                    ['X (mm)', 'xMm', -1100, 1100],
-                    ['Y (mm)', 'yMm', -900, 1100],
-                  ] as const).map(([lbl, key, min, max]) => (
-                    <label key={key} className="space-y-0.5 text-[#b2b5bd]">
-                      <span>{lbl}</span>
-                      <input
-                        type="number"
-                        min={min}
-                        max={max}
-                        value={Math.round(selectedLayer[key])}
-                        onChange={e => store.updateLayer(selectedLayer.id, { [key]: Number(e.target.value) || 0 }, false)}
-                        className={`h-6 w-full rounded-[2px] border px-1.5 font-mono text-[10px] ${CAD_THEME.inputBg}`}
-                        dir="ltr"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </section>
+                <fieldset disabled={selectedLayer.locked} className="space-y-2 disabled:opacity-50">
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      {([
+                        ['عرض (mm)', 'widthMm', 0.01],
+                        ['ارتفاع (mm)', 'heightMm', 0.01],
+                        ['X (mm)', 'xMm', undefined],
+                        ['Y (mm)', 'yMm', undefined],
+                        ['زاویه (°)', 'rotDeg', undefined],
+                      ] as const).map(([label, key, min]) => {
+                        const value = selectedLayer[key] ?? 0;
+                        return (
+                          <label key={key} className="space-y-0.5 text-[#b2b5bd]">
+                            <span>{label}</span>
+                            <input
+                              key={[selectedLayer.id, key, value].join(':')}
+                              type="number" dir="ltr" step="any" min={min}
+                              defaultValue={value}
+                              onKeyDown={e => {
+                                if (e.key === 'Escape') e.currentTarget.value = String(value);
+                                if (e.key === 'Enter' || e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                              onBlur={e => {
+                                const next = e.currentTarget.valueAsNumber;
+                                if (!Number.isFinite(next) || !e.currentTarget.validity.valid) {
+                                  e.currentTarget.value = String(value);
+                                } else if (next !== value) {
+                                  store.updateLayer(selectedLayer.id, { [key]: next }, true);
+                                }
+                              }}
+                              className="h-7 w-full rounded border border-[#535965] bg-[#202329] px-1 font-mono text-white"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 text-[11px] text-white">
+                      {[-90, 90].map(delta => (
+                        <button key={delta} type="button" dir="ltr" className="rounded bg-[#414650] py-1 hover:bg-[#53647b]"
+                          onClick={() => store.updateLayer(selectedLayer.id, { rotDeg: ((selectedLayer.rotDeg ?? 0) + delta) % 360 }, true)}>
+                          چرخش {delta}°
+                        </button>
+                      ))}
+                      {(['H', 'V'] as const).map(axis => (
+                        <button key={axis} type="button" className="rounded bg-[#414650] py-1 hover:bg-[#53647b]"
+                          onClick={() => store.updateLayer(selectedLayer.id, { normGeom: mirrorPolyarc(selectedLayer.normGeom, axis) }, true)}>
+                          {axis === 'H' ? 'قرینه افقی' : 'قرینه عمودی'}
+                        </button>
+                      ))}
+                      <button type="button" className="col-span-2 rounded bg-[#32547a] py-1 hover:bg-[#416999]"
+                        onClick={() => store.duplicateLayer(selectedLayer.id)}>کپی با جابه‌جایی ۴۰ میلی‌متر در X و Y</button>
+                    </div>
+                  </fieldset>
+                </section>
             )}
 
             {/* DFM Validation */}
@@ -1039,11 +1114,7 @@ export function ShapeStudioWorkspace({
                   <span>{solved.status === 'OK' ? 'تأیید فنی' : solved.status === 'WARNING' ? 'هشدار' : 'خطا'}</span>
                 </span>
               </div>
-              {solved.issues.length === 0 ? (
-                <div className="rounded-[2px] border border-[#3c3e45] bg-[#1f2024] p-2 text-[10px] text-[#5bb872]">
-                  تداخلی در ابعاد، کشوها، موتور هود و حداقل شعاع خم وجود ندارد.
-                </div>
-              ) : (
+              {solved.issues.length > 0 && (
                 solved.issues.map((iss, idx) => (
                   <div
                     key={`${iss.code}-${idx}`}
@@ -1090,7 +1161,7 @@ export function ShapeStudioWorkspace({
             {/* DXF Export */}
             <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white">خروجی DXF واقعی (Bulge)</h3>
+                <h3 className="font-bold text-white">خروجی</h3>
                 <button
                   type="button"
                   data-testid="shape-download-dxf-btn"
@@ -1101,9 +1172,7 @@ export function ShapeStudioWorkspace({
                   <span>دانلود DXF</span>
                 </button>
               </div>
-              <pre dir="ltr" className="max-h-24 overflow-x-auto rounded-[2px] border border-[#3c3e45] bg-[#18191c] p-1.5 font-mono text-[9.5px] text-[#9ca3af]">
-                {dxfSnippet}
-              </pre>
+
             </section>
           </div>
         </aside>

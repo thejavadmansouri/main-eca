@@ -60,6 +60,7 @@ export class StudioApprovalController {
       id,
       extractActorFromRequest(req),
       dto.note,
+      dto.expectedRevision,
     );
   }
 
@@ -74,6 +75,7 @@ export class StudioApprovalController {
       id,
       extractActorFromRequest(req),
       dto.note,
+      dto.expectedRevision,
     );
   }
 }

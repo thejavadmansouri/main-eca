@@ -36,6 +36,7 @@ export const raisedPadVolumeSchema = z.strictObject({
   label: z.string().trim().min(1).optional(),
   hidden: z.boolean().optional(),
   locked: z.boolean().optional(),
+  rotDeg: z.number().finite().optional(),
 });
 export type RaisedPadVolume = z.infer<typeof raisedPadVolumeSchema>;
 
@@ -102,6 +103,7 @@ export interface SolvedPositiveRegion {
   materialType?: string;
   label?: string;
   hidden?: boolean;
+  rotDeg?: number;
 }
 
 export interface PositiveVolumeBomPartSpec {
@@ -121,6 +123,7 @@ export interface PositiveVolumeBomPartSpec {
   materialId?: string;
   materialType?: string;
   face: PositiveVolumeFace;
+  rotDeg?: number;
 }
 
 export interface ThroughCutoutRectInput {
@@ -266,8 +269,27 @@ export function solvePositiveVolumes(input: SolvePositiveVolumesInput): SolvedPo
       const y0 = round3(vol.centered ? rawY - vol.heightMm / 2 : rawY);
       const x1 = round3(x0 + vol.widthMm);
       const y1 = round3(y0 + vol.heightMm);
+      const rotDeg = vol.rotDeg ?? 0;
+      const hasRot = Math.abs(rotDeg) > 1e-4;
+      let minXMm = x0;
+      let maxXMm = x1;
+      let minYMm = y0;
+      let maxYMm = y1;
+      if (hasRot) {
+        const rad = (rotDeg * Math.PI) / 180;
+        const absC = Math.abs(Math.cos(rad));
+        const absS = Math.abs(Math.sin(rad));
+        const rotW = vol.widthMm * absC + vol.heightMm * absS;
+        const rotH = vol.widthMm * absS + vol.heightMm * absC;
+        const cx = (x0 + x1) / 2;
+        const cy = (y0 + y1) / 2;
+        minXMm = round3(cx - rotW / 2);
+        maxXMm = round3(cx + rotW / 2);
+        minYMm = round3(cy - rotH / 2);
+        maxYMm = round3(cy + rotH / 2);
+      }
 
-      const box = { minXMm: x0, maxXMm: x1, minYMm: y0, maxYMm: y1 };
+      const box = { minXMm, maxXMm, minYMm, maxYMm };
       checkOutOfBounds(vol.id, box);
       checkThroughCutoutOverlap(vol.id, box);
       trackProtrusion(vol.face, vol.thicknessMm);
@@ -281,10 +303,10 @@ export function solvePositiveVolumes(input: SolvePositiveVolumesInput): SolvedPo
         yMm: y0,
         widthMm: round3(vol.widthMm),
         heightMm: round3(vol.heightMm),
-        minXMm: x0,
-        maxXMm: x1,
-        minYMm: y0,
-        maxYMm: y1,
+        minXMm,
+        maxXMm,
+        minYMm,
+        maxYMm,
         thicknessMm: round3(vol.thicknessMm),
         cornerRadiusMm: round3(vol.cornerRadiusMm),
         mountMethod: vol.mountMethod,
@@ -292,6 +314,7 @@ export function solvePositiveVolumes(input: SolvePositiveVolumesInput): SolvedPo
         ...(vol.materialType ? { materialType: vol.materialType } : {}),
         ...(vol.label ? { label: vol.label } : {}),
         ...(isHidden ? { hidden: true } : {}),
+        ...(hasRot ? { rotDeg: round3(rotDeg) } : {}),
       });
 
       const baseLabel = vol.label ?? `پد برجسته (${vol.id})`;
@@ -368,6 +391,7 @@ export function solvePositiveVolumes(input: SolvePositiveVolumesInput): SolvedPo
           ...(vol.materialId ? { materialId: vol.materialId } : {}),
           ...(vol.materialType ? { materialType: vol.materialType } : {}),
           face: vol.face,
+          ...(hasRot ? { rotDeg: round3(rotDeg) } : {}),
         });
       }
     } else if (vol.kind === 'APPLIED_MOLDING') {

@@ -1,6 +1,7 @@
 "use client";
 
 import { MoneyInput } from "@/components/money-input";
+import { phoneKey } from "./sales/metrics";
 import { ErrorState } from "@/components/states";
 import * as React from "react";
 import { useRouter } from "next/navigation";
@@ -236,7 +237,6 @@ export default function CrmPage() {
   const [archivedFilter, setArchivedFilter] = React.useState<"active" | "archived" | "all">("active");
 
   // Agenda Tasks Local Completion State
-  const [completedAgendaIds, setCompletedAgendaIds] = React.useState<Record<string, boolean>>({});
 
   // Lead Modal States
   const [orderLead, setOrderLead] = React.useState<CrmLeadRow | null>(null);
@@ -337,9 +337,11 @@ export default function CrmPage() {
     queryFn: () => getCrmTickets(),
   });
 
+  const [customerTerm, setCustomerTerm] = React.useState("");
+  const deferredCustomerTerm = React.useDeferredValue(customerTerm.trim());
   const { data: customers = [] } = useQuery({
-    queryKey: ["customers-list-crm"],
-    queryFn: () => searchCustomers("", 100),
+    queryKey: ["customers-list-crm", deferredCustomerTerm],
+    queryFn: () => searchCustomers(deferredCustomerTerm, 30),
   });
 
   const { data: assignees = [] } = useQuery<CrmAssigneeRow[]>({
@@ -796,6 +798,8 @@ export default function CrmPage() {
     },
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["crm-leads"] });
+      queryClient.invalidateQueries({ queryKey: ["crm-analytics"] });
+      queryClient.invalidateQueries({ queryKey: ["crm-lead-detail", updated.id] });
       if (selectedLead && selectedLead.id === updated.id) {
         setSelectedLead(updated);
       }
@@ -826,6 +830,7 @@ export default function CrmPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["crm-leads"] });
+      queryClient.invalidateQueries({ queryKey: ["crm-lead-detail"] });
       setActivityForm({ activityType: "CALL", title: "تماس تلفنی با کارفرما", description: "" });
       toast({
         title: "پیگیری با موفقیت ثبت شد",
@@ -854,7 +859,7 @@ export default function CrmPage() {
     onSuccess: (msg) => {
       queryClient.invalidateQueries({ queryKey: ["crm-tickets"] });
       setSelectedTicket((prev) =>
-        prev ? { ...prev, messages: [...(prev.messages || []), msg] } : prev,
+        prev && prev.id === msg.ticketId ? { ...prev, status: msg.isInternal ? prev.status : "WAITING_CUSTOMER", messages: [...(prev.messages || []), msg] } : prev,
       );
       setTicketReplyMessage("");
       toast({
@@ -983,7 +988,34 @@ export default function CrmPage() {
   });
 
   // برنامهٔ کاری: پرونده‌های دارای پیگیری نزدیک‌تر، بالاتر می‌آیند.
-  const agendaLeads = [...leads].sort((a, b) => {
+  const [leadPage, setLeadPage] = React.useState(0);
+  const [ticketPage, setTicketPage] = React.useState(0);
+  const pageSize = 25;
+  const pageIndex = (page: number, count: number) => Math.max(0, Math.min(page, Math.ceil(count / pageSize) - 1));
+  const leadOffset = pageIndex(leadPage, filteredLeads.length) * pageSize;
+  const ticketOffset = pageIndex(ticketPage, tickets.length) * pageSize;
+  function pagination(count: number, offset: number, select: (index: number) => void) {
+    if (count <= pageSize) return null;
+    const index = offset / pageSize;
+    return (
+      <nav aria-label="صفحه‌بندی" className="flex items-center justify-center gap-3 p-3 text-xs">
+        <button disabled={!index} onClick={() => select(index - 1)} className="rounded border p-2 disabled:opacity-40">قبلی</button>
+        <span>{(index + 1).toLocaleString("fa-IR")} از {Math.ceil(count / pageSize).toLocaleString("fa-IR")}</span>
+        <button disabled={offset + pageSize >= count} onClick={() => select(index + 1)} className="rounded border p-2 disabled:opacity-40">بعدی</button>
+      </nav>
+    );
+  }
+  const agendaAction = useMutation({
+    mutationFn: ({ id, done }: { id: string; done: boolean }) => addLeadActivity(id, {
+      type: done ? "AGENDA_DONE" : "AGENDA_REOPEN", description: done ? "انجام پیگیری روزانه" : "بازگشایی پیگیری روزانه",
+    }),
+    onSuccess: async (_, { id }) => {
+      await Promise.all(["crm-leads", "crm-analytics"].map(key => queryClient.invalidateQueries({ queryKey: [key] })));
+      queryClient.invalidateQueries({ queryKey: ["crm-lead-detail", id] });
+    },
+    onError: () => toast({ variant: "destructive", title: "ثبت پیگیری انجام نشد" }),
+  });
+  const agendaLeads = leads.filter(l => !l.archivedAt && l.stage !== "WON" && l.stage !== "LOST").sort((a, b) => {
     const at = a.nextFollowUp ? new Date(a.nextFollowUp).getTime() : Number.MAX_SAFE_INTEGER;
     const bt = b.nextFollowUp ? new Date(b.nextFollowUp).getTime() : Number.MAX_SAFE_INTEGER;
     return at - bt;
@@ -1002,6 +1034,7 @@ export default function CrmPage() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <a href="/admin/crm/sales" className="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-primary-foreground">میز فروش و وظایف</a>
             <button
               type="button"
               onClick={() => {
@@ -1311,6 +1344,16 @@ export default function CrmPage() {
               return (
                 <div
                   key={col.key}
+                  onDragOver={e => {
+                    if (e.dataTransfer.types.includes("application/x-kardo-lead")) e.preventDefault();
+                  }}
+                  onDrop={e => {
+                    e.preventDefault();
+                    const id = e.dataTransfer.getData("application/x-kardo-lead");
+                    const item = filteredLeads.find(l => l.id === id);
+                    if (item && !item.archivedAt && item.stage !== col.key && !updateStageMutation.isPending)
+                      updateStageMutation.mutate({ id, stage: col.key });
+                  }}
                   className="w-[285px] shrink-0 bg-muted/40 border border-border/80 rounded-2xl p-3 flex flex-col min-h-[580px]"
                 >
                   {/* سرستون کانبان */}
@@ -1343,6 +1386,8 @@ export default function CrmPage() {
                       return (
                         <div
                           key={lead.id}
+                          draggable={!lead.archivedAt && !updateStageMutation.isPending}
+                          onDragStart={e => e.dataTransfer.setData("application/x-kardo-lead", lead.id)}
                           className="bg-card border border-border/90 hover:border-primary/60 rounded-xl p-3.5 shadow-xs space-y-3 transition-all hover:-translate-y-0.5 cursor-pointer group relative"
                           onClick={() => {
                             setSelectedLead(lead);
@@ -1538,7 +1583,7 @@ export default function CrmPage() {
                     </td>
                   </tr>
                 ) : (
-                filteredLeads.map((lead) => {
+                filteredLeads.slice(leadOffset, leadOffset + pageSize).map((lead) => {
                   const stageObj = STAGES.find((s) => s.key === lead.stage);
                   const prob = lead.probability !== undefined ? lead.probability : 50;
                   const weightedVal = ((lead.estimatedValue || 0) * prob) / 100;
@@ -1634,6 +1679,7 @@ export default function CrmPage() {
                 }))}
               </tbody>
             </table>
+            {pagination(filteredLeads.length, leadOffset, setLeadPage)}
           </div>
         </div>
       )}
@@ -1817,7 +1863,9 @@ export default function CrmPage() {
 
             <div className="divide-y divide-border/60 mt-2">
               {agendaLeads.map((lead, idx) => {
-                const isCompleted = completedAgendaIds[lead.id];
+                const latest = lead.agendaAction;
+                const isCompleted = latest?.activityType === "AGENDA_DONE" &&
+                  new Date(latest.createdAt).toDateString() === new Date().toDateString();
                 const stageObj = STAGES.find((s) => s.key === lead.stage);
                 const overdue =
                   !!lead.nextFollowUp &&
@@ -1831,16 +1879,10 @@ export default function CrmPage() {
                   >
                     <div className="flex items-center gap-3">
                       <button
-                        onClick={() => {
-                          setCompletedAgendaIds({
-                            ...completedAgendaIds,
-                            [lead.id]: !isCompleted,
-                          });
-                          toast({
-                            title: isCompleted ? "پیگیری به وضعیت باز برگشت" : "اقدام روزانه انجام شد",
-                            description: `پروژه: ${lead.title}`,
-                          });
-                        }}
+                        disabled={agendaAction.isPending}
+                        aria-label={isCompleted ? "بازگشایی پیگیری" : "انجام پیگیری"}
+                        aria-pressed={isCompleted}
+                        onClick={() => agendaAction.mutate({ id: lead.id, done: !isCompleted })}
                         className="text-primary hover:scale-110 transition-transform"
                       >
                         {isCompleted ? (
@@ -1922,6 +1964,7 @@ export default function CrmPage() {
               <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               تیکت‌های خدمات پس از فروش و گارانتی
             </h3>
+            {pagination(tickets.length, ticketOffset, setTicketPage)}
 
             <div className="space-y-2 max-h-[550px] overflow-y-auto pr-1">
               {isLoadingTickets ? (
@@ -1933,7 +1976,7 @@ export default function CrmPage() {
                   onRetry={() => refetchTickets()}
                   className="py-6"
                 />
-              ) : tickets.map((ticket) => {
+              ) : tickets.slice(ticketOffset, ticketOffset + pageSize).map((ticket) => {
                 const isSelected = selectedTicket?.id === ticket.id;
                 return (
                   <button
@@ -2411,6 +2454,11 @@ export default function CrmPage() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <div className="sm:col-span-3">
               <label className="text-foreground block mb-1 font-bold">انتخاب مشتری پیشین (یا خالی بگذارید):</label>
+              <input aria-label="جستجوی مشتری" placeholder="نام یا شماره مشتری" className="mb-2 w-full rounded-xl border bg-background p-2"
+                value={customerTerm} onChange={e => {
+                  setCustomerTerm(e.target.value);
+                  setLeadForm(prev => ({ ...prev, customerId: "" }));
+                }} />
               <select
                 value={leadForm.customerId}
                 onChange={(e) => {
@@ -2454,6 +2502,9 @@ export default function CrmPage() {
                 placeholder="0912..."
                 className="w-full bg-muted/40 border border-border/80 rounded-xl px-3 py-2 text-foreground font-mono focus:outline-none focus:border-primary"
               />
+              {phoneKey(leadForm.contactPhone).length >= 7 && leads.some(l => !l.archivedAt && phoneKey(l.contactPhone) === phoneKey(leadForm.contactPhone)) && (
+                <p role="status" className="mt-1 text-xs text-amber-700 dark:text-amber-300">این شماره در فرصت‌های فعلی وجود دارد. پیش از ثبت، تکراری نبودن پروژه را بررسی کنید.</p>
+              )}
             </div>
             <div>
               <label className="text-foreground block mb-1 font-bold">عنوان پروژه یا سفارش:</label>
@@ -3064,7 +3115,7 @@ export default function CrmPage() {
             <div className="space-y-2">
               <h4 className="font-bold text-xs text-foreground">سوابق پیگیری‌های انجام‌شده:</h4>
               <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
-                {(selectedLead.activities || []).map((act) => (
+                {(activeLead?.activities || []).map((act) => (
                   <div
                     key={act.id}
                     className="p-2.5 rounded-xl bg-card border border-border/80 text-xs flex items-center justify-between shadow-2xs"
@@ -3080,7 +3131,7 @@ export default function CrmPage() {
                     </span>
                   </div>
                 ))}
-                {(!selectedLead.activities || selectedLead.activities.length === 0) && (
+                {(!activeLead?.activities || activeLead?.activities.length === 0) && (
                   <p className="text-xs text-muted-foreground text-center py-2">هنوز پیگیری ثبت نشده است.</p>
                 )}
               </div>
@@ -3103,6 +3154,11 @@ export default function CrmPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
               <label className="text-foreground block mb-1 font-bold">مشتری کارفرما:</label>
+              <input aria-label="جستجوی مشتری" placeholder="نام یا شماره مشتری" className="mb-2 w-full rounded-xl border bg-background p-2"
+                value={customerTerm} onChange={e => {
+                  setCustomerTerm(e.target.value);
+                  setTicketForm(prev => ({ ...prev, customerId: "" }));
+                }} />
               <select
                 value={ticketForm.customerId}
                 onChange={(e) => setTicketForm({ ...ticketForm, customerId: e.target.value })}

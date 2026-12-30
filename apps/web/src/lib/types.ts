@@ -3201,6 +3201,8 @@ export type VoucherSourceType =
   | "PROJECT_PAYMENT"
   | "PROJECT_CONTRACT"
   | "MANUAL"
+  | "PAYROLL_SALARY"
+  | "PAYROLL_ADVANCE"
   | "EMPLOYEE_RECEIPT";
 
 export interface ManualVoucherLineInput {
@@ -3790,6 +3792,7 @@ export interface RecomposePaymentsDto {
 // =====================================================
 
 export interface DepartmentRow {
+  managerUserId?: string | null;
   id: string;
   name: string;
   code: string;
@@ -4034,6 +4037,7 @@ export interface PayrollSlipRow {
   status: string;
   paidAt?: string | null;
   paymentReference?: string | null;
+  voucherId?: string | null;
   updatedAt?: string;
   createdAt: string;
 }
@@ -5645,6 +5649,7 @@ export interface NetworkScaleReadingRow {
 }
 // ───────────────────────── استهلاک ابزارآلات و تیغه‌ها (Workshop Tools) ─────────────────────────
 export interface WorkshopToolRow {
+  machineId?: string | null;
   id: string;
   code: string;
   name: string;
@@ -5739,6 +5744,7 @@ export interface ToolMaintenanceRow {
 }
 
 export interface CreateWorkshopToolDto {
+  machineId?: string | null;
   code: string;
   name: string;
   toolType: "MAIN_SAW" | "SCORER_SAW" | "CNC_BIT" | "ROUTER_BIT";
@@ -6268,6 +6274,9 @@ export interface PayrollSetting {
   standardWorkingDaysPerMonth: number;
   monthlyWorkHours: number;
   dailyWorkHours: number;
+  maxHourlyLeaveHoursPerDay?: number;
+  longTermLeaveThresholdDays?: number;
+  shiftDefinitions?: string[];
   overtimeMultiplier: number;
   holidayMultiplier: number;
   nightShiftMultiplier: number;
@@ -6294,6 +6303,9 @@ export interface UpdatePayrollSettingPayload {
   standardWorkingDaysPerMonth?: number;
   monthlyWorkHours?: number;
   dailyWorkHours?: number;
+  maxHourlyLeaveHoursPerDay?: number;
+  longTermLeaveThresholdDays?: number;
+  shiftDefinitions?: string[];
   overtimeMultiplier?: number;
   holidayMultiplier?: number;
   nightShiftMultiplier?: number;
@@ -6635,7 +6647,7 @@ export interface CustomerClubProfile {
 export interface CrmLeadActivityRow {
   id: string;
   leadId: string;
-  activityType: 'CALL' | 'MEETING' | 'MEASUREMENT_VISIT' | 'NOTE' | 'STATUS_CHANGE';
+  activityType: 'CALL' | 'MEETING' | 'MEASUREMENT_VISIT' | 'NOTE' | 'STATUS_CHANGE' | 'AGENDA_DONE' | 'AGENDA_REOPEN';
   title: string;
   description?: string | null;
   operatorName?: string | null;
@@ -6643,6 +6655,7 @@ export interface CrmLeadActivityRow {
 }
 
 export interface CrmLeadRow {
+  agendaAction?: Pick<CrmLeadActivityRow, 'activityType' | 'createdAt'> | null;
   id: string;
   title: string;
   customerId?: string | null;
@@ -6734,6 +6747,7 @@ export interface CustomerTicketRow {
 }
 
 export interface ClientPortalDashboard {
+  upcomingAppointments?: { id: string; startTime: string; endTime: string; type: { title: string } }[];
   customer: {
     id: string;
     name: string;

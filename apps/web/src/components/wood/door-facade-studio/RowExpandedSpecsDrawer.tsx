@@ -136,6 +136,7 @@ function buildQuickFaceCanvas(faceId: string, profile: FaceProfile): FaceCanvas 
 }
 
 export interface RowExpandedSpecsDrawerProps {
+  panelOnly?: boolean;
   row: StudioRow;
   rowIdx: number;
   totalColSpan: number;
@@ -155,6 +156,7 @@ export interface RowExpandedSpecsDrawerProps {
 }
 
 export function RowExpandedSpecsDrawer({
+  panelOnly = false,
   row,
   rowIdx,
   totalColSpan,
@@ -280,18 +282,18 @@ export function RowExpandedSpecsDrawer({
     >
       <td colSpan={totalColSpan} className="border-b-2 border-[#2f7fe0]/45 p-0">
         <div
-          className="sticky right-0 space-y-2.5 p-2.5"
+          className={panelOnly ? "flex flex-col gap-2 p-2" : "sticky right-0 space-y-2.5 p-2.5"}
           style={{ maxWidth: 'calc(100vw - 16px)' }}
         >
           {/* Drawer Header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#33363e] pb-1.5">
+          <div className="order-first flex flex-wrap items-center justify-between gap-2 border-b border-[#33363e] pb-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-[2px] border border-[#2f7fe0] bg-[#114c86] px-2 py-0.5 text-[11px] font-semibold text-white">
                 تکمیلی ردیف: {row.label ?? row.studioRowId}
               </span>
-              <span className="text-[10.5px] text-[#9fa5b0]">
+              {!panelOnly && <span className="text-[10.5px] text-[#9fa5b0]">
                 با Tab / Space / Enter تکمیل کنید · راست‌کلیک روی هر ضلع برای کپی/پیست · Esc برای بستن
-              </span>
+              </span>}
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -1541,7 +1543,7 @@ export function RowExpandedSpecsDrawer({
 
           {/* Section B: Secondary Row Options (everything NOT promoted into inline row) */}
           {(secondaryGroups.length > 0 || row.kind === 'FLAT_PANEL') && (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+            <div className={panelOnly ? "order-first grid grid-cols-1 gap-2 md:grid-cols-2" : "grid grid-cols-1 gap-2 md:grid-cols-3"}>
               {secondaryGroups.map(([groupFa, metas]) => (
                 <div
                   key={groupFa}
@@ -1620,7 +1622,8 @@ export function RowExpandedSpecsDrawer({
             </div>
           )}
 
-          {/* Section C: Engineering BOM Sub-parts (Preserved 100%) */}
+          {/* A column panel is already a component of the parent BOM. */}
+          {!panelOnly && (
           <div className="space-y-2 rounded-[3px] border border-[#33363e] bg-[#1c1e22] p-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-slate-300">
@@ -1941,6 +1944,7 @@ export function RowExpandedSpecsDrawer({
               })}
             </div>
           </div>
+          )}
         </div>
       </td>
     </tr>

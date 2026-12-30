@@ -194,9 +194,9 @@ export class UpdateLeadStageDto {
 }
 
 export class AddLeadActivityDto {
-  @IsIn(['CALL', 'MEETING', 'MEASUREMENT_VISIT', 'NOTE', 'STATUS_CHANGE'])
+  @IsIn(['CALL', 'MEETING', 'MEASUREMENT_VISIT', 'NOTE', 'STATUS_CHANGE', 'AGENDA_DONE', 'AGENDA_REOPEN'])
   activityType:
-    'CALL' | 'MEETING' | 'MEASUREMENT_VISIT' | 'NOTE' | 'STATUS_CHANGE';
+    'CALL' | 'MEETING' | 'MEASUREMENT_VISIT' | 'NOTE' | 'STATUS_CHANGE' | 'AGENDA_DONE' | 'AGENDA_REOPEN';
 
   @IsString()
   title: string;

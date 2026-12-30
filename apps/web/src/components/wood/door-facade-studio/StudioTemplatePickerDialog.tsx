@@ -44,6 +44,7 @@ export interface StudioTemplatePickerDialogProps {
   category?: StudioTemplateCategory | "ALL";
   initialMode?: "pick" | "save";
   allowCategorySwitch?: boolean;
+  projectStart?: boolean;
   currentPayload?: Record<string, unknown> | null;
   targetDimensionsMm?: { widthMm?: number; heightMm?: number } | null;
   onApply: (
@@ -143,6 +144,7 @@ export function StudioTemplatePickerDialog({
   category: initialCategory = "ALL",
   initialMode = "pick",
   allowCategorySwitch = false,
+  projectStart = false,
   currentPayload,
   targetDimensionsMm,
   onApply,
@@ -513,6 +515,7 @@ export function StudioTemplatePickerDialog({
               ) : (
                 filteredTemplates.map((tpl) => {
                   const meta = LEVEL_META[tpl.level];
+                  const needsPart = projectStart && ["TRIM_STYLE", "OPTION_BUNDLE"].includes(tpl.category) && !tpl.payload.studioRow && !tpl.payload.spec;
                   return (
                     <div
                       key={tpl.id}
@@ -584,11 +587,12 @@ export function StudioTemplatePickerDialog({
                             type="button"
                             size="sm"
                             data-testid={`template-apply-btn-${tpl.code}`}
+                            disabled={needsPart}
                             onClick={() => handleApply(tpl)}
                             className="h-7 gap-1 px-2.5 text-xs"
                           >
                             <Check className="size-3.5" />
-                            <span>{onNewProjectFromTemplate ? "افزودن به پروژه" : "اعمال"}</span>
+                            <span>{projectStart ? (needsPart ? "نیاز به قطعه دارد" : "ساخت پروژه") : onNewProjectFromTemplate ? "افزودن به پروژه" : "اعمال"}</span>
                           </Button>
                         </div>
                         {onNewProjectFromTemplate && (

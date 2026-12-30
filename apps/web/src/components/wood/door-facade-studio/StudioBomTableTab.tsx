@@ -205,7 +205,9 @@ export function StudioBomTableTab(): React.JSX.Element {
               </tr>
             ) : (
               items.map(item => (
-                <tr key={item.partId} data-testid={`bom-tab-row-${item.partKey}`} className="hover:bg-[#303237]">
+                <tr key={item.partId} data-testid={`bom-tab-row-${item.partKey}`} className="hover:bg-[#303237]"
+                  data-ctx-row-id={item.studioRowId} data-ctx-face-id={item.faceId ?? undefined}
+                  data-ctx-part-key={item.partKey} data-ctx-part-id={item.partId} data-ctx-part-label={item.partName}>
                   <td className="px-2 py-1.5">
                     <div className="font-medium text-[#e1e3e8]">{item.partName}</div>
                     <div className="font-mono text-[9.5px] text-[#8d939e]">{item.partKey}</div>

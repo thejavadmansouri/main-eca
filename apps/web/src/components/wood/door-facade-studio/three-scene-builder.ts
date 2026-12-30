@@ -1,3 +1,4 @@
+import { cutPanelSolid, profileSolid, validProfile } from './profile-solid';
 import * as THREE from 'three';
 import type {
   AssemblyPlacement3D,
@@ -962,6 +963,7 @@ function addCanvasOutlinesToGroup(
 function addJointAnchorsToGroup(
   parent: THREE.Group,
   anchors: readonly JointAnchor3D[],
+  operations: CanonicalBomItem['cncOps'],
   dimsMm: { widthMm: number; heightMm: number; depthMm: number },
   originOffset: THREE.Vector3,
 ): void {
@@ -976,9 +978,10 @@ function addJointAnchorsToGroup(
     }
 
     if (anchor.jointKind === 'HINGE_CUP') {
-      // Standard 35mm hinge cup (radius 17.5mm, depth 12.5mm) on the back face
-      const cupDepth = Math.min(12.5, Math.max(4, dimsMm.depthMm * 0.72));
-      const cupGeom = new THREE.CylinderGeometry(17.5, 17.5, cupDepth, 24);
+      const bore = operations.find(op => op.hardware === 'hinge' && op.type === 'CIRCULAR_HOLE');
+      const cupDepth = bore ? Number(bore.depthMm) : Math.min(12.5, Math.max(4, dimsMm.depthMm * 0.72));
+      const diameterMm = bore ? Number(bore.diameterMm) : 35;
+      const cupGeom = new THREE.CylinderGeometry(diameterMm/2, diameterMm/2, cupDepth, 32);
       const cupMat = new THREE.MeshStandardMaterial({
         color: JOINT_COLORS.HINGE_CUP,
         roughness: 0.35,
@@ -995,7 +998,7 @@ function addJointAnchorsToGroup(
       cupMesh.userData = {
         jointKind: 'HINGE_CUP',
         anchorId: anchor.anchorId,
-        diameterMm: 35,
+        diameterMm,
         cupDepthMm: cupDepth,
       };
       parent.add(cupMesh);
@@ -1122,6 +1125,12 @@ function buildPlacementNode(
   draft?: StudioDraft,
   activeFaceId?: string | null,
 ): THREE.Group {
+  // The mesh and its guides inherit the node's rotation. Convert world axes
+  // back to the local cut face before drawing a mounted board's markings.
+  const mounted = compiledRow.kind === 'FLAT_PANEL' && placement.partKey === 'panel' &&
+    (placement.rotationRad.x !== 0 || placement.rotationRad.y !== 0);
+  const localGrain = mounted && placement.grainAxis === 'Z'
+    ? (placement.rotationRad.x ? 'Y' : 'X') : placement.grainAxis;
   const group = new THREE.Group();
   group.name = placement.pieceInstanceId;
   // Strictly honor rotationOrder 'XYZ' and RIGHT_HANDED_Y_UP_MM
@@ -1288,6 +1297,13 @@ function buildPlacementNode(
       curvatureDirection,
       arcSign,
     });
+  } else if (draftRow?.kind === 'FLAT_PANEL' && placement.partKey === 'panel' && validProfile(draftRow.spec.panelOutlineMm)) {
+    const features = extractRowOrFaceFeatures(draftRow, 'front', placement.partId, placement.partKey);
+    const solved = solveFaceFeatures({ panelWidthMm:widthMm, panelHeightMm:heightMm, panelThicknessMm:depthMm, features });
+    geometry = cutPanelSolid(solved.polygons.filter(p => !p.hidden),widthMm,heightMm,depthMm,false,draftRow.spec.panelOutlineMm);
+    group.userData.solvedFaceFeatures = solved;
+  } else if (validProfile(partMeta.reliefContourMm)) {
+    geometry = profileSolid(partMeta.reliefContourMm, widthMm, heightMm, depthMm);
   } else if (archContourMeta && archContourMeta.chordMm && archContourMeta.sagittaMm) {
     geometry = buildArchFasciaGeometry({
       widthMm,
@@ -1389,8 +1405,9 @@ function buildPlacementNode(
       : placement.materialRole === 'VISIBLE_FACADE' && doorVisuals.ralColorHex
         ? parseInt(doorVisuals.ralColorHex.replace('#', ''), 16)
         : resolveBaseColor(placement, bomItem);
+  const isGlass = matchedParametricPartPre?.isGlass || matchedParametricPartPre?.semanticRole === 'GLASS_INFILL';
   const grainTex =
-    placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(placement.grainAxis) : null;
+    !isGlass && placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(localGrain) : null;
 
   const material = new THREE.MeshStandardMaterial({
     color: baseColor,
@@ -1411,7 +1428,7 @@ function buildPlacementNode(
     isColumnPlate,
     isColumnBodyStave,
     baseColor,
-    baseOpacity: 1,
+    baseOpacity: isGlass ? 0.22 : 1,
     materialRole: placement.materialRole,
   };
   group.add(mesh);
@@ -1511,7 +1528,19 @@ function buildPlacementNode(
 
   // Joint anchors (35mm HINGE_CUP cylinders, MITER, BUTT, BULKHEAD, RIB, STUD, SEAM)
   if (placement.jointAnchors.length > 0) {
-    addJointAnchorsToGroup(group, placement.jointAnchors, placement.dimsMm, originOffset);
+    addJointAnchorsToGroup(group, placement.jointAnchors, bomItem?.cncOps ?? [], placement.dimsMm, originOffset);
+  }
+  for (const op of bomItem?.cncOps ?? []) {
+    if (op.hardware !== 'slide' || op.type !== 'CIRCULAR_HOLE') continue;
+    const side = op.side === 'left' ? -1 : 1;
+    const mark = new THREE.Mesh(new THREE.CircleGeometry(Number(op.diameterMm)/2,24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide }));
+    mark.rotation.y = side*Math.PI/2;
+    mark.position.set(side*(placement.dimsMm.widthMm/2 + 0.1),
+      Number(op.centerXMm)-placement.dimsMm.heightMm/2, placement.dimsMm.depthMm/2-Number(op.centerYMm));
+    mark.position.add(originOffset);
+    mark.userData = { hardware: 'slide', depthMm: op.depthMm, engineeringOnly: true };
+    group.add(mark);
   }
 
   // Phase 5: 3D Surface Elements (LIGHT_LINER / STEEL_STRIP / FLUTED / KAF_TARASH / CNC_GROOVE) & Independent Accessories
@@ -1627,7 +1656,9 @@ function buildPlacementNode(
   }
 
   // Engineering normal & grain indicators
-  addEngineeringGuides(group, placement, originOffset, bomItem);
+  addEngineeringGuides(group, mounted ? {
+    ...placement, grainAxis: localGrain, frontFaceNormal: { x: 0, y: 0, z: 1 },
+  } : placement, originOffset, bomItem);
 
   return group;
 }
@@ -1948,6 +1979,26 @@ function buildExtrudedPanelGeometryWithFeatures(
 ): THREE.BufferGeometry {
   const halfW = widthMm / 2;
   const halfH = heightMm / 2;
+  const cuts = solved.polygons.filter(p => !p.hidden);
+  if (cuts.length > 1 && !solved.holes.length && !solved.rectOpenings.length && !solved.cornerModifiers.length &&
+      cuts.every(c => c.face === 'FRONT' && (c.through || (c.depthMm > 0 && c.depthMm < depthMm)) &&
+        validProfile(c.vertices) && c.vertices.every(p => p.xMm > 0 && p.xMm < widthMm && p.yMm > 0 && p.yMm < heightMm))) {
+    const bounds = cuts.map(c => {
+      const x = c.vertices.map(p => p.xMm), y = c.vertices.map(p => p.yMm);
+      return { left: Math.min(...x), right: Math.max(...x), bottom: Math.min(...y), top: Math.max(...y) };
+    });
+    if (bounds.every((a,i) => bounds.slice(i+1).every(b =>
+      a.left > b.right || b.left > a.right || a.bottom > b.top || b.bottom > a.top))) {
+      return cutPanelSolid(cuts,widthMm,heightMm,depthMm);
+    }
+  }
+  const pocket = solved.polygons[0];
+  if (pocket && !pocket.through && !pocket.hidden && solved.polygons.length === 1 &&
+      !solved.rectOpenings.length && !solved.holes.length && !solved.cornerModifiers.length &&
+      pocket.depthMm > 0 && pocket.depthMm < depthMm && validProfile(pocket.vertices) &&
+      pocket.vertices.every(p => p.xMm > 0 && p.xMm < widthMm && p.yMm > 0 && p.yMm < heightMm)) {
+    return profileSolid(pocket.vertices,widthMm,heightMm,depthMm,{depth:pocket.depthMm,back:pocket.face==='BACK'});
+  }
   const contour = solved.outerContour;
   const shape = new THREE.Shape();
   if (contour.length >= 3) {
@@ -2969,9 +3020,10 @@ export function applySceneDisplayMode(
       }
       const xrayThisMesh = xrayBody && Boolean(ud.isColumnBodyStave) && !isEngineering;
       mat.wireframe = isEngineering;
-      mat.transparent = isEngineering || xrayThisMesh;
-      mat.opacity = isEngineering ? 0.35 : xrayThisMesh ? 0.2 : 1;
-      mat.depthWrite = !xrayThisMesh;
+      const baseOpacity = ud.baseOpacity ?? 1;
+      mat.transparent = isEngineering || xrayThisMesh || baseOpacity < 1;
+      mat.opacity = isEngineering ? 0.35 : xrayThisMesh ? 0.2 : baseOpacity;
+      mat.depthWrite = !xrayThisMesh && (isEngineering || baseOpacity === 1);
       mat.needsUpdate = true;
     }
 
@@ -3035,6 +3087,8 @@ export function buildStudioScene(
   rootGroup.name = 'studio-root';
   scene.add(rootGroup);
 
+  const assemblyId = (r: CompiledStudioRow) => r.kind === 'FLAT_PANEL'
+    ? r.placements3D.find(p => p.parentAssemblyId?.startsWith('board:'))?.parentAssemblyId : null;
   let targetRows: CompiledStudioRow[];
   if (scope === 'whole_order') {
     targetRows = plan.rows;
@@ -3043,13 +3097,14 @@ export function buildStudioScene(
       (options.activeRowId
         ? plan.rows.find(r => r.studioRowId === options.activeRowId)
         : undefined) ?? plan.rows[0];
-    targetRows = active ? [active] : [];
+    const group = active && assemblyId(active);
+    targetRows = group ? plan.rows.filter(r => assemblyId(r) === group) : active ? [active] : [];
   }
 
   const rowGroups: THREE.Group[] = [];
   let placementCount = 0;
   let componentCount = 0;
-  let cursorX = 0;
+  const units = new Map<string, THREE.Group[]>();
 
   for (let i = 0; i < targetRows.length; i++) {
     const compiledRow = targetRows[i]!;
@@ -3077,21 +3132,26 @@ export function buildStudioScene(
       }
     }
 
-    if (scope === 'whole_order' && targetRows.length > 1) {
-      const localBox = new THREE.Box3().setFromObject(rowGroup);
-      if (!localBox.isEmpty()) {
-        const minX = localBox.min.x;
-        if (i > 0) {
-          rowGroup.position.x = cursorX - minX;
-        }
-        cursorX = rowGroup.position.x + localBox.max.x + rowGapMm;
-      }
+    if (scope === 'whole_order') {
+      const key = assemblyId(compiledRow) ?? 'row:' + compiledRow.studioRowId;
+      if (!units.has(key)) units.set(key, []);
+      units.get(key)!.push(rowGroup);
     }
 
     rootGroup.add(rowGroup);
     rowGroups.push(rowGroup);
   }
 
+  // A mounted set occupies a single slot even if its rows are interleaved.
+  let cursorX: number | undefined;
+  for (const unit of units.values()) {
+    const box = new THREE.Box3();
+    for (const group of unit) box.expandByObject(group);
+    if (box.isEmpty()) continue;
+    const offset = cursorX === undefined ? 0 : cursorX - box.min.x;
+    for (const group of unit) group.position.x += offset;
+    cursorX = box.max.x + offset + rowGapMm;
+  }
   applySceneDisplayMode(rootGroup, displayMode, explosionPct);
 
   const bounds = new THREE.Box3().setFromObject(rootGroup);

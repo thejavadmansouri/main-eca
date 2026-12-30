@@ -520,6 +520,7 @@ describe('Milestone 2.2: Shorthand Parser, Macros, Smart Paste, Grid & Split Stu
     expect(screen.getByTestId('visual-panel-wrapper').getAttribute('data-target-size')).toBe('40');
 
     // Switch layout ratios: fast_80_20 & pro_30_70
+    fireEvent.click(screen.getByTestId('studio-menu-view'));
     fireEvent.click(screen.getByTestId('layout-mode-fast_80_20'));
     expect(screen.getByTestId('grid-panel-wrapper').getAttribute('data-target-size')).toBe('80');
     expect(screen.getByTestId('visual-panel-wrapper').getAttribute('data-target-size')).toBe('20');

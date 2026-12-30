@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { FixedAssets } from "./fixed-assets";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Wrench,
@@ -169,6 +170,7 @@ export function WorkshopToolsTab() {
 
   return (
     <div className="space-y-4">
+      <FixedAssets />
       {/* هدر شاخص‌ها و آلارم‌ها */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Card className="p-3.5 border-border bg-blue-500/5 border-blue-500/20">
@@ -593,7 +595,9 @@ export function WorkshopToolsTab() {
                 <Input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="فرود / لایتز" className="mt-1.5 h-9 text-xs" />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-muted-foreground">مکان نگهداری / شماره سریال</label>
+                <label className="text-[11px] font-semibold text-muted-foreground">شماره سریال</label>
+                <Input value={serialNumber} onChange={e=>setSerialNumber(e.target.value)} />
+                <label className="text-xs">مکان نگهداری</label>
                 <Input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="قفسه ابزار کارگاه ۱" className="mt-1.5 h-9 text-xs" />
               </div>
             </div>

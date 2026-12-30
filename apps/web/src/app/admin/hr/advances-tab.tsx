@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { getPayrollAccounts } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Coins,
@@ -132,6 +133,8 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
   // ثبت واریز وجه یا تایید/رد
   const [targetAdvance, setTargetAdvance] = React.useState<SalaryAdvanceRow | null>(null);
   const [payDateInput, setPayDateInput] = React.useState(new Date().toISOString().slice(0, 10));
+  const [treasuryAccountId,setAccount]=React.useState("");
+  const accounts=useQuery({queryKey:["treasury-accounts","hr"],queryFn:()=>getPayrollAccounts(), enabled:canPayTreasury && !!targetAdvance});
   const [payTrackingCode, setPayTrackingCode] = React.useState("");
 
   const yearOptions = React.useMemo(() => {
@@ -180,7 +183,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
 
   const payAdvanceMut = useMutation({
     mutationFn: ({ id, paidDate, trackingCode }: { id: string; paidDate?: string; trackingCode?: string }) =>
-      markAdvancePaid(id, { paidDate, ...(trackingCode ? { trackingCode } : {}) }),
+      markAdvancePaid(id, { paidDate, ...(treasuryAccountId?{treasuryAccountId}:{}), ...(trackingCode ? { trackingCode } : {}) }),
     onSuccess: () => {
       toast({
         title: "پرداخت مساعده ثبت شد",
@@ -655,6 +658,7 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
                                 onClick={() => {
                                   setTargetAdvance(adv);
                                   setPayDateInput(new Date().toISOString().slice(0, 10));
+                                  setAccount("");
                                   setPayTrackingCode("");
                                 }}
                                 className="h-7 px-2.5 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
@@ -827,6 +831,11 @@ export function AdvancesTab({ employees }: { employees: EmployeeRow[] }) {
               />
             </div>
             <div className="space-y-1.5">
+              {accounts.error && <p role="alert">{String(accounts.error)}</p>}
+              <select className="w-full border rounded p-2 bg-background" aria-label="حساب پرداخت" value={treasuryAccountId} onChange={e=>setAccount(e.target.value)}>
+                <option value="">حساب پرداخت را انتخاب کنید</option>
+                {accounts.data?.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+              </select>
               <Label className="text-xs font-bold">شماره پیگیری بانکی (اختیاری):</Label>
               <Input
                 type="text"

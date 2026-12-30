@@ -181,7 +181,7 @@ function getPartThicknessFromSettings(
   return { value: res.value, source: res.source };
 }
 
-function isBoxOverlap3D(
+export function isBoxOverlap3D(
   a: { xMm: number; yMm: number; zMm: number; w: number; h: number; d: number },
   b: { xMm: number; yMm: number; zMm: number; w: number; h: number; d: number },
   tolMm = 0.5,
@@ -389,10 +389,12 @@ export function solveParametricAssembly(
           ? spec.overallDimsMm.heightMm
           : fromUm(toUm(innerH) + 2 * toUm(eng)));
 
-      const zBack =
-        backCfg.mode === 'OVERLAY'
+      // Board islands have a centred worktop but the carcass may be offset.
+      const centerZ = spec.furnitureConfig?.boardThicknessMm
+        ? bottomPanel?.localTransformMm.zMm ?? topPanel?.localTransformMm.zMm ?? 0 : 0;
+      const zBack = centerZ + (backCfg.mode === 'OVERLAY'
           ? -(spec.overallDimsMm.depthMm / 2 + (backCfg.affectsOverallDepth ? backT / 2 : -backT / 2))
-          : -(spec.overallDimsMm.depthMm / 2 - (backCfg.setbackFromRearMm ?? 18) - backT / 2);
+          : -(spec.overallDimsMm.depthMm / 2 - (backCfg.setbackFromRearMm ?? 18) - backT / 2));
 
       const carcassLeftEdgeX = leftWall
         ? origLeftX - (origLeftWallKind === 'VOLUMETRIC_COLUMN' ? origLeftT : origLeftOcc) / 2

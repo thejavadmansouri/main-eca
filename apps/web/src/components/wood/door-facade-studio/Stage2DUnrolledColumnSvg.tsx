@@ -103,7 +103,7 @@ export function Stage2DUnrolledColumnSvg({
     const bomByFaceId = new Map<string, CanonicalBomItem>();
     for (const b of compiledRow.bomItems) {
       bomByKey.set(b.partKey, b);
-      if (b.faceId) bomByFaceId.set(b.faceId, b);
+      if (b.faceId && b.partKind === 'COMPONENT') bomByFaceId.set(b.faceId, b);
     }
 
     const colGeom = compiledRow.columnGeometries[0];
@@ -126,7 +126,7 @@ export function Stage2DUnrolledColumnSvg({
           label: `F${idx + 1}`,
           faceId,
           widthMm: edge.lengthMm,
-          heightMm: colGeom.heightMm,
+          heightMm: bom?.finishedDims.heightMm ?? colGeom.heightMm,
           role,
           leftBevelDeg: edge.edgeBevelDeg,
           rightBevelDeg: colGeom.edges[(idx + 1) % colGeom.edges.length]?.edgeBevelDeg,
@@ -238,7 +238,7 @@ export function Stage2DUnrolledColumnSvg({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#c4c9d4]" dir="rtl">
         <div className="flex flex-wrap items-center gap-2">
           <span>
-            نمای گسترده وجوه ستون ({faces.length} وجه به تناسب واقعی ابعاد) — کلیک یا دابل‌کلیک برای ویرایش
+            نمای گسترده وجوه ستون ({faces.length} وجه به تناسب واقعی ابعاد) — دابل‌کلیک برای ویرایش
           </span>
           {selectedFace && onEditFace && (
             <button
@@ -414,6 +414,9 @@ export function Stage2DUnrolledColumnSvg({
               data-active={isActive ? 'true' : 'false'}
               data-ctx-row-id={compiledRow?.studioRowId}
               data-ctx-face-id={face.faceId}
+              onDoubleClick={e => {
+                if (!e.ctrlKey && !e.metaKey) onEditFace?.(face.faceId);
+              }}
               onClick={e => {
                 if (e.ctrlKey || e.metaKey) {
                   onSelectFace(face.faceId, { ctrlKey: true });

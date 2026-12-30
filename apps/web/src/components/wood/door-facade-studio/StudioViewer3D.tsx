@@ -1,4 +1,6 @@
 'use client';
+import {RenderDialog} from './RenderDialog';
+import {renderStill} from './studio-still';
 
 import * as React from 'react';
 import * as THREE from 'three';
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { CadTip } from './StudioTooltip';
+import { contextHits } from './workspace/part-hit';
 import type { ParametricAssemblySpec } from '@warehouse-os/wood-engine';
 import {
   countHiddenSceneItems,
@@ -245,10 +248,17 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     [curveOrientationOverride, activeCurveRow, draft],
   );
 
+  // A horizontal board and an upright side need different framing. Keep the
+  // user's camera when editing the finish or returning to the same plane.
+  const panelRotation = activeCompiledRow?.kind === 'FLAT_PANEL'
+    ? activeCompiledRow.placements3D.find(p => p.partKey === 'panel')?.rotationRad : undefined;
+  const panelView = panelRotation?.x ? ':top' : panelRotation?.y ? (panelRotation.y < 0 ? ':left' : ':right') : '';
+  const assembly = activeCompiledRow?.kind === 'FLAT_PANEL'
+    ? activeCompiledRow.placements3D.find(p => p.parentAssemblyId?.startsWith('board:'))?.parentAssemblyId : null;
   const cameraContextKey =
     scope === 'whole_order'
       ? `whole_order:${effectiveCurveOrientation}`
-      : `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}`;
+      : assembly ?? `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}${panelView}`;
 
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const rendererRef = React.useRef<THREE.WebGLRenderer | null>(null);
@@ -467,7 +477,7 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         canvas,
         antialias: true,
         alpha: false,
-        powerPreference: 'high-performance',
+        powerPreference: 'low-power',
       });
     } catch {
       setWebglUnavailable(true);
@@ -515,7 +525,16 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       lastFramedContextKeyRef.current = ctxKey;
     }
 
+    const requestFrame = () => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        controls.update();
+        if (builtSceneRef.current) renderer.render(builtSceneRef.current.scene, camera);
+      });
+    };
     const onControlsChange = () => {
+      requestFrame();
       const ctxKey = cameraContextKeyRef.current;
       if (lastFramedContextKeyRef.current === ctxKey) {
         persistCameraPose(ctxKey);
@@ -533,18 +552,12 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         cameraRef.current.aspect = w / h;
         cameraRef.current.updateProjectionMatrix();
         rendererRef.current.setSize(w, h, false);
+        requestFrame();
       });
       resizeObserver.observe(container);
     }
 
-    const animate = () => {
-      rafIdRef.current = window.requestAnimationFrame(animate);
-      controls.update();
-      if (builtSceneRef.current) {
-        renderer.render(builtSceneRef.current.scene, camera);
-      }
-    };
-    rafIdRef.current = window.requestAnimationFrame(animate);
+    requestFrame();
 
     // 3D click raycasting (distinguishes click vs orbit drag via <5px travel)
     const raycaster = new THREE.Raycaster();
@@ -554,9 +567,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       downX = ev.clientX;
       downY = ev.clientY;
     };
-    const onPointerUp = (ev: PointerEvent) => {
-      if (ev.button !== 0 && ev.button !== 2) return;
-      if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+    const pick = (ev: MouseEvent) => {
+      const context = ev.type === 'contextmenu';
+      if (context) contextHits.set(ev,null);
+      else if (ev.button !== 0 || Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
       const built = builtSceneRef.current;
       if (!built || !cameraRef.current) return;
       const rect = renderer.domElement.getBoundingClientRect();
@@ -573,7 +587,9 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
         while (obj && !obj.userData?.partKey) {
           obj = obj.parent;
         }
-        if (obj && !obj.visible) continue;
+        let parent: THREE.Object3D | null = hit.object;
+        while (parent?.visible) parent = parent.parent;
+        if (parent) continue;
         if (obj?.userData?.studioRowId && obj.userData?.partKey) {
           const rId = String(obj.userData.studioRowId);
           const pKey = String(obj.userData.partKey);
@@ -617,6 +633,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             }
           }
 
+          if(context){
+            contextHits.set(ev,{rowId:rId,partKey:pKey,partLabel:labelFa,faceId:isPlate?pKey:faceId});
+            return;
+          }
           const hitRef: StudioPartRef = {
             rowId: rId,
             partKey: pKey,
@@ -640,12 +660,14 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
       }
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointerup', pick);
+    renderer.domElement.addEventListener('contextmenu', pick);
 
     return () => {
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointerup', pick);
+      renderer.domElement.removeEventListener('contextmenu', pick);
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -686,6 +708,12 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     >
       {/* 3D Viewer Monochrome CAD HUD Toolbar */}
       <div className="flex min-h-[26px] flex-wrap items-center justify-between gap-1 border-b border-[#141517] bg-[#212226] px-2 py-0.5 text-[9.5px]">
+        {hasRows && !webglUnavailable && <RenderDialog capture={(light,finish,hd)=>{
+          const renderer=rendererRef.current,camera=cameraRef.current,built=builtSceneRef.current;
+          if(!renderer||!camera||!built) throw Error('Viewer unavailable');
+          try { return renderStill(renderer,built.rootGroup,camera,light,finish,hd); }
+          finally { renderer.render(built.scene,camera); }
+        }}/>}
         {/* Display Modes (Icon-First + Hover Tooltip) */}
         <div
           role="tablist"
@@ -724,10 +752,10 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
             aria-label="محدوده نمایش سه‌بعدی"
             className="inline-flex h-[22px] overflow-hidden rounded-[2px] border border-[#3c3e45] bg-[#1d1e21]"
           >
-            <CadTip label="فقط ردیف فعال" side="bottom">
+            <CadTip label={assembly ? 'مونتاژ فعال' : 'فقط ردیف فعال'} side="bottom">
               <button
                 type="button"
-                aria-label="ردیف فعال"
+                aria-label={assembly ? 'مونتاژ فعال' : 'ردیف فعال'}
                 aria-pressed={scope === 'active_row'}
                 data-testid="viewer3d-scope-active"
                 onClick={() => setScope('active_row')}

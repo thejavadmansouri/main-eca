@@ -1,5 +1,16 @@
 'use client';
 
+import { useWorkspace } from './workspace/useWorkspace';
+import { contextHits } from './workspace/part-hit';
+import { Menus, ZoomContext, ShapeHistory } from './workspace/Menus';
+import { Deck } from './workspace/Deck';
+import { Manager } from './workspace/Manager';
+import { DesignLayersPanel } from './DesignLayersPanel';
+import { StudioBomTableTab } from './StudioBomTableTab';
+import { InspectorDfmRevisionsTab } from './InspectorDfmRevisionsTab';
+import { MaterialBankPanel } from './MaterialBankPanel';
+import { useAuthStore } from '@/lib/auth-store';
+import { dispatchGridAction } from './row-option-helpers';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ParametricAssemblySpec,
@@ -16,23 +27,15 @@ import {
   ChevronUp,
   Columns2,
   Folder,
+  Focus,
   Grid,
-  Magnet,
   Maximize2,
   Minimize2,
-  PanelBottom,
-  PanelLeft,
-  PanelRight,
   Pencil,
   Ruler,
-  Save,
-  Settings,
-  Shapes,
-  ShoppingCart,
   Sliders,
   SplitSquareHorizontal,
   User,
-  UserPlus,
   X,
 } from 'lucide-react';
 import { CAD_CSS_VARS, CAD_THEME } from './cad-theme';
@@ -79,6 +82,8 @@ export interface DoorFacadeStudioProps {
   onOpenWorkshopSettings?: () => void;
   onOpenProjectSettings?: () => void;
   onOpenStartScreen?: () => void;
+  projectNavigation?: React.ReactNode;
+  projectFileActions?: React.ReactNode;
   stage2DSlot?: React.ReactNode;
   inspectorSlot?: React.ReactNode;
   viewer3DSlot?: React.ReactNode;
@@ -127,6 +132,8 @@ export function DoorFacadeStudio({
   projectTitle,
   customerName,
   className = '',
+  projectNavigation,
+  projectFileActions,
   onEnterNesting,
   autosaveStatus = 'idle',
   lastSavedAtIso = null,
@@ -155,7 +162,6 @@ export function DoorFacadeStudio({
     isFullscreen,
     activeViewport,
     isBottomDrawerOpen,
-    isInspectorOpen,
     isShapeStudioOpen,
     showGrid,
     snapToMm,
@@ -166,9 +172,8 @@ export function DoorFacadeStudio({
     setActiveFace,
     setActiveViewport,
     setBottomDrawerOpen,
-    setInspectorOpen,
+    displayUnit, setDisplayUnit, undo, redo, canUndo, canRedo,
     setShapeStudioOpen,
-    toggleShapeStudio,
     openInspectorForStave,
     toggleGrid,
     setSnapToMm,
@@ -187,23 +192,71 @@ export function DoorFacadeStudio({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(resolvedProjectTitle || 'پروژه جدید');
   const [titleError, setTitleError] = useState<string | null>(null);
-  const [isRightDockOpen, setIsRightDockOpen] = useState(true);
+  const enteredNativeFsRef = useRef(false);
+  const getFullscreenElement = (): Element | null => {
+    if (typeof document === 'undefined') return null;
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+  };
+
+  const requestBrowserFullscreen = useCallback(async () => {
+    if (typeof document === 'undefined') return;
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (typeof rootEl.requestFullscreen === 'function') {
+        enteredNativeFsRef.current = true;
+        await rootEl.requestFullscreen();
+      } else if (typeof rootEl.webkitRequestFullscreen === 'function') {
+        enteredNativeFsRef.current = true;
+        await rootEl.webkitRequestFullscreen();
+      }
+    } catch {
+      enteredNativeFsRef.current = false;
+    }
+  }, []);
+
+  const exitBrowserFullscreen = useCallback(async () => {
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & {
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    enteredNativeFsRef.current = false;
+    if (!getFullscreenElement()) return;
+    try {
+      if (typeof doc.exitFullscreen === 'function') {
+        await doc.exitFullscreen();
+      } else if (typeof doc.webkitExitFullscreen === 'function') {
+        await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // Ignore if fullscreen is not active or blocked
+    }
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    if (isFullscreen) {
+      toggleFullscreen(false);
+      void exitBrowserFullscreen();
+    } else {
+      toggleFullscreen(true);
+      void requestBrowserFullscreen();
+    }
+  }, [isFullscreen, toggleFullscreen, requestBrowserFullscreen, exitBrowserFullscreen]);
+
+  const ws = useWorkspace(handleToggleFullscreen);
+  const [detailsRow, setDetailsRow] = useState<string | null>(null);
+  useEffect(() => {
+    if (detailsRow && ws.layout.items.grid.mode === 'open') {
+      dispatchGridAction({ type: 'openRowDetails', rowId: detailsRow });
+      setDetailsRow(null);
+    }
+  }, [detailsRow, ws.layout]);
+  const role = useAuthStore(s=>s.user?.role);
+  const [zoom, setZoom] = useState(100);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'workshop' | 'project'>('project');
-  const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'view' | 'insert' | 'tools' | null>(null);
-  const menuBarRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!openMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuBarRef.current && !menuBarRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [openMenu]);
-
   const handleInsertMenuPreset = useCallback((presetId: StudioPresetId) => {
     const st = useStudioStore.getState();
     const thicknessMm = st.draft.projectDefaults?.thicknessMm ?? 18;
@@ -212,14 +265,8 @@ export function DoorFacadeStudio({
     if (row.kind === 'CURVE_ARCH') st.setStage2DViewMode('seam_plan');
     else if (row.kind === 'COLUMN') st.setStage2DViewMode('combined_3view');
     else st.setStage2DViewMode('blueprint');
-    setOpenMenu(null);
   }, []);
 
-  useEffect(() => {
-    if (!isEditingTitle) {
-      setTitleDraft(resolvedProjectTitle || 'پروژه جدید');
-    }
-  }, [resolvedProjectTitle, isEditingTitle]);
 
   const commitInlineTitle = useCallback(() => {
     const trimmed = titleDraft.trim();
@@ -240,25 +287,27 @@ export function DoorFacadeStudio({
   }, [resolvedProjectTitle]);
 
   const canShow3D = Boolean(has3DViewer || viewer3DSlot);
-  const enteredNativeFsRef = useRef(false);
-  const [inspectorWidthPx, setInspectorWidthPx] = useState<number>(INSPECTOR_DEFAULT_WIDTH_PX);
+  const inspectorWidthPx = ws.layout.inspectorWidth ?? INSPECTOR_DEFAULT_WIDTH_PX;
+  const setInspectorWidthPx = useCallback((value:number)=>ws.edit(l=>{l.inspectorWidth=value}),[ws.edit]);
   const [viewportWidth, setViewportWidth] = useState<number | null>(() =>
     typeof window !== 'undefined' ? window.innerWidth : null,
   );
   const [isResizingInspector, setIsResizingInspector] = useState<boolean>(false);
   const [contextMenuTarget, setContextMenuTarget] = useState<StudioContextMenuTarget | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
-  const [isOutlinerOpen, setIsOutlinerOpen] = useState<boolean>(true);
-  const [outlinerHeightPx, setOutlinerHeightPx] = useState<number>(OUTLINER_DEFAULT_HEIGHT_PX);
+  const isOutlinerOpen = ws.layout.outlineOpen ?? true;
+  const setIsOutlinerOpen = (value:boolean)=>ws.edit(l=>{l.outlineOpen=value});
+  const outlinerHeightPx = ws.layout.outlineHeight ?? OUTLINER_DEFAULT_HEIGHT_PX;
+  const setOutlinerHeightPx = useCallback((value:number)=>ws.edit(l=>{l.outlineHeight=value}),[ws.edit]);
   const outlinerResizeCleanupRef = useRef<(() => void) | null>(null);
   const centerWorkspaceRef = useRef<HTMLDivElement | null>(null);
   const bottomDrawerRef = useRef<HTMLDivElement | null>(null);
-  const [bottomDrawerHeightPx, setBottomDrawerHeightPx] = useState<number | null>(null);
+  const bottomDrawerHeightPx = ws.layout.gridHeight ?? null;
+  const setBottomDrawerHeightPx = useCallback((value:number|null)=>ws.edit(l=>{l.gridHeight=value??undefined}),[ws.edit]);
   const [isResizingBottomDrawer, setIsResizingBottomDrawer] = useState<boolean>(false);
   const [isBottomDrawerMaximized, setIsBottomDrawerMaximized] = useState<boolean>(false);
   const bottomDrawerRestoreHeightRef = useRef<number | null>(null);
   const bottomDrawerResizeCleanupRef = useRef<(() => void) | null>(null);
-  const prevLayoutModeRef = useRef<StudioLayoutMode>(layoutMode);
 
   useEffect(() => {
     return () => {
@@ -269,35 +318,7 @@ export function DoorFacadeStudio({
     };
   }, []);
 
-  // Hydrate saved bottom drawer height on mount
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const saved = window.localStorage.getItem(BOTTOM_DRAWER_HEIGHT_STORAGE_KEY);
-      if (saved) {
-        const parsed = Number(saved);
-        if (Number.isFinite(parsed) && parsed >= BOTTOM_DRAWER_MIN_HEIGHT_PX) {
-          setBottomDrawerHeightPx(Math.round(parsed));
-        }
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-  }, []);
 
-  // Reset custom drawer height when user explicitly switches layout preset
-  useEffect(() => {
-    if (prevLayoutModeRef.current !== layoutMode) {
-      prevLayoutModeRef.current = layoutMode;
-      setBottomDrawerHeightPx(null);
-      setIsBottomDrawerMaximized(false);
-      try {
-        window.localStorage.removeItem(BOTTOM_DRAWER_HEIGHT_STORAGE_KEY);
-      } catch {
-        // Ignore storage write errors
-      }
-    }
-  }, [layoutMode]);
 
   const getBottomDrawerMaxHeight = useCallback(() => {
     const wsH = centerWorkspaceRef.current?.clientHeight ?? 0;
@@ -499,12 +520,19 @@ export function DoorFacadeStudio({
     // Preserve native Copy/Paste context menu ONLY inside editable text inputs
     if (isNativeEditableTarget(e.target)) return;
     e.preventDefault();
-    const el = e.target instanceof HTMLElement ? e.target : null;
+    const el = e.target instanceof Element ? e.target : null;
+    if(el?.closest('[data-testid="studio-context-menu"]'))return;
+    const hit = contextHits.get(e.nativeEvent);
+    if(hit !== undefined){
+      setContextMenuTarget({x:e.clientX,y:e.clientY,rowId:null,faceId:null,surface:'canvas-3d',...hit});
+      return;
+    }
     const colHeaderEl = el?.closest<HTMLElement>('th[data-ctx-col-key]');
     const rowEl = el?.closest<HTMLElement>('[data-ctx-row-id]');
     const cellOptEl = el?.closest<HTMLElement>('[data-ctx-cell-opt]');
     const staveEl = el?.closest<HTMLElement>('[data-ctx-stave-id]');
-    const faceEl = el?.closest<HTMLElement>('[data-ctx-face-id]');
+    const faceEl = el?.closest('[data-ctx-face-id],[data-face-id]');
+    const partEl = el?.closest('[data-ctx-part-key]');
     const surfaceEl = el?.closest<HTMLElement>('[data-ctx-surface]');
 
     if (colHeaderEl && !rowEl) {
@@ -524,31 +552,16 @@ export function DoorFacadeStudio({
     setContextMenuTarget({
       x: e.clientX,
       y: e.clientY,
-      rowId: rowEl?.getAttribute('data-ctx-row-id') ?? useStudioStore.getState().activeRowId,
-      faceId: faceEl?.getAttribute('data-ctx-face-id') ?? null,
+      rowId: rowEl?.getAttribute('data-ctx-row-id') ?? null,
+      faceId: faceEl?.getAttribute('data-ctx-face-id') ?? faceEl?.getAttribute('data-face-id') ?? null,
+      partKey:partEl?.getAttribute('data-ctx-part-key') ?? undefined,
+      partId:partEl?.getAttribute('data-ctx-part-id') ?? undefined,
+      partLabel:partEl?.getAttribute('data-ctx-part-label') ?? undefined,
       staveId: staveEl?.getAttribute('data-ctx-stave-id') ?? null,
       colKey: cellOptEl?.getAttribute('data-ctx-col-key') ?? null,
       cellOptionId: cellOptEl?.getAttribute('data-ctx-cell-opt') ?? null,
       surface: surfaceEl?.getAttribute('data-ctx-surface') ?? 'studio',
     });
-  }, []);
-
-  // Hydrate saved inspector width on mount
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const saved = window.localStorage.getItem(INSPECTOR_WIDTH_STORAGE_KEY);
-      if (saved) {
-        const parsed = Number(saved);
-        if (Number.isFinite(parsed)) {
-          setInspectorWidthPx(
-            Math.max(INSPECTOR_MIN_WIDTH_PX, Math.min(INSPECTOR_MAX_WIDTH_PX, Math.round(parsed))),
-          );
-        }
-      }
-    } catch {
-      // Ignore storage access errors
-    }
   }, []);
 
   useEffect(() => {
@@ -626,58 +639,6 @@ export function DoorFacadeStudio({
     }
   }, []);
 
-  const getFullscreenElement = (): Element | null => {
-    if (typeof document === 'undefined') return null;
-    const doc = document as Document & { webkitFullscreenElement?: Element | null };
-    return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
-  };
-
-  const requestBrowserFullscreen = useCallback(async () => {
-    if (typeof document === 'undefined') return;
-    const rootEl = document.documentElement as HTMLElement & {
-      webkitRequestFullscreen?: () => Promise<void> | void;
-    };
-    try {
-      if (typeof rootEl.requestFullscreen === 'function') {
-        enteredNativeFsRef.current = true;
-        await rootEl.requestFullscreen();
-      } else if (typeof rootEl.webkitRequestFullscreen === 'function') {
-        enteredNativeFsRef.current = true;
-        await rootEl.webkitRequestFullscreen();
-      }
-    } catch {
-      enteredNativeFsRef.current = false;
-    }
-  }, []);
-
-  const exitBrowserFullscreen = useCallback(async () => {
-    if (typeof document === 'undefined') return;
-    const doc = document as Document & {
-      webkitExitFullscreen?: () => Promise<void> | void;
-    };
-    enteredNativeFsRef.current = false;
-    if (!getFullscreenElement()) return;
-    try {
-      if (typeof doc.exitFullscreen === 'function') {
-        await doc.exitFullscreen();
-      } else if (typeof doc.webkitExitFullscreen === 'function') {
-        await doc.webkitExitFullscreen();
-      }
-    } catch {
-      // Ignore if fullscreen is not active or blocked
-    }
-  }, []);
-
-  const handleToggleFullscreen = useCallback(() => {
-    if (isFullscreen) {
-      toggleFullscreen(false);
-      void exitBrowserFullscreen();
-    } else {
-      toggleFullscreen(true);
-      void requestBrowserFullscreen();
-    }
-  }, [isFullscreen, toggleFullscreen, requestBrowserFullscreen, exitBrowserFullscreen]);
-
   // Sync Escape key & browser fullscreenchange so pressing Escape returns cleanly to normal mode
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -716,50 +677,19 @@ export function DoorFacadeStudio({
     };
   }, [exitBrowserFullscreen]);
 
-  // Keyboard Undo / Redo: Ctrl/Cmd+Z = undo, Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z = redo.
-  // Uses `e.code` so it also works on the Persian keyboard layout, and leaves native
-  // text undo untouched while typing inside inputs, selects, textareas or editable text.
-  useEffect(() => {
-    const onUndoRedoKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey) return;
-      if (!(e.ctrlKey || e.metaKey)) return;
-      if (isNativeEditableTarget(e.target)) return;
-      const isZ = e.code === 'KeyZ';
-      const isY = e.code === 'KeyY';
-      if (!isZ && !isY) return;
-      const store = useStudioStore.getState();
-      if (isY || (isZ && e.shiftKey)) {
-        if (store.canRedo()) {
-          e.preventDefault();
-          store.redo();
-        }
-        return;
-      }
-      if (store.canUndo()) {
-        e.preventDefault();
-        store.undo();
-      }
-    };
-    window.addEventListener('keydown', onUndoRedoKey);
-    return () => window.removeEventListener('keydown', onUndoRedoKey);
-  }, []);
-
+  // Document shortcuts are handled by StudioDocumentTabBar in the active workspace.
   // Keep orderId aligned cleanly without resetting undo/selection state
   useEffect(() => {
     if (orderId && draft.orderId !== orderId) {
       setOrderId(orderId);
     }
-  }, [orderId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orderId]);
 
   // Keyboard CAD shortcuts (G: grid, 1/2/3: Split/2D/3D, Escape: close menus)
   useEffect(() => {
     const onCadKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || useStudioStore.getState().isShapeStudioOpen) return;
       if (e.key === 'Escape') {
-        if (openMenu) {
-          setOpenMenu(null);
-          return;
-        }
         const st = useStudioStore.getState();
         if (st.selectedPartPair || st.pairAnchorPart || st.activeTool === 'pair_connect') {
           st.clearSelectedPartPair();
@@ -779,7 +709,7 @@ export function DoorFacadeStudio({
     };
     window.addEventListener('keydown', onCadKey);
     return () => window.removeEventListener('keydown', onCadKey);
-  }, [canShow3D, openMenu]);
+  }, [canShow3D]);
 
   // Reset to 2D if 3D slot disappears
   useEffect(() => {
@@ -874,229 +804,45 @@ export function DoorFacadeStudio({
       data-layout-mode={layoutMode}
       data-fullscreen={isFullscreen ? 'true' : 'false'}
       style={CAD_CSS_VARS}
-      onContextMenu={handleStudioContextMenu}
+      onContextMenu={isShapeStudioOpen ? undefined : handleStudioContextMenu}
       className={`flex w-full min-w-0 max-w-full flex-col overflow-hidden overflow-x-hidden rounded-[3px] border shadow-2xl ${CAD_THEME.shellBg} border-[#141517] ${
-        isFullscreen
+        ws.minimized ? 'h-auto' : isFullscreen || ws.expanded || ws.focus
           ? 'fixed inset-0 z-50 h-screen w-screen rounded-none'
-          : 'h-[calc(100vh-88px)] min-h-[640px] max-h-[980px]'
+          : 'relative h-[calc(100vh-88px)] min-h-[640px] '
       } ${className}`}
     >
-      {/* Top Bar 1: AutoCAD Desktop Menu Bar + Single Mode Switcher + Monochrome QAT */}
+      <div className={ws.focus || ws.minimized ? 'kw-focus-shell contents' : 'contents'}>
+      {/* Project navigation and actions */}
       <div
-        ref={menuBarRef}
-        className={`relative z-50 flex min-h-[28px] w-full min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 border-b px-2 py-0.5 text-[9.5px] ${CAD_THEME.ribbonBg}`}
+        data-testid="studio-project-bar" aria-label="پروژه و پرونده" role="group"
+        className={`relative z-50 flex min-h-9 shrink-0 w-full min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 border-b px-2 py-0.5 text-[11px] ${CAD_THEME.ribbonBg}`}
       >
-        {/* Right: CAD Mark + Working Desktop Menus + Project Title + Compact Grid/Snap */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+          {projectNavigation ?? (
           <div className="flex h-[22px] items-center gap-1 border-l border-[#3c3e45] pl-2 text-[10px] font-bold text-white">
             <Ruler className="h-3 w-3 text-[#5ca7f8]" />
             <span>کاردو CAD</span>
           </div>
+          )}
+          <Menus key={isShapeStudioOpen ? 'shape' : 'main'} shape={isShapeStudioOpen} ws={ws} content={{
+            file: <>
+              {onManualSave && <button data-command type="button" data-testid="studio-manual-save-btn" onClick={onManualSave}>ذخیره پروژه</button>}
+              {projectFileActions && <div data-command>{projectFileActions}</div>}
+              {onOpenStartScreen && <button data-command type="button" data-testid="studio-open-start-screen-btn" onClick={onOpenStartScreen}>مدیریت پروژه‌ها…</button>}
+              {onOpenAssignCustomer && <button type="button" data-command data-testid="studio-assign-customer-btn" onClick={onOpenAssignCustomer}>نسبت دادن به مشتری…</button>}
 
-          {/* Desktop Application Menus (AutoCAD / Photoshop Standard) */}
-          <nav aria-label="منوی اصلی استودیو" className="hidden items-center gap-0.5 md:flex">
-            {(
-              [
-                ['file', 'پرونده'],
-                ['edit', 'ویرایش'],
-                ['view', 'نما'],
-                ['insert', 'درج'],
-                ['tools', 'ابزار'],
-              ] as const
-            ).map(([menuId, labelFa]) => (
-              <div key={menuId} className="relative">
-                <button
-                  type="button"
-                  data-testid={`studio-menu-${menuId}`}
-                  aria-expanded={openMenu === menuId}
-                  onClick={() => setOpenMenu(prev => (prev === menuId ? null : menuId))}
-                  className={`h-[22px] rounded-[2px] border px-1.5 text-[9.5px] transition ${
-                    openMenu === menuId
-                      ? 'border-[#4a4d55] bg-[#3d4047] text-white'
-                      : 'border-transparent text-[#e8e9ec] hover:border-[#4a4d55] hover:bg-[#3d4047]'
-                  }`}
-                >
-                  {labelFa}
-                </button>
-                {openMenu === menuId && (
-                  <div
-                    role="menu"
-                    data-testid={`studio-menu-dropdown-${menuId}`}
-                    className="absolute right-0 top-[24px] z-[130] min-w-[184px] border border-[#4a4d55] bg-[#25262a] py-0.5 text-[9.5px] text-[#e8e9ec] shadow-2xl"
-                  >
-                    {menuId === 'file' && (
-                      <>
-                        {onOpenStartScreen && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenMenu(null);
-                              onOpenStartScreen();
-                            }}
-                            className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                          >
-                            <span>مدیریت پروژه‌ها...</span>
-                          </button>
-                        )}
-                        {onManualSave && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenMenu(null);
-                              onManualSave();
-                            }}
-                            className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                          >
-                            <span>ذخیره پروژه</span>
-                            <span className="font-mono text-[9.5px] text-[#8a8e99]">Ctrl+S</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenMenu(null);
-                            if (onOpenWorkshopSettings) onOpenWorkshopSettings();
-                            else {
-                              setSettingsTab('workshop');
-                              setSettingsOpen(true);
-                            }
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>تنظیمات کارگاه و ورق...</span>
-                        </button>
-                        {onEnterNesting && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenMenu(null);
-                              onEnterNesting();
-                            }}
-                            className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                          >
-                            <span>چیدمان و برش ورق (Nesting)</span>
-                          </button>
-                        )}
-                        {onOpenConvertOrder && (
-                          <>
-                            <div className="my-1 h-px bg-[#3a3c43]" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenu(null);
-                                onOpenConvertOrder();
-                              }}
-                              className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                            >
-                              <span>تبدیل به سفارش تولید...</span>
-                            </button>
-                          </>
-                        )}
-                      </>
-                    )}
-                    {menuId === 'edit' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            useStudioStore.getState().undo();
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>بازگشت (Undo)</span>
-                          <span className="font-mono text-[9.5px] text-[#8a8e99]">Ctrl+Z</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            useStudioStore.getState().redo();
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>تکرار (Redo)</span>
-                          <span className="font-mono text-[9.5px] text-[#8a8e99]">Ctrl+Y</span>
-                        </button>
-                        <div className="my-1 h-px bg-[#3a3c43]" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            applyCopyFaceToAllFacesMacro(useStudioStore.getState());
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>کپی طرح وجه به همه وجوه ستون</span>
-                        </button>
-                      </>
-                    )}
-                    {menuId === 'view' && (
-                      <>
-                        {canShow3D && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveViewport('SPLIT');
-                              setOpenMenu(null);
-                            }}
-                            className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                          >
-                            <span>دونما هم‌زمان (2D + 3D)</span>
-                            <span className="font-mono text-[9.5px] text-[#8a8e99]">1</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveViewport('2D');
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>نمای دوبعدی فنی (2D)</span>
-                          <span className="font-mono text-[9.5px] text-[#8a8e99]">2</span>
-                        </button>
-                        {canShow3D && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveViewport('3D');
-                              setOpenMenu(null);
-                            }}
-                            className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                          >
-                            <span>نمای سه‌بعدی (3D)</span>
-                            <span className="font-mono text-[9.5px] text-[#8a8e99]">3</span>
-                          </button>
-                        )}
-                        <div className="my-1 h-px bg-[#3a3c43]" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            toggleGrid();
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>گرید بوم ({showGrid ? 'روشن' : 'خاموش'})</span>
-                          <span className="font-mono text-[9.5px] text-[#8a8e99]">G</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            useStudioStore.getState().showAllInScene();
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>نمایش همه قطعات مخفی</span>
-                        </button>
-                      </>
-                    )}
-                    {menuId === 'insert' && (
-                      <>
-                        {(
+              {!projectFileActions && !onOpenStartScreen && !onOpenAssignCustomer &&
+                <button type="button" data-command onClick={()=>ws.panel('tree','open')}>ساختار پروژه</button>}
+            </>,
+            edit: isShapeStudioOpen ? <ShapeHistory/> : <>
+              <button type="button" data-command disabled={!canUndo()} onClick={()=>undo()}>بازگشت <kbd>Ctrl + Z</kbd></button>
+              <button type="button" data-command disabled={!canRedo()} onClick={()=>redo()}>انجام دوباره <kbd>Ctrl + Y</kbd></button>
+              <hr/>
+              <button type="button" data-command disabled={activeRow?.kind!=='COLUMN'} onClick={()=>applyCopyFaceToAllFacesMacro(useStudioStore.getState(),activeRow?.studioRowId)}>کپی طرح وجه به همه وجوه ستون</button>
+              <button type="button" data-command disabled={activeRow?.kind!=='FLAT_PANEL'} onClick={()=>applyMirrorSplitMacro(useStudioStore.getState(),activeRow?.studioRowId)}>تقسیم قرینه</button>
+              <button type="button" data-command disabled={activeRow?.kind!=='FLAT_PANEL'} onClick={()=>applyDrawerStackSplitterMacro(useStudioStore.getState(),3,activeRow?.studioRowId)}>تقسیم به ۳ پیشانی کشو</button>
+            </>,
+            insert: <>                        {(
                           [
                             ['door_shaker', 'درب نئوکلاسیک شیکر'],
                             ['door_double_frame', 'درب دوقاب / شیشه‌خور'],
@@ -1108,69 +854,87 @@ export function DoorFacadeStudio({
                           ] as const
                         ).map(([pid, pLabel]) => (
                           <button
-                            key={pid}
+                            data-command role="menuitem" key={pid}
                             type="button"
                             onClick={() => handleInsertMenuPreset(pid)}
-                            className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
+
                           >
                             <span>{pLabel}</span>
                           </button>
                         ))}
-                      </>
-                    )}
-                    {menuId === 'tools' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            applyMirrorSplitMacro(useStudioStore.getState());
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>جفت‌لنگه قرینه با درز ۳mm</span>
-                          <span className="font-mono text-[9.5px] text-[#8a8e99]">Alt+M</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            applyDrawerStackSplitterMacro(useStudioStore.getState(), 3);
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>تقسیم به ۳ پیشانی کشو</span>
-                        </button>
-                        <div className="my-1 h-px bg-[#3a3c43]" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInspectorOpen(true);
-                            useStudioStore.getState().setActiveInspectorTab('volumes');
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>پنل حجم مثبت (+) و منفی (−)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShapeStudioOpen(true);
-                            setOpenMenu(null);
-                          }}
-                          className="flex h-6 w-full items-center justify-between px-2.5 text-right hover:bg-[#114c86] hover:text-white"
-                        >
-                          <span>استودیو طراحی شکل و ترکیب حجمی</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-          </nav>
+</>,
+            tools: <>
+              <button type="button" data-command onClick={()=>ws.panel('tools','open')}>نوار ابزار طراحی</button>
+              {([['volumes','حجم مثبت و منفی'],['joints_constraints','اتصالات و قیدها'],['parametric_builder','طراحی پارامتریک']] as const).map(([key,label])=>
+                <button key={key} type="button" data-command disabled={!activeRow || (key==='volumes' ? !['COLUMN','FLAT_PANEL','PARAMETRIC_ASSEMBLY','COMPOSITE_PROJECT'].includes(activeRow.kind) : activeRow.kind!=='PARAMETRIC_ASSEMBLY')} onClick={()=>{ws.panel('inspector','open');useStudioStore.setState(s=>({activeInspectorTab:key,explicitFocusNonce:s.explicitFocusNonce+1}))}}>{label}</button>)}
+            </>,
+            view: <>
+              <strong>اندازه و چیدمان صفحه</strong>
+              {(Object.keys(LAYOUT_RATIOS) as StudioLayoutMode[]).map(mode =>
+                <button type="button" key={mode} aria-pressed={layoutMode===mode} data-testid={'layout-mode-'+mode}
+                  onClick={()=>{setLayoutMode(mode);setIsBottomDrawerMaximized(false)}}>{LAYOUT_RATIOS[mode].labelFa}</button>)}
+              {stage2DSlot && !isShapeStudioOpen && activeViewport!=='3D' && draft.rows.length>0 && <div className="ks-row">
+                <span>بزرگ‌نمایی دوبعدی</span><div dir="ltr">
+                  <button type="button" aria-label="کوچک‌نمایی" disabled={zoom<=60} onClick={()=>setZoom(z=>Math.max(60,z-15))}>−</button>
+                  <button type="button" title="اندازه واقعی" onClick={()=>setZoom(100)}>{zoom}%</button>
+                  <button type="button" aria-label="بزرگ‌نمایی" disabled={zoom>=200} onClick={()=>setZoom(z=>Math.min(200,z+15))}>+</button>
+                </div>
+              </div>}
+              <hr/>
+              <button type="button" data-command onClick={()=>ws.expand(!ws.expanded)}>{ws.expanded?'اندازه عادی محیط':'گسترش محیط در صفحه'}</button>
+              <button type="button" data-command onClick={()=>ws.minimize(true)}>کوچک کردن محیط</button>
+              <button type="button" data-command onClick={ws.restore}>بازگردانی نمایش محیط<kbd>Alt ⇧ R</kbd></button>
+              <button type="button" data-command onClick={ws.toggleFocus}>تمرکز روی بوم<kbd>{ws.book.shortcut}</kbd></button>
+              <hr/>
+                        <CadTip label={showGrid ? 'مخفی کردن گرید بوم' : 'نمایش گرید بوم'} shortcut="G">
+            <button
+              type="button"
+              data-testid="toggle-cad-grid"
+              aria-label="گرید بوم"
+              aria-pressed={showGrid}
+              onClick={() => toggleGrid()}
+              className="ks-grid"
+            >
+              <Grid className="h-3 w-3" /> شبکه بوم <kbd>G</kbd>
+            </button>
+          </CadTip>
 
+
+              <button type="button" data-command onClick={()=>useStudioStore.getState().showAllInScene()}>نمایش همه قطعات مخفی</button>
+            </>,
+            manufacture: <>
+              <button type="button" data-command onClick={()=>ws.panel('materials','open')}>بانک متریال</button>
+              <button type="button" data-command onClick={()=>ws.panel('grid','open')}>جدول قطعات</button>
+              <button type="button" data-command onClick={()=>ws.panel('bom','open')}>قطعات و برش</button>
+              <button type="button" data-command onClick={()=>ws.panel('dfm','open')}>کنترل ساخت</button>
+              {onEnterNesting && <button type="button" data-command onClick={onEnterNesting}>چیدمان ورق‌ها…</button>}
+              {onOpenConvertOrder && <button type="button" data-command data-testid="studio-convert-order-btn" onClick={onOpenConvertOrder}>تبدیل به سفارش تولید…</button>}
+            </>,
+            settings: <>
+              <button type="button" data-command data-testid="studio-settings-btn" onClick={()=>{
+                if(onOpenProjectSettings)onOpenProjectSettings();else{setSettingsTab('project');setSettingsOpen(true)}
+              }}>تنظیمات پروژه…</button>
+              <button type="button" data-command onClick={()=>{
+                if(onOpenWorkshopSettings)onOpenWorkshopSettings();else{setSettingsTab('workshop');setSettingsOpen(true)}
+              }}>تنظیمات کارگاه…</button>
+              <hr/>
+              <label className="ks-row">واحد اندازه‌گیری<select aria-label="واحد اندازه‌گیری" value={displayUnit} onChange={e=>setDisplayUnit(e.target.value==='cm'?'cm':'mm')}><option value="mm">mm</option><option value="cm">cm</option></select></label>
+              <label className="ks-row">دقت اسنپ               <select
+                aria-label="دقت اسنپ"
+                value={snapToMm}
+                onChange={e => setSnapToMm(Number(e.target.value))}
+                className="h-[20px] bg-transparent font-mono text-[9.5px] text-[#e8e9ec] focus:outline-none"
+              >
+                <option value={0.1} className="bg-[#242529]">0.1mm</option>
+                <option value={1} className="bg-[#242529]">1mm</option>
+                <option value={5} className="bg-[#242529]">5mm</option>
+                <option value={10} className="bg-[#242529]">10mm</option>
+              </select>
+</label>
+              <button type="button" data-command aria-pressed={ws.layout.toolbar} data-testid="menu-toggle-defaults" onClick={()=>ws.edit(l=>{l.toolbar=!l.toolbar})}>نوار تنظیمات ساخت</button>
+              <button type="button" data-command onClick={()=>ws.setMenu(true)}>پنجره‌ها و محیط کاری…<kbd>Alt ⇧ W</kbd></button>
+            </>
+          }}/>
           {(trimmedProjectTitle || trimmedCustomerName || onProjectTitleChange || isEditingTitle) && (
             <div
               data-testid="studio-project-customer-badge"
@@ -1253,68 +1017,26 @@ export function DoorFacadeStudio({
               )}
             </div>
           )}
-
-          <div
-            role="group"
-            aria-label="حالت چیدمان استودیو"
-            className="inline-flex h-[22px] items-center overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1d1e21]"
-          >
-            <PanelLeft className="mx-1 h-3 w-3 text-[#7d818b]" />
-            {(Object.keys(LAYOUT_RATIOS) as StudioLayoutMode[]).map(mode => (
-              <CadTip key={mode} label={`حالت چیدمان ${LAYOUT_RATIOS[mode].labelFa}`}>
-                <button
-                  type="button"
-                  aria-pressed={layoutMode === mode}
-                  data-testid={`layout-mode-${mode}`}
-                  onClick={() => setLayoutMode(mode)}
-                  className={`h-[22px] border-r border-[#2e3036] px-1.5 text-[9px] transition ${
-                    layoutMode === mode
-                      ? 'bg-[#114c86] font-semibold text-white'
-                      : 'text-[#b2b5bd] hover:bg-[#36383e] hover:text-white'
-                  }`}
-                >
-                  {LAYOUT_RATIOS[mode].labelFa}
-                </button>
-              </CadTip>
-            ))}
-          </div>
-
-          <CadTip label={showGrid ? 'مخفی کردن گرید بوم' : 'نمایش گرید بوم'} shortcut="G">
-            <button
-              type="button"
-              data-testid="toggle-cad-grid"
-              aria-label="گرید بوم"
-              aria-pressed={showGrid}
-              onClick={() => toggleGrid()}
-              className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${
-                showGrid ? CAD_THEME.toolBtnActive : CAD_THEME.pillIdle
-              }`}
-            >
-              <Grid className="h-3 w-3" />
-            </button>
-          </CadTip>
-
-          <CadTip label="دقت اسنپ به شبکه (Snap)">
-            <label className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[#4a4d55] bg-[#1d1e21] px-1.5 text-[9.5px] text-[#b2b5bd]">
-              <Magnet className="h-3 w-3 text-[#8a8e99]" />
-              <select
-                aria-label="دقت اسنپ"
-                value={snapToMm}
-                onChange={e => setSnapToMm(Number(e.target.value))}
-                className="h-[20px] bg-transparent font-mono text-[9.5px] text-[#e8e9ec] focus:outline-none"
-              >
-                <option value={0.1} className="bg-[#242529]">0.1mm</option>
-                <option value={1} className="bg-[#242529]">1mm</option>
-                <option value={5} className="bg-[#242529]">5mm</option>
-                <option value={10} className="bg-[#242529]">10mm</option>
-              </select>
-            </label>
-          </CadTip>
         </div>
-
-        {/* Center: Primary 2D / 3D / Split Viewport Switcher */}
-        <div className="flex items-center gap-1">
-          {canShow3D && (
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+          {(autosaveStatus === 'saving' || autosaveStatus === 'error' || saveErrorMessage) && (
+            <span role="status" className={saveErrorMessage || autosaveStatus === 'error' ? 'text-red-300' : 'text-[#b2b5bd]'}>
+              {saveErrorMessage || autosaveStatus === 'error' ? 'خطای ذخیره' : 'در حال ذخیره…'}
+            </span>
+          )}
+          {lastSavedAtIso && autosaveStatus !== 'saving' && autosaveStatus !== 'error' && !saveErrorMessage && (
+            <span data-testid="studio-last-saved-time" className="font-mono text-[9px] text-[#5bb872]">
+              {new Date(lastSavedAtIso).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}
+            </span>
+          )}
+          {!isShapeStudioOpen && <Manager ws={ws} fullscreen={isFullscreen} toggleFullscreen={handleToggleFullscreen}/>}
+        </div>
+      </div>
+      {/* Workspace views and documents */}
+      <div data-testid="studio-workspace-bar" role="group" aria-label="نما و سندها"
+        className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-[#141517] bg-[#202125] px-2 py-1">
+        <div className="flex max-w-full items-center gap-1 overflow-x-auto [&>*]:shrink-0">
+          {!isShapeStudioOpen && canShow3D && (
             <div
               role="tablist"
               aria-label="تغییر نمای دو‌بعدی و سه‌بعدی"
@@ -1373,173 +1095,20 @@ export function DoorFacadeStudio({
               </CadTip>
             </div>
           )}
-          <CadTip label="استودیو طراحی شکل و ترکیب حجمی (چندتبی با ۶۰ شکل)">
-            <button
-              type="button"
-              data-testid="toggle-shape-studio-btn"
-              aria-pressed={isShapeStudioOpen}
-              onClick={() => toggleShapeStudio()}
-              className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] font-medium transition ${
-                isShapeStudioOpen ? CAD_THEME.toolBtnActive : CAD_THEME.pillIdle
-              }`}
-            >
-              <Shapes className="h-3 w-3" />
-              <span>استودیو شکل</span>
-            </button>
-          </CadTip>
         </div>
-
-        {/* Left: Monochrome Icon-First QAT + Primary CTA */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-          {onOpenStartScreen && (
-            <CadTip label="مدیریت پروژه‌ها">
-              <button
-                type="button"
-                data-testid="studio-open-start-screen-btn"
-                aria-label="مدیریت پروژه‌ها"
-                onClick={onOpenStartScreen}
-                className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${CAD_THEME.pillIdle}`}
-              >
-                <Folder className="h-3 w-3" />
-              </button>
-            </CadTip>
-          )}
-          {onManualSave && (
-            <CadTip label="ذخیره پروژه" shortcut="Ctrl+S">
-              <button
-                type="button"
-                data-testid="studio-manual-save-btn"
-                aria-label="ذخیره پروژه"
-                onClick={onManualSave}
-                className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${CAD_THEME.pillIdle}`}
-              >
-                <Save className="h-3 w-3 text-[#b2b5bd]" />
-              </button>
-            </CadTip>
-          )}
-          {lastSavedAtIso && autosaveStatus !== 'error' && !saveErrorMessage && (
-            <span data-testid="studio-last-saved-time" className="font-mono text-[9px] text-[#5bb872]">
-              {new Date(lastSavedAtIso).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}
-            </span>
-          )}
-          {onOpenAssignCustomer && (
-            <CadTip label="نسبت دادن به مشتری">
-              <button
-                type="button"
-                data-testid="studio-assign-customer-btn"
-                aria-label="نسبت دادن به مشتری"
-                onClick={onOpenAssignCustomer}
-                className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${CAD_THEME.pillIdle}`}
-              >
-                <UserPlus className="h-3 w-3 text-[#b2b5bd]" />
-              </button>
-            </CadTip>
-          )}
-          <CadTip label="تنظیمات مهندسی و کارگاه">
-            <button
-              type="button"
-              data-testid="studio-settings-btn"
-              aria-label="تنظیمات مهندسی و کارگاه"
-              onClick={() => {
-                if (onOpenWorkshopSettings) onOpenWorkshopSettings();
-                else if (onOpenProjectSettings) onOpenProjectSettings();
-                else {
-                  setSettingsTab('project');
-                  setSettingsOpen(true);
-                }
-              }}
-              className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${CAD_THEME.pillIdle}`}
-            >
-              <Settings className="h-3 w-3 text-[#b2b5bd]" />
-            </button>
-          </CadTip>
-
-          <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
-
-          <CadTip label={isRightDockOpen ? 'بستن نوار ابزار راست' : 'نمایش نوار ابزار راست'}>
-            <button
-              type="button"
-              data-testid="toggle-right-dock-btn"
-              aria-label={isRightDockOpen ? 'بستن نوار ابزار راست' : 'نمایش نوار ابزار راست'}
-              aria-expanded={isRightDockOpen}
-              onClick={() => setIsRightDockOpen(v => !v)}
-              className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${
-                isRightDockOpen ? CAD_THEME.toolBtnActive : CAD_THEME.pillIdle
-              }`}
-            >
-              <PanelRight className="h-3 w-3" />
-            </button>
-          </CadTip>
-          <CadTip label={isInspectorOpen ? 'بستن پنل تکمیل خصایص' : 'تکمیل خصایص و هندسه'}>
-            <button
-              type="button"
-              data-testid="toggle-inspector-btn"
-              aria-label={isInspectorOpen ? 'بستن تکمیل خصایص' : 'تکمیل خصایص'}
-              aria-expanded={isInspectorOpen}
-              onClick={() => setInspectorOpen(!isInspectorOpen)}
-              className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border transition ${
-                isInspectorOpen ? CAD_THEME.toolBtnActive : CAD_THEME.pillIdle
-              }`}
-            >
-              <Sliders className="h-3 w-3" />
-            </button>
-          </CadTip>
-          <CadTip label={isBottomDrawerOpen ? 'جمع‌کردن جدول قطعات' : 'نمایش جدول قطعات'}>
-            <button
-              type="button"
-              aria-label={isBottomDrawerOpen ? 'جمع‌کردن جدول قطعات' : 'نمایش جدول قطعات'}
-              onClick={() => setBottomDrawerOpen(!isBottomDrawerOpen)}
-              className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${
-                isBottomDrawerOpen ? CAD_THEME.toolBtnActive : CAD_THEME.pillIdle
-              }`}
-            >
-              <PanelBottom className="h-3 w-3" />
-            </button>
-          </CadTip>
-          <CadTip label={isFullscreen ? 'خروج از تمام‌صفحه' : 'نمای تمام‌صفحه'} shortcut="Esc">
-            <button
-              type="button"
-              aria-label={isFullscreen ? 'خروج از تمام‌صفحه' : 'تمام‌صفحه'}
-              data-testid="fullscreen-toggle"
-              onClick={handleToggleFullscreen}
-              className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border ${CAD_THEME.pillIdle}`}
-            >
-              {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
-            </button>
-          </CadTip>
-
-          {onOpenConvertOrder && (
-            <>
-              <span className="h-3.5 w-px bg-[#3c3e45]" aria-hidden />
-              <CadTip label="تبدیل به سفارش تولید">
-                <button
-                  type="button"
-                  data-testid="studio-convert-order-btn"
-                  aria-label="تبدیل به سفارش"
-                  onClick={onOpenConvertOrder}
-                  className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[9.5px] ${CAD_THEME.primaryCta}`}
-                >
-                  <ShoppingCart className="h-3 w-3" />
-                  <span>سفارش</span>
-                </button>
-              </CadTip>
-            </>
-          )}
-        </div>
+        <StudioDocumentTabBar projectTitle={trimmedProjectTitle || 'پروژه اصلی'} className="min-w-0 flex-[1_1_410px] border-0 px-0 pt-0" />
       </div>
-
-      {/* Top Bar 2: Photoshop-Style Contextual Project Defaults & Options Strip */}
+      <div hidden={isShapeStudioOpen || !ws.layout.toolbar || ws.focus || ws.minimized}>
+      {/* Manufacturing defaults and edit history */}
       <ProjectDefaultsBar
         autosaveStatus={autosaveStatus}
         onOpenSettings={tab => {
+          if (tab === 'workshop' && onOpenWorkshopSettings) return onOpenWorkshopSettings();
           setSettingsTab(tab);
           setSettingsOpen(true);
         }}
       />
-
-      {/* Unified Photoshop-Style Document Tab Strip (Main Project + Shape/Volumetric Tabs) */}
-      <StudioDocumentTabBar projectTitle={trimmedProjectTitle || 'پروژه اصلی'} />
-
+      </div>
       {/* Network Save Error / Revision Conflict Banners */}
       {(saveErrorMessage || conflictMessage) && (
         <div className="space-y-1 border-b border-[#3a3d45] bg-[#1e1518] px-3 py-1.5 text-xs">
@@ -1601,14 +1170,12 @@ export function DoorFacadeStudio({
       )}
 
       {/* Compact Context Breadcrumb & Neighbor Navigation Strip */}
-      {activeRow && (
+      {activeRow && !isShapeStudioOpen && (activeFaceId || neighborChips.length > 0) && (
         <div
           data-testid="studio-breadcrumb-bar"
           className="flex min-h-[22px] flex-wrap items-center justify-between gap-2 border-b border-[#141517] bg-[#212226] px-2.5 py-0.5 text-[9.5px]"
         >
           <div className="flex flex-wrap items-center gap-1 text-[#9ca3af]">
-            <span>{trimmedProjectTitle || 'پروژه جدید'}</span>
-            <ChevronLeft className="h-2.5 w-2.5 text-[#5a5e69]" />
             <span className="font-semibold text-[#e8e9ec]">
               {activeRow.label || activeRow.studioRowId}
             </span>
@@ -1645,9 +1212,9 @@ export function DoorFacadeStudio({
         </div>
       )}
 
-      {/* Main 3-Column AutoCAD / Photoshop Workspace (or Multi-Tab Shape Studio) */}
-      {isShapeStudioOpen ? (
-        <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1 overflow-hidden">
+      </div>
+      <div ref={centerWorkspaceRef} className={ws.minimized?'hidden':'flex min-h-0 min-w-0 flex-1 flex-col'}>
+        {isShapeStudioOpen ? (
           <ShapeStudioWorkspace
             embedded
             onInsertRow={row => {
@@ -1656,30 +1223,29 @@ export function DoorFacadeStudio({
             }}
             onClose={() => setShapeStudioOpen(false)}
           />
-        </div>
-      ) : (
-      <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1 overflow-hidden">
-        {/* RIGHT DOCK: Vertical Compact CAD Tool Strip */}
-        {isRightDockOpen && <StudioToolDockRight />}
-
-        {/* CENTER WORKSPACE: Hero Preview Canvas + Resizable Collapsible Bottom Parts Sheet */}
-        <div
-          ref={centerWorkspaceRef}
-          className="flex min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-[#18191c]"
-        >
+        ) : <Deck ws={ws} gridRatio={layoutMode === 'fast_80_20' ? 0.52 : layoutMode === 'pro_30_70' ? 0.26 : 0.28}
+          canvas={<>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden">
             <div
               data-testid="visual-panel-wrapper"
               data-target-size={ratio.visualPct}
               className="min-h-0 min-w-0 max-w-full flex-1 overflow-auto p-1"
             >
-              {activeStageNode}
+              <ZoomContext.Provider value={{zoom,setZoom,inline:ws.focus}}>{activeStageNode}</ZoomContext.Provider>
             </div>
             <StudioPairRelationPanel />
           </div>
-
-          {isBottomDrawerOpen ? (
-            /* HORIZONTAL RESIZE BAR: Drag up/down to grow/shrink bottom table + 1-click size controls */
+            </div>
+          </>}
+          panels={{
+            tools:<StudioToolDockRight/>,
+            tree:<StudioOutliner/>,
+            layers:<DesignLayersPanel/>,
+            bom:<StudioBomTableTab/>,
+            dfm:<InspectorDfmRevisionsTab orderId={orderId?.startsWith('free-') ? undefined : orderId}/>,
+            materials:<MaterialBankPanel canManage={role==='ADMIN'||role==='MANAGER'}/>,
+            grid:<>
             <div className="flex h-[18px] shrink-0 select-none items-center justify-between border-t border-[#141517] bg-[#242529] px-1.5">
               <div
                 role="separator"
@@ -1758,65 +1324,21 @@ export function DoorFacadeStudio({
                 </CadTip>
               </div>
             </div>
-          ) : (
-            /* COLLAPSED PULL-UP HANDLE: Click or drag upward to pull the bottom menu back up */
-            <div
-              data-testid="bottom-drawer-pullup-handle"
-              role="button"
-              tabIndex={0}
-              aria-label="بالا کشیدن منوی پایین"
-              title="کلیک کنید یا به سمت بالا بکشید تا منوی پایین باز شود"
-              onClick={() => setBottomDrawerOpen(true)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setBottomDrawerOpen(true);
-                }
-              }}
-              onMouseDown={e => {
-                if (e.button !== 0) return;
-                const startY = e.clientY;
-                const onFirstMove = (mv: MouseEvent) => {
-                  if (startY - mv.clientY > 6) {
-                    window.removeEventListener('mousemove', onFirstMove);
-                    window.removeEventListener('mouseup', onCancel);
-                    startBottomDrawerResize(startY, true);
-                  }
-                };
-                const onCancel = () => {
-                  window.removeEventListener('mousemove', onFirstMove);
-                  window.removeEventListener('mouseup', onCancel);
-                };
-                window.addEventListener('mousemove', onFirstMove);
-                window.addEventListener('mouseup', onCancel);
-              }}
-              className="flex h-4 shrink-0 cursor-row-resize select-none items-center justify-center gap-1.5 border-t border-[#141517] bg-[#242529] text-[9.5px] text-[#8d939e] hover:bg-[#303237] hover:text-[#e1e3e8]"
-            >
-              <ChevronUp className="h-3 w-3" />
-              <span>بالا کشیدن جدول قطعات و BOM</span>
-            </div>
-          )}
-
           <div
             ref={bottomDrawerRef}
             data-testid="grid-panel-wrapper"
             data-target-size={ratio.gridPct}
             style={
-              isBottomDrawerOpen && bottomDrawerHeightPx !== null
+              bottomDrawerHeightPx !== null
                 ? { height: `${bottomDrawerHeightPx}px` }
                 : undefined
             }
-            className={
-              isBottomDrawerOpen
-                ? `${bottomDrawerHeightPx === null ? ratio.drawerHeightClass : ''} min-w-0 max-w-full shrink-0 overflow-hidden border-t border-[#141517]`
-                : 'hidden'
-            }
+            className="min-w-0 max-w-full overflow-hidden border-t border-[#141517]"
           >
             <StudioCommandGrid />
           </div>
-        </div>
-
-        {isInspectorOpen && (
+            </>,
+            inspector: ['open','collapsed'].includes(ws.layout.items.inspector.mode) || ws.peek==='inspector' ? (
           <>
             {/* RESIZE HANDLE: Drag horizontally with mouse to widen/narrow Left Dock */}
             <div
@@ -1843,10 +1365,11 @@ export function DoorFacadeStudio({
             <div
               data-testid="inspector-dock"
               style={{ width: `${effectiveInspectorWidthPx}px` }}
-              className="min-w-0 max-w-[calc(100%-56px)] shrink-0 overflow-hidden bg-[#28292d]"
+              className="min-w-0 max-w-[calc(100%-56px)] shrink-0 overflow-hidden bg-background"
             >
               <div className="flex h-full min-h-0 flex-col">
-                {isOutlinerOpen ? (
+              {ws.layout.items.tree.mode !== 'open' && (
+                isOutlinerOpen ? (
                   <>
                     <div
                       data-testid="outliner-dock-section"
@@ -1891,26 +1414,75 @@ export function DoorFacadeStudio({
                     <span>ساختار پروژه</span>
                     <span className="text-[9.5px] text-[#7d818b]">نمایش درخت</span>
                   </button>
-                )}
+                )
+              )}
                 <div className="min-h-0 flex-1 overflow-hidden">{activeInspectorNode}</div>
               </div>
             </div>
           </>
+              ) : null,
+          }}/>}
+        {!isShapeStudioOpen&&!isBottomDrawerOpen&&!ws.focus&&(
+            <div
+              data-testid="bottom-drawer-pullup-handle"
+              role="button"
+              tabIndex={0}
+              aria-label="بالا کشیدن منوی پایین"
+              title="کلیک کنید یا به سمت بالا بکشید تا منوی پایین باز شود"
+              onClick={() => setBottomDrawerOpen(true)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setBottomDrawerOpen(true);
+                }
+              }}
+              onMouseDown={e => {
+                if (e.button !== 0) return;
+                const startY = e.clientY;
+                const onFirstMove = (mv: MouseEvent) => {
+                  if (startY - mv.clientY > 6) {
+                    window.removeEventListener('mousemove', onFirstMove);
+                    window.removeEventListener('mouseup', onCancel);
+                    startBottomDrawerResize(startY, true);
+                  }
+                };
+                const onCancel = () => {
+                  window.removeEventListener('mousemove', onFirstMove);
+                  window.removeEventListener('mouseup', onCancel);
+                };
+                window.addEventListener('mousemove', onFirstMove);
+                window.addEventListener('mouseup', onCancel);
+              }}
+              className="flex h-4 shrink-0 cursor-row-resize select-none items-center justify-center gap-1.5 border-t border-[#141517] bg-[#242529] text-[9.5px] text-[#8d939e] hover:bg-[#303237] hover:text-[#e1e3e8]"
+            >
+              <ChevronUp className="h-3 w-3" />
+              <span>بالا کشیدن جدول قطعات و BOM</span>
+            </div>
         )}
       </div>
-      )}
-
+      <div className="pr-6 lg:pr-20" hidden={isShapeStudioOpen || ws.focus || ws.minimized}>
       {/* Bottom AutoCAD Status & Command Strip */}
       <StudioBottomBar
+        showNestingButton={!projectNavigation}
         onEnterNesting={onEnterNesting}
         onOpenConvertOrder={onOpenConvertOrder}
         projectTitle={projectTitle}
         customerName={customerName}
         orderCode={orderId}
       />
+      </div>
+
+      {!isShapeStudioOpen && !ws.minimized && <button type="button" className="kw-edge" title={'تمرکز روی بوم '+ws.book.shortcut} data-testid="kw-edge"
+        aria-label="تغییر حالت تمرکز بوم" aria-pressed={ws.focus} onClick={ws.toggleFocus}><Focus size={13}/><span className={ws.focus ? '' : 'hidden lg:inline'}>{ws.focus ? 'بازگشت به پنل‌ها' : 'تمرکز'}</span></button>}
 
       {/* Custom App Right-Click Context Menu */}
       <StudioContextMenu
+        onOpenRowDetails={rowId => {
+          useStudioStore.getState().setActiveRow(rowId);
+          useStudioStore.getState().setActiveBottomTab('staves_tree');
+          ws.panel('grid', 'open');
+          setDetailsRow(rowId);
+        }}
         target={contextMenuTarget}
         onClose={() => setContextMenuTarget(null)}
         onToggleFullscreen={handleToggleFullscreen}

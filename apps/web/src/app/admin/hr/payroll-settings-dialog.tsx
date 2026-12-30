@@ -53,6 +53,9 @@ interface SettingsForm {
   standardWorkingDaysPerMonth: string;
   monthlyWorkHours: string;
   dailyWorkHours: string;
+  threshold:string;
+  hourlyLimit:string;
+  shifts:string;
   overtimePercent: string;
   holidayPercent: string;
   nightShiftPercent: string;
@@ -97,6 +100,9 @@ function buildFormFromData(data?: Partial<PayrollSetting> | null): SettingsForm 
       src.standardWorkingDaysPerMonth ?? 30,
     ),
     monthlyWorkHours: roundClean(src.monthlyWorkHours ?? 220),
+    threshold:String(src.longTermLeaveThresholdDays??5),
+    hourlyLimit:String(src.maxHourlyLeaveHoursPerDay??4),
+    shifts:Array.isArray(src.shiftDefinitions)?src.shiftDefinitions.join("\n"):"",
     dailyWorkHours: roundClean(src.dailyWorkHours ?? 8),
     overtimePercent: roundClean((src.overtimeMultiplier ?? 1.4) * 100),
     holidayPercent: roundClean((src.holidayMultiplier ?? 1.4) * 100),
@@ -308,6 +314,9 @@ export function PayrollLawsEditor({
         standardWorkingDaysPerMonth: standardDays,
         monthlyWorkHours: monthlyHours,
         dailyWorkHours: dailyHours,
+        longTermLeaveThresholdDays:Number(form.threshold),
+        maxHourlyLeaveHoursPerDay:Number(form.hourlyLimit),
+        ...(form.shifts!==buildFormFromData(settingsQuery.data).shifts?{shiftDefinitions: form.shifts.split("\n").map(s=>s.trim()).filter(Boolean)}:{}),
         overtimeMultiplier: overtimeMult,
         holidayMultiplier: holidayMult,
         nightShiftMultiplier: nightShiftMult,
@@ -709,6 +718,9 @@ export function PayrollLawsEditor({
             </span>
           </div>
 
+          <label>حد مرخصی بلندمدت (روز)<Input type="number" min={1} max={90} disabled={!canEdit} value={form.threshold} onChange={e=>setForm({...form,threshold:e.target.value})}/></label>
+          <label>سقف مرخصی ساعتی روزانه<Input type="number" min={1} max={12} disabled={!canEdit} value={form.hourlyLimit} onChange={e=>setForm({...form,hourlyLimit:e.target.value})}/></label>
+          <label>شیفت‌ها (هر خط یک شیفت)<textarea className="block w-full border bg-background" disabled={!canEdit} value={form.shifts} onChange={e=>setForm({...form,shifts:e.target.value})}/></label>
           <div>
             <label className="mb-1 block font-semibold text-foreground">
               ساعات کار موظفی روزانه

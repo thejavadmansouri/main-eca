@@ -9,7 +9,6 @@ import {
   Archive,
   Recycle,
   ShieldAlert,
-  Sparkles,
   CheckCircle2,
   ChevronDown,
   FileCode,
@@ -368,14 +367,15 @@ export function SawOptimizerToolbar({
             variant="outline"
             size="sm"
             onClick={() => setCompareOpen(true)}
-            className="h-8 rounded-xl text-xs gap-1.5 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10"
+            className="h-8 rounded-md text-xs gap-1.5"
           >
             <Scale className="size-3.5" />
-            <span>کدام سایز ورق به‌صرفه‌تر است؟</span>
+            <span>مقایسه اندازه ورق</span>
           </Button>
 
           <button
             type="button"
+            aria-pressed={state.useOffcutsFirst}
             onClick={() => onChange({ useOffcutsFirst: !state.useOffcutsFirst })}
             className={`h-8 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${
               state.useOffcutsFirst
@@ -395,10 +395,7 @@ export function SawOptimizerToolbar({
             )}
           </button>
 
-          <Badge variant="outline" className="text-[10px] font-mono bg-muted/40 gap-1">
-            <Sparkles className="size-3 text-indigo-500" />
-            <span>{toFa(nestingResult.totalCandidatesEvaluated)} حالت بررسی شد</span>
-          </Badge>
+
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

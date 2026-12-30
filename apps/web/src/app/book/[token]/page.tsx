@@ -21,6 +21,7 @@ import {
   BOOKING_PURPOSE_LABELS,
   bookPublicAppointment,
   cancelPublicAppointment,
+  respondPublicAppointment,
   confirmPublicAppointment,
   getPublicAvailability,
   getPublicBooking,
@@ -132,7 +133,7 @@ export default function PublicBookingPage() {
         ? reschedulePublicAppointment(token, { startTime: selectedStart! })
         : bookPublicAppointment(token, {
             startTime: selectedStart!,
-            name: name || undefined,
+            name: name.trim() || undefined,
             phone: phone || undefined,
             email: email || undefined,
           }),
@@ -161,13 +162,13 @@ export default function PublicBookingPage() {
   });
 
   const cancelMutation = useMutation({
-    mutationFn: () => cancelPublicAppointment(token, {}),
+    mutationFn: () => context?.purpose === "CONFIRM" ? respondPublicAppointment(token, "DECLINED") : cancelPublicAppointment(token, {}),
     onSuccess: () => {
-      setSuccess("این قرار لغو شد.");
+      setSuccess(context?.purpose === "CONFIRM" ? "عدم حضور شما ثبت شد." : "این قرار لغو شد.");
       setError(null);
       refresh();
     },
-    onError: (cause) => setError(cause instanceof Error ? cause.message : "لغو انجام نشد."),
+    onError: (cause) => setError(cause instanceof Error ? cause.message : "ثبت درخواست انجام نشد."),
   });
 
   const days = React.useMemo(
@@ -257,6 +258,9 @@ export default function PublicBookingPage() {
           </Badge>
         </header>
 
+        {!context.appointment && context.type && (
+          <p className="text-center font-bold">{context.type.title} · {context.type.durationMinutes.toLocaleString("fa-IR")} دقیقه</p>
+        )}
         {appointmentSummary(context)}
 
         {success ? (
@@ -277,14 +281,14 @@ export default function PublicBookingPage() {
               با تأیید، وضعیت پاسخ شما برای مسئول قرار ثبت می‌شود. بازکردن این صفحه به‌تنهایی چیزی را تغییر نمی‌دهد.
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => confirmMutation.mutate()} disabled={confirmMutation.isPending}>
+              <Button onClick={() => confirmMutation.mutate()} disabled={confirmMutation.isPending || cancelMutation.isPending}>
                 {confirmMutation.isPending ? "در حال ثبت…" : "حضور را تأیید می‌کنم"}
                 {!confirmMutation.isPending && <Check className="ms-1 size-4" />}
               </Button>
               <Button
                 variant="outline"
                 onClick={() => cancelMutation.mutate()}
-                disabled={cancelMutation.isPending}
+                disabled={confirmMutation.isPending || cancelMutation.isPending}
               >
                 نمی‌توانم شرکت کنم
               </Button>
@@ -299,7 +303,7 @@ export default function PublicBookingPage() {
             <Button
               variant="destructive"
               onClick={() => cancelMutation.mutate()}
-              disabled={cancelMutation.isPending}
+              disabled={confirmMutation.isPending || cancelMutation.isPending}
             >
               {cancelMutation.isPending ? "در حال لغو…" : "قرار را لغو می‌کنم"}
             </Button>
@@ -395,7 +399,7 @@ export default function PublicBookingPage() {
 
             <Button
               className="w-full"
-              disabled={!selectedStart || bookMutation.isPending}
+              disabled={!selectedStart || bookMutation.isPending || (context.purpose === "BOOK" && name.trim().length < 2)}
               onClick={() => bookMutation.mutate()}
             >
               {bookMutation.isPending ? (

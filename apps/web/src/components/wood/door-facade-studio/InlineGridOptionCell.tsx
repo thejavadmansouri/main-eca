@@ -27,7 +27,7 @@ import {
   formatInlineOptionDisplay,
   getEffectiveCapMode,
   getStudioGridClipboard,
-  GRID_INLINE_OPTION_BY_ID,
+  optionMetaForRow,
   isOptionApplicableToRow,
   PANEL_CUTOUT_PRESETS,
   removePanelFeature,
@@ -132,7 +132,7 @@ export function InlineGridOptionCell({
   onNotify,
   onLiveNumberText,
 }: InlineGridOptionCellProps): React.JSX.Element {
-  const meta: GridInlineOptionMeta | undefined = GRID_INLINE_OPTION_BY_ID[optionId];
+  const meta: GridInlineOptionMeta | undefined = optionMetaForRow(row, optionId);
   const [open, setOpen] = React.useState(false);
   const [highlightIdx, setHighlightIdx] = React.useState(0);
   const [searchQuery, setSearchQuery] = React.useState('');

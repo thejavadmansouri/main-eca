@@ -1,5 +1,99 @@
 # Changelog
 
+## Unreleased
+
+- Studio now lists saved server projects from draft summaries, fetches each model on demand, and renders glass infill transparently in the assembled view.
+
+- Streamlined the Persian Studio project screen, drawing palette, advanced workspace and cutting view. Selection no longer draws accidental rectangles. Returning from nesting restores the board zoom, pan, snapping preference and 2D or 3D mode. Empty projects now show one instruction in place of a manufacturing error.
+
+- Freeform CNC nesting separates stock by material and thickness. Studio checks every sheet against the project piece list and offers a review-only ArtCAM ZIP with closed contours, machining layers and a per-sheet manifest. Manufacturing issues linked to a row now reopen that row for editing.
+
+- Rectangular drawing board panels can snap to parallel edges and attach to six faces in 3D. Saved connections follow edits to the base panel. The preview highlights overlapping panel bounds and blocks conflicting connections. Missing references and collisions after edits appear in manufacturing checks.
+
+- The drawing board now lays out editable hinge cups on rectangular panels and cabinet doors and paired slide holes on drawer sides. Finished dimensions drive the bore centers, 3D markers and machining records. The ArtCAM review DXF keeps bores as circles and labels front and back layers separately, viewed from the front without flipping. Check drilling dimensions against the actual fittings and workshop settings.
+
+- Studio adds arched sheet parts, convex and concave bent panels, four-stave boxes, regular polygons and round-corner columns to the drawing board. The board and advanced Studio share cross-sections, face editing, project history and manufacturing rows. New four-stave boxes use the full finished width of each face. Pressing Enter and leaving a stave field no longer records a duplicate edit.
+
+- Studio now builds standalone base cabinets and mixed interiors on the board. Arrange up to four bays with doors, open shelves or drawer stacks, inspect the inside without removing fronts, and add a stemware rack below the coffee bar display shelf. Dividers, drawers and shelves rebuild from the current carcass dimensions. The island back follows the offset body under the worktop.
+
+- Studio's drawing board now assembles a shelf between two side panels, with generated or existing sides, additional shelves, an optional countertop and a front. Mounted groups stay together in 3D and retain independent machining and nesting rows. Missing parts and interference block manufacturing until repaired or detached.
+
+- Loose sketches can become shelves, left or right sides, countertops or door fronts on the Studio board. The 3D properties panel uses the same part type and dimensions as the drawing, with local contours and machining preserved for nesting.
+
+- Studio's drawing board now supports per-shape names, quantities, materials, finishes, grain and rectangular edge and hardware settings. Coffee bars and islands can be built from dimensions alongside loose panels, edited by part and face, viewed in 3D and sent to the shared nesting plan. New bodies use the selected stock thickness for the base, doors and plinth.
+
+- Column staves and polygon faces share the door grid and expanded fields. Hardware, PVC, finish and cutting allowances apply to the selected panel while the assembly path stays intact.
+
+- Studio quick entry now edits an individual column face or stave with the door design tools. Independent stave heights and face machining follow the selection through the cutting list and CNC plan.
+
+- Studio keeps canvas selection and visible pieces synchronized during undo and redo. The sketch and combination previews have their own history in the top bar.
+
+- Studio can draw circles, ellipses, semicircles and polygons on the board. The sketch tool suggests closed contours from drawn edges and lets users preview cuts before applying them.
+
+- Studio supports free rotation on the simple canvas and for the second shape during combination. Panel stock and machining coordinates stay local to the part.
+
+- Studio combines two flat panels with a live preview, exchanges closed shapes with the advanced editor and records the outer contour separately from the rectangular stock for DXF review.
+
+- Studio supports editable curved grooves, rectangular pockets, through cuts and raised pads on a panel. Shape tabs show their own tools and dimensions.
+
+- Studio opens new projects on a simple panel canvas with drag, resize, millimetre entry, clipboard commands, undo and redo. Advanced tools and editable samples remain available. Shape drags now record a single undo step.
+
+- Removed the floating design preview toolbar on desktop and mobile. Saved appearance preferences and read-only notifications remain active.
+
+- Studio — interactive Cafe Bar starter, searchable projects and samples, quick focus and project switching, on-demand nesting, and closed DXF contours for ArtCAM review.
+- CRM — allow a no-call task when the only calls happened before the lead entered its current stage.
+- HR — coordinated salary voucher reversals for administrators and local comparison of payroll exports with configurable bank response columns and statuses.
+
+- Payroll — separate salary and advance voucher sources, guard manual reversals, reconcile eligibility at finalization, settle zero-net slips and require confirmation for overlapping Paya exports and log each issued file.
+
+- CRM — sales tasks, stage history, pipelines, goals, reports, inquiry forms and optional coaching. No-call reminders check activity since entry into the current stage.
+
+- Studio — isolate template and sample projects, guard unsaved work, count physical blanks, show blocking DFM issues before nesting and export a part-local machining review report.
+
+- Studio S7 — Render on demand with preview finishes, lighting, shadows and downloadable PNG.
+
+- Studio S6 — Build and resize linear kitchen runs with base units, wall units, doors and shelves.
+
+- Studio S5 — Draw a custom arch in its own tab and place it on a resizable Cafe Bar.
+
+- Studio S4 — Persist profile dimensions and safely rebuild anchored fronts after resizing.
+
+- Studio S3 — Attach profiles to the front with explicit edge anchors and flush joints.
+
+- Studio S2 — Extrude closed relief profiles and single polygon pockets with a solid floor.
+
+- Studio S1 — start an empty counter with three dimensions. Open sample projects on demand.
+
+- Studio — fit the 2D blueprint to the available viewport and give the canvas more room in fresh default layouts.
+
+- Studio — panel paste uses the existing surface converter for curved profiles, with explicit through or blind depth and separate project part actions. New sessions start with an empty shape clipboard.
+
+- Studio — edit dimensions, material and inspector sections in compact right-click submenus.
+
+- Studio — top-bar fullscreen and part-specific settings from the context menu.
+
+- Studio — compact submenu headers with minimize, maximize, restore, close and individual workspace display preferences.
+
+- Studio — grouped View and Settings controls, per-workspace menu order and overflow, optional manufacturing defaults bar.
+
+- Studio — dockable panel groups, floating windows, panel recovery, Canvas Focus, user layouts and validated workspace import/export.
+
+- Studio groups project actions, workspace views and manufacturing defaults into three top bars. Project settings and the sample project are in File. Undo and redo follow the active editor.
+
+- Studio now has a collapsible labeled tool dock, cross-category model search, direct blank assembly creation and shortcuts to inspector sections.
+
+- Studio M2 adds blank parametric assemblies and nested furniture editing. Composite merges retain quantities and edge options. Rebuilds preserve manual joints, constraints and dimension overrides, and removed dependencies require review before production.
+
+- HR now supports attendance-based payroll defaults, period finalization, treasury-backed salary and advance payments, employee payslip printing and a five-sheet period workbook.
+- Workshop tools and machines now support archival, equipment links, assigned-user reminders and repair orders. Added an admin opening fixed-asset register with monthly straight-line depreciation and scrap vouchers. Apply the equipment, fixed-asset and payroll attendance migrations before deployment.
+
+- Studio M0 validates sheet inputs and placements, fits curved presets to their requested bounds, and preserves DXF bulges during freeform nesting import.
+- Studio M1 binds manager approval to the compiled plan and revision, revokes stale links on edits, and requires manager approval for agent-created drafts. Apply migration 20261229031500_studio_approval_plan before deployment. Reopen and approve previously locked, unconverted manager drafts before conversion.
+
+- Fix public appointment responses, booking lead time, cancellation delivery, SMTP TLS and CRM refresh. Add calendar resource, reminder and email settings, manual Google pull, watch renewal, daily CRM actions, Kanban drag and drop, and after-sales assignment. Add customer CRM summaries, upcoming portal appointments, scoped reminder links, optional Google auto-sync and paginated CRM APIs. Standalone public bookings require migration 20261229100000_public_booking_resources.
+
+- Studio 2D blueprint adds temporary distance, angle and rectangular area measurements with snapping and axis locking.
+
 ## v0.1
 
 - Initial Project
@@ -26,6 +120,13 @@
 ---
 
 ## Unreleased
+
+### ترمیم تاریخچه Migrationهای Prisma و آماده‌سازی محیط ابری Codespaces (2026-12-28)
+
+- افزودن مایگریشن جبرانی idempotent در `apps/api/prisma/migrations/20261014000000_erp_core_modules_catchup` برای ۵۳ جدول، ۵ enum، ۱۹ ستون و ایندکس‌ها/کلیدهای خارجی جاافتاده بین `20261013` و `20261119` (از جمله `ProductionOrder` و `WoodOffcut`) به‌گونه‌ای که هم روی دیتابیس کاملاً خالی (`prisma migrate deploy`) بدون خطای `P3018` اجرا شود و هم روی نصب‌های موجود بدون تداخل و از دست رفتن داده اعمال گردد.
+- افزودن مایگریشن `20261228000000_cheque_status_and_machine_index_catchup` برای همگام‌سازی مقادیر `ChequeStatus` (`PASSED`, `RETURNED`, `CANCELLED`) و ایندکس `Machine_code_idx`.
+- بازطراحی `.devcontainer/devcontainer.json` همراه با `.devcontainer/docker-compose.yml` (PostgreSQL 17 ایزوله)، `.devcontainer/post-create.sh` (تولید امن `JWT_SECRET`، اجرای `prisma migrate deploy` و سید امن `seed.ts` + `seed-dev.ts`)، پورت‌های خصوصی `3000`/`3001` و بهینه‌سازی حافظه برای Codespace با ۲ هسته و ۸ گیگابایت رم.
+- افزودن پشتیبانی دامنه‌های پیش‌نمایش Codespaces (`*.app.github.dev`, `*.github.dev`) در `apps/web/next.config.ts` (`allowedDevOrigins`) و `apps/api/src/main.ts` (CORS مشروط به `CODESPACES=true`) و مستندسازی گردش کار چندایجنتی و همگام‌سازی امن لوکال در `docs/CLOUD_WORKFLOW.md`.
 
 ### استودیو طراحی شکل و ترکیب حجمی (Shape & Volumetric Studio) در `wood-engine` و `DoorFacadeStudio` (2026-12-21)
 

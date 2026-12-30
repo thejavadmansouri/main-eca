@@ -1,10 +1,11 @@
 "use client";
 
 import * as React from "react";
+import { KARDO_DS_STORAGE_KEY } from "./design-preview-config";
 
 export type KardoDesignMode = "proposed" | "current";
 
-export const KARDO_DS_STORAGE_KEY = "kardo:design-preview-mode";
+export { KARDO_DS_STORAGE_KEY };
 export const KARDO_DS_EVENT = "kardo-ds-mode-change";
 
 const isPreviewEnv = process.env.NEXT_PUBLIC_KARDO_DESIGN_PREVIEW === "1";

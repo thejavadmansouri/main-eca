@@ -10,6 +10,7 @@ import {
 import { newDate } from 'date-fns-jalali/newDate';
 import { getYear } from 'date-fns-jalali/getYear';
 import * as argon2 from 'argon2';
+import { isIBAN } from 'class-validator';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SetKioskPinDto } from '../auth/dto/kiosk-pin.dto';
@@ -1248,6 +1249,9 @@ export class HrService {
       taxBrackets: normalizeTaxBrackets(setting.taxBrackets),
       taminWorkshopCode: setting.taminWorkshopCode ?? null,
       taminWorkshopName: setting.taminWorkshopName ?? null,
+      longTermLeaveThresholdDays: setting.longTermLeaveThresholdDays,
+      maxHourlyLeaveHoursPerDay: setting.maxHourlyLeaveHoursPerDay,
+      shiftDefinitions: setting.shiftDefinitions,
       isCustom: true,
       updatedAt: setting.updatedAt,
     };
@@ -1336,6 +1340,7 @@ export class HrService {
         dto.annualLeaveEntitlementDays ??
         existing?.annualLeaveEntitlementDays ??
         defaults.annualLeaveEntitlementDays,
+      ...(dto.shiftDefinitions !== undefined ? { shiftDefinitions: dto.shiftDefinitions } : {}),
       ...(dto.longTermLeaveThresholdDays !== undefined
         ? { longTermLeaveThresholdDays: Math.round(dto.longTermLeaveThresholdDays) }
         : {}),
@@ -1916,8 +1921,12 @@ export class HrService {
       : standardDays;
     const workingDays = dto.workingDays ?? autoWorkingDays;
 
-    const overtimeHours = dto.overtimeHours ?? 0;
-    const delayHours = Math.max(0, dto.delayHours ?? 0);
+    const attendance = await this.prisma.employeeAttendance.findMany({
+      where: { employeeId: dto.employeeId, workDate: { gte: new Date(activeWindow.activeStartMs), lt: new Date(activeWindow.activeEndMs) } },
+      select: { workDate: true, delayMinutes: true, overtimeMinutes: true, status: true },
+    });
+    const overtimeHours = dto.overtimeHours ?? attendance.reduce((n, row) => n + Math.max(0, row.overtimeMinutes ?? 0), 0) / 60;
+    const delayHours = Math.max(0, dto.delayHours ?? attendance.reduce((n, row) => n + Math.max(0, row.delayMinutes ?? 0), 0) / 60);
     const leaveDays =
       dto.leaveDays ??
       (await this.approvedLeaveDays(
@@ -1927,7 +1936,7 @@ export class HrService {
         undefined,
         dailyHours,
       ));
-    const absenceDays = dto.absenceDays ?? 0;
+    const absenceDays = dto.absenceDays ?? new Set(attendance.filter(row => row.status === 'UNAUTHORIZED_ABSENCE').map(row => row.workDate.getTime())).size;
 
     // مرخصی بدون حقوق و غیبت از کارکرد کسر می‌شود (حقوق و مزایای وابسته به کارکرد).
     const unpaidLeaveDays = await this.approvedLeaveDays(
@@ -1951,6 +1960,7 @@ export class HrService {
         `;
       }
 
+      await this.lockPayrollPeriod(tx, dto.periodId);
       // فیش پرداخت‌شده نباید با محاسبهٔ دوباره به «تأییدشده» برگردد.
       const existingSlip = await tx.payrollSlip.findUnique({
         where: {
@@ -2008,7 +2018,8 @@ export class HrService {
       const slipData = {
         contractId: contractPack.primaryContract.id,
         ...computed,
-        isManuallyEdited: false,
+        attendanceDerived: dto.overtimeHours == null && dto.delayHours == null && dto.absenceDays == null,
+        isManuallyEdited: dto.overtimeHours != null || dto.delayHours != null || dto.absenceDays != null,
         status: 'CONFIRMED',
       };
 
@@ -2087,6 +2098,7 @@ export class HrService {
 
   // ───────────────────────── ویرایش و تنظیم دستی اقلام فیش حقوقی ─────────────────────────
   async updatePayrollSlip(id: string, dto: UpdatePayrollSlipDto) {
+    if (dto.status === 'PAID') throw new BadRequestException('پرداخت را از مسیر تسویه حقوق ثبت کنید.');
     const runInTx = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`
@@ -2116,6 +2128,7 @@ export class HrService {
         );
       }
 
+      await this.lockPayrollPeriod(tx, existing.periodId);
       const period = existing.period;
       const employee = existing.employee;
       const { startMs: periodStartMs, endMs: periodEndMs } =
@@ -2239,9 +2252,6 @@ export class HrService {
           ...computed,
           isManuallyEdited: true,
           status: dto.status || existing.status,
-          ...(dto.status === 'PAID' && !existing.paidAt
-            ? { paidAt: new Date() }
-            : {}),
           ...(dto.paymentReference !== undefined && {
             paymentReference: dto.paymentReference,
           }),
@@ -2264,20 +2274,11 @@ export class HrService {
   }
 
   // ───────────────────────── محاسبه دسته‌ای کلیه پرسنل در یک دوره ─────────────────────────
-  async batchCalculatePayroll(periodId: string, defaultWorkingDays?: number) {
-    const period = await this.prisma.payrollPeriod.findUnique({
-      where: { id: periodId },
-    });
-    if (!period) throw new NotFoundException('دوره حقوق یافت نشد.');
-
-    const rates = await this.resolvePayrollRates(period.year);
-    const workingDaysToUse =
-      defaultWorkingDays !== undefined
-        ? defaultWorkingDays
-        : rates.standardWorkingDaysPerMonth > 0
-          ? rates.standardWorkingDaysPerMonth
-          : 30;
-
+  private async eligiblePayrollEntries(
+    client: Prisma.TransactionClient,
+    period: {year: number; month: number},
+    workingDaysToUse: number,
+  ) {
     const {
       startMs: periodStartMs,
       endMs: periodEndMs,
@@ -2285,7 +2286,7 @@ export class HrService {
       endDate: periodEnd,
     } = this.getJalaliMonthBoundsUtc(period.year, period.month);
 
-    const candidateEmployees = await this.prisma.employee.findMany({
+    const candidateEmployees = await client.employee.findMany({
       where: {
         OR: [
           { isActive: true },
@@ -2295,6 +2296,7 @@ export class HrService {
       },
       select: {
         id: true,
+        personnelCode: true,
         isActive: true,
         hireDate: true,
         terminationDate: true,
@@ -2320,9 +2322,7 @@ export class HrService {
       },
     });
 
-    const dailyHours = rates.dailyWorkHours > 0 ? rates.dailyWorkHours : 8;
-
-    const eligibleEntries = candidateEmployees
+    return candidateEmployees
       .map((emp) => {
         if (emp.hireDate && new Date(emp.hireDate) >= periodEnd) return null;
         if (
@@ -2365,6 +2365,25 @@ export class HrService {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
+  }
+
+  async batchCalculatePayroll(periodId: string, defaultWorkingDays?: number) {
+    const period = await this.prisma.payrollPeriod.findUnique({
+      where: { id: periodId },
+    });
+    if (!period) throw new NotFoundException('دوره حقوق یافت نشد.');
+
+    const rates = await this.resolvePayrollRates(period.year);
+    const workingDaysToUse =
+      defaultWorkingDays !== undefined
+        ? defaultWorkingDays
+        : rates.standardWorkingDaysPerMonth > 0
+          ? rates.standardWorkingDaysPerMonth
+          : 30;
+
+    const eligibleEntries = await this.eligiblePayrollEntries(this.prisma, period, workingDaysToUse);
+    const dailyHours = rates.dailyWorkHours > 0 ? rates.dailyWorkHours : 8;
+
     // فیش‌های پرداخت‌شده، ویرایش‌شده دستی یا دارای کارکرد/مزایا/کسورات سفارشی بدون فیلتر پیشینی محافظت می‌شوند
     // تا فیش پرسنل وسط‌ماه که دستی روی ۳۰ روز تنظیم شده نیز از بازنویسی در امان بماند.
     const candidateSlips = await this.prisma.payrollSlip.findMany({
@@ -2380,6 +2399,7 @@ export class HrService {
         bonusAndPerks: true,
         loanDeductions: true,
         overtimeHours: true,
+        attendanceDerived: true,
         delayHours: true,
         absenceDays: true,
         holidayHours: true,
@@ -2465,9 +2485,11 @@ export class HrService {
         hasManualLoan ||
         hasCustomBonus ||
         hasCustomLeave ||
-        (s.overtimeHours ?? 0) > 0 ||
-        (s.delayHours ?? 0) > 0 ||
-        (s.absenceDays ?? 0) > 0 ||
+        (!s.attendanceDerived && (
+          (s.overtimeHours ?? 0) > 0 ||
+          (s.delayHours ?? 0) > 0 ||
+          (s.absenceDays ?? 0) > 0
+        )) ||
         (s.holidayHours ?? 0) > 0 ||
         (s.nightShiftHours ?? 0) > 0 ||
         (s.missionAllowance ?? 0) > 0 ||
@@ -2513,6 +2535,67 @@ export class HrService {
     };
   }
 
+  private async lockPayrollPeriod(tx: Prisma.TransactionClient, id: string) {
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT "id" FROM "PayrollPeriod" WHERE "id" = ${id} FOR UPDATE`;
+    }
+    const row = await tx.payrollPeriod.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('دوره یافت نشد.');
+    if (['FINALIZED','PAID','LOCKED'].includes(row.status)) throw new BadRequestException('دوره بسته است.');
+    return row;
+  }
+
+  async payrollWorkbook(id: string) {
+    const period = await this.prisma.payrollPeriod.findUnique({where:{id}});
+    if (!period) throw new NotFoundException('دوره پیدا نشد.');
+    const {startDate,endDate} = this.getJalaliMonthBoundsUtc(period.year, period.month);
+    const {year,month}=period;
+    const [employees,attendance,leaves,advances,slips] = await this.prisma.$transaction([
+      this.prisma.employee.findMany({select:{id:true,personnelCode:true,firstName:true,lastName:true,jobTitle:true,isActive:true}}),
+      this.prisma.employeeAttendance.findMany({where:{workDate:{gte:startDate,lt:endDate}},select:{employeeId:true,workDate:true,workedMinutes:true,delayMinutes:true,overtimeMinutes:true,status:true}}),
+      this.prisma.employeeLeave.findMany({where:{startDate:{lt:endDate},endDate:{gte:startDate}},select:{employeeId:true,startDate:true,endDate:true,leaveType:true,status:true,days:true,hours:true}}),
+      this.prisma.salaryAdvance.findMany({where:{periodYear:year,periodMonth:month},select:{employeeId:true,amount:true,status:true,paidDate:true}}),
+      this.prisma.payrollSlip.findMany({where:{periodId:id},select:{employeeId:true,status:true,workingDays:true,totalGrossSalary:true,workerInsurance:true,incomeTax:true,loanDeductions:true,otherDeductions:true,netPayable:true}}),
+    ]);
+    const XLSX = await import('xlsx');
+    const book = XLSX.utils.book_new();
+    const codes = new Map(employees.map(e=>[e.id,e.personnelCode]));
+    const sheet=(title:string, headers:string[],rows:unknown[][])=>{
+      XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([headers,...rows]),title);
+    };
+    sheet('پرسنل',['کد','نام','نام خانوادگی','سمت','فعال'],employees.map(e=>[e.personnelCode,e.firstName,e.lastName,e.jobTitle,e.isActive]));
+    sheet('تردد',['کد','روز','کارکرد دقیقه','تأخیر دقیقه','اضافه دقیقه','وضعیت'],attendance.map(e=>[codes.get(e.employeeId),e.workDate,e.workedMinutes,e.delayMinutes,e.overtimeMinutes,e.status]));
+    sheet('مرخصی',['کد','شروع','پایان','نوع','وضعیت','روز','ساعت'],leaves.map(e=>[codes.get(e.employeeId),e.startDate,e.endDate,e.leaveType,e.status,e.days,e.hours]));
+    sheet('مساعده',['کد','مبلغ','وضعیت','پرداخت'],advances.map(e=>[codes.get(e.employeeId),e.amount,e.status,e.paidDate]));
+    sheet('حقوق',['کد','وضعیت','کارکرد','ناخالص','بیمه','مالیات','وام','سایر کسورات','خالص'],slips.map(e=>[codes.get(e.employeeId),e.status,e.workingDays,e.totalGrossSalary,e.workerInsurance,e.incomeTax,e.loanDeductions,e.otherDeductions,e.netPayable]));
+    return XLSX.write(book,{type:'buffer',bookType:'xlsx'}) as Buffer;
+  }
+
+  async finalizePayrollPeriod(id: string) {
+    return this.prisma.$transaction(async tx => {
+      const period = await this.lockPayrollPeriod(tx, id);
+      const slips = await tx.payrollSlip.findMany({
+        where: { periodId: id },
+        select: { status: true, employeeId: true, totalDeductions: true, totalGrossSalary: true },
+      });
+      if (!slips.length || slips.some(s=>!['CONFIRMED','PAID'].includes(s.status))) {
+        throw new BadRequestException('دوره باید دارای فیش باشد و همه فیش‌ها تأیید شده باشند.');
+      }
+      if (slips.some(s => s.totalDeductions > s.totalGrossSalary)) {
+        throw new BadRequestException('کسورات بیشتر از حقوق ناخالص است. پیش از نهایی‌سازی مانده را تعیین تکلیف کنید.');
+      }
+      const setting = await tx.payrollSetting.findUnique({where: { year: period.year }});
+      const eligible = await this.eligiblePayrollEntries(tx, period, setting?.standardWorkingDaysPerMonth || 30);
+      const covered = new Set(slips.map(s => s.employeeId));
+      const missing = eligible.filter(({emp}) => !covered.has(emp.id));
+      if (missing.length) {
+        throw new BadRequestException('فیش ' + missing.length + ' نفر صادر نشده است. کد پرسنلی ' +
+          missing.map(({emp}) => emp.personnelCode).join('، '));
+      }
+      return tx.payrollPeriod.update({where:{id},data:{status:slips.every(s=>s.status==='PAID')?'PAID':'FINALIZED'}});
+    });
+  }
+
   private async updatePeriodAggregates(periodId: string, client: any = this.prisma) {
     const slips = await client.payrollSlip.findMany({
       where: { periodId },
@@ -2529,9 +2612,12 @@ export class HrService {
     );
     const totalIncomeTax = slips.reduce((sum: number, s: any) => sum + s.incomeTax, 0);
 
+    const period = await client.payrollPeriod.findUnique({ where: { id: periodId } });
+    const paid = slips.length > 0 && slips.every((s: {status:string}) => s.status === 'PAID');
     await client.payrollPeriod.update({
       where: { id: periodId },
       data: {
+        status: paid ? 'PAID' : period?.status === 'FINALIZED' ? 'FINALIZED' : 'CALCULATED',
         totalGrossPay,
         totalNetPay,
         totalWorkerInsurance,
@@ -2680,8 +2766,21 @@ export class HrService {
   }
 
   // ───────────────────────── فایل واریز گروهی شبا بانکی (پایا / ساتنا) ─────────────────────────
-  async generatePayaPaymentFile(periodId: string) {
-    const period = await this.prisma.payrollPeriod.findUnique({
+  async generatePayaPaymentFile(periodId: string, userId?: string, repeatAfter?: string) {
+    return this.prisma.$transaction(async tx => {
+      // Serialize exports with each other and with paySalary before reading the eligible slips.
+      await tx.$queryRaw`SELECT "id" FROM "PayrollPeriod" WHERE "id" = ${periodId} FOR UPDATE`;
+      return this.buildPayaFile(tx, periodId, userId, repeatAfter);
+    });
+  }
+
+  private async buildPayaFile(
+    tx: Prisma.TransactionClient,
+    periodId: string,
+    userId?: string,
+    repeatAfter?: string,
+  ) {
+    const period = await tx.payrollPeriod.findUnique({
       where: { id: periodId },
       include: {
         slips: {
@@ -2693,6 +2792,10 @@ export class HrService {
       },
     });
     if (!period) throw new NotFoundException('دوره حقوقی مورد نظر یافت نشد.');
+
+    if (period.status !== 'FINALIZED') {
+      throw new BadRequestException('فایل پایا فقط برای دورهٔ نهایی‌شده قابل صدور است.');
+    }
 
     // فیش‌های قبلاً پرداخت‌شده (PAID) یا پیش‌نویس (DRAFT) نباید وارد فایل واریز پایا شوند.
     const skippedPaidCount = period.slips.filter(
@@ -2711,8 +2814,20 @@ export class HrService {
       );
     }
 
-    const withIban = payableSlips.filter((s) => Boolean(s.employee.iban));
-    const missingIban = payableSlips.filter((s) => !s.employee.iban);
+    const validIban = (value: string | null) => {
+      const code = value?.replace(/\s+/g, '').toUpperCase();
+      return !!code && /^IR\d{24}$/.test(code) && isIBAN(code);
+    };
+    const withIban = payableSlips.filter((s) => validIban(s.employee.iban));
+    const missingIban = payableSlips.filter((s) => !validIban(s.employee.iban));
+    if (!withIban.length) throw new BadRequestException('هیچ شماره شبای معتبری برای پرداخت وجود ندارد.');
+    if (withIban.some(s => !Number.isSafeInteger(s.netPayable))) {
+      throw new BadRequestException('مبلغ پرداخت باید عدد صحیح ریالی باشد.');
+    }
+    const csv = (text: string) => {
+      const value = text.replace(/[\r\n]+/g, ' ').replace(/"/g, '""');
+      return '"' + (/^\s*[=+@-]/.test(value) ? "'" : '') + value + '"';
+    };
 
     // فرمت استاندارد پایا بانکی با امضای یونیکد BOM
     const rows = [
@@ -2730,15 +2845,50 @@ export class HrService {
       const desc = `حقوق و دستمزد ${period.title} - ${emp.personnelCode}`;
 
       rows.push(
-        `${rowIdx++},${ibanClean},${amount},"${fullName}",${emp.personnelCode},"${desc}"`,
+        `${rowIdx++},${ibanClean},${amount},${csv(fullName)},${csv(emp.personnelCode)},${csv(desc)}`,
       );
     }
 
     const totalAmount = withIban.reduce((sum, s) => sum + s.netPayable, 0);
+    if (!Number.isSafeInteger(totalAmount)) {
+      throw new BadRequestException('مجموع مبلغ فایل خارج از محدودهٔ مجاز است.');
+    }
+    const scope = { action: 'HR_PAYA_EXPORT', entity: 'PayrollPeriod', entityId: periodId };
+    const history = await tx.auditLog.findMany({
+      where: scope, select: { id: true, newData: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    const slipIds = withIban.map(s => s.id);
+    const current = new Set(slipIds);
+    const repeated = new Set<string>();
+    for (const entry of history) {
+      const ids = (entry.newData as Prisma.JsonObject | null)?.slipIds;
+      if (Array.isArray(ids)) {
+        for (const id of ids) if (typeof id === 'string' && current.has(id)) repeated.add(id);
+      }
+    }
+    const previous = history[0];
+    if (repeated.size && repeatAfter !== previous.id) {
+      throw new ConflictException({
+        error: 'PAYROLL_EXPORT_OVERLAP', previousId: previous.id, repeatedCount: repeated.size,
+        message: 'برخی فیش‌ها قبلاً در فایل پایا صادر شده‌اند. ابتدا نتیجهٔ پرداخت قبلی را بررسی کنید.',
+      });
+    }
+    const audit = await tx.auditLog.create({
+      data: {
+        ...scope, userId: userId || null,
+        // PostgreSQL's default now() is the transaction start, which may precede a lock wait.
+        createdAt: new Date(Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1)),
+        newData: {
+          totalAmount, slipIds, excludedSlipIds: missingIban.map(s => s.id),
+          ...(repeated.size ? { repeatAfter: previous.id, repeatedCount: repeated.size } : {}),
+        },
+      },
+    });
 
     return {
       periodTitle: period.title,
-      fileName: `PAYA_PAYROLL_${period.year}_${String(period.month).padStart(2, '0')}.csv`,
+      fileName: `PAYA_PAYROLL_${period.year}_${String(period.month).padStart(2, '0')}_${audit.id}.csv`,
       csvContent: '\uFEFF' + rows.join('\r\n'),
       recordCount: withIban.length,
       totalAmount,

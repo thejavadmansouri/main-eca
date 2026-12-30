@@ -1,3 +1,6 @@
+import { panelBox } from '../panel-layout';
+import { panelBoundary } from '../panel-boolean';
+import { pasteSize } from '../paste-size';
 import { create } from 'zustand';
 import {
   CABINET_SHAPES_LIBRARY,
@@ -23,10 +26,12 @@ export interface ShapeClipboardItem {
   widthMm: number;
   heightMm: number;
   sourceTabTitle: string;
+  archDepth?: number;
 }
 
 export interface ShapeStudioTab {
   doc: ShapeDocumentSpec;
+  archDepth?: number;
   selectedLayerId: string | null;
   selectedSegIndex: number;
   selectedVertexIndex: number;
@@ -148,11 +153,7 @@ function makeTabSpec(params: {
   };
 }
 
-function createInitialTabs(): { tabs: ShapeStudioTab[]; clipboard: ShapeClipboardItem } {
-  const arch = getTemplate('arch_three_center');
-  const islandCut = getTemplate('cab_island_end');
-  const hoodSemi = getTemplate('hood_semi');
-
+function createInitialTabs(): { tabs: ShapeStudioTab[]; clipboard: null } {
   const tabs: ShapeStudioTab[] = [
     makeTabSpec({
       id: 'shape-tab-1',
@@ -161,81 +162,13 @@ function createInitialTabs(): { tabs: ShapeStudioTab[]; clipboard: ShapeClipboar
       initialShapeId: 'arch_three_center',
     }),
     makeTabSpec({
-      id: 'shape-tab-2',
-      titleFa: 'کافی‌بار',
-      kind: 'COFFEE_BAR',
-      initialLayer: {
-        id: 'shape-lyr-1',
-        nameFa: arch.nameFa,
-        op: 'SUBTRACT',
-        visible: true,
-        locked: false,
-        xMm: 0,
-        yMm: -220,
-        widthMm: 1260,
-        heightMm: 920,
-        rotDeg: 0,
-        depthMode: 'THROUGH',
-        skinMethod: '5+3',
-        normGeom: clonePolyarcGeom(arch.geom),
-      },
-    }),
-    makeTabSpec({
-      id: 'shape-tab-3',
-      titleFa: 'جزیره آشپزخانه',
-      kind: 'ISLAND',
-      initialLayer: {
-        id: 'shape-lyr-2',
-        nameFa: islandCut.nameFa,
-        op: 'SUBTRACT',
-        visible: true,
-        locked: false,
-        xMm: 0,
-        yMm: -240,
-        widthMm: 900,
-        heightMm: 420,
-        rotDeg: 0,
-        depthMode: 'THROUGH',
-        skinMethod: '3+3+3',
-        normGeom: clonePolyarcGeom(islandCut.geom),
-      },
-    }),
-    makeTabSpec({
-      id: 'shape-tab-4',
-      titleFa: 'باکس بالای گاز',
-      kind: 'HOOD',
-      initialLayer: {
-        id: 'shape-lyr-3',
-        nameFa: hoodSemi.nameFa,
-        op: 'ADD',
-        visible: true,
-        locked: false,
-        xMm: 0,
-        yMm: -280,
-        widthMm: 980,
-        heightMm: 340,
-        rotDeg: 0,
-        depthMode: 'THROUGH',
-        skinMethod: 'Kerf 16+3',
-        normGeom: clonePolyarcGeom(hoodSemi.geom),
-      },
-    }),
-    makeTabSpec({
       id: 'shape-tab-5',
       titleFa: 'درب و نمای CNC',
       kind: 'DOOR_PANEL',
     }),
   ];
 
-  const clipboard: ShapeClipboardItem = {
-    nameFa: arch.nameFa,
-    normGeom: clonePolyarcGeom(arch.geom),
-    widthMm: arch.defaultWidthMm,
-    heightMm: arch.defaultHeightMm,
-    sourceTabTitle: 'بوم طراحی شکل',
-  };
-
-  return { tabs, clipboard };
+  return { tabs, clipboard: null };
 }
 
 export interface PasteShapeOptions {
@@ -250,6 +183,8 @@ export interface ShapeStudioStoreState {
   tabs: ShapeStudioTab[];
   activeTabId: string;
   clipboard: ShapeClipboardItem | null;
+  copiedRow: StudioRow | null;
+  copyRow: (row: StudioRow) => void;
   viewportMode: 'SPLIT' | '2D' | '3D';
   explodePct: number;
   showRemoved: boolean;
@@ -260,6 +195,7 @@ export interface ShapeStudioStoreState {
 
   setActiveTab: (tabId: string) => void;
   addNewTab: (kind?: ShapeHostKind, titleFa?: string) => string;
+  openArch: (geom:PolyarcGeom,depth:number)=>void;
   openProjectPresetAsTab: (presetId: string) => string;
   openExternalProjectAsTab: (params: {
     id: string;
@@ -317,7 +253,7 @@ function mutateActiveTab(
       if (t.doc.id !== state.activeTabId) return t;
       const before = recordUndo ? cloneDoc(t.doc) : null;
       const updated = updater(t);
-      if (!recordUndo || !before) return updated;
+      if (!recordUndo || !before || updated === t) return updated;
       return {
         ...updated,
         undoStack: [...t.undoStack.slice(-(MAX_UNDO - 1)), before],
@@ -333,6 +269,8 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
   tabs: init.tabs,
   activeTabId: init.tabs[0]!.doc.id,
   clipboard: init.clipboard,
+  copiedRow: null,
+  copyRow: row => set({ copiedRow: row, clipboard: null }),
   viewportMode: 'SPLIT',
   explodePct: 0,
   showRemoved: true,
@@ -346,9 +284,18 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
   addNewTab: (kind = 'SHAPE_CANVAS', titleFa) => {
     const id = `shape-tab-${tabCounter++}`;
     const label = titleFa?.trim() || `طرح جدید ${tabCounter - 10}`;
-    const tab = makeTabSpec({ id, titleFa: label, kind, initialShapeId: 'cab_island_end' });
+    const tab = makeTabSpec({ id, titleFa: label, kind, initialShapeId: 'door_rect' });
     set(s => ({ tabs: [...s.tabs, tab], activeTabId: id }));
     return id;
+  },
+
+  openArch: (geom,depth) => {
+    const id = `shape-tab-${tabCounter++}`;
+    const tab = makeTabSpec({id, titleFa:'قوس من', kind:'SHAPE_CANVAS'});
+    tab.doc.canvasGeom=clonePolyarcGeom(geom);
+    tab.doc.canvasShapeName='قوس من';
+    tab.archDepth=depth;
+    set(s=>({tabs:[...s.tabs,tab],activeTabId:id}));
   },
 
   openProjectPresetAsTab: presetId => {
@@ -404,6 +351,20 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
 
   openStudioRowAsTab: row => {
     const id = `shape-tab-${tabCounter++}`;
+    const box = panelBox(row);
+    if (box) {
+      const tab = makeTabSpec({ id, titleFa: row.label || 'مرز قطعه', kind:'SHAPE_CANVAS', sourceProjectId:row.studioRowId });
+      const points = panelBoundary(row,box);
+      tab.doc.widthMm=box.widthMm;
+      tab.doc.heightMm=box.heightMm;
+      tab.doc.canvasShapeName = tab.doc.titleFa;
+      tab.doc.canvasGeom = {
+        closed:true, nodes:points.map(p=>({xMm:p.xMm-box.widthMm/2, yMm:p.yMm-box.heightMm/2})),
+        segments:points.map(()=>({bulge:0})),
+      };
+      set(s=>({ tabs:[...s.tabs,tab], activeTabId:id }));
+      return id;
+    }
     const sp = row.spec as Record<string, unknown>;
     let kind: ShapeHostKind = 'DOOR_PANEL';
     if (row.kind === 'CURVE_ARCH') kind = 'HOOD';
@@ -485,12 +446,13 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
     }));
   },
 
-  copyShape: clipboard => set({ clipboard: { ...clipboard, normGeom: clonePolyarcGeom(clipboard.normGeom) } }),
+  copyShape: clipboard => set({ copiedRow: null, clipboard: { ...clipboard, normGeom: clonePolyarcGeom(clipboard.normGeom) } }),
 
   copyActiveSelection: () => {
     const s = get();
     const tab = s.tabs.find(t => t.doc.id === s.activeTabId);
     if (!tab) return;
+    set({ copiedRow: null });
     const selLayer = tab.doc.layers.find(l => l.id === tab.selectedLayerId);
     if (selLayer) {
       set({
@@ -509,9 +471,10 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
       set({
         clipboard: {
           nameFa: tab.doc.canvasShapeName,
+          archDepth: tab.archDepth,
           normGeom: norm.normGeom,
-          widthMm: Math.round(norm.widthMm),
-          heightMm: Math.round(norm.heightMm),
+          widthMm: norm.widthMm,
+          heightMm: norm.heightMm,
           sourceTabTitle: tab.doc.titleFa,
         },
       });
@@ -538,17 +501,12 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
     if (!tab) return null;
 
     const hostH = tab.doc.kind === 'ISLAND' || tab.doc.kind === 'HOOD' ? tab.doc.depthMm : tab.doc.heightMm;
-    let widthMm = Math.min(tab.doc.widthMm * 0.9, clip.widthMm);
-    let heightMm = Math.min(hostH * 0.85, clip.heightMm);
-    let yMm = 0;
-
-    if (opts.placement === 'FRONT_EDGE') {
-      yMm = -hostH / 2 + heightMm / 2 - (opts.op === 'ADD' ? heightMm * 0.45 : 0);
-    } else if (opts.placement === 'INSCRIBED') {
-      widthMm = Math.round(tab.doc.widthMm * 0.78);
-      heightMm = Math.round(hostH * 0.56);
-      yMm = 0;
-    }
+    const size = pasteSize(clip, tab.doc.widthMm, hostH, opts.placement === 'INSCRIBED');
+    if (!size) return null;
+    const { widthMm, heightMm } = size;
+    const yMm = opts.placement === 'FRONT_EDGE'
+      ? (heightMm - hostH) / 2 - (opts.op === 'ADD' ? heightMm * 0.45 : 0)
+      : 0;
 
     const newLayer: ShapeLayerSpec = {
       id: `shape-lyr-${layerCounter++}`,
@@ -557,9 +515,9 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
       visible: true,
       locked: false,
       xMm: 0,
-      yMm: Math.round(yMm),
-      widthMm: Math.round(Math.max(100, widthMm)),
-      heightMm: Math.round(Math.max(80, heightMm)),
+      yMm,
+      widthMm,
+      heightMm,
       rotDeg: 0,
       depthMode: opts.depthMode,
       ...(opts.depthMode === 'BLIND' && opts.blindDepthMm ? { blindDepthMm: opts.blindDepthMm } : {}),
@@ -893,6 +851,7 @@ export function resetShapeStudioStore(): void {
   useShapeStudioStore.setState({
     tabs: fresh.tabs,
     activeTabId: fresh.tabs[0]!.doc.id,
+    copiedRow: null,
     clipboard: fresh.clipboard,
     viewportMode: 'SPLIT',
     explodePct: 0,

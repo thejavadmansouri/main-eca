@@ -2,6 +2,8 @@
 
 import * as React from 'react';
 import {
+  boardPanelRole,
+  boardPanelRoles,
   getOptionDefinition,
   resolveOptionTree,
   type ColumnCapFitMode,
@@ -740,6 +742,19 @@ export const GRID_INLINE_OPTION_BY_ID: Record<string, GridInlineOptionMeta> = Ob
   GRID_INLINE_OPTION_CATALOG.map(m => [m.id, m]),
 );
 
+const boardCategories: GridInlineOptionMeta = {
+  ...GRID_INLINE_OPTION_BY_ID['spec.productCategory'],
+  choices: [
+    ...(GRID_INLINE_OPTION_BY_ID['spec.productCategory'].choices ?? []),
+    ...Object.entries(boardPanelRoles).map(([value, { labelFa }]) => ({ value, labelFa, shortFa: labelFa })),
+  ],
+};
+
+export function optionMetaForRow(row: StudioRow, optionId: string) {
+  return optionId === 'spec.productCategory' && row.kind === 'FLAT_PANEL' && row.spec.boardOriginMm
+    ? boardCategories : GRID_INLINE_OPTION_BY_ID[optionId];
+}
+
 export const COLUMN_PRESETS = {
   compact: ['finish.coating', 'edge.bandsMm', 'edge.miter', 'hardware.hingeSide'],
   default: [
@@ -1477,7 +1492,7 @@ export function formatInlineOptionDisplay(
   resolvedTree: Record<string, ResolvedOptionEntry>,
   projectDefaults?: StudioProjectDefaults,
 ): FormattedInlineOptionDisplay {
-  const meta = GRID_INLINE_OPTION_BY_ID[optionId];
+  const meta = optionMetaForRow(row, optionId);
   const entry = resolvedTree[optionId];
   const rawRowOpt = row.options?.[optionId];
   const isInherited = !rawRowOpt || rawRowOpt.state === 'INHERITED';
@@ -1522,7 +1537,7 @@ export function formatInlineOptionDisplay(
     let rowVal = '';
     let defaultVal = '';
     if (optionId === 'spec.productCategory') {
-      rowVal = typeof sp.productCategory === 'string' ? sp.productCategory : '';
+      rowVal = boardPanelRole(sp) ?? (typeof sp.productCategory === 'string' ? sp.productCategory : '');
       defaultVal = typeof projectDefaults?.productCategory === 'string' ? projectDefaults.productCategory : '';
     } else if (optionId === 'spec.materialType') {
       rowVal = typeof sp.materialType === 'string' ? sp.materialType : '';
@@ -1695,8 +1710,12 @@ export function applyRowOptionPatch(
       return { ...row, spec: nextSpec };
     }
     if (optionId === 'spec.productCategory') {
+      delete nextSpec.panelRole;
       if (nextVal.state === 'VALUE' && typeof nextVal.value === 'string') {
-        nextSpec.productCategory = nextVal.value as StudioFlatPanelSpec['productCategory'];
+        if (!optionMetaForRow(row, optionId).choices?.some(c => c.value === nextVal.value)) return row;
+        const role = boardPanelRole({ productCategory: 'PANEL', panelRole: nextVal.value });
+        nextSpec.productCategory = role ? 'PANEL' : nextVal.value;
+        if (role) nextSpec.panelRole = role;
       } else {
         delete nextSpec.productCategory;
       }
@@ -2175,6 +2194,7 @@ export type StudioGridActionDetail =
   | { type: 'openColumnManager' }
   | { type: 'openSettings' }
   | { type: 'openSelectiveCopy'; rowId: string }
+  | { type: 'openRowDetails'; rowId: string }
   | { type: 'toggleExpandedDrawer'; rowId: string };
 
 export function dispatchGridAction(detail: StudioGridActionDetail): void {

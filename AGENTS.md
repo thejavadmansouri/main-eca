@@ -68,6 +68,15 @@ See [AI_HANDOVER.md](AI_HANDOVER.md) and [ARCHITECTURE.md](ARCHITECTURE.md) for 
 7. **Schema & changelog discipline:** Schema changes require a Prisma migration; feature/schema changes update `CHANGELOG.md`.
 8. **Double-entry accounting:** `CustomerLedger` is append-only (fix via reversal rows only). Vouchers must balance (`SUM(lines.amount) === 0`). Keep cheque `financeCharge` separate from product margin.
 
+## Design Studio CAD workflow
+
+- Before each change, inspect current capabilities, tests and uncommitted work. Trace the command from the Studio components and stores to `packages/wood-engine`, persistence and output. Reuse the existing geometry engine, actions and components. Keep working user edits intact.
+- Before starting a new Studio feature, attempt the complete from-scratch Cafe Bar scenario in [.agents/skills/cad-quality-assurance/SKILL.md](.agents/skills/cad-quality-assurance/SKILL.md). Record the first failure and any blocked steps. Fix blockers and rerun the scenario. A preset alone does not qualify.
+- Use the project skills under `.agents/skills` as appropriate. `cad-workspace-ux` covers panels and commands, `cad-geometry-engine` covers profiles and solids, `parametric-modeling` covers rebuilds, `smart-assembly` covers face relations, `woodworking-engineering` covers fabrication and `cad-performance` covers responsiveness.
+- Every visible command needs real behavior. Hide unsupported actions or disable them with a reason. Run and inspect every Studio UI change in a browser with Playwright. Capture comparable before/after screenshots and check keyboard, pointer and RTL layout. Keep sensitive data and generated artifacts out of Git.
+- For geometry changes, add numeric and geometric assertions on dimensions, contours, placement, depth and relevant outputs. Check rejected operations leave the draft unchanged. Exercise Undo and Redo in the active document, save and reopen the project, and compare the resulting model and manufacturing data.
+- Report observed behavior, test results and missing coverage. Distinguish component fixtures, authenticated workflows and workshop verification. Build and typecheck alone never establish CAD acceptance.
+
 ## Security & Git Workflow
 
 - `.githooks/guard.mjs` blocks `.env`, keys, token files, archives/binaries (`.zip`, `.exe`, `.apk`, `.dump`, etc.), files > 5 MB, JWTs, GitHub tokens, private keys, and Postgres URLs with literal passwords.
