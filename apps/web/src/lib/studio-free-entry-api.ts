@@ -35,6 +35,11 @@ export interface FreeEntryDraftRecord {
   draft: StudioDraft;
 }
 
+// The list endpoint omits the model. Only the detail endpoint returns a loadable draft.
+export type FreeEntryListItem = FreeEntryDraftRecord | (
+  Omit<FreeEntryDraftRecord, "draft"> & { draft?: never; partsCount: number }
+);
+
 export interface WorkshopEngineeringSettingsVersionEntry {
   id?: string;
   version: number;
@@ -468,19 +473,29 @@ export function loadLocalFreeEntryProject(projectId: string): FreeEntryDraftReco
   }
 }
 
-export async function listRemoteFreeEntryDrafts(): Promise<FreeEntryDraftRecord[]> {
+export async function listRemoteFreeEntryDrafts(): Promise<FreeEntryListItem[]> {
   try {
     const raw = await apiFetch<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
       "/wood-industry/order-drafts?isFreeEntry=true",
     );
     const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
-    const out: FreeEntryDraftRecord[] = [];
+    const out: FreeEntryListItem[] = [];
     for (const r of rows) {
       const payload = (r.payload ?? {}) as Record<string, unknown>;
       const draftObj = (payload.studioDraft ??
         payload.doorFacadeStudioDraft ??
         payload.draft) as StudioDraft | undefined;
-      if (!draftObj || !Array.isArray(draftObj.rows)) continue;
+      if (!draftObj || !Array.isArray(draftObj.rows)) {
+        if (typeof r.id !== "string" || !r.id || r.isFreeEntry !== true || r.payload != null) continue;
+        const title = String(r.projectTitle ?? r.title ?? "پروژه آزاد");
+        out.push({
+          id: r.id, title, projectTitle: title, isFreeEntry: true,
+          partsCount: Number(r.partsCount ?? 0), revision: Number(r.revision ?? 1),
+          updatedAt: String(r.updatedAt ?? ""),
+          convertedOrderId: typeof r.convertedOrderId === "string" ? r.convertedOrderId : null,
+        });
+        continue;
+      }
       out.push({
         id: String(r.id ?? draftObj.orderId),
         title: String(r.projectTitle ?? r.title ?? draftObj.projectTitle ?? "پروژه آزاد"),

@@ -1405,8 +1405,9 @@ function buildPlacementNode(
       : placement.materialRole === 'VISIBLE_FACADE' && doorVisuals.ralColorHex
         ? parseInt(doorVisuals.ralColorHex.replace('#', ''), 16)
         : resolveBaseColor(placement, bomItem);
+  const isGlass = matchedParametricPartPre?.isGlass || matchedParametricPartPre?.semanticRole === 'GLASS_INFILL';
   const grainTex =
-    placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(localGrain) : null;
+    !isGlass && placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(localGrain) : null;
 
   const material = new THREE.MeshStandardMaterial({
     color: baseColor,
@@ -1427,7 +1428,7 @@ function buildPlacementNode(
     isColumnPlate,
     isColumnBodyStave,
     baseColor,
-    baseOpacity: 1,
+    baseOpacity: isGlass ? 0.22 : 1,
     materialRole: placement.materialRole,
   };
   group.add(mesh);
@@ -3019,9 +3020,10 @@ export function applySceneDisplayMode(
       }
       const xrayThisMesh = xrayBody && Boolean(ud.isColumnBodyStave) && !isEngineering;
       mat.wireframe = isEngineering;
-      mat.transparent = isEngineering || xrayThisMesh;
-      mat.opacity = isEngineering ? 0.35 : xrayThisMesh ? 0.2 : 1;
-      mat.depthWrite = !xrayThisMesh;
+      const baseOpacity = ud.baseOpacity ?? 1;
+      mat.transparent = isEngineering || xrayThisMesh || baseOpacity < 1;
+      mat.opacity = isEngineering ? 0.35 : xrayThisMesh ? 0.2 : baseOpacity;
+      mat.depthWrite = !xrayThisMesh && (isEngineering || baseOpacity === 1);
       mat.needsUpdate = true;
     }
 

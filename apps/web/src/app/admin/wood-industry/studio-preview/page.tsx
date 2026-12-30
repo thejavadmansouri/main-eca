@@ -53,6 +53,7 @@ import {
   saveLocalFreeEntryProject,
   type FreeEntryCustomerSummary,
   type FreeEntryDraftRecord,
+  type FreeEntryListItem,
 } from "@/lib/studio-free-entry-api";
 import { toast } from "sonner";
 import {
@@ -125,7 +126,7 @@ function StudioPreviewPageContent() {
   const [saveErrorMessage, setSaveErrorMessage] = React.useState<string | null>(null);
   const [conflictMessage, setConflictMessage] = React.useState<string | null>(null);
 
-  const [savedProjects, setSavedProjects] = React.useState<FreeEntryDraftRecord[]>([]);
+  const [savedProjects, setSavedProjects] = React.useState<FreeEntryListItem[]>([]);
   const [loadingProjects, setLoadingProjects] = React.useState(false);
 
   // Customer Assign Dialog
@@ -188,13 +189,7 @@ function StudioPreviewPageContent() {
   }, [loadDraft, projectId]);
 
   const projectListSequence = React.useRef(0);
-  React.useEffect(() => {
-    if (showStartScreen && startTab === "home") {
-      projectListSequence.current++;
-      setLoadingProjects(false);
-      setSavedProjects(listLocalFreeEntryProjects());
-    }
-  }, [showStartScreen, startTab]);
+
 
   const refreshSavedProjectsList = React.useCallback(async () => {
     const request = ++projectListSequence.current;
@@ -205,9 +200,13 @@ function StudioPreviewPageContent() {
       const remoteList = await listRemoteFreeEntryDrafts();
       if (request !== projectListSequence.current) return;
       if (remoteList.length > 0) {
-        const merged = new Map<string, FreeEntryDraftRecord>();
+        const merged = new Map<string, FreeEntryListItem>();
         for (const item of localList) merged.set(item.id, item);
-        for (const item of remoteList) merged.set(item.id, item);
+        for (const item of remoteList) {
+          const local = merged.get(item.id);
+          if (local?.draft && local.updatedAt > item.updatedAt && local.revision >= item.revision) continue;
+          merged.set(item.id, item);
+        }
         setSavedProjects(
           Array.from(merged.values()).sort((a, b) =>
             b.updatedAt.localeCompare(a.updatedAt),
@@ -513,6 +512,25 @@ function StudioPreviewPageContent() {
     [loadDraft],
   );
 
+  React.useEffect(() => {
+    if (!showStartScreen) return;
+    void refreshSavedProjectsList();
+    return () => { projectListSequence.current++; };
+  }, [showStartScreen, refreshSavedProjectsList]);
+
+  const resumeProject = async (item: FreeEntryListItem) => {
+    const request = ++projectListSequence.current;
+    setLoadingProjects(false);
+    try {
+      const rec = item.draft ? item : await loadRemoteFreeEntryDraft(item.id);
+      if (request !== projectListSequence.current) return;
+      if (rec) openSavedProject(rec);
+      else toast.error("فایل پروژه در دسترس نیست.");
+    } catch {
+      if (request === projectListSequence.current) toast.error("باز کردن پروژه ناموفق بود.");
+    }
+  };
+
   // Sync active studio context to floating agent store
   React.useEffect(() => {
     useAgentContextStore.getState().setContext({
@@ -540,7 +558,8 @@ function StudioPreviewPageContent() {
     let cancelled = false;
     void loadRemoteFreeEntryDraft(urlDraftId)
       .then((rec) => {
-        if (cancelled || !rec) return;
+        if (cancelled) return;
+        if (!rec) { setShowStartScreen(true); return; }
         openSavedProject(rec);
         if (urlOpenDfm) {
           useStudioStore.getState().focusPartForEditing({
@@ -551,11 +570,13 @@ function StudioPreviewPageContent() {
       })
       .catch(() => {
         if (!cancelled) {
+          setShowStartScreen(true);
           toast.error("بارگذاری پیش‌نویس درخواستی از سرور ناموفق بود.");
         }
       });
     return () => {
       cancelled = true;
+      loadedUrlDraftRef.current = null;
     };
   }, [urlDraftId, urlOpenDfm, openSavedProject]);
 
@@ -583,10 +604,11 @@ function StudioPreviewPageContent() {
           toast.info("پیش‌نویس استودیوی متصل به این سفارش یافت نشد؛ می‌توانید از لیست پروژه‌ها انتخاب کنید.");
           return;
         }
-        const fullRec = matched.id.startsWith("free-")
+        const fullRec = matched.draft && matched.id.startsWith("free-")
           ? matched
           : (await loadRemoteFreeEntryDraft(matched.id).catch(() => matched)) ?? matched;
         if (cancelled) return;
+        if (!fullRec.draft) { setShowStartScreen(true); return; }
         openSavedProject(fullRec);
         if (urlOpenDfm) {
           useStudioStore.getState().focusPartForEditing({
@@ -956,8 +978,8 @@ function StudioPreviewPageContent() {
 
       {showStartScreen && activeView === "studio" ? (
         <StudioStart tab={startTab} records={savedProjects} loading={loadingProjects}
-          change={tab => { setStartTab(tab); if (tab === "resume") void refreshSavedProjectsList(); }}
-          start={startNewEmptyProject} resume={openSavedProject} templates={()=>setTemplateDialogOpen(true)} />
+          change={setStartTab}
+          start={startNewEmptyProject} resume={resumeProject} templates={()=>setTemplateDialogOpen(true)} />
       ) : activeView === "nesting" ? (
         <div
           data-testid="studio-preview-nesting-view"

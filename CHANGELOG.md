@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio now lists saved server projects from draft summaries, fetches each model on demand, and renders glass infill transparently in the assembled view.
+
 - Streamlined the Persian Studio project screen, drawing palette, advanced workspace and cutting view. Selection no longer draws accidental rectangles. Returning from nesting restores the board zoom, pan, snapping preference and 2D or 3D mode. Empty projects now show one instruction in place of a manufacturing error.
 
 - Freeform CNC nesting separates stock by material and thickness. Studio checks every sheet against the project piece list and offers a review-only ArtCAM ZIP with closed contours, machining layers and a per-sheet manifest. Manufacturing issues linked to a row now reopen that row for editing.

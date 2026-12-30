@@ -2,17 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Box, FolderOpen, LayoutTemplate, Plus, Search, Shapes, X } from "lucide-react";
 import Link from "next/link";
 import { KARDO_BUILT_IN_SAMPLES, type StudioRow } from "@warehouse-os/wood-engine";
-import type { FreeEntryDraftRecord } from "@/lib/studio-free-entry-api";
+import type { FreeEntryListItem } from "@/lib/studio-free-entry-api";
 import { CafeDrawing, CafePreview } from "./CafePreview";
 
 type Tab = "home" | "resume" | "samples";
 interface Props {
   tab: Tab;
   change: (tab: Tab) => void;
-  records: FreeEntryDraftRecord[];
+  records: FreeEntryListItem[];
   loading: boolean;
   start: (title:string, rows?:StudioRow[]) => void;
-  resume: (record:FreeEntryDraftRecord) => void;
+  resume: (record:FreeEntryListItem) => void;
   templates: () => void;
 }
 const normalize = (s:string) => s.trim().toLowerCase().replace(/ي/g,"ی").replace(/ك/g,"ک")
@@ -38,13 +38,13 @@ export function StudioStart({tab,change,records,loading,start,resume,templates}:
     {id:"from-template",label:"الگوهای کارگاه",icon:LayoutTemplate,run:templates},
     {id:"samples",label:"طرح‌های نمونه",icon:Shapes,run:()=>change("samples"),tab:"samples"},
   ];
-  const row = (rec:FreeEntryDraftRecord) => (
+  const row = (rec:FreeEntryListItem) => (
     <button key={rec.id} type="button" data-testid={`resume-project-item-${rec.id}`} onClick={()=>resume(rec)}
       className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-[#30434e] bg-[#162731] px-4 py-3 text-right hover:border-teal-300">
       <FolderOpen size={19} className="shrink-0 text-teal-200"/>
       <span className="min-w-0 flex-1">
         <strong className="block truncate text-sm">{rec.projectTitle}</strong>
-        <span className="text-xs text-slate-300">{rec.draft.rows.length} ردیف · نسخه {rec.revision}</span>
+        <span className="text-xs text-slate-300">{rec.draft ? rec.draft.rows.length : rec.partsCount} ردیف · نسخه {rec.revision}</span>
       </span>
       <span className="text-xs text-slate-300">{Number.isFinite(Date.parse(rec.updatedAt)) ? date.format(new Date(rec.updatedAt)) : ""}</span>
       <ArrowLeft size={16}/>
