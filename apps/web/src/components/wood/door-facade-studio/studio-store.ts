@@ -2904,6 +2904,8 @@ export function createStudioStore(
           if (idx < 0) return r;
           const before = colSpec.staves[idx]!;
           const next = updater(deepClone(before));
+          // Enter followed by blur can submit the same field twice.
+          if (canonicalJsonStringify(next) === canonicalJsonStringify(before)) return r;
           if (next.heightMm !== before.heightMm && typeof colSpec.heightMm === 'number') {
             // The solver treats a chain height as an override for every stave.
             // Preserve each sibling's effective height before enabling per-stave heights.
@@ -2915,6 +2917,7 @@ export function createStudioStore(
           sp.columnSpec = colSpec;
           return { ...r, spec: sp as unknown as Record<string, unknown> };
         });
+        if (rows.every((row, i) => row === prev.rows[i])) return;
         commitDraft(`updateStave:${staveId}`, { ...prev, rows }, true);
       },
 
@@ -3219,7 +3222,8 @@ export function createStudioStore(
             colSpec.form = 'BOX_4';
             colSpec.closedLoop = true;
             colSpec.generateBulkheads = true;
-            colSpec.widthDistribution = 'EQUAL_SPLIT';
+            colSpec.widthDistribution = 'AUTO_FROM_FORM';
+            colSpec.dimensionBasis = 'FINISHED_FACE';
             colSpec.outerWidthMm = 300;
             colSpec.outerDepthMm = 300;
             nextStaves = [

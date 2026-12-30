@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio adds arched sheet parts, convex and concave bent panels, four-stave boxes, regular polygons and round-corner columns to the drawing board. The board and advanced Studio share cross-sections, face editing, project history and manufacturing rows. New four-stave boxes use the full finished width of each face. Pressing Enter and leaving a stave field no longer records a duplicate edit.
+
 - Studio now builds standalone base cabinets and mixed interiors on the board. Arrange up to four bays with doors, open shelves or drawer stacks, inspect the inside without removing fronts, and add a stemware rack below the coffee bar display shelf. Dividers, drawers and shelves rebuild from the current carcass dimensions. The island back follows the offset body under the worktop.
 
 - Studio's drawing board now assembles a shelf between two side panels, with generated or existing sides, additional shelves, an optional countertop and a front. Mounted groups stay together in 3D and retain independent machining and nesting rows. Missing parts and interference block manufacturing until repaired or detached.

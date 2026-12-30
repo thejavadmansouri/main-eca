@@ -500,7 +500,7 @@ function StudioPreviewPageContent() {
         clientNote: rec.clientNote ?? null,
         managerApprovedAt: rec.managerApprovedAt ?? null,
       });
-      setAdvanced(!nextDraft.rows.every(r => panelBox(r) || (r.studioRowId.startsWith("board-body-") && boardCompatible(r))));
+      setAdvanced(!nextDraft.rows.every(r => panelBox(r) || (/^board-(body|profile)-/.test(r.studioRowId) && boardCompatible(r))));
       loadDraft(nextDraft);
       if (nextDraft.rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
       lastAutosavedDraftRef.current = useStudioStore.getState().draft;

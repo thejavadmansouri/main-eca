@@ -11,6 +11,8 @@ import { STANDARD_COLOR_MAP } from '@/lib/ral-colors';
 import { BoardMountDialog } from './BoardMountDialog';
 import { NewBody, BoardFurniture } from './BoardFurniture';
 import { boardBody } from './board-furniture';
+import { boardProfile } from './board-profiles';
+import { BoardProfile, NewProfile } from './BoardProfiles';
 import { BoardShapes } from './BoardShapes';
 import { PanelCombine, type PairSelection } from './PanelCombine';
 import { panelRegion, regionPath, shapePanel } from './panel-boolean';
@@ -72,7 +74,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   const [unit, setUnit] = React.useState(2);
   const store = useStudioStore.getState();
   const activeId = useStudioStore(s => s.activeRowId);
-  const bodies = React.useMemo(() => draft.rows.filter(boardBody), [draft.rows]);
+  const bodies = React.useMemo(() => draft.rows.filter(r => boardBody(r) || boardProfile(r)), [draft.rows]);
   const panels = React.useMemo(() => draft.rows.filter(panelBox), [draft.rows]);
   const body = bodies.find(r => r.studioRowId === activeId);
   const model = show3D && draft.rows.length > 0;
@@ -300,6 +302,10 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         setView(fit(useStudioStore.getState().draft.rows));
         setShow3D(true);
       }}/>}
+      <NewProfile created={item => {
+        switchView(item.studioRowId);
+        if (panelBox(item)) setView(fit(useStudioStore.getState().draft.rows));
+      }}/>
       <NewBody created={() => switchView(useStudioStore.getState().activeRowId)}/>
       <button type="button" className={tool} data-testid="board-save" onClick={save} disabled={saving} title="Ctrl+S">
         {saved ? <Check size={16}/> : <Save size={16}/>}{saving ? 'در حال ذخیره' : saved ? 'ذخیره شد' : 'ذخیره'}
@@ -316,8 +322,8 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         <HistoryButtons canUndo={canUndo} canRedo={canRedo} undo={store.undo} redo={store.redo}/>
         <span className="mx-1 h-5 w-px bg-slate-600"/>
         {body ? <button type="button" className={tool + ' text-rose-300'}
-          disabled={!!body.locked} onClick={() => store.deleteRows([body.studioRowId])}>
-          <Trash2 size={16}/>حذف بدنه</button> : <>
+          disabled={isPartOrLayerLocked(draft, body.studioRowId)} onClick={() => store.deleteRows([body.studioRowId])}>
+          <Trash2 size={16}/>{body.kind === 'COLUMN' ? 'حذف ستون' : body.kind === 'CURVE_ARCH' ? 'حذف هلال' : 'حذف بدنه'}</button> : <>
         <button type="button" className={tool} title="کپی (Ctrl+C)" disabled={!row} onClick={copySelection}><Copy size={16}/>کپی</button>
         <button type="button" className={tool} title="چسباندن (Ctrl+V)" disabled={tools.clip ? !row || locked : !canPaste && !shape} onClick={tools.clip ? tools.paste : shape ? () => pasteAdvanced() : paste}><ClipboardPaste size={16}/>چسباندن</button>
         <button type="button" className={tool + ' text-rose-300'} title="حذف (Delete)" disabled={!row || locked} onClick={tools.active ? tools.remove : remove}><Trash2 size={16}/>حذف</button>
@@ -344,7 +350,8 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       </div>}
       </div>
     </div>}
-    {body ? <BoardFurniture key={body.studioRowId} row={body} model={model}/> :
+    {body && boardProfile(body) ? <BoardProfile key={body.studioRowId} row={body} model={model}/> :
+    body ? <BoardFurniture key={body.studioRowId} row={body} model={model}/> :
     drawing ? <BoardShapes initialKind={drawing} rows={panels} host={locked ? undefined : row}
       viewBox={[view.x,view.y,view.width,view.height].join(' ')}
       close={()=>setDrawing(null)}

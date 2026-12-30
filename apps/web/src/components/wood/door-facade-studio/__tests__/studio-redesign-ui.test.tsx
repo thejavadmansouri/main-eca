@@ -67,7 +67,7 @@ describe('M4 Web Studio Redesign UI — Progressive Disclosure, Staves Tree, 3-V
     cleanup();
   });
 
-  it('defaults StudioInspector to closed, opens via "تکمیل خصایص" on a stave, exposes secondary accordion, and closes cleanly', () => {
+  it('opens the selected stave editor independently of the advanced inspector', () => {
     render(
       <DoorFacadeStudio
         orderId="ORD-M4-UI"
@@ -81,11 +81,17 @@ describe('M4 Web Studio Redesign UI — Progressive Disclosure, Staves Tree, 3-V
     expect(screen.queryByTestId('studio-inspector')).toBeNull();
     expect(screen.queryByTestId('inspector-dock')).toBeNull();
 
-    // Open via "تکمیل خصایص" on stave-3 (20cm door frame stave)
+    // The tree uses the same dedicated face editor as the board.
     fireEvent.click(screen.getByTestId('stave-inspect-btn-stave-3'));
-    expect(useStudioStore.getState().isInspectorOpen).toBe(true);
+    expect(screen.getByTestId('column-face-editor')).toBeTruthy();
+    expect(screen.getByTestId('column-face-2').getAttribute('aria-pressed')).toBe('true');
+    expect(useStudioStore.getState().isInspectorOpen).toBe(false);
     expect(useStudioStore.getState().activeStaveId).toBe('stave-3');
     expect(useStudioStore.getState().activeFaceId).toBe('stave-3');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('column-face-editor')).toBeNull();
+    act(() => useStudioStore.getState().openInspectorForStave('col-6-sample', 'stave-3'));
+    expect(useStudioStore.getState().isInspectorOpen).toBe(true);
     expect(screen.getByTestId('studio-inspector')).toBeTruthy();
 
     // Secondary structural controls sit inside a collapsed <details> accordion

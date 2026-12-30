@@ -461,7 +461,7 @@ export function createStudioRowId(prefix = 'row'): string {
   return `${prefix}-${Date.now().toString(36)}-${presetRowCounter}`;
 }
 
-function buildChordSagittaArc(params: {
+export function buildChordSagittaArc(params: {
   chordMm: number;
   sagittaMm: number;
   direction: 'CONVEX' | 'CONCAVE';
@@ -1201,7 +1201,8 @@ export function createPresetRow(
       const chainSpec: ColumnChainSpecInput = {
         kind: 'STAVE_CHAIN',
         dimensionBasis: 'FINISHED_FACE',
-        widthDistribution: 'EQUAL_SPLIT',
+        // Each width is a complete face. EQUAL_SPLIT would divide 300 by four.
+        widthDistribution: 'AUTO_FROM_FORM',
         form: 'BOX_4',
         outerWidthMm: 300,
         outerDepthMm: 300,

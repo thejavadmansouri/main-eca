@@ -235,7 +235,7 @@ function PolygonCrossSectionView({
     <div data-testid="stage2d-seam-plan-column" className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#c4c9d4]" dir="rtl">
         <span>
-          مقطع عرضی ستون ({colGeom.kind}) — زاویه فارسی‌بر، بک‌هد داخلی و وجوه قابل انتخاب
+          مقطع ستون و زاویه فارسی‌بر
           {isCustomPoly ? ' (رئوس قابل کشیدن)' : ''}
         </span>
         {liveIssues.length > 0 && (
@@ -526,9 +526,9 @@ function CurveSeamPlanView({
     <div data-testid="stage2d-seam-plan-curve" className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#c4c9d4]" dir="rtl">
         <span>
-          پلان مهندسی قوس و درزها ({curveDev.kind} · {curveDev.method} ·{' '}
+          مقطع هلال ({curveDev.method} ·{' '}
           {curveDev.curvatureDirection === 'CONCAVE' ? 'مقعر' : 'محدب'})
-          {arcs.length > 1 ? ' — نمای همزمان هر دو لبه (DOUBLE_EDGE)' : ''}
+          {arcs.length > 1 ? ' · دو لبه' : ''}
         </span>
         {liveSolve?.status === 'BLOCKED' && (
           <span data-testid="curve-live-feedback" className="rounded bg-rose-950/60 px-2 py-0.5 font-medium text-rose-300">
@@ -935,7 +935,7 @@ function RectFilletedCrossSectionView({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#c4c9d4]" dir="rtl">
         <div className="flex flex-wrap items-center gap-2">
           <span>
-            مقطع مستطیل فیلت‌دار (RECT_FILLETED · {solved.shellMode === 'CONTINUOUS_SHELL' ? 'پوسته پیوسته' : 'قطعات مجزا'}
+            مقطع ستون گوشه‌گرد ({solved.shellMode === 'CONTINUOUS_SHELL' ? 'پوسته پیوسته' : 'قطعات مجزا'}
             {solved.resolvedMethod ? ` · ${solved.resolvedMethod}` : ''})
           </span>
           {hasSemicircle && (
@@ -1049,7 +1049,7 @@ function RectFilletedCrossSectionView({
                 fontWeight={700}
                 fill={isActive ? '#7dd3fc' : '#f3f4f6'}
               >
-                {st.id} ({fmtUnit(st.widthMm, displayUnit)})
+                {({ left: 'چپ', front: 'جلو', right: 'راست', back: 'پشت' } as Record<string, string>)[st.id] ?? st.id} ({fmtUnit(st.widthMm, displayUnit)})
               </text>
             </g>
           );

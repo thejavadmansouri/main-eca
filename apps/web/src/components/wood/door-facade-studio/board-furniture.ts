@@ -1,3 +1,4 @@
+import { boardProfile } from './board-profiles';
 import {
   buildParametricFurnitureAssembly, parametricFurnitureConfigSchema, resolveMaterialReference, validateMaterialThickness,
   type ParametricAssemblySpec, type StudioDraft, type StudioRow,
@@ -15,7 +16,7 @@ export function boardBody(row: StudioRow) {
 }
 
 export function boardCompatible(row: StudioRow) {
-  return !!panelBox(row) || boardBody(row);
+  return !!panelBox(row) || boardBody(row) || boardProfile(row);
 }
 
 export function bodyDefaults(kind: BodyKind, thickness: number) {
