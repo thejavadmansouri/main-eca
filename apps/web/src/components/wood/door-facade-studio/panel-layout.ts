@@ -21,7 +21,7 @@ export function panelSpec({ x, y, widthMm, heightMm }: PanelBox) {
 export function panelBox(row: StudioRow): PanelBox | null {
   const { widthMm, heightMm, boardOriginMm, canvas, shapeDocument, cncOps } = row.spec;
   if (row.kind !== 'FLAT_PANEL' || row.hiddenInScene || row.hiddenPartKeys?.length ||
-      row.quantity !== 1 || canvas || shapeDocument || !boardOps(row) || cncOps ||
+      !Number.isSafeInteger(row.quantity) || row.quantity < 1 || canvas || shapeDocument || !boardOps(row) || cncOps ||
       typeof widthMm !== 'number' || typeof heightMm !== 'number' ||
       !(widthMm > 0 && heightMm > 0) || !Number.isFinite(widthMm + heightMm) ||
       !boardOriginMm || typeof boardOriginMm !== 'object' ||

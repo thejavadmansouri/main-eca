@@ -89,7 +89,7 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
               const next = draft.rows.find(r=>r.studioRowId===e.target.value);
               if (next) {update({b:next,rotation:panelAngle(next),offset:{x:0,y:0}});setTurn(null);}
             }}>
-            {draft.rows.filter(r=>r!==a).map(r=><option value={r.studioRowId} key={r.studioRowId}>{label(r)}</option>)}
+            {draft.rows.filter(r=>r!==a && panelBox(r)).map(r=><option value={r.studioRowId} key={r.studioRowId}>{label(r)}</option>)}
           </select>}
       </label>
       <strong className="border-t border-[#354955] pt-3 text-slate-300">نوع عملیات</strong>

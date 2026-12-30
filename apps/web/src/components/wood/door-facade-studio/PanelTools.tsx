@@ -8,6 +8,8 @@ import { createRowId } from './shorthand-parser';
 import { boardOps, buildSurface, crown, opNames, outline, type PanelOperation, type PanelTool } from './panel-operations';
 import type { Point, PanelBox } from './panel-layout';
 import { fitsPanel, panelBoundary } from './panel-boolean';
+import { BoardProperties } from './BoardProperties';
+import { panelBox } from './panel-layout';
 import { sidebarStyle } from './BoardControls';
 import { ignoreStudioKey } from './use-row-editing';
 
@@ -232,12 +234,12 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
     </div>}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
     {row && box && <div className="space-y-3 border-t border-[#354955] pt-3">
-      {store.draft.rows.length>1 && <select aria-label="قطعه فعال" data-testid="board-select-panel"
+      {store.draft.rows.filter(panelBox).length>1 && <select aria-label="قطعه فعال" data-testid="board-select-panel"
         className="h-8 w-full rounded-md border border-[#385264] bg-[#0e1c25] px-2 text-slate-100"
         value={row.studioRowId} onChange={event=>{
           clear(); setPan(false); store.setActiveRow(event.target.value); store.setSelectedRows([event.target.value]);
         }}>
-        {store.draft.rows.map((r,i)=><option key={r.studioRowId} value={r.studioRowId}>
+        {store.draft.rows.filter(panelBox).map((r,i)=><option key={r.studioRowId} value={r.studioRowId}>
           {i+1} · {r.label || 'قطعه'} · {String(r.spec.widthMm)} × {String(r.spec.heightMm)}
         </option>)}
       </select>}
@@ -266,6 +268,7 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
             <Measure name="ارتفاع" value={box.heightMm} change={heightMm => apply(ops,{ ...box, heightMm })}/>
             <Measure name="ضخامت" value={thickness} change={n => apply(ops,box,n)}/>
             {rotation}
+            <BoardProperties row={row} thickness={thickness}/>
           </>}
         </div>}
     </div>}

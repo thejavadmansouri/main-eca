@@ -28,6 +28,7 @@ import type { AutosaveStatus } from "@/components/wood/door-facade-studio/Projec
 import { useShapeStudioStore } from "@/components/wood/door-facade-studio/shape-studio/shape-studio-store";
 import { shapePanel } from "@/components/wood/door-facade-studio/panel-boolean";
 import { PanelCanvas } from "@/components/wood/door-facade-studio/PanelCanvas";
+import { boardCompatible } from "@/components/wood/door-facade-studio/board-furniture";
 import { panelBox } from "@/components/wood/door-facade-studio/panel-layout";
 import { useStudioStore } from "@/components/wood/door-facade-studio/studio-store";
 import dynamic from "next/dynamic";
@@ -499,7 +500,7 @@ function StudioPreviewPageContent() {
         clientNote: rec.clientNote ?? null,
         managerApprovedAt: rec.managerApprovedAt ?? null,
       });
-      setAdvanced(!nextDraft.rows.every(panelBox));
+      setAdvanced(!nextDraft.rows.every(r => panelBox(r) || (r.studioRowId.startsWith("board-body-") && boardCompatible(r))));
       loadDraft(nextDraft);
       if (nextDraft.rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
       lastAutosavedDraftRef.current = useStudioStore.getState().draft;
@@ -817,7 +818,7 @@ function StudioPreviewPageContent() {
   };
 
   const editing = !showStartScreen && activeView === "studio" && !isApprovalLocked;
-  const canUseBoard = editing && !convertedOrderInfo && draft.rows.every(panelBox);
+  const canUseBoard = editing && !convertedOrderInfo && draft.rows.every(boardCompatible);
   const navigation = (
     <div className="flex max-w-full flex-wrap items-center gap-1.5">
       <h1 className="sr-only">استودیو طراحی کاردو</h1>
@@ -836,7 +837,7 @@ function StudioPreviewPageContent() {
               const st = useStudioStore.getState();
               const host = st.draft.rows.find(r=>r.studioRowId===st.activeRowId);
               const box = host && panelBox(host);
-              const next = clip && shapePanel(clip,box ? {x:box.x+box.widthMm/2, y:box.y+box.heightMm/2} : {x:1000,y:550},host);
+              const next = clip && shapePanel(clip,box ? {x:box.x+box.widthMm/2, y:box.y+box.heightMm/2} : {x:1000,y:550},box ? host : undefined);
               if (!next) { toast.error("مسیر بسته و بدون تقاطع لازم است."); return; }
               st.addRow(next);
               st.setSelectedRows([next.studioRowId]);

@@ -107,6 +107,7 @@ export function combinePanels(draft: StudioDraft, a: StudioRow, b: StudioRow, mo
   const fail = (error: string) => ({ rows: [], error });
   const first = panelBox(a), second = panelBox(b);
   if (!first || !second || a === b) return fail('دو قطعهٔ جدا انتخاب کنید.');
+  if (a.quantity !== 1 || b.quantity !== 1) return fail('برای ترکیب، تعداد هر قطعه را به یک تغییر دهید.');
   const defaults = draft.projectDefaults;
   const thickness = Number(a.spec.thicknessMm ?? defaults.thicknessMm ?? 16);
   if (mode !== 'pocket' && (thickness !== Number(b.spec.thicknessMm ?? defaults.thicknessMm ?? 16) ||

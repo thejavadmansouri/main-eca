@@ -268,6 +268,8 @@ export const furnitureCustomPartSchema = z.strictObject({
 export type FurnitureCustomPartConfig = z.infer<typeof furnitureCustomPartSchema>;
 
 export const parametricFurnitureConfigSchema = z.strictObject({
+  // Local stock for the bottom, plinth and fronts, including subsequent rebuilds.
+  boardThicknessMm: z.number().positive().optional(),
   includeTop: z.boolean().optional(),
   includeBottom: z.boolean().optional(),
   subKind: z.enum(['COFFEE_BAR', 'DECOR', 'ISLAND']).default('COFFEE_BAR'),
@@ -409,7 +411,7 @@ export function buildParametricFurnitureAssembly(
     : fromUm(toUm(H) - toUm(plinthH));
 
   const bottomMountBetween = calc?.carcass.bottomMountMode === 'BETWEEN_SIDES';
-  const boardT = calc?.units.boardThicknessMm ?? 18;
+  const boardT = cfg.boardThicknessMm ?? calc?.units.boardThicknessMm ?? 18;
   const leftOccupied = bottomMountBetween
     ? resolveSideOccupiedWidth(cfg.leftWall)
     : resolveSideOccupiedWidth(cfg.leftWall);
@@ -1305,7 +1307,7 @@ export function buildParametricFurnitureAssembly(
       const zoneCenterX = zoneStartAbsX + zoneW / 2;
       zoneBounds.set(zone.id, { startX: zoneStartAbsX - (innerCenterX - innerWidthMm / 2), widthMm: zoneW });
 
-      const frontHeightMm = zone.heightMm ?? Math.max(100, cfg.lowerHeightMm - 18);
+      const frontHeightMm = zone.heightMm ?? Math.max(100, cfg.lowerHeightMm - (cfg.boardThicknessMm ?? 18));
       const zoneBottomY = zone.bottomElevationMm ?? plinthH;
       const zoneDepth = Math.min(carcassDepthMm, zone.depthMm ?? carcassDepthMm);
       const doorPlaneZ = isBackSide

@@ -17,7 +17,7 @@ export function useRowEditing({ simple = false, disabled = false, pasteShape, ca
 }) {
   const draft = useStudioStore(s => s.draft);
   const id = useStudioStore(s => s.activeRowId);
-  const row = draft.rows.find(r => r.studioRowId === id);
+  const row = draft.rows.find(r => r.studioRowId === id && (!simple || panelBox(r)));
   const copied = useShapeStudioStore(s => s.copiedRow);
   const canPaste = !!copied && (!simple || !!panelBox(copied));
   const locked = !!row && isPartOrLayerLocked(draft, row.studioRowId);

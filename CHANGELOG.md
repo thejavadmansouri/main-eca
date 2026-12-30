@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio's drawing board now supports per-shape names, quantities, materials, finishes, grain and rectangular edge and hardware settings. Coffee bars and islands can be built from dimensions alongside loose panels, edited by part and face, viewed in 3D and sent to the shared nesting plan. New bodies use the selected stock thickness for the base, doors and plinth.
+
 - Column staves and polygon faces share the door grid and expanded fields. Hardware, PVC, finish and cutting allowances apply to the selected panel while the assembly path stays intact.
 
 - Studio quick entry now edits an individual column face or stave with the door design tools. Independent stave heights and face machining follow the selection through the cutting list and CNC plan.
