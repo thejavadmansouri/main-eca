@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The drawing board now lays out editable hinge cups on rectangular panels and cabinet doors and paired slide holes on drawer sides. Finished dimensions drive the bore centers, 3D markers and machining records. The ArtCAM review DXF keeps bores as circles and labels front and back layers separately, viewed from the front without flipping. Check drilling dimensions against the actual fittings and workshop settings.
+
 - Studio adds arched sheet parts, convex and concave bent panels, four-stave boxes, regular polygons and round-corner columns to the drawing board. The board and advanced Studio share cross-sections, face editing, project history and manufacturing rows. New four-stave boxes use the full finished width of each face. Pressing Enter and leaving a stave field no longer records a duplicate edit.
 
 - Studio now builds standalone base cabinets and mixed interiors on the board. Arrange up to four bays with doors, open shelves or drawer stacks, inspect the inside without removing fronts, and add a stemware rack below the coffee bar display shelf. Dividers, drawers and shelves rebuild from the current carcass dimensions. The island back follows the offset body under the worktop.

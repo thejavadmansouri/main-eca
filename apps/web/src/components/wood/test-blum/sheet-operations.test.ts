@@ -100,3 +100,24 @@ it("rotates a finished outer trim with its blank and rejects an inconsistent out
   trim.vertices = trim.vertices.map(p => ({...p, xMm:p.xMm/2}));
   expect(projectSheetOperations(sheet,[{...input,cncOps:[trim]}]).operations).toEqual([]);
 });
+
+it('keeps drill circles on the front datum and distinguishes back bores in the review file', async () => {
+  const sheet = nest(120,220);
+  const drill = { type:'CIRCULAR_HOLE', hardware:'hinge', face:'BACK', centerXMm:25, centerYMm:35,
+    diameterMm:35, through:false, depthMm:12 };
+  const project = (hole: typeof drill) => projectSheetOperations(sheet,[{ ...input, cncOps:[hole] }]);
+  const {operations,skipped} = project(drill);
+  expect(skipped).toEqual([]);
+  const center = operations[0].drill!.center;
+  expect(center.x).toBeCloseTo(sheet.parts[0].x + 35,3);
+  expect(center.y).toBeCloseTo(sheet.parts[0].y + 25,3);
+  expect(operations[0].remaining).toBe(4);
+  const file = await buildFreeformSheetDxf(sheet,{},operations);
+  const entities = file.content.replace(/\r/g,'').split('\n0\n');
+  const circle = entities.find(e => e.startsWith('CIRCLE\n'))!;
+  expect(circle).toContain('OP_REVIEW_DRILL_BACK_12MM');
+  expect(circle).toContain('40\n17.5');
+  expect(circle).toContain('10\n' + center.x + '\n20\n' + (sheet.heightMm-center.y));
+  for (const patch of [{centerXMm:17.5},{depthMm:16},{diameterMm:NaN},{face:'unknown'}])
+    expect(project({...drill,...patch})).toEqual({operations:[],skipped:['front']});
+});

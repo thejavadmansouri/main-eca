@@ -5,6 +5,7 @@ import { Box, Coffee, LayoutPanelTop, PencilLine, PanelsTopLeft } from 'lucide-r
 import { solveParametricAssembly, type StudioRow, type ParametricFurnitureConfig } from '@warehouse-os/wood-engine';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useStudioStore, isPartOrLayerLocked } from './studio-store';
+import { BoardHardware } from './BoardHardware';
 import { sidebarStyle } from './BoardControls';
 import { StudioViewer3DLazy } from './StudioViewer3DLazy';
 import { InspectorParametricAssemblyTab } from './InspectorParametricAssemblyTab';
@@ -150,6 +151,7 @@ export function BoardFurniture({ row, model }: { row: StudioRow; model: boolean 
       {selected && <div className="grid gap-2 rounded-lg border border-teal-400/40 bg-teal-900/25 p-2">
         <strong>{selected.label}</strong>
         <span dir="ltr" className="text-center tabular-nums">{selected.computedFinishedDimsMm.widthMm} × {selected.computedFinishedDimsMm.heightMm} × {selected.effectiveThicknessMm} mm</span>
+        <BoardHardware key={selected.partId} row={row} selectedId={selected.partId}/>
         <button type="button" data-testid="body-part-properties" className={button}
           onClick={() => setEdit('properties')}>مشخصات قطعه</button>
         <button type="button" data-testid="body-part-edit" className={button} disabled={locked}

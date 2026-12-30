@@ -10,6 +10,7 @@ export type SheetOperation = {
   depth: number;
   through: boolean;
   external?: boolean;
+  drill?: { center: Point2D; diameter: number; face: 'FRONT' | 'BACK'; kind: 'hinge' | 'slide' };
   remaining: number;
   vertices: Point2D[];
 };
@@ -50,6 +51,23 @@ export function projectSheetOperations(sheet: FreeformSheetResult, inputs: Sourc
     }
     for (const op of source.cncOps ?? []) {
       const { vertices, depthMm, through } = op;
+      if (op.type === 'CIRCULAR_HOLE' && (op.hardware === 'hinge' || op.hardware === 'slide')) {
+        const { centerXMm: x, centerYMm: y, diameterMm: diameter, face } = op;
+        // Back-side bores are projected onto the SAME front datum for review.
+        // No flip axis or machine registration is inferred from a sheet layout.
+        if ((face !== 'BACK' && face !== 'FRONT') || through !== false ||
+            typeof x !== 'number' || typeof y !== 'number' || typeof diameter !== 'number' ||
+            typeof depthMm !== 'number' || ![x,y,diameter,depthMm].every(Number.isFinite) ||
+            diameter <= 0 || depthMm <= 0 || depthMm >= t ||
+            Math.min(x,y,faceW-x,faceH-y) <= diameter/2) {
+          skipped.add(piece.name);
+          continue;
+        }
+        operations.push({ pieceId: piece.id, part: piece.name, depth: depthMm, through: false,
+          drill: { center: project(x+inset,y+inset), diameter, face, kind: op.hardware },
+          remaining: Number((t-depthMm).toFixed(3)), vertices: [] });
+        continue;
+      }
       const external = op.type === "PANEL_OUTLINE";
       if ((!external && op.type !== "CUSTOM_POLYGON") || op.face !== "FRONT" ||
           typeof through !== "boolean" || typeof depthMm !== "number" ||

@@ -57,6 +57,7 @@ function fit(rows: StudioRow[]) {
 
 export function PanelCanvas({ title, rename, home, advanced, nest, save, saving, saved, error }: Props) {
   const draft = useStudioStore(s => s.draft);
+  const drilling = useStudioStore(s => s.compiledPlan.rows);
   const canUndo = useStudioStore(s => s.undoStack.length > 0);
   const canRedo = useStudioStore(s => s.redoStack.length > 0);
   const svg = React.useRef<SVGSVGElement>(null);
@@ -268,6 +269,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       <rect x={x} y={y} width={w} height={h} fill={fill} fillOpacity={active ? 1 : 0.88}
         stroke={active ? '#60e3ce' : '#89afc8'} strokeWidth={active ? 2 : 1.5} vectorEffect="non-scaling-stroke"/>}
       {item && tools.overlay(b, active, features)}
+      {item?.spec.boardDrilling != null && drilling.find(r=>r.studioRowId === item.studioRowId)
+        ?.bomItems.find(p=>p.partKey === 'panel')?.cncOps.map(op => op.hardware === 'hinge' &&
+          <circle key={String(op.opId)} data-testid="board-hinge" pointerEvents="none"
+            cx={x + Number(op.centerXMm)} cy={y+h-Number(op.centerYMm)} r={Number(op.diameterMm)/2}
+            fill="#0d1922" stroke="#7dd3fc" strokeDasharray="4 2" vectorEffect="non-scaling-stroke"/> )}
       {(!features.length && !item?.spec.panelOutlineMm && !tools.tool && (active || (w > unit * 100 && h > unit * 26))) &&
         <text x={x + w / 2} y={h < 30 * unit ? y - unit * 12 : y + h / 2}
           pointerEvents="none" style={{ direction: "ltr", unicodeBidi: "bidi-override" }} textAnchor="middle" dominantBaseline="middle" fill="#ecffff" stroke={hex ? '#122430' : undefined} strokeWidth={3*unit} paintOrder="stroke" fontSize={14 * unit}>{label}</text>}

@@ -3,6 +3,7 @@
 import * as React from 'react';
 import type { StudioFlatPanelSpec, StudioRow } from '@warehouse-os/wood-engine';
 import { InlineGridOptionCell } from './InlineGridOptionCell';
+import { BoardHardware } from './BoardHardware';
 import { MaterialPicker } from './MaterialPicker';
 import { applyRowOptionPatch, resolveRowOptionTree } from './row-option-helpers';
 import { StudioNumberInput } from './StudioNumberInput';
@@ -54,11 +55,12 @@ export function BoardProperties({ row, thickness, children }: { row: StudioRow; 
     {option('finish.coating', 'پوشش')}
     {option('finish.ralColor', 'رنگ')}
     {option('grain.direction', 'جهت رگه')}
+    {!spec.panelOutlineMm && <BoardHardware key={id} row={row}/>}
     {!spec.panelOutlineMm && <details className="space-y-2 rounded-md border border-slate-600 px-2 py-1.5">
       <summary className="cursor-pointer text-teal-200">لبه و یراق</summary>
       {option('edge.bandsMm', 'نوار PVC')}
       {option('edge.miter', 'فارسی‌بر')}
-      {option('hardware.hingeSide', 'گازور')}
+      {!spec.boardDrilling && tree['hardware.hingeSide']?.effectiveValue !== 'none' && option('hardware.hingeSide', 'سمت لولا')}
       {option('hardware.handleType', 'دستگیره')}
     </details>}
     {part && <div className="flex justify-between text-teal-200" data-testid="board-cut-size">

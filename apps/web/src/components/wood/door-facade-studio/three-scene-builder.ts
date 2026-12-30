@@ -963,6 +963,7 @@ function addCanvasOutlinesToGroup(
 function addJointAnchorsToGroup(
   parent: THREE.Group,
   anchors: readonly JointAnchor3D[],
+  operations: CanonicalBomItem['cncOps'],
   dimsMm: { widthMm: number; heightMm: number; depthMm: number },
   originOffset: THREE.Vector3,
 ): void {
@@ -977,9 +978,10 @@ function addJointAnchorsToGroup(
     }
 
     if (anchor.jointKind === 'HINGE_CUP') {
-      // Standard 35mm hinge cup (radius 17.5mm, depth 12.5mm) on the back face
-      const cupDepth = Math.min(12.5, Math.max(4, dimsMm.depthMm * 0.72));
-      const cupGeom = new THREE.CylinderGeometry(17.5, 17.5, cupDepth, 24);
+      const bore = operations.find(op => op.hardware === 'hinge' && op.type === 'CIRCULAR_HOLE');
+      const cupDepth = bore ? Number(bore.depthMm) : Math.min(12.5, Math.max(4, dimsMm.depthMm * 0.72));
+      const diameterMm = bore ? Number(bore.diameterMm) : 35;
+      const cupGeom = new THREE.CylinderGeometry(diameterMm/2, diameterMm/2, cupDepth, 32);
       const cupMat = new THREE.MeshStandardMaterial({
         color: JOINT_COLORS.HINGE_CUP,
         roughness: 0.35,
@@ -996,7 +998,7 @@ function addJointAnchorsToGroup(
       cupMesh.userData = {
         jointKind: 'HINGE_CUP',
         anchorId: anchor.anchorId,
-        diameterMm: 35,
+        diameterMm,
         cupDepthMm: cupDepth,
       };
       parent.add(cupMesh);
@@ -1525,7 +1527,19 @@ function buildPlacementNode(
 
   // Joint anchors (35mm HINGE_CUP cylinders, MITER, BUTT, BULKHEAD, RIB, STUD, SEAM)
   if (placement.jointAnchors.length > 0) {
-    addJointAnchorsToGroup(group, placement.jointAnchors, placement.dimsMm, originOffset);
+    addJointAnchorsToGroup(group, placement.jointAnchors, bomItem?.cncOps ?? [], placement.dimsMm, originOffset);
+  }
+  for (const op of bomItem?.cncOps ?? []) {
+    if (op.hardware !== 'slide' || op.type !== 'CIRCULAR_HOLE') continue;
+    const side = op.side === 'left' ? -1 : 1;
+    const mark = new THREE.Mesh(new THREE.CircleGeometry(Number(op.diameterMm)/2,24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide }));
+    mark.rotation.y = side*Math.PI/2;
+    mark.position.set(side*(placement.dimsMm.widthMm/2 + 0.1),
+      Number(op.centerXMm)-placement.dimsMm.heightMm/2, placement.dimsMm.depthMm/2-Number(op.centerYMm));
+    mark.position.add(originOffset);
+    mark.userData = { hardware: 'slide', depthMm: op.depthMm, engineeringOnly: true };
+    group.add(mark);
   }
 
   // Phase 5: 3D Surface Elements (LIGHT_LINER / STEEL_STRIP / FLUTED / KAF_TARASH / CNC_GROOVE) & Independent Accessories

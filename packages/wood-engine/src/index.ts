@@ -38,6 +38,7 @@ export * from './routing/index.js';
 export * from './workshop-standards/index.js';
 export * from './workshop-standards/cabinet-calc.js';
 export * from './geometry/cabinet-box.js';
+export * from './geometry/hardware-drilling.js';
 export * from './options/index.js';
 export * from './geometry/parametric/coordinates.js';
 export * from './geometry/parametric/material-standards.js';

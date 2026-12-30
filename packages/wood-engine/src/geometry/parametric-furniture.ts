@@ -496,6 +496,8 @@ export function buildParametricFurnitureAssembly(
       visibilityFlags: { ...prev.visibilityFlags },
       locked: prev.locked,
       faces: mergedFaces,
+      ...(prev.metadata?.boardDrilling !== undefined
+        ? { metadata: { ...part.metadata, boardDrilling: prev.metadata.boardDrilling } } : {}),
     };
   };
 
@@ -2126,6 +2128,7 @@ export function buildParametricFurnitureAssembly(
       if (nextPartIds.has(prev.partId)) continue;
       const hasCustomWork =
         detached.has(prev.partId) ||
+        prev.metadata?.boardDrilling !== undefined ||
         Boolean(prev.edgeBandsMm) ||
         Boolean(prev.overrides && Object.keys(prev.overrides).length > 0) ||
         Object.values(prev.faces ?? {}).some(

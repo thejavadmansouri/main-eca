@@ -474,6 +474,14 @@ export async function buildFreeformSheetDxf(
   }
 
   for (const operation of review ?? []) {
+    if (operation.drill) {
+      const { center, diameter, face } = operation.drill;
+      const layer = 'OP_REVIEW_DRILL_' + face + '_' + String(operation.depth).replace('.', '_') + 'MM';
+      const circle = new cad.paths.Circle([center.x, mapY(center.y, sheet.heightMm, opts.origin)], diameter / 2);
+      Object.assign(circle, { layer });
+      ensureBucket(layer)[`drill-${counter.val++}`] = circle;
+      continue;
+    }
     const kind = operation.external ? 'OUTLINE' : operation.through ? 'THROUGH' : 'POCKET';
     const layer = `OP_REVIEW_${kind}_${String(operation.depth).replace('.', '_')}MM`;
     addPolygonToBucket(cad, ensureBucket(layer), 'review', layer, operation.vertices,
@@ -528,10 +536,13 @@ export async function buildFreeformSheetDxf(
     // Fail closed if the DXF writer split or joined a contour or left any loose segments.
     const contours = rawDxf.replace(/\r/g,'').split('\n0\n');
     const polylines = contours.filter(c => c.startsWith('POLYLINE\n'));
+    const drillCount = review.filter(op => op.drill).length;
+    const expectedCircles = sheet.parts.filter(p => p.kind === 'circle' && p.diameterMm).length + drillCount;
     const expectedLoops = sheet.parts.filter(p => !(p.kind === 'circle' && p.diameterMm)).length
-      + review.length + (opts.includeExclusionZones ? sheet.exclusionZones.length : 0)
+      + review.length - drillCount + (opts.includeExclusionZones ? sheet.exclusionZones.length : 0)
       + Number(opts.includeSheetBorder);
-    if (polylines.length !== expectedLoops || polylines.some(c => !/\n70\n1(?:\n|$)/.test(c)) ||
+    if (contours.filter(c => c.startsWith('CIRCLE\n')).length !== expectedCircles ||
+        polylines.length !== expectedLoops || polylines.some(c => !/\n70\n1(?:\n|$)/.test(c)) ||
         contours.some(c => c.startsWith('LINE\n'))) {
       throw new Error('Open or ambiguous review contour');
     }
@@ -539,6 +550,7 @@ export async function buildFreeformSheetDxf(
 
   const content = injectDxfLabelsAndHeader(rawDxf, labels, [
     ...(review ? ['REVIEW ONLY - NOT MACHINE CODE', `SHEET MM ${sheet.widthMm} x ${sheet.heightMm}`] : []),
+    ...(review?.some(op => op.drill?.face === 'BACK') ? ['BACK BORES SHOWN FROM FRONT - NO FLIP APPLIED'] : []),
     `KARDO FREEFORM CNC NESTING | Sheet ${sheet.sheetNumber} | Efficiency: ${sheet.efficiency}%`,
   ]);
 

@@ -105,6 +105,7 @@ export type CombineResult = { rows: StudioRow[]; error?: string };
 export function combinePanels(draft: StudioDraft, a: StudioRow, b: StudioRow, mode: CombineMode,
   offset = {x:0,y:0}, depth = 6, angleB = panelAngle(b)): CombineResult {
   const fail = (error: string) => ({ rows: [], error });
+  if (a.spec.boardDrilling || b.spec.boardDrilling) return fail('برای ترکیب ابتدا سوراخ‌های یراق را بردارید.');
   if (a.spec.boardMount || b.spec.boardMount) return fail('ابتدا مونتاژ طبقه را باز کنید.');
   const first = panelBox(a), second = panelBox(b);
   if (!first || !second || a === b) return fail('دو قطعهٔ جدا انتخاب کنید.');

@@ -184,6 +184,18 @@ export function FreeformNestingWorkspace({
     () => activeSheet ? projectSheetOperations(activeSheet, orderParts ?? []) : { operations: [], skipped: [] },
     [activeSheet, orderParts],
   );
+  const operationGroups = React.useMemo(() => {
+    const groups = new Map<string, { op: typeof operations[number]; count: number }>();
+    operations.forEach((op, index) => {
+      const key = op.drill
+        ? JSON.stringify([op.pieceId, op.drill.kind, op.drill.face, op.drill.diameter, op.depth])
+        : String(index);
+      const existing = groups.get(key);
+      if (existing) existing.count++;
+      else groups.set(key, { op, count: 1 });
+    });
+    return Array.from(groups.values());
+  }, [operations]);
   const exportReview = async () => {
     if (!activeSheet || skipped.length) return;
     try {
@@ -538,9 +550,14 @@ export function FreeformNestingWorkspace({
                       خروجی بازبینی بسته است. جهت، ابعاد یا نوع عملیات این قطعات قابل نمایش نیست: {skipped.join("، ")}
                     </p>
                   )}
-                  {operations.map((op,index) => (
+                  {operations.some(op => op.drill?.face === 'BACK') &&
+                    <p className="text-sky-200">سوراخ‌های پشت از نمای رو دیده می‌شوند. ورق در فایل بازبینی برنگشته است.</p>}
+                  {operationGroups.map(({op,count},index) => (
                     <p key={index} className={op.through ? "text-rose-200" : "text-amber-200"}>
-                      {op.part} · {op.external ? "مرز بیرونی" : op.through ? "برش کامل" : "حفره"} · عمق {toFa(op.depth)} · باقی‌مانده {toFa(op.remaining)} میلی‌متر
+                      {op.part} · {op.drill
+                        ? <>{toFa(count)} {op.drill.kind === 'hinge' ? 'گازور' : 'سوراخ ریل'} {op.drill.face === 'BACK' ? 'پشت' : 'رو'} · قطر {toFa(op.drill.diameter)}</>
+                        : op.external ? "مرز بیرونی" : op.through ? "برش کامل" : "حفره"}
+                      {' · '}عمق {toFa(op.depth)} · باقی‌مانده {toFa(op.remaining)} میلی‌متر
                     </p>
                   ))}
                   {activeSheet.exclusionZones.length > 0 && <p className="text-amber-200">لایهٔ EXCLUSION_ZONES محل ممنوعه است. برای آن مسیر برش تعریف نکنید.</p>}
@@ -574,7 +591,12 @@ export function FreeformNestingWorkspace({
                   return (
                     <g key={p.id} data-part-id={p.id} data-source-part-id={p.sourcePartId} data-piece-index={p.pieceIndex}>
                       <polygon points={pts} fill={p.color} fillOpacity="0.82" stroke="#ffffff" strokeWidth="2.5" />
-                      {showOperations && operations.filter(op => op.pieceId === p.id).map((op,index) => (
+                      {showOperations && operations.filter(op => op.pieceId === p.id).map((op,index) => op.drill ?
+                        <circle key={index} data-testid="sheet-operation" cx={op.drill.center.x} cy={op.drill.center.y}
+                          r={op.drill.diameter/2} stroke={op.drill.face === 'BACK' ? '#7dd3fc' : '#fde047'}
+                          vectorEffect="non-scaling-stroke" strokeWidth={1.5} fill="#020617">
+                          <title>{op.part} · {op.drill.face === 'BACK' ? 'پشت' : 'رو'} · عمق {toFa(op.depth)}</title>
+                        </circle> : (
                         <polygon key={index} data-testid="sheet-operation"
                           points={op.vertices.map(v => `${v.x},${v.y}`).join(" ")}
                           stroke={op.through ? "#fda4af" : "#fde047"} strokeWidth="2"

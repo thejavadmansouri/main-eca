@@ -1,3 +1,4 @@
+import { compileHardwareDrilling, type HardwareDrilling } from './geometry/hardware-drilling.js';
 import { resolveBoardMounts, type BoardMount } from './manufacturing/board-mount.js';
 import { z } from 'zod';
 import {
@@ -506,6 +507,7 @@ export interface StudioFlatPanelSpec {
   preserveExplicitOrder?: boolean;
   miterTiming?: MiterTiming;
   frontGrooveDepthMm?: number;
+  boardDrilling?: HardwareDrilling;
   hingeCupDepthMm?: number;
   hasHingeCup?: boolean;
   hingeCount?: number;
@@ -2936,6 +2938,15 @@ interface CompiledSingleRowOutput {
   rowIssues: DfmIssue[];
 }
 
+function cupAnchors(ops: Record<string, unknown>[], dims: Dimensions, thickness: number): AssemblyPlacement3D['jointAnchors'] {
+  return ops.filter(op => op.type === 'CIRCULAR_HOLE' && op.hardware === 'hinge').map((op, index) => ({
+    anchorId: 'hinge-cup-' + (index+1), jointKind: 'HINGE_CUP',
+    localPosMm: { x: Number(op.centerXMm) - dims.widthMm / 2,
+      y: Number(op.centerYMm) - dims.heightMm / 2, z: -thickness / 2 },
+    normal: { x: 0, y: 0, z: -1 },
+  }));
+}
+
 function resolveCncToolDiameterMm(toolId?: string): number | undefined {
   if (!toolId) return undefined;
   const match = /(\d+(?:\.\d+)?)\s*MM/i.exec(toolId.trim());
@@ -3223,6 +3234,23 @@ function compileSingleStudioRow(
           } else {
             cncOps.push({ type: 'PANEL_OUTLINE', opId: 'outer', face: 'FRONT', through: true,
               depthMm: thicknessMm, vertices: sp.panelOutlineMm });
+          }
+        }
+        if (sp.boardDrilling !== undefined) {
+          // The advanced inspector owns the side and count. Replace generic
+          // option markers with the actual bores, never emit both.
+          const pattern = { ...sp.boardDrilling, side: effectiveHingeSide, count: effectiveHingeCount, depthMm: hingeCupDepthMm };
+          for (let i = cncOps.length - 1; i >= 0; i--) {
+            if (cncOps[i]!.type === 'HINGE_CUP_DRILL' || cncOps[i]!.type === 'HINGE_CUP_COUNT') cncOps.splice(i, 1);
+          }
+          if (effectiveHingeSide !== 'none') {
+            const drilling = compileHardwareDrilling(pattern, {
+              partId: pId, ...finishedDims, thicknessMm, role: 'DOOR', otherOps: cncOps,
+              frontDepthMm: sp.frontGrooveDepthMm ?? surfacePlan.maxFrontDepthMm,
+              minRemainingWebMm: sp.minRemainingWebMm ?? standards.minRemainingWebMm, toolDiameterMm: projectToolDiameterMm,
+            });
+            rowIssues.push(...drilling.issues);
+            cncOps.push(...drilling.cncOps);
           }
         }
         const effectiveHasMiter45 = Boolean(sp.hasMiter45) || optionOutputs.hasMiter;
@@ -3590,6 +3618,9 @@ function compileSingleStudioRow(
           hingeCount: effectiveHingeCount,
           hingeSide: effectiveHingeSide,
         });
+        if (sp.boardDrilling) {
+          for (const placement of rowPlacements3D) placement.jointAnchors = cupAnchors(cncOps, finishedDims, thicknessMm);
+        }
 
         dfmParts.push({
           partId: pId,
@@ -8227,6 +8258,16 @@ function compileSingleStudioRow(
             }
           }
 
+          if (sp.metadata?.boardDrilling !== undefined) {
+            const drilling = compileHardwareDrilling(sp.metadata.boardDrilling, {
+              partId: childPartId, ...finishedDims, thicknessMm: sp.effectiveThicknessMm,
+              role: sp.semanticRole, otherOps: childCncOps, frontDepthMm: maxFrontDepthMm,
+              minRemainingWebMm: standards.minRemainingWebMm, toolDiameterMm: projectToolDiameterMm,
+            });
+            rowIssues.push(...drilling.issues);
+            childCncOps.push(...drilling.cncOps);
+          }
+
           const appliedParamEdgeBands: EdgeBands =
             activeCalc && !activeCalc.edgeAndCutting.deductEdgeBandFromCut
               ? (sp.edgeBandsMm ?? {})
@@ -8440,7 +8481,7 @@ function compileSingleStudioRow(
               frontFaceNormal: { x: 0, y: 0, z: 1 },
               grainAxis: childGrain === 'LENGTHWISE' ? 'Y' : childGrain === 'WIDTHWISE' ? 'X' : 'NONE',
               parentAssemblyId: pInstId,
-              jointAnchors: [],
+              jointAnchors: cupAnchors(childCncOps, finishedDims, sp.effectiveThicknessMm),
               explosionVector: { dx: 0, dy: 0, dz: 0 },
             });
           }
