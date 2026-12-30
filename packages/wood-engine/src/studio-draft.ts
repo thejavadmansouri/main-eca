@@ -1,3 +1,4 @@
+import type { BoardMate } from './manufacturing/board-mate.js';
 import { compileHardwareDrilling, type HardwareDrilling } from './geometry/hardware-drilling.js';
 import { resolveBoardMounts, type BoardMount } from './manufacturing/board-mount.js';
 import { z } from 'zod';
@@ -480,6 +481,7 @@ export function validPanelOutline(value: unknown, w: number, h: number): value i
 
 export interface StudioFlatPanelSpec {
   boardMount?: BoardMount;
+  boardMate?: BoardMate;
   panelRole?: BoardPanelRole;
   panelOutlineMm?: { xMm: number; yMm: number }[];
   productCategory?: 'DOOR' | 'DRAWER' | 'PANEL' | 'GENERAL';
@@ -776,7 +778,10 @@ export function duplicateStudioRow(
           targetId,
         ).spec as unknown as Record<string, unknown>)
       : (stripInstanceRefs(deepClone(source.spec)) as Record<string, unknown>);
-  if (source.kind === 'FLAT_PANEL') delete clonedSpec.boardMount;
+  if (source.kind === 'FLAT_PANEL') {
+    delete clonedSpec.boardMount;
+    delete clonedSpec.boardMate;
+  }
   const clonedRow: StudioRow = {
     ...deepClone(source),
     studioRowId: targetId,
@@ -8988,6 +8993,15 @@ function finalizeOrderPlan(opts: {
   // Resolve dependent rows after the incremental cache. Never modify cached placements.
   const mounts = resolveBoardMounts(opts.rows, opts.stock);
   const allPriorIssues: DfmIssue[] = [
+    ...Array.from(mounts.mates.errors, ([key, message]): DfmIssue => ({
+      code: 'INVALID_DIMENSIONS', severity: 'BLOCKED', message,
+      anchor: { partId: partId(orderId,key,'panel'), field: 'boardMate' },
+    })),
+    ...mounts.mates.collisions.map(({a,b,message}): DfmIssue => ({
+      code: 'PART_COLLISION', severity: 'BLOCKED', message,
+      anchor: { partId: partId(orderId,a,'panel'), field: 'boardMate' },
+      suggestedFix: { action:'change', field:'boardMate', alternatives:[partId(orderId,a,'panel'),partId(orderId,b,'panel')] },
+    })),
     ...Array.from(mounts.issues, ([key, message]): DfmIssue => ({
       code: 'INVALID_DIMENSIONS', severity: 'BLOCKED', message,
       anchor: { partId: partId(orderId, key, 'panel'), field: 'boardMount' },

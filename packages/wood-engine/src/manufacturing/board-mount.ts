@@ -1,3 +1,4 @@
+import { resolveBoardMates } from './board-mate.js';
 import { z } from 'zod';
 import type { StudioRow } from '../studio-draft.js';
 import { fromUm, toUm } from '../geometry/parametric/coordinates.js';
@@ -119,5 +120,6 @@ export function resolveBoardMounts(rows: StudioRow[], stock?: number) {
       }
     }
   }
-  return { placements, issues };
+  const mates = resolveBoardMates(rows, stock, placements, claimed);
+  return { placements, issues, mates };
 }

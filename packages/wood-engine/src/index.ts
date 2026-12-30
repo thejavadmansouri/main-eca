@@ -24,6 +24,7 @@ export * from './manufacturing/seam-placement.js';
 export * from './manufacturing/assembly.js';
 export * from './manufacturing/assembly-placement-3d.js';
 export * from './manufacturing/board-mount.js';
+export * from './manufacturing/board-mate.js';
 export * from './manufacturing/assembly-groups.js';
 export * from './manufacturing/blank-planner.js';
 export * from './manufacturing/production-sequencer.js';

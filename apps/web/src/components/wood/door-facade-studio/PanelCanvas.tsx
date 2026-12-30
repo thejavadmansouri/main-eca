@@ -1,13 +1,15 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowRight, Check, Shapes, Circle, Triangle, Hexagon, WandSparkles, ClipboardPaste, Copy, Hand, Layers, Maximize, Minus, Plus, Save, Trash2, Combine } from 'lucide-react';
+import { ArrowRight, Check, Shapes, Circle, Triangle, Hexagon, WandSparkles, ClipboardPaste, Copy, Hand, Magnet, Layers, Maximize, Minus, Plus, Save, Trash2, Combine } from 'lucide-react';
 import type { StudioRow } from '@warehouse-os/wood-engine';
 import { RotationField, RotationHandle } from './PanelRotation';
 import { centerOf, panelAngle, resizeRotated, rotatedBox } from './panel-layout';
 import { HistoryButtons, commandBar } from './BoardControls';
 import type { ShapeKind } from './board-sketch';
 import { STANDARD_COLOR_MAP } from '@/lib/ral-colors';
+import { BoardMateDialog } from './BoardMate';
+import { snapPanel, type SnapGuide } from './board-snap';
 import { BoardMountDialog } from './BoardMountDialog';
 import { NewBody, BoardFurniture } from './BoardFurniture';
 import { boardBody } from './board-furniture';
@@ -71,7 +73,8 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   const shape = useShapeStudioStore(s => s.clipboard);
   const copied = useShapeStudioStore(s => s.copiedRow);
   const [pan, setPan] = React.useState(false);
-  const [preview, setPreview] = React.useState<(PanelBox & {creating?:boolean}) | null>(null);
+  const [magnet, setMagnet] = React.useState(true);
+  const [preview, setPreview] = React.useState<(PanelBox & {creating?:boolean; guide?:SnapGuide}) | null>(null);
   const [unit, setUnit] = React.useState(2);
   const store = useStudioStore.getState();
   const activeId = useStudioStore(s => s.activeRowId);
@@ -225,9 +228,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     const p = point(e);
     const dx = snap(p.x - d.start.x), dy = snap(p.y - d.start.y);
     const b = d.base;
+    const match = magnet && !e.altKey && d.id && !d.anchor && Math.hypot(p.x-d.start.x,p.y-d.start.y) >= 2*unit
+      ? snapPanel(panels,d.id,{ ...b, x:b.x+p.x-d.start.x, y:b.y+p.y-d.start.y },8*unit) : undefined;
     const next = d.anchor ? resizeRotated(b,d.anchor,{x:p.x-d.start.x,y:p.y-d.start.y},angle)
-      : d.id ? { ...b, x: b.x + dx, y: b.y + dy } : corners(b, { x: b.x + dx, y: b.y + dy });
-    if (!finish) return setPreview({...next,creating:!d.id});
+      : d.id ? match?.box ?? { ...b, x: b.x + dx, y: b.y + dy } : corners(b, { x: b.x + dx, y: b.y + dy });
+    if (!finish) return setPreview({...next,creating:!d.id,guide:match?.guide});
     setPreview(null);
     if (!d.id && (next.widthMm < 1 || next.heightMm < 1)) { select(null); return; }
     if ((next.x===b.x && next.y===b.y && next.widthMm===b.widthMm && next.heightMm===b.heightMm) || next.widthMm < 1 || next.heightMm < 1) return;
@@ -303,6 +308,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
           if (e.key === 'Escape') e.currentTarget.value = title;
           if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
         }}/>
+      {!body && row && selected && !locked && !tools.active && !tools.tool &&
+        <BoardMateDialog key={row.studioRowId} row={row} show={id => {
+          switchView(id);
+          setShow3D(true);
+        }}/>}
       {!body && panels.length > 0 && <BoardMountDialog show={id => {
         switchView(id);
         setView(fit(useStudioStore.getState().draft.rows));
@@ -352,6 +362,8 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         <button type="button" aria-label="کوچک‌نمایی" className={tool} onClick={() => zoom(1.25)}><Minus size={16}/></button>
         <button type="button" aria-label="نمایش همه" className={tool} onClick={() => setView(fit(draft.rows))}><Maximize size={16}/></button>
         <button type="button" aria-label="بزرگ‌نمایی" className={tool} onClick={() => zoom(0.8)}><Plus size={16}/></button>
+        <button type="button" aria-label="جذب لبه‌ها" title="جذب لبه‌ها · توقف موقت با Alt" data-testid="board-magnet"
+          aria-pressed={magnet} className={tool + ' aria-pressed:bg-teal-700'} onClick={() => setMagnet(!magnet)}><Magnet size={16}/></button>
         <button type="button" aria-label="جابه‌جایی بوم" aria-pressed={pan} className={tool + ' aria-pressed:bg-teal-700'} onClick={() => { tools.clear(); setPan(!pan); }}><Hand size={16}/></button>
       </div>}
       </div>
@@ -405,6 +417,8 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         {panels.map(item => item !== row && draw(panelBox(item)!, item))}
         {row && selected && draw(newPanel ? selected : preview ?? selected, row)}
         {newPanel && preview && draw(preview)}
+        {preview?.guide && <line data-testid="snap-guide" {...preview.guide} pointerEvents="none"
+          stroke="#70ffdf" strokeWidth={4*unit} strokeDasharray={8*unit+' '+4*unit}/>}
         {!newPanel && row && selected && !locked && !pan && !tools.active && !tools.tool &&
           <RotationHandle key={'rotation-'+row.studioRowId} box={preview ?? selected} angle={angle} preview={setTurn} change={rotate}/>}
 

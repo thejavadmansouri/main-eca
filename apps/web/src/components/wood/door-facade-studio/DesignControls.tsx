@@ -44,7 +44,9 @@ export function GuideDialog({
   apply,
   children,
   submitLabel,
+  disabled,
 }: {
+  disabled?: boolean;
   title: string;
   close: () => void;
   apply: () => void;
@@ -70,6 +72,7 @@ export function GuideDialog({
         onChange={() => setError('')}
         onSubmit={(e) => {
           e.preventDefault();
+          if (disabled) return;
           try {
             apply();
             close();
@@ -95,7 +98,7 @@ export function GuideDialog({
             {error}
           </p>
         )}
-        <button className={action + ' w-full'} data-testid="guided-apply">
+        <button disabled={disabled} className={action + ' w-full disabled:cursor-not-allowed disabled:opacity-50'} data-testid="guided-apply">
           {submitLabel}
         </button>
       </form>

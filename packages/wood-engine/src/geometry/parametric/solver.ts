@@ -181,7 +181,7 @@ function getPartThicknessFromSettings(
   return { value: res.value, source: res.source };
 }
 
-function isBoxOverlap3D(
+export function isBoxOverlap3D(
   a: { xMm: number; yMm: number; zMm: number; w: number; h: number; d: number },
   b: { xMm: number; yMm: number; zMm: number; w: number; h: number; d: number },
   tolMm = 0.5,

@@ -1,5 +1,5 @@
 import clipping, { type Pair, type Polygon } from 'polygon-clipping';
-import { evalPolyarcSegment, scalePolyarcToBox, validPanelOutline, type StudioRow, type StudioDraft } from '@warehouse-os/wood-engine';
+import { boardMateSchema, evalPolyarcSegment, scalePolyarcToBox, validPanelOutline, type StudioRow, type StudioDraft } from '@warehouse-os/wood-engine';
 import { centerOf, panelAngle, turnPoint, type Point, panelBox, panelSpec, makePanel, type PanelBox } from './panel-layout';
 import { boardOps, buildSurface, chordErrorMm, outline, type PanelOperation } from './panel-operations';
 import { createRowId } from './shorthand-parser';
@@ -106,6 +106,12 @@ export function combinePanels(draft: StudioDraft, a: StudioRow, b: StudioRow, mo
   offset = {x:0,y:0}, depth = 6, angleB = panelAngle(b)): CombineResult {
   const fail = (error: string) => ({ rows: [], error });
   if (a.spec.boardDrilling || b.spec.boardDrilling) return fail('برای ترکیب ابتدا سوراخ‌های یراق را بردارید.');
+  if (a.spec.boardMate || b.spec.boardMate || draft.rows.some(r => {
+    if (!r.spec.boardMate) return false;
+    const host = boardMateSchema.safeParse(r.spec.boardMate).data?.hostId;
+    return host === a.studioRowId || host === b.studioRowId;
+  }))
+    return fail('برای ترکیب ابتدا اتصال قطعات را جدا کنید.');
   if (a.spec.boardMount || b.spec.boardMount) return fail('ابتدا مونتاژ طبقه را باز کنید.');
   const first = panelBox(a), second = panelBox(b);
   if (!first || !second || a === b) return fail('دو قطعهٔ جدا انتخاب کنید.');

@@ -1,5 +1,5 @@
 import {
-  boardMountSchema, boardPanelRole, mountMembers, solveBoardMount,
+  boardMateSchema, boardMountSchema, boardPanelRole, mountMembers, solveBoardMount, resolveBoardMounts,
   type BoardMount, type StudioDraft, type StudioRow,
 } from '@warehouse-os/wood-engine';
 import { makePanel, panelBox, pasteRow } from './panel-layout';
@@ -25,7 +25,7 @@ export function startingMount(rows: StudioRow[], active?: string | null) {
     if (info.success) for (const [key] of mountMembers(r.studioRowId, info.data)) occupied.add(key);
   }
   const choices = rows.filter(r => {
-    if (!panelBox(r) || r.quantity !== 1 || r.spec.panelOutlineMm) return false;
+    if (r.spec.boardMate !== undefined || !panelBox(r) || r.quantity !== 1 || r.spec.panelOutlineMm) return false;
     return !occupied.has(r.studioRowId);
   });
   const shelf = choices.find(r => r.studioRowId === active && boardPanelRole(r.spec) === 'SHELF')
@@ -75,6 +75,7 @@ export function prepareMount(draft: StudioDraft, form: MountSetup) {
   for (const [id, role] of mountMembers(anchor, mount)) {
     const row = byId.get(id);
     if (!row || !panelBox(row)) throw Error('قطعه در دسترس نیست. جایگزین آن را انتخاب کنید.');
+    if (row.spec.boardMate !== undefined) throw Error('ابتدا اتصال قطعه را جدا کنید.');
     const owner = mountFor(draft.rows, id);
     if (owner && owner.anchor !== anchor) throw Error('این قطعه در مونتاژ دیگری است.');
     if (isPartOrLayerLocked(draft, id)) throw Error('قفل قطعه را باز کنید.');
@@ -86,5 +87,15 @@ export function prepareMount(draft: StudioDraft, form: MountSetup) {
   if (new Set(results.map(r => r.studioRowId)).size !== results.length) throw Error('قطعه تکراری انتخاب شده است.');
   const model = solveBoardMount(new Map(results.map(r => [r.studioRowId, r])), anchor, mount,
     draft.projectDefaults.thicknessMm);
+  if (draft.rows.some(r => r.spec.boardMate !== undefined)) {
+    for (const row of results) byId.set(row.studioRowId,row);
+    const { mates } = resolveBoardMounts(Array.from(byId.values()),draft.projectDefaults.thicknessMm);
+    const conflict = mates.collisions.find(c => mates.boxes.get(c.a)?.parentAssemblyId === 'board:'+anchor);
+    if (conflict) throw Error(conflict.message);
+    for (const [id,message] of mates.errors) {
+      const host = boardMateSchema.safeParse(byId.get(id)?.spec.boardMate).data?.hostId;
+      if (results.some(r => r.studioRowId === host)) throw Error(message);
+    }
+  }
   return { model, results, sources };
 }
