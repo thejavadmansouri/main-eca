@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { PreviewBar, sidebarStyle, usePreviewHistory } from './BoardControls';
 import { RotationField, RotationHandle } from './PanelRotation';
 import { panelAngle } from './panel-layout';
 import { combinePanels, modes, boardRegion, regionPath, type CombineMode } from './panel-boolean';
@@ -22,15 +23,15 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
 }) {
   const draft = useStudioStore(s => s.draft);
   const { base:a } = pair;
-  const [b, setB] = React.useState(pair.other);
-  const [rotation,setRotation] = React.useState(() => panelAngle(pair.other));
+  const history = usePreviewHistory({
+    b:pair.other, rotation:panelAngle(pair.other), mode:'difference' as CombineMode, depth:'6', offset:{x:0,y:0},
+  });
+  const {b,rotation,mode,depth,offset}=history.state;
+  const {update}=history;
   const [turn,setTurn] = React.useState<number | null>(null);
   const angle = turn ?? rotation;
-  const [mode, setMode] = React.useState<CombineMode>('difference');
-  const [depth, setDepth] = React.useState('6');
-  const [offset, setOffset] = React.useState({x:0,y:0});
   const [notice, setNotice] = React.useState('');
-  const gesture = React.useRef<{ id:number; from: Point; origin: Point } | null>(null);
+  const gesture = React.useRef<{ id:number; from: Point; origin: Point; group:string } | null>(null);
   const svg = React.useRef<SVGSVGElement>(null);
   const first = panelBox(a)!;
   const second = panelBox(b)!;
@@ -51,13 +52,12 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
     function key(e: KeyboardEvent) {
       if (e.key === 'Escape') { e.preventDefault(); close(); return; }
       if (ignoreStudioKey(e)) return;
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); close(); return; }
       if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); apply(); }
       if (e.key.startsWith('Arrow')) {
         e.preventDefault();
         const step = e.shiftKey ? 10 : 1;
-        setOffset(p=>({x:p.x + (e.key==='ArrowRight'?step:e.key==='ArrowLeft'?-step:0),
-          y:p.y + (e.key==='ArrowDown'?step:e.key==='ArrowUp'?-step:0)}));
+        update({offset:{x:offset.x + (e.key==='ArrowRight'?step:e.key==='ArrowLeft'?-step:0),
+          y:offset.y + (e.key==='ArrowDown'?step:e.key==='ArrowUp'?-step:0)}});
       }
     }
     window.addEventListener('keydown',key);
@@ -71,44 +71,44 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
         if (input && input !== document.activeElement) input.value = String(offset[axis]);
       }} onChange={e => {
         const n = e.currentTarget.valueAsNumber;
-        if (Number.isFinite(n)) setOffset({...offset,[axis]:n});
+        if (Number.isFinite(n)) update({offset:{...offset,[axis]:n}},axis);
       }} onBlur={e => {e.currentTarget.value = String(offset[axis]);}}/>
   </label>;
-  return <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse" data-testid="board-combine">
-    <aside className="flex min-h-0 shrink-0 flex-col gap-3 overflow-auto border-l border-sidebar-border bg-sidebar p-3 text-xs [--sidebar:#142430] [--sidebar-border:#304550] [color-scheme:dark] max-sm:max-h-[42%] sm:w-60">
-      <strong className="text-sm">ترکیب قطعات</strong>
+  return <><PreviewBar title="ترکیب قطعات" history={history} close={close}>
+    <button type="button" className="rounded-lg bg-teal-300 px-5 py-2 font-bold text-slate-950 disabled:opacity-40"
+      data-testid="combine-apply" disabled={!!error} onClick={apply}>اعمال</button>
+  </PreviewBar>
+  <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse" data-testid="board-combine">
+    <aside className={sidebarStyle}>
+      <strong className="text-xs text-slate-300">قطعات انتخابی</strong>
       <div className="truncate text-sky-200">A · {label(a)}</div>
       <label className="flex items-center gap-2 text-amber-200">B
         {pair.copied ? <span>{b.label || 'کپی'} · {second.widthMm} × {second.heightMm}</span> :
           <select aria-label="قطعه دوم" className="min-w-0 flex-1 rounded border border-slate-600 bg-[#0e1c25] p-2"
             value={b.studioRowId} onChange={e=>{
               const next = draft.rows.find(r=>r.studioRowId===e.target.value);
-              if (next) {setB(next);setRotation(panelAngle(next));setTurn(null);setOffset({x:0,y:0});}
+              if (next) {update({b:next,rotation:panelAngle(next),offset:{x:0,y:0}});setTurn(null);}
             }}>
             {draft.rows.filter(r=>r!==a).map(r=><option value={r.studioRowId} key={r.studioRowId}>{label(r)}</option>)}
           </select>}
       </label>
+      <strong className="border-t border-[#354955] pt-3 text-slate-300">نوع عملیات</strong>
       <div className="grid grid-cols-2 gap-1.5">
         {(Object.keys(modes) as CombineMode[]).map(m=><button type="button" className={btn} data-testid={'combine-'+m}
-          dir="auto" title={m==='difference'?'کم کردن B از A':m==='reverse'?'کم کردن A از B':modes[m]} key={m} aria-pressed={mode===m} onClick={()=>setMode(m)}>{modes[m]}</button>)}
+          dir="auto" title={m==='difference'?'کم کردن B از A':m==='reverse'?'کم کردن A از B':modes[m]} key={m} aria-pressed={mode===m} onClick={()=>update({mode:m})}>{modes[m]}</button>)}
       </div>
       {mode==='pocket' && <label className="flex items-center justify-between">عمق (mm)
         <input className="w-20 rounded border border-slate-600 bg-[#0e1c25] p-2" dir="ltr" min={0.1} step="any" type="number"
-          value={depth} onChange={e=>setDepth(e.target.value)}/></label>}
-      {!locked && <RotationField angle={angle} change={setRotation}/>}
-      <button type="button" className={btn} data-testid="combine-center" onClick={()=>setOffset({
+          value={depth} onChange={e=>update({depth:e.target.value},'depth')}/></label>}
+      {!locked && <RotationField angle={angle} change={rotation=>update({rotation})}/>}
+      <button type="button" className={btn} data-testid="combine-center" onClick={()=>update({offset:{
         x:first.x-second.x+(first.widthMm-second.widthMm)/2,y:first.y-second.y+(first.heightMm-second.heightMm)/2,
-      })}>هم‌مرکز</button>
+      }})}>هم‌مرکز</button>
       <details className="space-y-2"><summary className="cursor-pointer">جابجایی B (mm)</summary>
         {pos('x','افقی')}{pos('y','عمودی')}
       </details>
       {error ? <div role="alert" className="text-amber-200">{error}</div> :
         <div role="status" className="text-teal-200">{result.rows.length} قطعه در نتیجه</div>}
-      <div className="flex gap-2">
-        <button type="button" className="flex-1 rounded bg-teal-300 p-2 font-bold text-slate-950 disabled:opacity-40"
-          data-testid="combine-apply" disabled={!!error} onClick={apply}>اعمال</button>
-        <button type="button" className={btn} onClick={close}>انصراف</button>
-      </div>
     </aside>
     <div className="relative min-h-0 min-w-0 flex-1 bg-[#0d1922]">
       <svg ref={svg} tabIndex={0} viewBox={viewBox} className="h-full w-full touch-none select-none"
@@ -116,7 +116,7 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
           const g=gesture.current;
           if (!g || g.id!==e.pointerId) return;
           const p=point(e);
-          setOffset({x:g.origin.x+Math.round(p.x-g.from.x),y:g.origin.y+Math.round(p.y-g.from.y)});
+          update({offset:{x:g.origin.x+Math.round(p.x-g.from.x),y:g.origin.y+Math.round(p.y-g.from.y)}},g.group);
         }} onLostPointerCapture={()=>{gesture.current=null;}}>
         <path d={regionPath(left)} fill="#3599d2" fillOpacity=".22" fillRule="evenodd" stroke="#7dd3fc" strokeWidth={2} vectorEffect="non-scaling-stroke"/>
         {result.rows.map(r=><path key={r.studioRowId} d={regionPath(boardRegion(r))} fill="#28b89d" fillOpacity=".64"
@@ -127,14 +127,14 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
             if (e.button || gesture.current) return;
             svg.current!.focus();
             svg.current!.setPointerCapture(e.pointerId);
-            gesture.current={id:e.pointerId,from:point(e),origin:offset};
+            gesture.current={id:e.pointerId,from:point(e),origin:offset,group:String(e.timeStamp)};
           }}/>
-        {!locked && <RotationHandle key={b.studioRowId} box={moved} angle={angle} preview={setTurn} change={setRotation}/>}
+        {!locked && <RotationHandle key={b.studioRowId} box={moved} angle={angle} preview={setTurn} change={rotation=>update({rotation})}/>}
       </svg>
       <div className="absolute inset-x-3 top-2 flex items-center justify-between text-xs">
         <span className="pointer-events-none text-teal-200">پیش‌نمایش · {modes[mode]}</span>
         <button className={btn} type="button" onClick={()=>fit({...b,spec:{...b.spec,boardRotationDeg:angle,boardOriginMm:{x:moved.x,y:moved.y}}})}>نمایش همه</button>
       </div>
     </div>
-  </div>;
+  </div></>;
 }

@@ -228,6 +228,8 @@ export interface StudioCommand {
   afterDraft: StudioDraft;
   beforeActiveRowId: string | null;
   afterActiveRowId: string | null;
+  beforeSelectedRowIds: string[];
+  afterSelectedRowIds: string[];
 }
 
 export type MixedSelectionState =
@@ -1824,6 +1826,9 @@ export function createStudioStore(
           afterDraft: nextDraft,
           beforeActiveRowId: prev.activeRowId,
           afterActiveRowId: resolvedActiveRowId,
+          beforeSelectedRowIds: [...prev.selectedRowIds],
+          afterSelectedRowIds: resolvedActiveRowId && (label === 'addRow' || label === 'combinePanels')
+            ? [resolvedActiveRowId] : resolvedSelectedIds,
         };
         nextUndoStack = [...prev.undoStack, cmd];
         if (nextUndoStack.length > MAX_UNDO_STEPS) {
@@ -5063,6 +5068,8 @@ export function createStudioStore(
         set({
           draft: deepClone(cmd.beforeDraft),
           activeRowId: cmd.beforeActiveRowId,
+          selectedRowIds: [...cmd.beforeSelectedRowIds],
+          compileSeq: prev.compileSeq + 1,
           compiledPlan: compiled.plan,
           recomputedRowIds: compiled.recomputedRowIds,
           reusedRowIds: compiled.reusedRowIds,
@@ -5085,6 +5092,8 @@ export function createStudioStore(
         set({
           draft: deepClone(cmd.afterDraft),
           activeRowId: cmd.afterActiveRowId,
+          selectedRowIds: [...cmd.afterSelectedRowIds],
+          compileSeq: prev.compileSeq + 1,
           compiledPlan: compiled.plan,
           recomputedRowIds: compiled.recomputedRowIds,
           reusedRowIds: compiled.reusedRowIds,

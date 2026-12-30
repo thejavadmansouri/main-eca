@@ -8,11 +8,12 @@ import { createRowId } from './shorthand-parser';
 import { boardOps, buildSurface, crown, opNames, outline, type PanelOperation, type PanelTool } from './panel-operations';
 import type { Point, PanelBox } from './panel-layout';
 import { fitsPanel, panelBoundary } from './panel-boolean';
+import { sidebarStyle } from './BoardControls';
 import { ignoreStudioKey } from './use-row-editing';
 
 type Gesture = { pointerId: number; start: Point; mode: 'new' | 'move' | 'curve'; base: PanelOperation };
 const symbols = { groove: Spline, pocket: SquareDashed, pad: Box };
-const button = 'inline-flex items-center gap-2 rounded-md px-2 py-2 text-start text-slate-100 enabled:hover:bg-white/10 aria-pressed:bg-teal-300/15 aria-pressed:text-teal-200 disabled:cursor-not-allowed disabled:text-slate-400';
+const button = 'inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-[#304957] bg-[#192f3d] px-1 text-slate-100 enabled:hover:bg-white/10 aria-pressed:border-teal-300/70 aria-pressed:bg-teal-300/15 aria-pressed:text-teal-200 disabled:cursor-not-allowed disabled:opacity-50';
 
 function Measure({ name, value, change, signed = false }: {
   name: string; value: number; change: (n: number) => void; signed?: boolean;
@@ -212,24 +213,36 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
       change={n => commit({ ...current, [prop]: n })}/>;
   }
   // The admin theme also styles native aside elements via these two variables.
-  const sidebar = (commands: React.ReactNode) => <aside data-testid="panel-tools" aria-label="ابزار طراحی"
-    className="flex min-h-0 shrink-0 flex-col gap-3 overflow-y-auto border-l border-sidebar-border bg-sidebar p-3 text-xs text-slate-100 [--sidebar:#142430] [--sidebar-border:#304550] [color-scheme:dark] max-sm:max-h-48 sm:w-52">
-    <div className="grid grid-cols-2 gap-1 sm:grid-cols-1">
+  const sidebar = (draw: React.ReactNode, rotation: React.ReactNode, commands: React.ReactNode) =>
+  <aside data-testid="panel-tools" aria-label="ابزار طراحی" className={sidebarStyle}>
+    <div className="grid grid-cols-2 gap-1.5">
       <button type="button" className={button} aria-pressed={!tool && !active && !pan}
-        onClick={() => { clear(); setPan(false); }}><MousePointer2 size={16}/>قطعه</button>
+        onClick={() => { clear(); setPan(false); }}><MousePointer2 size={15}/>انتخاب</button>
+      {draw}
+    </div>
+    {row && !locked && <div className="grid grid-cols-3 gap-1.5 border-t border-[#354955] pt-3">
       {(['groove','pocket','pad'] as const).map(kind => {
         const Icon = symbols[kind];
-        return <button type="button" key={kind} data-testid={'tool-' + kind} className={button}
-          disabled={!row || locked} aria-pressed={tool === kind} onClick={() => {
+        return <button type="button" key={kind} data-testid={'tool-' + kind} className={button + ' h-auto min-h-14 flex-col gap-1 py-1 text-[11px] max-sm:min-h-9 max-sm:flex-row'} title={opNames[kind]}
+          disabled={locked} aria-pressed={tool === kind} onClick={() => {
             clear(); setPan(false); setTool(tool === kind ? null : kind);
-          }}><Icon size={16}/>{opNames[kind]}</button>;
+          }}><Icon size={16}/>{{groove:'شیار',pocket:'برش',pad:'برجسته'}[kind]}</button>;
       })}
-    </div>
-    {commands}
+      <div className="contents [&>button]:col-span-full">{commands}</div>
+    </div>}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
     {row && box && <div className="space-y-3 border-t border-[#354955] pt-3">
+      {store.draft.rows.length>1 && <select aria-label="قطعه فعال" data-testid="board-select-panel"
+        className="h-8 w-full rounded-md border border-[#385264] bg-[#0e1c25] px-2 text-slate-100"
+        value={row.studioRowId} onChange={event=>{
+          clear(); setPan(false); store.setActiveRow(event.target.value); store.setSelectedRows([event.target.value]);
+        }}>
+        {store.draft.rows.map((r,i)=><option key={r.studioRowId} value={r.studioRowId}>
+          {i+1} · {r.label || 'قطعه'} · {String(r.spec.widthMm)} × {String(r.spec.heightMm)}
+        </option>)}
+      </select>}
       <div className="flex items-center justify-between">
-        <strong>{current?.profile ? 'برش آزاد' : current ? opNames[current.kind] : tool ? opNames[tool] : 'ابعاد قطعه'}</strong>
+        <strong>{current?.profile ? 'برش آزاد' : current ? opNames[current.kind] : tool ? opNames[tool] : 'مشخصات قطعه'}</strong>
         <span className="text-slate-400">میلی‌متر</span>
       </div>
       {locked ? <p>قطعه قفل است</p> : tool && !current ? <p className="text-teal-200">داخل قطعه بکشید</p> :
@@ -252,6 +265,7 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
             <Measure name="عرض" value={box.widthMm} change={widthMm => apply(ops,{ ...box, widthMm })}/>
             <Measure name="ارتفاع" value={box.heightMm} change={heightMm => apply(ops,{ ...box, heightMm })}/>
             <Measure name="ضخامت" value={thickness} change={n => apply(ops,box,n)}/>
+            {rotation}
           </>}
         </div>}
     </div>}
