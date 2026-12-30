@@ -25,6 +25,8 @@ import { StudioViewer3DLazy } from "@/components/wood/door-facade-studio/StudioV
 import { studioPlanToWizardNestingParts } from "@/components/wood/door-facade-studio/studio-wizard-adapter";
 import { CAD_THEME } from "@/components/wood/door-facade-studio/cad-theme";
 import type { AutosaveStatus } from "@/components/wood/door-facade-studio/ProjectDefaultsBar";
+import { PanelCanvas } from "@/components/wood/door-facade-studio/PanelCanvas";
+import { panelBox } from "@/components/wood/door-facade-studio/panel-layout";
 import { useStudioStore } from "@/components/wood/door-facade-studio/studio-store";
 import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
@@ -81,6 +83,7 @@ function StudioPreviewPageContent() {
       useStudioStore.getState().draft.orderId === "EMPTY",
   );
 
+  const [advanced, setAdvanced] = React.useState(false);
   const [activeView, setActiveView] = React.useState<"studio" | "nesting">("studio");
   const [showStartScreen, setShowStartScreen] = React.useState<boolean>(
     !initialPreloadedRef.current && !urlDraftId && !urlOrderId,
@@ -412,6 +415,7 @@ function StudioPreviewPageContent() {
       const nextId = createNewFreeEntryProjectId();
       if (!canLeaveDraft()) return;
       const emptyDraft = { ...(source ?? createEmptyFreeEntryDraft(nextId, title)), orderId: nextId, projectTitle: title, rows };
+      setAdvanced(!emptyDraft.rows.every(panelBox));
       loadDraft(emptyDraft);
       if (rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
       setApprovalState({ approvalStatus: "DRAFT" });
@@ -488,6 +492,7 @@ function StudioPreviewPageContent() {
         clientNote: rec.clientNote ?? null,
         managerApprovedAt: rec.managerApprovedAt ?? null,
       });
+      setAdvanced(!nextDraft.rows.every(panelBox));
       loadDraft(nextDraft);
       if (nextDraft.rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
       lastAutosavedDraftRef.current = useStudioStore.getState().draft;
@@ -805,6 +810,7 @@ function StudioPreviewPageContent() {
   };
 
   const editing = !showStartScreen && activeView === "studio" && !isApprovalLocked;
+  const canUseBoard = editing && !convertedOrderInfo && draft.rows.every(panelBox);
   const navigation = (
     <div className="flex max-w-full flex-wrap items-center gap-1.5">
       <h1 className="sr-only">استودیو طراحی کاردو</h1>
@@ -815,6 +821,12 @@ function StudioPreviewPageContent() {
             <ArrowRight className="size-3" />
             <span>پروژه‌ها</span>
           </button>
+          {canUseBoard && <button type="button" data-testid="back-to-board"
+            className="h-7 rounded bg-teal-800 px-2 text-xs text-white hover:bg-teal-700"
+            onClick={() => {
+              useStudioStore.getState().setShapeStudioOpen(false);
+              setAdvanced(false);
+            }}>بوم ساده</button>}
           {!showStartScreen && <div
             role="tablist"
             aria-label="حالت صفحه استودیو و چیدمان"
@@ -1039,8 +1051,17 @@ function StudioPreviewPageContent() {
           </div>
           )}
         </div>
+      ) : canUseBoard && !advanced ? (
+        <StudioErrorBoundary>
+          <PanelCanvas key={projectId} title={activeTitle} rename={setProjectTitle}
+            home={showProjects} advanced={() => setAdvanced(true)} nest={handleEnterNesting}
+            save={() => void persistCurrentProject({ syncRemote: true })}
+            saving={autosaveStatus === "saving"}
+            saved={autosaveStatus === "saved" && draft === lastAutosavedDraftRef.current}
+            error={conflictMessage ?? saveErrorMessage}/>
+        </StudioErrorBoundary>
       ) : (
-        <div className={cn(isApprovalLocked && "pointer-events-none opacity-90 select-none")}>
+        <div inert={isApprovalLocked} data-studio-locked={isApprovalLocked || undefined} className={cn(isApprovalLocked && "pointer-events-none opacity-90 select-none")}>
         <StudioErrorBoundary>
           <DoorFacadeStudio
             projectNavigation={editing ? navigation : undefined}

@@ -1,0 +1,78 @@
+import { useEffect } from 'react';
+import { panelBox, pasteRow } from './panel-layout';
+import { useStudioStore, isPartOrLayerLocked } from './studio-store';
+import { useShapeStudioStore } from './shape-studio/shape-studio-store';
+
+export function ignoreStudioKey(e: KeyboardEvent) {
+  return e.defaultPrevented || e.isComposing || e.altKey ||
+    (e.target instanceof Element && !!e.target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) ||
+    !!document.querySelector('[data-studio-locked="true"], dialog[open], [role="dialog"]:not([hidden]):not([data-state="closed"]), [role="alertdialog"]');
+}
+
+export function useRowEditing({ simple = false, disabled = false, pasteShape, cancel }: {
+  simple?: boolean;
+  disabled?: boolean;
+  pasteShape?: () => void;
+  cancel?: () => void;
+}) {
+  const draft = useStudioStore(s => s.draft);
+  const id = useStudioStore(s => s.activeRowId);
+  const row = draft.rows.find(r => r.studioRowId === id);
+  const copied = useShapeStudioStore(s => s.copiedRow);
+  const canPaste = !!copied && (!simple || !!panelBox(copied));
+  const locked = !!row && isPartOrLayerLocked(draft, row.studioRowId);
+  const copy = () => {
+    if (row) useShapeStudioStore.getState().copyRow(row);
+  };
+  const insert = (source = copied) => {
+    if (!source || (simple && !panelBox(source))) return;
+    const next = pasteRow(draft, source);
+    const store = useStudioStore.getState();
+    store.addRow(next);
+    store.setSelectedRows([next.studioRowId]);
+  };
+  const remove = () => {
+    if (!row || locked) return;
+    const store = useStudioStore.getState();
+    store.deleteRows([row.studioRowId]);
+    store.setActiveRow(null);
+    store.setSelectedRows([]);
+  };
+  useEffect(() => {
+    if (disabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (ignoreStudioKey(e)) return;
+      const store = useStudioStore.getState();
+      if (!simple && store.isShapeStudioOpen) return;
+      const key = e.code || e.key;
+      if (!simple && (store.selectedParts.length || store.activeSubItemId) && !['KeyZ', 'KeyY'].includes(key)) return;
+      if (key === 'Escape') return cancel?.();
+      if (e.ctrlKey || e.metaKey) {
+        if (key === 'KeyZ' || key === 'KeyY' || /^[zy]$/i.test(key)) {
+          e.preventDefault();
+          if (e.shiftKey || key === 'KeyY' || /^y$/i.test(key)) store.redo();
+          else store.undo();
+        } else if (key === 'KeyV' || /^v$/i.test(key)) {
+          if (!canPaste && !pasteShape) return;
+          e.preventDefault();
+          if (canPaste) insert();
+          else pasteShape?.();
+        } else if (row && !e.shiftKey && (['KeyC','KeyX','KeyD'].includes(key) || /^[cxd]$/i.test(key))) {
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed && selection.toString()) return;
+          e.preventDefault();
+          if (e.repeat) return;
+          if (key === 'KeyD' || /^d$/i.test(key)) insert(row);
+          else if (key === 'KeyC' || /^c$/i.test(key)) copy();
+          else if (!locked) { copy(); remove(); }
+        }
+      } else if (row && (key === 'Delete' || key === 'Backspace')) {
+        e.preventDefault();
+        if (!e.repeat) remove();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  return { row, locked, copy, remove, canPaste, paste: () => insert() };
+}

@@ -1,5 +1,6 @@
 'use client';
 
+import { ignoreStudioKey } from '../use-row-editing';
 import * as React from 'react';
 import {
   CABINET_SHAPES_LIBRARY,
@@ -135,6 +136,7 @@ export function ShapeStudioWorkspace({
   const svgRef = React.useRef<SVGSVGElement | null>(null);
   const dragRef = React.useRef<{
     kind: 'NODE' | 'BULGE' | 'LAYER';
+    recorded?: boolean;
     idx?: number;
     layerId?: string;
     startX?: number;
@@ -213,7 +215,10 @@ export function ShapeStudioWorkspace({
       setCursorText(`X: ${Math.round(wp.xMm)}  Y: ${Math.round(wp.yMm)}`);
 
       if (d.kind === 'NODE' && d.idx !== undefined) {
-        store.updateCanvasNode(d.idx, wp.xMm, wp.yMm, false);
+        const node = doc.canvasGeom.nodes[d.idx];
+        if (!node || (node.xMm === wp.xMm && node.yMm === wp.yMm)) return;
+        store.updateCanvasNode(d.idx, wp.xMm, wp.yMm, !d.recorded);
+        d.recorded = true;
       } else if (d.kind === 'BULGE' && d.idx !== undefined) {
         const g = doc.canvasGeom;
         const a = g.nodes[d.idx];
@@ -227,18 +232,19 @@ export function ShapeStudioWorkspace({
             const my = (a.yMm + b.yMm) / 2;
             const sag = (wp.xMm - mx) * (-dy / ch) + (wp.yMm - my) * (dx / ch);
             const bulge = Math.abs(sag) < 10 ? 0 : Math.round(((2 * sag) / ch) * 100) / 100;
-            store.updateCanvasSegmentBulge(d.idx, bulge, false);
+            if (doc.canvasGeom.segments[d.idx]?.bulge === bulge) return;
+            store.updateCanvasSegmentBulge(d.idx, bulge, !d.recorded);
+            d.recorded = true;
           }
         }
       } else if (d.kind === 'LAYER' && d.layerId && d.startX !== undefined && d.startY !== undefined) {
-        store.updateLayer(
-          d.layerId,
-          {
-            xMm: Math.round(((d.origX ?? 0) + (wp.xMm - d.startX)) / Math.max(1, snap)) * Math.max(1, snap),
-            yMm: Math.round(((d.origY ?? 0) + (wp.yMm - d.startY)) / Math.max(1, snap)) * Math.max(1, snap),
-          },
-          false,
-        );
+        const grid = Math.max(1, snap);
+        const xMm = Math.round(((d.origX ?? 0) + wp.xMm - d.startX) / grid) * grid;
+        const yMm = Math.round(((d.origY ?? 0) + wp.yMm - d.startY) / grid) * grid;
+        const layer = doc.layers.find(l => l.id === d.layerId);
+        if (!layer || layer.locked || (layer.xMm === xMm && layer.yMm === yMm)) return;
+        store.updateLayer(d.layerId, { xMm, yMm }, !d.recorded);
+        d.recorded = true;
       }
     };
     const onUp = () => {
@@ -246,18 +252,24 @@ export function ShapeStudioWorkspace({
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-  }, [activeTab.snapMm, doc.canvasGeom, getPointerWorld, store]);
+  }, [activeTab.snapMm, doc, getPointerWorld, store]);
 
   // Scoped keyboard shortcuts (Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, Escape)
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.altKey || (e.target instanceof HTMLElement && e.target.isContentEditable)) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+      if (ignoreStudioKey(e) || pasteModalOpen || projectModalOpen || dragRef.current) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        if (e.repeat) return;
+        const layer = doc.layers.find(l => l.id === activeTab.selectedLayerId);
+        if (layer && !layer.locked) store.deleteLayer(layer.id);
+        else if (!layer && doc.kind === 'SHAPE_CANVAS') store.deleteCanvasNode();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
@@ -281,7 +293,7 @@ export function ShapeStudioWorkspace({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [clipboard, store]);
+  }, [activeTab, clipboard, doc, pasteModalOpen, projectModalOpen, store]);
 
   const handleDownloadDxf = () => {
     const dxf = exportShapeDocumentDxf(doc);
@@ -884,6 +896,7 @@ export function ShapeStudioWorkspace({
                             style={{ cursor: 'move' }}
                             onPointerDown={e => {
                               e.stopPropagation();
+                              store.setSelectedLayerId(null);
                               store.setSelectedSegIndex(i);
                               dragRef.current = { kind: 'BULGE', idx: i };
                             }}
@@ -904,6 +917,7 @@ export function ShapeStudioWorkspace({
                             style={{ cursor: 'grab' }}
                             onPointerDown={e => {
                               e.stopPropagation();
+                              store.setSelectedLayerId(null);
                               store.setSelectedVertexIndex(ni);
                               dragRef.current = { kind: 'NODE', idx: ni };
                             }}

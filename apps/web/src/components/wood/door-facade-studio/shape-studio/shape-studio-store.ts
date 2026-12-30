@@ -181,6 +181,8 @@ export interface ShapeStudioStoreState {
   tabs: ShapeStudioTab[];
   activeTabId: string;
   clipboard: ShapeClipboardItem | null;
+  copiedRow: StudioRow | null;
+  copyRow: (row: StudioRow) => void;
   viewportMode: 'SPLIT' | '2D' | '3D';
   explodePct: number;
   showRemoved: boolean;
@@ -249,7 +251,7 @@ function mutateActiveTab(
       if (t.doc.id !== state.activeTabId) return t;
       const before = recordUndo ? cloneDoc(t.doc) : null;
       const updated = updater(t);
-      if (!recordUndo || !before) return updated;
+      if (!recordUndo || !before || updated === t) return updated;
       return {
         ...updated,
         undoStack: [...t.undoStack.slice(-(MAX_UNDO - 1)), before],
@@ -265,6 +267,8 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
   tabs: init.tabs,
   activeTabId: init.tabs[0]!.doc.id,
   clipboard: init.clipboard,
+  copiedRow: null,
+  copyRow: row => set({ copiedRow: row, clipboard: null }),
   viewportMode: 'SPLIT',
   explodePct: 0,
   showRemoved: true,
@@ -426,12 +430,13 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
     }));
   },
 
-  copyShape: clipboard => set({ clipboard: { ...clipboard, normGeom: clonePolyarcGeom(clipboard.normGeom) } }),
+  copyShape: clipboard => set({ copiedRow: null, clipboard: { ...clipboard, normGeom: clonePolyarcGeom(clipboard.normGeom) } }),
 
   copyActiveSelection: () => {
     const s = get();
     const tab = s.tabs.find(t => t.doc.id === s.activeTabId);
     if (!tab) return;
+    set({ copiedRow: null });
     const selLayer = tab.doc.layers.find(l => l.id === tab.selectedLayerId);
     if (selLayer) {
       set({
@@ -830,6 +835,7 @@ export function resetShapeStudioStore(): void {
   useShapeStudioStore.setState({
     tabs: fresh.tabs,
     activeTabId: fresh.tabs[0]!.doc.id,
+    copiedRow: null,
     clipboard: fresh.clipboard,
     viewportMode: 'SPLIT',
     explodePct: 0,

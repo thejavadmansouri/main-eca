@@ -52,18 +52,18 @@ export function StudioStart({tab,change,records,loading,start,resume,templates}:
   return <section data-testid="studio-start-screen" dir="rtl"
     onKeyDown={e=>{ if(tab!=="home" && e.key==="Escape") {e.preventDefault();close();} }}
     className="min-h-[calc(100dvh-4rem)] w-full min-w-0 rounded-xl bg-[#0d1b24] px-4 pb-10 text-slate-50 sm:px-8 [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-offset-2 [&_button:focus-visible]:outline-teal-300">
-    <div className="mx-auto max-w-[1120px]">
+    <div className={tab === "home" ? "mx-auto max-w-[820px]" : "mx-auto max-w-[1120px]"}>
       <header className="mb-6 flex items-center justify-between border-b border-[#2c404c] py-4 sm:mb-9">
         <div className="flex items-center gap-2 font-bold"><Box className="text-teal-300" size={24}/>استودیو طراحی کاردو</div>
         <Link href="/admin/wood-industry" className="inline-flex items-center gap-2 rounded-md px-2 py-2 text-xs text-slate-300 hover:bg-white/10">
           <ArrowRight size={15}/> بازگشت
         </Link>
       </header>
-      <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[0.91fr_1.09fr] lg:gap-12">
+      <div className={tab === "home" ? "" : "grid min-w-0 items-start gap-6 lg:grid-cols-[0.91fr_1.09fr] lg:gap-12"}>
         <div className="min-w-0 lg:pt-2">
           <h1 className="text-2xl font-bold sm:text-3xl">از کجا شروع می‌کنید؟</h1>
           <p className="mt-2 text-sm leading-7 text-slate-300">می‌توانید مشتری و سفارش را بعد از طراحی مشخص کنید.</p>
-          <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-1">
+          <div className={tab === "home" ? "mt-5 grid grid-cols-2 gap-3" : "mt-5 grid grid-cols-2 gap-3 lg:grid-cols-1"}>
             {actions.map(({id,icon:Icon,label,text,tab:target,run})=>(
               <button key={id} type="button" data-testid={`start-${id}-btn`}
                 aria-expanded={target ? target===tab : undefined}
@@ -83,7 +83,7 @@ export function StudioStart({tab,change,records,loading,start,resume,templates}:
             ))}
           </div>
         </div>
-        {tab==="home" ? <CafePreview open={r=>start("کافی‌بار قوسی",[r])}/> :
+        {tab!=="home" &&
           <section className="min-w-0 rounded-xl border border-[#34535e] bg-[#112630] p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-bold">{tab==="resume" ? "پروژه‌های ذخیره‌شده" : "نمونه‌های کاردو"}</h2>
@@ -96,6 +96,7 @@ export function StudioStart({tab,change,records,loading,start,resume,templates}:
                 aria-label="جست‌وجو" className="h-11 min-w-0 flex-1 bg-transparent text-sm text-white outline-none"/>
             </label>
             <div className="max-h-[48dvh] space-y-2 overflow-y-auto p-1">
+              {tab==="samples" && !term && <CafePreview open={r=>start("کافی‌بار قوسی",[r])}/>}
               {tab==="resume" ? projects.map(row) : samples.map(sample=>(
                 <button key={sample.code} type="button" data-testid={`start-sample-${sample.code}`}
                   onClick={()=>start(sample.nameFa+" ("+sample.code+")",[sample.buildRow()])}

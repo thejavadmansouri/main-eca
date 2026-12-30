@@ -677,35 +677,7 @@ export function DoorFacadeStudio({
     };
   }, [exitBrowserFullscreen]);
 
-  // Keyboard Undo / Redo: Ctrl/Cmd+Z = undo, Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z = redo.
-  // Uses `e.code` so it also works on the Persian keyboard layout, and leaves native
-  // text undo untouched while typing inside inputs, selects, textareas or editable text.
-  useEffect(() => {
-    const onUndoRedoKey = (e: KeyboardEvent) => {
-      if (useStudioStore.getState().isShapeStudioOpen) return;
-      if (e.defaultPrevented || e.altKey) return;
-      if (!(e.ctrlKey || e.metaKey)) return;
-      if (isNativeEditableTarget(e.target)) return;
-      const isZ = e.code === 'KeyZ';
-      const isY = e.code === 'KeyY';
-      if (!isZ && !isY) return;
-      const store = useStudioStore.getState();
-      if (isY || (isZ && e.shiftKey)) {
-        if (store.canRedo()) {
-          e.preventDefault();
-          store.redo();
-        }
-        return;
-      }
-      if (store.canUndo()) {
-        e.preventDefault();
-        store.undo();
-      }
-    };
-    window.addEventListener('keydown', onUndoRedoKey);
-    return () => window.removeEventListener('keydown', onUndoRedoKey);
-  }, []);
-
+  // Document shortcuts are handled by StudioDocumentTabBar in the active workspace.
   // Keep orderId aligned cleanly without resetting undo/selection state
   useEffect(() => {
     if (orderId && draft.orderId !== orderId) {

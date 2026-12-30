@@ -7,7 +7,6 @@ import { DrawArch } from './DesignControls';
 import { pasteSize } from './paste-size';
 import * as React from 'react';
 import {
-  CABINET_SHAPES_LIBRARY,
   clonePolyarcGeom,
   convertLayerToSurfaceEntry,
   convertShapeDocumentToStudioRow,
@@ -35,6 +34,7 @@ import {
   useShapeStudioStore,
   type PasteShapeOptions,
 } from './shape-studio/shape-studio-store';
+import { useRowEditing } from './use-row-editing';
 import { useStudioStore } from './studio-store';
 
 export interface StudioDocumentTabBarProps {
@@ -73,26 +73,15 @@ export function StudioDocumentTabBar({
     [tabs, activeTabId],
   );
 
-  const handleCopy = React.useCallback(() => {
-    const shapeStore = useShapeStudioStore.getState();
-    if (isShapeStudioOpen) {
-      shapeStore.copyActiveSelection();
-      return;
-    }
-    if (!activeMainRow) return;
-    const sp = activeMainRow.spec as Record<string, unknown>;
-    const w = typeof sp.widthMm === 'number' && sp.widthMm > 0 ? sp.widthMm : 600;
-    const h = typeof sp.heightMm === 'number' && sp.heightMm > 0 ? sp.heightMm : 900;
-    const rectTpl =
-      CABINET_SHAPES_LIBRARY.find(s => s.id === 'door_rect') ?? CABINET_SHAPES_LIBRARY[0]!;
-    shapeStore.copyShape({
-      nameFa: activeMainRow.label || activeMainRow.studioRowId,
-      normGeom: clonePolyarcGeom(rectTpl.geom),
-      widthMm: Math.round(w),
-      heightMm: Math.round(h),
-      sourceTabTitle: projectTitle,
-    });
-  }, [isShapeStudioOpen, activeMainRow, projectTitle]);
+  const edit = useRowEditing({
+    disabled: isShapeStudioOpen || guideOpen || pasteModalOpen || projectModalOpen,
+    pasteShape: clipboard ? () => setPasteModalOpen(true) : undefined,
+  });
+  const handleCopy = () => {
+    if (isShapeStudioOpen) useShapeStudioStore.getState().copyActiveSelection();
+    else edit.copy();
+  };
+  const pasteRow = !isShapeStudioOpen && edit.canPaste;
 
   const handleConfirmPaste = React.useCallback(
     (opts: PasteShapeOptions) => {
@@ -336,6 +325,7 @@ export function StudioDocumentTabBar({
           <button
             type="button"
             data-testid="studio-doc-copy-btn"
+            disabled={!isShapeStudioOpen && !activeMainRow}
             onClick={handleCopy}
             className={`inline-flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] ${CAD_THEME.pillIdle}`}
             title="کپی شکل فعال در کلیپ‌بورد بین‌تبی"
@@ -346,10 +336,10 @@ export function StudioDocumentTabBar({
           <button
             type="button"
             data-testid="studio-doc-paste-btn"
-            disabled={!clipboard}
-            onClick={() => setPasteModalOpen(true)}
+            disabled={!clipboard && !pasteRow}
+            onClick={() => pasteRow ? edit.paste() : setPasteModalOpen(true)}
             className={`inline-flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] disabled:opacity-40 ${CAD_THEME.primaryCta}`}
-            title={clipboard ? `پیست «${clipboard.nameFa}»` : 'کلیپ‌بورد خالی است'}
+            title={pasteRow ? "چسباندن قطعه" : clipboard ? `پیست «${clipboard.nameFa}»` : 'کلیپ‌بورد خالی است'}
           >
             <ClipboardPaste className="h-2.5 w-2.5" />
             <span>پیست</span>
