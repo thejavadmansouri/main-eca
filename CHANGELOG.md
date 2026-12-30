@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio can draw circles, ellipses, semicircles and polygons on the board. The sketch tool suggests closed contours from drawn edges and lets users preview cuts before applying them.
+
 - Studio supports free rotation on the simple canvas and for the second shape during combination. Panel stock and machining coordinates stay local to the part.
 
 - Studio combines two flat panels with a live preview, exchanges closed shapes with the advanced editor and records the outer contour separately from the rectangular stock for DXF review.

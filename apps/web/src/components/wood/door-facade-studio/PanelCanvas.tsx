@@ -1,10 +1,11 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowRight, Check, ClipboardPaste, Copy, Hand, Layers, Maximize, Minus, Plus, Redo2, Save, Trash2, Undo2 } from 'lucide-react';
+import { ArrowRight, Check, Shapes, ClipboardPaste, Copy, Hand, Layers, Maximize, Minus, Plus, Redo2, Save, Trash2, Undo2 } from 'lucide-react';
 import type { StudioRow } from '@warehouse-os/wood-engine';
 import { RotationField, RotationHandle } from './PanelRotation';
 import { centerOf, panelAngle, resizeRotated, rotatedBox } from './panel-layout';
+import { BoardShapes } from './BoardShapes';
 import { PanelCombine, type PairSelection } from './PanelCombine';
 import { panelRegion, regionPath, shapePanel } from './panel-boolean';
 import { useShapeStudioStore } from './shape-studio/shape-studio-store';
@@ -54,6 +55,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   const drag = React.useRef<Drag | null>(null);
   const [view, setView] = React.useState(() => fit(draft.rows));
   const [show3D, setShow3D] = React.useState(false);
+  const [drawing,setDrawing] = React.useState(false);
   const [pair, setPair] = React.useState<PairSelection | null>(null);
   const [turn,setTurn] = React.useState<number | null>(null);
   const [clipError, setClipError] = React.useState('');
@@ -77,7 +79,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     setPan(false);
   }
   const { row, locked, copy, paste, canPaste, remove } = useRowEditing({
-    simple: true, cancel, disabled: !!pair, pasteShape: shape ? () => pasteAdvanced() : undefined,
+    simple: true, cancel, disabled: !!pair || drawing, pasteShape: shape ? () => pasteAdvanced() : undefined,
   });
   const selected = row && panelBox(row);
   const angle = row ? turn ?? panelAngle(row) : 0;
@@ -123,11 +125,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     observer.observe(el);
     measure();
     return () => observer.disconnect();
-  }, [view.width, view.height, model, pair]);
+  }, [view.width, view.height, model, pair, drawing]);
 
   React.useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (ignoreStudioKey(e) || pair) return;
+      if (ignoreStudioKey(e) || pair || drawing) return;
       if (drag.current && e.key !== 'Escape') {
         e.preventDefault();
         return;
@@ -249,7 +251,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
 
   return <section dir="rtl" data-testid="panel-workspace"
     className="flex h-[calc(100dvh-5.5rem)] min-h-[420px] flex-col overflow-hidden rounded-xl border border-[#354955] bg-[#142430] text-slate-100 [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-teal-300">
-    <header inert={!!pair} className="flex flex-wrap items-center gap-2 border-b border-[#304550] p-2">
+    <header inert={!!pair || drawing} className="flex flex-wrap items-center gap-2 border-b border-[#304550] p-2">
       <button type="button" data-testid="studio-projects-home" className={tool} onClick={home}><ArrowRight size={16}/>بازگشت</button>
       <input aria-label="نام پروژه" className="h-9 w-28 min-w-28 flex-1 rounded bg-transparent px-2 text-sm font-bold hover:bg-white/5"
         key={title} defaultValue={title} onBlur={e => {
@@ -270,7 +272,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     </header>
     {error && <p role="alert" className="px-3 py-1 text-sm text-amber-200">{error}</p>}
     {clipError && <p role="alert" className="p-2 text-amber-200">{clipError}</p>}
-    <div inert={!!pair} className="flex min-h-12 flex-wrap items-center justify-between gap-1 border-b border-[#304550] px-2 py-1">
+    <div inert={!!pair || drawing} className="flex min-h-12 flex-wrap items-center justify-between gap-1 border-b border-[#304550] px-2 py-1">
       <div className={group}>
         <button type="button" className={tool} title="واگرد (Ctrl+Z)" aria-label="واگرد" disabled={!canUndo} onClick={store.undo}><Undo2 size={17}/></button>
         <button type="button" className={tool} title="انجام دوباره (Ctrl+Y)" aria-label="انجام دوباره" disabled={!canRedo} onClick={store.redo}><Redo2 size={17}/></button>
@@ -294,10 +296,21 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       </div>}
       </div>
     </div>
-    {pair ? <PanelCombine pair={pair} close={() => setPair(null)} viewBox={[view.x,view.y,view.width,view.height].join(' ')}
+    {drawing ? <BoardShapes rows={draft.rows} host={locked ? undefined : row}
+      viewBox={[view.x,view.y,view.width,view.height].join(' ')}
+      close={()=>setDrawing(false)}
+      finish={(incoming,merge)=>{
+        setDrawing(false);
+        if (merge && row) setPair({base:row,other:incoming,copied:true});
+        else {store.addRow(incoming);select(incoming.studioRowId);}
+      }}/> : pair ? <PanelCombine pair={pair} close={() => setPair(null)} viewBox={[view.x,view.y,view.width,view.height].join(' ')}
       fit={other => setView(fit([...draft.rows,other]))}/> : model ? <div className="min-h-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div> :
     <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse">
     {tools.sidebar(<>
+      <button type="button" data-testid="draw-shape" className={tool+' border border-teal-700 text-teal-100'}
+        onClick={()=>{
+          setClipError(''); tools.clear(); tools.setClip(null); setPan(false); setDrawing(true);
+        }}><Shapes size={16}/>رسم شکل</button>
       {row && !locked && !tools.active && !tools.tool && <RotationField angle={angle} change={rotate}/>}
 
       {row && !tools.active && !tools.tool && draft.rows.length > 1 && <button type="button" className={tool + ' bg-teal-900 text-teal-100'}

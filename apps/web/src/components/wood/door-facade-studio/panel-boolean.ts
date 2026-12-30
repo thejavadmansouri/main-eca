@@ -159,6 +159,19 @@ export function combinePanels(draft: StudioDraft, a: StudioRow, b: StudioRow, mo
   }
 }
 
+// Sketch points are in board space, including when the selected host is rotated.
+export function sketchPanel(points: Point[], label: string, stock?: StudioRow) {
+  if (points.length < 3 || points.length > 2048) return null;
+  const ring = points.map(({x,y}):Pair => [mm(x),mm(-y)]);
+  try {
+    const panel = makeResult(makePanel(bounds(ring)),[ring],16,true);
+    if (stock?.spec.thicknessMm != null) panel.spec.thicknessMm = stock.spec.thicknessMm;
+    if (stock?.spec.materialId != null) panel.spec.materialId = stock.spec.materialId;
+    panel.label = label;
+    return panel;
+  } catch { return null; }
+}
+
 // Sample each arc at its own radius. Preserve the user’s closed profile, never its bounding box.
 export function shapePanel(clip: ShapeClipboardItem, center: {x:number;y:number}, stock?: StudioRow): StudioRow | null {
   if (!clip.normGeom.closed || clip.widthMm < 10 || clip.heightMm < 10) return null;
