@@ -1463,6 +1463,7 @@ export function DoorFacadeStudio({
       <div className="pr-6 lg:pr-20" hidden={isShapeStudioOpen || ws.focus || ws.minimized}>
       {/* Bottom AutoCAD Status & Command Strip */}
       <StudioBottomBar
+        showNestingButton={!projectNavigation}
         onEnterNesting={onEnterNesting}
         onOpenConvertOrder={onOpenConvertOrder}
         projectTitle={projectTitle}

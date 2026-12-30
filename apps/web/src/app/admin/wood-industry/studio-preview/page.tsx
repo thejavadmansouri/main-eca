@@ -9,7 +9,6 @@ import {
   ArrowRight,
   Eraser,
   Layers,
-  PencilRuler,
   RotateCcw,
   Search,
   ShoppingCart,
@@ -27,7 +26,7 @@ import { CAD_THEME } from "@/components/wood/door-facade-studio/cad-theme";
 import type { AutosaveStatus } from "@/components/wood/door-facade-studio/ProjectDefaultsBar";
 import { useShapeStudioStore } from "@/components/wood/door-facade-studio/shape-studio/shape-studio-store";
 import { shapePanel } from "@/components/wood/door-facade-studio/panel-boolean";
-import { PanelCanvas } from "@/components/wood/door-facade-studio/PanelCanvas";
+import { PanelCanvas, type BoardViewport } from "@/components/wood/door-facade-studio/PanelCanvas";
 import { boardCompatible } from "@/components/wood/door-facade-studio/board-furniture";
 import { panelBox } from "@/components/wood/door-facade-studio/panel-layout";
 import { useStudioStore } from "@/components/wood/door-facade-studio/studio-store";
@@ -91,6 +90,7 @@ function StudioPreviewPageContent() {
       useStudioStore.getState().draft.orderId === "EMPTY",
   );
 
+  const [boardViewport, setBoardViewport] = React.useState<BoardViewport>();
   const [advanced, setAdvanced] = React.useState(false);
   const [activeView, setActiveView] = React.useState<"studio" | "nesting">("studio");
   const [showStartScreen, setShowStartScreen] = React.useState<boolean>(
@@ -423,6 +423,7 @@ function StudioPreviewPageContent() {
       const nextId = createNewFreeEntryProjectId();
       if (!canLeaveDraft()) return;
       const emptyDraft = { ...(source ?? createEmptyFreeEntryDraft(nextId, title)), orderId: nextId, projectTitle: title, rows };
+      setBoardViewport(undefined);
       setAdvanced(!emptyDraft.rows.every(panelBox));
       loadDraft(emptyDraft);
       if (rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
@@ -500,6 +501,7 @@ function StudioPreviewPageContent() {
         clientNote: rec.clientNote ?? null,
         managerApprovedAt: rec.managerApprovedAt ?? null,
       });
+      setBoardViewport(undefined);
       setAdvanced(!nextDraft.rows.every(r => panelBox(r) || (/^board-(body|profile)-/.test(r.studioRowId) && boardCompatible(r))));
       loadDraft(nextDraft);
       if (nextDraft.rows[0]?.kind === "PARAMETRIC_ASSEMBLY") useStudioStore.getState().setActiveViewport("3D");
@@ -850,47 +852,12 @@ function StudioPreviewPageContent() {
               useStudioStore.getState().setShapeStudioOpen(false);
               setAdvanced(false);
             }}>بوم ساده</button>}
-          {!showStartScreen && <div
-            role="tablist"
-            aria-label="حالت صفحه استودیو و چیدمان"
-            className="inline-flex overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1c1d20]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === "studio"}
-              data-testid="preview-tab-studio"
-              onClick={() => {
-                setShowStartScreen(false);
-                setActiveView("studio");
-              }}
-              className={cn(
-                "inline-flex h-7 items-center gap-1 border-l border-[#2e3036] px-2.5 text-[10.5px] font-medium transition-colors",
-                activeView === "studio"
-                  ? "bg-[#114c86] font-semibold text-white"
-                  : "text-[#b2b5bd] hover:text-white",
-              )}
-            >
-              <PencilRuler className="size-3" />
-              <span>طراحی</span>
+          {activeView === "studio" && (
+            <button type="button" data-testid="preview-tab-nesting" aria-label="ورود به چیدمان و برش" onClick={handleEnterNesting}
+              className="inline-flex h-7 items-center gap-1 rounded border border-[#455364] bg-[#263746] px-2 text-[11px] text-sky-100 hover:bg-[#334c62]">
+              <Layers className="size-3.5" /> چیدمان و برش
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === "nesting"}
-              data-testid="preview-tab-nesting"
-              onClick={handleEnterNesting}
-              className={cn(
-                "inline-flex h-7 items-center gap-1 px-2.5 text-[10.5px] font-medium transition-colors",
-                activeView === "nesting"
-                  ? "bg-[#114c86] font-semibold text-white"
-                  : "text-[#b2b5bd] hover:text-white",
-              )}
-            >
-              <Layers className="size-3" />
-              <span>چیدمان و برش ({nestingResult.summary.totalEligiblePhysicalPieces})</span>
-            </button>
-          </div>}
+          )}
       {!showStartScreen && (
           <Button
             type="button"
@@ -929,10 +896,9 @@ function StudioPreviewPageContent() {
       data-testid="studio-preview-page"
       className="flex w-full min-w-0 max-w-full flex-col gap-2 overflow-x-hidden"
     >
-      {!editing && !showStartScreen && (
+      {!editing && activeView === "studio" && !showStartScreen && (
         <header className={cn("flex min-h-9 flex-wrap items-center justify-between gap-2 rounded border px-2 py-1", CAD_THEME.ribbonBg)}>
           {navigation}
-          {!showStartScreen && <div>{sampleAction}</div>}
         </header>
       )}
 
@@ -995,17 +961,13 @@ function StudioPreviewPageContent() {
       ) : activeView === "nesting" ? (
         <div
           data-testid="studio-preview-nesting-view"
-          className="w-full min-w-0 max-w-full space-y-2 overflow-x-hidden rounded-lg border border-[#3a3d45] bg-[#24262b] p-3"
+          className="dark [&_button]:rounded-md [&_.rounded-2xl]:rounded-md [&_.rounded-3xl]:rounded-md min-h-[calc(100dvh-5.5rem)] w-full min-w-0 max-w-full space-y-3 overflow-x-hidden rounded-md border border-[#344653] bg-[#142430] p-3 text-slate-100 [color-scheme:dark]"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3a3d45] pb-2">
-            <div className="flex items-center gap-2 text-xs text-[#e5e7eb]">
-              <Layers className="size-4 text-emerald-400" />
-              <span className="font-semibold">چیدمان و برش قطعات استودیو</span>
-              <span className="text-[11px] text-[#9ca3af]">
-                ({nestingResult.summary.totalEligiblePhysicalPieces} قطعه قابل چیدمان روی ورق ·{" "}
-                {nestingResult.summary.totalExcludedPhysicalPieces} مورد غیرورق/مونتاژی مستثنی‌شده)
-              </span>
-            </div>
+          <div className="flex flex-wrap items-center gap-3 border-b border-[#354955] pb-3">
+            <h1 className="flex items-center gap-2 text-sm font-semibold">
+              <Layers className="size-4 text-teal-300" />چیدمان و برش قطعات استودیو
+            </h1>
+            <span className="min-w-0 flex-1 truncate text-xs text-slate-300 max-sm:hidden">{activeTitle}</span>
             <Button
               type="button"
               variant="outline"
@@ -1017,8 +979,14 @@ function StudioPreviewPageContent() {
               <ArrowRight className="size-3.5" />
               <span>بازگشت به استودیو</span>
             </Button>
+            <button type="button" data-testid="studio-projects-home" onClick={showProjects}
+              className="h-8 border-r border-slate-600 pr-3 text-xs text-slate-300 hover:text-white">پروژه‌ها</button>
           </div>
-
+          {rowsCount === 0 ? (
+            <p role="status" data-testid="nesting-unavailable" className="py-16 text-center text-sm text-slate-300">
+              برای چیدمان، ابتدا یک قطعه روی بوم رسم کنید.
+            </p>
+          ) : <>
           <StudioOrderSummaryTable
             draft={draft}
             compiledPlan={compiledPlan}
@@ -1047,6 +1015,9 @@ function StudioPreviewPageContent() {
             }
           />
 
+          {nestingResult.summary.totalExcludedPhysicalPieces > 0 && <p className="text-xs text-slate-300">
+            {nestingResult.summary.totalExcludedPhysicalPieces} قطعهٔ غیرورقی یا مونتاژی از چیدمان کنار گذاشته شد.
+          </p>}
           {compiledPlan.dfm.issues.length > 0 && (
             <details open={blocked} className="rounded-lg border border-amber-500/40 p-3 text-xs leading-6 text-amber-100">
               <summary className="cursor-pointer">کنترل ساخت · {compiledPlan.dfm.issues.length} مورد</summary>
@@ -1093,11 +1064,14 @@ function StudioPreviewPageContent() {
             />
           </div>
           )}
+          </>}
         </div>
       ) : canUseBoard && !advanced ? (
         <StudioErrorBoundary>
           <PanelCanvas key={projectId} title={activeTitle} rename={setProjectTitle}
-            home={showProjects} advanced={() => setAdvanced(true)} nest={handleEnterNesting}
+            initialViewport={boardViewport}
+            home={showProjects} advanced={() => { setBoardViewport(undefined); setAdvanced(true); }}
+            nest={viewport => { setBoardViewport(viewport); handleEnterNesting(); }}
             save={() => void persistCurrentProject({ syncRemote: true })}
             saving={autosaveStatus === "saving"}
             saved={autosaveStatus === "saved" && draft === lastAutosavedDraftRef.current}

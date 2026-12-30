@@ -287,7 +287,7 @@ export function printStudioOrderSummary(params: {
       r => `
       <tr>
         <td style="text-align:center">${r.index}</td>
-        <td><strong>${escapeHtml(r.label)}</strong><div class="sub">${escapeHtml(r.kindLabelFa)}</div></td>
+        <td><strong>${escapeHtml(r.label)}</strong>${r.label.trim() === r.kindLabelFa ? '' : `<div class="sub">${escapeHtml(r.kindLabelFa)}</div>`}</td>
         <td dir="ltr" class="mono">${escapeHtml(r.finishedDimsStr)}</td>
         <td dir="ltr" class="mono">${escapeHtml(r.cutDimsStr)}</td>
         <td style="text-align:center" class="mono"><strong>${r.quantity}</strong></td>
@@ -454,7 +454,7 @@ export function StudioOrderSummaryTable({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] pb-2 dark:border-white/[0.1]">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-bold text-sm">خلاصه سفارش</span>
-          {projectTitle && (
+          {projectTitle && !compact && (
             <Badge variant="outline" className="text-[11px] font-semibold">
               {projectTitle}
             </Badge>
@@ -541,7 +541,8 @@ export function StudioOrderSummaryTable({
                   </td>
                   <td className="border border-black/[0.08] px-2 py-1 dark:border-white/[0.1]">
                     <div className="font-semibold">{r.label}</div>
-                    <div className="text-[10px] text-muted-foreground">{r.kindLabelFa}</div>
+                    {r.label.trim() !== r.kindLabelFa &&
+                      <div className="text-[10px] text-muted-foreground">{r.kindLabelFa}</div>}
                   </td>
                   <td
                     dir="ltr"

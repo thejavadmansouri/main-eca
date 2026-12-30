@@ -35,9 +35,9 @@ export function NewBody({ created }: { created: () => void }) {
   const dimension = (key: Exclude<keyof typeof form, 'kind'>, label: string) =>
     <Dimension label={label} value={form[key]} change={v => setForm({ ...form, [key]: v })}/>;
   return <>
-    <button type="button" data-testid="board-new-body" className={button + ' bg-teal-900'}
+    <button type="button" data-testid="board-new-body" title="یونیت، کافی‌بار و جزیره" className={button + ' bg-teal-900'}
       onClick={() => { setForm(bodyDefaults('COFFEE_BAR', thickness)); setOpen(true); }}>
-      <Box size={16}/>یونیت، کافی‌بار و جزیره
+      <Box size={16}/><span className="sm:hidden">بدنه</span><span className="max-sm:sr-only">یونیت، کافی‌بار و جزیره</span>
     </button>
     {open && <GuideDialog title="ساخت بدنه (میلی‌متر)" close={() => setOpen(false)}
       submitLabel={unit ? 'ساخت یونیت' : island ? 'ساخت جزیره' : 'ساخت کافی‌بار'}

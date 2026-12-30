@@ -2467,11 +2467,6 @@ export function StudioCommandGrid({
           </button>
         </div>
 
-        <span className="text-[9px] text-[#8d939e]">
-          {activeBottomTab === 'bom_table'
-            ? 'خروجی تجمیع‌شده قطعات، مسیر تولید و برش‌لیست'
-            : 'ورود سریع، درخت لت‌ها و کنترل گروهی'}
-        </span>
       </div>
 
       {activeBottomTab === 'bom_table' ? (
@@ -3631,8 +3626,7 @@ export function StudioCommandGrid({
             {draft.rows.length === 0 && (
               <tr>
                 <td colSpan={totalColSpan} className="py-6 text-center text-[#9ca3af]">
-                  ردیفی ثبت نشده است. از ابزارهای سمت راست (هلال هود، کافی‌بار، ستون، درب) یا ورود
-                  سریع (<span dir="ltr" style={{ unicodeBidi: 'isolate' }} className="font-mono text-[#7dd3fc]">400*716*2</span>) استفاده کنید.
+                  هنوز قطعه‌ای اضافه نشده است.
                 </td>
               </tr>
             )}

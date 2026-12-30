@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Box, MousePointer2, Spline, SquareDashed } from 'lucide-react';
+import { Box, MousePointer2, RectangleHorizontal, Spline, SquareDashed } from 'lucide-react';
 import { boardPanelRole, boardPanelRoles, type StudioRow } from '@warehouse-os/wood-engine';
 import { useStudioStore } from './studio-store';
 import { createRowId } from './shorthand-parser';
@@ -45,6 +45,7 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
   const panels = React.useMemo(() => store.draft.rows.filter(panelBox), [store.draft.rows]);
   const role = row && boardPanelRole(row.spec);
   const plane = role && boardPanelRoles[role].plane;
+  const [selectOnly, setSelectOnly] = React.useState(false);
   const [tool, setTool] = React.useState<PanelTool | null>(null);
   const [id, setId] = React.useState<string | null>(null);
   const [clip, setClip] = React.useState<PanelOperation | null>(null);
@@ -221,9 +222,11 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
   const sidebar = (draw: React.ReactNode, rotation: React.ReactNode, commands: React.ReactNode) =>
   <aside data-testid="panel-tools" aria-label="ابزار طراحی" className={sidebarStyle}>
     {draw && <div className="grid grid-cols-2 gap-1.5">
-      <button type="button" className={button} aria-pressed={!tool && !active && !pan}
-        onClick={() => { clear(); setPan(false); }}><MousePointer2 size={15}/>انتخاب</button>
-      {draw}
+      <button type="button" data-testid="board-select" className={button} aria-pressed={selectOnly && !tool && !active && !pan}
+        onClick={() => { clear(); setPan(false); setSelectOnly(true); }}><MousePointer2 size={15}/>انتخاب</button>
+      <button type="button" data-testid="board-rectangle" className={button} aria-pressed={!selectOnly && !tool && !active && !pan}
+        onClick={() => { clear(); setPan(false); setSelectOnly(false); }}><RectangleHorizontal size={16}/>مستطیل</button>
+      {!tool && !active && draw}
     </div>}
     {draw && row && !locked && <div className="grid grid-cols-3 gap-1.5 border-t border-[#354955] pt-3">
       {(['groove','pocket','pad'] as const).map(kind => {
@@ -236,7 +239,7 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
       <div className="contents [&>button]:col-span-full">{commands}</div>
     </div>}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
-    {(row || !draw) && <div className="space-y-3 border-t border-[#354955] pt-3">
+    {(row || !draw || panels.length > 0) && <div className="space-y-3 border-t border-[#354955] pt-3">
       {panels.length > 1 || !row ? <select aria-label="قطعه فعال" data-testid="board-select-panel"
         className="h-8 w-full rounded-md border border-[#385264] bg-[#0e1c25] px-2 text-slate-100"
         value={row?.studioRowId ?? ''} onChange={event=>{
@@ -286,7 +289,7 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
   </aside>;
 
   return {
-    sidebar, overlay, clear, remove, tool, active, clip, setClip, paste: () => paste(),
+    sidebar, overlay, selectOnly, clear, remove, tool, active, clip, setClip, paste: () => paste(),
     copy: () => active && setClip(active), resize: (next: PanelBox) => apply(ops,next),
   };
 }

@@ -404,10 +404,12 @@ describe("CAD Studio Presets & Bogus Error Fixes", () => {
     render(<StudioPreviewPage />);
 
     const enterNestingBtn = screen.getByRole("button", { name: /ورود به چیدمان/ });
+    expect(enterNestingBtn).toBe(screen.getByTestId("preview-tab-nesting"));
     expect((enterNestingBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(enterNestingBtn);
 
     expect(screen.getByTestId("studio-preview-nesting-view")).toBeTruthy();
+    expect(screen.queryByTestId("preview-tab-nesting")).toBeNull();
     expect(screen.getByTestId("studio-preview-nesting-view").textContent).toContain("چیدمان و برش قطعات استودیو");
 
     fireEvent.click(screen.getByTestId("preview-back-to-studio"));

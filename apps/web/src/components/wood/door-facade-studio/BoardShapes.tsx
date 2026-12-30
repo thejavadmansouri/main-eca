@@ -15,6 +15,25 @@ const button = 'flex min-h-8 items-center justify-center gap-1 rounded-md border
 const input = 'h-8 w-20 rounded border border-slate-600 bg-[#0e1c25] px-2 text-center';
 const path = (points:Point[])=>points.map(p=>p.x+','+p.y).join(' ');
 
+export function ShapeTools({active,choose,compact}:{compact?:boolean; active?: ShapeKind; choose:(kind:ShapeKind)=>void}) {
+  const quick = !active;
+  return <div className={quick ? "col-span-2 grid grid-cols-4 gap-1" + (compact ? " max-sm:grid-cols-8" : "") : "grid grid-cols-2 gap-1.5 max-sm:grid-cols-3"}>
+    {kinds.map(k => {
+      if (quick && k === "rectangle") return null;
+      const Icon = k === "semicircle" ? null : icons[k];
+      return <button key={k} type="button" title={shapeNames[k]} aria-label={shapeNames[k]}
+        aria-pressed={quick ? undefined : active === k} data-testid={(quick ? "quick-" : "shape-")+k}
+        className={quick ? "flex min-h-11 flex-col items-center justify-center gap-1 rounded text-[10px] text-slate-200 hover:bg-white/10 max-sm:min-h-9 max-sm:flex-row"
+          : button + (k==="smart" ? " sm:col-span-2 max-sm:text-[10px]" : "")}
+        onClick={()=>choose(k)}>
+        {Icon ? <Icon size={16} className={k==="ellipse" ? "scale-y-65" : ""}/> :
+          <svg width="16" height="16" viewBox="0 0 16 16"><path d="M1 12a7 7 0 0 1 14 0Z" stroke="currentColor" fill="none"/></svg>}
+        <span className={compact ? "max-sm:sr-only" : undefined}>{quick && k==="smart" ? "هوشمند" : shapeNames[k]}</span>
+      </button>;
+    })}
+  </div>;
+}
+
 export function BoardShapes({initialKind,rows,host,viewBox,finish,close}:{
   initialKind:ShapeKind;
   rows: StudioRow[]; host?: StudioRow; viewBox:string;
@@ -119,16 +138,7 @@ export function BoardShapes({initialKind,rows,host,viewBox,finish,close}:{
   return <><PreviewBar title={smart?'تکمیل هوشمند':'رسم شکل'} history={history} close={close}>{action}</PreviewBar>
   <div data-testid="board-shapes" className="flex min-h-0 flex-1 max-sm:flex-col-reverse">
     <aside className={sidebarStyle}>
-      <div className="grid grid-cols-2 gap-1.5 max-sm:grid-cols-3">
-        {kinds.map(k=>{
-          const Icon=k==='semicircle'?null:icons[k];
-          return <button type="button" key={k} aria-pressed={kind===k} className={button+(k==='smart'?' sm:col-span-2 max-sm:text-[10px]':'')}
-            data-testid={'shape-'+k} onClick={()=>reset(k)}>
-            {Icon?<Icon size={15} className={k==='ellipse'?'scale-y-65':''}/>:<svg width="16" height="16" viewBox="0 0 16 16"><path d="M1 12a7 7 0 0 1 14 0Z" stroke="currentColor" fill="none"/></svg>}
-            {shapeNames[k]}
-          </button>;
-        })}
-      </div>
+      <ShapeTools active={kind} choose={reset}/>
       {kind==='polygon' && <label className="flex items-center justify-between">تعداد ضلع
         <input type="number" min="3" max="32" dir="ltr" className={input} value={sides}
           onChange={e=>update({sides:e.target.value},'sides')} data-testid="shape-sides"/></label>}

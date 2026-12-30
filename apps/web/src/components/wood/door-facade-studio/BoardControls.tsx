@@ -9,12 +9,12 @@ type History = {
   undo: () => void; redo: () => void;
 };
 
-export const sidebarStyle = 'flex min-h-0 shrink-0 flex-col gap-3 overflow-y-auto border-l border-sidebar-border bg-sidebar p-3 text-xs text-slate-100 [--sidebar:#142430] [--sidebar-border:#304550] [color-scheme:dark] max-sm:max-h-[46%] sm:w-56';
-export const commandBar = 'flex min-h-12 flex-wrap items-center justify-between gap-1 border-b border-[#304550] bg-[#13232e] px-2 py-1 text-xs';
+export const sidebarStyle = 'flex min-h-0 shrink-0 flex-col gap-2.5 overflow-y-auto border-l border-sidebar-border bg-sidebar p-3 text-xs text-slate-100 [--sidebar:#142430] [--sidebar-border:#304550] [color-scheme:dark] max-sm:max-h-[46%] max-sm:p-2 sm:w-60';
+export const commandBar = 'flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-1 border-b border-[#304550] bg-[#13232e] px-2 py-1 text-xs';
 const control = 'inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 font-medium text-teal-100 enabled:hover:bg-teal-300/15 disabled:text-slate-500';
 
 export function HistoryButtons({canUndo,canRedo,undo,redo}:History) {
-  return <div role="group" aria-label="تاریخچه" className="flex items-center rounded-lg border border-[#395160] bg-[#1b303d] p-0.5">
+  return <div role="group" aria-label="تاریخچه" className="flex items-center rounded-md bg-[#1b303d] p-0.5">
     <button type="button" data-testid="board-undo" title="واگرد (Ctrl+Z)" aria-label="واگرد"
       disabled={!canUndo} onClick={undo} className={control}><Undo2 size={16}/><span className="max-md:hidden">واگرد</span></button>
     <button type="button" data-testid="board-redo" title="انجام دوباره (Ctrl+Y)" aria-label="انجام دوباره"

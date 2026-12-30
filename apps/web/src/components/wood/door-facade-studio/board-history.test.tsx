@@ -66,3 +66,36 @@ it('keeps the preview history local, groups a drag and discards stale redo after
   expect(result.current.canRedo).toBe(false);
   expect(state().undoStack).toHaveLength(0);
 });
+
+it('keeps selection distinct from rectangle drawing and exposes one shortcut per shape',()=>{
+  const ui=render(<PanelCanvas title="test" rename={noop} home={noop} advanced={noop} nest={noop}
+    save={noop} saving={false} saved={false} error={null}/>);
+  const board=ui.getByTestId('drawing-board');
+  expect(ui.getAllByRole('button',{name:'دایره'})).toHaveLength(1);
+  expect(ui.getByTestId('board-rectangle').getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(ui.getByTestId('board-select'));
+  expect(ui.getByTestId('board-select').getAttribute('aria-pressed')).toBe('true');
+  expect(board.style.cursor).toBe('default');
+  fireEvent.click(ui.getByTestId('board-rectangle'));
+  expect(board.style.cursor).toBe('crosshair');
+  expect(state().draft.rows).toHaveLength(0);
+});
+
+it('returns to the same board window and mode from the cutting view',()=>{
+  const panel=makePanel({x:0,y:0,widthMm:420,heightMm:210});
+  act(()=>state().addRow(panel));
+  const nest=vi.fn();
+  const props={title:'test',rename:noop,home:noop,advanced:noop,nest,save:noop,saving:false,saved:false,error:null};
+  const ui=render(<PanelCanvas {...props}/>);
+  fireEvent.click(ui.getByLabelText('بزرگ‌نمایی'));
+  fireEvent.click(ui.getByTestId('board-magnet'));
+  const viewBox=ui.getByTestId('drawing-board').getAttribute('viewBox');
+  fireEvent.click(ui.getByTestId('board-view-3D'));
+  fireEvent.click(ui.getByTestId('preview-tab-nesting'));
+  ui.unmount();
+  const reopened=render(<PanelCanvas {...props} initialViewport={nest.mock.calls[0][0]}/>);
+  expect(reopened.getByTestId('board-view-3D').getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(reopened.getByTestId('board-view-2D'));
+  expect(reopened.getByTestId('drawing-board').getAttribute('viewBox')).toBe(viewBox);
+  expect(reopened.getByTestId('board-magnet').getAttribute('aria-pressed')).toBe('false');
+});

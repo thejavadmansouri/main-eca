@@ -7,12 +7,7 @@ import { createRowId } from "@/components/wood/door-facade-studio/shorthand-pars
 
 export function CafePreview({ open }: { open: (row: StudioRow) => void }) {
   const [width,setWidth] = useState(1800);
-  const arch = useMemo(() => ({
-    ...fromClipboard({
-      ...normalizePolyarc(archGeometry(width-480,820,330)),
-      nameFa:"قوس",sourceTabTitle:"کافی‌بار",archDepth:6,
-    }), op:"pocket" as const,
-  }),[width]);
+  const arch = useCafeArch(width);
   const create = () => {
     const spec = buildDesign({
       body:{width,height:900,depth:600,thickness:16,materialId:"raw_mdf_16"},
@@ -20,6 +15,44 @@ export function CafePreview({ open }: { open: (row: StudioRow) => void }) {
     });
     open({ studioRowId:createRowId("bar"),kind:"PARAMETRIC_ASSEMBLY",label:spec.partName,quantity:1,spec:{...spec} });
   };
+  return <section className="min-w-0 overflow-hidden rounded-md border border-[#34535e] bg-[#112c36]">
+    <div className="flex items-center justify-between gap-2 px-5 pt-4 text-sm">
+      <strong>کافی‌بار قوسی</strong>
+
+    </div>
+    <CafeDrawing width={width} />
+    <div className="space-y-3 border-t border-[#34535e] bg-[#142731] p-4">
+      <div className="flex items-center gap-3 text-xs">
+        <label htmlFor="cafe-width">عرض</label>
+        <input data-testid="cafe-width" id="cafe-width" type="range" dir="ltr" min={1200} max={2400} step={50}
+          className="h-6 w-16 flex-1 cursor-pointer accent-teal-300" value={width}
+          onChange={event=>setWidth(Number(event.target.value))}/>
+        <output htmlFor="cafe-width" dir="ltr" className="font-mono text-teal-200">{width} mm</output>
+        <button type="button" aria-label="بازنشانی عرض" onClick={()=>setWidth(1800)} disabled={width===1800}
+          className="rounded p-2 text-white hover:bg-white/10 disabled:opacity-40"><RotateCcw size={15}/></button>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-[#b5cbd3]">ورق ۱۶ · حفرهٔ ۶ میلی‌متری</span>
+        <button type="button" data-testid="start-cafe" onClick={create}
+          className="inline-flex items-center gap-2 rounded-lg border border-teal-400/50 px-3 py-2 text-xs font-bold text-teal-100 hover:bg-teal-900">
+          ویرایش این نمونه <ArrowLeft size={15}/>
+        </button>
+      </div>
+    </div>
+  </section>;
+}
+
+function useCafeArch(width: number) {
+  return useMemo(() => ({
+    ...fromClipboard({
+      ...normalizePolyarc(archGeometry(width-480,820,330)),
+      nameFa:"قوس",sourceTabTitle:"کافی‌بار",archDepth:6,
+    }), op:"pocket" as const,
+  }),[width]);
+}
+
+export function CafeDrawing({ width = 1800 }: { width?: number }) {
+  const arch = useCafeArch(width);
   // Face coordinates are measured from the bottom left. Use the same sampled
   // vertices for the sketch and the editable assembly, with a 240 mm side margin.
   const points = arch.points.map(p => `${240+p.xMm*arch.width},${860-p.yMm*820}`).join(" ");
@@ -27,11 +60,7 @@ export function CafePreview({ open }: { open: (row: StudioRow) => void }) {
   const x = 250-w/2;
   const y = 84-w*0.045;
   const rise = w*0.15;
-  return <section className="min-w-0 overflow-hidden rounded-2xl border border-[#34535e] bg-[#112c36]">
-    <div className="flex items-center justify-between gap-2 px-5 pt-4 text-sm">
-      <strong>کافی‌بار قوسی</strong>
-      <span className="text-xs text-[#a9c7ce]">نمونهٔ قابل ویرایش</span>
-    </div>
+  return (
     <svg viewBox="0 0 560 338" className="block w-full" role="img" aria-label={`کافی‌بار با عرض ${width}، ارتفاع ۹۰۰ و عمق ۶۰۰ میلی‌متر`} direction="ltr">
       <defs>
         <pattern id="cafe-grid" width="18" height="18" patternUnits="userSpaceOnUse">
@@ -65,23 +94,5 @@ export function CafePreview({ open }: { open: (row: StudioRow) => void }) {
         </g>
       </g>
     </svg>
-    <div className="space-y-3 border-t border-[#34535e] bg-[#142731] p-4">
-      <div className="flex items-center gap-3 text-xs">
-        <label htmlFor="cafe-width">عرض</label>
-        <input data-testid="cafe-width" id="cafe-width" type="range" dir="ltr" min={1200} max={2400} step={50}
-          className="h-6 w-16 flex-1 cursor-pointer accent-teal-300" value={width}
-          onChange={event=>setWidth(Number(event.target.value))}/>
-        <output htmlFor="cafe-width" dir="ltr" className="font-mono text-teal-200">{width} mm</output>
-        <button type="button" aria-label="بازنشانی عرض" onClick={()=>setWidth(1800)} disabled={width===1800}
-          className="rounded p-2 text-white hover:bg-white/10 disabled:opacity-40"><RotateCcw size={15}/></button>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-[#b5cbd3]">ورق ۱۶ · حفرهٔ ۶ میلی‌متری</span>
-        <button type="button" data-testid="start-cafe" onClick={create}
-          className="inline-flex items-center gap-2 rounded-lg border border-teal-400/50 px-3 py-2 text-xs font-bold text-teal-100 hover:bg-teal-900">
-          ویرایش این نمونه <ArrowLeft size={15}/>
-        </button>
-      </div>
-    </div>
-  </section>;
+  );
 }

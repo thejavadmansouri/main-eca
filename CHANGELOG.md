@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Streamlined the Persian Studio project screen, drawing palette, advanced workspace and cutting view. Selection no longer draws accidental rectangles. Returning from nesting restores the board zoom, pan, snapping preference and 2D or 3D mode. Empty projects now show one instruction in place of a manufacturing error.
+
 - Freeform CNC nesting separates stock by material and thickness. Studio checks every sheet against the project piece list and offers a review-only ArtCAM ZIP with closed contours, machining layers and a per-sheet manifest. Manufacturing issues linked to a row now reopen that row for editing.
 
 - Rectangular drawing board panels can snap to parallel edges and attach to six faces in 3D. Saved connections follow edits to the base panel. The preview highlights overlapping panel bounds and blocks conflicting connections. Missing references and collisions after edits appear in manufacturing checks.

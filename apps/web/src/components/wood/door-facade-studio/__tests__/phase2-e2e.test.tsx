@@ -513,7 +513,8 @@ describe('Wave 4 Milestone 2.6b — Combined 6-Row Acceptance E2E', () => {
       expect(raw.route?.stations).toEqual(bom.route.stations);
     }
 
-    render(<DoorFacadeStudio />);
+    const enterNesting = vi.fn();
+    render(<DoorFacadeStudio onEnterNesting={enterNesting} />);
     const bottomBar = screen.getByTestId('studio-bottom-bar');
     const totalBomPieces = compiledPlan.bomItems.reduce((sum, b) => sum + b.quantity, 0);
     expect(bottomBar.textContent).toContain('تعداد قطعات:');
@@ -522,6 +523,8 @@ describe('Wave 4 Milestone 2.6b — Combined 6-Row Acceptance E2E', () => {
     expect(bottomBar.textContent).toContain('خطاها: 0');
     const enterNestingBtn = within(bottomBar).getByRole('button', { name: /ورود به چیدمان/ });
     expect((enterNestingBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(enterNestingBtn);
+    expect(enterNesting).toHaveBeenCalledOnce();
 
     cleanup();
 

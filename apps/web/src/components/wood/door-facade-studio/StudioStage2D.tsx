@@ -174,7 +174,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         data-testid="studio-stage-2d"
         dir="rtl"
         className={cn(
-          'flex h-full min-h-0 overflow-auto flex-col items-center justify-center rounded-lg border border-dashed border-[#3d414a] bg-[#1c1e22] p-6 text-center text-[#f3f4f6]',
+          'flex h-full min-h-0 overflow-auto flex-col items-center justify-center bg-[#1c1e22] p-4 text-center text-[#f3f4f6]',
           className,
         )}
       >
@@ -182,9 +182,8 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
           data-testid="studio-stage-2d-empty"
           className="flex flex-col items-center justify-center"
         >
-        <Ruler className="mb-2 h-8 w-8 text-[#38bdf8]" />
-        <div className="mt-3 flex flex-wrap justify-center gap-2"><GuidedDesign /><KitchenDesigner /></div>
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+        <div className="flex flex-wrap justify-center gap-2"><GuidedDesign /><KitchenDesigner /></div>
+        <div className="mt-4 flex max-w-xl flex-wrap items-center justify-center gap-1 border-t border-[#39414b] pt-3">
           <button
             type="button"
             data-testid="empty-start-6stave-btn"
@@ -192,10 +191,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('col_customer_6stave'));
               setStage2DViewMode('combined_3view');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-[#38bdf8]/50 bg-[#0284c7]/25 px-3 py-1.5 text-xs font-semibold text-[#7dd3fc] hover:bg-[#0284c7]/40"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
             <Columns3 className="h-3.5 w-3.5" />
-            <span>+ ستون لته‌ای (۶ لت)</span>
+            <span>ستون لته‌ای (۶ لت)</span>
           </button>
           <button
             type="button"
@@ -204,10 +203,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('col_rect_filleted_r100'));
               setStage2DViewMode('combined_3view');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-violet-400/50 bg-violet-500/20 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/35"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <Hexagon className="h-3.5 w-3.5 text-violet-300" />
-            <span>+ ستون گوشه‌گرد (R100)</span>
+            <Hexagon className="h-3.5 w-3.5 text-slate-400" />
+            <span>ستون گوشه‌گرد (R100)</span>
           </button>
           <button
             type="button"
@@ -215,10 +214,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
             onClick={() => {
               addRow(createPresetRow('coffee_bar_project_classic'));
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <Layers className="h-3.5 w-3.5 text-amber-300" />
-            <span>+ کافی‌بار ترکیبی</span>
+            <Layers className="h-3.5 w-3.5 text-slate-400" />
+            <span>کافی‌بار ترکیبی</span>
           </button>
           <button
             type="button"
@@ -226,10 +225,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('door_shaker'));
               setStage2DViewMode('blueprint');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-[#454a54] bg-[#2a2d34] px-3 py-1.5 text-xs font-medium text-[#f3f4f6] hover:bg-[#343841]"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <DoorClosed className="h-3.5 w-3.5 text-amber-300" />
-            <span>+ درب شیکر</span>
+            <DoorClosed className="h-3.5 w-3.5 text-slate-400" />
+            <span>درب شیکر</span>
           </button>
           <button
             type="button"
@@ -237,10 +236,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               addRow(createPresetRow('hood_canopy_convex'));
               setStage2DViewMode('seam_plan');
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-[#454a54] bg-[#2a2d34] px-3 py-1.5 text-xs font-medium text-[#f3f4f6] hover:bg-[#343841]"
+            className="inline-flex h-8 items-center gap-1.5 rounded px-2 text-xs text-slate-200 hover:bg-white/10"
           >
-            <Spline className="h-3.5 w-3.5 text-[#38bdf8]" />
-            <span>+ هلال هود</span>
+            <Spline className="h-3.5 w-3.5 text-slate-400" />
+            <span>هلال هود</span>
           </button>
         </div>
         </div>
