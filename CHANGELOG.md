@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the floating design preview toolbar on desktop and mobile. Saved appearance preferences and read-only notifications remain active.
+
 - Studio — interactive Cafe Bar starter, searchable projects and samples, quick focus and project switching, on-demand nesting, and closed DXF contours for ArtCAM review.
 - CRM — allow a no-call task when the only calls happened before the lead entered its current stage.
 - HR — coordinated salary voucher reversals for administrators and local comparison of payroll exports with configurable bank response columns and statuses.
