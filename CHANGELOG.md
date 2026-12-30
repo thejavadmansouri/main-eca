@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio now builds standalone base cabinets and mixed interiors on the board. Arrange up to four bays with doors, open shelves or drawer stacks, inspect the inside without removing fronts, and add a stemware rack below the coffee bar display shelf. Dividers, drawers and shelves rebuild from the current carcass dimensions. The island back follows the offset body under the worktop.
+
 - Studio's drawing board now assembles a shelf between two side panels, with generated or existing sides, additional shelves, an optional countertop and a front. Mounted groups stay together in 3D and retain independent machining and nesting rows. Missing parts and interference block manufacturing until repaired or detached.
 
 - Loose sketches can become shelves, left or right sides, countertops or door fronts on the Studio board. The 3D properties panel uses the same part type and dimensions as the drawing, with local contours and machining preserved for nesting.

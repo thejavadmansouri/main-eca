@@ -1,8 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { Box, Coffee, LayoutPanelTop, PencilLine } from 'lucide-react';
-import { solveParametricAssembly, type StudioRow } from '@warehouse-os/wood-engine';
+import { Box, Coffee, LayoutPanelTop, PencilLine, PanelsTopLeft } from 'lucide-react';
+import { solveParametricAssembly, type StudioRow, type ParametricFurnitureConfig } from '@warehouse-os/wood-engine';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useStudioStore, isPartOrLayerLocked } from './studio-store';
 import { sidebarStyle } from './BoardControls';
@@ -10,6 +10,8 @@ import { StudioViewer3DLazy } from './StudioViewer3DLazy';
 import { InspectorParametricAssemblyTab } from './InspectorParametricAssemblyTab';
 import { InspectorParametricPartCard } from './InspectorParametricPartCard';
 import { InspectorFaceCanvasTab } from './InspectorFaceCanvasTab';
+import { BoardUnits, NumberChoice } from './BoardUnits';
+import { validateUnit } from './board-units';
 import { Dimension, GuideDialog } from './DesignControls';
 import { assemblyOf, bodyDefaults, createBoardBody, type BodyKind } from './board-furniture';
 
@@ -20,6 +22,7 @@ export function NewBody({ created }: { created: () => void }) {
   const thickness = useStudioStore(s => s.draft.projectDefaults.thicknessMm ?? 16);
   const [form, setForm] = React.useState(() => bodyDefaults('COFFEE_BAR', thickness));
   const island = form.kind === 'ISLAND';
+  const unit = form.kind === 'UNIT';
   const stock = (key: 'thickness' | 'top', label: string) =>
     <label className="grid gap-1.5 text-xs text-slate-200">{label}
       <select className="min-w-0 rounded-md border border-slate-600 bg-[#14181f] p-2 text-sm"
@@ -33,22 +36,23 @@ export function NewBody({ created }: { created: () => void }) {
   return <>
     <button type="button" data-testid="board-new-body" className={button + ' bg-teal-900'}
       onClick={() => { setForm(bodyDefaults('COFFEE_BAR', thickness)); setOpen(true); }}>
-      <Box size={16}/>کافی‌بار و جزیره
+      <Box size={16}/>یونیت، کافی‌بار و جزیره
     </button>
     {open && <GuideDialog title="ساخت بدنه (میلی‌متر)" close={() => setOpen(false)}
-      submitLabel={island ? 'ساخت جزیره' : 'ساخت کافی‌بار'}
+      submitLabel={unit ? 'ساخت یونیت' : island ? 'ساخت جزیره' : 'ساخت کافی‌بار'}
       apply={() => {
         const store = useStudioStore.getState();
         const body = createBoardBody(form, store.draft);
+        if (unit || form.drawers) validateUnit(body,store.draft);
         store.addRow(body);
         store.focusPartForEditing({ rowId: body.studioRowId, faceId: null });
         created();
       }}>
-      <div className="grid grid-cols-2 gap-2">
-        {(['COFFEE_BAR', 'ISLAND'] as BodyKind[]).map(kind =>
+      <div className="grid grid-cols-3 gap-2">
+        {(['COFFEE_BAR', 'ISLAND', 'UNIT'] as BodyKind[]).map(kind =>
           <button key={kind} type="button" data-testid={'body-' + kind} aria-pressed={kind === form.kind}
             className={button} onClick={() => { if (form.kind !== kind) setForm(bodyDefaults(kind, thickness)); }}>
-            {kind === 'ISLAND' ? <><LayoutPanelTop size={16}/>جزیره</> : <><Coffee size={16}/>کافی‌بار</>}
+            {kind === 'UNIT' ? <><PanelsTopLeft size={16}/>یونیت</> : kind === 'ISLAND' ? <><LayoutPanelTop size={16}/>جزیره</> : <><Coffee size={16}/>کافی‌بار</>}
           </button>)}
       </div>
       <div className="grid grid-cols-3 gap-2">
@@ -56,15 +60,23 @@ export function NewBody({ created }: { created: () => void }) {
       </div>
       <div className="grid grid-cols-2 gap-3">
         {stock('thickness', 'ورق بدنه')}{dimension('plinth', 'ارتفاع پاخور')}
-        {island ? stock('top', 'ورق صفحه') : dimension('lower', 'ارتفاع یونیت پایین')}
-        {island ? dimension('overhang', 'پیش‌آمدگی پشت') : dimension('shelf', 'ارتفاع طبقه از زمین')}
+        {!unit && (island ? stock('top', 'ورق صفحه') : dimension('lower', 'ارتفاع یونیت پایین'))}
+        {!unit && (island ? dimension('overhang', 'پیش‌آمدگی پشت') : dimension('shelf', 'ارتفاع طبقه از زمین'))}
       </div>
-      <label className="flex items-center justify-between text-sm">تعداد درب
-        <select data-testid="body-doors" className="rounded-md border border-slate-600 bg-[#14181f] p-2"
-          value={form.doors} onChange={e => setForm({ ...form, doors: Number(e.target.value) })}>
-          {[0,1,2,3,4].map(n => <option key={n} value={n}>{n ? n.toLocaleString('fa-IR') : 'بدون درب'}</option>)}
-        </select>
-      </label>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="grid gap-1 text-xs">نمای یونیت
+          <select data-testid="body-front" className="rounded-md border border-slate-600 bg-[#14181f] p-2"
+            value={form.drawers ? 'drawers' : form.doors ? 'door' : 'open'}
+            onChange={e => setForm({ ...form, drawers: e.target.value==='drawers'?3:0,
+              doors:e.target.value==='door'?2:0 })}>
+            <option value="door">درب</option><option value="drawers">کشو</option><option value="open">باز</option>
+          </select>
+        </label>
+        {form.drawers > 0 ? <NumberChoice label="تعداد کشو" id="body-drawers" min={1} max={6}
+          value={form.drawers} change={drawers=>setForm({...form,drawers})}/> :
+          form.doors > 0 && <NumberChoice label="تعداد درب" id="body-doors" min={1} max={4}
+          value={form.doors} change={doors=>setForm({...form,doors})}/>}
+      </div>
       {island && <p className="text-xs text-slate-300">پیش‌آمدگی جلو ۳۰ میلی‌متر است.</p>}
     </GuideDialog>}
   </>;
@@ -76,14 +88,43 @@ export function BoardFurniture({ row, model }: { row: StudioRow; model: boolean 
   const faceId = useStudioStore(s => s.activeFaceId);
   const [edit, setEdit] = React.useState<'body' | 'properties' | 'part' | null>(null);
   const [side, setSide] = React.useState(false);
+  const [inside, setInside] = React.useState(false);
   const solved = React.useMemo(() => solveParametricAssembly(assemblyOf(row), {
     projectSettings: draft.projectSettings, defaultThicknessMm: draft.projectDefaults.thicknessMm,
   }), [row, draft.projectSettings, draft.projectDefaults.thicknessMm]);
   const parts = solved.parts;
+  const entries = React.useMemo(() => {
+    const cfg = assemblyOf(row).furnitureConfig as unknown as ParametricFurnitureConfig;
+    const groups = new Map<string, { label: string; items: typeof parts }>();
+    const list: { label: string; items: typeof parts }[] = [];
+    for (const p of parts) {
+      const match = /^zone-(.+)-drawer-(\d+)-(front|side-left|side-right|back|bottom|slides)$/.exec(p.partKey);
+      if (!match) {
+        list.push({ label: '', items: [p] });
+        continue;
+      }
+      const key = match[1] + ':' + match[2];
+      let group = groups.get(key);
+      if (!group) {
+        const index = cfg.zones?.findIndex(z => z.id === match[1]) ?? -1;
+        const prefix = index >= 0 && cfg.zones.length > 1 ? 'دهانه ' + (index + 1) + ' · ' : '';
+        group = { label: prefix + 'کشو ' + match[2], items: [] };
+        list.push(group);
+        groups.set(key, group);
+      }
+      group.items.push(p);
+    }
+    return list;
+  }, [row, parts]);
   const selected = parts.find(p => faceId?.startsWith('part:' + p.partId + ':'));
   const select = (id: string) => focus({ rowId: row.studioRowId, faceId: 'part:' + id + ':FRONT' });
+  const partButton = (p: typeof parts[number]) =>
+    <button type="button" key={p.partId} aria-pressed={p === selected}
+      data-testid={'body-part-' + p.partId} className={button + ' justify-start text-right'}
+      onClick={() => select(p.partId)}>{p.label}</button>;
   const locked = isPartOrLayerLocked(draft, row.studioRowId, selected?.partId);
-  const drawings = parts.filter(p => p.layerVisible && !p.visibilityFlags?.hiddenInScene).map(p => {
+  const drawings = parts.filter(p => p.layerVisible && !p.visibilityFlags?.hiddenInScene &&
+    !(inside && p.layerId === 'layer-facade' && p.semanticRole !== 'COUNTERTOP')).map(p => {
     const pos = p.localTransformMm, size = p.worldBoxDimsMm;
     const w = side ? size.depthMm : size.widthMm;
     return {
@@ -102,7 +143,8 @@ export function BoardFurniture({ row, model }: { row: StudioRow; model: boolean 
         <strong className="truncate text-sm">{row.label}</strong>
         <span className="shrink-0 text-slate-300">{parts.length} قطعه</span>
       </div>
-      <button type="button" data-testid="body-edit" className={button + ' bg-teal-900'}
+      <BoardUnits row={row} className={button + ' bg-teal-900'}/>
+      <button type="button" data-testid="body-edit" className={button}
         disabled={!!row.locked} onClick={() => setEdit('body')}><PencilLine size={14}/>ابعاد و اجزای بدنه</button>
       {issue && <p role="alert" className="text-amber-200">{issue.message}</p>}
       {selected && <div className="grid gap-2 rounded-lg border border-teal-400/40 bg-teal-900/25 p-2">
@@ -114,16 +156,23 @@ export function BoardFurniture({ row, model }: { row: StudioRow; model: boolean 
           onClick={() => setEdit('part')}>{locked ? 'قطعه قفل است' : 'طرح و ابزار این قطعه'}</button>
       </div>}
       <div className="grid gap-1">
-        {parts.map(p => <button type="button" key={p.partId} aria-pressed={p === selected}
-          data-testid={'body-part-' + p.partId} className={button + ' justify-start text-right'}
-          onClick={() => select(p.partId)}>{p.label}</button>)}
+        {entries.map(({ label, items }) => label ? (
+          <details key={items[0].partId} open={selected && items.includes(selected)}
+            className="rounded-md border border-[#405768] bg-[#11212c] open:border-teal-700">
+            <summary className="cursor-pointer px-2 py-2.5 text-xs text-teal-100"
+              data-testid={'drawer-group-' + items[0].partKey}>{label}</summary>
+            <div className="grid gap-1 px-1 pb-1">{items.map(partButton)}</div>
+          </details>
+        ) : partButton(items[0]))}
       </div>
     </aside>
     {model ? <div className="min-h-0 min-w-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div> :
       <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-2 bg-[#0d1922] p-3">
         <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
-          <button type="button" className={button} aria-pressed={!side} onClick={() => setSide(false)}>روبه‌رو</button>
-          <button type="button" className={button} data-testid="body-side" aria-pressed={side} onClick={() => setSide(true)}>کنار</button>
+          <button type="button" className={button} aria-pressed={!side && !inside} onClick={() => {setSide(false); setInside(false);}}>روبه‌رو</button>
+          <button type="button" className={button} data-testid="body-side" aria-pressed={side} onClick={() => {setSide(true); setInside(false);}}>کنار</button>
+          <button type="button" className={button} data-testid="body-inside" aria-pressed={inside}
+            onClick={() => {setSide(false); setInside(true);}}>داخل</button>
           <span className="text-slate-300">نمای شماتیک</span>
           <span dir="ltr" data-testid="body-extent" className="tabular-nums text-teal-200">{+width.toFixed(2)} × {+height.toFixed(2)} mm</span>
         </div>
