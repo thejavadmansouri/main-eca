@@ -62,7 +62,6 @@ export function StudioStart({tab,change,records,loading,start,resume,templates}:
       <div className={tab === "home" ? "" : "grid min-w-0 items-start gap-6 lg:grid-cols-[0.91fr_1.09fr] lg:gap-12"}>
         <div className="min-w-0 lg:pt-2">
           <h1 className="text-2xl font-bold sm:text-3xl">از کجا شروع می‌کنید؟</h1>
-          <p className="mt-2 text-sm leading-7 text-slate-300">می‌توانید مشتری و سفارش را بعد از طراحی مشخص کنید.</p>
           <div className={tab === "home" ? "mt-5 grid grid-cols-2 gap-3" : "mt-5 grid grid-cols-2 gap-3 lg:grid-cols-1"}>
             {actions.map(({id,icon:Icon,label,text,tab:target,run})=>(
               <button key={id} type="button" data-testid={`start-${id}-btn`}

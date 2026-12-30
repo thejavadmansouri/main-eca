@@ -544,7 +544,7 @@ export function FreeformNestingWorkspace({
                     </p>
                   ))}
                   {activeSheet.exclusionZones.length > 0 && <p className="text-amber-200">لایهٔ EXCLUSION_ZONES محل ممنوعه است. برای آن مسیر برش تعریف نکنید.</p>}
-                  <p className="text-slate-300">مبدأ پایین چپ ورق است. اندازهٔ مدل را در ArtCAM برابر <bdi>{activeSheet.widthMm} × {activeSheet.heightMm} mm</bdi> بگذارید. کادر ورق و نوشته‌ها در فایل بازبینی نیستند. لایه‌های OP_REVIEW برای بررسی عمق هستند.</p>
+                  <p className="text-slate-300">ArtCAM · <bdi>{activeSheet.widthMm} × {activeSheet.heightMm} mm</bdi> · مبدأ پایین چپ · بدون کادر و نوشته · OP_REVIEW فقط برای بررسی عمق</p>
                 </div>
               )}
               <svg viewBox={`0 0 ${activeSheet.widthMm} ${activeSheet.heightMm}`} className="w-full h-auto max-h-[500px] block">

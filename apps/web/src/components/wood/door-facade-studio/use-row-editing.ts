@@ -5,7 +5,7 @@ import { useShapeStudioStore } from './shape-studio/shape-studio-store';
 
 export function ignoreStudioKey(e: KeyboardEvent) {
   return e.defaultPrevented || e.isComposing || e.altKey ||
-    (e.target instanceof Element && !!e.target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) ||
+    (e.target instanceof Element && !!e.target.closest('input:not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable], [role="textbox"]')) ||
     !!document.querySelector('[data-studio-locked="true"], dialog[open], [role="dialog"]:not([hidden]):not([data-state="closed"]), [role="alertdialog"]');
 }
 

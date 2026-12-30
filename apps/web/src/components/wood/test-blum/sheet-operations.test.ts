@@ -66,3 +66,15 @@ it("refuses uncertain offsets, back faces, invalid geometry and ambiguous IDs wi
     expect(JSON.stringify(rows)).toBe(before);
   }
 });
+
+it("uses only verified symmetric face insets before rotating and still checks the finished face", () => {
+  const sheet = nest(120,220);
+  const part = sheet.parts[0];
+  const blank = {...input, finishedWidth:160, finishedHeight:70, faceInsetMm:10};
+  const {operations} = projectSheetOperations(sheet,[blank]);
+  expect(operations[0].vertices[0].x).toBeCloseTo(part.x + 25,3);
+  expect(operations[0].vertices[0].y).toBeCloseTo(part.y + 20,3);
+  expect(projectSheetOperations(sheet,[{...blank,faceInsetMm:8}]).operations).toHaveLength(0);
+  const offFace = {...op,vertices:[...op.vertices.slice(0,2),{xMm:50,yMm:75}]};
+  expect(projectSheetOperations(sheet,[{...blank,cncOps:[offFace]}]).operations).toHaveLength(0);
+});

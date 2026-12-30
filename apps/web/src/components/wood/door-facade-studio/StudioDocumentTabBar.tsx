@@ -22,6 +22,9 @@ import {
   Pencil,
   Plus,
   Shapes,
+  Trash2,
+  Undo2,
+  Redo2,
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -188,6 +191,14 @@ export function StudioDocumentTabBar({
     [isShapeStudioOpen, activeMainRow],
   );
 
+  const mainUndo = useStudioStore(s => s.undoStack.length > 0);
+  const mainRedo = useStudioStore(s => s.redoStack.length > 0);
+  const layer = activeShapeTab?.doc.layers.find(l => l.id === activeShapeTab.selectedLayerId);
+  const geom = activeShapeTab?.doc.canvasGeom;
+  const canDelete = isShapeStudioOpen
+    ? layer ? !layer.locked : activeShapeTab?.doc.kind === 'SHAPE_CANVAS' && geom && geom.nodes.length > (geom.closed ? 3 : 2)
+    : !!edit.row && !edit.locked;
+  const history = () => isShapeStudioOpen ? useShapeStudioStore.getState() : useStudioStore.getState();
   const pasteTargetTitle = isShapeStudioOpen
     ? (activeShapeTab?.doc.titleFa ?? 'تب فعال')
     : projectTitle;
@@ -322,6 +333,16 @@ export function StudioDocumentTabBar({
             <span className="hidden xl:inline">از پروژه دیگر</span>
           </button>
           <div className="mx-0.5 h-3.5 w-px bg-[#3c3e45]" />
+          <button type="button" title="واگرد (Ctrl+Z)" aria-label="واگرد"
+            disabled={isShapeStudioOpen ? !activeShapeTab?.undoStack.length : !mainUndo}
+            className="rounded p-1 hover:bg-white/10 disabled:opacity-35" onClick={() => history().undo()}>
+            <Undo2 size={15}/>
+          </button>
+          <button type="button" title="انجام دوباره (Ctrl+Y)" aria-label="انجام دوباره"
+            disabled={isShapeStudioOpen ? !activeShapeTab?.redoStack.length : !mainRedo}
+            className="rounded p-1 hover:bg-white/10 disabled:opacity-35" onClick={() => history().redo()}>
+            <Redo2 size={15}/>
+          </button>
           <button
             type="button"
             data-testid="studio-doc-copy-btn"
@@ -342,8 +363,14 @@ export function StudioDocumentTabBar({
             title={pasteRow ? "چسباندن قطعه" : clipboard ? `پیست «${clipboard.nameFa}»` : 'کلیپ‌بورد خالی است'}
           >
             <ClipboardPaste className="h-2.5 w-2.5" />
-            <span>پیست</span>
+            <span>چسباندن</span>
           </button>
+          <button type="button" title="حذف (Delete)" aria-label="حذف انتخاب" disabled={!canDelete}
+            className="rounded p-1 text-rose-300 hover:bg-white/10 disabled:opacity-35" onClick={() => {
+              if (!isShapeStudioOpen) edit.remove();
+              else if (layer) useShapeStudioStore.getState().deleteLayer(layer.id);
+              else useShapeStudioStore.getState().deleteCanvasNode();
+            }}><Trash2 size={15}/></button>
         </div>
       </div>
 

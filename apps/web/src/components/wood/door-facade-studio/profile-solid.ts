@@ -35,6 +35,15 @@ export function profileSolid(
     path.some((p) => Math.abs(p.x) >= w || Math.abs(p.y) >= h)
   )
     throw new RangeError('Pocket must fit inside stock');
+  return cutPanelSolid([{ vertices: points, depthMm: pocket.depth, through: false }], width, height, depth, pocket.back);
+}
+
+// Each disjoint opening has one continuous wall. Only through cuts open the back cap.
+export function cutPanelSolid(
+  cuts: Array<{ vertices: XY[]; depthMm: number; through: boolean }>,
+  width: number, height: number, depth: number, back = false,
+): THREE.BufferGeometry {
+  const w = width/2, h = height/2;
   // A continuous side wall and a floor at the requested Z, without internal cap faces.
   const outer = [
     new THREE.Vector2(-w, -h),
@@ -42,13 +51,24 @@ export function profileSolid(
     new THREE.Vector2(w, h),
     new THREE.Vector2(-w, h),
   ];
-  if (THREE.ShapeUtils.isClockWise(path)) path.reverse();
+  const contours = cuts.map(cut => {
+    const loop = cut.vertices.map(p => new THREE.Vector2((back ? -1 : 1)*(p.xMm-w), p.yMm-h));
+    if (THREE.ShapeUtils.isClockWise(loop)) loop.reverse();
+    return { ...cut, loop };
+  });
   const vertices: number[] = [];
-  const front = depth / 2,
-    floor = front - pocket.depth;
+  const front = depth/2;
   function cap(loop: THREE.Vector2[], holes: THREE.Vector2[][], z: number, flip = false) {
     const all = loop.concat(...holes);
-    for (const tri of THREE.ShapeUtils.triangulateShape(loop, holes)) {
+    let faces = THREE.ShapeUtils.triangulateShape(loop, holes);
+    // Aligned openings can make Earcut bridge along a boundary, dropping
+    // a wall vertex. Retry in a rotated basis, retaining the original XYZs.
+    if (holes.length > 1 && faces.length < all.length + 2*holes.length - 2) {
+      const origin = new THREE.Vector2();
+      const rotate = (points: THREE.Vector2[]) => points.map(p => p.clone().rotateAround(origin, Math.PI/6));
+      faces = THREE.ShapeUtils.triangulateShape(rotate(loop), holes.map(rotate));
+    }
+    for (const tri of faces) {
       for (const i of flip ? tri.reverse() : tri) vertices.push(all[i]!.x, all[i]!.y, z);
     }
   }
@@ -77,14 +97,17 @@ export function profileSolid(
       );
     });
   }
-  cap(outer, [path], front);
-  cap(path, [], floor);
-  cap(outer, [], -front, true);
+  cap(outer, contours.map(c => c.loop), front);
+  cap(outer, contours.filter(c => c.through).map(c => c.loop), -front, true);
   walls(outer, -front);
-  walls([...path].reverse(), floor);
+  for (const cut of contours) {
+    const floor = cut.through ? -front : front - cut.depthMm;
+    if (!cut.through) cap(cut.loop, [], floor);
+    walls([...cut.loop].reverse(), floor);
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   g.computeVertexNormals();
-  if (pocket.back) g.rotateY(Math.PI);
+  if (back) g.rotateY(Math.PI);
   return g;
 }

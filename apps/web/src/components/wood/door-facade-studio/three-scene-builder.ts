@@ -1,4 +1,4 @@
-import { profileSolid, validProfile } from './profile-solid';
+import { cutPanelSolid, profileSolid, validProfile } from './profile-solid';
 import * as THREE from 'three';
 import type {
   AssemblyPlacement3D,
@@ -1951,6 +1951,19 @@ function buildExtrudedPanelGeometryWithFeatures(
 ): THREE.BufferGeometry {
   const halfW = widthMm / 2;
   const halfH = heightMm / 2;
+  const cuts = solved.polygons.filter(p => !p.hidden);
+  if (cuts.length > 1 && !solved.holes.length && !solved.rectOpenings.length && !solved.cornerModifiers.length &&
+      cuts.every(c => c.face === 'FRONT' && (c.through || (c.depthMm > 0 && c.depthMm < depthMm)) &&
+        validProfile(c.vertices) && c.vertices.every(p => p.xMm > 0 && p.xMm < widthMm && p.yMm > 0 && p.yMm < heightMm))) {
+    const bounds = cuts.map(c => {
+      const x = c.vertices.map(p => p.xMm), y = c.vertices.map(p => p.yMm);
+      return { left: Math.min(...x), right: Math.max(...x), bottom: Math.min(...y), top: Math.max(...y) };
+    });
+    if (bounds.every((a,i) => bounds.slice(i+1).every(b =>
+      a.left > b.right || b.left > a.right || a.bottom > b.top || b.bottom > a.top))) {
+      return cutPanelSolid(cuts,widthMm,heightMm,depthMm);
+    }
+  }
   const pocket = solved.polygons[0];
   if (pocket && !pocket.through && !pocket.hidden && solved.polygons.length === 1 &&
       !solved.rectOpenings.length && !solved.holes.length && !solved.cornerModifiers.length &&

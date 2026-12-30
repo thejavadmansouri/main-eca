@@ -688,7 +688,7 @@ export function DoorFacadeStudio({
   // Keyboard CAD shortcuts (G: grid, 1/2/3: Split/2D/3D, Escape: close menus)
   useEffect(() => {
     const onCadKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || useStudioStore.getState().isShapeStudioOpen) return;
       if (e.key === 'Escape') {
         const st = useStudioStore.getState();
         if (st.selectedPartPair || st.pairAnchorPart || st.activeTool === 'pair_connect') {
@@ -804,7 +804,7 @@ export function DoorFacadeStudio({
       data-layout-mode={layoutMode}
       data-fullscreen={isFullscreen ? 'true' : 'false'}
       style={CAD_CSS_VARS}
-      onContextMenu={handleStudioContextMenu}
+      onContextMenu={isShapeStudioOpen ? undefined : handleStudioContextMenu}
       className={`flex w-full min-w-0 max-w-full flex-col overflow-hidden overflow-x-hidden rounded-[3px] border shadow-2xl ${CAD_THEME.shellBg} border-[#141517] ${
         ws.minimized ? 'h-auto' : isFullscreen || ws.expanded || ws.focus
           ? 'fixed inset-0 z-50 h-screen w-screen rounded-none'
@@ -824,7 +824,7 @@ export function DoorFacadeStudio({
             <span>کاردو CAD</span>
           </div>
           )}
-          <Menus ws={ws} content={{
+          <Menus key={isShapeStudioOpen ? 'shape' : 'main'} shape={isShapeStudioOpen} ws={ws} content={{
             file: <>
               {onManualSave && <button data-command type="button" data-testid="studio-manual-save-btn" onClick={onManualSave}>ذخیره پروژه</button>}
               {projectFileActions && <div data-command>{projectFileActions}</div>}
@@ -1029,14 +1029,14 @@ export function DoorFacadeStudio({
               {new Date(lastSavedAtIso).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}
             </span>
           )}
-          <Manager ws={ws} fullscreen={isFullscreen} toggleFullscreen={handleToggleFullscreen}/>
+          {!isShapeStudioOpen && <Manager ws={ws} fullscreen={isFullscreen} toggleFullscreen={handleToggleFullscreen}/>}
         </div>
       </div>
       {/* Workspace views and documents */}
       <div data-testid="studio-workspace-bar" role="group" aria-label="نما و سندها"
         className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-[#141517] bg-[#202125] px-2 py-1">
         <div className="flex max-w-full items-center gap-1 overflow-x-auto [&>*]:shrink-0">
-          {canShow3D && (
+          {!isShapeStudioOpen && canShow3D && (
             <div
               role="tablist"
               aria-label="تغییر نمای دو‌بعدی و سه‌بعدی"
@@ -1098,7 +1098,7 @@ export function DoorFacadeStudio({
         </div>
         <StudioDocumentTabBar projectTitle={trimmedProjectTitle || 'پروژه اصلی'} className="min-w-0 flex-[1_1_410px] border-0 px-0 pt-0" />
       </div>
-      <div hidden={!ws.layout.toolbar || ws.focus || ws.minimized}>
+      <div hidden={isShapeStudioOpen || !ws.layout.toolbar || ws.focus || ws.minimized}>
       {/* Manufacturing defaults and edit history */}
       <ProjectDefaultsBar
         autosaveStatus={autosaveStatus}
@@ -1214,9 +1214,18 @@ export function DoorFacadeStudio({
 
       </div>
       <div ref={centerWorkspaceRef} className={ws.minimized?'hidden':'flex min-h-0 min-w-0 flex-1 flex-col'}>
-        <Deck ws={ws} gridRatio={layoutMode === 'fast_80_20' ? 0.52 : layoutMode === 'pro_30_70' ? 0.26 : 0.28}
+        {isShapeStudioOpen ? (
+          <ShapeStudioWorkspace
+            embedded
+            onInsertRow={row => {
+              useStudioStore.getState().addRow(row);
+              setShapeStudioOpen(false);
+            }}
+            onClose={() => setShapeStudioOpen(false)}
+          />
+        ) : <Deck ws={ws} gridRatio={layoutMode === 'fast_80_20' ? 0.52 : layoutMode === 'pro_30_70' ? 0.26 : 0.28}
           canvas={<>
-            <div className={isShapeStudioOpen?'hidden':'flex min-h-0 min-w-0 flex-1 flex-col'}>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden">
             <div
               data-testid="visual-panel-wrapper"
@@ -1228,18 +1237,6 @@ export function DoorFacadeStudio({
             <StudioPairRelationPanel />
           </div>
             </div>
-            {isShapeStudioOpen && (
-        <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1 overflow-hidden">
-          <ShapeStudioWorkspace
-            embedded
-            onInsertRow={row => {
-              useStudioStore.getState().addRow(row);
-              setShapeStudioOpen(false);
-            }}
-            onClose={() => setShapeStudioOpen(false)}
-          />
-        </div>
-            )}
           </>}
           panels={{
             tools:<StudioToolDockRight/>,
@@ -1424,8 +1421,8 @@ export function DoorFacadeStudio({
             </div>
           </>
               ) : null,
-          }}/>
-        {!isBottomDrawerOpen&&!ws.focus&&(
+          }}/>}
+        {!isShapeStudioOpen&&!isBottomDrawerOpen&&!ws.focus&&(
             <div
               data-testid="bottom-drawer-pullup-handle"
               role="button"
@@ -1463,7 +1460,7 @@ export function DoorFacadeStudio({
             </div>
         )}
       </div>
-      <div className="pr-6 lg:pr-20" hidden={ws.focus || ws.minimized}>
+      <div className="pr-6 lg:pr-20" hidden={isShapeStudioOpen || ws.focus || ws.minimized}>
       {/* Bottom AutoCAD Status & Command Strip */}
       <StudioBottomBar
         onEnterNesting={onEnterNesting}
@@ -1474,7 +1471,7 @@ export function DoorFacadeStudio({
       />
       </div>
 
-      {!ws.minimized && <button type="button" className="kw-edge" title={'تمرکز روی بوم '+ws.book.shortcut} data-testid="kw-edge"
+      {!isShapeStudioOpen && !ws.minimized && <button type="button" className="kw-edge" title={'تمرکز روی بوم '+ws.book.shortcut} data-testid="kw-edge"
         aria-label="تغییر حالت تمرکز بوم" aria-pressed={ws.focus} onClick={ws.toggleFocus}><Focus size={13}/><span className={ws.focus ? '' : 'hidden lg:inline'}>{ws.focus ? 'بازگشت به پنل‌ها' : 'تمرکز'}</span></button>}
 
       {/* Custom App Right-Click Context Menu */}

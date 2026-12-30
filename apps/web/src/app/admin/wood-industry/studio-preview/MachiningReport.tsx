@@ -20,8 +20,7 @@ export function MachiningReport({ parts, projectId, revision }: {
     <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-800 bg-sky-950 p-3 text-sky-50 text-xs leading-6">
       <div>
         <h3 className="font-bold text-sky-200">ماشین‌کاری روی {machined.reduce((n, p) => n + p.quantity, 0)} قطعه</h3>
-        <p>در تب نستینگ اشکال CNC، مسیرهای داخلی پشتیبانی‌شده و عمق آن‌ها را روی هر ورق بررسی کنید.</p>
-        <p>مختصات گزارش نسبت به خود قطعه است. برای اجرای دستگاه به برنامهٔ تأییدشدهٔ کارگاه نیاز دارید.</p>
+        <p>مختصات روی قطعه · فقط برای بازبینی</p>
       </div>
       <button type="button" data-testid="machining-report" className="rounded-md border border-sky-400 bg-sky-900 px-3 py-1.5 text-white hover:bg-sky-800" onClick={download}>دریافت گزارش عملیات (JSON)</button>
     </section>

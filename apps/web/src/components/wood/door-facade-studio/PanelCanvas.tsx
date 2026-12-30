@@ -3,6 +3,9 @@
 import * as React from 'react';
 import { ArrowRight, Check, ClipboardPaste, Copy, Hand, Layers, Maximize, Minus, Plus, Redo2, Save, Trash2, Undo2 } from 'lucide-react';
 import type { StudioRow } from '@warehouse-os/wood-engine';
+import { StudioViewer3DLazy } from './StudioViewer3DLazy';
+import { usePanelTools } from './PanelTools';
+import { boardOps } from './panel-operations';
 import { useStudioStore, isPartOrLayerLocked } from './studio-store';
 import { ignoreStudioKey, useRowEditing } from './use-row-editing';
 import { corners, makePanel, panelBox, panelSpec, type PanelBox, type Point } from './panel-layout';
@@ -37,27 +40,6 @@ function fit(rows: StudioRow[]) {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-function Dimension({ label, value, commit }: { label: string; value: number; commit: (n: number) => void }) {
-  return <label className="flex items-center gap-1.5">
-    {label}
-    <input dir="ltr" type="number" min={1} step="any" defaultValue={value}
-      className="h-8 w-20 rounded border border-slate-600 bg-[#0e1c25] px-2 text-center tabular-nums"
-      onFocus={e => e.currentTarget.select()}
-      onKeyDown={e => {
-        if (e.key === 'Escape') e.currentTarget.value = String(value);
-        if (e.key === 'Enter' || e.key === 'Escape') {
-          e.preventDefault();
-          e.currentTarget.blur();
-        }
-      }}
-      onBlur={e => {
-        const n = e.currentTarget.valueAsNumber;
-        if (Number.isFinite(n) && n >= 1 && n !== value) commit(n);
-        else e.currentTarget.value = String(value);
-      }}/>
-  </label>;
-}
-
 export function PanelCanvas({ title, rename, home, advanced, nest, save, saving, saved, error }: Props) {
   const draft = useStudioStore(s => s.draft);
   const canUndo = useStudioStore(s => s.undoStack.length > 0);
@@ -65,32 +47,40 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   const svg = React.useRef<SVGSVGElement>(null);
   const drag = React.useRef<Drag | null>(null);
   const [view, setView] = React.useState(() => fit(draft.rows));
+  const [show3D, setShow3D] = React.useState(false);
   const [pan, setPan] = React.useState(false);
   const [preview, setPreview] = React.useState<PanelBox | null>(null);
   const [unit, setUnit] = React.useState(2);
   const store = useStudioStore.getState();
+  const model = show3D && draft.rows.length > 0;
   function select(id: string | null) {
     store.setActiveRow(id);
     store.setSelectedRows(id ? [id] : []);
   }
   function cancel() {
     if (!drag.current) select(null);
+    tools.clear();
     drag.current = null;
     setPreview(null);
     setPan(false);
   }
   const { row, locked, copy, paste, canPaste, remove } = useRowEditing({ simple: true, cancel });
   const selected = row && panelBox(row);
+  const tools = usePanelTools(row, selected, locked, pan, setPan, unit);
+  const copySelection = () => {
+    if (tools.active) tools.copy();
+    else { tools.setClip(null); copy(); }
+  };
 
   React.useLayoutEffect(() => {
-    const el = svg.current!;
-    if (typeof ResizeObserver === 'undefined' || !el.getScreenCTM) return;
+    const el = svg.current;
+    if (!el || typeof ResizeObserver === 'undefined' || !el.getScreenCTM) return;
     const measure = () => setUnit(1 / (el.getScreenCTM()?.a || 1));
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     measure();
     return () => observer.disconnect();
-  }, [view.width, view.height]);
+  }, [view.width, view.height, model]);
 
   React.useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -104,7 +94,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         if (!saving) save();
         return;
       }
-      if (!row || !selected || locked || e.ctrlKey || e.metaKey) return;
+      if (!row || !selected || locked || tools.active || tools.tool) return;
+      if (e.ctrlKey || e.metaKey) {
+        if (e.code === 'KeyC' || e.code === 'KeyX') tools.setClip(null);
+        return;
+      }
       const step = e.shiftKey ? 10 : 1;
       const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
       const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
@@ -128,6 +122,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     const base = item && panelBox(item);
     const movingView = pan || e.button === 1;
     if (!movingView) {
+      tools.clear();
       select(item?.studioRowId ?? null);
       if (item && isPartOrLayerLocked(draft, item.studioRowId)) return;
     }
@@ -159,7 +154,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     if (!finish) return setPreview(next);
     setPreview(null);
     if ((!dx && !dy) || next.widthMm < 1 || next.heightMm < 1) return;
-    if (d.id) store.updateRow(d.id, { spec: panelSpec(next) });
+    if (d.id) tools.resize(next);
     else {
       const panel = makePanel(next);
       store.addRow(panel);
@@ -176,6 +171,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   function draw(b: PanelBox, item?: StudioRow) {
     const active = !item || item === row;
     const { x, y, widthMm: w, heightMm: h } = b;
+    const features = item ? boardOps(item) ?? [] : [];
     const label = w + ' × ' + h;
     return <g key={item?.studioRowId ?? 'preview'} data-testid={item ? 'board-panel' : 'board-preview'}
       role={item ? 'button' : undefined} tabIndex={item ? 0 : undefined} aria-label={label} aria-pressed={active}
@@ -186,10 +182,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       style={{ cursor: pan ? 'grab' : 'move' }}>
       <rect x={x} y={y} width={w} height={h} fill={active ? '#155252' : '#254258'} fillOpacity={active ? 1 : 0.88}
         stroke={active ? '#60e3ce' : '#89afc8'} strokeWidth={active ? 2 : 1.5} vectorEffect="non-scaling-stroke"/>
-      {(active || (w > unit * 100 && h > unit * 26)) &&
+      {item && tools.overlay(b, active, features)}
+      {(!features.length && !tools.tool && (active || (w > unit * 100 && h > unit * 26))) &&
         <text x={x + w / 2} y={h < 30 * unit ? y - unit * 12 : y + h / 2}
           pointerEvents="none" style={{ direction: "ltr", unicodeBidi: "bidi-override" }} textAnchor="middle" dominantBaseline="middle" fill="#ecffff" fontSize={14 * unit}>{label}</text>}
-      {active && item && !locked && !pan && [0,1,2,3].map(i => {
+      {active && item && !locked && !pan && !tools.active && !tools.tool && [0,1,2,3].map(i => {
         const cx = i % 2 ? x + w : x, cy = i < 2 ? y : y + h;
         return <circle key={i} data-testid={'handle-' + i} cx={cx} cy={cy} r={5 * unit}
           stroke="#11222a" strokeWidth={1.5 * unit} fill="#79ffea"
@@ -229,21 +226,29 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         <button type="button" className={tool} title="واگرد (Ctrl+Z)" aria-label="واگرد" disabled={!canUndo} onClick={store.undo}><Undo2 size={17}/></button>
         <button type="button" className={tool} title="انجام دوباره (Ctrl+Y)" aria-label="انجام دوباره" disabled={!canRedo} onClick={store.redo}><Redo2 size={17}/></button>
         <span className="mx-1 h-5 w-px bg-slate-600"/>
-        <button type="button" className={tool} title="کپی (Ctrl+C)" disabled={!row} onClick={copy}><Copy size={16}/>کپی</button>
-        <button type="button" className={tool} title="چسباندن (Ctrl+V)" disabled={!canPaste} onClick={paste}><ClipboardPaste size={16}/>چسباندن</button>
-        <button type="button" className={tool + ' text-rose-300'} title="حذف (Delete)" disabled={!row || locked} onClick={remove}><Trash2 size={16}/>حذف</button>
+        <button type="button" className={tool} title="کپی (Ctrl+C)" disabled={!row} onClick={copySelection}><Copy size={16}/>کپی</button>
+        <button type="button" className={tool} title="چسباندن (Ctrl+V)" disabled={tools.clip ? !row || locked : !canPaste} onClick={tools.clip ? tools.paste : paste}><ClipboardPaste size={16}/>چسباندن</button>
+        <button type="button" className={tool + ' text-rose-300'} title="حذف (Delete)" disabled={!row || locked} onClick={tools.active ? tools.remove : remove}><Trash2 size={16}/>حذف</button>
       </div>
-      {selected && row && <div className="flex items-center gap-2 text-xs" key={row.studioRowId}>
-        {locked ? 'قطعه قفل است' : <>
-          <Dimension label="عرض" key={'w' + selected.widthMm} value={selected.widthMm}
-            commit={widthMm => store.updateRow(row.studioRowId, { spec: { widthMm } })}/>
-          <Dimension label="ارتفاع" key={'h' + selected.heightMm} value={selected.heightMm}
-            commit={heightMm => store.updateRow(row.studioRowId, { spec: { heightMm } })}/>
-          <span className="text-slate-300">میلی‌متر</span>
-        </>}
+      <div className="flex items-center gap-2">
+      <div className="flex rounded-lg border border-[#364c59] p-0.5" dir="ltr">
+        {['2D','3D'].map(mode => <button key={mode} type="button" data-testid={'board-view-'+mode}
+          disabled={mode === '3D' && !draft.rows.length}
+          className={tool + ' aria-pressed:bg-teal-700'} aria-pressed={(mode === '3D') === model}
+          onClick={() => { tools.clear(); setPan(false); setShow3D(mode === '3D'); }}>{mode}</button>)}
+      </div>
+      {!model && <div dir="ltr" className="flex items-center rounded-lg border border-[#364c59] bg-[#182c39] p-0.5">
+        <button type="button" aria-label="کوچک‌نمایی" className={tool} onClick={() => zoom(1.25)}><Minus size={16}/></button>
+        <button type="button" aria-label="نمایش همه" className={tool} onClick={() => setView(fit(draft.rows))}><Maximize size={16}/></button>
+        <button type="button" aria-label="بزرگ‌نمایی" className={tool} onClick={() => zoom(0.8)}><Plus size={16}/></button>
+        <button type="button" aria-label="جابه‌جایی بوم" aria-pressed={pan} className={tool + ' aria-pressed:bg-teal-700'} onClick={() => { tools.clear(); setPan(!pan); }}><Hand size={16}/></button>
       </div>}
+      </div>
     </div>
-    <div className="relative min-h-0 flex-1 bg-[#0d1922]">
+    {model ? <div className="min-h-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div> :
+    <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse">
+    {tools.sidebar}
+    <div className="relative min-h-0 min-w-0 flex-1 bg-[#0d1922]">
       <svg ref={svg} data-testid="drawing-board" tabIndex={0} aria-label="بوم طراحی قطعات" direction="ltr"
         viewBox={[view.x, view.y, view.width, view.height].join(' ')}
         className="h-full w-full touch-none select-none outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-teal-300"
@@ -262,15 +267,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       </svg>
       {!draft.rows.length && !preview && !pan && <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-center">
         <div className="h-14 w-24 rounded border-2 border-dashed border-teal-300/70 bg-teal-400/10"/>
-        <p className="text-base font-medium">برای رسم قطعه، روی بوم بکشید</p>
-        <p className="text-xs text-slate-300">اندازه را بعد از رسم هم می‌توانید وارد کنید.</p>
+        <p className="text-base font-medium">روی بوم بکشید</p>
+
       </div>}
-      <div dir="ltr" className="absolute bottom-3 left-3 flex items-center rounded-lg border border-[#364c59] bg-[#182c39] p-0.5">
-        <button type="button" aria-label="کوچک‌نمایی" className={tool} onClick={() => zoom(1.25)}><Minus size={16}/></button>
-        <button type="button" aria-label="نمایش همه" className={tool} onClick={() => setView(fit(draft.rows))}><Maximize size={16}/></button>
-        <button type="button" aria-label="بزرگ‌نمایی" className={tool} onClick={() => zoom(0.8)}><Plus size={16}/></button>
-        <button type="button" aria-label="جابه‌جایی بوم" aria-pressed={pan} className={tool + ' aria-pressed:bg-teal-700'} onClick={() => setPan(!pan)}><Hand size={16}/></button>
-      </div>
+
     </div>
+    </div>}
   </section>;
 }

@@ -102,14 +102,15 @@ function Preferences({ ws }: { ws: Workspace }) {
   );
 }
 
-export function Menus({ ws, content }: { ws: Workspace; content: Record<MenuId, React.ReactNode> }) {
+export function Menus({ ws, content, shape }: { ws: Workspace; shape?: boolean; content: Record<MenuId, React.ReactNode> }) {
   const [open, setOpen] = useState<MenuId | 'more' | null>(null);
 
   const [right, setRight] = useState(0);
   const nav = useRef<HTMLElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const prefs = ws.layout.menus ?? { order: [...menuIds], more: [] };
-  const more = prefs.more;
+  const more = shape ? [] : prefs.more;
+  const order: MenuId[] = shape ? ['file', 'edit'] : prefs.order;
   const trigger = open && open !== 'more' && more.includes(open) ? 'more' : open;
   function close(focus = false) {
     if (focus) nav.current?.querySelector<HTMLButtonElement>('[aria-expanded=true]')?.focus();
@@ -175,7 +176,7 @@ export function Menus({ ws, content }: { ws: Workspace; content: Record<MenuId, 
         if (top && open && next.getAttribute('aria-expanded') !== 'true') next.click();
       }}
     >
-      {[...prefs.order.filter((id) => !more.includes(id)), ...(more.length ? ['more' as const] : [])].map((id) => (
+      {[...order.filter((id) => !more.includes(id)), ...(more.length ? ['more' as const] : [])].map((id) => (
         <button
           key={id}
           type="button"

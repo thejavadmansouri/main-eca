@@ -2,7 +2,7 @@ import { validProfile } from "../door-facade-studio/profile-solid";
 import type { RawPartItem } from "./edge-deduction";
 import type { FreeformSheetResult, Point2D } from "./freeform-nesting";
 
-type SourcePart = RawPartItem & { cncOps?: Record<string, unknown>[] };
+type SourcePart = RawPartItem & { faceInsetMm?: number; cncOps?: Record<string, unknown>[] };
 export type SheetOperation = {
   part: string;
   pieceId: string;
@@ -26,9 +26,11 @@ export function projectSheetOperations(sheet: FreeformSheetResult, inputs: Sourc
     const source = matches[0];
     const w = source.width, h = source.height, t = source.thickness;
     const [a,b,c,d] = piece.vertices;
+    const inset = source.faceInsetMm ?? 0;
+    const faceW = source.finishedWidth ?? w, faceH = source.finishedHeight ?? h;
     if (matches.length !== 1 || piece.kind !== "rect" || piece.geometryProvenance !== "order" ||
         piece.vertices.length !== 4 || !h || !t || ![w,h,t].every(n => Number.isFinite(n) && n > 0) ||
-        (source.finishedWidth ?? w) !== w || (source.finishedHeight ?? h) !== h) {
+        !faceH || !faceW || !Number.isFinite(inset) || inset < 0 || faceW + 2*inset !== w || faceH + 2*inset !== h) {
       skipped.add(piece.name);
       continue;
     }
@@ -50,14 +52,14 @@ export function projectSheetOperations(sheet: FreeformSheetResult, inputs: Sourc
           typeof through !== "boolean" || typeof depthMm !== "number" ||
           !Number.isFinite(depthMm) || depthMm <= 0 || (through ? depthMm !== t : depthMm >= t) ||
           !validProfile(vertices) ||
-          vertices.some(p => p.xMm <= 0 || p.xMm >= w || p.yMm <= 0 || p.yMm >= h)) {
+          vertices.some(p => p.xMm <= 0 || p.xMm >= faceW || p.yMm <= 0 || p.yMm >= faceH)) {
         skipped.add(piece.name);
         continue;
       }
       operations.push({
         pieceId: piece.id, part: piece.name, through, depth: depthMm,
         remaining: Number((t-depthMm).toFixed(3)),
-        vertices: vertices.map(p => project(p.xMm,p.yMm)),
+        vertices: vertices.map(p => project(p.xMm + inset,p.yMm + inset)),
       });
     }
   }

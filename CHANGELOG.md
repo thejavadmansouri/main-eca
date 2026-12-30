@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio supports editable curved grooves, rectangular pockets, through cuts and raised pads on a panel. Shape tabs show their own tools and dimensions.
+
 - Studio opens new projects on a simple panel canvas with drag, resize, millimetre entry, clipboard commands, undo and redo. Advanced tools and editable samples remain available. Shape drags now record a single undo step.
 
 - Removed the floating design preview toolbar on desktop and mobile. Saved appearance preferences and read-only notifications remain active.

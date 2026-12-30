@@ -124,7 +124,9 @@ export function ShapeStudioWorkspace({
   );
   const { doc } = activeTab;
 
-  const [sidePane, setSidePane] = React.useState<'LIBRARY' | 'TOOLS'>('LIBRARY');
+  const [panes, setPanes] = React.useState<Record<string, 'LIBRARY' | 'TOOLS'>>({});
+  const sidePane = panes[doc.id] ?? (doc.kind === 'SHAPE_CANVAS' ? 'LIBRARY' : 'TOOLS');
+  const setSidePane = (pane: 'LIBRARY' | 'TOOLS') => setPanes(all => ({ ...all, [doc.id]: pane }));
   const [libCategory, setLibCategory] = React.useState<CabinetShapeCategory | 'ALL'>('ALL');
   const [libSearch, setLibSearch] = React.useState('');
   const [filletRadiusMm, setFilletRadiusMm] = React.useState(60);
@@ -264,6 +266,12 @@ export function ShapeStudioWorkspace({
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (ignoreStudioKey(e) || pasteModalOpen || projectModalOpen || dragRef.current) return;
+      if (!e.ctrlKey && !e.metaKey && (e.code === 'KeyG' || ['1','2','3'].includes(e.key))) {
+        e.preventDefault();
+        if (e.code === 'KeyG') store.toggleGrid();
+        else store.setViewportMode(e.key === '1' ? 'SPLIT' : e.key === '2' ? '2D' : '3D');
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         if (e.repeat) return;
@@ -327,7 +335,6 @@ export function ShapeStudioWorkspace({
   const clipId = `shape-clip-${doc.id}`;
 
   const canvasBounds = computePolyarcBounds(doc.canvasGeom);
-  const dxfSnippet = React.useMemo(() => exportShapeDocumentDxf(doc).split('\n').slice(0, 18).join('\n'), [doc]);
 
   return (
     <div
@@ -422,7 +429,7 @@ export function ShapeStudioWorkspace({
 
       {/* CAD Option Ribbon */}
       <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2 py-1 text-[10px] ${CAD_THEME.optionBarBg}`}>
-        <div className="flex flex-wrap items-center gap-1">
+        {!embedded && <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             data-testid="shape-undo-btn"
@@ -461,15 +468,15 @@ export function ShapeStudioWorkspace({
             className={`inline-flex h-6 items-center gap-1 rounded-[2px] border px-2 disabled:opacity-40 ${CAD_THEME.primaryCta}`}
           >
             <ClipboardPaste className="h-3 w-3" />
-            <span>پیست در تب فعلی</span>
+            <span>چسباندن</span>
           </button>
           <span
             data-testid="shape-clipboard-badge"
             className="rounded-[2px] border border-[#3c3e45] bg-[#1d1e21] px-2 py-0.5 text-[10px] text-[#b2b5bd]"
           >
-            کلیپ‌بورد: {clipboard ? clipboard.nameFa : 'خالی'}
+            {clipboard?.nameFa}
           </span>
-        </div>
+        </div>}
 
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex h-6 items-center overflow-hidden rounded-[2px] border border-[#4a4d55] bg-[#1d1e21]">
@@ -557,7 +564,7 @@ export function ShapeStudioWorkspace({
                   data-testid="shape-library-search"
                   value={libSearch}
                   onChange={e => setLibSearch(e.target.value)}
-                  placeholder="جستجو در ۶۰ شکل استاندارد..."
+                  placeholder="جست‌وجوی شکل"
                   className={`h-7 w-full rounded-[2px] border pr-7 pl-2 text-[10.5px] focus:outline-none ${CAD_THEME.inputBg}`}
                 />
               </div>
@@ -626,8 +633,9 @@ export function ShapeStudioWorkspace({
             </div>
           ) : (
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5 text-[10.5px]">
+              {doc.kind === 'SHAPE_CANVAS' ? <>
               <section className="space-y-1.5">
-                <h3 className="font-semibold text-white">ویرایش مسیر خط و قوس</h3>
+                <h3 className="font-semibold text-white">ویرایش مسیر</h3>
                 <div className="grid grid-cols-2 gap-1">
                   <button type="button" onClick={() => store.addCanvasNode()} className={`h-6 rounded-[2px] border ${CAD_THEME.pillIdle}`}>+ افزودن نقطه</button>
                   <button type="button" onClick={() => store.splitCanvasSegment()} className={`h-6 rounded-[2px] border ${CAD_THEME.pillIdle}`}>تقسیم ضلع</button>
@@ -649,7 +657,7 @@ export function ShapeStudioWorkspace({
               </section>
 
               <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
-                <h3 className="font-semibold text-white">گردکردن گوشه گره (Fillet)</h3>
+                <h3 className="font-semibold text-white">گردی گوشه</h3>
                 <label className="flex items-center justify-between gap-2 text-[#b2b5bd]">
                   <span>شعاع (mm)</span>
                   <input
@@ -678,7 +686,7 @@ export function ShapeStudioWorkspace({
                   </div>
                   <label className="block space-y-1">
                     <div className="flex justify-between text-[#b2b5bd]">
-                      <span>خیز نسبی (Bulge)</span>
+                      <span>خیز</span>
                       <span dir="ltr" className="font-mono text-[#e8e9ec]">{segInfo.bulge.toFixed(2)}</span>
                     </div>
                     <input
@@ -706,6 +714,23 @@ export function ShapeStudioWorkspace({
                 </section>
               )}
 
+              </> : <section className="space-y-3" data-testid="shape-host-properties">
+                <h3 className="font-semibold text-white">{SHAPE_HOST_DEFAULTS[doc.kind].labelFa}</h3>
+                {(['widthMm','heightMm','depthMm'] as const).map(field => <label key={doc.id + field + doc[field]}
+                  className="flex items-center justify-between gap-2 text-xs">
+                  {{widthMm:'عرض', heightMm:'ارتفاع', depthMm:'عمق'}[field]}
+                  <input type="number" dir="ltr" min={1} defaultValue={doc[field]} className={`h-8 w-20 rounded border px-2 ${CAD_THEME.inputBg}`}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') e.currentTarget.value = String(doc[field]);
+                      if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                    }}
+                    onBlur={e => {
+                      const value = e.currentTarget.valueAsNumber;
+                      if (Number.isFinite(value) && value >= 1 && value !== doc[field]) store.updateActiveDocMeta({[field]:value});
+                      else e.currentTarget.value = String(doc[field]);
+                    }}/>
+                </label>)}
+              </section>}
               {doc.kind === 'HOOD' && (
                 <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
                   <h3 className="font-semibold text-white">قفل کابینت‌های کناری هود</h3>
@@ -953,7 +978,7 @@ export function ShapeStudioWorkspace({
             {/* Non-destructive Layers Stack */}
             <section className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white">پنل لایه‌ها (غیرتخریبی)</h3>
+                <h3 className="font-bold text-white">لایه‌ها</h3>
                 <span dir="ltr" className="rounded-[2px] bg-[#36383e] px-1.5 py-0.5 font-mono text-[9.5px] text-[#d4d6dc]">
                   {1 + doc.layers.length}
                 </span>
@@ -1089,11 +1114,7 @@ export function ShapeStudioWorkspace({
                   <span>{solved.status === 'OK' ? 'تأیید فنی' : solved.status === 'WARNING' ? 'هشدار' : 'خطا'}</span>
                 </span>
               </div>
-              {solved.issues.length === 0 ? (
-                <div className="rounded-[2px] border border-[#3c3e45] bg-[#1f2024] p-2 text-[10px] text-[#5bb872]">
-                  تداخلی در ابعاد، کشوها، موتور هود و حداقل شعاع خم وجود ندارد.
-                </div>
-              ) : (
+              {solved.issues.length > 0 && (
                 solved.issues.map((iss, idx) => (
                   <div
                     key={`${iss.code}-${idx}`}
@@ -1140,7 +1161,7 @@ export function ShapeStudioWorkspace({
             {/* DXF Export */}
             <section className="space-y-1.5 border-t border-[#3c3e45] pt-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white">خروجی DXF واقعی (Bulge)</h3>
+                <h3 className="font-bold text-white">خروجی</h3>
                 <button
                   type="button"
                   data-testid="shape-download-dxf-btn"
@@ -1151,9 +1172,7 @@ export function ShapeStudioWorkspace({
                   <span>دانلود DXF</span>
                 </button>
               </div>
-              <pre dir="ltr" className="max-h-24 overflow-x-auto rounded-[2px] border border-[#3c3e45] bg-[#18191c] p-1.5 font-mono text-[9.5px] text-[#9ca3af]">
-                {dxfSnippet}
-              </pre>
+
             </section>
           </div>
         </aside>
