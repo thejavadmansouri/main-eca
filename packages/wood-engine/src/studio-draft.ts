@@ -121,6 +121,9 @@ import {
   buildCompositeColumnPlacements3D,
   buildCurveArchPlacements3D,
   buildFlatPanelPlacements3D,
+  boardPanelRole,
+  boardPanelRoles,
+  type BoardPanelRole,
   buildPolygonColumnPlacements3D,
   buildRectFilletedColumnPlacements3D,
   type CurveChildPlacementRecord,
@@ -474,6 +477,7 @@ export function validPanelOutline(value: unknown, w: number, h: number): value i
 }
 
 export interface StudioFlatPanelSpec {
+  panelRole?: BoardPanelRole;
   panelOutlineMm?: { xMm: number; yMm: number }[];
   productCategory?: 'DOOR' | 'DRAWER' | 'PANEL' | 'GENERAL';
   partName?: string;
@@ -3043,7 +3047,14 @@ function compileSingleStudioRow(
         ? (resolvedRowOptionTree['grain.direction'].effectiveValue as SkinGrainDirection)
         : undefined;
     const baseGrain: SkinGrainDirection = sp.grainDirection ?? grainFromOption ?? 'NONE';
-    const isFacadeFlat = sp.productCategory === 'DOOR' || sp.productCategory === 'DRAWER' || sp.productCategory === 'PANEL';
+    const panelRole = boardPanelRole(sp);
+    const isFacadeFlat = sp.productCategory === 'DOOR' || sp.productCategory === 'DRAWER' || (sp.productCategory === 'PANEL' && !panelRole);
+    const roleName = panelRole ? boardPanelRoles[panelRole].labelFa : row.spec.boardOriginMm
+      ? sp.productCategory === 'DOOR' ? 'درب' : sp.productCategory === 'DRAWER' ? 'جلوکشو' : undefined
+      : undefined;
+    const name = sp.partName || row.label;
+    const panelName = roleName ? (name && name !== roleName ? `${name} · ${roleName}` : roleName)
+      : name ?? `${sp.productCategory ?? 'PANEL'} (${row.studioRowId})`;
     const grainDirection: SkinGrainDirection =
       activeCalc?.edgeAndCutting.grainPolicy === 'FREE_ALL'
         ? 'NONE'
@@ -3310,7 +3321,7 @@ function compileSingleStudioRow(
           doublingEntry?.enabled
             ? solvePanelDoublingParts({
                 partId: pId,
-                baseLabel: sp.partName ?? row.label ?? `${sp.productCategory ?? 'PANEL'} (${row.studioRowId})`,
+                baseLabel: panelName,
                 panelWidthMm: finishedDims.widthMm,
                 panelHeightMm: finishedDims.heightMm,
                 baseThicknessMm: thicknessMm,
@@ -3357,7 +3368,7 @@ function compileSingleStudioRow(
           studioRowId: row.studioRowId,
           partId: pId,
           partKey: 'panel',
-          partName: sp.partName ?? row.label ?? `${sp.productCategory ?? 'PANEL'} (${row.studioRowId})`,
+          partName: panelName,
           partKind: 'COMPONENT',
           bomKind: 'SHEET_PART',
           materialRole: role,
@@ -3564,6 +3575,7 @@ function compileSingleStudioRow(
         );
 
         rowPlacements3D = buildFlatPanelPlacements3D({
+          panelRole,
           studioRowId: row.studioRowId,
           partId: pId,
           pieceInstanceIds: pieceIds,

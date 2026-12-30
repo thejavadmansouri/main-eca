@@ -10,7 +10,7 @@ import { useStudioStore } from './studio-store';
 
 const input = 'h-8 min-w-0 w-full rounded-md border border-slate-600 bg-[#0e1c25] px-2 text-xs text-slate-100 focus:border-teal-300';
 
-export function BoardProperties({ row, thickness }: { row: StudioRow; thickness: number }) {
+export function BoardProperties({ row, thickness, children }: { row: StudioRow; thickness: number; children?: React.ReactNode }) {
   const draft = useStudioStore(s => s.draft);
   const update = useStudioStore(s => s.updateRow);
   const tree = React.useMemo(() => resolveRowOptionTree(row, draft), [row, draft]);
@@ -28,6 +28,8 @@ export function BoardProperties({ row, thickness }: { row: StudioRow; thickness:
     </div>;
   }
   return <div data-testid="board-properties" className="col-span-full grid min-w-0 gap-2 border-t border-[#354955] pt-2">
+    {option('spec.productCategory', 'نوع قطعه')}
+    {children}
     <div className="grid grid-cols-[1fr_3.5rem] gap-2">
       <label className="grid min-w-0 gap-1">نام قطعه
         <input data-testid="board-name" key={row.label} className={input} defaultValue={row.label ?? ''}
@@ -45,7 +47,6 @@ export function BoardProperties({ row, thickness }: { row: StudioRow; thickness:
           onCommit={quantity => { if (Number.isSafeInteger(quantity) && quantity > 0) update(id, { quantity }); }}/>
       </label>
     </div>
-    {option('spec.productCategory', 'نوع قطعه')}
     <MaterialPicker compact label="جنس ورق" data-testid="board-material"
       requiredThicknessMm={thickness} valueMaterialId={spec.materialId ?? defaults.materialId}
       valueMaterialType={spec.materialType ?? defaults.materialType}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Loose sketches can become shelves, left or right sides, countertops or door fronts on the Studio board. The 3D properties panel uses the same part type and dimensions as the drawing, with local contours and machining preserved for nesting.
+
 - Studio's drawing board now supports per-shape names, quantities, materials, finishes, grain and rectangular edge and hardware settings. Coffee bars and islands can be built from dimensions alongside loose panels, edited by part and face, viewed in 3D and sent to the shared nesting plan. New bodies use the selected stock thickness for the base, doors and plinth.
 
 - Column staves and polygon faces share the door grid and expanded fields. Hardware, PVC, finish and cutting allowances apply to the selected panel while the assembly path stays intact.

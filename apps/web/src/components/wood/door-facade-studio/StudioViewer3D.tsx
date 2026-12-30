@@ -248,10 +248,15 @@ export function StudioViewer3D({ className }: StudioViewer3DProps): React.JSX.El
     [curveOrientationOverride, activeCurveRow, draft],
   );
 
+  // A horizontal board and an upright side need different framing. Keep the
+  // user's camera when editing the finish or returning to the same plane.
+  const panelRotation = activeCompiledRow?.kind === 'FLAT_PANEL'
+    ? activeCompiledRow.placements3D.find(p => p.partKey === 'panel')?.rotationRad : undefined;
+  const panelView = panelRotation?.x ? ':top' : panelRotation?.y ? (panelRotation.y < 0 ? ':left' : ':right') : '';
   const cameraContextKey =
     scope === 'whole_order'
       ? `whole_order:${effectiveCurveOrientation}`
-      : `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}`;
+      : `row:${activeRowId ?? '__none__'}:${effectiveCurveOrientation}${panelView}`;
 
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const rendererRef = React.useRef<THREE.WebGLRenderer | null>(null);

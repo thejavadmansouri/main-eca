@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { Box, MousePointer2, Spline, SquareDashed } from 'lucide-react';
-import type { StudioRow } from '@warehouse-os/wood-engine';
+import { boardPanelRole, boardPanelRoles, type StudioRow } from '@warehouse-os/wood-engine';
 import { useStudioStore } from './studio-store';
 import { createRowId } from './shorthand-parser';
 import { boardOps, buildSurface, crown, opNames, outline, type PanelOperation, type PanelTool } from './panel-operations';
@@ -42,6 +42,9 @@ function Measure({ name, value, change, signed = false }: {
 export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null | undefined, locked: boolean,
   pan: boolean, setPan: (b: boolean) => void, unit: number) {
   const store = useStudioStore.getState();
+  const panels = React.useMemo(() => store.draft.rows.filter(panelBox), [store.draft.rows]);
+  const role = row && boardPanelRole(row.spec);
+  const plane = role && boardPanelRoles[role].plane;
   const [tool, setTool] = React.useState<PanelTool | null>(null);
   const [id, setId] = React.useState<string | null>(null);
   const [clip, setClip] = React.useState<PanelOperation | null>(null);
@@ -217,12 +220,12 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
   // The admin theme also styles native aside elements via these two variables.
   const sidebar = (draw: React.ReactNode, rotation: React.ReactNode, commands: React.ReactNode) =>
   <aside data-testid="panel-tools" aria-label="ابزار طراحی" className={sidebarStyle}>
-    <div className="grid grid-cols-2 gap-1.5">
+    {draw && <div className="grid grid-cols-2 gap-1.5">
       <button type="button" className={button} aria-pressed={!tool && !active && !pan}
         onClick={() => { clear(); setPan(false); }}><MousePointer2 size={15}/>انتخاب</button>
       {draw}
-    </div>
-    {row && !locked && <div className="grid grid-cols-3 gap-1.5 border-t border-[#354955] pt-3">
+    </div>}
+    {draw && row && !locked && <div className="grid grid-cols-3 gap-1.5 border-t border-[#354955] pt-3">
       {(['groove','pocket','pad'] as const).map(kind => {
         const Icon = symbols[kind];
         return <button type="button" key={kind} data-testid={'tool-' + kind} className={button + ' h-auto min-h-14 flex-col gap-1 py-1 text-[11px] max-sm:min-h-9 max-sm:flex-row'} title={opNames[kind]}
@@ -233,16 +236,22 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
       <div className="contents [&>button]:col-span-full">{commands}</div>
     </div>}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
-    {row && box && <div className="space-y-3 border-t border-[#354955] pt-3">
-      {store.draft.rows.filter(panelBox).length>1 && <select aria-label="قطعه فعال" data-testid="board-select-panel"
+    {(row || !draw) && <div className="space-y-3 border-t border-[#354955] pt-3">
+      {panels.length > 1 || !row ? <select aria-label="قطعه فعال" data-testid="board-select-panel"
         className="h-8 w-full rounded-md border border-[#385264] bg-[#0e1c25] px-2 text-slate-100"
-        value={row.studioRowId} onChange={event=>{
+        value={row?.studioRowId ?? ''} onChange={event=>{
           clear(); setPan(false); store.setActiveRow(event.target.value); store.setSelectedRows([event.target.value]);
         }}>
-        {store.draft.rows.filter(panelBox).map((r,i)=><option key={r.studioRowId} value={r.studioRowId}>
-          {i+1} · {r.label || 'قطعه'} · {String(r.spec.widthMm)} × {String(r.spec.heightMm)}
-        </option>)}
-      </select>}
+        {!row && <option value="" disabled>انتخاب قطعه</option>}
+        {panels.map((r, i) => {
+          const kind = boardPanelRole(r.spec);
+          const label = kind ? boardPanelRoles[kind].labelFa : r.spec.productCategory === 'DOOR' ? 'درب' : 'قطعه';
+          return <option key={r.studioRowId} value={r.studioRowId}>
+            {i+1} · {r.label || label} · {String(r.spec.widthMm)} × {String(r.spec.heightMm)}
+          </option>;
+        })}
+      </select> : null}
+      {row && box && <>
       <div className="flex items-center justify-between">
         <strong>{current?.profile ? 'برش آزاد' : current ? opNames[current.kind] : tool ? opNames[tool] : 'مشخصات قطعه'}</strong>
         <span className="text-slate-400">میلی‌متر</span>
@@ -264,13 +273,15 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
               {current.kind === 'groove' && <>{field('طول افقی','dx',true)}{field('طول عمودی','dy',true)}</>}
             </details>
           </> : <>
-            <Measure name="عرض" value={box.widthMm} change={widthMm => apply(ops,{ ...box, widthMm })}/>
-            <Measure name="ارتفاع" value={box.heightMm} change={heightMm => apply(ops,{ ...box, heightMm })}/>
-            <Measure name="ضخامت" value={thickness} change={n => apply(ops,box,n)}/>
-            {rotation}
-            <BoardProperties row={row} thickness={thickness}/>
+            <BoardProperties row={row} thickness={thickness}>
+              <Measure name={plane === 'LEFT' || plane === 'RIGHT' ? 'عمق' : 'عرض'} value={box.widthMm} change={widthMm => apply(ops,{ ...box, widthMm })}/>
+              <Measure name={plane === 'TOP' ? 'عمق' : 'ارتفاع'} value={box.heightMm} change={heightMm => apply(ops,{ ...box, heightMm })}/>
+              <Measure name="ضخامت" value={thickness} change={n => apply(ops,box,n)}/>
+              {rotation}
+            </BoardProperties>
           </>}
         </div>}
+      </>}
     </div>}
   </aside>;
 

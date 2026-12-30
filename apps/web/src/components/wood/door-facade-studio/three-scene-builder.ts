@@ -1123,6 +1123,12 @@ function buildPlacementNode(
   draft?: StudioDraft,
   activeFaceId?: string | null,
 ): THREE.Group {
+  // The mesh and its guides inherit the node's rotation. Convert world axes
+  // back to the local cut face before drawing a mounted board's markings.
+  const mounted = compiledRow.kind === 'FLAT_PANEL' && placement.partKey === 'panel' &&
+    (placement.rotationRad.x !== 0 || placement.rotationRad.y !== 0);
+  const localGrain = mounted && placement.grainAxis === 'Z'
+    ? (placement.rotationRad.x ? 'Y' : 'X') : placement.grainAxis;
   const group = new THREE.Group();
   group.name = placement.pieceInstanceId;
   // Strictly honor rotationOrder 'XYZ' and RIGHT_HANDED_Y_UP_MM
@@ -1398,7 +1404,7 @@ function buildPlacementNode(
         ? parseInt(doorVisuals.ralColorHex.replace('#', ''), 16)
         : resolveBaseColor(placement, bomItem);
   const grainTex =
-    placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(placement.grainAxis) : null;
+    placement.materialRole === 'VISIBLE_FACADE' ? createGrainTexture(localGrain) : null;
 
   const material = new THREE.MeshStandardMaterial({
     color: baseColor,
@@ -1635,7 +1641,9 @@ function buildPlacementNode(
   }
 
   // Engineering normal & grain indicators
-  addEngineeringGuides(group, placement, originOffset, bomItem);
+  addEngineeringGuides(group, mounted ? {
+    ...placement, grainAxis: localGrain, frontFaceNormal: { x: 0, y: 0, z: 1 },
+  } : placement, originOffset, bomItem);
 
   return group;
 }

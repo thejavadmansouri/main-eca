@@ -9,6 +9,7 @@ import {
   Printer,
   ShoppingCart,
 } from 'lucide-react';
+import { boardPanelRole, boardPanelRoles } from '@warehouse-os/wood-engine';
 import type {
   CanonicalOrderPlan,
   StudioColumnRowSpec,
@@ -78,6 +79,8 @@ const MATERIAL_FA: Record<string, string> = {
 
 function getRowKindLabelFa(row: StudioRow): string {
   if (row.kind === 'FLAT_PANEL') {
+    const role = boardPanelRole(row.spec);
+    if (role) return boardPanelRoles[role].labelFa;
     const cat = (row.spec as StudioFlatPanelSpec)?.productCategory;
     if (cat === 'DRAWER') return 'جلوکشو';
     if (cat === 'PANEL') return 'صفحه / پنل';

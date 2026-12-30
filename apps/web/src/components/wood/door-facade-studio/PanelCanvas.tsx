@@ -347,7 +347,10 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         if (merge && row) setPair({base:row,other:incoming,copied:true});
         else {store.addRow(incoming);select(incoming.studioRowId);}
       }}/> : pair ? <PanelCombine pair={pair} close={() => setPair(null)} viewBox={[view.x,view.y,view.width,view.height].join(' ')}
-      fit={other => setView(fit([...draft.rows,other]))}/> : model ? <div className="min-h-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div> :
+      fit={other => setView(fit([...draft.rows,other]))}/> : model ? <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse">
+      {tools.sidebar(null, null, null)}
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div>
+    </div> :
     <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse">
     {tools.sidebar(
       <>

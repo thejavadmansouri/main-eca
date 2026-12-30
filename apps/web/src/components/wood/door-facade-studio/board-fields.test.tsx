@@ -62,3 +62,24 @@ it('preserves the contour while editing finish and omits rectangular edge settin
   expect(state().draft.rows[1].spec.panelOutlineMm).toEqual(shape.spec.panelOutlineMm);
   expect(state().draft.rows[0]).toEqual(first);
 });
+
+it('converts a free contour through the board picker without changing sibling panels', () => {
+  const ui = render(<Fields index={1} />);
+  const [panel, sketch] = state().draft.rows;
+  const field = 'grid-opt-cell-' + sketch.studioRowId + '-spec.productCategory';
+  const change = (value: string) => {
+    fireEvent.click(ui.getByTestId(field));
+    fireEvent.click(ui.getByTestId('grid-opt-choice-spec.productCategory-' + value));
+  };
+  change('SIDE_RIGHT');
+  expect(ui.getByTestId(field).textContent).toContain('دیواره راست');
+  expect(state().draft.rows[1].spec).toMatchObject({ ...sketch.spec, panelRole: 'SIDE_RIGHT' });
+  change('DOOR');
+  expect(state().draft.rows[1].spec.panelRole).toBeUndefined();
+  expect(state().draft.rows[1].spec.productCategory).toBe('DOOR');
+  act(() => { state().undo(); });
+  expect(state().draft.rows[1].spec.panelRole).toBe('SIDE_RIGHT');
+  act(() => { state().redo(); });
+  expect(state().draft.rows[0]).toEqual(panel);
+  expect(state().draft.rows[1].spec.panelOutlineMm).toEqual(sketch.spec.panelOutlineMm);
+});
