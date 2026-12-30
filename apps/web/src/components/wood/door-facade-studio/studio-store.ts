@@ -342,6 +342,7 @@ export interface StudioStoreState {
     rowIds: string[],
     updater: Partial<StudioRow> | ((row: StudioRow) => StudioRow),
   ) => void;
+  replaceBoardPanels: (sources: StudioRow[], results: StudioRow[]) => boolean;
   deleteRows: (rowIds: string[]) => void;
   reorderRows: (orderedRowIds: string[]) => void;
   duplicateRow: (sourceStudioRowId: string, newStudioRowId?: string) => string;
@@ -2292,6 +2293,19 @@ export function createStudioStore(
           return;
         }
         commitDraft('updateRowsBulk', { ...prev, rows }, true);
+      },
+
+      replaceBoardPanels: (sources, results) => {
+        const prev = get().draft;
+        if (!sources.length || !results.length || sources.some(r =>
+          r.kind !== 'FLAT_PANEL' || !prev.rows.includes(r) || isPartOrLayerLocked(prev, r.studioRowId))) return false;
+        const rows = prev.rows.flatMap(r => r === sources[0] ? results : sources.includes(r) ? [] : [r])
+          .map((r, rowOrder) => ({ ...r, rowOrder }));
+        if (new Set(rows.map(r => r.studioRowId)).size !== rows.length) return false;
+        const id = results[0]!.studioRowId;
+        commitDraft('combinePanels', { ...prev, rows }, true, id);
+        set({ selectedRowIds: [id], activeFaceId: null, activeSubItemId: null, selectedParts: [], selectedPartPair: null, pairAnchorPart: null });
+        return true;
       },
 
       deleteRows: rowIds => {

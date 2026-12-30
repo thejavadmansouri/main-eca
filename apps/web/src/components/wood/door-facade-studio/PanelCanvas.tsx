@@ -3,12 +3,15 @@
 import * as React from 'react';
 import { ArrowRight, Check, ClipboardPaste, Copy, Hand, Layers, Maximize, Minus, Plus, Redo2, Save, Trash2, Undo2 } from 'lucide-react';
 import type { StudioRow } from '@warehouse-os/wood-engine';
+import { PanelCombine, type PairSelection } from './PanelCombine';
+import { panelRegion, regionPath, shapePanel } from './panel-boolean';
+import { useShapeStudioStore } from './shape-studio/shape-studio-store';
 import { StudioViewer3DLazy } from './StudioViewer3DLazy';
 import { usePanelTools } from './PanelTools';
 import { boardOps } from './panel-operations';
 import { useStudioStore, isPartOrLayerLocked } from './studio-store';
 import { ignoreStudioKey, useRowEditing } from './use-row-editing';
-import { corners, makePanel, panelBox, panelSpec, type PanelBox, type Point } from './panel-layout';
+import { corners, makePanel, panelBox, panelSpec, pasteRow, type PanelBox, type Point } from './panel-layout';
 
 interface Props {
   title: string;
@@ -48,6 +51,10 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   const drag = React.useRef<Drag | null>(null);
   const [view, setView] = React.useState(() => fit(draft.rows));
   const [show3D, setShow3D] = React.useState(false);
+  const [pair, setPair] = React.useState<PairSelection | null>(null);
+  const [clipError, setClipError] = React.useState('');
+  const shape = useShapeStudioStore(s => s.clipboard);
+  const copied = useShapeStudioStore(s => s.copiedRow);
   const [pan, setPan] = React.useState(false);
   const [preview, setPreview] = React.useState<PanelBox | null>(null);
   const [unit, setUnit] = React.useState(2);
@@ -64,9 +71,35 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     setPreview(null);
     setPan(false);
   }
-  const { row, locked, copy, paste, canPaste, remove } = useRowEditing({ simple: true, cancel });
+  const { row, locked, copy, paste, canPaste, remove } = useRowEditing({
+    simple: true, cancel, disabled: !!pair, pasteShape: shape ? () => pasteAdvanced() : undefined,
+  });
   const selected = row && panelBox(row);
   const tools = usePanelTools(row, selected, locked, pan, setPan, unit);
+  function pasteAdvanced(combine = false) {
+    const center = selected ? {x:selected.x+selected.widthMm/2,y:selected.y+selected.heightMm/2}
+      : {x:view.x+view.width/2,y:view.y+view.height/2};
+    const incoming = shape ? shapePanel(shape,center,row) : copied && canPaste ? pasteRow(draft,copied) : null;
+    if (!incoming) return setClipError('فقط مسیر بسته و بدون تقاطع را می‌توان به بوم آورد.');
+    setClipError('');
+    tools.clear();
+    tools.setClip(null);
+    if (combine && row) {
+      setPair({base:row, other:incoming, copied:true});
+      setView(fit([...draft.rows,incoming]));
+    } else {
+      store.addRow(incoming);
+      select(incoming.studioRowId);
+      setView(fit([...draft.rows,incoming]));
+    }
+  }
+  function combine(other?: StudioRow) {
+    if (!row || !other || row === other) return;
+    tools.clear();
+    tools.setClip(null);
+    setPan(false);
+    setPair({base:row, other});
+  }
   const copySelection = () => {
     if (tools.active) tools.copy();
     else { tools.setClip(null); copy(); }
@@ -80,11 +113,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     observer.observe(el);
     measure();
     return () => observer.disconnect();
-  }, [view.width, view.height, model]);
+  }, [view.width, view.height, model, pair]);
 
   React.useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (ignoreStudioKey(e)) return;
+      if (ignoreStudioKey(e) || pair) return;
       if (drag.current && e.key !== 'Escape') {
         e.preventDefault();
         return;
@@ -116,6 +149,8 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   function begin(e: React.PointerEvent, item?: StudioRow, anchor?: Point) {
     if (drag.current || (e.button !== 0 && e.button !== 1)) return;
     e.preventDefault();
+    if (item && e.shiftKey && row && row !== item) return combine(item);
+    setClipError('');
     const el = svg.current!;
     el.focus({ preventScroll: true });
     const start = point(e);
@@ -180,10 +215,12 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       }}
       onPointerDown={e => { e.stopPropagation(); begin(e, item); }}
       style={{ cursor: pan ? 'grab' : 'move' }}>
+      {item?.spec.panelOutlineMm ? <path d={regionPath([panelRegion(item,b)[0]!])} fill={active ? '#155252' : '#254258'}
+        stroke={active ? '#60e3ce' : '#89afc8'} strokeWidth={active ? 2 : 1.5} vectorEffect="non-scaling-stroke" data-testid="board-outline"/> :
       <rect x={x} y={y} width={w} height={h} fill={active ? '#155252' : '#254258'} fillOpacity={active ? 1 : 0.88}
-        stroke={active ? '#60e3ce' : '#89afc8'} strokeWidth={active ? 2 : 1.5} vectorEffect="non-scaling-stroke"/>
+        stroke={active ? '#60e3ce' : '#89afc8'} strokeWidth={active ? 2 : 1.5} vectorEffect="non-scaling-stroke"/>}
       {item && tools.overlay(b, active, features)}
-      {(!features.length && !tools.tool && (active || (w > unit * 100 && h > unit * 26))) &&
+      {(!features.length && !item?.spec.panelOutlineMm && !tools.tool && (active || (w > unit * 100 && h > unit * 26))) &&
         <text x={x + w / 2} y={h < 30 * unit ? y - unit * 12 : y + h / 2}
           pointerEvents="none" style={{ direction: "ltr", unicodeBidi: "bidi-override" }} textAnchor="middle" dominantBaseline="middle" fill="#ecffff" fontSize={14 * unit}>{label}</text>}
       {active && item && !locked && !pan && !tools.active && !tools.tool && [0,1,2,3].map(i => {
@@ -201,7 +238,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
 
   return <section dir="rtl" data-testid="panel-workspace"
     className="flex h-[calc(100dvh-5.5rem)] min-h-[420px] flex-col overflow-hidden rounded-xl border border-[#354955] bg-[#142430] text-slate-100 [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-teal-300">
-    <header className="flex flex-wrap items-center gap-2 border-b border-[#304550] p-2">
+    <header inert={!!pair} className="flex flex-wrap items-center gap-2 border-b border-[#304550] p-2">
       <button type="button" data-testid="studio-projects-home" className={tool} onClick={home}><ArrowRight size={16}/>بازگشت</button>
       <input aria-label="نام پروژه" className="h-9 w-28 min-w-28 flex-1 rounded bg-transparent px-2 text-sm font-bold hover:bg-white/5"
         key={title} defaultValue={title} onBlur={e => {
@@ -221,13 +258,14 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       </button>
     </header>
     {error && <p role="alert" className="px-3 py-1 text-sm text-amber-200">{error}</p>}
-    <div className="flex min-h-12 flex-wrap items-center justify-between gap-1 border-b border-[#304550] px-2 py-1">
+    {clipError && <p role="alert" className="p-2 text-amber-200">{clipError}</p>}
+    <div inert={!!pair} className="flex min-h-12 flex-wrap items-center justify-between gap-1 border-b border-[#304550] px-2 py-1">
       <div className={group}>
         <button type="button" className={tool} title="واگرد (Ctrl+Z)" aria-label="واگرد" disabled={!canUndo} onClick={store.undo}><Undo2 size={17}/></button>
         <button type="button" className={tool} title="انجام دوباره (Ctrl+Y)" aria-label="انجام دوباره" disabled={!canRedo} onClick={store.redo}><Redo2 size={17}/></button>
         <span className="mx-1 h-5 w-px bg-slate-600"/>
         <button type="button" className={tool} title="کپی (Ctrl+C)" disabled={!row} onClick={copySelection}><Copy size={16}/>کپی</button>
-        <button type="button" className={tool} title="چسباندن (Ctrl+V)" disabled={tools.clip ? !row || locked : !canPaste} onClick={tools.clip ? tools.paste : paste}><ClipboardPaste size={16}/>چسباندن</button>
+        <button type="button" className={tool} title="چسباندن (Ctrl+V)" disabled={tools.clip ? !row || locked : !canPaste && !shape} onClick={tools.clip ? tools.paste : shape ? () => pasteAdvanced() : paste}><ClipboardPaste size={16}/>چسباندن</button>
         <button type="button" className={tool + ' text-rose-300'} title="حذف (Delete)" disabled={!row || locked} onClick={tools.active ? tools.remove : remove}><Trash2 size={16}/>حذف</button>
       </div>
       <div className="flex items-center gap-2">
@@ -245,9 +283,15 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       </div>}
       </div>
     </div>
-    {model ? <div className="min-h-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div> :
+    {pair ? <PanelCombine pair={pair} close={() => setPair(null)} viewBox={[view.x,view.y,view.width,view.height].join(' ')}
+      fit={other => setView(fit([...draft.rows,other]))}/> : model ? <div className="min-h-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div> :
     <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse">
-    {tools.sidebar}
+    {tools.sidebar(<>
+      {row && !tools.active && !tools.tool && draft.rows.length > 1 && <button type="button" className={tool + ' bg-teal-900 text-teal-100'}
+        title="انتخاب قطعه دوم با Shift و کلیک" data-testid="combine-panels" onClick={() => combine(draft.rows.find(r => r !== row))}>ترکیب دو قطعه</button>}
+      {row && !tools.active && !tools.tool && !tools.clip && (canPaste || shape) && <button type="button" className={tool + ' border border-teal-700 text-teal-100'}
+        data-testid="combine-clipboard" onClick={() => pasteAdvanced(true)}>ترکیب با کپی</button>}
+    </>)}
     <div className="relative min-h-0 min-w-0 flex-1 bg-[#0d1922]">
       <svg ref={svg} data-testid="drawing-board" tabIndex={0} aria-label="بوم طراحی قطعات" direction="ltr"
         viewBox={[view.x, view.y, view.width, view.height].join(' ')}

@@ -540,7 +540,7 @@ export function FreeformNestingWorkspace({
                   )}
                   {operations.map((op,index) => (
                     <p key={index} className={op.through ? "text-rose-200" : "text-amber-200"}>
-                      {op.part} · {op.through ? "برش کامل" : "حفره"} · عمق {toFa(op.depth)} · باقی‌مانده {toFa(op.remaining)} میلی‌متر
+                      {op.part} · {op.external ? "مرز بیرونی" : op.through ? "برش کامل" : "حفره"} · عمق {toFa(op.depth)} · باقی‌مانده {toFa(op.remaining)} میلی‌متر
                     </p>
                   ))}
                   {activeSheet.exclusionZones.length > 0 && <p className="text-amber-200">لایهٔ EXCLUSION_ZONES محل ممنوعه است. برای آن مسیر برش تعریف نکنید.</p>}

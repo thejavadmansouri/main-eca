@@ -53,6 +53,7 @@ import type { StaveSurfaceSpec } from './geometry/surface/surface-schema.js';
 import { solveSurfaceSpec } from './geometry/surface/surface-solver.js';
 import {
   checkCncExporterSupport,
+  isPolygonSelfIntersecting,
   DEFAULT_SUPPORTED_CNC_EXPORT_OPS,
 } from './geometry/surface/face-features.js';
 import type { PositiveVolumeBomPartSpec } from './geometry/surface/positive-volumes.js';
@@ -454,7 +455,26 @@ export const studioRowKindSchema = z.enum([
 ]);
 export type StudioRowKind = z.infer<typeof studioRowKindSchema>;
 
+// A closed external trim path on the finished face, in mm from bottom left.
+// The blank remains rectangular for saw placement and stock accounting.
+export function validPanelOutline(value: unknown, w: number, h: number): value is {xMm:number; yMm:number}[] {
+  if (!Array.isArray(value) || value.length < 3 || value.length > 2048 ||
+    !value.every(p => Number.isFinite(p?.xMm) && Number.isFinite(p?.yMm) &&
+      p.xMm >= 0 && p.xMm <= w && p.yMm >= 0 && p.yMm <= h)) return false;
+  const xs = value.map(p => p.xMm), ys = value.map(p => p.yMm);
+  if (Math.min(...xs) !== 0 || Math.min(...ys) !== 0 ||
+      Math.abs(Math.max(...xs)-w) > 1e-6 || Math.abs(Math.max(...ys)-h) > 1e-6) return false;
+  let area = 0;
+  for (let i=0;i<value.length;i++) {
+    const a = value[i], b = value[(i+1)%value.length];
+    if (a.xMm === b.xMm && a.yMm === b.yMm) return false;
+    area += a.xMm*b.yMm - a.yMm*b.xMm;
+  }
+  return Math.abs(area) > 1e-6 && !isPolygonSelfIntersecting(value);
+}
+
 export interface StudioFlatPanelSpec {
+  panelOutlineMm?: { xMm: number; yMm: number }[];
   productCategory?: 'DOOR' | 'DRAWER' | 'PANEL' | 'GENERAL';
   partName?: string;
   widthMm?: number;
@@ -3175,7 +3195,16 @@ function compileSingleStudioRow(
           });
         }
 
-        const cncOps = hasExplicitCncOps ? sp.cncOps! : surfacePlan.cncOps;
+        const cncOps = [...(hasExplicitCncOps ? sp.cncOps! : surfacePlan.cncOps)];
+        if (sp.panelOutlineMm !== undefined) {
+          if (!validPanelOutline(sp.panelOutlineMm, finishedDims.widthMm, finishedDims.heightMm)) {
+            rowIssues.push({ code: 'INVALID_DIMENSIONS', severity: 'BLOCKED',
+              message: 'مرز بیرونی با ابعاد قطعه سازگار نیست.', anchor: { partId: pId, field: 'panelOutlineMm' } });
+          } else {
+            cncOps.push({ type: 'PANEL_OUTLINE', opId: 'outer', face: 'FRONT', through: true,
+              depthMm: thicknessMm, vertices: sp.panelOutlineMm });
+          }
+        }
         const effectiveHasMiter45 = Boolean(sp.hasMiter45) || optionOutputs.hasMiter;
         const frontGrooveDepthMm = sp.frontGrooveDepthMm ?? surfacePlan.maxFrontDepthMm;
         const requiresCnc =

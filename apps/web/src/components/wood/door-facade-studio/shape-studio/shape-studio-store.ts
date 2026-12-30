@@ -1,3 +1,5 @@
+import { panelBox } from '../panel-layout';
+import { panelBoundary } from '../panel-boolean';
 import { pasteSize } from '../paste-size';
 import { create } from 'zustand';
 import {
@@ -349,6 +351,20 @@ export const useShapeStudioStore = create<ShapeStudioStoreState>((set, get) => (
 
   openStudioRowAsTab: row => {
     const id = `shape-tab-${tabCounter++}`;
+    const box = panelBox(row);
+    if (box) {
+      const tab = makeTabSpec({ id, titleFa: row.label || 'مرز قطعه', kind:'SHAPE_CANVAS', sourceProjectId:row.studioRowId });
+      const points = panelBoundary(row,box);
+      tab.doc.widthMm=box.widthMm;
+      tab.doc.heightMm=box.heightMm;
+      tab.doc.canvasShapeName = tab.doc.titleFa;
+      tab.doc.canvasGeom = {
+        closed:true, nodes:points.map(p=>({xMm:p.xMm-box.widthMm/2, yMm:p.yMm-box.heightMm/2})),
+        segments:points.map(()=>({bulge:0})),
+      };
+      set(s=>({ tabs:[...s.tabs,tab], activeTabId:id }));
+      return id;
+    }
     const sp = row.spec as Record<string, unknown>;
     let kind: ShapeHostKind = 'DOOR_PANEL';
     if (row.kind === 'CURVE_ARCH') kind = 'HOOD';

@@ -1,3 +1,4 @@
+import { validPanelOutline } from "@warehouse-os/wood-engine";
 import { validProfile } from "../door-facade-studio/profile-solid";
 import type { RawPartItem } from "./edge-deduction";
 import type { FreeformSheetResult, Point2D } from "./freeform-nesting";
@@ -8,6 +9,7 @@ export type SheetOperation = {
   pieceId: string;
   depth: number;
   through: boolean;
+  external?: boolean;
   remaining: number;
   vertices: Point2D[];
 };
@@ -48,16 +50,19 @@ export function projectSheetOperations(sheet: FreeformSheetResult, inputs: Sourc
     }
     for (const op of source.cncOps ?? []) {
       const { vertices, depthMm, through } = op;
-      if (op.type !== "CUSTOM_POLYGON" || op.face !== "FRONT" ||
+      const external = op.type === "PANEL_OUTLINE";
+      if ((!external && op.type !== "CUSTOM_POLYGON") || op.face !== "FRONT" ||
           typeof through !== "boolean" || typeof depthMm !== "number" ||
           !Number.isFinite(depthMm) || depthMm <= 0 || (through ? depthMm !== t : depthMm >= t) ||
           !validProfile(vertices) ||
-          vertices.some(p => p.xMm <= 0 || p.xMm >= faceW || p.yMm <= 0 || p.yMm >= faceH)) {
+          (external ? !through || !validPanelOutline(vertices,faceW,faceH) :
+            vertices.some(p => p.xMm <= 0 || p.xMm >= faceW || p.yMm <= 0 || p.yMm >= faceH))) {
         skipped.add(piece.name);
         continue;
       }
       operations.push({
         pieceId: piece.id, part: piece.name, through, depth: depthMm,
+        ...(external ? {external:true} : {}),
         remaining: Number((t-depthMm).toFixed(3)),
         vertices: vertices.map(p => project(p.xMm + inset,p.yMm + inset)),
       });

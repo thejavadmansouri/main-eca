@@ -78,3 +78,25 @@ it("uses only verified symmetric face insets before rotating and still checks th
   const offFace = {...op,vertices:[...op.vertices.slice(0,2),{xMm:50,yMm:75}]};
   expect(projectSheetOperations(sheet,[{...blank,cncOps:[offFace]}]).operations).toHaveLength(0);
 });
+
+it("rotates a finished outer trim with its blank and rejects an inconsistent outline", async () => {
+  const sheet = nest(120,220);
+  const piece = sheet.parts[0];
+  const trim = {
+    type:"PANEL_OUTLINE", face:"FRONT", through:true, depthMm:16,
+    vertices:[{xMm:0,yMm:0},{xMm:180,yMm:0},{xMm:180,yMm:40},
+      {xMm:120,yMm:40},{xMm:120,yMm:90},{xMm:0,yMm:90}],
+  };
+  const {operations,skipped} = projectSheetOperations(sheet,[{...input,cncOps:[trim]}]);
+  expect(skipped).toEqual([]);
+  expect(operations[0]).toMatchObject({external:true, depth:16, remaining:0});
+  for (const [i,v] of trim.vertices.entries()) {
+    expect(operations[0].vertices[i].x).toBeCloseTo(piece.x+v.yMm,3);
+    expect(operations[0].vertices[i].y).toBeCloseTo(piece.y+v.xMm,3);
+  }
+  const file = await buildFreeformSheetDxf(sheet,{},operations);
+  expect(file.content).toContain("OP_REVIEW_OUTLINE_16MM");
+  expect(() => parseFreeformDxf(file.content)).toThrow(/Machining layers/);
+  trim.vertices = trim.vertices.map(p => ({...p, xMm:p.xMm/2}));
+  expect(projectSheetOperations(sheet,[{...input,cncOps:[trim]}]).operations).toEqual([]);
+});

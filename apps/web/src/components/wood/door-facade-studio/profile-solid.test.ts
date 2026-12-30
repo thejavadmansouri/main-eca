@@ -46,3 +46,12 @@ it('keeps the pocket floor alongside another through cut and closes every mesh e
   expect([...edges.values()].every(count => count === 2)).toBe(true);
   expect(volume(g)).toBeCloseTo(160*80*16 - 2400*(6+16));
 });
+
+it('extrudes a concave outline at its actual area and removes only the pocket depth', () => {
+  const boundary = [
+    {xMm:0,yMm:0}, {xMm:160,yMm:0}, {xMm:160,yMm:40},
+    {xMm:80,yMm:40}, {xMm:80,yMm:80}, {xMm:0,yMm:80},
+  ];
+  const solid = cutPanelSolid([{vertices:polygon,depthMm:6,through:false}],160,80,16,false,boundary);
+  expect(volume(solid)).toBeCloseTo((160*80 - 80*40)*16 - 2400*6);
+});

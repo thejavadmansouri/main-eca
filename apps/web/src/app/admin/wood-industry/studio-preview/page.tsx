@@ -25,6 +25,8 @@ import { StudioViewer3DLazy } from "@/components/wood/door-facade-studio/StudioV
 import { studioPlanToWizardNestingParts } from "@/components/wood/door-facade-studio/studio-wizard-adapter";
 import { CAD_THEME } from "@/components/wood/door-facade-studio/cad-theme";
 import type { AutosaveStatus } from "@/components/wood/door-facade-studio/ProjectDefaultsBar";
+import { useShapeStudioStore } from "@/components/wood/door-facade-studio/shape-studio/shape-studio-store";
+import { shapePanel } from "@/components/wood/door-facade-studio/panel-boolean";
 import { PanelCanvas } from "@/components/wood/door-facade-studio/PanelCanvas";
 import { panelBox } from "@/components/wood/door-facade-studio/panel-layout";
 import { useStudioStore } from "@/components/wood/door-facade-studio/studio-store";
@@ -71,6 +73,11 @@ function StudioPreviewPageContent() {
   const urlOrderId = searchParams?.get("orderId")?.trim() || null;
   const urlOpenDfm = searchParams?.get("openDfm") === "1";
   const draft = useStudioStore((s) => s.draft);
+  const shapeOpen = useStudioStore(s => s.isShapeStudioOpen);
+  const shapeCanCopy = useShapeStudioStore(s => {
+    const tab = s.tabs.find(t => t.doc.id === s.activeTabId);
+    return tab?.doc.kind === 'SHAPE_CANVAS' || !!tab?.selectedLayerId;
+  });
   const displayUnit = useStudioStore((s) => s.displayUnit);
   const selectedRowIds = useStudioStore((s) => s.selectedRowIds);
   const rowsCount = draft.rows.length;
@@ -821,6 +828,21 @@ function StudioPreviewPageContent() {
             <ArrowRight className="size-3" />
             <span>پروژه‌ها</span>
           </button>
+          {canUseBoard && shapeOpen && shapeCanCopy && <button type="button" data-testid="shape-to-board"
+            className="h-7 rounded bg-teal-300 px-2 text-xs font-semibold text-slate-950"
+            onClick={() => {
+              useShapeStudioStore.getState().copyActiveSelection();
+              const clip = useShapeStudioStore.getState().clipboard;
+              const st = useStudioStore.getState();
+              const host = st.draft.rows.find(r=>r.studioRowId===st.activeRowId);
+              const box = host && panelBox(host);
+              const next = clip && shapePanel(clip,box ? {x:box.x+box.widthMm/2, y:box.y+box.heightMm/2} : {x:1000,y:550},host);
+              if (!next) { toast.error("مسیر بسته و بدون تقاطع لازم است."); return; }
+              st.addRow(next);
+              st.setSelectedRows([next.studioRowId]);
+              st.setShapeStudioOpen(false);
+              setAdvanced(false);
+            }}>کپی به بوم</button>}
           {canUseBoard && <button type="button" data-testid="back-to-board"
             className="h-7 rounded bg-teal-800 px-2 text-xs text-white hover:bg-teal-700"
             onClick={() => {

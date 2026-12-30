@@ -41,16 +41,17 @@ export function profileSolid(
 // Each disjoint opening has one continuous wall. Only through cuts open the back cap.
 export function cutPanelSolid(
   cuts: Array<{ vertices: XY[]; depthMm: number; through: boolean }>,
-  width: number, height: number, depth: number, back = false,
+  width: number, height: number, depth: number, back = false, boundary?: XY[],
 ): THREE.BufferGeometry {
   const w = width/2, h = height/2;
   // A continuous side wall and a floor at the requested Z, without internal cap faces.
-  const outer = [
+  const outer = boundary ? boundary.map(p => new THREE.Vector2(p.xMm-w,p.yMm-h)) : [
     new THREE.Vector2(-w, -h),
     new THREE.Vector2(w, -h),
     new THREE.Vector2(w, h),
     new THREE.Vector2(-w, h),
   ];
+  if (THREE.ShapeUtils.isClockWise(outer)) outer.reverse();
   const contours = cuts.map(cut => {
     const loop = cut.vertices.map(p => new THREE.Vector2((back ? -1 : 1)*(p.xMm-w), p.yMm-h));
     if (THREE.ShapeUtils.isClockWise(loop)) loop.reverse();

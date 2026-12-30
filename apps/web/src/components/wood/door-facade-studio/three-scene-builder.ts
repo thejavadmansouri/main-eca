@@ -1289,6 +1289,11 @@ function buildPlacementNode(
       curvatureDirection,
       arcSign,
     });
+  } else if (draftRow?.kind === 'FLAT_PANEL' && placement.partKey === 'panel' && validProfile(draftRow.spec.panelOutlineMm)) {
+    const features = extractRowOrFaceFeatures(draftRow, 'front', placement.partId, placement.partKey);
+    const solved = solveFaceFeatures({ panelWidthMm:widthMm, panelHeightMm:heightMm, panelThicknessMm:depthMm, features });
+    geometry = cutPanelSolid(solved.polygons.filter(p => !p.hidden),widthMm,heightMm,depthMm,false,draftRow.spec.panelOutlineMm);
+    group.userData.solvedFaceFeatures = solved;
   } else if (validProfile(partMeta.reliefContourMm)) {
     geometry = profileSolid(partMeta.reliefContourMm, widthMm, heightMm, depthMm);
   } else if (archContourMeta && archContourMeta.chordMm && archContourMeta.sagittaMm) {

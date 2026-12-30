@@ -7,6 +7,7 @@ import { useStudioStore } from './studio-store';
 import { createRowId } from './shorthand-parser';
 import { boardOps, buildSurface, crown, opNames, outline, type PanelOperation, type PanelTool } from './panel-operations';
 import type { Point, PanelBox } from './panel-layout';
+import { fitsPanel, panelBoundary } from './panel-boolean';
 import { ignoreStudioKey } from './use-row-editing';
 
 type Gesture = { pointerId: number; start: Point; mode: 'new' | 'move' | 'curve'; base: PanelOperation };
@@ -61,11 +62,16 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
 
   function apply(next: PanelOperation[], nextBox = box, t = thickness) {
     if (!row || !nextBox || locked) return false;
+    const boundary = row.spec.panelOutlineMm && box ? panelBoundary(row,box).map(p => ({
+      xMm:p.xMm/box.widthMm*nextBox.widthMm, yMm:p.yMm/box.heightMm*nextBox.heightMm,
+    })) : undefined;
     const result = buildSurface(next, nextBox.widthMm, nextBox.heightMm, t, minWeb);
     if (!result.spec) { setError(result.error); return false; }
+    if (boundary && !fitsPanel(boundary,next)) { setError('شکل خارج از مرز قطعه است.'); return false; }
     store.updateRow(row.studioRowId, prev => {
       const spec = { ...prev.spec, ...result.spec, widthMm: nextBox.widthMm, heightMm: nextBox.heightMm,
         boardOriginMm: { x: nextBox.x, y: nextBox.y } };
+      if (boundary) Object.assign(spec, {panelOutlineMm:boundary});
       if (t !== thickness) Object.assign(spec, { thicknessMm: t });
       if (!next.length) {
         Reflect.deleteProperty(spec, 'boardOps');
@@ -206,7 +212,7 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
       change={n => commit({ ...current, [prop]: n })}/>;
   }
   // The admin theme also styles native aside elements via these two variables.
-  const sidebar = <aside data-testid="panel-tools" aria-label="ابزار طراحی"
+  const sidebar = (commands: React.ReactNode) => <aside data-testid="panel-tools" aria-label="ابزار طراحی"
     className="flex min-h-0 shrink-0 flex-col gap-3 overflow-y-auto border-l border-sidebar-border bg-sidebar p-3 text-xs text-slate-100 [--sidebar:#142430] [--sidebar-border:#304550] [color-scheme:dark] max-sm:max-h-48 sm:w-52">
     <div className="grid grid-cols-2 gap-1 sm:grid-cols-1">
       <button type="button" className={button} aria-pressed={!tool && !active && !pan}
@@ -219,10 +225,11 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
           }}><Icon size={16}/>{opNames[kind]}</button>;
       })}
     </div>
+    {commands}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
     {row && box && <div className="space-y-3 border-t border-[#354955] pt-3">
       <div className="flex items-center justify-between">
-        <strong>{current ? opNames[current.kind] : tool ? opNames[tool] : 'ابعاد قطعه'}</strong>
+        <strong>{current?.profile ? 'برش آزاد' : current ? opNames[current.kind] : tool ? opNames[tool] : 'ابعاد قطعه'}</strong>
         <span className="text-slate-400">میلی‌متر</span>
       </div>
       {locked ? <p>قطعه قفل است</p> : tool && !current ? <p className="text-teal-200">داخل قطعه بکشید</p> :

@@ -474,7 +474,7 @@ export async function buildFreeformSheetDxf(
   }
 
   for (const operation of review ?? []) {
-    const kind = operation.through ? 'THROUGH' : 'POCKET';
+    const kind = operation.external ? 'OUTLINE' : operation.through ? 'THROUGH' : 'POCKET';
     const layer = `OP_REVIEW_${kind}_${String(operation.depth).replace('.', '_')}MM`;
     addPolygonToBucket(cad, ensureBucket(layer), 'review', layer, operation.vertices,
       0, sheet.heightMm, opts.origin, counter);

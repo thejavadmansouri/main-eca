@@ -4,6 +4,8 @@ import { savedDesign } from './guided-design';
 import { DesignEditor } from './GuidedDesign';
 import { KitchenDesigner } from './KitchenDesigner';
 import { DrawArch } from './DesignControls';
+import { panelBox } from './panel-layout';
+import { shapePanel, combinePanels } from './panel-boolean';
 import { pasteSize } from './paste-size';
 import * as React from 'react';
 import {
@@ -116,6 +118,23 @@ export function StudioDocumentTabBar({
         if (!clip.normGeom.closed || !thickness || thickness <= 0 ||
             (opts.depthMode === 'BLIND' && !(opts.blindDepthMm && opts.blindDepthMm > 0 && opts.blindDepthMm < thickness))) {
           window.alert('مسیر بسته و ضخامت معتبر لازم است. عمق برش باید کمتر از ضخامت پنل باشد.');
+          return;
+        }
+        const board = panelBox(activeMainRow);
+        if (board && opts.op === 'SUBTRACT') {
+          const other = shapePanel({...clip,...size},{
+            x:board.x+board.widthMm/2,
+            y:board.y+board.heightMm-(opts.placement==='FRONT_EDGE' ? size.heightMm/2 : board.heightMm/2),
+          });
+          if (!other) {window.alert('مسیر بسته و بدون تقاطع لازم است.');return;}
+          other.spec.thicknessMm = thickness;
+          other.spec.materialId = sp.materialId ?? mainStore.draft.projectDefaults.materialId;
+          const result = combinePanels(mainStore.draft,activeMainRow,other,opts.depthMode==='BLIND'?'pocket':'difference',
+            {x:0,y:0},opts.blindDepthMm);
+          if (result.error || !mainStore.replaceBoardPanels([activeMainRow],result.rows)) {
+            window.alert(result.error || 'قطعه قابل ویرایش نیست.');return;
+          }
+          setPasteModalOpen(false);
           return;
         }
         const prevSurface = sp.surface ?? {};
@@ -319,7 +338,7 @@ export function StudioDocumentTabBar({
               title="باز کردن ردیف فعال در تب طراحی شکل"
             >
               <Pencil className="h-2.5 w-2.5" />
-              <span>ویرایش در تب</span>
+              <span>{panelBox(activeMainRow) ? 'ویرایش مرز در تب' : 'ویرایش در تب'}</span>
             </button>
           )}
           <button

@@ -1,5 +1,8 @@
 'use client';
 
+import { panelBox } from './panel-layout';
+import { panelRegion, regionPath } from './panel-boolean';
+import { boardOps, outline } from './panel-operations';
 import { KitchenDesigner } from './KitchenDesigner';
 import { GuidedDesign } from './GuidedDesign';
 import { ZoomContext } from './workspace/Menus';
@@ -423,6 +426,8 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
                 نمایش این ردیف
               </button>
             </div>
+          ) : !!activeRow.spec.panelOutlineMm && panelBox(activeRow) ? (
+            <BoardProfile row={activeRow}/>
           ) : activeRow.kind === 'COMPOSITE_PROJECT' ? (
             <div data-testid="stage2d-composite-overview" className="space-y-2 p-2">
               <div className="rounded border border-amber-500/35 bg-amber-950/20 p-2 text-xs text-amber-200">
@@ -638,4 +643,16 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
       )}
     </div>
   );
+}
+
+function BoardProfile({row}:{row:import('@warehouse-os/wood-engine').StudioRow}) {
+  const b = panelBox(row)!;
+  return <svg data-testid="advanced-panel-outline" className="h-full min-h-48 w-full"
+    viewBox={[-20,-20,b.widthMm+40,b.heightMm+40].join(' ')}>
+    <path d={regionPath(panelRegion(row,{...b,x:0,y:0}))} stroke="#65dfcd" fill="#155252"
+      fillRule="evenodd" strokeWidth={2} vectorEffect="non-scaling-stroke"/>
+    {boardOps(row)?.filter(o=>!o.through).map(o=><polygon key={o.id}
+      points={outline(o).map(p=>p.xMm+','+(b.heightMm-p.yMm)).join(' ')}
+      fill={o.kind==='pad'?'#278867':'#9a5726'} stroke="#ffbc70"/>)}
+  </svg>;
 }

@@ -1,4 +1,4 @@
-import { duplicateStudioRow, type StudioDraft, type StudioRow } from '@warehouse-os/wood-engine';
+import { duplicateStudioRow, validPanelOutline, type StudioDraft, type StudioRow } from '@warehouse-os/wood-engine';
 import { boardOps } from './panel-operations';
 import { createRowId } from './shorthand-parser';
 
@@ -26,6 +26,7 @@ export function panelBox(row: StudioRow): PanelBox | null {
       !(widthMm > 0 && heightMm > 0) || !Number.isFinite(widthMm + heightMm) ||
       !boardOriginMm || typeof boardOriginMm !== 'object' ||
       !('x' in boardOriginMm) || !('y' in boardOriginMm)) return null;
+  if (row.spec.panelOutlineMm !== undefined && !validPanelOutline(row.spec.panelOutlineMm,widthMm,heightMm)) return null;
   const { x, y } = boardOriginMm;
   return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x + y) && Math.abs(x) < Number.MAX_SAFE_INTEGER && Math.abs(y) < Number.MAX_SAFE_INTEGER
     ? { x, y, widthMm, heightMm } : null;

@@ -9,6 +9,7 @@ const opSchema = z.strictObject({
   x: z.number(), y: z.number(), dx: z.number(), dy: z.number(),
   depth: z.number().positive(), through: z.boolean(),
   rise: z.number(), width: z.number().positive(),
+  profile: z.array(z.object({ xMm: z.number(), yMm: z.number() })).min(3).max(2048).optional(),
 });
 export type PanelOperation = z.infer<typeof opSchema>;
 export type PanelTool = PanelOperation['kind'];
@@ -26,6 +27,7 @@ export function outline(op: PanelOperation) {
   const { x, y, dx, dy, rise, width } = op;
   if (op.kind !== 'groove') {
     if (dx <= 0 || dy <= 0) return [];
+    if (op.profile) return op.profile.map(p => vertex(x + p.xMm*dx, y + p.yMm*dy));
     return [vertex(x,y), vertex(x+dx,y), vertex(x+dx,y+dy), vertex(x,y+dy)];
   }
   const length = Math.hypot(dx, dy);
@@ -66,7 +68,7 @@ function surfaceFor(ops: PanelOperation[]) {
       });
     } else {
       faceFeatures.push({
-        id: op.id, kind: 'CUSTOM_POLYGON', label: opNames[op.kind], face: 'FRONT',
+        id: op.id, kind: 'CUSTOM_POLYGON', label: op.profile ? 'برش آزاد' : opNames[op.kind], face: 'FRONT',
         vertices: outline(op), through: op.through, ...(op.through ? {} : { depthMm: op.depth }),
       });
     }
