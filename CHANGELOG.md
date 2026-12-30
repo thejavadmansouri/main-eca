@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio quick entry now edits an individual column face or stave with the door design tools. Independent stave heights and face machining follow the selection through the cutting list and CNC plan.
+
 - Studio keeps canvas selection and visible pieces synchronized during undo and redo. The sketch and combination previews have their own history in the top bar.
 
 - Studio can draw circles, ellipses, semicircles and polygons on the board. The sketch tool suggests closed contours from drawn edges and lets users preview cuts before applying them.

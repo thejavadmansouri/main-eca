@@ -108,6 +108,7 @@ import { createPresetRow } from './studio-presets';
 import { SelectiveCopyPopover } from './selective-copy-popover';
 import { SmartPasteDialog } from './smart-paste-dialog';
 import { StudioBomTableTab } from './StudioBomTableTab';
+import { ColumnFaceEditor } from './ColumnFaceEditor';
 import { StudioColumnStavesTree } from './StudioColumnStavesTree';
 import { StudioTemplatePickerDialog } from './StudioTemplatePickerDialog';
 import { buildParametricColumnTemplatePayload } from '@/lib/studio-templates-api';
@@ -365,8 +366,8 @@ export function readRowDims(row: StudioRow): {
       if (staves.length > 0) {
         const total = staves.reduce((sum, st) => sum + Number(st.widthMm ?? 0), 0);
         wMm = total > 0 ? Math.round((total + Number.EPSILON) * 100) / 100 : undefined;
-        if (hMm === undefined && typeof staves[0]?.heightMm === 'number') {
-          hMm = staves[0].heightMm as number;
+        if (hMm === undefined) {
+          hMm = Math.max(...staves.map(st => Number(st.heightMm ?? 0))) || undefined;
         }
         dMm = typeof staves[0]?.thicknessMm === 'number' ? (staves[0].thicknessMm as number) : dMm;
       } else if (strips.length > 0) {
@@ -596,6 +597,7 @@ const CommandGridRow = React.memo(
     onNotify,
     onQtyKeyDown,
   }: CommandGridRowProps) {
+    const [editingFaces, setEditingFaces] = React.useState(false);
     const dims = readRowDims(row);
     const kindMeta = ROW_KIND_BADGE[row.kind];
     const dfmStatus: DfmStatus = compiled?.dfmStatus ?? 'OK';
@@ -699,7 +701,7 @@ const CommandGridRow = React.memo(
           <td
             className={`sticky right-[72px] z-[15] border-l border-[#33363e] px-1 ${cellPadY} ${rowStickyBg}`}
           >
-            <div className="flex min-w-0 items-center gap-1">
+            <div className={`flex min-w-0 items-center gap-1 ${row.kind === 'COLUMN' ? 'flex-wrap' : ''}`}>
               {row.kind === 'COMPOSITE_PROJECT' ? (
                 <span
                   data-testid={`row-composite-badge-${row.studioRowId}`}
@@ -760,6 +762,10 @@ const CommandGridRow = React.memo(
                   ))}
                 </select>
               )}
+              {row.kind === 'COLUMN' && (
+                <ColumnFaceEditor open={editingFaces} setOpen={setEditingFaces}
+                  row={row} compiled={compiled} displayUnit={displayUnit} />
+              )}
               <input
                 type="text"
                 aria-label={`عنوان ردیف ${rowIdx + 1}`}
@@ -781,7 +787,7 @@ const CommandGridRow = React.memo(
                   onCellEnterAdvance(e, rowIdx, 0);
                 }}
                 placeholder="عنوان..."
-                className="h-6 min-w-0 flex-1 rounded-[2px] border border-transparent bg-transparent px-1 text-[11px] text-slate-100 hover:border-slate-700 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none"
+                className={`h-6 min-w-0 flex-1 rounded-[2px] border border-transparent bg-transparent px-1 text-[11px] text-slate-100 hover:border-slate-700 focus:border-[#2f7fe0] focus:bg-[#142235] focus:outline-none ${row.kind === 'COLUMN' ? 'basis-full' : ''}`}
               />
               {hasOverride && (
                 <span
@@ -1073,6 +1079,7 @@ const CommandGridRow = React.memo(
                   row={row}
                   compiledRow={compiled}
                   displayUnit={displayUnit}
+                  onEditStave={() => setEditingFaces(true)}
                   onOpenColumnTemplateDialog={onSetColumnTemplateRow}
                 />
               </td>

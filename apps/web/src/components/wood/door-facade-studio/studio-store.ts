@@ -2026,7 +2026,13 @@ export function createStudioStore(
           activeRowId: target.rowId,
           selectedRowIds: [target.rowId],
           ...(target.faceId !== undefined
-            ? { activeFaceId: target.faceId, activeStaveId: target.faceId }
+            ? {
+                activeFaceId: target.faceId,
+                activeStaveId: target.faceId,
+                ...(prev.activeRowId !== target.rowId || prev.activeFaceId !== target.faceId
+                  ? { activeZoneId: null, activeEdgeCode: null }
+                  : {}),
+              }
             : {}),
           ...(target.tab
             ? {
@@ -2889,7 +2895,16 @@ export function createStudioStore(
           if (!Array.isArray(colSpec.staves)) return r;
           const idx = colSpec.staves.findIndex(s => s.id === staveId);
           if (idx < 0) return r;
-          colSpec.staves[idx] = updater(deepClone(colSpec.staves[idx]!));
+          const before = colSpec.staves[idx]!;
+          const next = updater(deepClone(before));
+          if (next.heightMm !== before.heightMm && typeof colSpec.heightMm === 'number') {
+            // The solver treats a chain height as an override for every stave.
+            // Preserve each sibling's effective height before enabling per-stave heights.
+            const sharedHeight = colSpec.heightMm;
+            colSpec.staves = colSpec.staves.map(stave => ({ ...stave, heightMm: sharedHeight }));
+            delete colSpec.heightMm;
+          }
+          colSpec.staves[idx] = next;
           sp.columnSpec = colSpec;
           return { ...r, spec: sp as unknown as Record<string, unknown> };
         });
@@ -3524,14 +3539,25 @@ export function createStudioStore(
             const colSpec = (sp.columnSpec ?? {}) as { staves?: StaveSpec[]; [k: string]: unknown };
             const targetFaceId = faceId ?? colSpec.staves?.[0]?.id ?? 'face-0';
             const targetStave = colSpec.staves?.find(s => s.id === targetFaceId);
+            const existing = resolveRowFaceCanvas(r, targetFaceId);
+            const part = get().compiledPlan.rows.find(cr => cr.studioRowId === rowId)
+              ?.bomItems.find(item => item.faceId === targetFaceId && item.partKind === 'COMPONENT');
             const canvas = buildFaceCanvasForPlusChoobModel(door, {
               faceId: targetFaceId,
-              thicknessMm: targetStave?.thicknessMm ?? prev.projectDefaults.thicknessMm ?? 18,
-              panelWidthMm: targetStave?.widthMm ?? 300,
-              panelHeightMm: targetStave?.heightMm ?? 2400,
+              thicknessMm: part?.thicknessMm ?? targetStave?.thicknessMm ?? prev.projectDefaults.thicknessMm ?? 18,
+              panelWidthMm: part?.finishedDims.widthMm ?? targetStave?.widthMm ?? 300,
+              panelHeightMm: part?.finishedDims.heightMm ?? targetStave?.heightMm ?? 2400,
             });
             const snap = buildAppliedTemplateSnapshotForPlusChoob(door, canvas);
-            const nextCanvas: FaceCanvas = { ...canvas, appliedTemplateSnapshot: snap };
+            const nextCanvas: FaceCanvas = {
+              ...canvas,
+              appliedTemplateSnapshot: snap,
+              faceEdges: existing?.faceEdges,
+              options: {
+                ...existing?.options,
+                'facade.doorModelCode': { state: 'VALUE', value: door.code },
+              },
+            };
             if (Array.isArray(colSpec.staves)) {
               colSpec.staves = colSpec.staves.map(s =>
                 s.id === targetFaceId

@@ -170,7 +170,7 @@ function parseMm(raw: string, unit: StudioDisplayUnit): number | null {
   return unit === "cm" ? Math.round(n * 10 * 1000) / 1000 : n;
 }
 
-function listColumnFaces(row: StudioRow): { faceId: string; widthMm: number; heightMm: number }[] {
+export function listColumnFaces(row: StudioRow): { faceId: string; widthMm: number; heightMm: number }[] {
   if (row.kind !== "COLUMN") return [];
   const sp = row.spec as StudioColumnRowSpec;
   if (!sp.columnSpec) return [];
@@ -181,7 +181,7 @@ function listColumnFaces(row: StudioRow): { faceId: string; widthMm: number; hei
     ) as unknown as {
       status?: string;
       heightMm?: number;
-      staves?: Array<{ id: string; finishedWidthMm: number }>;
+      staves?: Array<{ id: string; finishedWidthMm: number; heightMm?: number }>;
       flatStaves?: Array<{ faceId: string; widthMm: number; heightMm: number }>;
     };
     if (Array.isArray(solvedChain.flatStaves)) {
@@ -195,7 +195,7 @@ function listColumnFaces(row: StudioRow): { faceId: string; widthMm: number; hei
     return (solvedChain.staves ?? []).map((s) => ({
       faceId: s.id,
       widthMm: s.finishedWidthMm,
-      heightMm: h,
+      heightMm: s.heightMm ?? h,
     }));
   }
   if (rawSpec.kind === "RECT_FILLETED") {
@@ -384,6 +384,7 @@ function resolveCanvasAndDims(
   const colFaces = listColumnFaces(row);
   const chosenFace =
     colFaces.find((f) => f.faceId === activeFaceId) ??
+    (/^F\d+$/.test(activeFaceId ?? "") ? colFaces[Number(activeFaceId!.slice(1)) - 1] : undefined) ??
     colFaces[0] ?? { faceId: activeFaceId ?? "face-0", widthMm: 300, heightMm: 2400 };
   const colSpec = sp.columnSpec as
     | {
@@ -531,7 +532,7 @@ function normalizeZoneSizeForChange(
   };
 }
 
-export function InspectorFaceCanvasTab() {
+export function InspectorFaceCanvasTab({ singleFace = false }: { singleFace?: boolean } = {}) {
   const draft = useStudioStore((s) => s.draft);
   const activeRowId = useStudioStore((s) => s.activeRowId);
   const activeFaceId = useStudioStore((s) => s.activeFaceId);
@@ -721,7 +722,7 @@ export function InspectorFaceCanvasTab() {
       )}
 
       {/* Column face selector if COLUMN */}
-      {activeRow.kind === "COLUMN" && columnFaces.length > 0 && (
+      {!singleFace && activeRow.kind === "COLUMN" && columnFaces.length > 0 && (
         <div className="space-y-1.5 rounded-xl border border-[var(--separator)] bg-background/60 p-2.5">
           <div className="text-[11px] font-semibold text-muted-foreground">
             انتخاب وجه ستون ({columnFaces.length} وجه)
@@ -752,7 +753,7 @@ export function InspectorFaceCanvasTab() {
         <div className="space-y-0.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
             <Layers className="size-3.5 text-primary" />
-            <span>بوم قاب ({faceId})</span>
+            <span>بوم قاب</span>
             <span className="font-mono text-[11px] text-muted-foreground" dir="ltr">
               {Math.round(faceDims.widthMm)}×{Math.round(faceDims.heightMm)}mm
             </span>
@@ -775,9 +776,9 @@ export function InspectorFaceCanvasTab() {
             className="h-7 gap-1 px-2 text-[11px]"
           >
             <Sparkles className="size-3" />
-            <span>الگوهای ۳ سطحی</span>
+            <span>الگوها</span>
           </Button>
-          {canvas && (
+          {!singleFace && canvas && (
             <Button
               type="button"
               variant="outline"
@@ -802,7 +803,7 @@ export function InspectorFaceCanvasTab() {
       {!canvas ? (
         <div className="space-y-3 rounded-xl border border-dashed border-[var(--separator-strong)] p-5 text-center">
           <p className="text-xs text-muted-foreground">
-            این وجه هنوز بوم طراحی (`FaceCanvas`) ندارد.
+            برای این وجه قاب انتخاب کنید.
           </p>
           <div className="flex justify-center gap-2">
             <Button
@@ -813,8 +814,8 @@ export function InspectorFaceCanvasTab() {
               className="h-8 gap-1 text-xs"
             >
               <Plus className="size-3.5" />
-              <span>ایجاد بوم قاب استاندارد</span>
-            </Button>
+              <span>ایجاد قاب</span>
+            </Button>{!singleFace && (
             <Button
               type="button"
               variant="outline"
@@ -824,7 +825,7 @@ export function InspectorFaceCanvasTab() {
             >
               <Sparkles className="size-3.5" />
               <span>انتخاب از الگوها</span>
-            </Button>
+            </Button>)}
           </div>
         </div>
       ) : (
@@ -1315,7 +1316,7 @@ function FourLayerSurfacePanel({
       data-testid="four-layer-surface-panel"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold">چهار لایه نمای چوب و اکسسوری ({faceId})</span>
+        <span className="text-xs font-semibold">مدل، ابزار و اکسسوری</span>
         <Badge
           variant="outline"
           data-testid="four-layer-surface-status"

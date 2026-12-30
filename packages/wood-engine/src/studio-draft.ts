@@ -2315,7 +2315,7 @@ function prepareColumnHeightAndPlatesContext(opts: {
   if (heightPlan.staveHeightMm > 0 && overlayDeductMm > 0) {
     adjustedColSpec = {
       ...adjustedColSpec,
-      ...(adjustedColSpec.heightMm !== undefined || adjustedColSpec.kind === 'STAVE_CHAIN' || adjustedColSpec.kind === 'COMPOSITE_STRIPS'
+      ...(adjustedColSpec.heightMm !== undefined || adjustedColSpec.kind === 'COMPOSITE_STRIPS'
         ? { heightMm: heightPlan.staveHeightMm }
         : {}),
       ...(stavesArr.length > 0
@@ -3633,6 +3633,66 @@ function compileSingleStudioRow(
   } else if (row.kind === 'COLUMN') {
     const sp = row.spec as StudioColumnRowSpec;
     const colCount = row.quantity;
+    const appendSurfaceParts = (
+      surfacePlan: ReturnType<typeof solveSurfaceSpec>,
+      key: string,
+      resolvedFaceId: string,
+      thicknessMm: number,
+      faceMatId: string,
+      faceMatType: string,
+      faceGrain: SkinGrainDirection,
+      faceFinish?: string,
+    ) => {
+      for (const cons of surfacePlan.consumables) {
+        const consKey = `${key}-consumable-${cons.id}`;
+        rowBom.push(
+          createConsumableBomItem({
+            studioRowId: row.studioRowId,
+            partId: partId(orderId, row.studioRowId, consKey),
+            partKey: consKey,
+            consumable: cons,
+            quantity: colCount,
+            faceId: resolvedFaceId,
+          }),
+        );
+      }
+
+      for (const acc of surfacePlan.accessories) {
+        const accKey = `${key}-accessory-${acc.id}`;
+        rowBom.push(
+          createAccessoryBomItem({
+            studioRowId: row.studioRowId,
+            partId: partId(orderId, row.studioRowId, accKey),
+            partKey: accKey,
+            accessory: acc,
+            rowQuantity: colCount,
+            defaultMaterialId: faceMatId,
+            defaultMaterialType: faceMatType,
+            defaultThicknessMm: thicknessMm,
+            faceId: resolvedFaceId,
+          }),
+        );
+      }
+
+      for (const pvPart of surfacePlan.positiveVolumeBomParts) {
+        const pvKey = `${key}-${pvPart.partKey}`;
+        rowBom.push(
+          createPositiveVolumeBomItem({
+            studioRowId: row.studioRowId,
+            partId: partId(orderId, row.studioRowId, pvKey),
+            partKey: pvKey,
+            partSpec: pvPart,
+            rowQuantity: colCount,
+            defaultMaterialId: faceMatId,
+            defaultMaterialType: faceMatType,
+            defaultGrainDirection: faceGrain,
+            faceId: resolvedFaceId,
+            coating: faceFinish,
+            issues: rowIssues,
+          }),
+        );
+      }
+    };
     const bindingMode = sp.bindingMode ?? defaultBindingMode;
     const materialId = sp.materialId ?? defaultMaterialId;
     const materialType = sp.materialType ?? defaultMaterialType;
@@ -3980,7 +4040,9 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? specOv?.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' ? finishFromOpt : undefined) ??
+                specOv?.finish ?? sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
@@ -4877,7 +4939,9 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? stave.spec.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' ? finishFromOpt : undefined) ??
+                stave.spec.finish ?? sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
@@ -5056,55 +5120,8 @@ function compileSingleStudioRow(
                 });
               }
 
-              for (const cons of surfacePlan.consumables) {
-                const consKey = `stave-${stave.id}-consumable-${cons.id}`;
-                rowBom.push(
-                  createConsumableBomItem({
-                    studioRowId: row.studioRowId,
-                    partId: partId(orderId, row.studioRowId, consKey),
-                    partKey: consKey,
-                    consumable: cons,
-                    quantity: colCount,
-                    faceId: resolvedFaceId,
-                  }),
-                );
-              }
-
-              for (const acc of surfacePlan.accessories) {
-                const accKey = `stave-${stave.id}-accessory-${acc.id}`;
-                rowBom.push(
-                  createAccessoryBomItem({
-                    studioRowId: row.studioRowId,
-                    partId: partId(orderId, row.studioRowId, accKey),
-                    partKey: accKey,
-                    accessory: acc,
-                    rowQuantity: colCount,
-                    defaultMaterialId: faceMatId,
-                    defaultMaterialType: faceMatType,
-                    defaultThicknessMm: stave.thicknessMm,
-                    faceId: resolvedFaceId,
-                  }),
-                );
-              }
-
-              for (const pvPart of surfacePlan.positiveVolumeBomParts) {
-                const pvKey = `stave-${stave.id}-${pvPart.partKey}`;
-                rowBom.push(
-                  createPositiveVolumeBomItem({
-                    studioRowId: row.studioRowId,
-                    partId: partId(orderId, row.studioRowId, pvKey),
-                    partKey: pvKey,
-                    partSpec: pvPart,
-                    rowQuantity: colCount,
-                    defaultMaterialId: faceMatId,
-                    defaultMaterialType: faceMatType,
-                    defaultGrainDirection: faceGrain,
-                    faceId: resolvedFaceId,
-                    coating: faceFinish,
-                    issues: rowIssues,
-                  }),
-                );
-              }
+              appendSurfaceParts(surfacePlan, `stave-${stave.id}`, resolvedFaceId,
+                stave.thicknessMm, faceMatId, faceMatType, faceGrain, faceFinish);
 
               const effThickness: Thickness = override?.thickness ?? {
                 measurementStatus: 'NOMINAL_ONLY',
@@ -5625,7 +5642,9 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' ? finishFromOpt : undefined) ??
+                sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
@@ -6076,7 +6095,9 @@ function compileSingleStudioRow(
                 typeof faceTree['finish.coating'].effectiveValue === 'string'
                   ? faceTree['finish.coating'].effectiveValue
                   : undefined;
-              const faceFinish = override?.finish ?? sp.finish ?? finishFromOpt;
+              const faceFinish = override?.finish ??
+                (faceTree['finish.coating']?.inheritedFrom === 'FACE' ? finishFromOpt : undefined) ??
+                sp.finish ?? finishFromOpt;
               const grainFromOption =
                 faceTree['grain.direction']?.inheritedFrom !== 'WORKSHOP_STANDARD' &&
                 faceTree['grain.direction']?.enabled
@@ -6145,17 +6166,57 @@ function compileSingleStudioRow(
                 heightMm: z.heightMm,
                 ...(z.depthMm !== undefined ? { depthMm: z.depthMm } : {}),
               }));
-              const cncOps =
-                Array.isArray(override?.cncOps) && override.cncOps.length > 0
+              const hingeCupDepthMm =
+                override?.hasHingeCup || override?.hingeCupDepthMm !== undefined
+                  ? (override.hingeCupDepthMm ?? 12.5)
+                  : 0;
+              const hasOverrideCnc = Array.isArray(override?.cncOps) && override.cncOps.length > 0;
+              const surfacePlan = override?.surface ? solveSurfaceSpec({
+                faceId: resolvedFaceId,
+                partId: pId,
+                panelWidthMm: staveDims.widthMm,
+                panelHeightMm: staveDims.heightMm,
+                panelThicknessMm: stave.thicknessMm,
+                minRemainingWebMm: override?.minRemainingWebMm ?? standards.minRemainingWebMm,
+                ...(projectToolDiameterMm !== undefined ? { toolDiameterMm: projectToolDiameterMm } : {}),
+                bevels: explicitMiterOff
+                  ? undefined
+                  : {
+                      leftDeg: stave.leftBevelDeg,
+                      rightDeg: stave.rightBevelDeg,
+                      topDeg: 0,
+                      bottomDeg: 0,
+                    },
+                hingeCupDepthMm,
+                canvas: faceCanvas,
+                surface: override.surface,
+                optionCncOps: hasOverrideCnc ? undefined : optionOutputs.cncOps,
+                overrideCncOps: hasOverrideCnc
                   ? [
-                      ...(explicitMiterOff || override.cncOps.some(op => op.type === 'MITER_STAVE')
+                      ...(explicitMiterOff || override!.cncOps!.some(op => op.type === 'MITER_STAVE')
                         ? []
                         : baseBevelOps),
-                      ...override.cncOps,
+                      ...override!.cncOps!,
                     ]
-                  : [...baseBevelOps, ...zoneOps, ...optionOutputs.cncOps];
+                  : undefined,
+                explicitBevelInterference: override?.bevelEdgeInterference,
+              }) : undefined;
+              if (surfacePlan) {
+                rowIssues.push(...surfacePlan.issues);
+                rowSurfaceSummaries.push({ studioRowId: row.studioRowId, ...surfacePlan.summary });
+                appendSurfaceParts(surfacePlan, stave.partKey, resolvedFaceId,
+                  stave.thicknessMm, faceMatId, faceMatType, faceGrain, faceFinish);
+              }
+              const cncOps = hasOverrideCnc
+                ? surfacePlan?.cncOps ?? [
+                    ...(explicitMiterOff || override!.cncOps!.some(op => op.type === 'MITER_STAVE')
+                      ? [] : baseBevelOps),
+                    ...override!.cncOps!,
+                  ]
+                : [...baseBevelOps, ...(surfacePlan?.cncOps ?? [...zoneOps, ...optionOutputs.cncOps])];
 
-              const frontGrooveDepthMm = override?.frontGrooveDepthMm ?? resolvedZonesInfo.maxDepthMm;
+              const frontGrooveDepthMm =
+                override?.frontGrooveDepthMm ?? surfacePlan?.maxFrontDepthMm ?? resolvedZonesInfo.maxDepthMm;
               const faceProfile = override?.routeProfile ?? null;
               const faceProfilePreset = faceProfile ? ROUTE_PROFILES[faceProfile] : null;
               const hasCustomSteps = Boolean(override?.customWorkflowSteps?.length);
@@ -6256,10 +6317,6 @@ function compileSingleStudioRow(
                 nominalThicknessMm: stave.thicknessMm,
                 measuredThicknessMm: null,
               };
-              const hingeCupDepthMm =
-                override?.hasHingeCup || override?.hingeCupDepthMm !== undefined
-                  ? (override.hingeCupDepthMm ?? 12.5)
-                  : 0;
 
               rowMetrics.push(
                 buildCrossSectionMetrics({
@@ -6270,6 +6327,9 @@ function compileSingleStudioRow(
                   frontGrooveDepthMm,
                   hingeCupDepthMm,
                   slotClearanceMm: standards.slotClearanceMm,
+                  maxPositiveHeightMm: surfacePlan?.maxFrontProtrusionMm,
+                  maxBackPositiveHeightMm: surfacePlan?.maxBackProtrusionMm,
+                  maxBackDepthMm: surfacePlan?.maxBackDepthMm,
                 }),
               );
 

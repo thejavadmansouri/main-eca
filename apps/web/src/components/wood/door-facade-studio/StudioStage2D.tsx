@@ -40,6 +40,7 @@ import { Stage2DTrimSectionSvg } from './Stage2DTrimSectionSvg';
 import { Stage2DQuickFixDiff } from './Stage2DQuickFixDiff';
 import { Stage2DSeamPlanSvg } from './Stage2DSeamPlanSvg';
 import { Stage2DTopPlanSvg } from './Stage2DTopPlanSvg';
+import { ColumnFaceEditor } from './ColumnFaceEditor';
 import { Stage2DUnrolledColumnSvg } from './Stage2DUnrolledColumnSvg';
 import { StudioViewer3DLazy } from './StudioViewer3DLazy';
 import { createPresetRow } from './studio-presets';
@@ -118,6 +119,13 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
       others,
     };
   }, [activeRow, selectedParts, selectedPartPair, pairAnchorPart]);
+
+  const [editingColumnId, setEditingColumnId] = React.useState<string | null>(null);
+  const editColumnFace = (faceId: string) => {
+    if (activeRow?.kind !== 'COLUMN' || activeTool === 'pair_connect') return;
+    focusPartForEditing({ rowId: activeRow.studioRowId, faceId });
+    setEditingColumnId(activeRow.studioRowId);
+  };
 
   const handleSelectColumnFace = React.useCallback(
     (faceId: string, opts?: { ctrlKey?: boolean }) => {
@@ -265,6 +273,10 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
         className,
       )}
     >
+      {activeRow?.kind === 'COLUMN' && editingColumnId === activeRow.studioRowId && (
+        <ColumnFaceEditor row={activeRow} compiled={compiledRow ?? undefined} displayUnit={displayUnit}
+          showTrigger={false} open setOpen={next => { if (!next) setEditingColumnId(null); }} />
+      )}
       {/* Top Stage Header + View Mode Switcher + CAD Zoom HUD */}
       <div className="flex min-h-[26px] flex-wrap items-center justify-between gap-1.5 border-b border-[#141517] pb-1">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -469,13 +481,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
                   activeFaceId={activeFaceId}
                   onSelectFace={handleSelectColumnFace}
                   pairedFaceIds={pairedFaceIds}
-                  onEditFace={faceId =>
-                    focusPartForEditing({
-                      rowId: activeRow.studioRowId,
-                      faceId,
-                      tab: 'face_canvas',
-                    })
-                  }
+                  onEditFace={activeTool === 'pair_connect' ? undefined : editColumnFace}
                   displayUnit={displayUnit}
                 />
                 {(() => {
@@ -556,13 +562,7 @@ export function StudioStage2D({ className }: StudioStage2DProps): React.JSX.Elem
               activeFaceId={activeFaceId}
               onSelectFace={handleSelectColumnFace}
               pairedFaceIds={pairedFaceIds}
-              onEditFace={faceId =>
-                focusPartForEditing({
-                  rowId: activeRow.studioRowId,
-                  faceId,
-                  tab: 'face_canvas',
-                })
-              }
+              onEditFace={activeTool === 'pair_connect' ? undefined : editColumnFace}
               displayUnit={displayUnit}
             />
           )}

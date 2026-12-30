@@ -63,6 +63,8 @@ export interface Stage2DBlueprintSvgProps {
   displayUnit: StudioDisplayUnit;
   className?: string;
   fitViewport?: boolean;
+  /** The host already provides dimensions, edge settings and surface controls. */
+  compact?: boolean;
 }
 
 function fmtDim(mm: number, unit: StudioDisplayUnit, fixedTenths = false): string {
@@ -255,6 +257,7 @@ export function Stage2DBlueprintSvg({
   displayUnit,
   className,
   fitViewport = false,
+  compact = false,
 }: Stage2DBlueprintSvgProps): React.JSX.Element {
   const storeRow = useStudioStore(s =>
     rowProp ? s.draft.rows.find(r => r.studioRowId === rowProp.studioRowId) : undefined,
@@ -1030,6 +1033,7 @@ export function Stage2DBlueprintSvg({
 
   return (
     <div data-testid="stage2d-blueprint" className={cn('relative space-y-2', fitViewport && 'flex h-full flex-col', className)}>
+      {!compact && <>
       {/* Top readout strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#c4c9d4]" dir="rtl">
         <div className="flex flex-wrap items-center gap-3">
@@ -1189,7 +1193,8 @@ export function Stage2DBlueprintSvg({
         })}
       </div>
 
-      <div className={cn('relative', fitViewport && 'flex min-h-0 flex-1 flex-col')}>
+      </>}
+      <div className={cn('relative', fitViewport && 'flex min-h-0 flex-1 flex-col', compact && '[&>div:last-child]:min-h-0 max-md:[&>div:first-child]:hidden')}>
         <BlueprintMeasure
           fitViewport={fitViewport}
           key={[row.studioRowId, activeFaceId, targetBom?.partId, finPxW, finPxH, scale].join(':')}
@@ -1994,11 +1999,11 @@ export function Stage2DBlueprintSvg({
           {/* Bottom Finished Width Ruler (Clickable for Inline Edit) */}
           <g
             data-testid="blueprint-edit-width"
-            onClick={() => {
+            onClick={compact ? undefined : () => {
               setEditingField('width');
               setEditDraftValue(toInputValue(finishedDims.widthMm, displayUnit));
             }}
-            className="cursor-pointer"
+            className={compact ? undefined : 'cursor-pointer'}
           >
             <line x1={finX} y1={finY + finPxH + 22} x2={finX + finPxW} y2={finY + finPxH + 22} stroke="#e5e7eb" strokeWidth={1.3} />
             <line x1={finX} y1={finY + finPxH + 17} x2={finX} y2={finY + finPxH + 27} stroke="#e5e7eb" strokeWidth={1.3} />
@@ -2027,11 +2032,11 @@ export function Stage2DBlueprintSvg({
           {/* Left Finished Height Ruler (Clickable for Inline Edit) */}
           <g
             data-testid="blueprint-edit-height"
-            onClick={() => {
+            onClick={compact ? undefined : () => {
               setEditingField('height');
               setEditDraftValue(toInputValue(finishedDims.heightMm, displayUnit));
             }}
-            className="cursor-pointer"
+            className={compact ? undefined : 'cursor-pointer'}
           >
             <line x1={finX - 24} y1={finY} x2={finX - 24} y2={finY + finPxH} stroke="#e5e7eb" strokeWidth={1.3} />
             <line x1={finX - 29} y1={finY} x2={finX - 19} y2={finY} stroke="#e5e7eb" strokeWidth={1.3} />
@@ -2168,7 +2173,7 @@ export function Stage2DBlueprintSvg({
       </div>
 
       {/* Surface Objects Palette & Coordinate Inspector */}
-      {(row.kind === 'FLAT_PANEL' ||
+      {!compact && (row.kind === 'FLAT_PANEL' ||
         row.kind === 'COLUMN' ||
         row.kind === 'COMPOSITE_PROJECT' ||
         row.kind === 'PARAMETRIC_ASSEMBLY') && (
