@@ -108,6 +108,7 @@ import { createPresetRow } from './studio-presets';
 import { SelectiveCopyPopover } from './selective-copy-popover';
 import { SmartPasteDialog } from './smart-paste-dialog';
 import { StudioBomTableTab } from './StudioBomTableTab';
+import { ColumnDoorRows } from './ColumnDoorRows';
 import { ColumnFaceEditor } from './ColumnFaceEditor';
 import { StudioColumnStavesTree } from './StudioColumnStavesTree';
 import { StudioTemplatePickerDialog } from './StudioTemplatePickerDialog';
@@ -1069,6 +1070,11 @@ const CommandGridRow = React.memo(
             </div>
           </td>
         </tr>
+
+        {row.kind === 'COLUMN' && compiled && (isActive || isExpanded) && (
+          <ColumnDoorRows row={row} compiled={compiled} displayUnit={displayUnit}
+            visibleOptionCols={visibleOptionCols} onDesign={() => setEditingFaces(true)} />
+        )}
 
         {/* Hierarchical Stave Design Tree for STAVE_CHAIN / Staves Columns */}
         {row.kind === 'COLUMN' &&

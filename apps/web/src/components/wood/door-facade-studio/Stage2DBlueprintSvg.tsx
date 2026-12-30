@@ -371,9 +371,14 @@ export function Stage2DBlueprintSvg({
     [row, activeFaceId, resolvedCanvasFromEngine],
   );
 
+  const visualRow = React.useMemo(() => {
+    if (row?.kind !== 'COLUMN' || !targetBom?.faceId) return row;
+    const face = (row.spec as StudioColumnRowSpec).faceOverrides?.[targetBom.faceId];
+    return { ...row, options: { ...row.options, ...face?.panelOptions, ...rawCanvas?.options } };
+  }, [row, targetBom, rawCanvas]);
   const doorVisuals = React.useMemo(
-    () => resolveEffectiveDoorVisuals(row, projectDefaults),
-    [row, projectDefaults],
+    () => resolveEffectiveDoorVisuals(visualRow, projectDefaults),
+    [visualRow, projectDefaults],
   );
 
   const finishedDims = React.useMemo(() => {
@@ -574,12 +579,13 @@ export function Stage2DBlueprintSvg({
     a => a.jointKind === 'HINGE_CUP',
   );
   const spFlat = row.kind === 'FLAT_PANEL' ? (row.spec as StudioFlatPanelSpec) : null;
-  const optHingeSide = row.options?.['hardware.hingeSide']?.state === 'VALUE'
-    ? String(row.options['hardware.hingeSide'].value)
+  const options = visualRow?.options;
+  const optHingeSide = options?.['hardware.hingeSide']?.state === 'VALUE'
+    ? String(options['hardware.hingeSide'].value)
     : undefined;
   const hingeSide = spFlat?.hingeSide ?? optHingeSide;
-  const optHingeCount = row.options?.['hardware.hingeCount']?.state === 'VALUE'
-    ? Number(row.options['hardware.hingeCount'].value)
+  const optHingeCount = options?.['hardware.hingeCount']?.state === 'VALUE'
+    ? Number(options['hardware.hingeCount'].value)
     : undefined;
   const hingeCount = spFlat?.hingeCount ?? optHingeCount ?? (hingeAnchors.length || 2);
   const hasHinges =
@@ -1065,7 +1071,7 @@ export function Stage2DBlueprintSvg({
               );
             })()}
           {(() => {
-            const miterVis = resolveRowOrFaceMiterVisuals(row, activeFaceId, projectDefaults);
+            const miterVis = resolveRowOrFaceMiterVisuals(visualRow ?? row, activeFaceId, projectDefaults);
             if (!miterVis.enabled) return null;
             return (
               <span
@@ -1077,7 +1083,7 @@ export function Stage2DBlueprintSvg({
             );
           })()}
           {(() => {
-            const dbl = resolveRowDoublingVisuals(row, projectDefaults);
+            const dbl = resolveRowDoublingVisuals(visualRow ?? row, projectDefaults);
             if (dbl.mode === 'NONE') return null;
             const sum = formatDoublingSummary(
               row.options?.['edge.doubling']?.state === 'VALUE'
@@ -1286,7 +1292,7 @@ export function Stage2DBlueprintSvg({
 
           {/* Miter Bevel 45° Edge Graphics */}
           {(() => {
-            const miterVis = resolveRowOrFaceMiterVisuals(row, activeFaceId, projectDefaults);
+            const miterVis = resolveRowOrFaceMiterVisuals(visualRow ?? row, activeFaceId, projectDefaults);
             if (!miterVis.enabled) return null;
             const bev = Math.max(7, Math.min(14, finPxW * 0.08, finPxH * 0.08));
             return (
@@ -1389,7 +1395,7 @@ export function Stage2DBlueprintSvg({
 
           {/* Doubling / Tripling Underside Overlay Graphics */}
           {(() => {
-            const dbl = resolveRowDoublingVisuals(row, projectDefaults);
+            const dbl = resolveRowDoublingVisuals(visualRow ?? row, projectDefaults);
             if (dbl.mode === 'NONE') return null;
             if (dbl.mode === 'FULL_LAMINATION') {
               const isTriple = dbl.maxTotalLayersCount >= 3;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Column staves and polygon faces share the door grid and expanded fields. Hardware, PVC, finish and cutting allowances apply to the selected panel while the assembly path stays intact.
+
 - Studio quick entry now edits an individual column face or stave with the door design tools. Independent stave heights and face machining follow the selection through the cutting list and CNC plan.
 
 - Studio keeps canvas selection and visible pieces synchronized during undo and redo. The sketch and combination previews have their own history in the top bar.

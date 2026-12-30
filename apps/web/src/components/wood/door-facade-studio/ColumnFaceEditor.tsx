@@ -4,6 +4,7 @@ import * as React from 'react';
 import { PencilLine } from 'lucide-react';
 import type { CompiledStudioRow, StaveSpec, StudioColumnRowSpec, StudioRow } from '@warehouse-os/wood-engine';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { PanelDrawer } from './ColumnDoorRows';
 import { HistoryButtons } from './BoardControls';
 import { InspectorFaceCanvasTab, listColumnFaces } from './InspectorFaceCanvasTab';
 import { InspectorOptionsTab } from './InspectorOptionsTab';
@@ -108,7 +109,7 @@ function FaceDetails({ row, compiled, displayUnit, face, stave }: Props & {
   face: ReturnType<typeof listColumnFaces>[number];
   stave?: StaveSpec;
 }) {
-  const [options, setOptions] = React.useState(false);
+  const [tab, setTab] = React.useState<'design' | 'edges' | 'fields'>('design');
   const rowId = row.studioRowId;
   const id = face.faceId;
   const part = compiled?.bomItems.find(p => p.faceId === id && p.partKind === 'COMPONENT');
@@ -147,13 +148,22 @@ function FaceDetails({ row, compiled, displayUnit, face, stave }: Props & {
         </div>
       </div>
       <div className="flex min-h-0 flex-col gap-2">
-        <div className="grid grid-cols-2 gap-1">
-          <button type="button" className={choice} aria-pressed={!options} onClick={() => setOptions(false)}>طرح و ابزار</button>
-          <button type="button" className={choice} aria-pressed={options} onClick={() => setOptions(true)}>مشخصات و لبه‌ها</button>
+        <div className="grid grid-cols-3 gap-1">
+          <button type="button" className={choice} aria-pressed={tab === 'design'} onClick={() => setTab('design')}>طرح و ابزار</button>
+          <button type="button" className={choice} aria-pressed={tab === 'fields'} disabled={!part}
+            onClick={() => setTab('fields')}>مشخصات درب</button>
+          <button type="button" className={choice} aria-pressed={tab === 'edges'} onClick={() => setTab('edges')}>مشخصات و لبه‌ها</button>
         </div>
         <div className="min-h-0 overflow-y-auto overscroll-contain" key={id}>
           <fieldset disabled={locked} className="min-w-0">
-            {options ? <InspectorOptionsTab faceOnly /> : <InspectorFaceCanvasTab singleFace />}
+            {tab === 'fields' && part && compiled ? (
+              <table className="w-full table-fixed border-collapse [&_div.grid]:!grid-cols-1">
+                <tbody>
+                  <PanelDrawer row={row} compiled={compiled} part={part} displayUnit={displayUnit}
+                    index={compiled.bomItems.indexOf(part)} visibleOptionCols={[]} onClose={() => setTab('design')} />
+                </tbody>
+              </table>
+            ) : tab === 'edges' ? <InspectorOptionsTab faceOnly /> : <InspectorFaceCanvasTab singleFace />}
           </fieldset>
         </div>
       </div>

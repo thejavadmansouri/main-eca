@@ -997,7 +997,7 @@ export function resolveRowFaceCanvas(row: StudioRow, faceId?: string | null): Fa
   return null;
 }
 
-function writeRowFaceCanvas(row: StudioRow, canvas: FaceCanvas, faceId?: string): StudioRow {
+export function writeRowFaceCanvas(row: StudioRow, canvas: FaceCanvas, faceId?: string): StudioRow {
   const clonedCanvas = deepClone(canvas);
   if (row.kind === 'FLAT_PANEL') {
     return {
