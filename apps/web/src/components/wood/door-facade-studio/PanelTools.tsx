@@ -11,7 +11,7 @@ import { ignoreStudioKey } from './use-row-editing';
 
 type Gesture = { pointerId: number; start: Point; mode: 'new' | 'move' | 'curve'; base: PanelOperation };
 const symbols = { groove: Spline, pocket: SquareDashed, pad: Box };
-const button = 'inline-flex items-center gap-2 rounded-md px-2 py-2 text-start hover:bg-white/10 aria-pressed:bg-teal-300/15 aria-pressed:text-teal-200 disabled:opacity-40';
+const button = 'inline-flex items-center gap-2 rounded-md px-2 py-2 text-start text-slate-100 enabled:hover:bg-white/10 aria-pressed:bg-teal-300/15 aria-pressed:text-teal-200 disabled:cursor-not-allowed disabled:text-slate-400';
 
 function Measure({ name, value, change, signed = false }: {
   name: string; value: number; change: (n: number) => void; signed?: boolean;
@@ -20,7 +20,7 @@ function Measure({ name, value, change, signed = false }: {
     {name}
     <input type="number" dir="ltr" step="any" min={signed ? undefined : 0.001}
       key={value} defaultValue={value} onFocus={e => e.currentTarget.select()}
-      className="h-8 w-20 rounded-md border border-slate-600 bg-[#0e1c25] px-2 text-center tabular-nums"
+      className="h-8 w-20 rounded-md border border-slate-600 bg-[#0e1c25] px-2 text-center text-slate-100 tabular-nums focus-visible:border-teal-300 focus-visible:outline-2 focus-visible:outline-teal-300"
       onKeyDown={e => {
         if (e.key === 'Escape') e.currentTarget.value = String(value);
         if (e.key === 'Enter' || e.key === 'Escape') {
@@ -205,7 +205,9 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
     return current && <Measure name={name} value={current[prop]} signed={signed}
       change={n => commit({ ...current, [prop]: n })}/>;
   }
-  const sidebar = <aside data-testid="panel-tools" className="flex min-h-0 shrink-0 flex-col gap-3 overflow-y-auto border-l border-[#304550] p-3 text-xs max-sm:max-h-48 sm:w-52">
+  // The admin theme also styles native aside elements via these two variables.
+  const sidebar = <aside data-testid="panel-tools" aria-label="ابزار طراحی"
+    className="flex min-h-0 shrink-0 flex-col gap-3 overflow-y-auto border-l border-sidebar-border bg-sidebar p-3 text-xs text-slate-100 [--sidebar:#142430] [--sidebar-border:#304550] [color-scheme:dark] max-sm:max-h-48 sm:w-52">
     <div className="grid grid-cols-2 gap-1 sm:grid-cols-1">
       <button type="button" className={button} aria-pressed={!tool && !active && !pan}
         onClick={() => { clear(); setPan(false); }}><MousePointer2 size={16}/>قطعه</button>
@@ -231,7 +233,7 @@ export function usePanelTools(row: StudioRow | undefined, box: PanelBox | null |
               {field('خیز','rise',true)}
             </> : <>{field('عرض','dx')}{field('ارتفاع','dy')}</>}
             {current.kind !== 'pad' && <label className="flex items-center justify-between py-1">برش کامل
-              <input type="checkbox" checked={current.through} onChange={e => commit({ ...current, through: e.target.checked })}/>
+              <input type="checkbox" className="accent-teal-300" checked={current.through} onChange={e => commit({ ...current, through: e.target.checked })}/>
             </label>}
             {!current.through && field(current.kind === 'pad' ? 'ضخامت حجم' : 'عمق','depth')}
             {current.kind !== 'pad' && !current.through && <span className="text-slate-300">باقی‌مانده {Number((thickness-current.depth).toFixed(3))}</span>}
