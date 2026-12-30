@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { studioDraftSchema, validPanelOutline, type StudioRow } from '@warehouse-os/wood-engine';
 import { createEmptyFreeEntryDraft } from '@/app/admin/wood-industry/studio-preview/preview-drafts';
-import { makePanel, panelBox } from './panel-layout';
+import { makePanel, panelBox, panelAngle, resizeRotated, wrapDegrees, centerOf, turnPoint } from './panel-layout';
 import { boardOps } from './panel-operations';
-import { combinePanels, panelRegion, shapePanel } from './panel-boolean';
+import { boardRegion, combinePanels, panelRegion, shapePanel } from './panel-boolean';
 import { createStudioStore } from './studio-store';
 import { studioPlanToWizardNestingParts } from './studio-wizard-adapter';
 
@@ -86,5 +86,63 @@ describe('Panel combinations', () => {
     state().loadDraft(studioDraftSchema.parse(JSON.parse(JSON.stringify(state().draft))));
     expect(nest()).toEqual(parts);
     expect(area(state().draft.rows[0]!)).toBe(200000);
+  });
+});
+
+describe('Free board rotation', () => {
+  const oriented = (row: StudioRow, angle: number) => ({
+    ...row, spec:{...row.spec,boardRotationDeg:angle},
+  });
+
+  it('keeps a fixed center, and the opposite corner during resize', () => {
+    const box = panelBox(a)!;
+    expect(wrapDegrees(-22.75)).toBe(337.25);
+    expect(wrapDegrees(720)).toBe(0);
+    expect(boardRegion(oriented(a,90))[0]![0]).toEqual([50,50]);
+    const anchor = {x:400,y:300};
+    const fixed = turnPoint(anchor,centerOf(box),32.5);
+    const next = resizeRotated(box,anchor,{x:-75,y:-26},32.5);
+    const newCorner = turnPoint({x:next.x+next.widthMm,y:next.y+next.heightMm},centerOf(next),32.5);
+    expect(newCorner.x).toBeCloseTo(fixed.x,6);
+    expect(newCorner.y).toBeCloseTo(fixed.y,6);
+  });
+
+  it('projects the tool into a turned host and retains pocket depth and contour', () => {
+    const host = oriented(a,30);
+    const tool = panel(150,130,100,40);
+    const cut = combinePanels(draft,host,tool,'pocket',undefined,6,75).rows[0]!;
+    expect(panelAngle(cut)).toBe(30);
+    const operation = boardOps(cut)![0]!;
+    expect(operation.depth).toBe(6);
+    expect(operation.dx).toBeCloseTo(140/Math.sqrt(2),2);
+    expect(operation.dy).toBeCloseTo(140/Math.sqrt(2),2);
+    const through = combinePanels(draft,host,tool,'difference',undefined,6,75).rows[0]!;
+    expect(Math.abs(area(through)-116000)).toBeLessThan(0.15);
+    const hole = boardRegion(through)[1]!;
+    for (const [x,y] of boardRegion(oriented(tool,75))[0]!) {
+      expect(hole.some(([u,v]) => Math.hypot(u-x,v-y)<0.005)).toBe(true);
+    }
+    expect(combinePanels(draft,host,tool,'union',undefined,6,NaN).rows).toEqual([]);
+    expect(tool.spec.boardRotationDeg).toBeUndefined();
+  });
+
+  it('uses the selected B orientation for reverse cuts and preserves production dimensions on reopen', () => {
+    const state = createStudioStore(draft).getState;
+    const nest = () => studioPlanToWizardNestingParts(state().compiledPlan).nestableRawParts;
+    const before = nest();
+    state().updateRow(a.studioRowId,{spec:{boardRotationDeg:27.25}});
+    expect(nest()).toEqual(before);
+    state().undo();
+    expect(panelAngle(state().draft.rows[0]!)).toBe(0);
+    state().redo();
+    state().loadDraft(studioDraftSchema.parse(JSON.parse(JSON.stringify(state().draft))));
+    const turned = state().draft.rows[0]!;
+    expect(panelAngle(turned)).toBe(27.25);
+    expect(nest()).toEqual(before);
+    const reversed = combinePanels(draft,turned,b,'reverse',undefined,6,60);
+    expect(panelAngle(reversed.rows[0]!)).toBe(60);
+    const overlap = combinePanels(draft,turned,b,'intersection',undefined,6,60);
+    const total = [...reversed.rows,...overlap.rows].reduce((sum,r)=>sum+area(r),0);
+    expect(Math.abs(total-area(b))).toBeLessThan(1);
   });
 });

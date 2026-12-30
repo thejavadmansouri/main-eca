@@ -53,3 +53,46 @@ export function pasteRow(draft: StudioDraft, source: StudioRow): StudioRow {
   }
   return copy;
 }
+
+// Board angles are clockwise in SVG space. Part dimensions and machining remain local.
+export function wrapDegrees(deg: number) {
+  return Math.round(((deg % 360 + 360) % 360) * 1000) % 360000 / 1000;
+}
+
+export function panelAngle(row: StudioRow) {
+  const value = row.spec.boardRotationDeg;
+  return typeof value === 'number' && Number.isFinite(value) ? wrapDegrees(value) : 0;
+}
+
+export function centerOf(box: PanelBox) {
+  return { x: box.x + box.widthMm / 2, y: box.y + box.heightMm / 2 };
+}
+
+export function turnPoint(p: Point, center: Point, deg: number): Point {
+  if (!deg) return p;
+  const radians = deg * Math.PI / 180;
+  const c = Math.cos(radians), s = Math.sin(radians);
+  const dx = p.x - center.x, dy = p.y - center.y;
+  return { x: center.x + dx*c - dy*s, y: center.y + dx*s + dy*c };
+}
+
+export function rotatedBox(box: PanelBox, angle: number): PanelBox {
+  const {x,y} = centerOf(box);
+  const rad = angle * Math.PI / 180;
+  const c = Math.abs(Math.cos(rad)), s = Math.abs(Math.sin(rad));
+  const widthMm = box.widthMm*c + box.heightMm*s;
+  const heightMm = box.heightMm*c + box.widthMm*s;
+  return { x:x-widthMm/2, y:y-heightMm/2, widthMm, heightMm };
+}
+
+// Resize in the original axes, then keep the opposite corner fixed in board space.
+export function resizeRotated(box: PanelBox, anchor: Point, delta: Point, angle: number) {
+  const local = turnPoint(delta, {x:0,y:0}, -angle);
+  const next = corners(anchor, {
+    x:2*box.x+box.widthMm-anchor.x+Math.round(local.x/10)*10,
+    y:2*box.y+box.heightMm-anchor.y+Math.round(local.y/10)*10,
+  });
+  const c = centerOf(next);
+  const moved = turnPoint(c, centerOf(box), angle);
+  return {...next, x:next.x + (moved.x-c.x), y:next.y + (moved.y-c.y)};
+}

@@ -1,6 +1,6 @@
 import clipping, { type Pair, type Polygon } from 'polygon-clipping';
 import { evalPolyarcSegment, scalePolyarcToBox, validPanelOutline, type StudioRow, type StudioDraft } from '@warehouse-os/wood-engine';
-import { panelBox, panelSpec, makePanel, type PanelBox } from './panel-layout';
+import { centerOf, panelAngle, turnPoint, type Point, panelBox, panelSpec, makePanel, type PanelBox } from './panel-layout';
 import { boardOps, buildSurface, chordErrorMm, outline, type PanelOperation } from './panel-operations';
 import { createRowId } from './shorthand-parser';
 import type { ShapeClipboardItem } from './shape-studio/shape-studio-store';
@@ -25,6 +25,18 @@ export function panelRegion(row: StudioRow, box = panelBox(row)!): Polygon {
   const project = (p: XY): Pair => [mm(box.x+p.xMm*sx), mm(-box.y-box.heightMm+p.yMm*sy)];
   return [panelBoundary(row,box).map(project),
     ...(boardOps(row) ?? []).filter(o => o.through && o.kind !== 'pad').map(o => outline(o).map(project))];
+}
+
+function rotateRegion(region: Polygon, center: Point, angle: number): Polygon {
+  if (!angle) return region;
+  return region.map(loop => loop.map(([x,y]): Pair => {
+    const p = turnPoint({x,y:-y}, center, angle);
+    return [mm(p.x),mm(-p.y)];
+  }));
+}
+
+export function boardRegion(row: StudioRow, box = panelBox(row)!, angle = panelAngle(row)) {
+  return rotateRegion(panelRegion(row, box), centerOf(box), angle);
 }
 
 export function regionPath(region: Polygon) {
@@ -91,7 +103,7 @@ function makeResult(base: StudioRow, region: Polygon, thickness: number, keepId:
 
 export type CombineResult = { rows: StudioRow[]; error?: string };
 export function combinePanels(draft: StudioDraft, a: StudioRow, b: StudioRow, mode: CombineMode,
-  offset = {x:0,y:0}, depth = 6): CombineResult {
+  offset = {x:0,y:0}, depth = 6, angleB = panelAngle(b)): CombineResult {
   const fail = (error: string) => ({ rows: [], error });
   const first = panelBox(a), second = panelBox(b);
   if (!first || !second || a === b) return fail('دو قطعهٔ جدا انتخاب کنید.');
@@ -102,7 +114,18 @@ export function combinePanels(draft: StudioDraft, a: StudioRow, b: StudioRow, mo
     return fail('جنس و ضخامت قطعه‌ها باید یکسان باشد.');
   if ([a,b].some(r => boardOps(r)?.some(o => o.kind === 'pad' || !o.through)))
     return fail('ترکیب فقط برای قطعهٔ تخت یا دارای برش کامل است.');
-  const left = panelRegion(a), right = panelRegion(b, { ...second, x: second.x+offset.x, y: second.y+offset.y });
+  if (![angleB,offset.x,offset.y].every(Number.isFinite)) return fail('زاویه یا موقعیت معتبر نیست.');
+  const moved = {...second, x:second.x+offset.x, y:second.y+offset.y};
+  const reverse = mode === 'reverse';
+  const frame = reverse ? angleB : panelAngle(a);
+  const origin = centerOf(reverse ? moved : first);
+  // Clip in the retained part's axes. A rotated blank should not grow a second trim.
+  function inFrame(row: StudioRow, box: PanelBox, angle: number) {
+    const c = centerOf(box);
+    const mapped = turnPoint(c, origin, -frame);
+    return boardRegion(row, {...box,x:box.x+(mapped.x-c.x), y:box.y+(mapped.y-c.y)},angle-frame);
+  }
+  const left = inFrame(a,first,panelAngle(a)), right = inFrame(b,moved,angleB);
   try {
     const overlap = clipping.intersection(left,right);
     if (!overlap.length && mode !== 'union') return fail('قطعه‌ها هم‌پوشانی ندارند.');
@@ -123,7 +146,14 @@ export function combinePanels(draft: StudioDraft, a: StudioRow, b: StudioRow, mo
     if (!polygons.length) return fail('نتیجه خالی است.');
     if (mode === 'union' && !overlap.length && polygons.length > 1) return fail('برای ادغام، قطعه‌ها را به هم برسانید.');
     const base = mode === 'reverse' ? b : a;
-    return { rows: polygons.map((p,i) => makeResult(base,p,thickness,i===0)) };
+    return { rows: polygons.map((p,i) => {
+      const row = makeResult(base,p,thickness,i===0);
+      const box = panelBox(row)!;
+      const c = turnPoint(centerOf(box),origin,frame);
+      row.spec.boardOriginMm = {x:mm(c.x-box.widthMm/2), y:mm(c.y-box.heightMm/2)};
+      row.spec.boardRotationDeg = frame;
+      return row;
+    }) };
   } catch {
     return fail('این مرز قابل ساخت نیست. موقعیت یا اندازه را تغییر دهید.');
   }
@@ -151,6 +181,7 @@ export function shapePanel(clip: ShapeClipboardItem, center: {x:number;y:number}
     const scaled = ring.map(([x,y]):Pair => [center.x + ((x-b.x)/b.widthMm-0.5)*clip.widthMm,
       -center.y + ((y+b.y)/b.heightMm+0.5)*clip.heightMm]);
     const panel = makeResult(makePanel(b),[scaled],16,true);
+    if (stock) panel.spec.boardRotationDeg = panelAngle(stock);
     if (stock?.spec.thicknessMm != null) panel.spec.thicknessMm = stock.spec.thicknessMm;
     if (stock?.spec.materialId != null) panel.spec.materialId = stock.spec.materialId;
     panel.label = clip.nameFa;

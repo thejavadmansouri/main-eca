@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Studio supports free rotation on the simple canvas and for the second shape during combination. Panel stock and machining coordinates stay local to the part.
+
 - Studio combines two flat panels with a live preview, exchanges closed shapes with the advanced editor and records the outer contour separately from the rectangular stock for DXF review.
 
 - Studio supports editable curved grooves, rectangular pockets, through cuts and raised pads on a panel. Shape tabs show their own tools and dimensions.

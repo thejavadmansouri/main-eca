@@ -4,7 +4,7 @@ import { savedDesign } from './guided-design';
 import { DesignEditor } from './GuidedDesign';
 import { KitchenDesigner } from './KitchenDesigner';
 import { DrawArch } from './DesignControls';
-import { panelBox } from './panel-layout';
+import { centerOf, panelAngle, panelBox, turnPoint } from './panel-layout';
 import { shapePanel, combinePanels } from './panel-boolean';
 import { pasteSize } from './paste-size';
 import * as React from 'react';
@@ -122,10 +122,11 @@ export function StudioDocumentTabBar({
         }
         const board = panelBox(activeMainRow);
         if (board && opts.op === 'SUBTRACT') {
-          const other = shapePanel({...clip,...size},{
-            x:board.x+board.widthMm/2,
-            y:board.y+board.heightMm-(opts.placement==='FRONT_EDGE' ? size.heightMm/2 : board.heightMm/2),
-          });
+          const center = centerOf(board);
+          const target = opts.placement === 'FRONT_EDGE'
+            ? turnPoint({x:center.x, y:board.y+board.heightMm-size.heightMm/2},center,panelAngle(activeMainRow))
+            : center;
+          const other = shapePanel({...clip,...size},target,activeMainRow);
           if (!other) {window.alert('مسیر بسته و بدون تقاطع لازم است.');return;}
           other.spec.thicknessMm = thickness;
           other.spec.materialId = sp.materialId ?? mainStore.draft.projectDefaults.materialId;

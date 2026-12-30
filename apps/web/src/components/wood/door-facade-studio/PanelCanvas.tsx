@@ -3,6 +3,8 @@
 import * as React from 'react';
 import { ArrowRight, Check, ClipboardPaste, Copy, Hand, Layers, Maximize, Minus, Plus, Redo2, Save, Trash2, Undo2 } from 'lucide-react';
 import type { StudioRow } from '@warehouse-os/wood-engine';
+import { RotationField, RotationHandle } from './PanelRotation';
+import { centerOf, panelAngle, resizeRotated, rotatedBox } from './panel-layout';
 import { PanelCombine, type PairSelection } from './PanelCombine';
 import { panelRegion, regionPath, shapePanel } from './panel-boolean';
 import { useShapeStudioStore } from './shape-studio/shape-studio-store';
@@ -33,8 +35,9 @@ const group = 'flex items-center gap-0.5';
 function fit(rows: StudioRow[]) {
   let x = 0, y = 0, right = 2000, bottom = 1100;
   for (const row of rows) {
-    const box = panelBox(row);
-    if (!box) continue;
+    const local = panelBox(row);
+    if (!local) continue;
+    const box = rotatedBox(local,panelAngle(row));
     x = Math.min(x, box.x - 80);
     y = Math.min(y, box.y - 80);
     right = Math.max(right, box.x + box.widthMm + 80);
@@ -52,6 +55,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
   const [view, setView] = React.useState(() => fit(draft.rows));
   const [show3D, setShow3D] = React.useState(false);
   const [pair, setPair] = React.useState<PairSelection | null>(null);
+  const [turn,setTurn] = React.useState<number | null>(null);
   const [clipError, setClipError] = React.useState('');
   const shape = useShapeStudioStore(s => s.clipboard);
   const copied = useShapeStudioStore(s => s.copiedRow);
@@ -65,6 +69,7 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     store.setSelectedRows(id ? [id] : []);
   }
   function cancel() {
+    if (turn !== null) { setTurn(null); return; }
     if (!drag.current) select(null);
     tools.clear();
     drag.current = null;
@@ -75,6 +80,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     simple: true, cancel, disabled: !!pair, pasteShape: shape ? () => pasteAdvanced() : undefined,
   });
   const selected = row && panelBox(row);
+  const angle = row ? turn ?? panelAngle(row) : 0;
+  function rotate(value: number) {
+    if (!row || locked || value === panelAngle(row)) return;
+    store.updateRow(row.studioRowId, {spec:{boardRotationDeg:value}});
+  }
   const tools = usePanelTools(row, selected, locked, pan, setPan, unit);
   function pasteAdvanced(combine = false) {
     const center = selected ? {x:selected.x+selected.widthMm/2,y:selected.y+selected.heightMm/2}
@@ -182,13 +192,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     const p = point(e);
     const dx = snap(p.x - d.start.x), dy = snap(p.y - d.start.y);
     const b = d.base;
-    const next = d.anchor ? corners(d.anchor, {
-      x: (d.anchor.x === b.x ? b.x + b.widthMm : b.x) + dx,
-      y: (d.anchor.y === b.y ? b.y + b.heightMm : b.y) + dy,
-    }) : d.id ? { ...b, x: b.x + dx, y: b.y + dy } : corners(b, { x: b.x + dx, y: b.y + dy });
+    const next = d.anchor ? resizeRotated(b,d.anchor,{x:p.x-d.start.x,y:p.y-d.start.y},angle)
+      : d.id ? { ...b, x: b.x + dx, y: b.y + dy } : corners(b, { x: b.x + dx, y: b.y + dy });
     if (!finish) return setPreview(next);
     setPreview(null);
-    if ((!dx && !dy) || next.widthMm < 1 || next.heightMm < 1) return;
+    if ((next.x===b.x && next.y===b.y && next.widthMm===b.widthMm && next.heightMm===b.heightMm) || next.widthMm < 1 || next.heightMm < 1) return;
     if (d.id) tools.resize(next);
     else {
       const panel = makePanel(next);
@@ -207,8 +215,11 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
     const active = !item || item === row;
     const { x, y, widthMm: w, heightMm: h } = b;
     const features = item ? boardOps(item) ?? [] : [];
+    const orientation = item ? active ? angle : panelAngle(item) : 0;
+    const c = centerOf(b);
     const label = w + ' × ' + h;
     return <g key={item?.studioRowId ?? 'preview'} data-testid={item ? 'board-panel' : 'board-preview'}
+      transform={orientation ? 'rotate('+orientation+' '+c.x+' '+c.y+')' : undefined}
       role={item ? 'button' : undefined} tabIndex={item ? 0 : undefined} aria-label={label} aria-pressed={active}
       onKeyDown={e => {
         if (item && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(item.studioRowId); }
@@ -287,6 +298,8 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
       fit={other => setView(fit([...draft.rows,other]))}/> : model ? <div className="min-h-0 flex-1 overflow-auto"><StudioViewer3DLazy/></div> :
     <div className="flex min-h-0 flex-1 max-sm:flex-col-reverse">
     {tools.sidebar(<>
+      {row && !locked && !tools.active && !tools.tool && <RotationField angle={angle} change={rotate}/>}
+
       {row && !tools.active && !tools.tool && draft.rows.length > 1 && <button type="button" className={tool + ' bg-teal-900 text-teal-100'}
         title="انتخاب قطعه دوم با Shift و کلیک" data-testid="combine-panels" onClick={() => combine(draft.rows.find(r => r !== row))}>ترکیب دو قطعه</button>}
       {row && !tools.active && !tools.tool && !tools.clip && (canPaste || shape) && <button type="button" className={tool + ' border border-teal-700 text-teal-100'}
@@ -308,6 +321,9 @@ export function PanelCanvas({ title, rename, home, advanced, nest, save, saving,
         {draft.rows.map(item => item !== row && draw(panelBox(item)!, item))}
         {row && selected && draw(preview ?? selected, row)}
         {!row && preview && draw(preview)}
+        {row && selected && !locked && !pan && !tools.active && !tools.tool &&
+          <RotationHandle key={row.studioRowId} box={preview ?? selected} angle={angle} preview={setTurn} change={rotate}/>}
+
       </svg>
       {!draft.rows.length && !preview && !pan && <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-center">
         <div className="h-14 w-24 rounded border-2 border-dashed border-teal-300/70 bg-teal-400/10"/>

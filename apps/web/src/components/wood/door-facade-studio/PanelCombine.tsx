@@ -1,7 +1,9 @@
 'use client';
 
 import * as React from 'react';
-import { combinePanels, modes, panelRegion, regionPath, type CombineMode } from './panel-boolean';
+import { RotationField, RotationHandle } from './PanelRotation';
+import { panelAngle } from './panel-layout';
+import { combinePanels, modes, boardRegion, regionPath, type CombineMode } from './panel-boolean';
 import { panelBox, type Point } from './panel-layout';
 import { isPartOrLayerLocked, useStudioStore } from './studio-store';
 import { ignoreStudioKey } from './use-row-editing';
@@ -21,6 +23,9 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
   const draft = useStudioStore(s => s.draft);
   const { base:a } = pair;
   const [b, setB] = React.useState(pair.other);
+  const [rotation,setRotation] = React.useState(() => panelAngle(pair.other));
+  const [turn,setTurn] = React.useState<number | null>(null);
+  const angle = turn ?? rotation;
   const [mode, setMode] = React.useState<CombineMode>('difference');
   const [depth, setDepth] = React.useState('6');
   const [offset, setOffset] = React.useState({x:0,y:0});
@@ -29,15 +34,15 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
   const svg = React.useRef<SVGSVGElement>(null);
   const first = panelBox(a)!;
   const second = panelBox(b)!;
-  const left = panelRegion(a);
+  const left = boardRegion(a);
   const moved = {...second, x:second.x+offset.x, y:second.y+offset.y};
-  const right = panelRegion(b,moved);
-  const result = React.useMemo(() => combinePanels(draft,a,b,mode,offset,Number(depth)),[draft,a,b,mode,offset,depth]);
+  const right = boardRegion(b,moved,angle);
+  const result = React.useMemo(() => combinePanels(draft,a,b,mode,offset,Number(depth),angle),[draft,a,b,mode,offset,depth,angle]);
   const locked = isPartOrLayerLocked(draft,a.studioRowId) || (!pair.copied && isPartOrLayerLocked(draft,b.studioRowId));
   const error = locked ? 'قطعه قفل است.' : result.error ?? notice;
   const label = (r: StudioRow) => (r.label || 'قطعه ' + (draft.rows.indexOf(r)+1)) + ' · ' + r.spec.widthMm + ' × ' + r.spec.heightMm;
   function apply() {
-    if (error || gesture.current || !result.rows.length) return;
+    if (error || turn !== null || gesture.current || !result.rows.length) return;
     const store = useStudioStore.getState();
     if (store.replaceBoardPanels(pair.copied ? [a] : [a,b],result.rows)) close();
     else setNotice('قطعه تغییر کرد. دوباره انتخاب کنید.');
@@ -78,7 +83,7 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
           <select aria-label="قطعه دوم" className="min-w-0 flex-1 rounded border border-slate-600 bg-[#0e1c25] p-2"
             value={b.studioRowId} onChange={e=>{
               const next = draft.rows.find(r=>r.studioRowId===e.target.value);
-              if (next) {setB(next);setOffset({x:0,y:0});}
+              if (next) {setB(next);setRotation(panelAngle(next));setTurn(null);setOffset({x:0,y:0});}
             }}>
             {draft.rows.filter(r=>r!==a).map(r=><option value={r.studioRowId} key={r.studioRowId}>{label(r)}</option>)}
           </select>}
@@ -90,6 +95,7 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
       {mode==='pocket' && <label className="flex items-center justify-between">عمق (mm)
         <input className="w-20 rounded border border-slate-600 bg-[#0e1c25] p-2" dir="ltr" min={0.1} step="any" type="number"
           value={depth} onChange={e=>setDepth(e.target.value)}/></label>}
+      {!locked && <RotationField angle={angle} change={setRotation}/>}
       <button type="button" className={btn} data-testid="combine-center" onClick={()=>setOffset({
         x:first.x-second.x+(first.widthMm-second.widthMm)/2,y:first.y-second.y+(first.heightMm-second.heightMm)/2,
       })}>هم‌مرکز</button>
@@ -113,7 +119,7 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
           setOffset({x:g.origin.x+Math.round(p.x-g.from.x),y:g.origin.y+Math.round(p.y-g.from.y)});
         }} onLostPointerCapture={()=>{gesture.current=null;}}>
         <path d={regionPath(left)} fill="#3599d2" fillOpacity=".22" fillRule="evenodd" stroke="#7dd3fc" strokeWidth={2} vectorEffect="non-scaling-stroke"/>
-        {result.rows.map(r=><path key={r.studioRowId} d={regionPath(panelRegion(r))} fill="#28b89d" fillOpacity=".64"
+        {result.rows.map(r=><path key={r.studioRowId} d={regionPath(boardRegion(r))} fill="#28b89d" fillOpacity=".64"
           fillRule="evenodd" stroke="#5eead4" strokeWidth={2} vectorEffect="non-scaling-stroke" pointerEvents="none"/>)}
         <path data-testid="combine-drag" d={regionPath(right)} fill="#fbbf24" fillRule="evenodd" fillOpacity={mode==='pocket' && !error ? '.5':'.09'}
           stroke="#fbbf24" strokeDasharray="7 4" strokeWidth={2} vectorEffect="non-scaling-stroke" cursor="move"
@@ -123,10 +129,11 @@ export function PanelCombine({ pair, close, viewBox, fit }: {
             svg.current!.setPointerCapture(e.pointerId);
             gesture.current={id:e.pointerId,from:point(e),origin:offset};
           }}/>
+        {!locked && <RotationHandle key={b.studioRowId} box={moved} angle={angle} preview={setTurn} change={setRotation}/>}
       </svg>
       <div className="absolute inset-x-3 top-2 flex items-center justify-between text-xs">
         <span className="pointer-events-none text-teal-200">پیش‌نمایش · {modes[mode]}</span>
-        <button className={btn} type="button" onClick={()=>fit({...b,spec:{...b.spec,boardOriginMm:{x:moved.x,y:moved.y}}})}>نمایش همه</button>
+        <button className={btn} type="button" onClick={()=>fit({...b,spec:{...b.spec,boardRotationDeg:angle,boardOriginMm:{x:moved.x,y:moved.y}}})}>نمایش همه</button>
       </div>
     </div>
   </div>;
